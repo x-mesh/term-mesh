@@ -114,6 +114,14 @@ def _assert_routed_to_surface(c: termmesh, expected_surface_id: str, panel_id: s
 
 
 def _theme_reload_preserves_selected_terminal_input(c: termmesh, panel_id: str) -> None:
+    try:
+        c._call("debug.terminal_theme.set", {"light": "Catppuccin Latte"})
+    except termmeshError as exc:
+        if exc.code != "invalid_params":
+            raise
+    else:
+        raise termmeshError("theme debug endpoint accepted a missing dark theme")
+
     c._call(
         "debug.terminal_theme.set",
         {"light": "Catppuccin Latte", "dark": "Catppuccin Mocha"},
