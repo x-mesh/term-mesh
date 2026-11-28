@@ -220,7 +220,7 @@ for raw in sys.stdin:
 PY
     )
     ssh "$REMOTE_FIXTURE_SSH_TARGET" \
-      "mkdir -p '$REMOTE_FIXTURE_ROOT/bin'; cp -a '$REMOTE_AGENT_CLI_BACKUP/claude' \"\$HOME/.local/bin/claude.real\"; printf '%s' '$fake_claude' | base64 -D > '$REMOTE_FIXTURE_ROOT/bin/claude'; chmod 700 '$REMOTE_FIXTURE_ROOT/bin/claude' '$REMOTE_FIXTURE_ROOT/bin/claude.real'; ln -sfn '$REMOTE_FIXTURE_ROOT/bin/claude' \"\$HOME/.local/bin/claude\""
+      "mkdir -p '$REMOTE_FIXTURE_ROOT/bin'; cp -a '$REMOTE_AGENT_CLI_BACKUP/claude' '$REMOTE_FIXTURE_ROOT/bin/claude.real'; printf '%s' '$fake_claude' | base64 -D > '$REMOTE_FIXTURE_ROOT/bin/claude'; chmod 700 '$REMOTE_FIXTURE_ROOT/bin/claude' '$REMOTE_FIXTURE_ROOT/bin/claude.real'; ln -sfn '$REMOTE_FIXTURE_ROOT/bin/claude' ~/.local/bin/claude"
   fi
   remote_socket="$REMOTE_FIXTURE_ROOT/term-meshd-peer.sock"
   remote_dir="$REMOTE_FIXTURE_ROOT/src"
