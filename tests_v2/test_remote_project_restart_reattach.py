@@ -191,7 +191,10 @@ def _prove_remote_agent_replies(
     }
     diagnostic_path = os.environ.get("TERMMESH_E2E_AGENT_PROOF_DIAGNOSTIC", "").strip()
     if diagnostic_path:
-        Path(diagnostic_path).write_text(json.dumps(artifact, indent=2, sort_keys=True) + "\n")
+        try:
+            Path(diagnostic_path).write_text(json.dumps(artifact, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass
     raise termmeshError(
         f"remote agent proof tasks timed out: {task_ids!r}; diagnostic={diagnostic_path or '<unset>'}"
     )

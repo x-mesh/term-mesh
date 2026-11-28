@@ -191,7 +191,7 @@ import time
 import os
 
 if not os.environ.get("TERMMESH_AGENT_ROLE"):
-    real = os.path.expanduser("~/.local/bin/claude.real")
+    real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.real")
     os.execv(real, ["claude", *sys.argv[1:]])
 
 def announce_ready():
@@ -210,6 +210,9 @@ for raw in sys.stdin:
         continue
     message = event.get("message") or {}
     text = message.get("content") if isinstance(message, dict) else ""
+    if "hostname" not in text.lower() or "pwd" not in text.lower():
+        print(json.dumps({"type": "result", "result": "unsupported e2e proof", "is_error": True}), flush=True)
+        continue
     print(json.dumps({"type": "user", "message": {"role": "user", "content": text}}), flush=True)
     result = "STATUS: DONE\nFILES: none\nVERIFY: hostname; pwd\nNEXT: NONE\nFULL_REPORT: n/a\n\nhostname and pwd completed"
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": result}]}}), flush=True)
@@ -217,7 +220,7 @@ for raw in sys.stdin:
 PY
     )
     ssh "$REMOTE_FIXTURE_SSH_TARGET" \
-      "mkdir -p '$REMOTE_FIXTURE_ROOT/bin'; cp -a '$REMOTE_AGENT_CLI_BACKUP/claude' \"\$HOME/.local/bin/claude.real\"; printf '%s' '$fake_claude' | base64 -D > '$REMOTE_FIXTURE_ROOT/bin/claude'; chmod 700 '$REMOTE_FIXTURE_ROOT/bin/claude'; ln -sfn '$REMOTE_FIXTURE_ROOT/bin/claude' \"\$HOME/.local/bin/claude\""
+      "mkdir -p '$REMOTE_FIXTURE_ROOT/bin'; cp -a '$REMOTE_AGENT_CLI_BACKUP/claude' \"\$HOME/.local/bin/claude.real\"; printf '%s' '$fake_claude' | base64 -D > '$REMOTE_FIXTURE_ROOT/bin/claude'; chmod 700 '$REMOTE_FIXTURE_ROOT/bin/claude' '$REMOTE_FIXTURE_ROOT/bin/claude.real'; ln -sfn '$REMOTE_FIXTURE_ROOT/bin/claude' \"\$HOME/.local/bin/claude\""
   fi
   remote_socket="$REMOTE_FIXTURE_ROOT/term-meshd-peer.sock"
   remote_dir="$REMOTE_FIXTURE_ROOT/src"
