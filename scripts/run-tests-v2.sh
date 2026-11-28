@@ -174,6 +174,51 @@ stage_remote_relay_fixture() {
   REMOTE_AGENT_CLI_PRESENT=1
   ssh "$REMOTE_FIXTURE_SSH_TARGET" \
     "rm -rf '$REMOTE_AGENT_CLI_BACKUP'; mkdir -p '$REMOTE_AGENT_CLI_BACKUP'; cp -a \"\$HOME/.local/bin/claude\" '$REMOTE_AGENT_CLI_BACKUP/claude'"
+  # The lifecycle test is a transport and adoption proof, not a live-provider
+  # availability test.  A real Claude process can remain authenticated and
+  # idle indefinitely, leaving a task `assigned` without distinguishing the
+  # relay path from provider scheduling.  This opt-in fixture speaks Claude's
+  # stream-json protocol and returns one deterministic STATUS result per turn.
+  # It exists only under this run's private fixture root and cleanup restores
+  # the original executable before removing that root.
+  if [ "${TERMMESH_E2E_REMOTE_FAKE_CLAUDE:-0}" = "1" ]; then
+    fake_claude=$(cat <<'PY' | base64 | tr -d '\n'
+#!/usr/bin/env python3
+import json
+import sys
+import threading
+import time
+import os
+
+if not os.environ.get("TERMMESH_AGENT_ROLE"):
+    real = os.path.expanduser("~/.local/bin/claude.real")
+    os.execv(real, ["claude", *sys.argv[1:]])
+
+def announce_ready():
+    while True:
+        print(json.dumps({"type": "system", "subtype": "init", "model": "e2e-fake"}), flush=True)
+        time.sleep(0.5)
+
+threading.Thread(target=announce_ready, daemon=True).start()
+
+for raw in sys.stdin:
+    try:
+        event = json.loads(raw)
+    except json.JSONDecodeError:
+        continue
+    if event.get("type") != "user":
+        continue
+    message = event.get("message") or {}
+    text = message.get("content") if isinstance(message, dict) else ""
+    print(json.dumps({"type": "user", "message": {"role": "user", "content": text}}), flush=True)
+    result = "STATUS: DONE\nFILES: none\nVERIFY: hostname; pwd\nNEXT: NONE\nFULL_REPORT: n/a\n\nhostname and pwd completed"
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": result}]}}), flush=True)
+    print(json.dumps({"type": "result", "result": result, "stop_reason": "end_turn", "is_error": False}), flush=True)
+PY
+    )
+    ssh "$REMOTE_FIXTURE_SSH_TARGET" \
+      "mkdir -p '$REMOTE_FIXTURE_ROOT/bin'; cp -a '$REMOTE_AGENT_CLI_BACKUP/claude' \"\$HOME/.local/bin/claude.real\"; printf '%s' '$fake_claude' | base64 -D > '$REMOTE_FIXTURE_ROOT/bin/claude'; chmod 700 '$REMOTE_FIXTURE_ROOT/bin/claude'; ln -sfn '$REMOTE_FIXTURE_ROOT/bin/claude' \"\$HOME/.local/bin/claude\""
+  fi
   remote_socket="$REMOTE_FIXTURE_ROOT/term-meshd-peer.sock"
   remote_dir="$REMOTE_FIXTURE_ROOT/src"
   profile_socket="$remote_socket"

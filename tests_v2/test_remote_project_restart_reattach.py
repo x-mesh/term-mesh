@@ -131,7 +131,9 @@ def _tm_agent_json(team: str, *args: str, timeout_s: int = 30) -> dict:
     return json.loads(result.stdout[start:])
 
 
-def _prove_remote_agent_replies(team: str, names: list[str]) -> None:
+def _prove_remote_agent_replies(
+    client: termmesh, host: str, remote_dir: str, team: str, names: list[str]
+) -> None:
     task_ids = []
     for name in names:
         delegated = _tm_agent_json(
@@ -157,7 +159,42 @@ def _prove_remote_agent_replies(team: str, names: list[str]) -> None:
                     raise termmeshError(f"remote agent did not return execution proof: {result!r}")
             return
         time.sleep(1)
-    raise termmeshError(f"remote agent proof tasks timed out: {task_ids!r}")
+    # This is a release gate: losing the fixture during wrapper cleanup used
+    # to turn a reply timeout into an un-actionable exit code. Persist only
+    # task metadata and bounded daemon/process diagnostics, never pane bytes
+    # or task prompt/result contents.
+    artifact = {
+        "schema": 1,
+        "kind": "remote_agent_proof_timeout",
+        "team": team,
+        "task_ids": task_ids,
+        "tasks": [
+            {
+                "id": str(task.get("id") or ""),
+                "status": task.get("status"),
+                "assignee": task.get("assignee"),
+                "agent_instance_id": task.get("agent_instance_id"),
+                "has_result": bool(task.get("result")),
+            }
+            for task in _tm_agent_json(team, "task", "list").get("result", {}).get("tasks", [])
+            if str(task.get("id") or "") in task_ids
+        ],
+        "team_rows": [row for row in client.team_list() if row.get("team_name") == team],
+        "remote_processes": _remote_stdout(
+            host,
+            "ps -axo pid=,ppid=,stat=,command= | grep -E '[c]laude|[t]m-agent|[t]m-agent-bridge' | tail -100 || true",
+        ),
+        "remote_daemon_log": _remote_stdout(
+            host, f"tail -200 {str(Path(remote_dir).parent / 'daemon.log')!r} || true"
+        ),
+        "tested_at_unix": int(time.time()),
+    }
+    diagnostic_path = os.environ.get("TERMMESH_E2E_AGENT_PROOF_DIAGNOSTIC", "").strip()
+    if diagnostic_path:
+        Path(diagnostic_path).write_text(json.dumps(artifact, indent=2, sort_keys=True) + "\n")
+    raise termmeshError(
+        f"remote agent proof tasks timed out: {task_ids!r}; diagnostic={diagnostic_path or '<unset>'}"
+    )
 
 
 def _wait(predicate, timeout_s: float = 45.0, interval_s: float = 0.2):
@@ -1040,7 +1077,9 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
             "adopted leader and workers share or duplicate a pane: "
             f"panels={adopted_panels!r}"
         )
-    _prove_remote_agent_replies(team_name, sorted(state["member_instances"]))
+    _prove_remote_agent_replies(
+        c, host, state["source_directory"], team_name, sorted(state["member_instances"])
+    )
     if os.environ.get(CROSS_INSTALLATION_VIEWER_ENV) == "1":
         state.update({
             "viewer_task_proof": True,
