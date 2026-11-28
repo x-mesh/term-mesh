@@ -522,7 +522,6 @@ extension Workspace: BonsplitDelegate {
     func splitTabBar(_ controller: BonsplitController, didClosePane paneId: PaneID) {
         invalidateSidebarBranchDirectoryEntriesCache()
         let closedPanelIds = pendingPaneClosePanelIds.removeValue(forKey: paneId.id) ?? []
-
         if !closedPanelIds.isEmpty {
             for panelId in closedPanelIds {
                 unexposeForClosingPanel(panelId)
@@ -567,7 +566,6 @@ extension Workspace: BonsplitDelegate {
 
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
-
         // A mirror reconcile collapses and rebuilds the whole tree; it glows
         // the pane it spawned itself once the rebuild is done.
         if !isApplyingPeerMirrorLayout, let survivor = bonsplitController.focusedPaneId {

@@ -77,6 +77,27 @@ final class SplitViewController {
         }
     }
 
+    @ObservationIgnored var shouldHoldContentDuringSplitEntry: (() -> Bool)?
+    @ObservationIgnored var onSplitEntryTargetLaidOut: (() -> Void)?
+    @ObservationIgnored var onSplitEntrySlideStarted: (() -> Void)?
+    @ObservationIgnored var onSplitEntrySettled: (() -> Void)?
+
+    @ObservationIgnored private var splitEntriesInFlight: Set<UUID> = []
+
+    func splitEntryHoldBegan(_ id: UUID) {
+        splitEntriesInFlight.insert(id)
+        onSplitEntryTargetLaidOut?()
+    }
+
+    func splitEntrySlideStarted() {
+        onSplitEntrySlideStarted?()
+    }
+
+    func splitEntryHoldEnded(_ id: UUID) {
+        guard splitEntriesInFlight.remove(id) != nil, splitEntriesInFlight.isEmpty else { return }
+        onSplitEntrySettled?()
+    }
+
     /// During drop, SwiftUI may keep the source tab view alive briefly (default removal animation)
     /// even after we've updated the model. Hide it explicitly so it disappears immediately.
     var dragHiddenSourceTabId: UUID?
@@ -193,7 +214,10 @@ final class SplitViewController {
                     // from an edge via animationOrigin, but the model should never represent a
                     // fully-collapsed pane (which can get stuck under view reparenting timing).
                     dividerPosition: 0.5,
-                    animationOrigin: .fromSecond  // New pane slides in from right/bottom
+                    // Keep the new pane on its own side and animate from that
+                    // edge. The renderer gives the divider a Natural landing,
+                    // so source, destination, and border settle together.
+                    animationOrigin: .fromSecond
                 )
 
                 // Focus the new pane
