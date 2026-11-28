@@ -578,11 +578,12 @@ extension Workspace: BonsplitDelegate {
         // avoids this extra survivor geometry/presentation pass. Close teardown
         // and focus cleanup above remain synchronous either way.
         if PaneTransitionAnimationSettings.isEnabled, let closeLanding {
-            // SwiftUI and the portal apply the survivor's final geometry on
-            // the next turn. Starting earlier would animate old → old.
+            // `scheduleTerminalGeometryReconcile()` above was enqueued first,
+            // so it has already applied the survivor's final geometry by this
+            // next-turn landing closure. Do not synchronize it a second time:
+            // a full-screen TUI can reflow for each synchronous resize.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let survivor = self.terminalPanel(for: closeLanding.panelId) else { return }
-                survivor.hostedView.reconcileGeometryNow()
                 survivor.hostedView.playNaturalCloseLanding(
                     from: closeLanding.oldFrame,
                     duration: PaneTransitionAnimationSettings.duration
