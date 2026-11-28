@@ -4,6 +4,16 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.296.2]
+
+### Changed
+
+- Keep relay worker-proof lifecycle validation deterministic while preserving the real leader path.
+- Natural split landing keeps terminal content stable during the slide.
+- Remove close survivor landing motion so a closing pane commits directly to final geometry.
+- Apply Pane Transition Animation settings consistently to close behavior.
+- Set the default pane card gap to 6 pt for new installs and Settings reset.
+
 ## [0.296.1]
 
 - Keep durable peer relay sessions alive across viewer detach and support empty remote sessions.
