@@ -297,6 +297,7 @@
 				F4000000A1B2C3D4E5F60718 /* GhosttyConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */; };
 				CRT00002 /* CardRingGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CRT00001 /* CardRingGeometryTests.swift */; };
 				PPO00002 /* PanePaddingConfigOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPO00001 /* PanePaddingConfigOrderTests.swift */; };
+			PATS0002A1B2C3D4E5F60718 /* PaneTransitionAnimationSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PATS0001A1B2C3D4E5F60718 /* PaneTransitionAnimationSettingsTests.swift */; };
 				CSI00002 /* CursorShellIntegrationOverrideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CSI00001 /* CursorShellIntegrationOverrideTests.swift */; };
 				TAT00002 /* TerminalAgentIconsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAT00001 /* TerminalAgentIconsTests.swift */; };
 				NLT00002 /* NotificationLapPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NLT00001 /* NotificationLapPolicyTests.swift */; };
@@ -721,6 +722,7 @@
 			F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyConfigTests.swift; sourceTree = "<group>"; };
 			CRT00001 /* CardRingGeometryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardRingGeometryTests.swift; sourceTree = "<group>"; };
 			PPO00001 /* PanePaddingConfigOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanePaddingConfigOrderTests.swift; sourceTree = "<group>"; };
+			PATS0001A1B2C3D4E5F60718 /* PaneTransitionAnimationSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneTransitionAnimationSettingsTests.swift; sourceTree = "<group>"; };
 			CSI00001 /* CursorShellIntegrationOverrideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorShellIntegrationOverrideTests.swift; sourceTree = "<group>"; };
 			TAT00001 /* TerminalAgentIconsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAgentIconsTests.swift; sourceTree = "<group>"; };
 			NLT00001 /* NotificationLapPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationLapPolicyTests.swift; sourceTree = "<group>"; };
@@ -1212,6 +1214,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */,
 				CRT00001 /* CardRingGeometryTests.swift */,
 				PPO00001 /* PanePaddingConfigOrderTests.swift */,
+				PATS0001A1B2C3D4E5F60718 /* PaneTransitionAnimationSettingsTests.swift */,
 				CSI00001 /* CursorShellIntegrationOverrideTests.swift */,
 				TAT00001 /* TerminalAgentIconsTests.swift */,
 				NLT00001 /* NotificationLapPolicyTests.swift */,
@@ -1721,6 +1724,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F4000000A1B2C3D4E5F60718 /* GhosttyConfigTests.swift in Sources */,
 				CRT00002 /* CardRingGeometryTests.swift in Sources */,
 				PPO00002 /* PanePaddingConfigOrderTests.swift in Sources */,
+				PATS0002A1B2C3D4E5F60718 /* PaneTransitionAnimationSettingsTests.swift in Sources */,
 				CSI00002 /* CursorShellIntegrationOverrideTests.swift in Sources */,
 				TAT00002 /* TerminalAgentIconsTests.swift in Sources */,
 				NLT00002 /* NotificationLapPolicyTests.swift in Sources */,

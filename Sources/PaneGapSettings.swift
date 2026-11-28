@@ -46,6 +46,23 @@ enum PaneTransitionAnimationSettings {
         clampedDuration(UserDefaults.standard.object(forKey: durationKey) as? Double ?? defaultDuration)
     }
 
+    /// A survivor that is still receiving PTY output is likely repainting a
+    /// TUI. Moving its presentation layer while the final-size terminal
+    /// reflows creates close-time long tails, so retain the final geometry and
+    /// skip only the optional landing in that brief busy window. `nil` means no
+    /// output has been observed and is treated as quiet.
+    static let closeLandingQuietThreshold: TimeInterval = 0.2
+
+    static func shouldPlayCloseLanding(
+        animationsEnabled: Bool,
+        reduceMotion: Bool,
+        outputQuietFor: TimeInterval?
+    ) -> Bool {
+        guard animationsEnabled, !reduceMotion else { return false }
+        guard let outputQuietFor else { return true }
+        return outputQuietFor >= closeLandingQuietThreshold
+    }
+
     /// Hidden escape hatch, not shown in Settings: `everyFrame` restores the
     /// per-frame terminal resize in case holding the size misbehaves somewhere
     /// it has not been tried, such as a mirrored remote workspace.

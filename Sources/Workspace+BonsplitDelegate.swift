@@ -577,13 +577,18 @@ extension Workspace: BonsplitDelegate {
         // in the same policy as split and zoom so disabling animations also
         // avoids this extra survivor geometry/presentation pass. Close teardown
         // and focus cleanup above remain synchronous either way.
-        if PaneTransitionAnimationSettings.isEnabled, let closeLanding {
+        if let closeLanding {
             // `scheduleTerminalGeometryReconcile()` above was enqueued first,
             // so it has already applied the survivor's final geometry by this
             // next-turn landing closure. Do not synchronize it a second time:
             // a full-screen TUI can reflow for each synchronous resize.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let survivor = self.terminalPanel(for: closeLanding.panelId) else { return }
+                guard PaneTransitionAnimationSettings.shouldPlayCloseLanding(
+                    animationsEnabled: PaneTransitionAnimationSettings.isEnabled,
+                    reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                    outputQuietFor: survivor.surface.ptyOutputQuietFor
+                ) else { return }
                 survivor.hostedView.playNaturalCloseLanding(
                     from: closeLanding.oldFrame,
                     duration: PaneTransitionAnimationSettings.duration
