@@ -2886,8 +2886,16 @@ static func focusLog(_ message: String) {
 	    private var lastScrollEventTime: CFTimeInterval = 0
     private var visibleInUI: Bool = true
     private var pendingSurfaceSize: CGSize?
+    /// AppKit may call layout several times while a divider moves within the
+    /// same backing-pixel geometry. The terminal grid dedupes its own resize;
+    /// keep the Metal layer path equally quiet without scheduling work.
+    private var lastAppliedDrawablePixelSize: CGSize?
+    private var lastAppliedLayerScale: CGFloat = 0
 #if DEBUG
     private var lastSizeSkipSignature: String?
+    private var debugSurfaceSizeLayoutCalls: UInt64 = 0
+    private var debugDrawableWriteCandidates: UInt64 = 0
+    private var debugDrawableWrites: UInt64 = 0
 #endif
 
     private var hasUsableFocusGeometry: Bool {
@@ -3141,6 +3149,9 @@ func updateOcclusionState() {
     }
 
     private func updateSurfaceSize(size: CGSize? = nil) {
+#if DEBUG
+        debugSurfaceSizeLayoutCalls &+= 1
+#endif
         guard let terminalSurface = terminalSurface else { return }
         let size = resolvedSurfaceSize(preferred: size)
         guard size.width > 0 && size.height > 0 else {
@@ -3207,14 +3218,27 @@ func updateOcclusionState() {
             height: (max(0, backingSize.height)).rounded(.toNearestOrAwayFromZero)
         )
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.contentsScale = layerScale
-        layer?.masksToBounds = true
-        if let metalLayer = layer as? CAMetalLayer {
-            metalLayer.drawableSize = drawablePixelSize
+#if DEBUG
+        debugDrawableWriteCandidates &+= 1
+#endif
+
+        let drawableChanged = lastAppliedDrawablePixelSize != drawablePixelSize
+            || abs(layerScale - lastAppliedLayerScale) > 0.000_001
+        if drawableChanged {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.contentsScale = layerScale
+            layer?.masksToBounds = true
+            if let metalLayer = layer as? CAMetalLayer {
+                metalLayer.drawableSize = drawablePixelSize
+            }
+            CATransaction.commit()
+            lastAppliedDrawablePixelSize = drawablePixelSize
+            lastAppliedLayerScale = layerScale
+#if DEBUG
+            debugDrawableWrites &+= 1
+#endif
         }
-        CATransaction.commit()
 
         terminalSurface.updateSize(
             width: size.width,
@@ -3235,6 +3259,12 @@ func pushTargetSurfaceSize(_ size: CGSize) {
     func forceRefreshSurface() {
         updateSurfaceSize()
     }
+
+#if DEBUG
+    func debugResizeWriteStats() -> (layoutCalls: UInt64, drawableCandidates: UInt64, drawableWrites: UInt64) {
+        (debugSurfaceSizeLayoutCalls, debugDrawableWriteCandidates, debugDrawableWrites)
+    }
+#endif
 
 
     func expectedPixelSize(for pointsSize: CGSize) -> CGSize {
