@@ -101,6 +101,24 @@ extension TerminalController {
         return .ok(["mode": raw])
     }
 
+    /// Test-only theme selection. Writes in process so the same defaults
+    /// observer, override-file, and full Ghostty config reload path as the
+    /// Settings picker is exercised.
+    func v2DebugTerminalThemeSet(params: [String: Any]) -> V2CallResult {
+        guard let light = v2String(params, "light"),
+              let dark = v2String(params, "dark") else {
+            return .err(code: "invalid_params", message: "light and dark are required", data: nil)
+        }
+        let completed = v2MainExec(timeout: 2) {
+            UserDefaults.standard.set(light, forKey: TerminalSettingsOverride.themeLightKey)
+            UserDefaults.standard.set(dark, forKey: TerminalSettingsOverride.themeDarkKey)
+        }
+        guard completed else {
+            return .err(code: "timeout", message: "main thread did not answer", data: nil)
+        }
+        return .ok(["light": light, "dark": dark])
+    }
+
     func v2DebugDragSimulateFileDrop(params: [String: Any]) -> V2CallResult {
         guard let surfaceId = v2String(params, "surface_id"),
               let paths = v2String(params, "paths") else {

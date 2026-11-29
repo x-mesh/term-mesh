@@ -2363,6 +2363,9 @@ final class GhosttySurfaceScrollView: NSView {
         let isActive: Bool
         let desiredFocus: Bool
         let isFirstResponder: Bool
+        let resizeLayoutCalls: UInt64
+        let resizeDrawableCandidates: UInt64
+        let resizeDrawableWrites: UInt64
     }
 
     func debugRenderStats() -> DebugRenderStats {
@@ -2381,6 +2384,7 @@ final class GhosttySurfaceScrollView: NSView {
         let appIsActive = NSApp.isActive
         let fr = window?.firstResponder as? NSView
         let isFirstResponder = fr == surfaceView || (fr?.isDescendant(of: surfaceView) ?? false)
+        let resize = surfaceView.debugResizeWriteStats()
         return DebugRenderStats(
             drawCount: drawCount,
             lastDrawTime: lastDraw,
@@ -2396,7 +2400,10 @@ final class GhosttySurfaceScrollView: NSView {
             appIsActive: appIsActive,
             isActive: isActive,
             desiredFocus: surfaceView.desiredFocus,
-            isFirstResponder: isFirstResponder
+            isFirstResponder: isFirstResponder,
+            resizeLayoutCalls: resize.layoutCalls,
+            resizeDrawableCandidates: resize.drawableCandidates,
+            resizeDrawableWrites: resize.drawableWrites
         )
     }
 #endif

@@ -1580,6 +1580,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugWindowClick(params: params))
         case "debug.appearance.set":
             return v2Result(id: id, self.v2DebugAppearanceSet(params: params))
+        case "debug.terminal_theme.set":
+            return v2Result(id: id, self.v2DebugTerminalThemeSet(params: params))
         case "debug.drag.simulate_file_drop":
             return v2Result(id: id, self.v2DebugDragSimulateFileDrop(params: params))
         case "debug.drag.seed_pasteboard", "debug.drag_pasteboard.seed":
@@ -1834,6 +1836,7 @@ class TerminalController {
             "debug.window.screenshot",
             "debug.card_ring.status",
             "debug.appearance.set",
+            "debug.terminal_theme.set",
             "debug.drag.simulate_file_drop",
             "debug.drag.seed_pasteboard",
             "debug.drag.clear_pasteboard",

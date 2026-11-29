@@ -3528,6 +3528,9 @@ extension TerminalController {
         let isActive: Bool
         let desiredFocus: Bool
         let isFirstResponder: Bool
+        let resizeLayoutCalls: UInt64
+        let resizeDrawableCandidates: UInt64
+        let resizeDrawableWrites: UInt64
     }
 
     func renderStats(_ args: String) -> String {
@@ -3572,7 +3575,10 @@ extension TerminalController {
                 appIsActive: stats.appIsActive,
                 isActive: stats.isActive,
                 desiredFocus: stats.desiredFocus,
-                isFirstResponder: stats.isFirstResponder
+                isFirstResponder: stats.isFirstResponder,
+                resizeLayoutCalls: stats.resizeLayoutCalls,
+                resizeDrawableCandidates: stats.resizeDrawableCandidates,
+                resizeDrawableWrites: stats.resizeDrawableWrites
             )
 
             let encoder = JSONEncoder()
