@@ -16,6 +16,46 @@ import XCTest
 /// never written.
 final class TerminalOverrideIsolationTests: XCTestCase {
 
+    func test_settingsValueSources_preserveUnsetAndExplicitOverrideBoundaries() {
+        XCTAssertEqual(ghosttySettingSource(isSet: false), .ghosttyConfig)
+        XCTAssertEqual(ghosttySettingSource(isSet: true), .appOverride)
+        XCTAssertEqual(appSettingSource(isCustom: false), .automatic)
+        XCTAssertEqual(appSettingSource(isCustom: true), .appOverride)
+        XCTAssertEqual(terminalThemeSettingSource(theme: "", companion: ""), .ghosttyConfig)
+        XCTAssertEqual(terminalThemeSettingSource(theme: "Light", companion: ""), .appOverride)
+        XCTAssertEqual(terminalThemeSettingSource(theme: "", companion: "Dark"), .automatic)
+        XCTAssertEqual(terminalFallbackFontSettingSource(primary: "Primary", fallback: ""), .appOverride)
+        XCTAssertEqual(terminalFallbackFontSettingSource(primary: "Primary", fallback: "Fallback"), .appOverride)
+        XCTAssertEqual(fontSmoothingStrengthSettingSource(isEnabled: false), .ghosttyConfig)
+        XCTAssertEqual(fontSmoothingStrengthSettingSource(isEnabled: true), .appOverride)
+    }
+
+    func test_settingsVisibility_requiresTheOwningToggle() {
+        XCTAssertFalse(showsFontSmoothingStrength(isEnabled: false))
+        XCTAssertTrue(showsFontSmoothingStrength(isEnabled: true))
+        XCTAssertFalse(showsPaneTransitionDuration(isEnabled: false))
+        XCTAssertTrue(showsPaneTransitionDuration(isEnabled: true))
+    }
+
+    func test_scrollbackSummary_usesTerminalMegabytesAndUnlimitedSentinel() {
+        XCTAssertEqual(scrollbackSummary(for: -1), .ghosttyConfig)
+        XCTAssertEqual(scrollbackSummary(for: 0), .ghosttyConfig)
+        XCTAssertEqual(scrollbackSummary(for: 1_000_000), .megabytes(1))
+        XCTAssertEqual(scrollbackSummary(for: 10_000_000), .megabytes(10))
+        XCTAssertEqual(scrollbackSummary(for: Int.max), .unlimited)
+        XCTAssertTrue(scrollbackSummaryDetail(for: Int.max).contains(LanguageSettings.localized("Unlimited")))
+        XCTAssertFalse(scrollbackSummaryDetail(for: Int.max).contains(String(Int.max)))
+    }
+
+    func test_smoothingAndTransitionPresentationUseQualitativeLabels() {
+        XCTAssertEqual(fontSmoothingStrength(for: 0), .light)
+        XCTAssertEqual(fontSmoothingStrength(for: 128), .balanced)
+        XCTAssertEqual(fontSmoothingStrength(for: 255), .strong)
+        XCTAssertEqual(paneTransitionSpeed(for: 0.2), .fast)
+        XCTAssertEqual(paneTransitionSpeed(for: 0.32), .standard)
+        XCTAssertEqual(paneTransitionSpeed(for: 0.6), .slow)
+    }
+
     func test_fontFamilySearch_matchesCaseInsensitively() {
         let fonts = ["JetBrains Mono", "Menlo", "SF Mono"]
 
