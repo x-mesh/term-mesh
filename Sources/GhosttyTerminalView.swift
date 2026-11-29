@@ -2888,7 +2888,10 @@ static func focusLog(_ message: String) {
     private var pendingSurfaceSize: CGSize?
     /// AppKit may call layout several times while a divider moves within the
     /// same backing-pixel geometry. The terminal grid dedupes its own resize;
-    /// keep the Metal layer path equally quiet without scheduling work.
+    /// keep the backing-layer path equally quiet without scheduling work.
+    /// The layer identity is part of the cache because portal reattachment can
+    /// replace the view's layer while its size stays the same.
+    private var lastAppliedBackingLayer: ObjectIdentifier?
     private var lastAppliedDrawablePixelSize: CGSize?
     private var lastAppliedLayerScale: CGFloat = 0
 #if DEBUG
@@ -3222,17 +3225,33 @@ func updateOcclusionState() {
         debugDrawableWriteCandidates &+= 1
 #endif
 
-        let drawableChanged = lastAppliedDrawablePixelSize != drawablePixelSize
+        guard let layer else {
+            terminalSurface.updateSize(
+                width: size.width,
+                height: size.height,
+                xScale: xScale,
+                yScale: yScale,
+                layerScale: layerScale,
+                backingSize: backingSize
+            )
+            return
+        }
+
+        let layerIdentity = ObjectIdentifier(layer)
+        let backingLayerChanged = lastAppliedBackingLayer != layerIdentity
+        let drawableChanged = backingLayerChanged
+            || lastAppliedDrawablePixelSize != drawablePixelSize
             || abs(layerScale - lastAppliedLayerScale) > 0.000_001
         if drawableChanged {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer?.contentsScale = layerScale
-            layer?.masksToBounds = true
+            layer.contentsScale = layerScale
+            layer.masksToBounds = true
             if let metalLayer = layer as? CAMetalLayer {
                 metalLayer.drawableSize = drawablePixelSize
             }
             CATransaction.commit()
+            lastAppliedBackingLayer = layerIdentity
             lastAppliedDrawablePixelSize = drawablePixelSize
             lastAppliedLayerScale = layerScale
 #if DEBUG
