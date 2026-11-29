@@ -2,6 +2,136 @@ import AppKit
 import SwiftUI
 import PeerProto
 
+enum SettingsValueSource: String, Equatable {
+    case ghosttyConfig = "Ghostty config"
+    case automatic = "Automatic"
+    case appOverride = "App override"
+}
+
+func ghosttySettingSource(isSet: Bool) -> SettingsValueSource {
+    isSet ? .appOverride : .ghosttyConfig
+}
+
+func appSettingSource(isCustom: Bool) -> SettingsValueSource {
+    isCustom ? .appOverride : .automatic
+}
+
+func terminalThemeSettingSource(theme: String, companion: String) -> SettingsValueSource {
+    guard theme.isEmpty else { return .appOverride }
+    return companion.isEmpty ? .ghosttyConfig : .automatic
+}
+
+func terminalFallbackFontSettingSource(primary: String, fallback: String) -> SettingsValueSource {
+    guard !primary.isEmpty else { return .ghosttyConfig }
+    return .appOverride
+}
+
+func fontSmoothingStrengthSettingSource(isEnabled: Bool) -> SettingsValueSource {
+    isEnabled ? .appOverride : .ghosttyConfig
+}
+
+func terminalThemeSettingDetail(theme: String, companion: String, companionLabel: String) -> String? {
+    guard theme.isEmpty, !companion.isEmpty else { return nil }
+    return String(
+        format: LanguageSettings.localized("Uses %@"),
+        locale: LanguageSettings.currentLocale(),
+        LanguageSettings.localized(companionLabel)
+    )
+}
+
+func showsFontSmoothingStrength(isEnabled: Bool) -> Bool {
+    isEnabled
+}
+
+func showsPaneTransitionDuration(isEnabled: Bool) -> Bool {
+    isEnabled
+}
+
+enum ScrollbackSummary: Equatable {
+    case ghosttyConfig
+    case megabytes(Int)
+    case unlimited
+}
+
+func scrollbackSummary(for bytes: Int) -> ScrollbackSummary {
+    switch bytes {
+    case ...0: return .ghosttyConfig
+    case Int.max: return .unlimited
+    default: return .megabytes(bytes / 1_000_000)
+    }
+}
+
+func scrollbackSummaryDetail(for bytes: Int) -> String {
+    let scope = LanguageSettings.localized("New terminals only.")
+    switch scrollbackSummary(for: bytes) {
+    case .ghosttyConfig:
+        return scope
+    case .megabytes(let megabytes):
+        let perTerminal = String(
+            format: LanguageSettings.localized("%lld MB per terminal"),
+            locale: LanguageSettings.currentLocale(),
+            megabytes
+        )
+        return perTerminal + " · " + scope
+    case .unlimited:
+        return LanguageSettings.localized("Unlimited") + " · " + scope
+    }
+}
+
+func settingsStatusSubtitle(_ source: SettingsValueSource, detail: String? = nil) -> String {
+    let status = LanguageSettings.localized(source.rawValue)
+    guard let detail else { return status }
+    return "\(status) · \(detail)"
+}
+
+func scrollbackSubtitle(for bytes: Int) -> String {
+    switch scrollbackSummary(for: bytes) {
+    case .ghosttyConfig:
+        return settingsStatusSubtitle(.ghosttyConfig, detail: scrollbackSummaryDetail(for: bytes))
+    case .megabytes:
+        return settingsStatusSubtitle(.appOverride, detail: scrollbackSummaryDetail(for: bytes))
+    case .unlimited:
+        return settingsStatusSubtitle(.appOverride, detail: scrollbackSummaryDetail(for: bytes))
+    }
+}
+
+enum FontSmoothingStrength: String, Equatable {
+    case light = "Light"
+    case balanced = "Balanced"
+    case strong = "Strong"
+}
+
+func fontSmoothingStrength(for value: Int) -> FontSmoothingStrength {
+    switch value {
+    case ..<85: return .light
+    case ..<170: return .balanced
+    default: return .strong
+    }
+}
+
+func fontSmoothingStrengthDetail(for value: Int) -> String {
+    "\(LanguageSettings.localized(fontSmoothingStrength(for: value).rawValue)) · \(value) / 255"
+}
+
+enum PaneTransitionSpeed: String, Equatable {
+    case fast = "Fast"
+    case standard = "Standard"
+    case slow = "Slow"
+}
+
+func paneTransitionSpeed(for duration: Double) -> PaneTransitionSpeed {
+    switch PaneTransitionAnimationSettings.clampedDuration(duration) {
+    case ...0.2: return .fast
+    case ...0.4: return .standard
+    default: return .slow
+    }
+}
+
+func paneTransitionSpeedDetail(for duration: Double) -> String {
+    let milliseconds = Int((PaneTransitionAnimationSettings.clampedDuration(duration) * 1000).rounded())
+    return "\(LanguageSettings.localized(paneTransitionSpeed(for: duration).rawValue)) · \(milliseconds) ms"
+}
+
 enum SettingsSection: String, CaseIterable, Identifiable {
     case app = "app"
     case terminal = "terminal"
@@ -84,7 +214,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var searchKeywords: [String] {
         switch self {
         case .app: return ["app", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
-        case .terminal: return ["terminal", "font", "size", "theme", "monospace", "family"]
+        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
         case .workspaceColors: return ["workspace", "color", "indicator", "palette", "custom"]
         case .automation: return ["automation", "socket", "claude", "port", "integration", "password"]
         case .agentTeams: return ["agent", "team", "leader", "model", "directory", "rendering", "interval", "refresh", "recycle", "auto", "delegation", "distribution", "worker", "participation", "canary", "shadow", "overlap"]
@@ -417,10 +547,7 @@ struct SettingsView: View {
     }
 
     private func sectionMatchesSearch(_ section: SettingsSection) -> Bool {
-        let q = normalizedSearchQuery
-        guard !q.isEmpty else { return true }
-        let keywords = section.searchKeywords
-        return keywords.contains { $0.lowercased().contains(q) }
+        matchesQuery(section.searchKeywords)
     }
 
     // MARK: - Body
@@ -606,7 +733,10 @@ struct SettingsView: View {
     private func panePaddingRow(_ title: String, value: Binding<Double>, defaultValue: Double) -> some View {
         SettingsCardRow(
             LocalizedStringKey(title),
-            verbatimSubtitle: "\(Int(PanePaddingSettings.clamped(value.wrappedValue))) px",
+            verbatimSubtitle: settingsStatusSubtitle(
+                appSettingSource(isCustom: value.wrappedValue != defaultValue),
+                detail: "\(Int(PanePaddingSettings.clamped(value.wrappedValue))) px"
+            ),
             controlWidth: pickerColumnWidth
         ) {
             HStack(spacing: 6) {
@@ -959,11 +1089,36 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var sectionTerminal: some View {
+        let showsFontFamily = settingsMatch("font", "family", "monospace", "terminal")
+        let showsFallbackFont = settingsMatch("font", "fallback", "korean", "japanese", "chinese", "cjk", "hangul", "terminal")
+        let showsFontSize = settingsMatch("font", "size", "terminal")
+        let showsFontSmoothing = settingsMatch("font", "smoothing", "thicken", "terminal")
+        let showsFontSettings = showsFontFamily || showsFallbackFont || showsFontSize || showsFontSmoothing
+        let showsLightTheme = settingsMatch("theme", "light", "terminal")
+        let showsDarkTheme = settingsMatch("theme", "dark", "terminal")
+        let showsCursorStyle = settingsMatch("cursor", "style", "block", "bar", "underline", "terminal")
+        let showsCursorColor = settingsMatch("cursor", "color", "terminal")
+        let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
+        let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
+        let showsDividerColor = settingsMatch("split", "divider", "color", "border", "separator", "terminal")
+        let showsSpacing = settingsMatch("pane", "gap", "spacing", "margin", "split", "terminal")
+        let showsPadding = settingsMatch("pane", "padding", "inset", "margin", "terminal")
+        let showsMotion = settingsMatch(
+            "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
+        )
+        let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
+        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsScrollback
+        let showsPaneSettings = showsOpacity || showsDividerColor || showsSpacing || showsPadding || showsMotion
+
+        if showsTerminalAppearance {
         SettingsCard {
-            if settingsMatch("font", "family", "monospace", "terminal") {
+            if !isSearching && showsFontSettings {
+                SettingsSectionHeader(title: "Font")
+            }
+            if showsFontFamily {
                 SettingsCardRow(
                     "Font Family",
-                    subtitle: terminalFontFamily.isEmpty ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(ghosttySettingSource(isSet: !terminalFontFamily.isEmpty)),
                     controlWidth: pickerColumnWidth
                 ) {
                     let fonts = MonospaceFontList.list()
@@ -977,14 +1132,24 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("font", "fallback", "korean", "japanese", "chinese", "cjk", "hangul", "terminal") {
-                SettingsCardDivider()
+            if showsFallbackFont {
+                if showsFontFamily {
+                    SettingsCardDivider()
+                }
 
                 SettingsCardRow(
                     "Fallback Font",
-                    subtitle: terminalFontFamily.isEmpty
-                        ? "Select a primary font first"
-                        : "Draws characters the primary font lacks (Korean, Japanese, Chinese, etc.)",
+                    verbatimSubtitle: terminalFontFamily.isEmpty
+                        ? LanguageSettings.localized("Select a primary font first")
+                        : settingsStatusSubtitle(
+                            terminalFallbackFontSettingSource(
+                                primary: terminalFontFamily,
+                                fallback: terminalFallbackFontFamily
+                            ),
+                            detail: terminalFallbackFontFamily.isEmpty
+                                ? LanguageSettings.localized("None")
+                                : LanguageSettings.localized("Draws characters the primary font lacks (Korean, Japanese, Chinese, etc.)")
+                        ),
                     controlWidth: pickerColumnWidth
                 ) {
                     let fonts = MonospaceFontList.list()
@@ -1004,12 +1169,14 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("font", "size", "terminal") {
-                SettingsCardDivider()
+            if showsFontSize {
+                if showsFontFamily || showsFallbackFont {
+                    SettingsCardDivider()
+                }
 
                 SettingsCardRow(
                     "Font Size",
-                    subtitle: terminalFontSize == 0 ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(ghosttySettingSource(isSet: terminalFontSize > 0)),
                     controlWidth: pickerColumnWidth
                 ) {
                     HStack(spacing: 6) {
@@ -1038,12 +1205,19 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("font", "smoothing", "thicken", "terminal") {
-                SettingsCardDivider()
+            if showsFontSmoothing {
+                if showsFontFamily || showsFallbackFont || showsFontSize {
+                    SettingsCardDivider()
+                }
 
                 SettingsCardRow(
                     "Font Smoothing",
-                    subtitle: "Thickens text to match the macOS system rendering style.",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        ghosttySettingSource(
+                            isSet: UserDefaults.standard.object(forKey: TerminalSettingsOverride.fontSmoothingKey) != nil
+                        ),
+                        detail: LanguageSettings.localized("Thickens text to match the macOS system rendering style.")
+                    ),
                     controlWidth: pickerColumnWidth
                 ) {
                     HStack(spacing: 6) {
@@ -1063,43 +1237,58 @@ struct SettingsView: View {
                     }
                 }
 
-                SettingsCardDivider()
+                if showsFontSmoothingStrength(isEnabled: terminalFontSmoothing) {
+                    SettingsCardDivider()
 
-                SettingsCardRow(
-                    "Smoothing Strength",
-                    verbatimSubtitle: terminalFontSmoothing ? "\(terminalFontSmoothingStrength) / 255" : "Enable font smoothing first",
-                    controlWidth: pickerColumnWidth
-                ) {
-                    HStack(spacing: 6) {
-                        Slider(value: Binding(
-                            get: { Double(terminalFontSmoothingStrengthDraft) },
-                            set: { terminalFontSmoothingStrengthDraft = Int($0) }
-                        ), in: 0...255, step: 1, onEditingChanged: { editing in
-                            guard !editing else { return }
-                            terminalFontSmoothingStrength = terminalFontSmoothingStrengthDraft
-                        })
-                        .disabled(!terminalFontSmoothing)
-                        .onAppear {
-                            terminalFontSmoothingStrengthDraft = terminalFontSmoothingStrength
-                        }
-                        .onChange(of: terminalFontSmoothingStrength) { value in
-                            terminalFontSmoothingStrengthDraft = value
-                        }
+                    SettingsCardRow(
+                        "Smoothing Strength",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            fontSmoothingStrengthSettingSource(isEnabled: terminalFontSmoothing),
+                            detail: fontSmoothingStrengthDetail(for: terminalFontSmoothingStrength)
+                        ),
+                        controlWidth: pickerColumnWidth
+                    ) {
+                        HStack(spacing: 6) {
+                            Slider(value: Binding(
+                                get: { Double(terminalFontSmoothingStrengthDraft) },
+                                set: { terminalFontSmoothingStrengthDraft = Int($0) }
+                            ), in: 0...255, step: 1, onEditingChanged: { editing in
+                                guard !editing else { return }
+                                terminalFontSmoothingStrength = terminalFontSmoothingStrengthDraft
+                            })
+                            .onAppear {
+                                terminalFontSmoothingStrengthDraft = terminalFontSmoothingStrength
+                            }
+                            .onChange(of: terminalFontSmoothingStrength) { value in
+                                terminalFontSmoothingStrengthDraft = value
+                            }
 
-                        Text("\(terminalFontSmoothingStrength)")
-                            .monospacedDigit()
-                            .frame(width: 28, alignment: .trailing)
-                            .foregroundStyle(terminalFontSmoothing ? .primary : .secondary)
+                            Text("\(terminalFontSmoothingStrength)")
+                                .monospacedDigit()
+                                .frame(width: 28, alignment: .trailing)
+                        }
                     }
                 }
             }
 
-            if settingsMatch("theme", "light", "terminal") {
-                SettingsCardDivider()
+            if showsLightTheme {
+                if showsFontSettings {
+                    SettingsCardDivider()
+                }
+                if !isSearching {
+                    SettingsSectionHeader(title: "Themes")
+                }
 
                 SettingsCardRow(
                     "Light Theme",
-                    subtitle: terminalThemeLight.isEmpty ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        terminalThemeSettingSource(theme: terminalThemeLight, companion: terminalThemeDark),
+                        detail: terminalThemeSettingDetail(
+                            theme: terminalThemeLight,
+                            companion: terminalThemeDark,
+                            companionLabel: "Dark Theme"
+                        )
+                    ),
                     controlWidth: pickerColumnWidth
                 ) {
                     Picker("", selection: $terminalThemeLight) {
@@ -1114,12 +1303,26 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("theme", "dark", "terminal") {
-                SettingsCardDivider()
+            if showsDarkTheme {
+                if showsLightTheme {
+                    SettingsCardDivider()
+                } else if showsFontSettings {
+                    SettingsCardDivider()
+                }
+                if !isSearching && !showsLightTheme {
+                    SettingsSectionHeader(title: "Themes")
+                }
 
                 SettingsCardRow(
                     "Dark Theme",
-                    subtitle: terminalThemeDark.isEmpty ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        terminalThemeSettingSource(theme: terminalThemeDark, companion: terminalThemeLight),
+                        detail: terminalThemeSettingDetail(
+                            theme: terminalThemeDark,
+                            companion: terminalThemeLight,
+                            companionLabel: "Light Theme"
+                        )
+                    ),
                     controlWidth: pickerColumnWidth
                 ) {
                     Picker("", selection: $terminalThemeDark) {
@@ -1134,14 +1337,19 @@ struct SettingsView: View {
                 }
             }
         }
+        }
 
+        if showsTerminalBehavior {
         SettingsCard {
             // Background Opacity: requires CAMetalLayer.isOpaque=false in ghostty — deferred
+            if !isSearching && (showsCursorStyle || showsCursorColor) {
+                SettingsSectionHeader(title: "Cursor")
+            }
 
-            if settingsMatch("cursor", "style", "block", "bar", "underline", "terminal") {
+            if showsCursorStyle {
                 SettingsCardRow(
                     "Cursor Style",
-                    subtitle: terminalCursorStyle.isEmpty ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(ghosttySettingSource(isSet: !terminalCursorStyle.isEmpty)),
                     controlWidth: pickerColumnWidth
                 ) {
                     Picker("", selection: $terminalCursorStyle) {
@@ -1156,12 +1364,14 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("cursor", "color", "terminal") {
-                SettingsCardDivider()
+            if showsCursorColor {
+                if showsCursorStyle {
+                    SettingsCardDivider()
+                }
 
                 SettingsCardRow(
                     "Cursor Color",
-                    subtitle: terminalCursorColor.isEmpty ? "Using ghostty config value" : nil,
+                    verbatimSubtitle: settingsStatusSubtitle(ghosttySettingSource(isSet: !terminalCursorColor.isEmpty)),
                     controlWidth: pickerColumnWidth
                 ) {
                     HStack(spacing: 6) {
@@ -1185,147 +1395,17 @@ struct SettingsView: View {
                 }
             }
 
-            if settingsMatch("unfocused", "split", "opacity", "dim", "terminal") {
-                SettingsCardDivider()
-
-                SettingsCardRow(
-                    "Unfocused Split Opacity",
-                    verbatimSubtitle: terminalUnfocusedOpacity < 0
-                        ? LanguageSettings.localized("Using ghostty config value")
-                        : "\(Int(terminalUnfocusedOpacity * 100))%",
-                    controlWidth: pickerColumnWidth
-                ) {
-                    HStack(spacing: 6) {
-                        Slider(
-                            value: Binding(
-                                get: { terminalUnfocusedOpacity < 0 ? 0.7 : terminalUnfocusedOpacity },
-                                set: { terminalUnfocusedOpacity = $0 }
-                            ),
-                            in: 0...1,
-                            step: 0.05
-                        )
-                        if terminalUnfocusedOpacity >= 0 {
-                            Button("Reset") { terminalUnfocusedOpacity = -1 }
-                                .buttonStyle(.borderless)
-                                .foregroundColor(.accentColor)
-                                .font(.caption)
-                        }
-                    }
+            if showsScrollback {
+                if showsCursorStyle || showsCursorColor {
+                    SettingsCardDivider()
                 }
-            }
-
-            if settingsMatch("pane", "gap", "spacing", "margin", "split", "sidebar", "card") {
-                SettingsCardDivider()
-
-                SettingsCardRow(
-                    "Pane Spacing",
-                    verbatimSubtitle: "\(Int(PaneGapSettings.clamped(paneCardGap))) px",
-                    controlWidth: pickerColumnWidth
-                ) {
-                    HStack(spacing: 6) {
-                        Slider(value: $paneCardGap, in: PaneGapSettings.range, step: 1)
-                        if paneCardGap != PaneGapSettings.defaultValue {
-                            Button("Reset") { paneCardGap = PaneGapSettings.defaultValue }
-                                .buttonStyle(.borderless)
-                                .foregroundColor(.accentColor)
-                                .font(.caption)
-                        }
-                    }
-                }
-            }
-
-            if settingsMatch("pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed") {
-                SettingsCardDivider()
-
-                SettingsCardRow(
-                    "Pane Transition Animation",
-                    subtitle: "Slide panes when splitting or zooming, and briefly glow the pane that gets focus."
-                ) {
-                    Toggle("", isOn: $paneTransitionAnimations)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+                if !isSearching {
+                    SettingsSectionHeader(title: "History")
                 }
 
-                SettingsCardDivider()
-
                 SettingsCardRow(
-                    "Pane Transition Duration",
-                    verbatimSubtitle: "\(Int((PaneTransitionAnimationSettings.clampedDuration(paneTransitionAnimationDuration) * 1000).rounded())) ms",
-                    controlWidth: pickerColumnWidth
-                ) {
-                    HStack(spacing: 6) {
-                        Slider(
-                            value: $paneTransitionAnimationDuration,
-                            in: PaneTransitionAnimationSettings.durationRange,
-                            step: 0.05
-                        )
-                        if paneTransitionAnimationDuration != PaneTransitionAnimationSettings.defaultDuration {
-                            Button("Reset") {
-                                paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundColor(.accentColor)
-                            .font(.caption)
-                        }
-                    }
-                }
-                .disabled(!paneTransitionAnimations)
-            }
-
-            if settingsMatch("pane", "padding", "inset", "margin", "terminal") {
-                SettingsCardDivider()
-
-                panePaddingRow("Pane Padding (Sides)", value: $panePaddingX, defaultValue: PanePaddingSettings.defaultHorizontal)
-                SettingsCardDivider()
-                panePaddingRow("Pane Padding (Top)", value: $panePaddingTop, defaultValue: PanePaddingSettings.defaultTop)
-                SettingsCardDivider()
-                panePaddingRow("Pane Padding (Bottom)", value: $panePaddingBottom, defaultValue: PanePaddingSettings.defaultBottom)
-            }
-
-            if settingsMatch("split", "divider", "color", "border", "separator", "terminal") {
-                SettingsCardDivider()
-
-                SettingsCardRow(
-                    "Split Divider Color",
-                    subtitle: terminalDividerColor.isEmpty ? "Using ghostty config value" : nil,
-                    controlWidth: pickerColumnWidth
-                ) {
-                    HStack(spacing: 6) {
-                        ColorPicker(
-                            "",
-                            selection: Binding(
-                                get: {
-                                    if terminalDividerColor.isEmpty { return .gray }
-                                    return Color(nsColor: NSColor(hex: terminalDividerColor) ?? .gray)
-                                },
-                                set: { newValue in
-                                    terminalDividerColor = NSColor(newValue).hexString()
-                                }
-                            ),
-                            supportsOpacity: false
-                        )
-                        .labelsHidden()
-                        if !terminalDividerColor.isEmpty {
-                            Button("Reset") { terminalDividerColor = "" }
-                                .buttonStyle(.borderless)
-                                .foregroundColor(.accentColor)
-                                .font(.caption)
-                        }
-                    }
-                }
-            }
-
-            if settingsMatch("scrollback", "limit", "history", "buffer", "terminal") {
-                SettingsCardDivider()
-
-                SettingsCardRow(
-                    "Scrollback Limit",
-                    verbatimSubtitle: terminalScrollback == 0
-                        ? LanguageSettings.localized("Using ghostty config value")
-                        : String(
-                            format: LanguageSettings.localized("%@ bytes"),
-                            terminalScrollback.formatted()
-                          ),
+                    "Scrollback",
+                    verbatimSubtitle: scrollbackSubtitle(for: terminalScrollback),
                     controlWidth: pickerColumnWidth
                 ) {
                     Picker("", selection: $terminalScrollback) {
@@ -1342,8 +1422,180 @@ struct SettingsView: View {
                 }
             }
         }
+        }
 
-        SettingsCardNote("These settings override your ghostty config file. Select \"Default\" or \"Reset\" to use the config file value.")
+        if showsPaneSettings {
+            SettingsCard {
+                if showsOpacity {
+                    if !isSearching {
+                        SettingsSectionHeader(title: "Focus")
+                    }
+                    SettingsCardRow(
+                        "Dim Inactive Panes",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            ghosttySettingSource(isSet: terminalUnfocusedOpacity >= 0),
+                            detail: terminalUnfocusedOpacity >= 0 ? "\(Int(terminalUnfocusedOpacity * 100))%" : nil
+                        ),
+                        controlWidth: pickerColumnWidth
+                    ) {
+                        HStack(spacing: 6) {
+                            Slider(
+                                value: Binding(
+                                    get: { terminalUnfocusedOpacity < 0 ? 0.7 : terminalUnfocusedOpacity },
+                                    set: { terminalUnfocusedOpacity = $0 }
+                                ),
+                                in: 0...1,
+                                step: 0.05
+                            )
+                            if terminalUnfocusedOpacity >= 0 {
+                                Button("Reset") { terminalUnfocusedOpacity = -1 }
+                                    .buttonStyle(.borderless)
+                                    .foregroundColor(.accentColor)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+
+                if showsDividerColor {
+                    if showsOpacity {
+                        SettingsCardDivider()
+                    } else if !isSearching {
+                        SettingsSectionHeader(title: "Focus")
+                    }
+
+                    SettingsCardRow(
+                        "Split Divider Color",
+                        verbatimSubtitle: settingsStatusSubtitle(ghosttySettingSource(isSet: !terminalDividerColor.isEmpty)),
+                        controlWidth: pickerColumnWidth
+                    ) {
+                        HStack(spacing: 6) {
+                            ColorPicker(
+                                "",
+                                selection: Binding(
+                                    get: {
+                                        if terminalDividerColor.isEmpty { return .gray }
+                                        return Color(nsColor: NSColor(hex: terminalDividerColor) ?? .gray)
+                                    },
+                                    set: { newValue in
+                                        terminalDividerColor = NSColor(newValue).hexString()
+                                    }
+                                ),
+                                supportsOpacity: false
+                            )
+                            .labelsHidden()
+                            if !terminalDividerColor.isEmpty {
+                                Button("Reset") { terminalDividerColor = "" }
+                                    .buttonStyle(.borderless)
+                                    .foregroundColor(.accentColor)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+
+                if showsSpacing {
+                    if showsOpacity || showsDividerColor {
+                        SettingsCardDivider()
+                    }
+                    if !isSearching {
+                        SettingsSectionHeader(title: "Layout")
+                    }
+
+                    SettingsCardRow(
+                        "Pane Spacing",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            appSettingSource(isCustom: paneCardGap != PaneGapSettings.defaultValue),
+                            detail: "\(Int(PaneGapSettings.clamped(paneCardGap))) px"
+                        ),
+                        controlWidth: pickerColumnWidth
+                    ) {
+                        HStack(spacing: 6) {
+                            Slider(value: $paneCardGap, in: PaneGapSettings.range, step: 1)
+                            if paneCardGap != PaneGapSettings.defaultValue {
+                                Button("Reset") { paneCardGap = PaneGapSettings.defaultValue }
+                                    .buttonStyle(.borderless)
+                                    .foregroundColor(.accentColor)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+
+                if showsPadding {
+                    if showsSpacing {
+                        SettingsCardDivider()
+                    } else {
+                        if showsOpacity || showsDividerColor {
+                            SettingsCardDivider()
+                        }
+                        if !isSearching {
+                            SettingsSectionHeader(title: "Layout")
+                        }
+                    }
+
+                    panePaddingRow("Pane Padding (Sides)", value: $panePaddingX, defaultValue: PanePaddingSettings.defaultHorizontal)
+                    SettingsCardDivider()
+                    panePaddingRow("Pane Padding (Top)", value: $panePaddingTop, defaultValue: PanePaddingSettings.defaultTop)
+                    SettingsCardDivider()
+                    panePaddingRow("Pane Padding (Bottom)", value: $panePaddingBottom, defaultValue: PanePaddingSettings.defaultBottom)
+                }
+
+                if showsMotion {
+                    if showsOpacity || showsDividerColor || showsSpacing || showsPadding {
+                        SettingsCardDivider()
+                    }
+                    if !isSearching {
+                        SettingsSectionHeader(title: "Motion")
+                    }
+
+                    SettingsCardRow(
+                        "Animate Pane Changes",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            appSettingSource(isCustom: paneTransitionAnimations != PaneTransitionAnimationSettings.defaultValue),
+                            detail: LanguageSettings.localized("Slide panes when splitting or zooming, and briefly glow the pane that gets focus.")
+                        )
+                    ) {
+                        Toggle("", isOn: $paneTransitionAnimations)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+
+                    if showsPaneTransitionDuration(isEnabled: paneTransitionAnimations) {
+                        SettingsCardDivider()
+
+                        SettingsCardRow(
+                            "Transition Speed",
+                            verbatimSubtitle: settingsStatusSubtitle(
+                                appSettingSource(isCustom: paneTransitionAnimationDuration != PaneTransitionAnimationSettings.defaultDuration),
+                                detail: paneTransitionSpeedDetail(for: paneTransitionAnimationDuration)
+                            ),
+                            controlWidth: pickerColumnWidth
+                        ) {
+                            HStack(spacing: 6) {
+                                Slider(
+                                    value: $paneTransitionAnimationDuration,
+                                    in: PaneTransitionAnimationSettings.durationRange,
+                                    step: 0.05
+                                )
+                                if paneTransitionAnimationDuration != PaneTransitionAnimationSettings.defaultDuration {
+                                    Button("Reset") {
+                                        paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .foregroundColor(.accentColor)
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if showsTerminalAppearance || showsTerminalBehavior {
+            SettingsCardNote("These settings override your ghostty config file. Select \"Default\" or \"Reset\" to use the config file value.")
+        }
     }
 
     // MARK: - Section: Workspace Colors
@@ -3434,10 +3686,13 @@ private struct SettingsSectionHeader: View {
 
     var body: some View {
         Text(LocalizedStringKey(title))
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 11, weight: .semibold))
             .foregroundColor(.secondary)
-            .padding(.leading, 2)
-            .padding(.bottom, -2)
+            .textCase(.uppercase)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

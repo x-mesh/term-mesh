@@ -402,6 +402,13 @@ final class LanguageSettingsTests: XCTestCase {
         XCTAssertTrue(notifications.contains("notifications"), "expected 'notifications' among \(notifications)")
     }
 
+    func testKoreanTerminalQueriesMapToTheirSectionKeywords() {
+        let ko = Locale(identifier: "ko")
+
+        XCTAssertTrue(SettingsSearchIndex.englishTerms(matching: "포커스", locale: ko).contains("focus"))
+        XCTAssertTrue(SettingsSearchIndex.englishTerms(matching: "기록", locale: ko).contains("history"))
+    }
+
     func testQueryWithNoTranslationYieldsNoTerms() {
         XCTAssertTrue(
             SettingsSearchIndex.englishTerms(
@@ -732,6 +739,43 @@ final class PeerRelayWorkspaceShortcutActionTests: XCTestCase {
 }
 
 final class TermMeshWebViewKeyEquivalentTests: XCTestCase {
+    func testGeneralSettingsSections_keepTerminalBetweenAppAndWorkspaceColors() {
+        let general = SettingsSection.allCases.filter { $0.category == .general }
+        XCTAssertEqual(general, [.app, .terminal, .workspaceColors])
+    }
+
+    func testSettingsSearchKeywords_coverTerminalControls() {
+        let terminalKeywords = Set(SettingsSection.terminal.searchKeywords)
+        XCTAssertTrue([
+            "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor",
+            "scrollback", "history", "buffer", "monospace", "family", "pane", "split",
+            "divider", "opacity", "focus", "spacing", "gap", "padding", "inset", "animation",
+            "transition", "motion", "duration", "speed",
+        ].allSatisfy(terminalKeywords.contains))
+    }
+
+    func testSettingsKoreanCatalogIncludesTerminalRefinementCopy() {
+        let ko = Locale(identifier: "ko")
+        let keys = [
+            "Terminal", "Font Smoothing", "Smoothing Strength",
+            "Thickens text to match the macOS system rendering style.",
+            "Dim Inactive Panes", "Animate Pane Changes", "Transition Speed",
+            "Scrollback", "New terminals only.",
+            "Ghostty config", "Automatic", "App override", "Focus",
+            "Layout", "Motion", "Font", "Themes", "Cursor",
+            "History", "Uses %@", "Light", "Balanced", "Strong",
+            "Fast", "Standard", "Slow", "%lld MB per terminal"
+        ]
+
+        for key in keys {
+            let value = String(localized: String.LocalizationValue(key), bundle: .main, locale: ko)
+            XCTAssertNotEqual(value, key, "no ko catalog entry for \(key)")
+            if key.contains("%lld") {
+                XCTAssertTrue(value.contains("%lld"), "translation dropped format specifier: \(value)")
+            }
+        }
+    }
+
     func testIMEMessageRoutingRequiresCorrelatedReplies() {
         let one = GhosttySurfaceScrollView.imeCorrelatedRoutingHint(
             mention: "reviewer", targetCount: 1, isPing: false
