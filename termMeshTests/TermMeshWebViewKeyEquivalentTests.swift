@@ -750,7 +750,7 @@ final class TermMeshWebViewKeyEquivalentTests: XCTestCase {
             "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor",
             "scrollback", "history", "buffer", "monospace", "family", "pane", "split",
             "divider", "opacity", "focus", "spacing", "gap", "padding", "inset", "animation",
-            "transition", "motion", "duration",
+            "transition", "motion", "duration", "speed",
         ].allSatisfy(terminalKeywords.contains))
     }
 
