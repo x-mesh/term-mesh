@@ -113,6 +113,24 @@ def _assert_routed_to_surface(c: termmesh, expected_surface_id: str, panel_id: s
     )
 
 
+def _theme_reload_preserves_selected_terminal_input(c: termmesh, panel_id: str) -> None:
+    try:
+        c._call("debug.terminal_theme.set", {"light": "Catppuccin Latte"})
+    except termmeshError as exc:
+        if exc.code != "invalid_params":
+            raise
+    else:
+        raise termmeshError("theme debug endpoint accepted a missing dark theme")
+
+    c._call(
+        "debug.terminal_theme.set",
+        {"light": "Catppuccin Latte", "dark": "Catppuccin Mocha"},
+    )
+    time.sleep(0.35)
+    _wait_for_terminal_focus(c, panel_id, timeout_s=4.0)
+    _assert_routed_to_surface(c, panel_id, panel_id)
+
+
 def main() -> int:
     with termmesh(SOCKET_PATH) as c:
         # Isolate from any user workspace state.
@@ -146,6 +164,7 @@ def main() -> int:
 
         _focus_and_wait(c, right_id, total_timeout_s=8.0)
         _assert_routed_to_surface(c, right_id, right_id)
+        _theme_reload_preserves_selected_terminal_input(c, right_id)
 
         # Stress: repeated split/close should never leave focus on a detached/hidden terminal.
         for _ in range(10):
