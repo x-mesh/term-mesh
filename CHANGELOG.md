@@ -4,6 +4,16 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.297.0] - 2026-11-29
+
+### Changed
+
+- Settings › Terminal now groups font, themes, cursor, history, pane focus, layout and motion controls in one section. Pane spacing, padding, divider, inactive-pane dimming and transition controls no longer appear under a separate Workspace section.
+- Terminal values now say whether they come from the Ghostty config, automatic behavior or an app override. Scrollback is shown as per-terminal MB or Unlimited, and smoothing and transition controls use clearer labels and only show their detail control when enabled.
+- Terminal settings search now includes pane layout and motion terms, including Transition Speed.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.296.3]
 
 ### Fixed
