@@ -4,6 +4,13 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.296.3]
+
+### Fixed
+
+- Restore the selected terminal responder after a terminal theme change reloads Ghostty configuration.
+- Skip redundant terminal backing-layer state updates during pane resize when pixel geometry and scale are unchanged.
+
 ## [0.296.2]
 
 ### Changed
