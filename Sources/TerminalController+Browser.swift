@@ -979,39 +979,97 @@ extension TerminalController {
         }
     }
 
-    func v2BrowserWait(params: [String: Any]) -> V2CallResult {
-        let timeoutMs = max(1, v2Int(params, "timeout_ms") ?? 5_000)
-        let timeout = Double(timeoutMs) / 1000.0
+    /// A wait whose caller is already on the main thread can only poll in a
+    /// nested run loop there. That loop runs main-queue work but never
+    /// dispatches input events, so the app ignores every click and key for as
+    /// long as the wait lasts; the caller's timeout is therefore bounded.
+    nonisolated static let v2BrowserWaitTimeoutLimitMs = 30_000
 
-        return v2BrowserWithPanel(params: params) { _, ws, surfaceId, browserPanel in
-            let conditionScript: String = {
-                if let selector = v2BrowserSelector(params) {
-                    let literal = v2JSONLiteral(selector)
-                    return "document.querySelector(\(literal)) !== null"
-                }
-                if let urlContains = v2String(params, "url_contains") {
-                    let literal = v2JSONLiteral(urlContains)
-                    return "String(location.href || '').includes(\(literal))"
-                }
-                if let textContains = v2String(params, "text_contains") {
-                    let literal = v2JSONLiteral(textContains)
-                    return "(document.body && String(document.body.innerText || '').includes(\(literal)))"
-                }
-                if let loadState = v2String(params, "load_state") {
-                    let literal = v2JSONLiteral(loadState.lowercased())
-                    return "String(document.readyState || '').toLowerCase() === \(literal)"
-                }
-                if let fn = v2String(params, "function") {
-                    return "(() => { return !!(\(fn)); })()"
-                }
-                return "document.readyState === 'complete'"
-            }()
+    nonisolated static func v2BrowserWaitTimeoutMs(requested: Int?, default defaultMs: Int) -> Int {
+        min(max(1, requested ?? defaultMs), Self.v2BrowserWaitTimeoutLimitMs)
+    }
 
-            let ok = v2BrowserWaitForCondition(conditionScript, webView: browserPanel.webView, surfaceId: surfaceId, timeout: timeout)
-            if !ok {
-                return .err(code: "timeout", message: "Condition not met before timeout", data: ["timeout_ms": timeoutMs])
+    /// A wait polled from the socket thread leaves the app responsive, but it
+    /// still holds that client's connection and takes a browser-command turn
+    /// on every poll, so it is bounded too, far above any real page wait.
+    nonisolated static let v2BrowserOffMainWaitTimeoutLimitMs = 600_000
+
+    nonisolated static func v2BrowserOffMainWaitTimeoutMs(requested: Int?, default defaultMs: Int) -> Int {
+        min(max(1, requested ?? defaultMs), Self.v2BrowserOffMainWaitTimeoutLimitMs)
+    }
+
+    nonisolated static let v2BrowserWaitPollInterval: TimeInterval = 0.05
+
+    /// Polls a browser condition from the socket thread, hopping to the main
+    /// thread only for each check, so the app keeps taking input while a wait
+    /// is pending. Returns nil when the deadline passes without a result.
+    ///
+    /// The panel is resolved once: params without a `surface_id` name the
+    /// focused panel, and re-resolving them on every poll could switch panels
+    /// mid-wait. Each check first confirms that panel is still open, in any
+    /// window. `attempt` runs at least once, so a wait whose queue turn came
+    /// late still gets its check.
+    func v2BrowserPollOffMain(
+        params: [String: Any],
+        timeout: TimeInterval,
+        attempt: @escaping (_ workspace: Workspace, _ surfaceId: UUID, _ panel: BrowserPanel) -> V2CallResult?
+    ) -> V2CallResult? {
+        var target: (workspace: Workspace, surfaceId: UUID, panel: BrowserPanel)?
+        let resolved = v2BrowserWithPanel(params: params) { _, ws, surfaceId, browserPanel in
+            target = (ws, surfaceId, browserPanel)
+            return .ok([:])
+        }
+        guard let target else { return resolved }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            var outcome: V2CallResult?
+            v2BrowserMainSync {
+                let manager = AppDelegate.shared?.tabManagerFor(tabId: target.workspace.id)
+                guard target.workspace.browserPanel(for: target.surfaceId) === target.panel,
+                      manager?.tabs.contains(where: { $0 === target.workspace }) == true else {
+                    outcome = .err(
+                        code: "not_found",
+                        message: "Browser surface closed during the command",
+                        data: ["surface_id": target.surfaceId.uuidString]
+                    )
+                    return
+                }
+                outcome = attempt(target.workspace, target.surfaceId, target.panel)
             }
-            return .ok([
+            if let outcome { return outcome }
+            if Date() >= deadline { return nil }
+            Thread.sleep(forTimeInterval: Self.v2BrowserWaitPollInterval)
+        }
+    }
+
+    func v2BrowserConditionScript(params: [String: Any]) -> String {
+        if let selector = v2BrowserSelector(params) {
+            let literal = v2JSONLiteral(selector)
+            return "document.querySelector(\(literal)) !== null"
+        }
+        if let urlContains = v2String(params, "url_contains") {
+            let literal = v2JSONLiteral(urlContains)
+            return "String(location.href || '').includes(\(literal))"
+        }
+        if let textContains = v2String(params, "text_contains") {
+            let literal = v2JSONLiteral(textContains)
+            return "(document.body && String(document.body.innerText || '').includes(\(literal)))"
+        }
+        if let loadState = v2String(params, "load_state") {
+            let literal = v2JSONLiteral(loadState.lowercased())
+            return "String(document.readyState || '').toLowerCase() === \(literal)"
+        }
+        if let fn = v2String(params, "function") {
+            return "(() => { return !!(\(fn)); })()"
+        }
+        return "document.readyState === 'complete'"
+    }
+
+    func v2BrowserWait(params: [String: Any]) -> V2CallResult {
+        let conditionScript = v2BrowserConditionScript(params: params)
+        func waited(_ ws: Workspace, _ surfaceId: UUID) -> V2CallResult {
+            .ok([
                 "workspace_id": ws.id.uuidString,
                 "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
                 "surface_id": surfaceId.uuidString,
@@ -1019,6 +1077,33 @@ extension TerminalController {
                 "waited": true
             ])
         }
+
+        guard !Thread.isMainThread else {
+            let timeoutMs = Self.v2BrowserWaitTimeoutMs(requested: v2Int(params, "timeout_ms"), default: 5_000)
+            return v2BrowserWithPanel(params: params) { _, ws, surfaceId, browserPanel in
+                let ok = v2BrowserWaitForCondition(
+                    conditionScript,
+                    webView: browserPanel.webView,
+                    surfaceId: surfaceId,
+                    timeout: Double(timeoutMs) / 1000.0
+                )
+                guard ok else {
+                    return .err(code: "timeout", message: "Condition not met before timeout", data: ["timeout_ms": timeoutMs])
+                }
+                return waited(ws, surfaceId)
+            }
+        }
+
+        let timeoutMs = Self.v2BrowserOffMainWaitTimeoutMs(requested: v2Int(params, "timeout_ms"), default: 5_000)
+        let wrapped = "(() => { try { return !!(\(conditionScript)); } catch (_) { return false; } })()"
+        let result = v2BrowserPollOffMain(params: params, timeout: Double(timeoutMs) / 1000.0) { ws, surfaceId, panel in
+            let check = self.v2RunBrowserJavaScript(panel.webView, surfaceId: surfaceId, script: wrapped, timeout: 0.5)
+            if case let .success(value) = check, (value as? Bool) == true {
+                return waited(ws, surfaceId)
+            }
+            return nil
+        }
+        return result ?? .err(code: "timeout", message: "Condition not met before timeout", data: ["timeout_ms": timeoutMs])
     }
 
     func v2BrowserClick(params: [String: Any]) -> V2CallResult {

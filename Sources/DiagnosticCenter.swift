@@ -334,14 +334,13 @@ final class DiagnosticCenter: ObservableObject {
                     detail: "Project record on \(host.displayName).",
                     parentID: peerID
                 ))
+                let leader = leaderTopologyStatus(record.leaderPresence)
                 rows.append(DiagnosticsTopologyRow(
                     id: "surface:\(host.id):\(projectID)",
                     kind: .surface,
-                    title: "Leader surface",
-                    state: record.leaderSurfacePresent ? .observed : .problem,
-                    detail: record.leaderSurfacePresent
-                        ? "The recorded leader surface exists."
-                        : "The project record has no leader surface.",
+                    title: leader.title,
+                    state: leader.state,
+                    detail: leader.detail,
                     parentID: workspaceID
                 ))
             }
@@ -404,6 +403,23 @@ final class DiagnosticCenter: ObservableObject {
         if let shortID = pane.surfaceShortID, !shortID.isEmpty { parts.append(shortID) }
         if let cwd = pane.workingDirectoryName, !cwd.isEmpty, cwd != pane.title { parts.append(cwd) }
         return parts.joined(separator: " · ")
+    }
+
+    static func leaderTopologyStatus(
+        _ presence: ProjectRecordSnapshot.LeaderPresence
+    ) -> (title: String, state: DiagnosticsTopologyState, detail: String) {
+        switch presence {
+        case .missing:
+            return ("Leader surface", .problem, "The project record has no leader surface.")
+        case .inactive:
+            return ("Leader inactive", .problem,
+                    "A leader surface is recorded, but its leader process is not running.")
+        case .active:
+            return ("Leader", .observed, "The recorded leader process is active.")
+        case .unmeasured:
+            return ("Leader surface", .unknown,
+                    "A leader surface is recorded; leader process liveness was not measured.")
+        }
     }
 
     private static func relayHostDetail(

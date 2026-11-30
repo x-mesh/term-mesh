@@ -4,6 +4,10 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Diagnostics opens with ⌃⌥⌘D. The old shortcut, ⌃⌘D, is also macOS's Look Up shortcut and can be taken system-wide, so on some Macs pressing it did nothing.
+
 ## [0.298.0] - 2026-11-30
 
 ### Added

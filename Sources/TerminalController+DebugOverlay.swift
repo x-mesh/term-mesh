@@ -85,6 +85,257 @@ extension TerminalController {
         return .ok(outcome)
     }
 
+    /// `debug.omnibar.drag`: reproduces clicks and drag-selections in the
+    /// browser omnibar for the omnibar hang investigation.
+    ///
+    /// AppKit's text mouse tracking pulls the rest of a gesture from the event
+    /// queue, so the dragged and mouse-up events are posted first and the
+    /// mouse-down is sent last; the tracking loop then consumes them exactly
+    /// as it would a real drag.
+    ///
+    /// The field is found by class name rather than by type because some
+    /// builds under comparison declare it `private` to its file.
+    ///
+    /// `target`:
+    /// - `editor`: press inside the field editor's frame.
+    /// - `field_edge`: press inside the field but outside the editor, so the
+    ///   field's own `mouseDown` runs.
+    /// - `field_direct`: deliver the press to the field's `mouseDown` itself,
+    ///   as when the field wins the hit test; needed when the editor covers
+    ///   the whole field and no `field_edge` point exists.
+    /// - `focus`: one plain click to start editing.
+    /// - `set_text`: select everything and type `text` through the editor, as
+    ///   a user retyping the address does, so the inline completion runs.
+    func v2DebugOmnibarDrag(params: [String: Any]) -> V2CallResult {
+        let target = v2String(params, "target") ?? "editor"
+        guard ["editor", "field_edge", "field_direct", "focus", "set_text"].contains(target) else {
+            return .err(code: "invalid_params", message: "target must be editor, field_edge, field_direct, focus or set_text", data: nil)
+        }
+        // The gesture runs synchronously on the main thread, so its size is
+        // bounded the way a real drag is.
+        let drags = min(max(1, v2Int(params, "drags") ?? 10), 200)
+        let steps = min(max(1, v2Int(params, "steps") ?? 60), 500)
+        let clickCount = max(1, v2Int(params, "click_count") ?? 1)
+        let mainTimeout = Double(max(1, v2Int(params, "main_timeout_s") ?? 30))
+
+        var outcome: [String: Any] = [:]
+        var failure: V2CallResult?
+        let answered = v2MainExec(timeout: mainTimeout) {
+            guard let window = self.debugMainTerminalWindow(),
+                  let root = window.contentView?.superview ?? window.contentView else {
+                failure = .err(code: "not_found", message: "no main window", data: nil)
+                return
+            }
+            func omnibars(in view: NSView) -> [NSTextField] {
+                let here: [NSTextField] = String(describing: type(of: view)) == "OmnibarNativeTextField"
+                    ? [view as? NSTextField].compactMap { $0 } : []
+                return here + view.subviews.flatMap(omnibars(in:))
+            }
+            let candidates = omnibars(in: root)
+            guard let field = candidates.first(where: {
+                !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0
+            }) else {
+                failure = .err(code: "not_found", message: "no visible omnibar",
+                               data: ["omnibars": candidates.count, "window": window.title])
+                return
+            }
+            let fieldFrameInWindow = field.convert(field.bounds, to: nil)
+            // A window that is not key spends the first click on becoming key
+            // and drops it, so the gesture would never reach the field.
+            if !window.isKeyWindow {
+                window.makeKeyAndOrderFront(nil)
+            }
+            let centerHit = root.hitTest(field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil))
+            outcome["omnibars"] = candidates.count
+            outcome["field_in_window"] = NSStringFromRect(fieldFrameInWindow)
+            outcome["window_content"] = NSStringFromRect(window.contentLayoutRect)
+            outcome["window_is_key"] = window.isKeyWindow
+            outcome["app_is_active"] = NSApp.isActive
+            outcome["center_hit"] = centerHit.map { String(describing: type(of: $0)) } ?? "none"
+            outcome["center_hit_is_field"] = centerHit === field
+
+            func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int, post: Bool) {
+                guard let event = NSEvent.mouseEvent(
+                    with: type,
+                    location: point,
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 0,
+                    clickCount: clicks,
+                    pressure: type == .leftMouseUp ? 0 : 1
+                ) else { return }
+                if post {
+                    NSApp.postEvent(event, atStart: false)
+                } else {
+                    window.sendEvent(event)
+                }
+            }
+
+            let fieldCenter = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+            if target == "focus" {
+                send(.leftMouseUp, at: fieldCenter, clicks: 1, post: true)
+                send(.leftMouseDown, at: fieldCenter, clicks: 1, post: false)
+                outcome["editing"] = field.currentEditor() != nil
+                return
+            }
+
+            guard let editor = field.currentEditor() as? NSTextView else {
+                failure = .err(code: "invalid_state", message: "omnibar is not editing; send target=focus first", data: nil)
+                return
+            }
+            if target == "set_text" {
+                editor.selectAll(nil)
+                let text = String((self.v2String(params, "text") ?? "").prefix(4_096))
+                editor.insertText(text, replacementRange: editor.selectedRange())
+                outcome["text"] = editor.string
+                outcome["selection"] = NSStringFromRange(editor.selectedRange())
+                return
+            }
+            let editorFrameInField = field.convert(editor.bounds, from: editor)
+            let pressInField: NSPoint?
+            if target == "editor" || target == "field_direct" {
+                // A long address scrolls the editor wider than the field, so
+                // the press is kept inside the visible part of both.
+                let visible = editorFrameInField.intersection(field.bounds)
+                pressInField = NSPoint(x: visible.minX + min(12, visible.width / 2), y: visible.midY)
+            } else {
+                let b = field.bounds
+                let candidates = [
+                    NSPoint(x: b.midX, y: b.minY + 0.5),
+                    NSPoint(x: b.midX, y: b.maxY - 0.5),
+                    NSPoint(x: b.minX + 0.5, y: b.midY),
+                    NSPoint(x: b.maxX - 0.5, y: b.midY),
+                ]
+                pressInField = candidates.first { point in
+                    let hit = root.hitTest(field.convert(point, to: nil))
+                    return hit === field
+                }
+            }
+            guard let pressInField else {
+                failure = .err(code: "not_found", message: "no point in the field lies outside its editor",
+                               data: ["field": NSStringFromRect(field.bounds), "editor": NSStringFromRect(editorFrameInField)])
+                return
+            }
+            let press = field.convert(pressInField, to: nil)
+            let hit = root.hitTest(field.convert(pressInField, to: nil))
+            let end = field.convert(NSPoint(x: field.bounds.maxX - 2, y: pressInField.y), to: nil)
+
+            var worstMs = 0.0
+            for drag in 0..<drags {
+                for step in 1...steps {
+                    let fraction = CGFloat(step) / CGFloat(steps)
+                    let x = press.x + (end.x - press.x) * fraction - (step % 2 == 0 ? 0 : 3)
+                    send(.leftMouseDragged, at: NSPoint(x: x, y: press.y), clicks: clickCount, post: true)
+                }
+                send(.leftMouseUp, at: end, clicks: clickCount, post: true)
+                let start = Date()
+                if target == "field_direct" {
+                    if let down = NSEvent.mouseEvent(
+                        with: .leftMouseDown,
+                        location: press,
+                        modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber,
+                        context: nil,
+                        eventNumber: 0,
+                        clickCount: clickCount + (drag % 2),
+                        pressure: 1
+                    ) {
+                        field.mouseDown(with: down)
+                    }
+                } else {
+                    send(.leftMouseDown, at: press, clicks: clickCount + (drag % 2), post: false)
+                }
+                worstMs = max(worstMs, Date().timeIntervalSince(start) * 1000)
+            }
+            outcome["hit"] = hit.map { String(describing: type(of: $0)) } ?? "none"
+            outcome["hit_is_field"] = hit === field
+            outcome["hit_is_editor"] = hit === editor
+            outcome["editor_textkit2"] = editor.textLayoutManager != nil
+            outcome["field"] = NSStringFromRect(field.bounds)
+            outcome["editor_in_field"] = NSStringFromRect(editorFrameInField)
+            outcome["drags"] = drags
+            outcome["worst_drag_ms"] = Int(worstMs.rounded())
+            outcome["text_length"] = (editor.string as NSString).length
+            outcome["selection"] = NSStringFromRange(editor.selectedRange())
+        }
+        if let failure { return failure }
+        guard answered else {
+            return .err(code: "timeout", message: "main thread did not return from the omnibar gesture",
+                        data: ["main_timeout_s": Int(mainTimeout)])
+        }
+        return .ok(outcome)
+    }
+
+    /// `debug.input.dispatch_latency`: how long an input event waits in the
+    /// app's event queue before AppKit dispatches it.
+    ///
+    /// A socket call that only needs the main queue keeps answering while the
+    /// main thread spins a nested run loop, because that loop drains the main
+    /// queue; input events, though, are only dispatched by the application's
+    /// own event loop. This posts an application-defined event and times its
+    /// arrival at a local monitor, which is what a click or key would wait.
+    func v2DebugInputDispatchLatency(params: [String: Any]) -> V2CallResult {
+        let timeout = Double(max(1, v2Int(params, "timeout_ms") ?? 10_000)) / 1000.0
+        let token = Int.random(in: 1...Int(Int32.max))
+        let dispatched = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var postedAt: TimeInterval?
+        var dispatchedAt: TimeInterval?
+        var monitor: Any?
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+
+        DispatchQueue.main.async {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { event in
+                guard event.subtype.rawValue == 0x7E, event.data1 == token else { return event }
+                lock.lock()
+                dispatchedAt = ProcessInfo.processInfo.systemUptime
+                lock.unlock()
+                dispatched.signal()
+                return nil
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.lock()
+            postedAt = now
+            lock.unlock()
+            if let event = NSEvent.otherEvent(
+                with: .applicationDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: now,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0x7E,
+                data1: token,
+                data2: 0
+            ) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+
+        let arrived = dispatched.wait(timeout: .now() + timeout) == .success
+        DispatchQueue.main.async {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        lock.lock()
+        let posted = postedAt
+        let delivered = dispatchedAt
+        lock.unlock()
+        guard arrived, let posted, let delivered else {
+            return .ok([
+                "dispatched": false,
+                "waited_ms": Int(((ProcessInfo.processInfo.systemUptime - requestedAt) * 1000).rounded()),
+                "posted": posted != nil,
+            ])
+        }
+        return .ok([
+            "dispatched": true,
+            "latency_ms": Int(((delivered - posted) * 1000).rounded()),
+        ])
+    }
+
     /// `debug.appearance.set`: the titlebar sun/moon toggle, for tests. Writes
     /// the mode in-process so the defaults observer applies it, which an
     /// external `defaults write` does not trigger.

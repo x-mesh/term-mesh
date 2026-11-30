@@ -125,7 +125,7 @@ enum DiagnosticsTriage {
                     id: "project.\(projectID).surface",
                     title: record.name,
                     detail: record.leaderSurfacePresent
-                        ? "The recorded leader surface exists."
+                        ? "A leader surface is recorded."
                         : "The project record has no leader surface.",
                     state: record.leaderSurfacePresent ? .observed : .problem
                 ))

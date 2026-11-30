@@ -284,6 +284,22 @@ struct ProjectRecordSnapshot {
     var leaderProcessActive: Bool
     var leaderProcessActiveKnown: Bool
     var agentCount: Int
+
+    enum LeaderPresence: Equatable {
+        case missing
+        case inactive
+        case active
+        case unmeasured
+    }
+
+    /// `leaderSurfacePresent` only says the manifest names a surface ID; a
+    /// stale record keeps that ID after its leader is gone, so liveness has to
+    /// come from the measured process state.
+    var leaderPresence: LeaderPresence {
+        guard leaderSurfacePresent else { return .missing }
+        guard leaderProcessActiveKnown else { return .unmeasured }
+        return leaderProcessActive ? .active : .inactive
+    }
 }
 
 struct PeerHostSnapshot {

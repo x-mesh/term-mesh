@@ -30,6 +30,8 @@ final class DiagnosticCenterTests: XCTestCase {
         capturedAt: Date = Date(timeIntervalSince1970: 100),
         hostState: String = "connected",
         includeMissingSurface: Bool = false,
+        leaderProcessActive: Bool = true,
+        leaderProcessActiveKnown: Bool = true,
         relayPanes: [RelayPaneSnapshot] = []
     ) -> DiagnosticsSnapshot {
         DiagnosticsSnapshot(
@@ -52,8 +54,8 @@ final class DiagnosticCenterTests: XCTestCase {
                     revision: 1,
                     ownedByRequester: true,
                     leaderSurfacePresent: !includeMissingSurface,
-                    leaderProcessActive: true,
-                    leaderProcessActiveKnown: true,
+                    leaderProcessActive: leaderProcessActive,
+                    leaderProcessActiveKnown: leaderProcessActiveKnown,
                     agentCount: 1
                 )],
                 isLaunchable: true,
@@ -152,6 +154,27 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(center.topologyRows.map(\.kind), [.app, .daemon, .peer, .workspace, .surface])
         XCTAssertEqual(center.topologyRows.last?.state, .problem)
         XCTAssertEqual(center.topologyRows.last?.parentID, "workspace:peer-1:project-1")
+    }
+
+    func test_topologyMarksRecordedButInactiveLeaderAsProblem() {
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in self.snapshot(leaderProcessActive: false) }
+        )
+
+        let leader = center.topologyRows.last
+        XCTAssertEqual(leader?.kind, .surface)
+        XCTAssertEqual(leader?.state, .problem)
+        XCTAssertEqual(leader?.title, "Leader inactive")
+    }
+
+    func test_topologyLeaderStateFollowsMeasuredProcess() {
+        let active = DiagnosticCenter(snapshotProvider: { _ in self.snapshot() })
+        XCTAssertEqual(active.topologyRows.last?.state, .observed)
+
+        let unmeasured = DiagnosticCenter(
+            snapshotProvider: { _ in self.snapshot(leaderProcessActive: false, leaderProcessActiveKnown: false) }
+        )
+        XCTAssertEqual(unmeasured.topologyRows.last?.state, .unknown)
     }
 
     func test_liveSamplesAreBoundedAndKeepMeasuredValues() {
