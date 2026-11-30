@@ -28,7 +28,11 @@ HISTORY_URLS = [
     "https://example.org" + LONG_PATH,
     "https://example.net" + LONG_PATH,
 ]
-TYPED_PREFIX = "https://example.com/segment"
+TYPED_PREFIX = "exa"
+# Inline completion only fills in the host, so rounds alternate between a short
+# prefix the completion extends and a long address with no completion at all.
+ROUND_TEXTS = [TYPED_PREFIX, "https://example.com" + LONG_PATH]
+COMPLETION_SETTLE_S = 0.5
 
 
 def app_pid(client: termmesh) -> int:
@@ -58,6 +62,7 @@ def ensure_editing(client: termmesh) -> None:
                 continue
             raise
         state = client._call("debug.omnibar.drag", {"target": "set_text", "text": TYPED_PREFIX})
+        time.sleep(COMPLETION_SETTLE_S)
         print(f"editing: text_length={len(state.get('text', ''))} selection={state.get('selection')}")
         return
     raise SystemExit(
@@ -157,7 +162,8 @@ def main() -> int:
             f"hit={result.get('hit')} tk2={result.get('editor_textkit2')} "
             f"worst={result.get('worst_drag_ms')}ms len={result.get('text_length')} sel={result.get('selection')}"
         )
-        control._call("debug.omnibar.drag", {"target": "set_text", "text": TYPED_PREFIX})
+        control._call("debug.omnibar.drag", {"target": "set_text", "text": ROUND_TEXTS[(index + 1) % len(ROUND_TEXTS)]})
+        time.sleep(COMPLETION_SETTLE_S)
     exercised = len(results)
     print(f"no stall: {exercised} of {len(plan)} rounds ran a gesture")
     return 0 if exercised == len(plan) else 3
