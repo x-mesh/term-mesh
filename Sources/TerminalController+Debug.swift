@@ -320,10 +320,28 @@ extension TerminalController {
         guard let action = v2String(params, "action") else {
             return .err(code: "invalid_params", message: "action must be start, stop, or delete", data: nil)
         }
+        let providerID = v2String(params, "id") ?? "input-focus"
         var payload: [String: Any] = [:]
         var invalid = false
+        var unknownProvider = false
         _ = v2MainExec(timeout: 5) {
             let model = DiagnosticsWindowController.shared.model
+            if providerID != model.inputFocusProvider.id {
+                guard let provider = model.sampledProvider(providerID) else {
+                    unknownProvider = true
+                    return
+                }
+                switch action {
+                case "start": model.start(id: providerID)
+                case "stop": model.stop(id: providerID)
+                case "delete": _ = model.delete(id: providerID)
+                case "tick": provider.tick(); provider.flushWrites()
+                default: invalid = true
+                }
+                provider.refresh()
+                payload = model.debugSnapshot(window: DiagnosticsWindowController.shared.window)
+                return
+            }
             switch action {
             case "start": model.startInputFocus()
             case "stop": model.stopInputFocus()
@@ -339,8 +357,12 @@ extension TerminalController {
             model.inputFocusProvider.refresh()
             payload = model.debugSnapshot(window: DiagnosticsWindowController.shared.window)
         }
+        guard !unknownProvider else {
+            return .err(code: "not_found", message: "Unknown diagnostics provider id", data: nil)
+        }
         guard !invalid else {
-            return .err(code: "invalid_params", message: "action must be start, stop, delete, or probe", data: nil)
+            let actions = providerID == "input-focus" ? "start, stop, delete, or probe" : "start, stop, delete, or tick"
+            return .err(code: "invalid_params", message: "action must be \(actions)", data: nil)
         }
         return .ok(payload)
     }
