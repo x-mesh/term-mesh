@@ -4,6 +4,26 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.298.0] - 2026-11-30
+
+### Added
+
+- A Diagnostics window (View › Diagnostics…, ⌃⌘D) shows the app's health in five sections. Overview states a problem only when current evidence supports it. Live shows relay pane traffic, drops, output latency and the remote-work log. Topology shows hosts, workspaces and surfaces with each host's load, memory and network rate, next to the relay connection tables. History shows the selected workspace's checkpoints and incoming changes. Investigate holds opt-in recordings.
+- Investigate › Input & Focus records the shape of input and focus events to diagnose Korean text that separates after an input source switch. It is off by default, stops after 10 minutes or 8 MiB, and never records typed text, keys, clipboard data, terminal output or commands.
+- Topology marks a saved host profile with no relay in this app as SAVED ONLY, and only a relay this app owns as LIVE RELAY.
+
+### Changed
+
+- The Activity window is gone. Its log is in Diagnostics › Live, its connections in Topology and its remote work in History, and every button that opened Activity opens the matching section. Copied log lines now hide home paths and host names.
+- Side-by-side pane slides run at the display's refresh rate. On a 120 Hz display they ran at about half rate, because each frame re-laid out the whole tab bar.
+- Resizing a window, or changing any setting, no longer re-evaluates the whole window. Settings whose key contains a period made every UserDefaults write look like a change to them.
+
+### Fixed
+
+- Clicking a browser omnibar that already has focus no longer pins the main thread at 100% CPU. A click there now keeps the current selection; mouse caret placement and drag selection inside the omnibar are disabled.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.297.0] - 2026-11-29
 
 ### Changed
