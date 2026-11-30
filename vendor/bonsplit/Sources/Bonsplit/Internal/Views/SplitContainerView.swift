@@ -104,7 +104,7 @@ private class ThemedSplitView: NSSplitView {
             "interrupted=\(interruptedFrame == nil ? 0 : 1) bounds=\(debugRectString(bounds))"
         )
 #endif
-        SplitAnimator.shared.animateProgress(duration: duration) { [weak self] progress in
+        SplitAnimator.shared.animateProgress(in: self, duration: duration) { [weak self] progress in
             guard let self, self.zoomSlide?.id == id else { return }
             self.zoomSlide?.progress = progress
             self.applyZoomSlideFrame()
@@ -463,12 +463,29 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                             controller.splitEntryHoldBegan(holdId)
                         }
 
+                        // Only a side-by-side split changes a header's width.
+                        var headerHeldPanes: [PaneState] = []
+                        if splitState.orientation == .horizontal {
+                            let firstWidth = targetPosition.rounded()
+                            if case .pane(let pane) = splitState.first {
+                                pane.heldHeaderWidth = firstWidth
+                                headerHeldPanes.append(pane)
+                            }
+                            if case .pane(let pane) = splitState.second {
+                                pane.heldHeaderWidth = max(availableSize - firstWidth, 0)
+                                headerHeldPanes.append(pane)
+                            }
+                        }
+
                         SplitAnimator.shared.animate(
                             splitView: splitView,
                             from: startPosition,
                             to: targetPosition,
                             duration: duration
                         ) {
+                            for pane in headerHeldPanes {
+                                pane.heldHeaderWidth = nil
+                            }
                             if holdsContent {
                                 controller.splitEntryHoldEnded(holdId)
                             }
@@ -1038,7 +1055,12 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                 return
             }
             // Prevent stale drag state from persisting through programmatic/async resizes.
-            let leftDown = (NSEvent.pressedMouseButtons & 1) != 0
+#if DEBUG
+            let simulatesDrag = BonsplitDebugDividerDrag.simulatedSplitView === splitView
+#else
+            let simulatesDrag = false
+#endif
+            let leftDown = simulatesDrag || (NSEvent.pressedMouseButtons & 1) != 0
             if !leftDown {
 #if DEBUG
                 if isDragging {
@@ -1081,7 +1103,7 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                 }
 
                 // Check if drag ended (mouse up)
-                let wasDragging = isDragging && leftDown
+                let wasDragging = (isDragging || simulatesDrag) && leftDown
                 if let event = NSApp.currentEvent, event.type == .leftMouseUp {
 #if DEBUG
                     dlog("divider.dragEnd split=\(splitState.id.uuidString.prefix(5))")

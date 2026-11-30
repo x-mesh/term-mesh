@@ -374,3 +374,34 @@ back the pre-drag width, because the command restores the frame before the
 deferred width lands, so it does not exercise the re-wrap at the dragged width;
 a hand drag in the tagged app does. Numbers are Debug; compare conditions
 A/B/A2 in the same app, not against a Release build.
+
+### Divider drags (`debug.pane.divider_drag`)
+
+A tagged Debug app can also drag the divider between two panes:
+
+```bash
+S=/tmp/term-mesh-debug-<tag>.sock
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"debug.pane.divider_drag","params":{"delta":-200,"steps":40,"orientation":"side_by_side"}}' | nc -U -w 180 "$S"
+```
+
+Select the workspace first. The command finds the outermost visible divider of
+that orientation in the active main window. If no main window is active, it
+uses any main window. `orientation` is `side_by_side` (the default, a divider
+between a left pane and a right pane) or `stacked`.
+
+The divider moves `delta` points in `steps` steps, one step per `interval_ms`
+(default 16), and then goes back to its start position. `steps` must be 2 to
+600, `interval_ms` 0 to 100, and `delta` at most 4000 points in either
+direction. If the main thread does not run a step in time, the command
+returns a `timeout` error with `skipped_steps` instead of timings. The split view handles
+each step as a step of a pointer drag: it writes the divider position to the
+model and reports a drag geometry change. A split inside one of the two panes
+resizes passively, as it does when a pointer drags the outer divider.
+
+The result has the fields of `debug.window.drag_resize`, with `split_extent`
+and `start_position` in points. In the debug log, each step adds one
+`divider.dragUpdate` line for the dragged split.
+
+Before you compare two apps, give them the same workspaces and panes. A
+workspace that is not selected stays mounted, and its splits add to the cost
+of each step.

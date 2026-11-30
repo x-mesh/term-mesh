@@ -61,8 +61,8 @@ enum WorkerBuildEnvironment {
 
 /// The settings card for `WorkerBuildEnvironment`.
 struct WorkerBuildSettingsSection: View {
-    @AppStorage(WorkerBuildEnvironment.enabledKey) private var enabled = false
-    @AppStorage(DelegateDiskGate.minimumFreeGBKey)
+    @StableAppStorage(WorkerBuildEnvironment.enabledKey) private var enabled = false
+    @StableAppStorage(DelegateDiskGate.minimumFreeGBKey)
     private var minimumFreeGB = DelegateDiskGate.defaultMinimumFreeGB
 
     var body: some View {

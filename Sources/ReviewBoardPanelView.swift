@@ -28,9 +28,9 @@ struct ReviewBoardPanelView: View {
     ///
     /// The settings stay secondary to the operating view. Their headers retain
     /// the current state while the controls remain available on disclosure.
-    @AppStorage(ReviewBoardSettings.delegationExpandedKey)
+    @StableAppStorage(ReviewBoardSettings.delegationExpandedKey)
     private var delegationExpanded = false
-    @AppStorage(ReviewBoardSettings.autoPilotExpandedKey)
+    @StableAppStorage(ReviewBoardSettings.autoPilotExpandedKey)
     private var autoPilotExpanded = false
 
     var body: some View {

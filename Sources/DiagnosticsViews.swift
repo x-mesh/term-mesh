@@ -25,7 +25,7 @@ struct DiagnosticsWindowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Diagnostics")
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
-                Text("Find what is wrong, see the evidence, and choose a safe next step.")
+                Text("Health, live activity, history, and investigations for this app.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -71,7 +71,7 @@ struct DiagnosticsWindowView: View {
             }
             Spacer()
             Divider()
-            Text("Read-only checks use existing app state.")
+            Text("Checks are read-only. Buttons act only when you click them.")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -87,6 +87,7 @@ struct DiagnosticsWindowView: View {
         case .overview: OverviewDiagnosticsView(model: model)
         case .live: LiveDiagnosticsView(model: model)
         case .topology: TopologyDiagnosticsView(model: model)
+        case .history: HistoryDiagnosticsView(model: model)
         case .investigate: InvestigateDiagnosticsView(model: model)
         }
     }
@@ -96,6 +97,7 @@ struct DiagnosticsWindowView: View {
         case .overview: "checkmark.shield"
         case .live: "waveform.path.ecg"
         case .topology: "point.3.connected.trianglepath.dotted"
+        case .history: "clock.arrow.circlepath"
         case .investigate: "stethoscope"
         }
     }
@@ -244,6 +246,13 @@ private struct LiveDiagnosticsView: View {
                     metric("Dropped", value: bytes(model.center.liveSummary.relayBytesDropped), color: model.center.liveSummary.relayBytesDropped > 0 ? .red : .green)
                     metric("Output p95", value: latency(model.center.liveSummary.outputP95Ms), color: .purple)
                 }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Remote-work log").font(.system(size: 12, weight: .medium))
+                    ActivityLogView(redact: model.redactForCopy)
+                        .frame(height: 360)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)))
+                }
                 DiagnosticsTimeline(samples: model.center.liveSamples)
                     .frame(minHeight: 260)
                 HStack(alignment: .top, spacing: 10) {
@@ -384,6 +393,8 @@ private struct DiagnosticsTimeline: View {
 private struct TopologyDiagnosticsView: View {
     @ObservedObject var model: DiagnosticsWindowModel
 
+    // No outer ScrollView: the outline and the connection tables scroll on
+    // their own, and nesting them under a page scroll traps the wheel.
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Topology").font(.system(size: 22, weight: .semibold, design: .rounded))
@@ -396,7 +407,20 @@ private struct TopologyDiagnosticsView: View {
                     TopologyGraph(rows: model.center.topologyRows, size: proxy.size)
                 }
             }
-            .frame(minHeight: 430)
+            .frame(minHeight: 150)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connections").font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text("Relays this app opened and panes other apps attached here.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding(.top, 4)
+            ActivityConnectionsView()
+                .frame(height: 220)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+                .onAppear { PeerConnectionsController.shared.activate() }
+                .onDisappear { PeerConnectionsController.shared.deactivate() }
+                .accessibilityIdentifier("diagnostics.topology.connections")
         }
         .padding(22)
         .accessibilityIdentifier("diagnostics.topology")
@@ -675,6 +699,32 @@ private struct TopologyGraph: View {
         case .problem: return "PROBLEM"
         case .unknown: return "UNKNOWN"
         }
+    }
+}
+
+private struct HistoryDiagnosticsView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(DiagnosticsWindowController.Section.history.title)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                Text("Checkpoints and incoming changes of the workspace selected in the main window.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding([.horizontal, .top], 22)
+            .padding(.bottom, 12)
+            Divider()
+            if let workspace = model.workspace {
+                ActivityRemoteWorkView(workspace: workspace)
+                    .id(workspace.id)
+            } else {
+                ActivityEmptyState(text: "No workspace is selected.")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityIdentifier("diagnostics.history")
     }
 }
 

@@ -32,7 +32,7 @@ final class WorkspaceRetrievalStore: ObservableObject {
     private static let logLevelKey = "termmesh.remotework.logLevel"
 
     /// Sets the level for the whole app. The level is one global setting, and
-    /// the Activity window changes it without a workspace in hand.
+    /// the Diagnostics window changes it without a workspace in hand.
     static func setLogLevel(_ level: RemoteWorkLogLevel) {
         RemoteWorkLog.level = level
         UserDefaults.standard.set(level.rawValue, forKey: logLevelKey)
@@ -354,7 +354,7 @@ final class WorkspaceRetrievalStore: ObservableObject {
     /// connected for days.
     private static let activityLimit = 500
 
-    /// An event this store originates. The Activity window reads the
+    /// An event this store originates. The Diagnostics window reads the
     /// shared buffer, which otherwise only hears what `RemoteWorkLog` emits.
     private func noteActivity(paneID: RemotePaneID?, message: String) {
         recordActivity(paneID: paneID, message: message)

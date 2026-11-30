@@ -111,9 +111,9 @@ struct PasteShelfOverlay: View {
     let onClose: () -> Void
     @State private var imagePreviewItem: PasteShelfStore.Item?
     @State private var isClearConfirmationPresented = false
-    @AppStorage(PasteShelfPanelSize.widthKey)
+    @StableAppStorage(PasteShelfPanelSize.widthKey)
     private var storedWidth = Double(PasteShelfPanelSize.defaultSize.width)
-    @AppStorage(PasteShelfPanelSize.heightKey)
+    @StableAppStorage(PasteShelfPanelSize.heightKey)
     private var storedHeight = Double(PasteShelfPanelSize.defaultSize.height)
     @State private var resizeStartSize: CGSize?
     @State private var liveSize: CGSize?

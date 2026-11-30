@@ -265,15 +265,15 @@ struct SettingsView: View {
     @AppStorage(BrowserInsecureHTTPSettings.allowlistKey) private var browserInsecureHTTPAllowlist = BrowserInsecureHTTPSettings.defaultAllowlistText
     @AppStorage(NotificationBadgeSettings.dockBadgeEnabledKey) private var notificationDockBadgeEnabled = NotificationBadgeSettings.defaultDockBadgeEnabled
     @AppStorage(QuitWarningSettings.warnBeforeQuitKey) private var warnBeforeQuitShortcut = QuitWarningSettings.defaultWarnBeforeQuit
-    @AppStorage(PasteShelfCaptureSettings.captureTextKey)
+    @StableAppStorage(PasteShelfCaptureSettings.captureTextKey)
     private var pasteShelfCaptureText = PasteShelfCaptureSettings.defaultCaptureText
-    @AppStorage(CommandPaletteRenameSelectionSettings.selectAllOnFocusKey)
+    @StableAppStorage(CommandPaletteRenameSelectionSettings.selectAllOnFocusKey)
     private var commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
     @AppStorage(WorkspacePlacementSettings.placementKey) private var newWorkspacePlacement = WorkspacePlacementSettings.defaultPlacement.rawValue
     @AppStorage(WorkspaceAutoReorderSettings.key) private var workspaceAutoReorder = WorkspaceAutoReorderSettings.defaultValue
     @AppStorage(SessionRestoreSettings.modeKey) private var sessionRestoreMode = SessionRestoreSettings.defaultMode.rawValue
     @AppStorage(SidebarBranchLayoutSettings.key) private var sidebarBranchVerticalLayout = SidebarBranchLayoutSettings.defaultVerticalLayout
-    @AppStorage(SidebarPresentationSettings.separatedSectionsEnabledKey)
+    @StableAppStorage(SidebarPresentationSettings.separatedSectionsEnabledKey)
     private var sidebarSeparatedSectionsEnabled = SidebarPresentationSettings.defaultSeparatedSectionsEnabled
     @AppStorage(SidebarActiveTabIndicatorSettings.styleKey)
     private var sidebarActiveTabIndicatorStyle = SidebarActiveTabIndicatorSettings.defaultStyle.rawValue
@@ -282,12 +282,12 @@ struct SettingsView: View {
     // build never sets it, so flipping this toggle in a shipped app enables
     // the cross-host UI without ever launching a coordinator — safe until the
     // feature is ready to ship on by itself.
-    @AppStorage(ReviewBoardCoordinatorSettings.distributedFeatureKey)
+    @StableAppStorage(ReviewBoardCoordinatorSettings.distributedFeatureKey)
     private var distributedWorkspacesEnabled = ReviewBoardCoordinatorSettings.defaultDistributedWorkspacesEnabled
-    @AppStorage(ReviewBoardSettings.enabledKey)
+    @StableAppStorage(ReviewBoardSettings.enabledKey)
     private var reviewBoardEnabled = ReviewBoardSettings.defaultEnabled
     @AppStorage("teamDefaultLeaderMode") private var teamDefaultLeaderMode = "claude"
-    @AppStorage(ProjectDelegationLevel.defaultLevelKey)
+    @StableAppStorage(ProjectDelegationLevel.defaultLevelKey)
     private var teamDefaultDelegationLevel = ProjectDelegationLevel.leaderFirst.rawValue
 
     /// Whether agents get a pane the app draws instead of a terminal.
@@ -295,26 +295,26 @@ struct SettingsView: View {
     /// Stored under the pane key; the transport key is written alongside it,
     /// because a native pane *is* the pipe transport with no terminal around
     /// it and turning on one without the other does nothing.
-    @AppStorage(AgentPipeTransport.nativePanelKey)
+    @StableAppStorage(AgentPipeTransport.nativePanelKey)
     private var agentNativePanes = AgentPipeTransport.defaultNativePanel
     @AppStorage("teamDefaultModel") private var teamDefaultModel = "sonnet"
     @AppStorage("teamDefaultWorkingDirectory") private var teamDefaultWorkingDirectory = ""
-    @AppStorage(ProjectLocationSettings.localProjectsRootKey)
+    @StableAppStorage(ProjectLocationSettings.localProjectsRootKey)
     private var localProjectsRoot = ProjectLocationSettings.defaultLocalProjectsRoot
-    @AppStorage(ProjectLocationSettings.repositorySearchRootsKey)
+    @StableAppStorage(ProjectLocationSettings.repositorySearchRootsKey)
     private var repositorySearchRoots = ""
     @AppStorage("agentRenderingInterval") private var agentRenderingInterval = 3
     // Phase 2 headless: idle-park threshold (0 = disabled, max 1440 min/24h)
     @AppStorage("headlessIdleParkMinutes") private var headlessIdleParkMinutes = 60
     // Phase 2 headless: archive retention (days, 1–30)
     @AppStorage("headlessSessionRetentionDays") private var headlessSessionRetentionDays = 7
-    @AppStorage("cliPath.claude") private var cliPathClaude = ""
-    @AppStorage("cliPath.kiro") private var cliPathKiro = ""
-    @AppStorage("cliPath.codex") private var cliPathCodex = ""
-    @AppStorage("cliPath.gemini") private var cliPathGemini = ""
+    @StableAppStorage("cliPath.claude") private var cliPathClaude = ""
+    @StableAppStorage("cliPath.kiro") private var cliPathKiro = ""
+    @StableAppStorage("cliPath.codex") private var cliPathCodex = ""
+    @StableAppStorage("cliPath.gemini") private var cliPathGemini = ""
     @AppStorage("imeBarFontSize") private var imeBarFontSize = IMEInputBarSettings.defaultFontSize
     @AppStorage("imeBarHeight") private var imeBarHeight = IMEInputBarSettings.defaultHeight
-    @AppStorage("termmesh.autoRecycle.globalDefault") private var autoRecycleGlobalDefault: Int = 0
+    @StableAppStorage("termmesh.autoRecycle.globalDefault") private var autoRecycleGlobalDefault: Int = 0
     @AppStorage(TermMeshDaemon.dashboardEnabledKey) private var dashboardEnabled = true
     @AppStorage(TermMeshDaemon.dashboardLocalhostOnlyKey) private var dashboardLocalhostOnly = true
     @AppStorage(TermMeshDaemon.dashboardPortKey) private var dashboardPort = 9876
