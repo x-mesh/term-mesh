@@ -90,6 +90,31 @@ final class SurfaceRenderDiagnosticProviderTests: XCTestCase {
         XCTAssertEqual(value(noSurface, "last_frame_age_ms"), "2000")
     }
 
+    func testAnIOSurfaceAppearingCountsAsANewFrame() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let sampler = makeSampler([[state(surfaceA, seed: 4)], [state(surfaceA, seed: nil)], [state(surfaceA, seed: 4)]])
+        _ = sampler.sample(now: start)
+        _ = sampler.sample(now: start.addingTimeInterval(1))
+        let back = sampler.sample(now: start.addingTimeInterval(2))[0]
+        XCTAssertEqual(value(back, "frame_changed"), "true")
+        XCTAssertEqual(value(back, "last_frame_age_ms"), "0")
+    }
+
+    func testBlankCountersThatGoBackwardsReportTheNewCount() {
+        func blank(_ checks: Int, _ rebuilds: Int) -> SurfaceRenderState {
+            SurfaceRenderState(
+                surfaceID: surfaceA, workspaceID: workspace, frameSeed: 1,
+                realized: true, visibleRequested: true, paused: false,
+                blankChecks: checks, blankRebuilds: rebuilds, blankPending: false, problem: nil
+            )
+        }
+        let sampler = makeSampler([[blank(9, 3)], [blank(2, 1)]])
+        _ = sampler.sample(now: Date())
+        let record = sampler.sample(now: Date())[0]
+        XCTAssertEqual(value(record, "blank_checks_delta"), "2")
+        XCTAssertEqual(value(record, "blank_rebuilds_delta"), "1")
+    }
+
     func testAnIdleSurfaceIsNeverReportedAsAStall() {
         let sampler = makeSampler([[state(surfaceA, seed: 3)]])
         var all: [DiagnosticSampleRecord] = []

@@ -103,8 +103,9 @@ final class SurfaceRenderSampler: DiagnosticSampler {
 
             let frameChanged: String
             var lastFrameChangeAt = entry?.lastFrameChangeAt
-            if let previous, let seed = state.frameSeed, let before = previous.frameSeed {
-                let changed = seed != before
+            if let previous, let seed = state.frameSeed {
+                // An IOSurface appearing where there was none is a new frame too.
+                let changed = previous.frameSeed.map { $0 != seed } ?? true
                 frameChanged = String(changed)
                 if changed { lastFrameChangeAt = now }
             } else {
