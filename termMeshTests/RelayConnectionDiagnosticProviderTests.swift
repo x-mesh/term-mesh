@@ -106,6 +106,37 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
         XCTAssertEqual(value(gone[1], "pane"), "p1")
     }
 
+    func testStartupOnlyChangeIsATransition() {
+        var current = pane(startup: "arming")
+        let sampler = makeSampler { [current] }
+        _ = sampler.sample(now: Date())
+        current = pane(startup: "ready")
+        let transitions = sampler.sample(now: Date()).filter { $0.event == "relay.transition" }
+        XCTAssertEqual(transitions.count, 1)
+        XCTAssertEqual(value(transitions[0], "field"), "startup")
+        XCTAssertEqual(value(transitions[0], "from"), "arming")
+        XCTAssertEqual(value(transitions[0], "to"), "ready")
+    }
+
+    func testResetForgetsCountersAndNumbers() {
+        var panes = [pane(surface: "A", host: "hostA", rx: 10), pane(surface: "B", host: "hostB", rx: 10)]
+        let sampler = makeSampler { panes }
+        _ = sampler.sample(now: Date())
+        sampler.reset()
+        panes = [pane(surface: "B", host: "hostB", rx: 50)]
+        let records = sampler.sample(now: Date())
+        XCTAssertEqual(records.map(\.event), ["relay.appear", "relay.sample"])
+        XCTAssertEqual(value(records[1], "pane"), "p1")
+        XCTAssertEqual(value(records[1], "host"), "h1")
+        XCTAssertEqual(value(records[1], "rx_delta"), "0")
+    }
+
+    func testAgeIsZeroWhenTheLastByteIsAfterTheSampleClock() {
+        let sampler = makeSampler({ [self.pane(lastNs: 20_000_000_000)] }, uptime: 10_000_000_000)
+        let sample = sampler.sample(now: Date()).first { $0.event == "relay.sample" }!
+        XCTAssertEqual(value(sample, "last_host_byte_age_ms"), "0")
+    }
+
     func testFactoryIsImplemented() {
         let provider = RelayConnectionDiagnostics.makeProvider(center: DiagnosticCenter(snapshotProvider: { _ in DiagnosticsSnapshot() }))
         XCTAssertTrue(provider.isImplemented)
