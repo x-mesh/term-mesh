@@ -124,12 +124,25 @@ extension TerminalController {
                     ? [view as? NSTextField].compactMap { $0 } : []
                 return here + view.subviews.flatMap(omnibars(in:))
             }
-            guard let field = omnibars(in: root).first(where: {
+            let candidates = omnibars(in: root)
+            guard let field = candidates.first(where: {
                 !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0
             }) else {
-                failure = .err(code: "not_found", message: "no visible omnibar", data: nil)
+                failure = .err(code: "not_found", message: "no visible omnibar",
+                               data: ["omnibars": candidates.count, "window": window.title])
                 return
             }
+            let fieldFrameInWindow = field.convert(field.bounds, to: nil)
+            let centerHit = root.hitTest(root.superview.map {
+                field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: $0)
+            } ?? .zero)
+            outcome["omnibars"] = candidates.count
+            outcome["field_in_window"] = NSStringFromRect(fieldFrameInWindow)
+            outcome["window_content"] = NSStringFromRect(window.contentLayoutRect)
+            outcome["window_is_key"] = window.isKeyWindow
+            outcome["app_is_active"] = NSApp.isActive
+            outcome["center_hit"] = centerHit.map { String(describing: type(of: $0)) } ?? "none"
+            outcome["center_hit_is_field"] = centerHit === field
 
             func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int, post: Bool) {
                 guard let event = NSEvent.mouseEvent(
