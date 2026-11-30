@@ -2417,7 +2417,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 workspaceID: workspace?.id.base64EncodedString(),
                 workspaceTitle: workspace?.title,
                 workingDirectoryName: cwdName,
-                surfaceShortID: shortID
+                surfaceShortID: shortID,
+                lastHostByteUptimeNs: health.lastHostByteUptimeNs
             )
         }
     }

@@ -345,6 +345,7 @@ struct RelayPaneSnapshot: Equatable {
     var workspaceTitle: String? = nil
     var workingDirectoryName: String? = nil
     var surfaceShortID: String? = nil
+    var lastHostByteUptimeNs: UInt64? = nil
 }
 
 /// Which windows, workspaces, and panes existed when the snapshot was taken.
