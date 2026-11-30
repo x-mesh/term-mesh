@@ -96,6 +96,18 @@ final class DiagnosticsWindowModelTests: XCTestCase {
         XCTAssertNotEqual(model.workspaceID, closing.id)
     }
 
+    func testWorkspaceCloseNotificationWithoutAUUIDKeepsHistory() {
+        let model = model()
+        let shown = Workspace(title: "history-malformed")
+        model.adopt(shown)
+        for userInfo: [AnyHashable: Any]? in [nil, [:], ["workspaceID": shown.id.uuidString]] {
+            NotificationCenter.default.post(name: .peerWorkspaceDidClose, object: nil, userInfo: userInfo)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(model.workspace === shown)
+        XCTAssertEqual(model.workspaceID, shown.id)
+    }
+
     func testCopiedLogTextPassesTheDiagnosticsRedactor() {
         let model = model()
         let home = NSHomeDirectory()
