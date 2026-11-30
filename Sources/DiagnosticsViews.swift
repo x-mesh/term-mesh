@@ -415,31 +415,41 @@ private struct TopologyCompactOutline: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(rows.filter { $0.kind == .app || $0.kind == .daemon }) { row in
-                    compactRow(row, inset: 0)
+                    compactRow(row, inset: 0, reservesDisclosureSpace: true)
                 }
                 ForEach(peers) { peer in
-                    DisclosureGroup(isExpanded: binding(for: peer.id)) {
-                        let workspaces = rows.filter { $0.parentID == peer.id && $0.kind == .workspace }
+                    let peerChildren = rows.filter { $0.parentID == peer.id }
+                    let workspaces = peerChildren.filter { $0.kind == .workspace }
+                    let peerDisclosure = peerChildren.isEmpty ? nil : binding(for: peer.id)
+                    VStack(alignment: .leading, spacing: 2) {
+                        compactRow(
+                            peer, inset: 0, showTraffic: true,
+                            disclosure: peerDisclosure, reservesDisclosureSpace: true
+                        )
+                        if peerDisclosure != nil, expanded.contains(peer.id) {
                         if workspaces.isEmpty {
-                            ForEach(rows.filter { $0.parentID == peer.id }) { child in
+                            ForEach(peerChildren) { child in
                                 compactRow(child, inset: 18)
                             }
                         } else {
                             ForEach(workspaces) { workspace in
-                                DisclosureGroup(isExpanded: binding(for: workspace.id)) {
-                                    ForEach(rows.filter { $0.parentID == workspace.id }) { surface in
-                                        compactRow(surface, inset: 36)
+                                let surfaces = rows.filter { $0.parentID == workspace.id }
+                                let workspaceDisclosure = surfaces.isEmpty ? nil : binding(for: workspace.id)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    compactRow(
+                                        workspace, inset: 18,
+                                        disclosure: workspaceDisclosure, reservesDisclosureSpace: true
+                                    )
+                                    if workspaceDisclosure != nil, expanded.contains(workspace.id) {
+                                    ForEach(surfaces) { surface in
+                                        compactRow(surface, inset: 54)
                                     }
-                                } label: {
-                                    compactRow(workspace, inset: 18)
+                                    }
                                 }
-                                .disclosureGroupStyle(.automatic)
                             }
                         }
-                    } label: {
-                        compactRow(peer, inset: 0, showTraffic: true)
+                        }
                     }
-                    .disclosureGroupStyle(.automatic)
                 }
             }
             .padding(12)
@@ -468,10 +478,30 @@ private struct TopologyCompactOutline: View {
     }
 
     private func compactRow(
-        _ row: DiagnosticsTopologyRow, inset: CGFloat, showTraffic: Bool = false
+        _ row: DiagnosticsTopologyRow,
+        inset: CGFloat,
+        showTraffic: Bool = false,
+        disclosure: Binding<Bool>? = nil,
+        reservesDisclosureSpace: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let hasDisclosureColumn = disclosure != nil || reservesDisclosureSpace
+        let detailInset: CGFloat = hasDisclosureColumn ? 29 : 13
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
+                if let disclosure {
+                    Button {
+                        disclosure.wrappedValue.toggle()
+                    } label: {
+                        Image(systemName: disclosure.wrappedValue ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10, height: 12)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(disclosure.wrappedValue ? "Collapse \(row.title)" : "Expand \(row.title)")
+                } else if reservesDisclosureSpace {
+                    Color.clear.frame(width: 10, height: 12)
+                }
                 Circle().fill(color(for: row.state)).frame(width: 7, height: 7)
                 Text(row.title)
                     .font(.system(size: 11, weight: .semibold))
@@ -485,6 +515,7 @@ private struct TopologyCompactOutline: View {
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .padding(.leading, detailInset)
             if showTraffic, let traffic = row.edgeDetail {
                 Text("NET  \(traffic.replacingOccurrences(of: "host net ", with: ""))")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
@@ -492,6 +523,7 @@ private struct TopologyCompactOutline: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(Color.secondary.opacity(0.09), in: Capsule())
+                    .padding(.leading, detailInset)
             }
         }
         .padding(.leading, inset)
