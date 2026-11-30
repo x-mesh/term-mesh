@@ -131,6 +131,15 @@ final class DiagnosticsWindowModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // History's view holds its workspace strongly, so a workspace closed
+        // while History is on screen would otherwise stay alive and shown.
+        NotificationCenter.default.publisher(for: .peerWorkspaceDidClose)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                guard let id = note.userInfo?["workspaceID"] as? UUID else { return }
+                self?.workspaceDidClose(id)
+            }
+            .store(in: &cancellables)
     }
 
     var recording: Bool { inputFocusProvider.status.state == .recording }
@@ -150,9 +159,23 @@ final class DiagnosticsWindowModel: ObservableObject {
     }
 
     func adoptSelectedWorkspace() {
-        let selected = AppDelegate.shared?.tabManager?.selectedWorkspace
+        adopt(AppDelegate.shared?.tabManager?.selectedWorkspace)
+    }
+
+    func adopt(_ selected: Workspace?) {
         workspace = selected
         workspaceID = selected?.id
+    }
+
+    /// Moves History off a workspace that just closed: to the workspace the
+    /// main window selected instead, or to none.
+    func workspaceDidClose(_ id: UUID) {
+        workspaceDidClose(id, selectedAfterClose: AppDelegate.shared?.tabManager?.selectedWorkspace)
+    }
+
+    func workspaceDidClose(_ id: UUID, selectedAfterClose next: Workspace?) {
+        guard id == workspaceID else { return }
+        adopt(next?.id == id ? nil : next)
     }
 
     func redactForCopy(_ text: String) -> String { center.redactForCopy(text) }
