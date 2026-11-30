@@ -104,10 +104,12 @@ extension TerminalController {
     ///   as when the field wins the hit test; needed when the editor covers
     ///   the whole field and no `field_edge` point exists.
     /// - `focus`: one plain click to start editing.
+    /// - `set_text`: select everything and type `text` through the editor, as
+    ///   a user retyping the address does, so the inline completion runs.
     func v2DebugOmnibarDrag(params: [String: Any]) -> V2CallResult {
         let target = v2String(params, "target") ?? "editor"
-        guard ["editor", "field_edge", "field_direct", "focus"].contains(target) else {
-            return .err(code: "invalid_params", message: "target must be editor, field_edge, field_direct or focus", data: nil)
+        guard ["editor", "field_edge", "field_direct", "focus", "set_text"].contains(target) else {
+            return .err(code: "invalid_params", message: "target must be editor, field_edge, field_direct, focus or set_text", data: nil)
         }
         let drags = max(1, v2Int(params, "drags") ?? 10)
         let steps = max(1, v2Int(params, "steps") ?? 60)
@@ -181,6 +183,13 @@ extension TerminalController {
                 failure = .err(code: "invalid_state", message: "omnibar is not editing; send target=focus first", data: nil)
                 return
             }
+            if target == "set_text" {
+                editor.selectAll(nil)
+                editor.insertText(self.v2String(params, "text") ?? "", replacementRange: editor.selectedRange())
+                outcome["text"] = editor.string
+                outcome["selection"] = NSStringFromRange(editor.selectedRange())
+                return
+            }
             let editorFrameInField = field.convert(editor.bounds, from: editor)
             let pressInField: NSPoint?
             if target == "editor" || target == "field_direct" {
@@ -245,6 +254,7 @@ extension TerminalController {
             outcome["drags"] = drags
             outcome["worst_drag_ms"] = Int(worstMs.rounded())
             outcome["text_length"] = (editor.string as NSString).length
+            outcome["selection"] = NSStringFromRange(editor.selectedRange())
         }
         if let failure { return failure }
         guard answered else {

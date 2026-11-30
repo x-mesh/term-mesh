@@ -22,8 +22,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from termmesh import termmesh, termmeshError  # noqa: E402
 
-HISTORY_URLS = ["https://example.com/", "https://example.org/", "https://example.net/"]
-TYPED_PREFIX = "https://exa"
+LONG_PATH = "/" + "/".join(f"segment-{i:02d}-한글-path" for i in range(14)) + "?q=" + "x" * 80
+HISTORY_URLS = [
+    "https://example.com" + LONG_PATH,
+    "https://example.org" + LONG_PATH,
+    "https://example.net" + LONG_PATH,
+]
+TYPED_PREFIX = "https://example.com/segment"
 
 
 def app_pid(client: termmesh) -> int:
@@ -52,7 +57,8 @@ def ensure_editing(client: termmesh) -> None:
             if "not editing" in str(error):
                 continue
             raise
-        client._call("debug.type", {"text": TYPED_PREFIX})
+        state = client._call("debug.omnibar.drag", {"target": "set_text", "text": TYPED_PREFIX})
+        print(f"editing: text_length={len(state.get('text', ''))} selection={state.get('selection')}")
         return
     raise SystemExit(
         "the omnibar never started editing; check that the screen is awake and "
@@ -63,7 +69,7 @@ def ensure_editing(client: termmesh) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", required=True)
-    parser.add_argument("--rounds", type=int, default=40)
+    parser.add_argument("--rounds", type=int, default=150)
     parser.add_argument("--drags", type=int, default=20)
     parser.add_argument("--steps", type=int, default=80)
     parser.add_argument("--stall-seconds", type=float, default=8.0)
@@ -149,10 +155,9 @@ def main() -> int:
         print(
             f"round={index} target={params['target']} clicks={params['click_count']} "
             f"hit={result.get('hit')} tk2={result.get('editor_textkit2')} "
-            f"worst={result.get('worst_drag_ms')}ms len={result.get('text_length')}"
+            f"worst={result.get('worst_drag_ms')}ms len={result.get('text_length')} sel={result.get('selection')}"
         )
-        if index % 4 == 3:
-            control._call("debug.type", {"text": "m"})
+        control._call("debug.omnibar.drag", {"target": "set_text", "text": TYPED_PREFIX})
     exercised = len(results)
     print(f"no stall: {exercised} of {len(plan)} rounds ran a gesture")
     return 0 if exercised == len(plan) else 3
