@@ -147,7 +147,10 @@ extension TerminalController {
 
     func v2BrowserDownloadWait(params: [String: Any]) -> V2CallResult {
         return v2BrowserWithPanel(params: params) { _, ws, surfaceId, _ in
-            let timeoutMs = max(1, v2Int(params, "timeout_ms") ?? v2Int(params, "timeout") ?? 10_000)
+            let timeoutMs = Self.v2BrowserWaitTimeoutMs(
+                requested: v2Int(params, "timeout_ms") ?? v2Int(params, "timeout"),
+                default: 10_000
+            )
             let timeout = Double(timeoutMs) / 1000.0
             let path = v2String(params, "path")
 

@@ -2194,7 +2194,29 @@ struct OmnibarSuggestion: Identifiable, Hashable {
     }
 }
 
-private final class OmnibarNativeTextField: NSTextField {
+/// While the omnibar edits, its field editor covers the whole field and takes
+/// every click directly, so the editor's own mouse tracking is the path a
+/// click hangs on. AppKit's default field editor is TextKit 2, whose selection
+/// tracking spun the main thread forever on 2026-11-30; TextKit 1 tracks
+/// selection without that enumeration.
+final class OmnibarTextKit1FieldCell: NSTextFieldCell {
+    private lazy var textKit1FieldEditor: NSTextView = {
+        let editor = NSTextView(usingTextLayoutManager: false)
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        textKit1FieldEditor
+    }
+}
+
+final class OmnibarNativeTextField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { OmnibarTextKit1FieldCell.self }
+        set {}
+    }
+
     var onPointerDown: (() -> Void)?
     var onHandleKeyEvent: ((NSEvent, NSTextView?) -> Bool)?
 
@@ -2218,19 +2240,12 @@ private final class OmnibarNativeTextField: NSTextField {
         #endif
         onPointerDown?()
 
+        // Only the first click reaches the field; once editing, the field
+        // editor sits on top and receives clicks itself.
         if currentEditor() == nil {
-            // First click — activate editing and select all (standard URL bar behavior).
-            // Avoids NSTextView's tracking loop which can spin forever if text layout
-            // enters an infinite invalidation cycle (e.g. under memory pressure).
             window?.makeFirstResponder(self)
             currentEditor()?.selectAll(nil)
         }
-        // NSTextField delegates the second click to NSTextView's mouse-tracking
-        // loop. The production hang captured on 2026-11-30 was exactly that path:
-        // NSTextSelectionNavigation → NSTextLayoutManager layout enumeration.
-        // A synthetic mouse-up cannot break a loop that owns the main thread, so
-        // keep the existing selection while editing rather than entering it.
-        // Keyboard selection and Select All remain available.
     }
 
     override func keyDown(with event: NSEvent) {
@@ -2385,7 +2400,28 @@ private struct OmnibarTextFieldRepresentable: NSViewRepresentable {
                 object: editor,
                 queue: .main
             ) { [weak self] _ in
-                self?.publishSelectionState()
+                self?.publishSelectionStateOutsideMouseTracking()
+            }
+        }
+
+        private var hasSelectionPublishAfterMouseTracking = false
+
+        /// Publishing re-renders the field, and the re-render can rewrite the
+        /// editor's string and selection for the inline completion. Doing that
+        /// on every mouse-moved step of a drag fights the drag selection
+        /// inside AppKit's tracking loop, so a drag publishes once, after the
+        /// loop returns to the default run-loop mode.
+        private func publishSelectionStateOutsideMouseTracking() {
+            guard NSEvent.pressedMouseButtons != 0 else {
+                publishSelectionState()
+                return
+            }
+            guard !hasSelectionPublishAfterMouseTracking else { return }
+            hasSelectionPublishAfterMouseTracking = true
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                guard let self else { return }
+                self.hasSelectionPublishAfterMouseTracking = false
+                self.publishSelectionState()
             }
         }
 
