@@ -146,55 +146,57 @@ extension TerminalController {
     }
 
     func v2BrowserDownloadWait(params: [String: Any]) -> V2CallResult {
-        return v2BrowserWithPanel(params: params) { _, ws, surfaceId, _ in
-            let timeoutMs = Self.v2BrowserWaitTimeoutMs(
-                requested: v2Int(params, "timeout_ms") ?? v2Int(params, "timeout"),
-                default: 10_000
-            )
-            let timeout = Double(timeoutMs) / 1000.0
-            let path = v2String(params, "path")
+        let path = v2String(params, "path")
+        let requestedMs = v2Int(params, "timeout_ms") ?? v2Int(params, "timeout")
 
+        func found(_ ws: Workspace, _ surfaceId: UUID) -> V2CallResult? {
+            var payload: [String: Any] = [
+                "workspace_id": ws.id.uuidString,
+                "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
+                "surface_id": surfaceId.uuidString,
+                "surface_ref": v2Ref(kind: .surface, uuid: surfaceId),
+            ]
             if let path {
-                let deadline = Date().addingTimeInterval(timeout)
                 let fm = FileManager.default
-                while Date() < deadline {
-                    if fm.fileExists(atPath: path),
-                       let attrs = try? fm.attributesOfItem(atPath: path),
-                       let size = attrs[.size] as? NSNumber,
-                       size.intValue > 0 {
-                        return .ok([
-                            "workspace_id": ws.id.uuidString,
-                            "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
-                            "surface_id": surfaceId.uuidString,
-                            "surface_ref": v2Ref(kind: .surface, uuid: surfaceId),
-                            "path": path,
-                            "downloaded": true
-                        ])
-                    }
-                    _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-                }
-                return .err(code: "timeout", message: "Timed out waiting for download file", data: ["path": path, "timeout_ms": timeoutMs])
+                guard fm.fileExists(atPath: path),
+                      let attrs = try? fm.attributesOfItem(atPath: path),
+                      let size = attrs[.size] as? NSNumber,
+                      size.intValue > 0 else { return nil }
+                payload["path"] = path
+                payload["downloaded"] = true
+                return .ok(payload)
             }
+            let entries = v2BrowserDownloadEventsBySurface[surfaceId] ?? []
+            guard let first = entries.first else { return nil }
+            v2BrowserDownloadEventsBySurface[surfaceId] = Array(entries.dropFirst())
+            payload["download"] = first
+            return .ok(payload)
+        }
 
-            let deadline = Date().addingTimeInterval(timeout)
-            while Date() < deadline {
-                let entries = v2BrowserDownloadEventsBySurface[surfaceId] ?? []
-                if let first = entries.first {
-                    var remaining = entries
-                    remaining.removeFirst()
-                    v2BrowserDownloadEventsBySurface[surfaceId] = remaining
-                    return .ok([
-                        "workspace_id": ws.id.uuidString,
-                        "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
-                        "surface_id": surfaceId.uuidString,
-                        "surface_ref": v2Ref(kind: .surface, uuid: surfaceId),
-                        "download": first
-                    ])
-                }
-                _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        func timedOut(_ timeoutMs: Int) -> V2CallResult {
+            if let path {
+                return .err(code: "timeout", message: "Timed out waiting for download file", data: ["path": path, "timeout_ms": timeoutMs])
             }
             return .err(code: "timeout", message: "No download event observed", data: ["timeout_ms": timeoutMs])
         }
+
+        guard !Thread.isMainThread else {
+            let timeoutMs = Self.v2BrowserWaitTimeoutMs(requested: requestedMs, default: 10_000)
+            return v2BrowserWithPanel(params: params) { _, ws, surfaceId, _ in
+                let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+                while Date() < deadline {
+                    if let result = found(ws, surfaceId) { return result }
+                    _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(Self.v2BrowserWaitPollInterval))
+                }
+                return timedOut(timeoutMs)
+            }
+        }
+
+        let timeoutMs = Self.v2BrowserOffMainWaitTimeoutMs(requested: requestedMs, default: 10_000)
+        let result = v2BrowserPollOffMain(params: params, timeout: Double(timeoutMs) / 1000.0) { ws, surfaceId, _ in
+            found(ws, surfaceId)
+        }
+        return result ?? timedOut(timeoutMs)
     }
 
     func v2BrowserCookieDict(_ cookie: HTTPCookie) -> [String: Any] {
