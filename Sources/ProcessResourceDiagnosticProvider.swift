@@ -27,18 +27,21 @@ enum ProcessResourceDiagnostics {
             recorder: DiagnosticSessionRecorder(id: id),
             sampler: ProcessResourceSampler(
                 daemonPID: { center.daemonStatus?.pid.map { pid_t($0) } },
-                hosts: { hostSamples(from: center.liveSnapshot) }
+                // Read the panes directly: the center refreshes its snapshot
+                // only while the Diagnostics window is visible, and recording
+                // continues after the window closes.
+                hosts: { hostSamples(from: PeerClientCoordinator.shared.diagnosticsPaneSnapshots()) }
             )
         )
     }
 
-    /// Reuses the host stats the diagnostics snapshot already holds, so a
-    /// sample never sends an RPC. Panes on one host share one reading.
+    /// Reuses the host stats the relay panes already carry, so a sample never
+    /// sends an RPC. Panes on one host share one reading.
     @MainActor
-    static func hostSamples(from snapshot: DiagnosticsSnapshot) -> [ProcessResourceHostSample] {
+    static func hostSamples(from panes: [RelayPaneSnapshot]) -> [ProcessResourceHostSample] {
         var seen = Set<String>()
         var result: [ProcessResourceHostSample] = []
-        for pane in snapshot.relayPanes {
+        for pane in panes {
             guard let resources = pane.hostResources, seen.insert(pane.hostKey).inserted else { continue }
             result.append(
                 ProcessResourceHostSample(
