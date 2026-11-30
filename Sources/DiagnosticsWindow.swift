@@ -172,6 +172,12 @@ final class DiagnosticsWindowModel: ObservableObject {
                 "edge_detail": row.edgeDetail ?? NSNull(),
             ]
         }
+        let relayWorkspaces = center.topologyRows.filter {
+            $0.kind == .workspace && $0.id.hasPrefix("relay-workspace:")
+        }
+        let relaySurfaces = center.topologyRows.filter {
+            $0.kind == .surface && $0.id.hasPrefix("relay-surface:")
+        }
         return [
             "visible": window?.isVisible ?? false,
             "section": selectedSection.rawValue,
@@ -192,6 +198,14 @@ final class DiagnosticsWindowModel: ObservableObject {
             // Numeric, host-anonymous evidence only. Do not expose row IDs,
             // host names, socket paths, or surface titles through DEBUG RPC.
             "topology_resource_details": topologyResources,
+            "topology_workspace_count": relayWorkspaces.count,
+            "topology_unscoped_surface_count": relayWorkspaces
+                .filter { $0.title == "Unscoped surfaces" }
+                .reduce(0) { total, workspace in
+                    total + relaySurfaces.filter { $0.parentID == workspace.id }.count
+                },
+            "topology_identified_surface_count": relaySurfaces
+                .filter { $0.title.split(separator: "·").count >= 2 }.count,
             "live_sample_count": center.liveSamples.count,
         ]
     }

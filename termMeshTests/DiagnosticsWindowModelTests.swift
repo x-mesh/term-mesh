@@ -56,6 +56,9 @@ final class DiagnosticsWindowModelTests: XCTestCase {
         XCTAssertEqual(provider?["id"] as? String, "input-focus")
         XCTAssertEqual(payload["topology_edge_count"] as? Int, 1)
         XCTAssertEqual((payload["topology_resource_details"] as? [[String: Any]])?.count, 0)
+        XCTAssertEqual(payload["topology_workspace_count"] as? Int, 0)
+        XCTAssertEqual(payload["topology_unscoped_surface_count"] as? Int, 0)
+        XCTAssertEqual(payload["topology_identified_surface_count"] as? Int, 0)
         XCTAssertEqual(payload["live_sample_count"] as? Int, 1)
     }
 

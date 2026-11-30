@@ -23,11 +23,12 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
     let detail: String
     let parentID: String?
     let edgeDetail: String?
+    let hostID: String?
 
     init(
         id: String, kind: DiagnosticsTopologyKind, title: String,
         state: DiagnosticsTopologyState, detail: String, parentID: String?,
-        edgeDetail: String? = nil
+        edgeDetail: String? = nil, hostID: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -36,6 +37,7 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
         self.detail = detail
         self.parentID = parentID
         self.edgeDetail = edgeDetail
+        self.hostID = hostID
     }
 }
 
@@ -311,9 +313,10 @@ final class DiagnosticCenter: ObservableObject {
                     ? (host.failureReason ?? "Saved host · no live relay pane.")
                     : relayHostDetail(livePanes, resources: hostResources),
                 parentID: "app",
-                edgeDetail: hostResources.flatMap(networkEdgeDetail)
+                edgeDetail: hostResources.flatMap(networkEdgeDetail),
+                hostID: peerID
             ))
-            appendRelayRows(livePanes, parentID: peerID, to: &rows)
+            appendRelayRows(livePanes, hostID: peerID, to: &rows)
             for record in host.projectRecords {
                 let projectID = record.projectID.isEmpty ? record.name : record.projectID
                 let workspaceID = "workspace:\(host.id):\(projectID)"
@@ -344,9 +347,10 @@ final class DiagnosticCenter: ObservableObject {
                 id: peerID, kind: .peer, title: panes.first?.hostLabel ?? label,
                 state: panes.contains { $0.health == "live" } ? .observed : .problem,
                 detail: relayHostDetail(panes, resources: hostResources), parentID: "app",
-                edgeDetail: hostResources.flatMap(networkEdgeDetail)
+                edgeDetail: hostResources.flatMap(networkEdgeDetail),
+                hostID: peerID
             ))
-            appendRelayRows(panes, parentID: peerID, to: &rows)
+            appendRelayRows(panes, hostID: peerID, to: &rows)
         }
         if savedOnlyCount > 0 {
             rows.append(DiagnosticsTopologyRow(
@@ -360,17 +364,40 @@ final class DiagnosticCenter: ObservableObject {
     }
 
     private static func appendRelayRows(
-        _ panes: [RelayPaneSnapshot], parentID: String,
+        _ panes: [RelayPaneSnapshot], hostID: String,
         to rows: inout [DiagnosticsTopologyRow]
     ) {
-        for pane in panes {
+        let grouped = Dictionary(grouping: panes) { pane in
+            pane.workspaceID ?? "unscoped"
+        }
+        for key in grouped.keys.sorted() {
+            guard let workspacePanes = grouped[key], !workspacePanes.isEmpty else { continue }
+            let workspaceID = "relay-workspace:\(hostID):\(key)"
+            let workspaceTitle = workspacePanes.compactMap(\.workspaceTitle).first
+                ?? "Unscoped surfaces"
+            let liveCount = workspacePanes.filter { $0.health == "live" }.count
+            rows.append(DiagnosticsTopologyRow(
+                id: workspaceID, kind: .workspace, title: workspaceTitle,
+                state: liveCount > 0 ? .observed : .unknown,
+                detail: "\(workspacePanes.count) surfaces · \(liveCount) live",
+                parentID: hostID, hostID: hostID
+            ))
+            for pane in workspacePanes {
             rows.append(DiagnosticsTopologyRow(
                 id: "relay-surface:\(pane.surfaceID)", kind: .surface,
-                title: pane.title,
+                title: relaySurfaceTitle(pane),
                 state: pane.health == "live" ? .observed : (pane.liveness == "reconnecting" ? .unknown : .problem),
-                detail: relayPaneDetail(pane), parentID: parentID
+                detail: relayPaneDetail(pane), parentID: workspaceID, hostID: hostID
             ))
+            }
         }
+    }
+
+    private static func relaySurfaceTitle(_ pane: RelayPaneSnapshot) -> String {
+        var parts = [pane.title.isEmpty ? "Untitled surface" : pane.title]
+        if let shortID = pane.surfaceShortID, !shortID.isEmpty { parts.append(shortID) }
+        if let cwd = pane.workingDirectoryName, !cwd.isEmpty, cwd != pane.title { parts.append(cwd) }
+        return parts.joined(separator: " · ")
     }
 
     private static func relayHostDetail(

@@ -390,12 +390,133 @@ private struct TopologyDiagnosticsView: View {
             Text("Live ownership and reference relationships from the current snapshot.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             GeometryReader { proxy in
-                TopologyGraph(rows: model.center.topologyRows, size: proxy.size)
+                if proxy.size.width < 980 {
+                    TopologyCompactOutline(rows: model.center.topologyRows)
+                } else {
+                    TopologyGraph(rows: model.center.topologyRows, size: proxy.size)
+                }
             }
             .frame(minHeight: 430)
         }
         .padding(22)
         .accessibilityIdentifier("diagnostics.topology")
+    }
+}
+
+private struct TopologyCompactOutline: View {
+    let rows: [DiagnosticsTopologyRow]
+    @State private var expanded: Set<String> = []
+
+    private var peers: [DiagnosticsTopologyRow] {
+        rows.filter { $0.kind == .peer }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(rows.filter { $0.kind == .app || $0.kind == .daemon }) { row in
+                    compactRow(row, inset: 0)
+                }
+                ForEach(peers) { peer in
+                    DisclosureGroup(isExpanded: binding(for: peer.id)) {
+                        let workspaces = rows.filter { $0.parentID == peer.id && $0.kind == .workspace }
+                        if workspaces.isEmpty {
+                            ForEach(rows.filter { $0.parentID == peer.id }) { child in
+                                compactRow(child, inset: 18)
+                            }
+                        } else {
+                            ForEach(workspaces) { workspace in
+                                DisclosureGroup(isExpanded: binding(for: workspace.id)) {
+                                    ForEach(rows.filter { $0.parentID == workspace.id }) { surface in
+                                        compactRow(surface, inset: 36)
+                                    }
+                                } label: {
+                                    compactRow(workspace, inset: 18)
+                                }
+                                .disclosureGroupStyle(.automatic)
+                            }
+                        }
+                    } label: {
+                        compactRow(peer, inset: 0, showTraffic: true)
+                    }
+                    .disclosureGroupStyle(.automatic)
+                }
+            }
+            .padding(12)
+        }
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+        .onAppear {
+            guard expanded.isEmpty else { return }
+            if let peer = peers.first(where: { $0.state == .observed }) {
+                expanded.insert(peer.id)
+                if let workspace = rows.first(where: { $0.parentID == peer.id && $0.kind == .workspace }) {
+                    expanded.insert(workspace.id)
+                }
+            }
+        }
+        .accessibilityIdentifier("diagnostics.topology.outline")
+    }
+
+    private func binding(for id: String) -> Binding<Bool> {
+        Binding(
+            get: { expanded.contains(id) },
+            set: { value in
+                if value { expanded.insert(id) } else { expanded.remove(id) }
+            }
+        )
+    }
+
+    private func compactRow(
+        _ row: DiagnosticsTopologyRow, inset: CGFloat, showTraffic: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle().fill(color(for: row.state)).frame(width: 7, height: 7)
+                Text(row.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(stateLabel(row))
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(color(for: row.state))
+            }
+            Text(row.detail)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            if showTraffic, let traffic = row.edgeDetail {
+                Text("NET  \(traffic.replacingOccurrences(of: "host net ", with: ""))")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.09), in: Capsule())
+            }
+        }
+        .padding(.leading, inset)
+        .padding(.vertical, 5)
+        .accessibilityIdentifier("diagnostics.topology.compact.\(row.id)")
+    }
+
+    private func color(for state: DiagnosticsTopologyState) -> Color {
+        switch state {
+        case .observed: .green
+        case .problem: .red
+        case .unknown: .secondary
+        }
+    }
+
+    private func stateLabel(_ row: DiagnosticsTopologyRow) -> String {
+        if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
+            return "LIVE RELAY"
+        }
+        if row.id == "saved-profiles" { return "SAVED ONLY" }
+        switch row.state {
+        case .observed: return "OBSERVED"
+        case .problem: return "PROBLEM"
+        case .unknown: return "UNKNOWN"
+        }
     }
 }
 

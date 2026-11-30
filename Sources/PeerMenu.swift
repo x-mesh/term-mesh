@@ -2378,6 +2378,21 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         openPaneSessions.filter { !$0.isTorndown }.map { session in
             let health = session.relaySession.outputHealthSnapshot
             let hostResources = PeerHostStatsStore.shared.stats(for: session.lease.key)?.topologySnapshot
+            let host = RemoteHostStore.shared.sortedHosts.first {
+                $0.paneHostSpec.hostKey == session.lease.key
+            }
+            let workspace = host?.workspaces.first { workspace in
+                workspace.panes.contains { $0.surfaceIDs.contains(session.originSurface.surfaceID) }
+            }
+            let rosterPane = workspace?.panes.first {
+                $0.surfaceIDs.contains(session.originSurface.surfaceID)
+            }
+            let shortID = session.originSurface.surfaceID.prefix(4)
+                .map { String(format: "%02x", $0) }.joined()
+            let cwdName = rosterPane?.workingDirectoryName
+                ?? (session.originSurface.cwd.isEmpty
+                    ? nil
+                    : (session.originSurface.cwd as NSString).lastPathComponent)
             return RelayPaneSnapshot(
                 hostKey: session.lease.key.description,
                 hostLabel: session.lease.key.shortLabel,
@@ -2398,7 +2413,11 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     session.relaySession.inputLatencySnapshot,
                     section: "total", stage: nil, key: "p95_ms"
                 ),
-                hostResources: hostResources
+                hostResources: hostResources,
+                workspaceID: workspace?.id.base64EncodedString(),
+                workspaceTitle: workspace?.title,
+                workingDirectoryName: cwdName,
+                surfaceShortID: shortID
             )
         }
     }

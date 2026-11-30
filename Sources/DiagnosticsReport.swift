@@ -325,6 +325,10 @@ struct RelayPaneSnapshot: Equatable {
     var outputP95Ms: Double?
     var inputP95Ms: Double?
     var hostResources: PeerHostResourceSnapshot? = nil
+    var workspaceID: String? = nil
+    var workspaceTitle: String? = nil
+    var workingDirectoryName: String? = nil
+    var surfaceShortID: String? = nil
 }
 
 /// Which windows, workspaces, and panes existed when the snapshot was taken.
@@ -460,6 +464,8 @@ enum DiagnosticsReport {
             safePane.hostKey = redactor.redact(pane.hostKey)
             safePane.hostLabel = redactor.redactingPeerText(pane.hostLabel)
             safePane.title = redactor.redactingPeerText(pane.title)
+            safePane.workspaceTitle = pane.workspaceTitle.map(redactor.redactingPeerText)
+            safePane.workingDirectoryName = pane.workingDirectoryName.map(redactor.redactingPeerText)
             return safePane
         }
         safeSnapshot.peerHosts = safeSnapshot.peerHosts.map { host in

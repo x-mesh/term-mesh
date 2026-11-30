@@ -183,18 +183,26 @@ final class DiagnosticCenterTests: XCTestCase {
             hostResources: PeerHostResourceSnapshot(
                 load1M: 1.2, load5M: 0.8, load15M: 0.5, memoryPercent: 63,
                 netRxBytesPerSec: 1_500_000, netTxBytesPerSec: 240_000
-            )
+            ),
+            workspaceID: "workspace-1", workspaceTitle: "Project rca",
+            workingDirectoryName: "rca", surfaceShortID: "a3c249ca"
         )])
         value.peerHosts[0].state = "saved"
         let center = DiagnosticCenter(snapshotProvider: { _ in value })
 
         let host = center.topologyRows.first { $0.kind == .peer }
         let surface = center.topologyRows.first { $0.id == "relay-surface:surface-1" }
+        let workspace = center.topologyRows.first {
+            $0.kind == .workspace && $0.title == "Project rca"
+        }
         XCTAssertEqual(host?.state, .observed)
         XCTAssertTrue(host?.detail.contains("1 attached") == true)
         XCTAssertTrue(host?.detail.contains("load 1.2 0.8 0.5") == true)
         XCTAssertTrue(host?.detail.contains("mem 63%") == true)
         XCTAssertEqual(host?.edgeDetail, "host net ↓1.5 MB/s ↑240 KB/s")
+        XCTAssertEqual(workspace?.parentID, host?.id)
+        XCTAssertEqual(surface?.parentID, workspace?.id)
+        XCTAssertEqual(surface?.title, "shell · a3c249ca · rca")
         XCTAssertEqual(surface?.state, .observed)
         XCTAssertTrue(surface?.detail.contains("delivered") == true)
         XCTAssertTrue(surface?.detail.contains("output p95 1.5 ms") == true)
@@ -216,6 +224,9 @@ final class DiagnosticCenterTests: XCTestCase {
         let host = center.topologyRows.first { $0.kind == .peer }
         XCTAssertTrue(host?.detail.contains("1 attached · 1 live") == true)
         XCTAssertEqual(center.topologyRows.filter { $0.kind == .surface }.count, 2)
+        XCTAssertTrue(center.topologyRows.contains {
+            $0.kind == .workspace && $0.title == "Unscoped surfaces"
+        })
     }
 
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
