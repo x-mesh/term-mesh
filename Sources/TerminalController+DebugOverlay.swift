@@ -133,9 +133,12 @@ extension TerminalController {
                 return
             }
             let fieldFrameInWindow = field.convert(field.bounds, to: nil)
-            let centerHit = root.hitTest(root.superview.map {
-                field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: $0)
-            } ?? .zero)
+            // A window that is not key spends the first click on becoming key
+            // and drops it, so the gesture would never reach the field.
+            if !window.isKeyWindow {
+                window.makeKeyAndOrderFront(nil)
+            }
+            let centerHit = root.hitTest(field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil))
             outcome["omnibars"] = candidates.count
             outcome["field_in_window"] = NSStringFromRect(fieldFrameInWindow)
             outcome["window_content"] = NSStringFromRect(window.contentLayoutRect)
@@ -189,7 +192,7 @@ extension TerminalController {
                     NSPoint(x: b.maxX - 0.5, y: b.midY),
                 ]
                 pressInField = candidates.first { point in
-                    let hit = root.hitTest(field.convert(point, to: root.superview))
+                    let hit = root.hitTest(field.convert(point, to: nil))
                     return hit === field
                 }
             }
@@ -199,7 +202,7 @@ extension TerminalController {
                 return
             }
             let press = field.convert(pressInField, to: nil)
-            let hit = root.hitTest(field.convert(pressInField, to: root.superview))
+            let hit = root.hitTest(field.convert(pressInField, to: nil))
             let end = field.convert(NSPoint(x: field.bounds.maxX - 2, y: pressInField.y), to: nil)
 
             var worstMs = 0.0
