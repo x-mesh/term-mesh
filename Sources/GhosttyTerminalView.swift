@@ -1731,6 +1731,24 @@ final class TerminalSurface: Identifiable, ObservableObject {
          renderBackingProblem()?.rawValue)
     }
 
+    /// Read-only render counters for diagnostics sampling. Reads existing state only.
+    @MainActor func diagnosticRenderSnapshot() -> (
+        drawableCount: Int,
+        lastDrawableTime: CFTimeInterval,
+        realized: Bool,
+        visibleRequested: Bool,
+        paused: Bool,
+        blankChecks: Int,
+        blankRebuilds: Int,
+        blankPending: Bool,
+        problem: String?
+    ) {
+        let stats = (attachedView?.layer as? GhosttyMetalLayer)?.debugStats() ?? (count: 0, last: 0)
+        let recovery = autoBlankRecoveryState()
+        return (stats.count, stats.last, rendererRealized, rendererVisibilityRequested, renderingPaused,
+                recovery.checks, recovery.rebuilds, recovery.pending, recovery.currentProblem)
+    }
+
     #if DEBUG
     /// Fault injection for e2e: unrealize the renderer through the REAL C-API
     /// teardown path while deliberately leaving the `rendererRealized` mirror
