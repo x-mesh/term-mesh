@@ -26,6 +26,19 @@ struct DiagnosticsSignature: Equatable {
     let knownIssue: KnownIssue?
 }
 
+enum DiagnosticsEvidenceState: String, Equatable {
+    case observed
+    case problem
+    case unknown
+}
+
+struct DiagnosticsEvidence: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let state: DiagnosticsEvidenceState
+}
+
 /// Matches bundles against known failure shapes.
 ///
 /// Rules are data rather than branches so that adding one is an entry, not a
@@ -57,6 +70,110 @@ enum DiagnosticsTriage {
         privateTmpControlSocket,
         leaderRPCInflightCollision,
     ]
+
+    /// Live evidence only uses facts that are already present in the app
+    /// snapshot. Captured health baselines belong to frozen evidence and are
+    /// intentionally excluded from this path.
+    static func liveEvidence(for snapshot: DiagnosticsSnapshot) -> [DiagnosticsEvidence] {
+        var evidence: [DiagnosticsEvidence] = []
+        if let daemon = snapshot.daemonStatus {
+            evidence.append(DiagnosticsEvidence(
+                id: daemon.connected && daemon.socketExists ? "daemon.connected" : "daemon.unavailable",
+                title: "Local daemon",
+                detail: daemon.connected && daemon.socketExists
+                    ? "The daemon answered and its socket exists."
+                    : (daemon.connected
+                        ? "The daemon answered, but its socket is missing."
+                        : "The daemon did not answer the status request."),
+                state: daemon.connected && daemon.socketExists ? .observed : .problem
+            ))
+        } else {
+            evidence.append(DiagnosticsEvidence(
+                id: "daemon.unknown",
+                title: "Local daemon",
+                detail: "No live daemon status is available yet.",
+                state: .unknown
+            ))
+        }
+
+        if snapshot.peerHosts.isEmpty {
+            evidence.append(DiagnosticsEvidence(
+                id: "peers.empty",
+                title: "Peer hosts",
+                detail: "No configured peer host is available to inspect.",
+                state: .unknown
+            ))
+        }
+
+        for host in snapshot.peerHosts {
+            let isConnected = host.state == "connected"
+            let isFailed = host.state == "failed"
+            evidence.append(DiagnosticsEvidence(
+                id: isConnected ? "peer.\(host.id).connected" : (isFailed ? "peer.\(host.id).failed" : "peer.\(host.id).unknown"),
+                title: host.displayName,
+                detail: isConnected
+                    ? "The peer connection is active."
+                    : (isFailed
+                        ? (host.failureReason ?? "The peer connection failed.")
+                        : "The peer has no current connected or failed result."),
+                state: isConnected ? .observed : (isFailed ? .problem : .unknown)
+            ))
+
+            for record in host.projectRecords {
+                let projectID = record.projectID.isEmpty ? record.name : record.projectID
+                evidence.append(DiagnosticsEvidence(
+                    id: "project.\(projectID).surface",
+                    title: record.name,
+                    detail: record.leaderSurfacePresent
+                        ? "The recorded leader surface exists."
+                        : "The project record has no leader surface.",
+                    state: record.leaderSurfacePresent ? .observed : .problem
+                ))
+                evidence.append(DiagnosticsEvidence(
+                    id: "project.\(projectID).leader",
+                    title: record.name,
+                    detail: record.leaderProcessActiveKnown
+                        ? (record.leaderProcessActive
+                            ? "The recorded leader process is active."
+                            : "The recorded leader process is inactive.")
+                        : "Leader process liveness was not measured.",
+                    state: record.leaderProcessActiveKnown
+                        ? (record.leaderProcessActive ? .observed : .problem)
+                        : .unknown
+                ))
+            }
+        }
+        return evidence
+    }
+
+    static func liveSignatures(for snapshot: DiagnosticsSnapshot) -> [DiagnosticsSignature] {
+        var signatures: [DiagnosticsSignature] = []
+        if let daemon = snapshot.daemonStatus, (!daemon.connected || !daemon.socketExists) {
+            signatures.append(DiagnosticsSignature(
+                id: "daemon.unavailable",
+                summary: "The local daemon is unavailable or its socket is missing.",
+                knownIssue: nil
+            ))
+        }
+        for host in snapshot.peerHosts where host.state == "failed" {
+            signatures.append(DiagnosticsSignature(
+                id: "peer.\(host.id).connection-failed",
+                summary: host.failureReason.map { "Peer connection failed: \($0)" }
+                    ?? "A peer connection failed.",
+                knownIssue: nil
+            ))
+        }
+        for host in snapshot.peerHosts {
+            for record in host.projectRecords where !record.leaderSurfacePresent {
+                signatures.append(DiagnosticsSignature(
+                    id: "project.\(record.projectID).surface-missing",
+                    summary: "Project \(record.name) has no recorded leader surface.",
+                    knownIssue: nil
+                ))
+            }
+        }
+        return signatures
+    }
 
     // MARK: - Seeds
 

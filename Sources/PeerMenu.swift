@@ -2374,6 +2374,62 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         ]
     }
 
+    func diagnosticsPaneSnapshots() -> [RelayPaneSnapshot] {
+        openPaneSessions.filter { !$0.isTorndown }.map { session in
+            let health = session.relaySession.outputHealthSnapshot
+            let hostResources = PeerHostStatsStore.shared.stats(for: session.lease.key)?.topologySnapshot
+            let host = RemoteHostStore.shared.sortedHosts.first {
+                $0.paneHostSpec.hostKey == session.lease.key
+            }
+            let workspace = host?.workspaces.first { workspace in
+                workspace.panes.contains { $0.surfaceIDs.contains(session.originSurface.surfaceID) }
+            }
+            let rosterPane = workspace?.panes.first {
+                $0.surfaceIDs.contains(session.originSurface.surfaceID)
+            }
+            let shortID = session.originSurface.surfaceID.prefix(4)
+                .map { String(format: "%02x", $0) }.joined()
+            let cwdName = rosterPane?.workingDirectoryName
+                ?? (session.originSurface.cwd.isEmpty
+                    ? nil
+                    : (session.originSurface.cwd as NSString).lastPathComponent)
+            return RelayPaneSnapshot(
+                hostKey: session.lease.key.description,
+                hostLabel: session.lease.key.shortLabel,
+                title: session.surfaceTitle,
+                surfaceID: session.originSurface.surfaceID.base64EncodedString(),
+                startupState: session.relayStartupState.rawValue,
+                liveness: session.relayLiveness.rawValue,
+                health: session.paneHealth.rawValue,
+                bytesReceived: health.bytesReceived,
+                bytesDelivered: health.bytesDelivered,
+                bytesDropped: health.bytesDropped,
+                chunksReceived: health.chunksReceived,
+                outputP95Ms: Self.nestedPercentile(
+                    session.relaySession.outputLatencySnapshot,
+                    section: "receive_to_feed", stage: nil, key: "p95_ms"
+                ),
+                inputP95Ms: Self.nestedPercentile(
+                    session.relaySession.inputLatencySnapshot,
+                    section: "total", stage: nil, key: "p95_ms"
+                ),
+                hostResources: hostResources,
+                workspaceID: workspace?.id.base64EncodedString(),
+                workspaceTitle: workspace?.title,
+                workingDirectoryName: cwdName,
+                surfaceShortID: shortID
+            )
+        }
+    }
+
+    nonisolated static func nestedPercentile(
+        _ value: [String: Any], section: String, stage: String?, key: String
+    ) -> Double? {
+        guard let sectionValue = value[section] as? [String: Any] else { return nil }
+        let values = stage.flatMap { sectionValue[$0] as? [String: Any] } ?? sectionValue
+        return (values[key] as? NSNumber)?.doubleValue
+    }
+
 
     /// Panels with a reconnect currently in flight — repeated banner
     /// clicks must not spawn concurrent reconnect tasks (double panes,

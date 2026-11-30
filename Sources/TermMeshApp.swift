@@ -777,6 +777,12 @@ struct TermMeshApp: App {
                 .keyboardShortcut("d", modifiers: [.command, .control])
 
                 Button {
+                    DiagnosticsWindowController.shared.show()
+                } label: {
+                    commandLabel("Diagnostics…")
+                }
+
+                Button {
                     ReviewBoardWindowCommand.requestToggle()
                 } label: {
                     commandLabel("Toggle Review Board")

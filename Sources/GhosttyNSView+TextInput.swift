@@ -58,6 +58,16 @@ extension GhosttyNSView: NSTextInputClient {
         default:
             break
         }
+        if IMETrace.isEnabled {
+            let replacement = replacementRange.location == NSNotFound
+                ? "none" : "\(replacementRange.location),\(replacementRange.length)"
+            IMETrace.record("ime.setMarked", surface: terminalSurface?.id, [
+                "shape=\(IMETrace.shape(markedText.string))",
+                "inKey=\(keyTextAccumulator != nil ? 1 : 0)",
+                "sel=\(selectedRange.location),\(selectedRange.length)",
+                "repl=\(replacement)",
+            ])
+        }
 
         // If we're not in a keyDown event, sync preedit immediately.
         // This can happen due to external events like changing keyboard layouts
@@ -69,6 +79,12 @@ extension GhosttyNSView: NSTextInputClient {
 
     func unmarkText() {
         if markedText.length > 0 {
+            if IMETrace.isEnabled {
+                IMETrace.record("ime.unmark", surface: terminalSurface?.id, [
+                    "shape=\(IMETrace.shape(markedText.string))",
+                    "inKey=\(keyTextAccumulator != nil ? 1 : 0)",
+                ])
+            }
             markedText.mutableString.setString("")
             syncPreedit()
         }
@@ -123,7 +139,15 @@ extension GhosttyNSView: NSTextInputClient {
     }
 
     func insertText(_ string: Any, replacementRange: NSRange) {
-        guard NSApp.currentEvent != nil else { return }
+        guard NSApp.currentEvent != nil else {
+            if IMETrace.isEnabled {
+                let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+                IMETrace.record("ime.insert.dropped", surface: terminalSurface?.id, [
+                    "shape=\(IMETrace.shape(text))", "reason=noCurrentEvent",
+                ])
+            }
+            return
+        }
 
         // Get the string value
         var chars = ""
@@ -134,6 +158,15 @@ extension GhosttyNSView: NSTextInputClient {
             chars = v
         default:
             return
+        }
+
+        if IMETrace.isEnabled {
+            IMETrace.record("ime.insert", surface: terminalSurface?.id, [
+                "shape=\(IMETrace.shape(chars))",
+                "inKey=\(keyTextAccumulator != nil ? 1 : 0)",
+                "markedBefore=\(markedText.length > 0 ? 1 : 0)",
+                "repl=\(replacementRange.location == NSNotFound ? "none" : "\(replacementRange.location),\(replacementRange.length)")",
+            ])
         }
 
         // Clear marked text since we're inserting

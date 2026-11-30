@@ -191,6 +191,30 @@ final class IMETextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let kc   = event.keyCode
         let mods = event.modifierFlags
+        if IMETrace.isEnabled {
+            let sourceBefore = IMETrace.currentInputSourceID()
+            IMETrace.record("bar.key.begin", surface: nil, [
+                "key=\(IMETrace.keyLabel(keyCode: kc))",
+                "mods=\(IMETrace.modsLabel(mods))",
+                "rep=\(event.isARepeat ? 1 : 0)",
+                "src=\(sourceBefore)",
+                "marked=\(hasMarkedText() ? 1 : 0)",
+            ])
+            defer {
+                let sourceAfter = IMETrace.currentInputSourceID()
+                IMETrace.record("bar.key.end", surface: nil, [
+                    "src=\(sourceAfter)",
+                    "srcChanged=\(sourceAfter != sourceBefore ? 1 : 0)",
+                    "marked=\(hasMarkedText() ? 1 : 0)",
+                ])
+            }
+            keyDownBody(with: event, kc: kc, mods: mods)
+            return
+        }
+        keyDownBody(with: event, kc: kc, mods: mods)
+    }
+
+    private func keyDownBody(with event: NSEvent, kc: UInt16, mods: NSEvent.ModifierFlags) {
 
         switch kc {
 
@@ -544,14 +568,54 @@ final class IMETextView: NSTextView {
     // MARK: - IME composition tracking
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if IMETrace.isEnabled {
+            let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+            IMETrace.record("bar.setMarked", surface: nil, [
+                "shape=\(IMETrace.shape(text))",
+                "sel=\(selectedRange.location),\(selectedRange.length)",
+            ])
+        }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         composingHandler?(hasMarkedText())
         clearGhost()  // hide ghost during IME composition
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        if IMETrace.isEnabled {
+            let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+            IMETrace.record("bar.insert", surface: nil, [
+                "shape=\(IMETrace.shape(text))",
+                "markedBefore=\(hasMarkedText() ? 1 : 0)",
+            ])
+        }
         super.insertText(string, replacementRange: replacementRange)
         composingHandler?(false)
+    }
+
+    override func unmarkText() {
+        if IMETrace.isEnabled, hasMarkedText() {
+            IMETrace.record("bar.unmark", surface: nil, [])
+        }
+        super.unmarkText()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if IMETrace.isEnabled {
+            IMETrace.record("bar.focus.become", surface: nil, ["result=\(result ? 1 : 0)"])
+        }
+        return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let hadMarked = hasMarkedText()
+        let result = super.resignFirstResponder()
+        if IMETrace.isEnabled {
+            IMETrace.record("bar.focus.resign", surface: nil, [
+                "result=\(result ? 1 : 0)", "hadMarked=\(hadMarked ? 1 : 0)",
+            ])
+        }
+        return result
     }
 
     // MARK: - Rainbow keyword coloring
