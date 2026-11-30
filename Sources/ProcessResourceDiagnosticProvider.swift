@@ -119,6 +119,7 @@ final class ProcessResourceSampler: DiagnosticSampler {
     typealias Measure = (pid_t) -> ProcessResourceSample?
 
     private struct Previous {
+        var pid: pid_t
         var cpuNanos: UInt64?
         var footprintKB: UInt64?
         var fds: Int?
@@ -165,7 +166,8 @@ final class ProcessResourceSampler: DiagnosticSampler {
             previous[name] = nil
             return
         }
-        let prior = previous[name]
+        // A new pid is a new process: nothing from the old one compares.
+        let prior = previous[name].flatMap { $0.pid == pid ? $0 : nil }
         let footprintKB = sample.footprintBytes.map { $0 / 1024 }
 
         var cpuDelta: UInt64 = 0
@@ -190,7 +192,7 @@ final class ProcessResourceSampler: DiagnosticSampler {
         if didReset { fields.append(("reset", "1")) }
         records.append(DiagnosticSampleRecord("proc.sample", fields))
 
-        if !didReset || prior != nil {
+        if !didReset {
             if let from = prior?.footprintKB, let to = footprintKB,
                Double(to) >= Double(from) * Self.footprintJumpRatio, to > from {
                 records.append(Self.jump(name, "footprint_kb", from: String(from), to: String(to)))
@@ -201,6 +203,7 @@ final class ProcessResourceSampler: DiagnosticSampler {
         }
 
         previous[name] = Previous(
+            pid: pid,
             cpuNanos: sample.cpuTimeNanos ?? prior?.cpuNanos,
             footprintKB: footprintKB,
             fds: sample.fds

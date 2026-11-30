@@ -87,6 +87,45 @@ final class ProcessResourceDiagnosticProviderTests: XCTestCase {
         XCTAssertEqual(fields(records[2])["to"], "84")
     }
 
+    func testReplacedDaemonStartsOverWithoutAJump() {
+        var daemonPID: pid_t = 7
+        var queues: [pid_t: [ProcessResourceSample]] = [
+            1: [sample(kb: 1, cpuMs: 0), sample(kb: 1, cpuMs: 0)],
+            7: [sample(kb: 1000, cpuMs: 900, fds: 10)],
+            8: [sample(kb: 5000, cpuMs: 950, fds: 200)],
+        ]
+        let sampler = ProcessResourceSampler(
+            measure: { pid in
+                guard var queue = queues[pid], !queue.isEmpty else { return nil }
+                let next = queue.removeFirst()
+                queues[pid] = queue
+                return next
+            },
+            appPID: 1,
+            daemonPID: { daemonPID },
+            hosts: { [] }
+        )
+        _ = sampler.sample(now: Date())
+        daemonPID = 8
+        let records = sampler.sample(now: Date())
+        XCTAssertEqual(records.map(\.event), ["proc.sample", "proc.sample"])
+        let daemon = fields(records[1])
+        XCTAssertEqual(daemon["proc"], "daemon")
+        XCTAssertEqual(daemon["reset"], "1")
+        XCTAssertEqual(daemon["cpu_ms_delta"], "0")
+    }
+
+    func testCPUResetSampleIsNotJudgedForJumps() {
+        let sampler = makeSampler(values: [1: [
+            sample(kb: 1000, cpuMs: 500, fds: 10),
+            sample(kb: 5000, cpuMs: 20, fds: 200),
+        ]])
+        _ = sampler.sample(now: Date())
+        let records = sampler.sample(now: Date())
+        XCTAssertEqual(records.map(\.event), ["proc.sample"])
+        XCTAssertEqual(fields(records[0])["reset"], "1")
+    }
+
     func testDaemonLineOmittedWithoutPIDAndIncludedWithPID() {
         let without = makeSampler(values: [1: [sample(kb: 1, cpuMs: 0)]])
         XCTAssertEqual(without.sample(now: Date()).map { fields($0)["proc"] }, ["app"])
