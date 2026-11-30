@@ -6224,8 +6224,59 @@
     "Requests must carry a Tailscale identity from an allowed login (Tailscale Serve adds it; Funnel is refused).": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "허용한 Tailscale 계정으로 접속할 때만 연결합니다. Tailscale Serve는 지원하지만 Funnel은 차단합니다." } } }
     },
+    "Choose the symptom you want to reproduce. Traces keep shapes and counts only, never typed text, paths, or host names.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "재현할 증상을 골라 추적합니다. 입력한 글자, 경로, 호스트 이름은 남기지 않고 형태와 수치만 기록합니다." } } }
+    },
+    "Korean text separates after switching input source": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "입력 소스를 바꾼 뒤 한글 자모가 분리됨" } } }
+    },
+    "Remote pane stops updating": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 pane이 갱신되지 않음" } } }
+    },
+    "Blank pane or render stall": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane이 비거나 화면이 멈춤" } } }
+    },
+    "Resource usage grows": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "자원 사용량이 계속 늘어남" } } }
+    },
+    "Input & Focus": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "입력·포커스" } } }
+    },
+    "Relay Connection": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 연결" } } }
+    },
+    "Surface & Render": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "화면 렌더링" } } }
+    },
+    "Process & Resource": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "프로세스·자원" } } }
+    },
+    "Delete Trace": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "삭제" } } }
+    },
+    "Events": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이벤트" } } }
+    },
+    "Bytes": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "크기" } } }
+    },
+    "Time limit": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "시간 제한" } } }
+    },
+    "Recording": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "추적 중" } } }
+    },
+    "Full": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "가득 참" } } }
+    },
+    "Failed": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "실패" } } }
+    },
+    "External source active": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "외부에서 켠 추적 진행 중" } } }
+    },
     "%@ is not implemented yet.": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 기록은 아직 구현되지 않았습니다." } } }
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 추적은 아직 구현되지 않았습니다." } } }
     },
     "%lld minutes": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%lld분" } } }

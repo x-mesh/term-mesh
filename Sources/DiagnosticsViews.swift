@@ -728,6 +728,19 @@ private struct HistoryDiagnosticsView: View {
     }
 }
 
+private func diagnosticTraceStateLabel(_ state: DiagnosticTraceState) -> LocalizedStringKey {
+    switch state {
+    case .recording: "Recording"
+    case .stopped: "Stopped"
+    case .full: "Full"
+    case .failed: "Failed"
+    }
+}
+
+private func diagnosticTimeLimitText(minutes: Int) -> Text {
+    Text("\(minutes) minutes")
+}
+
 /// Controls for one sampled provider, shaped like the Input & Focus card.
 private struct SampledProviderCard: View {
     @ObservedObject var model: DiagnosticsWindowModel
@@ -737,11 +750,11 @@ private struct SampledProviderCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(provider.symptom).font(.system(size: 14, weight: .medium))
-                    Text(provider.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(provider.symptom)).font(.system(size: 14, weight: .medium))
+                    Text(LocalizedStringKey(provider.title)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(provider.status.state.rawValue.capitalized)
+                Text(diagnosticTraceStateLabel(provider.status.state))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(provider.isRecording ? .red : .secondary)
             }
@@ -759,7 +772,7 @@ private struct SampledProviderCard: View {
                 Button("Export…") { export() }
                     .disabled(provider.status.eventCount == 0)
                     .accessibilityIdentifier("diagnostics.\(provider.id).export")
-                Button("Delete") { _ = model.delete(id: provider.id) }
+                Button("Delete Trace") { _ = model.delete(id: provider.id) }
                     .disabled(provider.status.eventCount == 0 && provider.status.bytesWritten == 0)
                     .accessibilityIdentifier("diagnostics.\(provider.id).delete")
             }
@@ -768,7 +781,7 @@ private struct SampledProviderCard: View {
                 stat("Bytes", value: ByteCountFormatter.string(
                     fromByteCount: Int64(provider.status.bytesWritten), countStyle: .file
                 ))
-                stat("Time limit", value: Text("\(Int(provider.duration / 60)) minutes"))
+                stat("Time limit", value: diagnosticTimeLimitText(minutes: Int(provider.duration / 60)))
             }
             if !provider.preview.isEmpty {
                 Text(provider.preview)
@@ -784,11 +797,11 @@ private struct SampledProviderCard: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func stat(_ title: String, value: String) -> some View {
+    private func stat(_ title: LocalizedStringKey, value: String) -> some View {
         stat(title, value: Text(verbatim: value))
     }
 
-    private func stat(_ title: String, value: Text) -> some View {
+    private func stat(_ title: LocalizedStringKey, value: Text) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
             value.font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -813,7 +826,7 @@ private struct InvestigateDiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Investigate").font(.system(size: 22, weight: .semibold, design: .rounded))
-                Text("Choose the symptom you want to reproduce. The first provider records only redacted input and focus shapes.")
+                Text("Choose the symptom you want to reproduce. Traces keep shapes and counts only, never typed text, paths, or host names.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 inputFocusCard
                 ForEach(model.sampledProviders, id: \.id) { provider in
@@ -821,8 +834,8 @@ private struct InvestigateDiagnosticsView: View {
                         SampledProviderCard(model: model, provider: provider)
                     } else {
                         unavailableCard(
-                            title: provider.symptom,
-                            detail: "\(provider.title) is not implemented yet."
+                            title: LocalizedStringKey(provider.symptom),
+                            detail: "\(Text(LocalizedStringKey(provider.title))) is not implemented yet."
                         )
                     }
                 }
@@ -842,7 +855,7 @@ private struct InvestigateDiagnosticsView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(model.inputFocusProvider.status.state.rawValue.capitalized)
+                Text(diagnosticTraceStateLabel(model.inputFocusProvider.status.state))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(model.recording ? .red : .secondary)
             }
@@ -860,14 +873,14 @@ private struct InvestigateDiagnosticsView: View {
                 Button("Export…") { exportInputFocus() }
                     .disabled(model.inputFocusProvider.status.eventCount == 0)
                     .accessibilityIdentifier("diagnostics.input-focus.export")
-                Button("Delete") { _ = model.deleteInputFocus() }
+                Button("Delete Trace") { _ = model.deleteInputFocus() }
                     .disabled(model.inputFocusProvider.status.eventCount == 0)
                     .accessibilityIdentifier("diagnostics.input-focus.delete")
             }
             HStack(spacing: 16) {
                 label("Events", value: model.inputFocusEventCountText)
                 label("Bytes", value: model.inputFocusBytesText)
-                label("Time limit", value: "10 minutes")
+                label("Time limit", value: diagnosticTimeLimitText(minutes: 10))
                 if model.inputFocusProvider.status.externalRecording {
                     Label("External source active", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 10)).foregroundStyle(.orange)
@@ -888,14 +901,18 @@ private struct InvestigateDiagnosticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.25)))
     }
 
-    private func label(_ title: String, value: String) -> some View {
+    private func label(_ title: LocalizedStringKey, value: String) -> some View {
+        label(title, value: Text(verbatim: value))
+    }
+
+    private func label(_ title: LocalizedStringKey, value: Text) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 11, weight: .medium).monospacedDigit())
+            value.font(.system(size: 11, weight: .medium).monospacedDigit())
         }
     }
 
-    private func unavailableCard(title: String, detail: LocalizedStringKey) -> some View {
+    private func unavailableCard(title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.slash").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
