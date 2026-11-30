@@ -56,6 +56,18 @@ final class LargeTextSelectionSourceTests: XCTestCase {
             "Text(text.replacingOccurrences",
             "one diff line, repeated per line of a diff; \"copy diff\" covers it"
         ),
+        (
+            "WorkspaceRetrievalViews.swift",
+            "Text(changeset.diffSummary)",
+            "a checkpoint's whole `git diff --stat`, one line per changed file with no cap; "
+                + "Copy Diff Summary hands it over"
+        ),
+        (
+            "BrewUpdate/BrewReleaseNotes.swift",
+            "ForEach(parsedLines)",
+            "a release's notes as one selection scope (the largest section is over 12KB); "
+                + "View on GitHub has the text"
+        ),
     ]
 
     func testTheLargestTextViewsAreNotSelectable() throws {

@@ -355,12 +355,19 @@ private struct RetrievalChangesInspector: View {
                     VStack(alignment: .leading, spacing: 16) {
                         metadata(changeset)
                         if !changeset.diffSummary.isEmpty {
-                            Text(changeset.diffSummary)
-                                .font(.system(size: 10).monospaced())
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(changeset.diffSummary)
+                                    .font(.system(size: 10).monospaced())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                                Button("Copy Diff Summary") {
+                                    let pasteboard = NSPasteboard.general
+                                    pasteboard.clearContents()
+                                    pasteboard.setString(changeset.diffSummary, forType: .string)
+                                }
+                                .controlSize(.small)
+                            }
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Changed files")

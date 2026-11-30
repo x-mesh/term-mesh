@@ -146,7 +146,6 @@ struct BrewReleaseNotesAccessoryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .textSelection(.enabled)
             }
             .frame(height: 220)
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
