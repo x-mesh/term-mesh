@@ -41,7 +41,12 @@ def cpu_percent(pid: int) -> str:
 
 def ensure_editing(client: termmesh) -> None:
     client._call("debug.app.activate", {})
-    client._call("debug.omnibar.drag", {"target": "focus"})
+    focused = client._call("debug.omnibar.drag", {"target": "focus"})
+    if not focused.get("editing"):
+        raise SystemExit(
+            "the omnibar did not start editing after a click; a locked or sleeping "
+            "screen keeps the window from becoming key (run under scripts/awake-run.sh)"
+        )
     client._call("debug.type", {"text": TYPED_PREFIX})
 
 
@@ -124,6 +129,7 @@ def main() -> int:
         thread.join()
         if gesture_error:
             if "not editing" in gesture_error[0]:
+                print(f"round={index} omnibar left editing; refocusing")
                 ensure_editing(control)
                 continue
             print(f"round={index} error={gesture_error[0]}")
@@ -136,8 +142,9 @@ def main() -> int:
         )
         if index % 4 == 3:
             control._call("debug.type", {"text": "m"})
-    print(f"no stall in {len(plan)} rounds")
-    return 0
+    exercised = len(results)
+    print(f"no stall: {exercised} of {len(plan)} rounds ran a gesture")
+    return 0 if exercised == len(plan) else 3
 
 
 if __name__ == "__main__":
