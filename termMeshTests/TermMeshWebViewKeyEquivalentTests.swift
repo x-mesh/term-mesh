@@ -55,6 +55,29 @@ private func installTermMeshUnitTestInspectorOverride() {
     termMeshUnitTestInspectorOverrideInstalled = true
 }
 
+final class BrowserOmnibarMouseDownSourceTests: XCTestCase {
+    func testOmnibarNeverDelegatesMouseTrackingToNSTextField() throws {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Panels/BrowserPanelView.swift")
+        let source = try String(
+            contentsOf: sourceURL,
+            encoding: .utf8
+        )
+        guard let start = source.range(of: "private final class OmnibarNativeTextField"),
+              let end = source.range(of: "private struct OmnibarTextFieldRepresentable")
+        else {
+            return XCTFail("Unable to locate OmnibarNativeTextField source")
+        }
+        let omnibar = String(source[start.lowerBound..<end.lowerBound])
+
+        XCTAssertFalse(omnibar.contains("super.mouseDown(with:"))
+        XCTAssertFalse(omnibar.contains("NSEvent.mouseEvent("))
+        XCTAssertTrue(omnibar.contains("currentEditor()?.selectAll(nil)"))
+    }
+}
+
 final class AppLaunchEnvironmentTests: XCTestCase {
     func testDetectsEverySupportedXCTestSignal() {
         let signals: [[String: String]] = [
