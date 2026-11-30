@@ -10,6 +10,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         case overview
         case live
         case topology
+        case history
         case investigate
 
         var id: String { rawValue }
@@ -19,12 +20,25 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
             case .overview: "Overview"
             case .live: "Live"
             case .topology: "Topology"
+            case .history: "History"
             case .investigate: "Investigate"
             }
         }
 
         init?(key: String) {
             self.init(rawValue: key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+
+        /// Where a tab of the former Activity window now lives, for
+        /// `debug.activity.show` callers written against it.
+        init?(legacyActivityTab key: String) {
+            switch key {
+            case "logs": self = .live
+            case "connections": self = .topology
+            case "remote_work": self = .history
+            case "diagnostics": self = .overview
+            default: return nil
+            }
         }
     }
 
@@ -60,6 +74,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     func show(section: Section? = nil) -> [String: Any] {
         if let section { model.selectedSection = section }
+        model.adoptSelectedWorkspace()
         model.center.setVisible(true)
         model.refresh()
         window?.makeKeyAndOrderFront(nil)
@@ -77,6 +92,14 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         model.center.setVisible(false)
+        PeerConnectionsController.shared.deactivate()
+    }
+
+    // The main window changes its selection without telling this one, and
+    // reopening the window does not re-run the Topology section's `onAppear`.
+    func windowDidBecomeKey(_ notification: Notification) {
+        model.adoptSelectedWorkspace()
+        if model.selectedSection == .topology { PeerConnectionsController.shared.activate() }
     }
 }
 
@@ -84,6 +107,11 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
 final class DiagnosticsWindowModel: ObservableObject {
     @Published var selectedSection: DiagnosticsWindowController.Section = .overview
     @Published private(set) var lastExportError: String?
+    /// The workspace History acts on: the one selected in the main window
+    /// when Diagnostics was last brought up. Held weakly so an open
+    /// Diagnostics window never keeps a closed workspace alive.
+    @Published private(set) var workspaceID: UUID?
+    private(set) weak var workspace: Workspace?
 
     let center: DiagnosticCenter
     let inputFocusProvider: InputFocusDiagnosticProvider
@@ -120,6 +148,14 @@ final class DiagnosticsWindowModel: ObservableObject {
         if center.evidence.contains(where: { $0.state == .unknown }) { return "Unknown" }
         return "No known problem"
     }
+
+    func adoptSelectedWorkspace() {
+        let selected = AppDelegate.shared?.tabManager?.selectedWorkspace
+        workspace = selected
+        workspaceID = selected?.id
+    }
+
+    func redactForCopy(_ text: String) -> String { center.redactForCopy(text) }
 
     func refresh() {
         center.refreshLocalSnapshot()
@@ -207,6 +243,7 @@ final class DiagnosticsWindowModel: ObservableObject {
             "topology_identified_surface_count": relaySurfaces
                 .filter { $0.title.split(separator: "·").count >= 2 }.count,
             "live_sample_count": center.liveSamples.count,
+            "history_has_workspace": workspace != nil,
         ]
     }
 }

@@ -20,10 +20,34 @@ final class DiagnosticsWindowModelTests: XCTestCase {
     func testDefaultSectionIsOverviewAndAllSectionsAreReachable() {
         let model = model()
         XCTAssertEqual(model.selectedSection, .overview)
-        XCTAssertEqual(DiagnosticsWindowController.Section.allCases.map(\.rawValue), ["overview", "live", "topology", "investigate"])
+        XCTAssertEqual(DiagnosticsWindowController.Section.allCases.map(\.rawValue), ["overview", "live", "topology", "history", "investigate"])
 
         model.selectedSection = .topology
         XCTAssertEqual(model.selectedSection, .topology)
+    }
+
+    func testLegacyActivityTabsOpenTheSectionThatNowHoldsThem() {
+        typealias Section = DiagnosticsWindowController.Section
+        XCTAssertEqual(Section(legacyActivityTab: "logs"), .live)
+        XCTAssertEqual(Section(legacyActivityTab: "connections"), .topology)
+        XCTAssertEqual(Section(legacyActivityTab: "remote_work"), .history)
+        XCTAssertEqual(Section(legacyActivityTab: "diagnostics"), .overview)
+        XCTAssertNil(Section(legacyActivityTab: "unknown"))
+        XCTAssertNil(Section(legacyActivityTab: "history"))
+    }
+
+    func testHistoryHasNoWorkspaceUntilOneIsAdopted() {
+        let model = model()
+        XCTAssertNil(model.workspace)
+        XCTAssertNil(model.workspaceID)
+        XCTAssertEqual(model.debugSnapshot(window: nil)["history_has_workspace"] as? Bool, false)
+    }
+
+    func testCopiedLogTextPassesTheDiagnosticsRedactor() {
+        let model = model()
+        let home = NSHomeDirectory()
+        let copied = model.redactForCopy("checkpoint failed in \(home)/work/project")
+        XCTAssertFalse(copied.contains(home), copied)
     }
 
     func testUnknownEvidenceIsShownWhenLiveSourceIsMissing() {

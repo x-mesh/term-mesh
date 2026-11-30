@@ -1,151 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// One window for what is read after the fact rather than watched: the
-/// remote-work log, the peer connections, and the checkpoint and incoming-change
-/// lists of the selected workspace. It used to be a drawer under every workspace with a
-/// remote pane, open by default, spending 220pt of terminal on lines that are
-/// mostly connection probes.
-@MainActor
-final class ActivityWindowController: NSWindowController {
-    static let shared = ActivityWindowController()
+// What the Activity window used to show, now hosted by Diagnostics sections:
+// the remote-work log under Live, the peer connections under Topology, and
+// the checkpoints and incoming changes of the selected workspace under
+// History. Their buttons act only when the user clicks them; Diagnostics'
+// own checks and debug RPCs stay read-only.
 
-    enum Tab: String, CaseIterable, Equatable {
-        case logs = "Logs"
-        case connections = "Connections"
-        case remoteWork = "Remote Work"
-
-        /// The name the debug socket uses.
-        var key: String {
-            switch self {
-            case .logs: "logs"
-            case .connections: "connections"
-            case .remoteWork: "remote_work"
-            }
-        }
-
-        init?(key: String) {
-            guard let tab = Self.allCases.first(where: { $0.key == key }) else { return nil }
-            self = tab
-        }
-    }
-
-    enum DebugTabRoute: Equatable {
-        case activity(Tab)
-        case diagnosticsOverview
-    }
-
-    static func debugTabRoute(for key: String) -> DebugTabRoute? {
-        if key == "diagnostics" { return .diagnosticsOverview }
-        guard let tab = Tab(key: key) else { return nil }
-        return .activity(tab)
-    }
-
-    private let model = ActivityWindowModel()
-
-    private init() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Activity"
-        window.identifier = NSUserInterfaceItemIdentifier("term-mesh.activity")
-        window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 560, height: 320)
-        window.center()
-        window.setFrameAutosaveName("term-mesh.activity")
-        super.init(window: window)
-        window.contentView = NSHostingView(rootView: ActivityWindowView(model: model))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    /// Opens the window on `tab`, or on the tab it last showed. Returns what
-    /// it now shows, for the debug socket.
-    @discardableResult
-    func show(tab: Tab? = nil) -> [String: Any] {
-        if let tab { model.selectedTab = tab }
-        model.adoptSelectedWorkspace()
-        window?.makeKeyAndOrderFront(nil)
-        return [
-            "visible": window?.isVisible ?? false,
-            "tab": model.selectedTab.key,
-            "workspace_id": model.workspaceID?.uuidString ?? NSNull(),
-            "log_lines": RemoteWorkLogBuffer.shared.entries.count,
-        ]
-    }
-}
-
-@MainActor
-final class ActivityWindowModel: ObservableObject {
-    @Published var selectedTab: ActivityWindowController.Tab = .logs
-    /// The workspace the Remote Work tab acts on: the one selected in the
-    /// main window when Activity was last brought up. Held weakly so an
-    /// open Activity window never keeps a closed workspace alive.
-    @Published private(set) var workspaceID: UUID?
-    private(set) weak var workspace: Workspace?
-
-    func adoptSelectedWorkspace() {
-        let selected = AppDelegate.shared?.tabManager?.selectedWorkspace
-        workspace = selected
-        workspaceID = selected?.id
-    }
-}
-
-private struct ActivityWindowView: View {
-    @ObservedObject var model: ActivityWindowModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                UnderlineTabPicker(
-                    items: ActivityWindowController.Tab.allCases.map {
-                        UnderlineTabItem(value: $0, title: $0.rawValue)
-                    },
-                    selection: model.selectedTab,
-                    onSelect: { model.selectedTab = $0 }
-                )
-                .accessibilityLabel("Activity")
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            Divider()
-
-            switch model.selectedTab {
-            case .logs:
-                ActivityLogView()
-            case .connections:
-                ActivityConnectionsView()
-                    .onAppear { PeerConnectionsController.shared.activate() }
-                    .onDisappear { PeerConnectionsController.shared.deactivate() }
-            case .remoteWork:
-                if let workspace = model.workspace {
-                    ActivityRemoteWorkView(workspace: workspace)
-                        .id(workspace.id)
-                } else {
-                    ActivityEmptyState(text: "No workspace is selected.")
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // The main window changes its selection without telling this one.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-            guard (note.object as? NSWindow)?.identifier?.rawValue == "term-mesh.activity" else { return }
-            model.adoptSelectedWorkspace()
-            // Reopening the window does not re-run the tab's `onAppear`.
-            if model.selectedTab == .connections { PeerConnectionsController.shared.activate() }
-        }
-        .accessibilityIdentifier("activity.window")
-    }
-}
-
-private struct ActivityEmptyState: View {
+struct ActivityEmptyState: View {
     let text: String
 
     var body: some View {
@@ -166,7 +28,9 @@ private enum ActivityLogFilter: String, CaseIterable, Identifiable {
 }
 
 /// The remote-work log of the whole app, newest first.
-private struct ActivityLogView: View {
+struct ActivityLogView: View {
+    /// Copied text leaves the app, so it passes the Diagnostics redactor.
+    let redact: (String) -> String
     @ObservedObject private var buffer = RemoteWorkLogBuffer.shared
     @State private var filter: ActivityLogFilter = .all
     @State private var query = ""
@@ -190,60 +54,21 @@ private struct ActivityLogView: View {
         let entries = matching
         let visible = Array(entries.prefix(Self.visibleLimit))
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("", selection: $filter) {
-                    ForEach(ActivityLogFilter.allCases) { Text($0.rawValue).tag($0) }
+            // Diagnostics leaves about 600pt for this row at its minimum
+            // width; an HStack alone refuses to compress, so wrap to two rows.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    filterControls(entries: entries, visible: visible)
+                    Spacer()
+                    actionControls(entries: entries)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityIdentifier("activity.logs.filter")
-                TextField("Filter", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .frame(maxWidth: 220)
-                    .accessibilityIdentifier("activity.logs.query")
-                Text(entries.count > visible.count
-                     ? "\(visible.count) of \(entries.count)"
-                     : "\(entries.count) line(s)")
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("", selection: $level) {
-                    ForEach(RemoteWorkLogLevel.allCases) { Text($0.label).tag($0) }
+                VStack(alignment: .leading, spacing: 6) {
+                    filterControls(entries: entries, visible: visible)
+                    HStack(spacing: 8) {
+                        Spacer()
+                        actionControls(entries: entries)
+                    }
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 84)
-                .help("How much the remote-work path reports here. The log file keeps everything.")
-                .onChange(of: level) { WorkspaceRetrievalStore.setLogLevel($0) }
-                Button("Copy Selected") {
-                    copy(entries.filter { selectedIDs.contains($0.id) })
-                }
-                .controlSize(.small)
-                .disabled(selectedIDs.isEmpty)
-                .help("Click rows to select them; use Command-click or Shift-click for multiple rows.")
-                .accessibilityIdentifier("activity.logs.copySelected")
-                Button("Copy All") { copy(entries) }
-                    .controlSize(.small)
-                    .disabled(entries.isEmpty)
-                    .accessibilityIdentifier("activity.logs.copyAll")
-                // Clears what is on screen, not the file behind Reveal Log.
-                Button("Clear") {
-                    buffer.clear()
-                    selectedIDs.removeAll()
-                    selectionAnchor = nil
-                }
-                .controlSize(.small)
-                .disabled(buffer.entries.isEmpty)
-                .help("Clear the lines shown here. The log file keeps them.")
-                .accessibilityIdentifier("activity.logs.clear")
-                Button("Reveal Log") {
-                    NSWorkspace.shared.selectFile(RemoteWorkLog.path, inFileViewerRootedAtPath: "")
-                }
-                .controlSize(.small)
-                .help(RemoteWorkLog.path)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -274,7 +99,69 @@ private struct ActivityLogView: View {
                 self.selectionAnchor = nil
             }
         }
-        .accessibilityIdentifier("activity.logs")
+        .accessibilityIdentifier("diagnostics.live.log")
+    }
+
+    private func filterControls(entries: [RemoteWorkLogEntry], visible: [RemoteWorkLogEntry]) -> some View {
+        HStack(spacing: 8) {
+            Picker("", selection: $filter) {
+                ForEach(ActivityLogFilter.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityIdentifier("diagnostics.live.log.filter")
+            TextField("Filter", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(minWidth: 140, maxWidth: 220)
+                .accessibilityIdentifier("diagnostics.live.log.query")
+            Text(entries.count > visible.count
+                 ? "\(visible.count) of \(entries.count)"
+                 : "\(entries.count) line(s)")
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func actionControls(entries: [RemoteWorkLogEntry]) -> some View {
+        HStack(spacing: 8) {
+            Picker("", selection: $level) {
+                ForEach(RemoteWorkLogLevel.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 84)
+            .help("How much the remote-work path reports here. The log file keeps everything.")
+            .onChange(of: level) { WorkspaceRetrievalStore.setLogLevel($0) }
+            Button("Copy Selected") {
+                copy(entries.filter { selectedIDs.contains($0.id) })
+            }
+            .controlSize(.small)
+            .disabled(selectedIDs.isEmpty)
+            .help("Click rows to select them; use Command-click or Shift-click for multiple rows.")
+            .accessibilityIdentifier("diagnostics.live.log.copySelected")
+            Button("Copy All") { copy(entries) }
+                .controlSize(.small)
+                .disabled(entries.isEmpty)
+                .accessibilityIdentifier("diagnostics.live.log.copyAll")
+            // Clears what is on screen, not the file behind Reveal Log.
+            Button("Clear") {
+                buffer.clear()
+                selectedIDs.removeAll()
+                selectionAnchor = nil
+            }
+            .controlSize(.small)
+            .disabled(buffer.entries.isEmpty)
+            .help("Clear the lines shown here. The log file keeps them.")
+            .accessibilityIdentifier("diagnostics.live.log.clear")
+            Button("Reveal Log") {
+                NSWorkspace.shared.selectFile(RemoteWorkLog.path, inFileViewerRootedAtPath: "")
+            }
+            .controlSize(.small)
+            .help(RemoteWorkLog.path)
+        }
     }
 
     // Rows are buttons, not selectable text: dragging across a selectable
@@ -336,7 +223,7 @@ private struct ActivityLogView: View {
         }.joined(separator: "\n")
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        NSPasteboard.general.setString(redact(text), forType: .string)
     }
 
     private static func icon(for severity: RemoteWorkLogSeverity) -> String {
@@ -359,7 +246,7 @@ private struct ActivityLogView: View {
 // MARK: - Connections
 
 /// The AppKit tables `PeerConnectionsController` owns.
-private struct ActivityConnectionsView: NSViewRepresentable {
+struct ActivityConnectionsView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let host = NSView()
         let content = PeerConnectionsController.shared.contentView
@@ -381,7 +268,7 @@ private struct ActivityConnectionsView: NSViewRepresentable {
 // MARK: - Remote Work
 
 /// Project folder pairs, checkpoints and incoming changes of one workspace.
-private struct ActivityRemoteWorkView: View {
+struct ActivityRemoteWorkView: View {
     let workspace: Workspace
     @ObservedObject private var store: WorkspaceRetrievalStore
     @State private var isEditingProject = false
@@ -425,7 +312,7 @@ private struct ActivityRemoteWorkView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .accessibilityIdentifier("activity.remoteWork")
+        .accessibilityIdentifier("diagnostics.history.remoteWork")
     }
 
     private var toolbar: some View {
@@ -433,7 +320,7 @@ private struct ActivityRemoteWorkView: View {
             Text(workspace.title)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
-                .help("The workspace selected when Activity was opened.")
+                .help("The workspace selected when Diagnostics was opened.")
 
             // Which folder pair the buttons act on, on screen rather than
             // implied by whichever pane registered last.

@@ -187,6 +187,12 @@ final class DiagnosticCenter: ObservableObject {
         return DiagnosticsReport.redactedSnapshot(source, redactor: redactor)
     }
 
+    func redactForCopy(_ text: String) -> String {
+        DiagnosticsRedactor(
+            seedHosts: liveSnapshot.peerHosts.compactMap { $0.sshTarget }
+        ).redact(text)
+    }
+
     func exportText(_ snapshot: DiagnosticsSnapshot? = nil) -> String {
         let source = snapshot ?? liveSnapshot
         let redactor = DiagnosticsRedactor(

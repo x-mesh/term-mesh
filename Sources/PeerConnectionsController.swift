@@ -1,5 +1,5 @@
 // Phase E-5: lists every active peer federation relay window the app
-// currently hosts, as the Connections tab of the Activity window. It was a
+// currently hosts, as the Connections list of the Diagnostics Topology section. It was a
 // floating window of its own; next to the log it explains, one window serves
 // both. Each row shows the
 // host (SSH target if available, otherwise the peer name or local socket
@@ -89,7 +89,7 @@ final class PeerConnectionsController: NSObject {
     }
 
     func showAndFocus() {
-        ActivityWindowController.shared.show(tab: .connections)
+        DiagnosticsWindowController.shared.show(section: .topology)
     }
 
     /// Loads the lists and keeps them current while they are on screen.

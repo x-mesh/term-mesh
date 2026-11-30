@@ -74,7 +74,7 @@
 		A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000038 /* RemotePasteTransfer.swift */; };
 		A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000006 /* WorkspaceRetrievalStore.swift */; };
 		A15100000000000000000003 /* WorkspaceRetrievalViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000007 /* WorkspaceRetrievalViews.swift */; };
-		A151000000000000000000D3 /* ActivityWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A151000000000000000000D7 /* ActivityWindow.swift */; };
+		A151000000000000000000D3 /* DiagnosticsActivityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A151000000000000000000D7 /* DiagnosticsActivityViews.swift */; };
 		A15100000000000000000004 /* WorkspaceRetrievalStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000008 /* WorkspaceRetrievalStoreTests.swift */; };
 		5A57E1F90000000000000001 /* PasteShelfStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A57E1F90000000000000003 /* PasteShelfStore.swift */; };
 		5A57E1F90000000000000002 /* PasteShelfStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A57E1F90000000000000004 /* PasteShelfStoreTests.swift */; };
@@ -169,7 +169,6 @@
 		DGN00000000000000000001 /* DiagnosticsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DGN00000000000000000002 /* DiagnosticsViews.swift */; };
 		DGN00000000000000000003 /* DiagnosticsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DGN00000000000000000004 /* DiagnosticsWindow.swift */; };
 		DGN00000000000000000005 /* DiagnosticsWindowModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DGN00000000000000000006 /* DiagnosticsWindowModelTests.swift */; };
-		AWT00000000000000000001 /* ActivityWindowModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AWT00000000000000000002 /* ActivityWindowModelTests.swift */; };
 		DR00000007000000070000007 /* BugReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR00000008000000080000008 /* BugReport.swift */; };
 		DR0000000B0000000B000000B /* DiagnosticsSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR0000000C0000000C000000C /* DiagnosticsSignature.swift */; };
 		DR0000000F0000000F000000F /* DiagnosticsCaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR00000010000000100000010 /* DiagnosticsCaptureStore.swift */; };
@@ -512,7 +511,7 @@
 			A15100000000000000000038 /* RemotePasteTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTransfer.swift; sourceTree = "<group>"; };
 			A15100000000000000000006 /* WorkspaceRetrievalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalStore.swift; sourceTree = "<group>"; };
 			A15100000000000000000007 /* WorkspaceRetrievalViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalViews.swift; sourceTree = "<group>"; };
-			A151000000000000000000D7 /* ActivityWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityWindow.swift; sourceTree = "<group>"; };
+			A151000000000000000000D7 /* DiagnosticsActivityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsActivityViews.swift; sourceTree = "<group>"; };
 			A15100000000000000000008 /* WorkspaceRetrievalStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalStoreTests.swift; sourceTree = "<group>"; };
 			CVS00010 /* AppearanceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettings.swift; sourceTree = "<group>"; };
 			CVS00039 /* TerminalSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettings.swift; sourceTree = "<group>"; };
@@ -603,7 +602,6 @@
 		DGN00000000000000000002 /* DiagnosticsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsViews.swift; sourceTree = "<group>"; };
 		DGN00000000000000000004 /* DiagnosticsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsWindow.swift; sourceTree = "<group>"; };
 		DGN00000000000000000006 /* DiagnosticsWindowModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = termMeshTests/DiagnosticsWindowModelTests.swift; sourceTree = "<group>"; };
-		AWT00000000000000000002 /* ActivityWindowModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityWindowModelTests.swift; sourceTree = "<group>"; };
 		DR00000008000000080000008 /* BugReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BugReport.swift; sourceTree = "<group>"; };
 		DR0000000C0000000C000000C /* DiagnosticsSignature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsSignature.swift; sourceTree = "<group>"; };
 		DR00000010000000100000010 /* DiagnosticsCaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsCaptureStore.swift; sourceTree = "<group>"; };
@@ -984,7 +982,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A15100000000000000000038 /* RemotePasteTransfer.swift */,
 					A15100000000000000000006 /* WorkspaceRetrievalStore.swift */,
 					A15100000000000000000007 /* WorkspaceRetrievalViews.swift */,
-					A151000000000000000000D7 /* ActivityWindow.swift */,
+					A151000000000000000000D7 /* DiagnosticsActivityViews.swift */,
 					CVS00010 /* AppearanceSettings.swift */,
 					CVS00039 /* TerminalSettings.swift */,
 					CVS00011 /* Logging.swift */,
@@ -1316,7 +1314,6 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A15100000000000000000044 /* InputInjectionLogTests.swift */,
 				A15200000000000000000104 /* IMETraceTests.swift */,
 				DCT00000000000000000006 /* InputFocusDiagnosticProviderTests.swift */,
-				AWT00000000000000000002 /* ActivityWindowModelTests.swift */,
 				A15100000000000000000048 /* FileHandleRaisingAPISourceTests.swift */,
 				FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */,
 				FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */,
@@ -1531,7 +1528,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */,
 					A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */,
 					A15100000000000000000003 /* WorkspaceRetrievalViews.swift in Sources */,
-					A151000000000000000000D3 /* ActivityWindow.swift in Sources */,
+					A151000000000000000000D3 /* DiagnosticsActivityViews.swift in Sources */,
 					CVB00010 /* AppearanceSettings.swift in Sources */,
 					CVB00039 /* TerminalSettings.swift in Sources */,
 					CVB00011 /* Logging.swift in Sources */,
@@ -1836,7 +1833,6 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A15200000000000000000103 /* IMETraceTests.swift in Sources */,
 				DCT00000000000000000005 /* InputFocusDiagnosticProviderTests.swift in Sources */,
 				DGN00000000000000000005 /* DiagnosticsWindowModelTests.swift in Sources */,
-				AWT00000000000000000001 /* ActivityWindowModelTests.swift in Sources */,
 				A15100000000000000000047 /* FileHandleRaisingAPISourceTests.swift in Sources */,
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */,
 				FD000010A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift in Sources */,
