@@ -455,7 +455,7 @@ struct TeamCreationView: View {
 
     // MARK: - Auto-recycle
 
-    @AppStorage("termmesh.autoRecycle.globalDefault") private var globalAutoRecycleDefault: Int = 0
+    @StableAppStorage("termmesh.autoRecycle.globalDefault") private var globalAutoRecycleDefault: Int = 0
     /// 0 = disabled for this team.
     @State private var autoRecycleEvery: Int = 0
     /// Per-agent override: agentName → threshold (0 = use team default).

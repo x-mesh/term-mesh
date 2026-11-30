@@ -31,13 +31,13 @@ struct VerticalTabsSidebar: View {
     @StateObject private var remoteProjectRestoreState = SidebarRemoteProjectRestoreState()
     @State private var draggedTabId: UUID?
     @State private var dropIndicator: SidebarDropIndicator?
-    @AppStorage(SidebarLayoutSettings.localTabsCollapsedKey)
+    @StableAppStorage(SidebarLayoutSettings.localTabsCollapsedKey)
     private var localTabsCollapsed = false
-    @AppStorage(SidebarPresentationSettings.separatedSectionsEnabledKey)
+    @StableAppStorage(SidebarPresentationSettings.separatedSectionsEnabledKey)
     private var sidebarSeparatedSectionsEnabled = SidebarPresentationSettings.defaultSeparatedSectionsEnabled
-    @AppStorage(SidebarAxisSettings.featureFlagKey)
+    @StableAppStorage(SidebarAxisSettings.featureFlagKey)
     private var isAxisControlEnabled = true
-    @AppStorage(SidebarAxisSettings.selectedAxisKey)
+    @StableAppStorage(SidebarAxisSettings.selectedAxisKey)
     private var selectedAxisRaw = SidebarAxisSettings.defaultAxis.rawValue
 
     /// Space at the top of the sidebar content. The window's traffic lights
@@ -1012,7 +1012,7 @@ struct SidebarProjectsSection: View {
     @ObservedObject var store: RemoteHostStore
     @ObservedObject var remoteRestoreState: SidebarRemoteProjectRestoreState
     let usesSeparatedPresentation: Bool
-    @AppStorage(SidebarLayoutSettings.localTabsCollapsedKey)
+    @StableAppStorage(SidebarLayoutSettings.localTabsCollapsedKey)
     private var isCollapsed = false
 
     var body: some View {
@@ -1095,7 +1095,7 @@ struct SidebarRemoteHostsSection: View, Equatable {
     @ObservedObject private var hostStats = PeerHostStatsStore.shared
     @ObservedObject var remoteRestoreState: SidebarRemoteProjectRestoreState
     let usesSeparatedPresentation: Bool
-    @AppStorage(SidebarLayoutSettings.remoteHostsCollapsedKey)
+    @StableAppStorage(SidebarLayoutSettings.remoteHostsCollapsedKey)
     private var isCollapsed = false
     /// Non-nil presents the add/edit sheet.
     @State private var editorContext: PeerHostEditorContext?
@@ -1827,7 +1827,7 @@ private struct SidebarPeerProjectsView: View {
     let paneExpansionCommand: PeerPaneExpansionCommand
     /// The same key the switch above writes, so the unassigned footer can send
     /// the user to the view that actually lists those workspaces.
-    @AppStorage(SidebarAxisSettings.selectedAxisKey)
+    @StableAppStorage(SidebarAxisSettings.selectedAxisKey)
     private var selectedAxisRaw = SidebarAxisSettings.defaultAxis.rawValue
     /// Non-nil presents the delegate sheet.
     @State private var delegateTarget: SidebarProjectDelegateTarget?
