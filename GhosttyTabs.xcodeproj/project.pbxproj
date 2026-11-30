@@ -98,6 +98,7 @@
 		CCH00002 /* CardChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCH00001 /* CardChrome.swift */; };
 		FCB00002 /* FontFamilyComboBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB00001 /* FontFamilyComboBox.swift */; };
 		PGS00002 /* PaneGapSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = PGS00001 /* PaneGapSettings.swift */; };
+		SAS00002 /* StableAppStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = SAS00001 /* StableAppStorage.swift */; };
 		TAI00002 /* TerminalAgentIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAI00001 /* TerminalAgentIcons.swift */; };
 		CRV00002 /* CardRingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CRV00001 /* CardRingView.swift */; };
 		NLP00002 /* NotificationLapPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = NLP00001 /* NotificationLapPolicy.swift */; };
@@ -306,6 +307,7 @@
 				F4000000A1B2C3D4E5F60718 /* GhosttyConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */; };
 				CRT00002 /* CardRingGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CRT00001 /* CardRingGeometryTests.swift */; };
 				PPO00002 /* PanePaddingConfigOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPO00001 /* PanePaddingConfigOrderTests.swift */; };
+				SAT00002 /* StableAppStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = SAT00001 /* StableAppStorageTests.swift */; };
 				CSI00002 /* CursorShellIntegrationOverrideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CSI00001 /* CursorShellIntegrationOverrideTests.swift */; };
 				TAT00002 /* TerminalAgentIconsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAT00001 /* TerminalAgentIconsTests.swift */; };
 				NLT00002 /* NotificationLapPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NLT00001 /* NotificationLapPolicyTests.swift */; };
@@ -533,6 +535,7 @@
 		CCH00001 /* CardChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardChrome.swift; sourceTree = "<group>"; };
 		FCB00001 /* FontFamilyComboBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FontFamilyComboBox.swift; sourceTree = "<group>"; };
 		PGS00001 /* PaneGapSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneGapSettings.swift; sourceTree = "<group>"; };
+		SAS00001 /* StableAppStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableAppStorage.swift; sourceTree = "<group>"; };
 		TAI00001 /* TerminalAgentIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAgentIcons.swift; sourceTree = "<group>"; };
 		CRV00001 /* CardRingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardRingView.swift; sourceTree = "<group>"; };
 		NLP00001 /* NotificationLapPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationLapPolicy.swift; sourceTree = "<group>"; };
@@ -741,6 +744,7 @@
 			F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyConfigTests.swift; sourceTree = "<group>"; };
 			CRT00001 /* CardRingGeometryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardRingGeometryTests.swift; sourceTree = "<group>"; };
 			PPO00001 /* PanePaddingConfigOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanePaddingConfigOrderTests.swift; sourceTree = "<group>"; };
+			SAT00001 /* StableAppStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableAppStorageTests.swift; sourceTree = "<group>"; };
 			CSI00001 /* CursorShellIntegrationOverrideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorShellIntegrationOverrideTests.swift; sourceTree = "<group>"; };
 			TAT00001 /* TerminalAgentIconsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAgentIconsTests.swift; sourceTree = "<group>"; };
 			NLT00001 /* NotificationLapPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationLapPolicyTests.swift; sourceTree = "<group>"; };
@@ -1004,6 +1008,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CCH00001 /* CardChrome.swift */,
 				FCB00001 /* FontFamilyComboBox.swift */,
 				PGS00001 /* PaneGapSettings.swift */,
+				SAS00001 /* StableAppStorage.swift */,
 				TAI00001 /* TerminalAgentIcons.swift */,
 				CRV00001 /* CardRingView.swift */,
 				NLP00001 /* NotificationLapPolicy.swift */,
@@ -1240,6 +1245,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F4000001A1B2C3D4E5F60718 /* GhosttyConfigTests.swift */,
 				CRT00001 /* CardRingGeometryTests.swift */,
 				PPO00001 /* PanePaddingConfigOrderTests.swift */,
+				SAT00001 /* StableAppStorageTests.swift */,
 				CSI00001 /* CursorShellIntegrationOverrideTests.swift */,
 				TAT00001 /* TerminalAgentIconsTests.swift */,
 				NLT00001 /* NotificationLapPolicyTests.swift */,
@@ -1551,6 +1557,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CCH00002 /* CardChrome.swift in Sources */,
 				FCB00002 /* FontFamilyComboBox.swift in Sources */,
 				PGS00002 /* PaneGapSettings.swift in Sources */,
+				SAS00002 /* StableAppStorage.swift in Sources */,
 				TAI00002 /* TerminalAgentIcons.swift in Sources */,
 				CRV00002 /* CardRingView.swift in Sources */,
 				NLP00002 /* NotificationLapPolicy.swift in Sources */,
@@ -1759,6 +1766,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F4000000A1B2C3D4E5F60718 /* GhosttyConfigTests.swift in Sources */,
 				CRT00002 /* CardRingGeometryTests.swift in Sources */,
 				PPO00002 /* PanePaddingConfigOrderTests.swift in Sources */,
+				SAT00002 /* StableAppStorageTests.swift in Sources */,
 				CSI00002 /* CursorShellIntegrationOverrideTests.swift in Sources */,
 				TAT00002 /* TerminalAgentIconsTests.swift in Sources */,
 				NLT00002 /* NotificationLapPolicyTests.swift in Sources */,

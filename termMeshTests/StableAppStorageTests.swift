@@ -1,0 +1,186 @@
+import Combine
+import XCTest
+
+#if canImport(term_mesh_DEV)
+@testable import term_mesh_DEV
+#elseif canImport(term_mesh)
+@testable import term_mesh
+#endif
+
+/// `@AppStorage` reports a key that contains a period as changed on every
+/// `UserDefaults` change. `StableAppStorage` must publish such a key only
+/// when its own value changes.
+final class StableAppStorageTests: XCTestCase {
+    private var suiteName: String!
+    private var store: UserDefaults!
+
+    override func setUpWithError() throws {
+        suiteName = "stable-app-storage-\(UUID().uuidString)"
+        store = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    }
+
+    override func tearDownWithError() throws {
+        store.removePersistentDomain(forName: suiteName)
+    }
+
+    func testReadsTheDefaultUntilTheKeyIsWritten() {
+        let observer = StableDefaultsRegistry.observer(key: "reviewBoard.enabled", defaultValue: true, store: store)
+        XCTAssertTrue(observer.value)
+
+        store.set(false, forKey: "reviewBoard.enabled")
+        XCTAssertFalse(observer.value)
+    }
+
+    func testAnotherKeysWriteDoesNotPublish() {
+        let observer = StableDefaultsRegistry.observer(key: "shortcut.newTab", defaultValue: Data(), store: store)
+        var publishes = 0
+        let subscription = observer.objectWillChange.sink { publishes += 1 }
+        defer { subscription.cancel() }
+
+        store.set("300 165 1200 800", forKey: "NSWindow Frame primary")
+        store.set(1, forKey: "sidebar.width")
+        XCTAssertEqual(publishes, 0)
+
+        store.set(Data([1]), forKey: "shortcut.newTab")
+        XCTAssertEqual(publishes, 1)
+        XCTAssertEqual(observer.value, Data([1]))
+
+        store.set(Data([1]), forKey: "shortcut.newTab")
+        XCTAssertEqual(publishes, 1, "the same value written again is not a change")
+    }
+
+    func testWritesReachTheStoreAndEveryUseOfTheKey() {
+        let first = StableDefaultsRegistry.observer(key: "cliPath.claude", defaultValue: "", store: store)
+        let second = StableDefaultsRegistry.observer(key: "cliPath.claude", defaultValue: "", store: store)
+
+        first.write("/usr/local/bin/claude")
+        XCTAssertEqual(store.string(forKey: "cliPath.claude"), "/usr/local/bin/claude")
+        XCTAssertEqual(second.value, "/usr/local/bin/claude")
+    }
+
+    func testDeclarationsWithDifferentDefaultsKeepTheirOwn() {
+        let collapsed = StableDefaultsRegistry.observer(key: "sidebar.section.collapsed", defaultValue: true, store: store)
+        let expanded = StableDefaultsRegistry.observer(key: "sidebar.section.collapsed", defaultValue: false, store: store)
+        XCTAssertTrue(collapsed.value)
+        XCTAssertFalse(expanded.value)
+    }
+
+    func testAnIntegerStoredForADoubleKeyReadsAsADouble() {
+        store.set(320, forKey: "reviewBoard.width")
+        let observer = StableDefaultsRegistry.observer(key: "reviewBoard.width", defaultValue: 280.0, store: store)
+        XCTAssertEqual(observer.value, 320.0)
+    }
+
+    /// Keeps the conversion: a new `@AppStorage` on a key with a period would
+    /// bring the whole-window re-evaluation back without any visible symptom.
+    func testSourcesDoNotReadADottedKeyWithAppStorage() throws {
+        let sources = findProjectRoot().appendingPathComponent("Sources")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var files: [(name: String, text: String)] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            files.append((url.lastPathComponent, try String(contentsOf: url, encoding: .utf8)))
+        }
+
+        let audit = try DottedKeyAudit(files: files)
+        XCTAssertEqual(audit.offenders, [], "use @StableAppStorage for a key that contains a period")
+        XCTAssertEqual(audit.unresolved, [], "could not read these keys; spell the key as `Type.constant` or a literal")
+    }
+
+    func testTheAuditFindsADottedKeyHoweverItIsSpelled() throws {
+        let audit = try DottedKeyAudit(files: [
+            ("Settings.swift", """
+            enum PlainSettings { static let widthKey = "sidebarWidth" }
+            enum DottedSettings { static let widthKey = "sidebar.width" }
+            """),
+            ("Views.swift", """
+            @AppStorage("plainKey") private var a = 0
+            @AppStorage("dotted.key") private var b = 0
+            @AppStorage(PlainSettings.widthKey) private var c = 0.0
+            @AppStorage(DottedSettings.widthKey) private var d = 0.0
+            @AppStorage(KeyboardShortcutSettings.Action.newTab.defaultsKey) private var e = Data()
+            @AppStorage(Missing.key) private var f = 0
+            @StableAppStorage("dotted.key") private var g = 0
+            /// `@AppStorage("commented.key")` in a comment is not a use.
+            enum Local {
+                static let ownKey = "local.key"
+                @AppStorage(ownKey) private var h = 0
+            }
+            """),
+        ])
+        XCTAssertEqual(audit.offenders, [
+            "Views.swift:2 \"dotted.key\"",
+            "Views.swift:4 DottedSettings.widthKey = \"sidebar.width\"",
+            "Views.swift:5 KeyboardShortcutSettings.Action.newTab.defaultsKey",
+            "Views.swift:11 ownKey = \"local.key\"",
+        ])
+        XCTAssertEqual(audit.unresolved, ["Views.swift:6 Missing.key"])
+    }
+
+    /// Every `@AppStorage` in a set of sources whose key contains a period.
+    private struct DottedKeyAudit {
+        private(set) var offenders: [String] = []
+        private(set) var unresolved: [String] = []
+
+        init(files: [(name: String, text: String)]) throws {
+            let usage = try NSRegularExpression(pattern: #"@AppStorage\(\s*([^,)]+)"#)
+            let typeDeclaration = try NSRegularExpression(pattern: #"(?:enum|struct|class|extension|actor)\s+(\w+)"#)
+            let constant = try NSRegularExpression(
+                pattern: #"static\s+(?:let|var)\s+(\w+)\s*(?::\s*String)?\s*=\s*"([^"]*)""#
+            )
+
+            // A constant belongs to the nearest type declared before it in
+            // its file, so two types can each have a `widthKey`.
+            var constants: [String: String] = [:]
+            // A key spelled without its type is looked up in its own file.
+            var constantsByFile: [String: [String: String]] = [:]
+            for file in files {
+                let text = file.text as NSString
+                let whole = NSRange(location: 0, length: text.length)
+                let types = typeDeclaration.matches(in: file.text, range: whole).map {
+                    (offset: $0.range.location, name: text.substring(with: $0.range(at: 1)))
+                }
+                for match in constant.matches(in: file.text, range: whole) {
+                    guard let owner = types.last(where: { $0.offset < match.range.location }) else { continue }
+                    let name = text.substring(with: match.range(at: 1))
+                    constants["\(owner.name).\(name)"] = text.substring(with: match.range(at: 2))
+                    constantsByFile[file.name, default: [:]][name] = text.substring(with: match.range(at: 2))
+                }
+            }
+
+            for file in files {
+                for (number, line) in file.text.components(separatedBy: "\n").enumerated() {
+                    guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") else { continue }
+                    let lineText = line as NSString
+                    guard let match = usage.firstMatch(in: line, range: NSRange(location: 0, length: lineText.length)) else {
+                        continue
+                    }
+                    let argument = lineText.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                    let place = "\(file.name):\(number + 1) \(argument)"
+                    if argument.hasPrefix("\"") {
+                        if argument.contains(".") { offenders.append(place) }
+                    } else if argument.hasSuffix(".defaultsKey") {
+                        // Every `KeyboardShortcutSettings` key is `shortcut.<action>`.
+                        offenders.append(place)
+                    } else if let key = argument.contains(".")
+                        ? constants[argument.split(separator: ".").suffix(2).joined(separator: ".")]
+                        : constantsByFile[file.name]?[argument] {
+                        if key.contains(".") { offenders.append("\(place) = \"\(key)\"") }
+                    } else {
+                        unresolved.append(place)
+                    }
+                }
+            }
+        }
+    }
+
+    private func findProjectRoot() -> URL {
+        var directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        for _ in 0..<10 {
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent("GhosttyTabs.xcodeproj").path) {
+                return directory
+            }
+            directory = directory.deletingLastPathComponent()
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    }
+}

@@ -453,9 +453,9 @@ struct TitlebarControlsView: View {
     var onSpawnCLI: (() -> Void)?
     var onNewProject: (() -> Void)?
     @AppStorage("titlebarControlsStyle") private var styleRawValue = TitlebarControlsStyle.classic.rawValue
-    @AppStorage(SidebarAxisSettings.featureFlagKey)
+    @StableAppStorage(SidebarAxisSettings.featureFlagKey)
     private var isAxisControlEnabled = true
-    @AppStorage(SidebarAxisSettings.selectedAxisKey)
+    @StableAppStorage(SidebarAxisSettings.selectedAxisKey)
     private var selectedAxisRaw = SidebarAxisSettings.defaultAxis.rawValue
     @AppStorage(ShortcutHintDebugSettings.titlebarHintXKey) private var titlebarShortcutHintXOffset = ShortcutHintDebugSettings.defaultTitlebarHintX
     @AppStorage(ShortcutHintDebugSettings.titlebarHintYKey) private var titlebarShortcutHintYOffset = ShortcutHintDebugSettings.defaultTitlebarHintY
