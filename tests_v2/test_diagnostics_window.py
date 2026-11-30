@@ -129,6 +129,23 @@ def _provider(status: Dict[str, Any]) -> Dict[str, Any]:
     return value
 
 
+SAMPLED_PROVIDERS = (
+    # (id, whether the runner always has something to sample)
+    ("relay-connection", False),
+    ("surface-render", True),
+    ("process-resource", True),
+)
+
+
+def _sampled(status: Dict[str, Any], provider_id: str) -> Dict[str, Any]:
+    providers = status.get("providers")
+    _require(isinstance(providers, list), f"missing providers list: {status}")
+    for value in providers:
+        if isinstance(value, dict) and value.get("id") == provider_id:
+            return value
+    raise AssertionError(f"provider {provider_id} is not listed: {providers}")
+
+
 def _wait_for(
     fetch: Callable[[], Dict[str, Any]],
     predicate: Callable[[Dict[str, Any]], bool],
@@ -296,6 +313,69 @@ def run(socket_path: str, bundle_id: str) -> None:
                     rpc("debug.diagnostics.provider", {"action": "stop"})
                 except Exception:
                     pass
+
+        unknown_provider_rejected = False
+        try:
+            rpc("debug.diagnostics.provider", {"id": "no-such-provider", "action": "start"})
+        except termmeshError:
+            unknown_provider_rejected = True
+        _require(unknown_provider_rejected, "unknown provider id was accepted")
+
+        for provider_id, always_samples in SAMPLED_PROVIDERS:
+            def current(pid: str = provider_id) -> Dict[str, Any]:
+                return _sampled(rpc("debug.diagnostics.status"), pid)
+
+            initial = current()
+            _require(initial.get("implemented") is True, f"{provider_id} is not implemented: {initial}")
+            if (
+                initial.get("state") != "stopped"
+                or int(initial.get("event_count", 0)) != 0
+                or int(initial.get("bytes_written", 0)) != 0
+            ):
+                raise SkipTest(f"tagged app has an existing {provider_id} log; refusing to delete it")
+
+            sampled_started = False
+            sampled_stopped = False
+            try:
+                rpc("debug.diagnostics.provider", {"id": provider_id, "action": "start"})
+                sampled_started = True
+                _wait_for(current, lambda value: value.get("state") == "recording", f"{provider_id} Start")
+                if provider_id == "process-resource":
+                    evidence = _capture_full_screen()
+                    print(f"EVIDENCE: full-screen screenshot while {provider_id} records {evidence}")
+
+                # tick samples once and waits for the write, independent of the 1 s timer.
+                ticked = _sampled(rpc("debug.diagnostics.provider", {"id": provider_id, "action": "tick"}), provider_id)
+                if always_samples:
+                    _require(int(ticked.get("event_count", 0)) > 0, f"{provider_id} recorded no sample: {ticked}")
+
+                rpc("debug.diagnostics.provider", {"id": provider_id, "action": "stop"})
+                stopped = _wait_for(current, lambda value: value.get("state") == "stopped", f"{provider_id} Stop")
+                sampled_stopped = True
+                stopped_count = int(stopped.get("event_count", 0))
+                time.sleep(1.5)
+                after_stop = current()
+                _require(
+                    int(after_stop.get("event_count", 0)) == stopped_count,
+                    f"{provider_id} log changed after Stop: before={stopped_count} after={after_stop}",
+                )
+
+                rpc("debug.diagnostics.provider", {"id": provider_id, "action": "delete"})
+                _wait_for(
+                    current,
+                    lambda value: (
+                        value.get("state") == "stopped"
+                        and int(value.get("event_count", -1)) == 0
+                        and int(value.get("bytes_written", -1)) == 0
+                    ),
+                    f"{provider_id} Delete",
+                )
+            finally:
+                if sampled_started and not sampled_stopped:
+                    try:
+                        rpc("debug.diagnostics.provider", {"id": provider_id, "action": "stop"})
+                    except Exception:
+                        pass
 
     _require(
         not any(
