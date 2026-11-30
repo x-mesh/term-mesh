@@ -29,6 +29,7 @@ final class DiagnosticSessionRecorder: @unchecked Sendable {
     private var startedAt: Date?
     private var stoppedAt: Date?
     private var wroteHeader = false
+    private var session: UInt64 = 0
 
     init(
         id: String,
@@ -61,6 +62,7 @@ final class DiagnosticSessionRecorder: @unchecked Sendable {
             return statusLocked()
         }
         state = .recording
+        session &+= 1
         endReason = nil
         writeSucceeded = nil
         writeFailure = nil
@@ -84,12 +86,19 @@ final class DiagnosticSessionRecorder: @unchecked Sendable {
         return statusLocked()
     }
 
-    /// Appends one event line. Returns false, and writes nothing, unless the
-    /// session is recording.
-    @discardableResult
-    func record(_ event: String, fields: [(key: String, value: String)]) -> Bool {
+    /// The recording session a sample belongs to. Pass it back to `record`
+    /// so a write queued in one session never lands in the next one.
+    var currentSession: UInt64 {
         lock.lock(); defer { lock.unlock() }
-        guard state == .recording else { return false }
+        return session
+    }
+
+    /// Appends one event line. Returns false, and writes nothing, unless the
+    /// session is recording and, when given, is still `session`.
+    @discardableResult
+    func record(_ event: String, fields: [(key: String, value: String)], session expected: UInt64? = nil) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .recording, expected == nil || expected == session else { return false }
         let stamp = Self.timestamp(clock())
         var line = "\(stamp) \(Self.token(event))"
         for field in fields {
@@ -118,11 +127,21 @@ final class DiagnosticSessionRecorder: @unchecked Sendable {
 
     func export(to destination: URL) throws {
         lock.lock(); defer { lock.unlock() }
-        // NSSavePanel has already confirmed replacing an existing file.
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+        // Copy beside the destination first, so a failed copy leaves an
+        // existing export in place. NSSavePanel has already confirmed replacing it.
+        let staged = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).partial")
+        try FileManager.default.copyItem(at: url, to: staged)
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+            } else {
+                try FileManager.default.moveItem(at: staged, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
         }
-        try FileManager.default.copyItem(at: url, to: destination)
     }
 
     @discardableResult

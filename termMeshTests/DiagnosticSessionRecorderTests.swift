@@ -115,6 +115,62 @@ final class DiagnosticSessionRecorderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: recorder.url.path))
     }
 
+    func testWriteQueuedInEarlierSessionDoesNotLandInNextSession() throws {
+        let recorder = recorder()
+        recorder.start()
+        let first = recorder.currentSession
+        recorder.stop()
+        recorder.start()
+        XCTAssertFalse(recorder.record("stale", fields: [], session: first))
+        XCTAssertTrue(recorder.record("fresh", fields: [], session: recorder.currentSession))
+        let text = try String(contentsOf: recorder.url, encoding: .utf8)
+        XCTAssertFalse(text.contains("stale"))
+        XCTAssertTrue(text.contains("fresh"))
+    }
+
+    func testNewRecorderOverAFullLogStartsAsFull() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let first = recorder(maxBytes: 100)
+        try Data(repeating: 0x61, count: 100).write(to: first.url)
+        let second = recorder(maxBytes: 100)
+        let status = second.start()
+        XCTAssertEqual(status.state, .full)
+        XCTAssertEqual(status.endReason, .full)
+        XCTAssertFalse(second.record("sample", fields: []))
+    }
+
+    func testDeleteFailureReportsFailedState() throws {
+        let recorder = recorder()
+        recorder.start()
+        XCTAssertTrue(recorder.record("sample", fields: [("k", "1")]))
+        // A read-only directory refuses to unlink the log inside it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+
+        guard case .failed(_, let externalRemains) = recorder.delete() else {
+            return XCTFail("delete should fail in a read-only directory")
+        }
+        XCTAssertFalse(externalRemains)
+        let status = recorder.status()
+        XCTAssertEqual(status.state, .failed)
+        XCTAssertEqual(status.endReason, .writeFailure)
+        XCTAssertNotNil(status.writeFailure)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recorder.url.path))
+    }
+
+    func testFailedExportKeepsExistingDestination() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let recorder = recorder()
+        let destination = directory.appendingPathComponent("export.log")
+        try Data("old".utf8).write(to: destination)
+        // No log exists yet, so the copy fails.
+        XCTAssertThrowsError(try recorder.export(to: destination))
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "old")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasSuffix(".partial") }
+        XCTAssertEqual(leftovers, [])
+    }
+
     func testPreviewTailIsBoundedAndExportCopiesFile() throws {
         let recorder = recorder()
         recorder.start()

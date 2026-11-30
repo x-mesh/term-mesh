@@ -318,7 +318,7 @@ extension TerminalController {
 
     func v2DebugDiagnosticsProvider(params: [String: Any]) -> V2CallResult {
         guard let action = v2String(params, "action") else {
-            return .err(code: "invalid_params", message: "action must be start, stop, or delete", data: nil)
+            return .err(code: "invalid_params", message: "action must be start, stop, delete, probe (input-focus), or tick (sampled providers)", data: nil)
         }
         let providerID = v2String(params, "id") ?? "input-focus"
         var payload: [String: Any] = [:]

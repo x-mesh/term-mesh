@@ -84,24 +84,31 @@ final class SampledDiagnosticProvider: ObservableObject, DiagnosticTraceProvider
 
     func stop() {
         cancelTimer()
+        // Let samples taken before Stop reach the log.
+        writeQueue.sync {}
         status = recorder.stop(reason: .user, now: clock())
     }
 
     func refresh() { status = recorder.status() }
 
     func previewTail(maxBytes: Int = 12 * 1024) -> String {
+        writeQueue.sync {}
         preview = recorder.previewTail(maxBytes: min(maxBytes, 64 * 1024))
         status = recorder.status()
         return preview
     }
 
-    func export(to url: URL) throws { try recorder.export(to: url) }
+    func export(to url: URL) throws {
+        writeQueue.sync {}
+        try recorder.export(to: url)
+    }
 
     @discardableResult
     func delete() -> DiagnosticTraceDeleteResult {
         // Stop the timer before the file goes: a pending write then finds the
         // recorder stopped and cannot recreate the file.
         cancelTimer()
+        writeQueue.sync {}
         let result = recorder.delete()
         preview = ""
         status = recorder.status()
@@ -124,9 +131,10 @@ final class SampledDiagnosticProvider: ObservableObject, DiagnosticTraceProvider
         let records = sampler.sample(now: now)
         guard !records.isEmpty else { return }
         let recorder = recorder
+        let session = recorder.currentSession
         writeQueue.async {
             for record in records {
-                guard recorder.record(record.event, fields: record.fields) else { return }
+                guard recorder.record(record.event, fields: record.fields, session: session) else { return }
             }
         }
     }
