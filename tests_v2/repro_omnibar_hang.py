@@ -40,14 +40,24 @@ def cpu_percent(pid: int) -> str:
 
 
 def ensure_editing(client: termmesh) -> None:
+    """Editing starts a run-loop turn after the click, so confirm it with a
+    one-step gesture rather than trusting the click's own reply."""
     client._call("debug.app.activate", {})
-    focused = client._call("debug.omnibar.drag", {"target": "focus"})
-    if not focused.get("editing"):
-        raise SystemExit(
-            "the omnibar did not start editing after a click; a locked or sleeping "
-            "screen keeps the window from becoming key (run under scripts/awake-run.sh)"
-        )
-    client._call("debug.type", {"text": TYPED_PREFIX})
+    for _ in range(5):
+        client._call("debug.omnibar.drag", {"target": "focus"})
+        time.sleep(0.3)
+        try:
+            client._call("debug.omnibar.drag", {"target": "editor", "drags": 1, "steps": 1})
+        except termmeshError as error:
+            if "not editing" in str(error):
+                continue
+            raise
+        client._call("debug.type", {"text": TYPED_PREFIX})
+        return
+    raise SystemExit(
+        "the omnibar never started editing; check that the screen is awake and "
+        "unlocked (run under scripts/awake-run.sh)"
+    )
 
 
 def main() -> int:
@@ -66,6 +76,7 @@ def main() -> int:
     pid = app_pid(control)
     print(f"app pid={pid}")
 
+    control.new_workspace()
     opened = control._call("browser.open_split", {"url": HISTORY_URLS[0]})
     surface = opened["surface_id"]
     for url in HISTORY_URLS[1:]:
@@ -90,7 +101,7 @@ def main() -> int:
 
     plan = []
     for round_index in range(args.rounds):
-        target = "field_edge" if round_index % 2 == 0 else "editor"
+        target = "field_direct" if round_index % 2 == 0 else "editor"
         plan.append({
             "target": target,
             "drags": args.drags,

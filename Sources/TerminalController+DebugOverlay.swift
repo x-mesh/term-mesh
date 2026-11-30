@@ -100,11 +100,14 @@ extension TerminalController {
     /// - `editor`: press inside the field editor's frame.
     /// - `field_edge`: press inside the field but outside the editor, so the
     ///   field's own `mouseDown` runs.
+    /// - `field_direct`: deliver the press to the field's `mouseDown` itself,
+    ///   as when the field wins the hit test; needed when the editor covers
+    ///   the whole field and no `field_edge` point exists.
     /// - `focus`: one plain click to start editing.
     func v2DebugOmnibarDrag(params: [String: Any]) -> V2CallResult {
         let target = v2String(params, "target") ?? "editor"
-        guard ["editor", "field_edge", "focus"].contains(target) else {
-            return .err(code: "invalid_params", message: "target must be editor, field_edge or focus", data: nil)
+        guard ["editor", "field_edge", "field_direct", "focus"].contains(target) else {
+            return .err(code: "invalid_params", message: "target must be editor, field_edge, field_direct or focus", data: nil)
         }
         let drags = max(1, v2Int(params, "drags") ?? 10)
         let steps = max(1, v2Int(params, "steps") ?? 60)
@@ -180,7 +183,7 @@ extension TerminalController {
             }
             let editorFrameInField = field.convert(editor.bounds, from: editor)
             let pressInField: NSPoint?
-            if target == "editor" {
+            if target == "editor" || target == "field_direct" {
                 pressInField = NSPoint(x: editorFrameInField.minX + min(12, editorFrameInField.width / 2),
                                        y: editorFrameInField.midY)
             } else {
@@ -214,7 +217,23 @@ extension TerminalController {
                 }
                 send(.leftMouseUp, at: end, clicks: clickCount, post: true)
                 let start = Date()
-                send(.leftMouseDown, at: press, clicks: clickCount + (drag % 2), post: false)
+                if target == "field_direct" {
+                    if let down = NSEvent.mouseEvent(
+                        with: .leftMouseDown,
+                        location: press,
+                        modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber,
+                        context: nil,
+                        eventNumber: 0,
+                        clickCount: clickCount + (drag % 2),
+                        pressure: 1
+                    ) {
+                        field.mouseDown(with: down)
+                    }
+                } else {
+                    send(.leftMouseDown, at: press, clicks: clickCount + (drag % 2), post: false)
+                }
                 worstMs = max(worstMs, Date().timeIntervalSince(start) * 1000)
             }
             outcome["hit"] = hit.map { String(describing: type(of: $0)) } ?? "none"
