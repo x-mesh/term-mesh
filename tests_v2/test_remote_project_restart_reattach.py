@@ -1314,13 +1314,57 @@ def _phase_repair(c, host: str, remote_dir: str, state_path: Path) -> None:
     state_path.write_text(json.dumps(state))
 
 
+def _reclaim_fixture_after_failed_phase(c, host: str, state: dict) -> None:
+    """Delete a fixture whose adopt or repair phase failed.
+
+    A missing proof fails the run, but the durable Project must still go:
+    otherwise every failed release attempt leaves a leaderless manifest on the
+    shared fixture host whose working directory the runner then deletes.
+    """
+    project = _wait(lambda: next((
+        item for item in c.debug_project_remote_presentations(host)
+        if item.get("project_id") == state["project_id"]
+    ), None))
+    if project is None:
+        return
+    if not any(item.get("team_name") == state["team_name"] for item in c.team_list()):
+        c.debug_project_adopt_remote(host, state["project_id"])
+    pending = _wait(lambda: next((
+        item for item in c.team_list()
+        if item.get("team_name") == state["team_name"] and item.get("workspace_id")
+    ), None))
+    if pending is None:
+        raise termmeshError("failed-phase reclaim did not create the Project model")
+    deletion = c.debug_project_delete(state["team_name"])
+    operation_id = str(deletion.get("operation_id") or "")
+    if not operation_id:
+        raise termmeshError(f"failed-phase reclaim returned no operation id: {deletion!r}")
+    _wait_for_project_deletion(c, operation_id)
+    if _remote_project_manifest_status(
+        host, state["source_directory"], state["project_id"]
+    ) is not None:
+        raise termmeshError("failed-phase reclaim left the manifest behind")
+
+
 def _phase_cleanup(c, host: str, state_path: Path) -> None:
     state = json.loads(state_path.read_text())
     state["team_uuid"] = _canonical_uuid(state.get("team_uuid"))
-    if not state.get("viewer_task_proof"):
-        raise termmeshError("owner cleanup started without viewer task proof")
-    if not state.get("repair_collaboration_verified"):
-        raise termmeshError("owner cleanup started without one-call repair proof")
+    missing_proofs = [
+        label for key, label in (
+            ("viewer_task_proof", "viewer task proof"),
+            ("repair_collaboration_verified", "one-call repair proof"),
+        )
+        if not state.get(key)
+    ]
+    if missing_proofs:
+        failure = f"owner cleanup started without {' and '.join(missing_proofs)}"
+        try:
+            _reclaim_fixture_after_failed_phase(c, host, state)
+        except Exception as exc:
+            raise termmeshError(
+                f"{failure}; failed fixture reclaim for {state['team_name']!r}: {exc}"
+            ) from exc
+        raise termmeshError(f"{failure}; fixture reclaimed")
     project = _wait(lambda: next((
         item for item in c.debug_project_remote_presentations(host)
         if item.get("project_id") == state["project_id"]
