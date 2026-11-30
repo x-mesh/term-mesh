@@ -2224,34 +2224,13 @@ private final class OmnibarNativeTextField: NSTextField {
             // enters an infinite invalidation cycle (e.g. under memory pressure).
             window?.makeFirstResponder(self)
             currentEditor()?.selectAll(nil)
-        } else {
-            // Already editing — allow normal click-to-place-cursor and drag-to-select.
-            // Guard against a stuck tracking loop by posting a synthetic mouseUp after
-            // a timeout. IMPORTANT: must use a background queue because super.mouseDown
-            // blocks the main thread in NSTextView's tracking loop, so
-            // DispatchQueue.main.asyncAfter would never fire.
-            let cancelled = DispatchWorkItem { /* sentinel */ }
-            let windowNumber = window?.windowNumber ?? 0
-            let location = event.locationInWindow
-            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 3.0) {
-                guard !cancelled.isCancelled else { return }
-                if let fakeUp = NSEvent.mouseEvent(
-                    with: .leftMouseUp,
-                    location: location,
-                    modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: windowNumber,
-                    context: nil,
-                    eventNumber: 0,
-                    clickCount: 1,
-                    pressure: 0.0
-                ) {
-                    NSApp.postEvent(fakeUp, atStart: true)
-                }
-            }
-            super.mouseDown(with: event)
-            cancelled.cancel()
         }
+        // NSTextField delegates the second click to NSTextView's mouse-tracking
+        // loop. The production hang captured on 2026-11-30 was exactly that path:
+        // NSTextSelectionNavigation → NSTextLayoutManager layout enumeration.
+        // A synthetic mouse-up cannot break a loop that owns the main thread, so
+        // keep the existing selection while editing rather than entering it.
+        // Keyboard selection and Select All remain available.
     }
 
     override func keyDown(with event: NSEvent) {
