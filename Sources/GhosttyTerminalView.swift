@@ -1731,6 +1731,29 @@ final class TerminalSurface: Identifiable, ObservableObject {
          renderBackingProblem()?.rawValue)
     }
 
+    /// Read-only render counters for diagnostics sampling. Reads existing state only.
+    @MainActor func diagnosticRenderSnapshot() -> (
+        frameSeed: UInt32?,
+        realized: Bool,
+        visibleRequested: Bool,
+        paused: Bool,
+        blankChecks: Int,
+        blankRebuilds: Int,
+        blankPending: Bool,
+        problem: String?
+    ) {
+        // GhosttyMetalLayer is not installed in normal runs, so frames are read
+        // from the IOSurface seed, which changes each time a new frame lands.
+        var frameSeed: UInt32?
+        if let contents = attachedView?.layer?.contents,
+           CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() {
+            frameSeed = IOSurfaceGetSeed(contents as! IOSurfaceRef)
+        }
+        let recovery = autoBlankRecoveryState()
+        return (frameSeed, rendererRealized, rendererVisibilityRequested, renderingPaused,
+                recovery.checks, recovery.rebuilds, recovery.pending, recovery.currentProblem)
+    }
+
     #if DEBUG
     /// Fault injection for e2e: unrealize the renderer through the REAL C-API
     /// teardown path while deliberately leaving the `rendererRealized` mirror
