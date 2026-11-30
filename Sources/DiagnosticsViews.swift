@@ -728,6 +728,84 @@ private struct HistoryDiagnosticsView: View {
     }
 }
 
+/// Controls for one sampled provider, shaped like the Input & Focus card.
+private struct SampledProviderCard: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+    @ObservedObject var provider: SampledDiagnosticProvider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(provider.symptom).font(.system(size: 14, weight: .medium))
+                    Text(provider.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(provider.status.state.rawValue.capitalized)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(provider.isRecording ? .red : .secondary)
+            }
+            HStack(spacing: 8) {
+                if provider.isRecording {
+                    Button("Stop") { model.stop(id: provider.id) }
+                        .accessibilityIdentifier("diagnostics.\(provider.id).stop")
+                } else {
+                    Button("Start") { model.start(id: provider.id) }
+                        .accessibilityIdentifier("diagnostics.\(provider.id).start")
+                }
+                Button("Preview") { _ = model.preview(id: provider.id) }
+                    .disabled(provider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).preview")
+                Button("Export…") { export() }
+                    .disabled(provider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).export")
+                Button("Delete") { _ = model.delete(id: provider.id) }
+                    .disabled(provider.status.eventCount == 0 && provider.status.bytesWritten == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).delete")
+            }
+            HStack(spacing: 16) {
+                stat("Events", value: String(provider.status.eventCount))
+                stat("Bytes", value: ByteCountFormatter.string(
+                    fromByteCount: Int64(provider.status.bytesWritten), countStyle: .file
+                ))
+                stat("Time limit", value: Text("\(Int(provider.duration / 60)) minutes"))
+            }
+            if !provider.preview.isEmpty {
+                Text(provider.preview)
+                    .font(.system(size: 10, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityIdentifier("diagnostics.\(provider.id).preview-text")
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func stat(_ title: String, value: String) -> some View {
+        stat(title, value: Text(verbatim: value))
+    }
+
+    private func stat(_ title: String, value: Text) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            value.font(.system(size: 11, weight: .medium).monospacedDigit())
+        }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "term-mesh-\(provider.id)-trace.log"
+        let id = provider.id
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in _ = model.export(id: id, to: url) }
+        }
+    }
+}
+
 private struct InvestigateDiagnosticsView: View {
     @ObservedObject var model: DiagnosticsWindowModel
 
@@ -738,9 +816,16 @@ private struct InvestigateDiagnosticsView: View {
                 Text("Choose the symptom you want to reproduce. The first provider records only redacted input and focus shapes.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 inputFocusCard
-                unavailableCard(title: "Remote pane stops updating", detail: "Relay Connection is not available in this build.")
-                unavailableCard(title: "Blank pane or render stall", detail: "Surface & Render is not available in this build.")
-                unavailableCard(title: "Resource usage grows", detail: "Process & Resource is not available in this build.")
+                ForEach(model.sampledProviders, id: \.id) { provider in
+                    if provider.isImplemented {
+                        SampledProviderCard(model: model, provider: provider)
+                    } else {
+                        unavailableCard(
+                            title: provider.symptom,
+                            detail: "\(provider.title) is not implemented yet."
+                        )
+                    }
+                }
             }
             .padding(22)
         }
@@ -810,7 +895,7 @@ private struct InvestigateDiagnosticsView: View {
         }
     }
 
-    private func unavailableCard(title: String, detail: String) -> some View {
+    private func unavailableCard(title: String, detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.slash").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {

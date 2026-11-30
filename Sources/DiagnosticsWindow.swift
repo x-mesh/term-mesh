@@ -45,9 +45,15 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
     let model: DiagnosticsWindowModel
 
     private init() {
+        let center = DiagnosticCenter()
         model = DiagnosticsWindowModel(
-            center: DiagnosticCenter(),
-            inputFocusProvider: InputFocusDiagnosticProvider()
+            center: center,
+            inputFocusProvider: InputFocusDiagnosticProvider(),
+            sampledProviders: [
+                RelayConnectionDiagnostics.makeProvider(center: center),
+                SurfaceRenderDiagnostics.makeProvider(center: center),
+                ProcessResourceDiagnostics.makeProvider(center: center),
+            ]
         )
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
@@ -115,14 +121,23 @@ final class DiagnosticsWindowModel: ObservableObject {
 
     let center: DiagnosticCenter
     let inputFocusProvider: InputFocusDiagnosticProvider
+    let sampledProviders: [SampledDiagnosticProvider]
     private var cancellables = Set<AnyCancellable>()
 
     init(
         center: DiagnosticCenter,
-        inputFocusProvider: InputFocusDiagnosticProvider
+        inputFocusProvider: InputFocusDiagnosticProvider,
+        sampledProviders: [SampledDiagnosticProvider] = []
     ) {
         self.center = center
         self.inputFocusProvider = inputFocusProvider
+        self.sampledProviders = sampledProviders
+        for provider in sampledProviders {
+            provider.objectWillChange
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &cancellables)
+        }
         center.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -146,10 +161,18 @@ final class DiagnosticsWindowModel: ObservableObject {
 
     var hasFindings: Bool { !center.signatures.isEmpty }
 
-    func providerIsAvailable(_ id: String) -> Bool { id == inputFocusProvider.id }
+    func providerIsAvailable(_ id: String) -> Bool {
+        id == inputFocusProvider.id || sampledProvider(id)?.isImplemented == true
+    }
 
     func providerUnavailableReason(_ id: String) -> String? {
-        providerIsAvailable(id) ? nil : "This provider is not available in this build."
+        guard !providerIsAvailable(id) else { return nil }
+        guard let provider = sampledProvider(id) else { return "This provider does not exist." }
+        return "\(provider.title) is not implemented yet."
+    }
+
+    func sampledProvider(_ id: String) -> SampledDiagnosticProvider? {
+        sampledProviders.first { $0.id == id }
     }
 
     var overviewState: String {
@@ -183,6 +206,7 @@ final class DiagnosticsWindowModel: ObservableObject {
     func refresh() {
         center.refreshLocalSnapshot()
         inputFocusProvider.refresh()
+        sampledProviders.forEach { $0.refresh() }
     }
 
     func startInputFocus() { inputFocusProvider.start() }
@@ -196,6 +220,26 @@ final class DiagnosticsWindowModel: ObservableObject {
     func exportInputFocus(to url: URL) -> Bool {
         do {
             try inputFocusProvider.export(to: url)
+            lastExportError = nil
+            return true
+        } catch {
+            lastExportError = error.localizedDescription
+            return false
+        }
+    }
+
+    func start(id: String) { sampledProvider(id)?.start() }
+    func stop(id: String) { sampledProvider(id)?.stop() }
+
+    func preview(id: String) -> String { sampledProvider(id)?.previewTail() ?? "" }
+
+    @discardableResult
+    func delete(id: String) -> DiagnosticTraceDeleteResult? { sampledProvider(id)?.delete() }
+
+    func export(id: String, to url: URL) -> Bool {
+        guard let provider = sampledProvider(id) else { return false }
+        do {
+            try provider.export(to: url)
             lastExportError = nil
             return true
         } catch {
@@ -251,6 +295,21 @@ final class DiagnosticsWindowModel: ObservableObject {
                 "bytes_written": inputFocusProvider.status.bytesWritten,
                 "external_recording": inputFocusProvider.status.externalRecording,
             ],
+            "providers": [[
+                "id": inputFocusProvider.id,
+                "implemented": true,
+                "state": inputFocusProvider.status.state.rawValue,
+                "event_count": inputFocusProvider.status.eventCount,
+                "bytes_written": inputFocusProvider.status.bytesWritten,
+            ]] + sampledProviders.map { provider -> [String: Any] in
+                [
+                    "id": provider.id,
+                    "implemented": provider.isImplemented,
+                    "state": provider.status.state.rawValue,
+                    "event_count": provider.status.eventCount,
+                    "bytes_written": provider.status.bytesWritten,
+                ]
+            },
             "frame": ["width": frame.width, "height": frame.height],
             "topology_count": center.topologyRows.count,
             "topology_edge_count": center.topologyRows.filter { $0.parentID != nil }.count,

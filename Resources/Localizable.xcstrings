@@ -6224,6 +6224,12 @@
     "Requests must carry a Tailscale identity from an allowed login (Tailscale Serve adds it; Funnel is refused).": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "허용한 Tailscale 계정으로 접속할 때만 연결합니다. Tailscale Serve는 지원하지만 Funnel은 차단합니다." } } }
     },
+    "%@ is not implemented yet.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 기록은 아직 구현되지 않았습니다." } } }
+    },
+    "%lld minutes": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%lld분" } } }
+    },
     "Unavailable": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "사용할 수 없음" } } }
     },
