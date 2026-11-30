@@ -19,7 +19,7 @@ final class SurfaceRenderDiagnosticProviderTests: XCTestCase {
 
     private func state(
         _ id: UUID,
-        drawables: Int = 1,
+        seed: UInt32? = 1,
         realized: Bool = true,
         visible: Bool = true,
         paused: Bool = false,
@@ -27,8 +27,7 @@ final class SurfaceRenderDiagnosticProviderTests: XCTestCase {
         problem: String? = nil
     ) -> SurfaceRenderState {
         SurfaceRenderState(
-            surfaceID: id, workspaceID: workspace, drawableCount: drawables,
-            lastDrawableTime: drawables > 0 ? 9.5 : 0, nowMediaTime: 10,
+            surfaceID: id, workspaceID: workspace, frameSeed: seed,
             realized: realized, visibleRequested: visible, paused: paused,
             blankChecks: 0, blankRebuilds: rebuilds, blankPending: false, problem: problem
         )
@@ -56,14 +55,14 @@ final class SurfaceRenderDiagnosticProviderTests: XCTestCase {
     }
 
     func testSamplesUseAnonymousNumbersAndNoUUIDs() {
-        let sampler = makeSampler([[state(surfaceA), state(surfaceB, drawables: 0)]])
+        let sampler = makeSampler([[state(surfaceA), state(surfaceB, seed: nil)]])
         let records = sampler.sample(now: Date())
         XCTAssertEqual(events(records, "render.sample").count, 2)
         XCTAssertEqual(value(records[0], "surface"), "s1")
         XCTAssertEqual(value(records[1], "surface"), "s2")
         XCTAssertEqual(value(records[0], "workspace"), "w1")
-        XCTAssertEqual(value(records[0], "last_drawable_age_ms"), "500")
-        XCTAssertEqual(value(records[1], "last_drawable_age_ms"), "none")
+        XCTAssertEqual(value(records[0], "frame_changed"), "none")
+        XCTAssertEqual(value(records[0], "last_frame_age_ms"), "none")
         let text = records.flatMap { [$0.event] + $0.fields.map { $0.key + "=" + $0.value } }.joined(separator: " ")
         for id in [surfaceA, surfaceB, workspace] {
             XCTAssertFalse(text.contains(id.uuidString))
@@ -71,43 +70,31 @@ final class SurfaceRenderDiagnosticProviderTests: XCTestCase {
         }
     }
 
-    func testDrawableDeltaAfterBaseline() {
-        let sampler = makeSampler([[state(surfaceA, drawables: 5)], [state(surfaceA, drawables: 9)]])
-        _ = sampler.sample(now: Date())
-        let records = sampler.sample(now: Date())
-        XCTAssertEqual(value(records[0], "drawable_delta"), "4")
+    func testFrameChangeAndAgeFollowTheIOSurfaceSeed() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let sampler = makeSampler([
+            [state(surfaceA, seed: 5)],
+            [state(surfaceA, seed: 7)],
+            [state(surfaceA, seed: 7)],
+            [state(surfaceA, seed: nil)],
+        ])
+        _ = sampler.sample(now: start)
+        let changed = sampler.sample(now: start.addingTimeInterval(1))[0]
+        XCTAssertEqual(value(changed, "frame_changed"), "true")
+        XCTAssertEqual(value(changed, "last_frame_age_ms"), "0")
+        let idle = sampler.sample(now: start.addingTimeInterval(2.5))[0]
+        XCTAssertEqual(value(idle, "frame_changed"), "false")
+        XCTAssertEqual(value(idle, "last_frame_age_ms"), "1500")
+        let noSurface = sampler.sample(now: start.addingTimeInterval(3))[0]
+        XCTAssertEqual(value(noSurface, "frame_changed"), "none")
+        XCTAssertEqual(value(noSurface, "last_frame_age_ms"), "2000")
     }
 
-    func testStallSuspectOnceThenStallEnd() {
-        let flat = state(surfaceA, drawables: 5)
-        let sampler = makeSampler([[flat], [flat], [flat], [flat], [flat], [state(surfaceA, drawables: 6)]])
+    func testAnIdleSurfaceIsNeverReportedAsAStall() {
+        let sampler = makeSampler([[state(surfaceA, seed: 3)]])
         var all: [DiagnosticSampleRecord] = []
-        for _ in 0..<3 { all += sampler.sample(now: Date()) }
-        XCTAssertTrue(events(all, "render.stall_suspect").isEmpty)
-        all += sampler.sample(now: Date())
-        XCTAssertEqual(events(all, "render.stall_suspect").count, 1)
-        all += sampler.sample(now: Date())
-        XCTAssertEqual(events(all, "render.stall_suspect").count, 1)
-        XCTAssertTrue(events(all, "render.stall_end").isEmpty)
-        all += sampler.sample(now: Date())
-        XCTAssertEqual(events(all, "render.stall_end").count, 1)
-    }
-
-    func testHiddenOrPausedSurfaceIsNeverJudged() {
-        for hiddenState in [state(surfaceA, visible: false), state(surfaceA, paused: true), state(surfaceA, realized: false)] {
-            let sampler = makeSampler([[hiddenState]])
-            var all: [DiagnosticSampleRecord] = []
-            for _ in 0..<8 { all += sampler.sample(now: Date()) }
-            XCTAssertTrue(events(all, "render.stall_suspect").isEmpty)
-        }
-    }
-
-    func testHidingResetsStreak() {
-        let flat = state(surfaceA)
-        let sampler = makeSampler([[flat], [flat], [flat], [state(surfaceA, visible: false)], [flat], [flat]])
-        var all: [DiagnosticSampleRecord] = []
-        for _ in 0..<6 { all += sampler.sample(now: Date()) }
-        XCTAssertTrue(events(all, "render.stall_suspect").isEmpty)
+        for second in 0..<10 { all += sampler.sample(now: Date(timeIntervalSince1970: Double(second))) }
+        XCTAssertEqual(Set(all.map(\.event)), ["render.sample"])
     }
 
     func testTransitionsForStateChanges() {

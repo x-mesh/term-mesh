@@ -1733,8 +1733,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
     /// Read-only render counters for diagnostics sampling. Reads existing state only.
     @MainActor func diagnosticRenderSnapshot() -> (
-        drawableCount: Int,
-        lastDrawableTime: CFTimeInterval,
+        frameSeed: UInt32?,
         realized: Bool,
         visibleRequested: Bool,
         paused: Bool,
@@ -1743,9 +1742,15 @@ final class TerminalSurface: Identifiable, ObservableObject {
         blankPending: Bool,
         problem: String?
     ) {
-        let stats = (attachedView?.layer as? GhosttyMetalLayer)?.debugStats() ?? (count: 0, last: 0)
+        // GhosttyMetalLayer is not installed in normal runs, so frames are read
+        // from the IOSurface seed, which changes each time a new frame lands.
+        var frameSeed: UInt32?
+        if let contents = attachedView?.layer?.contents,
+           CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() {
+            frameSeed = IOSurfaceGetSeed(contents as! IOSurfaceRef)
+        }
         let recovery = autoBlankRecoveryState()
-        return (stats.count, stats.last, rendererRealized, rendererVisibilityRequested, renderingPaused,
+        return (frameSeed, rendererRealized, rendererVisibilityRequested, renderingPaused,
                 recovery.checks, recovery.rebuilds, recovery.pending, recovery.currentProblem)
     }
 

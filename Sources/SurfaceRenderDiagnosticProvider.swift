@@ -1,12 +1,10 @@
 import Foundation
-import QuartzCore
 
 enum SurfaceRenderDiagnostics {
     static let id = "surface-render"
 
     /// `RenderBackingProblem` raw values; any other string is recorded as `other`.
     static let allowedProblems: Set<String> = ["no_contents", "stale_size"]
-    static let stallThreshold = 3
 
     @MainActor
     static func makeProvider(center: DiagnosticCenter) -> SampledDiagnosticProvider {
@@ -22,7 +20,6 @@ enum SurfaceRenderDiagnostics {
 
     @MainActor
     static func liveSurfaceStates() -> [SurfaceRenderState] {
-        let now = CACurrentMediaTime()
         var states: [SurfaceRenderState] = []
         for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
             for workspace in context.tabManager.tabs {
@@ -32,9 +29,7 @@ enum SurfaceRenderDiagnostics {
                     states.append(SurfaceRenderState(
                         surfaceID: terminal.surface.id,
                         workspaceID: workspace.id,
-                        drawableCount: snapshot.drawableCount,
-                        lastDrawableTime: snapshot.lastDrawableTime,
-                        nowMediaTime: now,
+                        frameSeed: snapshot.frameSeed,
                         realized: snapshot.realized,
                         visibleRequested: snapshot.visibleRequested,
                         paused: snapshot.paused,
@@ -53,9 +48,8 @@ enum SurfaceRenderDiagnostics {
 struct SurfaceRenderState {
     let surfaceID: UUID
     let workspaceID: UUID
-    let drawableCount: Int
-    let lastDrawableTime: CFTimeInterval
-    let nowMediaTime: CFTimeInterval
+    /// IOSurface seed of the layer contents; nil when the layer holds no IOSurface.
+    let frameSeed: UInt32?
     let realized: Bool
     let visibleRequested: Bool
     let paused: Bool
@@ -65,16 +59,19 @@ struct SurfaceRenderState {
     let problem: String?
 }
 
-/// Records per-surface render counters. Surfaces and workspaces get anonymous
+/// Records per-surface render state. Surfaces and workspaces get anonymous
 /// numbers in first-seen order; UUIDs never reach the record.
+///
+/// Ghostty draws only when content changes, so an unchanged frame is normal
+/// for an idle terminal. The record shows whether a frame landed between
+/// samples; it does not judge a stall.
 @MainActor
 final class SurfaceRenderSampler: DiagnosticSampler {
     typealias StateProvider = @MainActor () -> [SurfaceRenderState]
 
     private struct Tracked {
         var previous: SurfaceRenderState
-        var zeroStreak = 0
-        var suspected = false
+        var lastFrameChangeAt: Date?
     }
 
     private let states: StateProvider
@@ -101,21 +98,29 @@ final class SurfaceRenderSampler: DiagnosticSampler {
             let surface = "s\(number(for: state.surfaceID, in: &surfaceNumbers))"
             let workspace = "w\(number(for: state.workspaceID, in: &workspaceNumbers))"
             let problem = Self.sanitizedProblem(state.problem)
-            let previous = tracked[state.surfaceID]?.previous
-            let drawableDelta = previous.map { Self.delta(state.drawableCount, $0.drawableCount) } ?? 0
+            let entry = tracked[state.surfaceID]
+            let previous = entry?.previous
+
+            let frameChanged: String
+            var lastFrameChangeAt = entry?.lastFrameChangeAt
+            if let previous, let seed = state.frameSeed, let before = previous.frameSeed {
+                let changed = seed != before
+                frameChanged = String(changed)
+                if changed { lastFrameChangeAt = now }
+            } else {
+                frameChanged = "none"
+            }
+            let frameAge = lastFrameChangeAt.map {
+                String(max(0, Int((now.timeIntervalSince($0) * 1000).rounded())))
+            } ?? "none"
             let checksDelta = previous.map { Self.delta(state.blankChecks, $0.blankChecks) } ?? 0
             let rebuildsDelta = previous.map { Self.delta(state.blankRebuilds, $0.blankRebuilds) } ?? 0
-            let age: String
-            if state.drawableCount > 0, state.lastDrawableTime > 0 {
-                age = String(max(0, Int(((state.nowMediaTime - state.lastDrawableTime) * 1000).rounded())))
-            } else {
-                age = "none"
-            }
+
             records.append(DiagnosticSampleRecord("render.sample", [
                 ("surface", surface),
                 ("workspace", workspace),
-                ("drawable_delta", String(drawableDelta)),
-                ("last_drawable_age_ms", age),
+                ("frame_changed", frameChanged),
+                ("last_frame_age_ms", frameAge),
                 ("realized", String(state.realized)),
                 ("visible_requested", String(state.visibleRequested)),
                 ("paused", String(state.paused)),
@@ -125,11 +130,8 @@ final class SurfaceRenderSampler: DiagnosticSampler {
                 ("problem", problem),
             ]))
 
-            guard var entry = tracked[state.surfaceID], let previous else {
-                tracked[state.surfaceID] = Tracked(previous: state)
-                continue
-            }
-            let before = previous
+            defer { tracked[state.surfaceID] = Tracked(previous: state, lastFrameChangeAt: lastFrameChangeAt) }
+            guard let before = previous else { continue }
             func transition(_ field: String, _ from: String, _ to: String) {
                 records.append(DiagnosticSampleRecord("render.transition", [
                     ("surface", surface), ("field", field), ("from", from), ("to", to),
@@ -151,32 +153,6 @@ final class SurfaceRenderSampler: DiagnosticSampler {
             if state.blankRebuilds > before.blankRebuilds {
                 transition("blank_rebuilds", String(before.blankRebuilds), String(state.blankRebuilds))
             }
-
-            let judged = state.visibleRequested && state.realized && !state.paused
-            if !judged {
-                entry.zeroStreak = 0
-                entry.suspected = false
-            } else if drawableDelta == 0 {
-                entry.zeroStreak += 1
-                if entry.zeroStreak >= SurfaceRenderDiagnostics.stallThreshold, !entry.suspected {
-                    entry.suspected = true
-                    records.append(DiagnosticSampleRecord("render.stall_suspect", [
-                        ("surface", surface), ("workspace", workspace),
-                        ("samples", String(entry.zeroStreak)), ("last_drawable_age_ms", age),
-                    ]))
-                }
-            } else {
-                if entry.suspected {
-                    records.append(DiagnosticSampleRecord("render.stall_end", [
-                        ("surface", surface), ("workspace", workspace),
-                        ("drawable_delta", String(drawableDelta)),
-                    ]))
-                }
-                entry.zeroStreak = 0
-                entry.suspected = false
-            }
-            entry.previous = state
-            tracked[state.surfaceID] = entry
         }
         tracked = tracked.filter { seen.contains($0.key) }
         return records
@@ -189,7 +165,7 @@ final class SurfaceRenderSampler: DiagnosticSampler {
         return next
     }
 
-    /// A counter that went backwards means a new layer or surface: its count is the delta.
+    /// A counter that went backwards means a new surface: its count is the delta.
     private static func delta(_ current: Int, _ previous: Int) -> Int {
         current >= previous ? current - previous : current
     }
