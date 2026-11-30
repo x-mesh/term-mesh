@@ -1038,7 +1038,12 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                 return
             }
             // Prevent stale drag state from persisting through programmatic/async resizes.
-            let leftDown = (NSEvent.pressedMouseButtons & 1) != 0
+#if DEBUG
+            let simulatesDrag = BonsplitDebugDividerDrag.simulatedSplitView === splitView
+#else
+            let simulatesDrag = false
+#endif
+            let leftDown = simulatesDrag || (NSEvent.pressedMouseButtons & 1) != 0
             if !leftDown {
 #if DEBUG
                 if isDragging {
@@ -1081,7 +1086,7 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                 }
 
                 // Check if drag ended (mouse up)
-                let wasDragging = isDragging && leftDown
+                let wasDragging = (isDragging || simulatesDrag) && leftDown
                 if let event = NSApp.currentEvent, event.type == .leftMouseUp {
 #if DEBUG
                     dlog("divider.dragEnd split=\(splitState.id.uuidString.prefix(5))")
