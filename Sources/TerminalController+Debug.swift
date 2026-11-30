@@ -205,57 +205,31 @@ extension TerminalController {
             : .err(code: "internal_error", message: resp, data: nil)
     }
 
-    /// Opens the Activity window, optionally on `tab` (a
-    /// `ActivityWindowController.Tab.key`), and reports what it shows. Main-actor exception: it
-    /// orders an AppKit window front.
+    /// Legacy entry point of the removed Activity window. Each former tab
+    /// (`logs`, `connections`, `remote_work`, or `diagnostics`) opens the
+    /// Diagnostics section that now holds it; with no tab it opens Live, where
+    /// the window used to start. The payload is Diagnostics' own, plus the
+    /// requested `tab` and `redirected`. Main-actor exception: it orders an
+    /// AppKit window front, through `v2DebugDiagnosticsShow`.
     func v2DebugActivityShow(params: [String: Any]) -> V2CallResult {
-        if let requested = v2String(params, "tab"),
-           ActivityWindowController.debugTabRoute(for: requested) == .diagnosticsOverview {
-            var diagnosticsParams = params
-            diagnosticsParams["section"] = "overview"
-            let redirected = v2DebugDiagnosticsShow(params: diagnosticsParams)
-            guard case .ok(var payload) = redirected, var dictionary = payload as? [String: Any] else {
-                return redirected
-            }
-            dictionary["redirected"] = true
-            dictionary["window"] = "diagnostics"
-            dictionary["section"] = "overview"
-            payload = dictionary
-            return .ok(payload)
+        let tab = v2String(params, "tab") ?? "logs"
+        guard let section = DiagnosticsWindowController.Section(legacyActivityTab: tab) else {
+            return .err(
+                code: "invalid_params",
+                message: "tab must be one of logs, connections, remote_work, diagnostics",
+                data: nil
+            )
         }
-
-        var tab: ActivityWindowController.Tab?
-        if let requested = v2String(params, "tab") {
-            guard case .activity(let parsed) = ActivityWindowController.debugTabRoute(for: requested) else {
-                return .err(
-                    code: "invalid_params",
-                    message: "tab must be one of logs, connections, remote_work",
-                    data: nil
-                )
-            }
-            tab = parsed
+        var diagnosticsParams = params
+        diagnosticsParams["section"] = section.rawValue
+        let redirected = v2DebugDiagnosticsShow(params: diagnosticsParams)
+        guard case .ok(let payload) = redirected, var dictionary = payload as? [String: Any] else {
+            return redirected
         }
-        var result: V2CallResult = .err(code: "internal_error", message: "Activity did not open", data: nil)
-        _ = v2MainExec(timeout: 5) {
-            result = .ok(ActivityWindowController.shared.show(tab: tab))
-        }
-        guard v2Bool(params, "snapshot") == true, case .ok(let shown) = result,
-              var payload = shown as? [String: Any] else { return result }
-        // A second hop, so SwiftUI has laid the chosen tab out before the
-        // view is drawn into the bitmap. Drawn in-process: capturing another
-        // window from outside needs Screen Recording permission.
-        Thread.sleep(forTimeInterval: 0.4)
-        _ = v2MainExec(timeout: 5) {
-            guard let view = ActivityWindowController.shared.window?.contentView,
-                  let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("term-mesh-activity-\(UUID().uuidString).png")
-            guard let png = bitmap.representation(using: .png, properties: [:]),
-                  (try? png.write(to: url)) != nil else { return }
-            payload["snapshot_path"] = url.path
-        }
-        return .ok(payload)
+        dictionary["redirected"] = true
+        dictionary["window"] = "diagnostics"
+        dictionary["tab"] = tab
+        return .ok(dictionary)
     }
 
     /// Shows the standalone Diagnostics window. This is the only diagnostics
@@ -265,7 +239,7 @@ extension TerminalController {
         let section: DiagnosticsWindowController.Section?
         if let requested = v2String(params, "section") {
             guard let parsed = DiagnosticsWindowController.Section(key: requested) else {
-                return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
+                return .err(code: "invalid_params", message: "section must be overview, live, topology, history, or investigate", data: nil)
             }
             section = parsed
         } else {
@@ -304,7 +278,7 @@ extension TerminalController {
     func v2DebugDiagnosticsSetSection(params: [String: Any]) -> V2CallResult {
         guard let raw = v2String(params, "section"),
               let section = DiagnosticsWindowController.Section(key: raw) else {
-            return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
+            return .err(code: "invalid_params", message: "section must be overview, live, topology, history, or investigate", data: nil)
         }
         var payload: [String: Any] = [:]
         _ = v2MainExec(timeout: 5) {

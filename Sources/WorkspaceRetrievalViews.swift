@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Bonsplit
 
-/// Selection math for the Activity log rows. Kept separate from AppKit modifier
+/// Selection math for the remote-work log rows. Kept separate from AppKit modifier
 /// lookup so range/toggle behavior stays deterministic and unit-testable.
 enum RetrievalActivitySelection {
     static func updating<ID: Hashable>(
@@ -71,7 +71,7 @@ struct WorkspaceRetrievalSidebarSection: View {
                 ForEach(store.panes) { pane in
                     Button {
                         store.selectedPaneID = pane.id
-                        ActivityWindowController.shared.show(tab: .remoteWork)
+                        DiagnosticsWindowController.shared.show(section: .history)
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: pane.state == .recoveryRequired
@@ -181,7 +181,7 @@ struct WorkspaceRetrievalChrome<Content: View>: View {
                 }
 
                 // Checkpoints also run on their own (a finished run, a closing
-                // session), so a failure can arrive with the Activity
+                // session), so a failure can arrive with the Diagnostics
                 // window closed. It is the one thing that still claims space
                 // here, and only while there is something to say.
                 if let message = store.errorMessage, !store.panes.isEmpty {
@@ -246,16 +246,16 @@ private struct RetrievalPresentationBar: View {
             presentationButton(.sidebar, image: "sidebar.left")
             presentationButton(.inspector, image: "sidebar.right")
             Button {
-                ActivityWindowController.shared.show(tab: .remoteWork)
+                DiagnosticsWindowController.shared.show(section: .history)
             } label: {
                 Image(systemName: "stethoscope")
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 26, height: 24)
             }
             .buttonStyle(.plain)
-            .help("Open Activity: checkpoints, incoming changes and the remote-work log")
-            .accessibilityLabel("Open Activity")
-            .accessibilityIdentifier("retrieval.openActivity")
+            .help("Open Diagnostics: checkpoints, incoming changes and the remote-work log")
+            .accessibilityLabel("Open Diagnostics")
+            .accessibilityIdentifier("retrieval.openDiagnostics")
         }
         .padding(3)
         .background(RetrievalChromePalette.elevated, in: RoundedRectangle(cornerRadius: 8))
@@ -300,8 +300,8 @@ struct RetrievalErrorBanner: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            Button("Open Activity") {
-                ActivityWindowController.shared.show(tab: .logs)
+            Button("Open Diagnostics") {
+                DiagnosticsWindowController.shared.show(section: .live)
             }
             .controlSize(.small)
             Button(action: onDismiss) {
