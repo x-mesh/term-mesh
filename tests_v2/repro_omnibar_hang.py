@@ -162,7 +162,7 @@ def main() -> int:
             f"hit={result.get('hit')} tk2={result.get('editor_textkit2')} "
             f"worst={result.get('worst_drag_ms')}ms len={result.get('text_length')} sel={result.get('selection')}"
         )
-        control._call("debug.omnibar.drag", {"target": "set_text", "text": ROUND_TEXTS[(index + 1) % len(ROUND_TEXTS)]})
+        control._call("debug.omnibar.drag", {"target": "set_text", "text": ROUND_TEXTS[((index + 1) // 2) % len(ROUND_TEXTS)]})
         time.sleep(COMPLETION_SETTLE_S)
     exercised = len(results)
     print(f"no stall: {exercised} of {len(plan)} rounds ran a gesture")

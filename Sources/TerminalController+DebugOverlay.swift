@@ -193,8 +193,10 @@ extension TerminalController {
             let editorFrameInField = field.convert(editor.bounds, from: editor)
             let pressInField: NSPoint?
             if target == "editor" || target == "field_direct" {
-                pressInField = NSPoint(x: editorFrameInField.minX + min(12, editorFrameInField.width / 2),
-                                       y: editorFrameInField.midY)
+                // A long address scrolls the editor wider than the field, so
+                // the press is kept inside the visible part of both.
+                let visible = editorFrameInField.intersection(field.bounds)
+                pressInField = NSPoint(x: visible.minX + min(12, visible.width / 2), y: visible.midY)
             } else {
                 let b = field.bounds
                 let candidates = [
