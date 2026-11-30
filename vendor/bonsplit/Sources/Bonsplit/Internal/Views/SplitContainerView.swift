@@ -104,7 +104,7 @@ private class ThemedSplitView: NSSplitView {
             "interrupted=\(interruptedFrame == nil ? 0 : 1) bounds=\(debugRectString(bounds))"
         )
 #endif
-        SplitAnimator.shared.animateProgress(duration: duration) { [weak self] progress in
+        SplitAnimator.shared.animateProgress(in: self, duration: duration) { [weak self] progress in
             guard let self, self.zoomSlide?.id == id else { return }
             self.zoomSlide?.progress = progress
             self.applyZoomSlideFrame()
@@ -463,12 +463,29 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                             controller.splitEntryHoldBegan(holdId)
                         }
 
+                        // Only a side-by-side split changes a header's width.
+                        var headerHeldPanes: [PaneState] = []
+                        if splitState.orientation == .horizontal {
+                            let firstWidth = targetPosition.rounded()
+                            if case .pane(let pane) = splitState.first {
+                                pane.heldHeaderWidth = firstWidth
+                                headerHeldPanes.append(pane)
+                            }
+                            if case .pane(let pane) = splitState.second {
+                                pane.heldHeaderWidth = max(availableSize - firstWidth, 0)
+                                headerHeldPanes.append(pane)
+                            }
+                        }
+
                         SplitAnimator.shared.animate(
                             splitView: splitView,
                             from: startPosition,
                             to: targetPosition,
                             duration: duration
                         ) {
+                            for pane in headerHeldPanes {
+                                pane.heldHeaderWidth = nil
+                            }
                             if holdsContent {
                                 controller.splitEntryHoldEnded(holdId)
                             }

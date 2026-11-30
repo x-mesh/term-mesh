@@ -30,6 +30,31 @@ final class BonsplitTests: XCTestCase {
 #endif
 
     @MainActor
+    func testSplitAnimationReachesItsEndInAViewThatGetsNoDisplayFrames() {
+        // A view outside a window never gets a display frame.
+        let splitView = NSSplitView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        splitView.isVertical = true
+        splitView.addArrangedSubview(NSView())
+        splitView.addArrangedSubview(NSView())
+        splitView.layoutSubtreeIfNeeded()
+
+        let dividerDone = expectation(description: "divider animation completes")
+        SplitAnimator.shared.animate(splitView: splitView, from: 0, to: 200, duration: 0.1) {
+            dividerDone.fulfill()
+        }
+
+        var steps: [CGFloat] = []
+        let progressDone = expectation(description: "progress animation completes")
+        SplitAnimator.shared.animateProgress(in: splitView, duration: 0.1) { steps.append($0) } onComplete: {
+            progressDone.fulfill()
+        }
+
+        wait(for: [dividerDone, progressDone], timeout: 3)
+        XCTAssertEqual(splitView.arrangedSubviews[0].frame.width, 200)
+        XCTAssertEqual(steps, [0, 1])
+    }
+
+    @MainActor
     private final class LayoutProbeView: NSView {
         private(set) var sizeChangeCount = 0
         private(set) var originChangeCount = 0
@@ -801,6 +826,53 @@ final class BonsplitTests: XCTestCase {
                 XCTAssertEqual(restored.width, original.width, accuracy: 1)
                 XCTAssertEqual(restored.height, original.height, accuracy: 1)
             }
+        }
+    }
+
+    @MainActor
+    func testSideBySideSplitEntryHoldsHeaderWidthsUntilTheSlideEnds() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Reduce Motion turns the slide off")
+        let controller = BonsplitController()
+        controller.configuration.appearance.enableAnimations = true
+        controller.configuration.appearance.animationDuration = 0.3
+        let pane = try XCTUnwrap(controller.focusedPaneId)
+        let probe = ZoomMountProbe()
+        let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        } emptyPane: { pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func settle(_ seconds: TimeInterval) {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+            host.layoutSubtreeIfNeeded()
+        }
+        func heldWidths() -> [CGFloat?] {
+            controller.internalController.rootNode.allPanes.map(\.heldHeaderWidth)
+        }
+        settle(0.3)
+
+        _ = try XCTUnwrap(controller.splitPane(pane, orientation: .horizontal))
+        settle(0.1)
+        let held = Dictionary(uniqueKeysWithValues: controller.internalController.rootNode.allPanes.compactMap { pane in
+            pane.heldHeaderWidth.map { (pane.id, $0) }
+        })
+        XCTAssertEqual(held.count, 2, "both panes hold their header while the divider slides")
+
+        settle(1.0)
+        XCTAssertEqual(heldWidths(), [nil, nil])
+        // The held width is the width the pane ends the slide at.
+        for (id, width) in held {
+            let content = try XCTUnwrap(probe.views[id])
+            XCTAssertEqual(content.bounds.width + 2 * BonsplitCardMetrics.borderWidth, width, accuracy: 1)
         }
     }
 

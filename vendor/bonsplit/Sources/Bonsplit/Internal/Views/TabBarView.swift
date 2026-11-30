@@ -60,17 +60,42 @@ struct TabBarView: View {
     @State private var dropLifecycle: TabDropLifecycle = .idle
     @State private var scrollOffset: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
-    @State private var containerWidth: CGFloat = 0
+    /// The strip's width changes on every frame of a pane resize. Holding it
+    /// as view state re-evaluated the whole bar on each of those frames, so
+    /// only what the bar draws from it is state: `tabMaxWidth`,
+    /// `canScrollRight`, and `foldsTools` for the bar's own width.
+    @State private var stripWidth = StripWidth()
+    @State private var tabMaxWidth = TabBarMetrics.tabMaxWidth
+    @State private var canScrollRight = false
     @State private var isBarHovered = false
-    @State private var barWidth: CGFloat = 0
+    @State private var foldsTools = false
     @StateObject private var controlKeyMonitor = TabControlShortcutKeyMonitor()
 
     private var canScrollLeft: Bool {
         scrollOffset > 1
     }
 
-    private var canScrollRight: Bool {
-        contentWidth > containerWidth && scrollOffset < contentWidth - containerWidth - 1
+    private final class StripWidth {
+        var value: CGFloat = 0
+    }
+
+    private func stripWidthChanged(to width: CGFloat) {
+        stripWidth.value = width
+        let maxWidth = TabBarStyling.tabMaxWidth(containerWidth: width)
+        if maxWidth != tabMaxWidth { tabMaxWidth = maxWidth }
+        updateCanScrollRight(scrollOffset: scrollOffset, contentWidth: contentWidth)
+    }
+
+    private func stripContentChanged(to frame: CGRect) {
+        scrollOffset = -frame.minX
+        contentWidth = frame.width
+        updateCanScrollRight(scrollOffset: -frame.minX, contentWidth: frame.width)
+    }
+
+    private func updateCanScrollRight(scrollOffset: CGFloat, contentWidth: CGFloat) {
+        let width = stripWidth.value
+        let scrolls = contentWidth > width && scrollOffset < contentWidth - width - 1
+        if scrolls != canScrollRight { canScrollRight = scrolls }
     }
 
     /// Whether this tab bar should show full saturation (focused or drag source)
@@ -93,43 +118,41 @@ struct TabBarView: View {
     var body: some View {
         HStack(spacing: 0) {
             // Scrollable tabs with fade overlays
-            GeometryReader { containerGeo in
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: TabBarMetrics.tabSpacing) {
-                            ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
-                                tabItem(for: tab, at: index)
-                                    .id(tab.id)
-                            }
-
-                            // Unified drop zone after the last tab. This is at least a small hit
-                            // target (so the user can always drop "after the last tab") and it
-                            // supports dropping after the last tab.
-                            dropZoneAfterTabs
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: TabBarMetrics.tabSpacing) {
+                        ForEach(Array(pane.tabs.enumerated()), id: \.element.id) { index, tab in
+                            tabItem(for: tab, at: index)
+                                .id(tab.id)
                         }
-                        .padding(.horizontal, TabBarMetrics.barPadding)
-                        // Keep tab insert/remove/reorder instant without suppressing unrelated
-                        // subtree animations (for example, shortcut-hint fades).
-                        .animation(nil, value: pane.tabs.map(\.id))
-                        .background(
-                            GeometryReader { contentGeo in
-                                Color.clear
-                                    .onChange(of: contentGeo.frame(in: .named("tabScroll"))) { _, newFrame in
-                                        scrollOffset = -newFrame.minX
-                                        contentWidth = newFrame.width
-                                    }
-                                    .onAppear {
-                                        let frame = contentGeo.frame(in: .named("tabScroll"))
-                                        scrollOffset = -frame.minX
-                                        contentWidth = frame.width
-                                    }
-                            }
-                        )
+
+                        // Unified drop zone after the last tab. This is at least a small hit
+                        // target (so the user can always drop "after the last tab") and it
+                        // supports dropping after the last tab.
+                        dropZoneAfterTabs
                     }
-                    // When the tab strip is shorter than the visible area, allow dropping in the
-                    // empty trailing space without forcing tabs to stretch.
-                    .overlay(alignment: .trailing) {
-                        let trailing = max(0, containerGeo.size.width - contentWidth)
+                    .padding(.horizontal, TabBarMetrics.barPadding)
+                    // Keep tab insert/remove/reorder instant without suppressing unrelated
+                    // subtree animations (for example, shortcut-hint fades).
+                    .animation(nil, value: pane.tabs.map(\.id))
+                    .background(
+                        GeometryReader { contentGeo in
+                            Color.clear
+                                .onChange(of: contentGeo.frame(in: .named("tabScroll"))) { _, newFrame in
+                                    stripContentChanged(to: newFrame)
+                                }
+                                .onAppear {
+                                    stripContentChanged(to: contentGeo.frame(in: .named("tabScroll")))
+                                }
+                        }
+                    )
+                }
+                // When the tab strip is shorter than the visible area, allow dropping in the
+                // empty trailing space without forcing tabs to stretch. The reader is an
+                // overlay so that a width change re-evaluates this drop target alone.
+                .overlay {
+                    GeometryReader { stripGeo in
+                        let trailing = max(0, stripGeo.size.width - contentWidth)
                         if trailing >= 1 {
                             Color.clear
                                 .frame(width: trailing, height: TabBarMetrics.tabHeight)
@@ -142,31 +165,37 @@ struct TabBarView: View {
                                     dropTargetIndex: $dropTargetIndex,
                                     dropLifecycle: $dropLifecycle
                                 ))
-                        }
-                    }
-                    .coordinateSpace(name: "tabScroll")
-                    .onAppear {
-                        containerWidth = containerGeo.size.width
-                        if let tabId = pane.selectedTabId {
-                            proxy.scrollTo(tabId, anchor: .center)
-                        }
-                    }
-                    .onChange(of: containerGeo.size.width) { _, newWidth in
-                        containerWidth = newWidth
-                    }
-                    .onChange(of: pane.selectedTabId) { _, newTabId in
-                        if let tabId = newTabId {
-                            // Keep tab selection changes instant; scrolling to the focused tab should
-                            // not animate (avoids feeling like tabs "linger" during drag/drop).
-                            withTransaction(Transaction(animation: nil)) {
-                                proxy.scrollTo(tabId, anchor: .center)
-                            }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                         }
                     }
                 }
-                .frame(height: TabBarMetrics.barHeight)
-                .overlay(fadeOverlays)
+                .coordinateSpace(name: "tabScroll")
+                .background(
+                    GeometryReader { stripGeo in
+                        Color.clear
+                            .onAppear { stripWidthChanged(to: stripGeo.size.width) }
+                            .onChange(of: stripGeo.size.width) { _, newWidth in
+                                stripWidthChanged(to: newWidth)
+                            }
+                    }
+                )
+                .onAppear {
+                    if let tabId = pane.selectedTabId {
+                        proxy.scrollTo(tabId, anchor: .center)
+                    }
+                }
+                .onChange(of: pane.selectedTabId) { _, newTabId in
+                    if let tabId = newTabId {
+                        // Keep tab selection changes instant; scrolling to the focused tab should
+                        // not animate (avoids feeling like tabs "linger" during drag/drop).
+                        withTransaction(Transaction(animation: nil)) {
+                            proxy.scrollTo(tabId, anchor: .center)
+                        }
+                    }
+                }
             }
+            .frame(height: TabBarMetrics.barHeight)
+            .overlay(fadeOverlays)
 
             // Hidden tools give their width back: a narrow pane cannot spare the
             // row of buttons, and keeping their space truncated and scrolled
@@ -174,7 +203,7 @@ struct TabBarView: View {
             if showSplitButtons,
                TabBarStyling.showsPaneTools(isFocused: isFocused, isHovered: isBarHovered) {
                 Group {
-                    if TabBarStyling.foldsPaneTools(barWidth: barWidth) {
+                    if foldsTools {
                         foldedToolsMenu
                     } else {
                         splitButtons
@@ -187,8 +216,11 @@ struct TabBarView: View {
         .background(
             GeometryReader { geometry in
                 Color.clear
-                    .onAppear { barWidth = geometry.size.width }
-                    .onChange(of: geometry.size.width) { _, width in barWidth = width }
+                    .onAppear { foldsTools = TabBarStyling.foldsPaneTools(barWidth: geometry.size.width) }
+                    .onChange(of: geometry.size.width) { _, width in
+                        let folds = TabBarStyling.foldsPaneTools(barWidth: width)
+                        if folds != foldsTools { foldsTools = folds }
+                    }
             }
         )
         .frame(height: TabBarMetrics.barHeight)
@@ -278,7 +310,7 @@ struct TabBarView: View {
         // The tab strip scrolls, so nothing caps a tab at the pane's width; a
         // tab wider than its pane scrolled its icon out of view. Truncate the
         // title instead.
-        .frame(maxWidth: TabBarStyling.tabMaxWidth(containerWidth: containerWidth))
+        .frame(maxWidth: tabMaxWidth)
         .onDrag {
             createItemProvider(for: tab)
         } preview: {
