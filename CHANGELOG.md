@@ -4,9 +4,22 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.299.0] - 2026-11-30
+
 ### Changed
 
 - Diagnostics opens with ⌃⌥⌘D. The old shortcut, ⌃⌘D, is also macOS's Look Up shortcut and can be taken system-wide, so on some Macs pressing it did nothing.
+- The browser omnibar now edits with TextKit 1. Clicks and drags inside a focused omnibar go to its text editor rather than through the field, so they no longer reach the TextKit 2 selection tracking behind the omnibar hang fixed in 0.298.0. While a drag is in progress the omnibar's inline completion no longer rewrites the address under the selection.
+- The checkpoint diff summary in the Changes Inspector and the release notes shown before an update are no longer drag-selectable, because dragging across a long text re-reads all of it on every mouse move. The diff summary has a Copy Diff Summary button, and the release notes link to GitHub.
+- `browser wait` and `browser download wait` accept timeouts up to 10 minutes; a longer timeout is cut to 10 minutes.
+
+### Fixed
+
+- The app keeps taking clicks and keys while `browser wait` or `browser download wait` is pending. Both waits used to hold every input event until they finished, so a 15-second wait froze the window for 15 seconds.
+- Diagnostics › Topology no longer shows a remote Project's leader as healthy when its leader process has exited. The row now reads Leader inactive, and a leader whose process state was not measured is shown as unknown.
+- The address confirmation shown before opening an untrusted link stays responsive when the link is very long.
+
+Thanks to @JINWOO-J for these changes.
 
 ## [0.298.0] - 2026-11-30
 
