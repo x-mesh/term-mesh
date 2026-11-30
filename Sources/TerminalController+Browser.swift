@@ -979,8 +979,18 @@ extension TerminalController {
         }
     }
 
+    /// Browser waits poll inside a nested run loop on the main thread. That
+    /// loop runs main-queue work but never dispatches input events, so the
+    /// app ignores every click and key for as long as a wait lasts; the
+    /// caller's timeout therefore has to be bounded here, not trusted.
+    nonisolated static let v2BrowserWaitTimeoutLimitMs = 30_000
+
+    nonisolated static func v2BrowserWaitTimeoutMs(requested: Int?, default defaultMs: Int) -> Int {
+        min(max(1, requested ?? defaultMs), Self.v2BrowserWaitTimeoutLimitMs)
+    }
+
     func v2BrowserWait(params: [String: Any]) -> V2CallResult {
-        let timeoutMs = max(1, v2Int(params, "timeout_ms") ?? 5_000)
+        let timeoutMs = Self.v2BrowserWaitTimeoutMs(requested: v2Int(params, "timeout_ms"), default: 5_000)
         let timeout = Double(timeoutMs) / 1000.0
 
         return v2BrowserWithPanel(params: params) { _, ws, surfaceId, browserPanel in

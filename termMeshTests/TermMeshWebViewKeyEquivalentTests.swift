@@ -55,26 +55,102 @@ private func installTermMeshUnitTestInspectorOverride() {
     termMeshUnitTestInspectorOverrideInstalled = true
 }
 
-final class BrowserOmnibarMouseDownSourceTests: XCTestCase {
-    func testOmnibarNeverDelegatesMouseTrackingToNSTextField() throws {
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Panels/BrowserPanelView.swift")
-        let source = try String(
-            contentsOf: sourceURL,
-            encoding: .utf8
+final class BrowserOmnibarFieldEditorTests: XCTestCase {
+    @MainActor
+    func testEditingOmnibarRoutesClicksToATextKit1Editor() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 60),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
         )
-        guard let start = source.range(of: "private final class OmnibarNativeTextField"),
-              let end = source.range(of: "private struct OmnibarTextFieldRepresentable")
-        else {
-            return XCTFail("Unable to locate OmnibarNativeTextField source")
-        }
-        let omnibar = String(source[start.lowerBound..<end.lowerBound])
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = OmnibarNativeTextField(frame: NSRect(x: 10, y: 20, width: 380, height: 22))
+        field.stringValue = "https://example.com/some/long/path"
+        try XCTUnwrap(window.contentView).addSubview(field)
 
-        XCTAssertFalse(omnibar.contains("super.mouseDown(with:"))
-        XCTAssertFalse(omnibar.contains("NSEvent.mouseEvent("))
-        XCTAssertTrue(omnibar.contains("currentEditor()?.selectAll(nil)"))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertNil(editor.textLayoutManager, "the omnibar field editor must be TextKit 1")
+
+        let contentView = try XCTUnwrap(window.contentView)
+        for x in [12.0, 200.0, 385.0] {
+            let hit = contentView.hitTest(NSPoint(x: x, y: 31))
+            XCTAssertTrue(hit === editor, "a click at x=\(x) while editing must land on the TextKit 1 editor")
+        }
+    }
+
+    @MainActor
+    func testEachOmnibarHasItsOwnFieldEditor() {
+        let first = OmnibarTextKit1FieldCell(textCell: "")
+        let second = OmnibarTextKit1FieldCell(textCell: "")
+        let view = NSView()
+        XCTAssertFalse(first.fieldEditor(for: view) === second.fieldEditor(for: view))
+        XCTAssertTrue(first.fieldEditor(for: view) === first.fieldEditor(for: view))
+    }
+}
+
+final class OmnibarMouseTrackingPublishGateTests: XCTestCase {
+    func testDragCoalescesEverySelectionChangeIntoOneRunAfterTracking() {
+        var scheduled: [() -> Void] = []
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(
+            isMouseButtonDown: { true },
+            runAfterMouseTracking: { scheduled.append($0) }
+        )
+
+        for _ in 0..<20 {
+            gate.run { runs += 1 }
+        }
+        XCTAssertEqual(runs, 0, "no publish may run while the button is down")
+        XCTAssertEqual(scheduled.count, 1)
+
+        scheduled.removeFirst()()
+        XCTAssertEqual(runs, 1)
+
+        gate.run { runs += 1 }
+        XCTAssertEqual(scheduled.count, 1, "the next drag schedules its own run")
+    }
+
+    func testSelectionChangeWithoutAButtonDownPublishesAtOnce() {
+        var scheduled = 0
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(
+            isMouseButtonDown: { false },
+            runAfterMouseTracking: { _ in scheduled += 1 }
+        )
+
+        gate.run { runs += 1 }
+        gate.run { runs += 1 }
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(scheduled, 0)
+    }
+
+    /// AppKit's mouse tracking runs the main run loop in the event-tracking
+    /// mode; the deferred publish must not run until the loop is back in the
+    /// default mode.
+    @MainActor
+    func testDeferredRunWaitsUntilTheRunLoopLeavesEventTracking() {
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(isMouseButtonDown: { true })
+
+        gate.run { runs += 1 }
+        _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(runs, 0)
+
+        _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(runs, 1)
+    }
+}
+
+final class BrowserWaitTimeoutLimitTests: XCTestCase {
+    func testWaitTimeoutIsBoundedBecauseTheWaitHoldsInput() {
+        let limit = TerminalController.v2BrowserWaitTimeoutLimitMs
+        XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: nil, default: 5_000), 5_000)
+        XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: 15_000, default: 5_000), 15_000)
+        XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: 600_000, default: 5_000), limit)
+        XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: 0, default: 5_000), 1)
     }
 }
 

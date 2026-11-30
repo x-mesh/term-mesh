@@ -89,7 +89,10 @@ enum UntrustedURLOpener {
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
 
-        let textView = NSTextView(frame: scrollView.contentView.bounds)
+        // A link's length is set by whatever printed it, and dragging across a
+        // long one in a TextKit 2 view re-enumerates it on every mouse move.
+        let textView = NSTextView(usingTextLayoutManager: false)
+        textView.frame = scrollView.contentView.bounds
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
