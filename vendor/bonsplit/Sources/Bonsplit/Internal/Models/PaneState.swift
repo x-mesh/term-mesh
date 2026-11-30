@@ -15,6 +15,11 @@ final class PaneState: Identifiable {
     /// SwiftUI. This lives on the pane rather than the controller so one
     /// pane's change redraws one header instead of every open pane's.
     var headerActionsRevision: Int = 0
+    /// The width the header keeps while a split entry slide changes the
+    /// pane's width on every frame: the width the pane ends the slide at.
+    /// Laying the tab strip out again on each of those frames cost more than
+    /// a 120 Hz frame. Nil outside a slide.
+    var heldHeaderWidth: CGFloat?
 
     init(
         id: PaneID = PaneID(),

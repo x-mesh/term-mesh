@@ -175,6 +175,10 @@ struct PaneContainerView<Content: View, EmptyContent: View>: View {
                 isFocused: isFocused,
                 showSplitButtons: showSplitButtons
             )
+            // The outer frame keeps the pane's own width, so a held header
+            // wider than the pane runs past its edge and the card clips it.
+            .frame(width: pane.heldHeaderWidth, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             // Inset by the border width so content hosted above SwiftUI (terminal and
             // browser portals) leaves the card's border visible on three sides.
