@@ -68,4 +68,37 @@ final class DiagnosticsWindowModelTests: XCTestCase {
         XCTAssertTrue(model.inputFocusBytesText.contains("0"))
         XCTAssertTrue(model.inputFocusBytesText.localizedCaseInsensitiveContains("B"))
     }
+
+    func testDebugSnapshotReportsResourcesAndDistinguishesRealUnscopedTitle() {
+        let resources = PeerHostResourceSnapshot(
+            load1M: 1.2, load5M: 0.8, load15M: 0.5, memoryPercent: 63,
+            netRxBytesPerSec: 1_500_000, netTxBytesPerSec: 240_000
+        )
+        let mapped = RelayPaneSnapshot(
+            hostKey: "ssh:root@host:/run/tm-peer.sock", hostLabel: "host",
+            title: "shell", surfaceID: "surface-mapped",
+            startupState: "started", liveness: "live", health: "live",
+            bytesReceived: 1, bytesDelivered: 1, bytesDropped: 0, chunksReceived: 1,
+            outputP95Ms: nil, inputP95Ms: nil, hostResources: resources,
+            workspaceID: "real-workspace", workspaceTitle: "Unscoped surfaces",
+            workingDirectoryName: "project", surfaceShortID: "01020304"
+        )
+        let unscoped = RelayPaneSnapshot(
+            hostKey: mapped.hostKey, hostLabel: mapped.hostLabel, title: "shell",
+            surfaceID: "surface-unscoped", startupState: "started",
+            liveness: "live", health: "live", bytesReceived: 1, bytesDelivered: 1,
+            bytesDropped: 0, chunksReceived: 1, outputP95Ms: nil, inputP95Ms: nil,
+            hostResources: resources, surfaceShortID: "05060708"
+        )
+        let model = model(snapshot: DiagnosticsSnapshot(relayPanes: [mapped, unscoped]))
+        let payload = model.debugSnapshot(window: nil)
+        let details = payload["topology_resource_details"] as? [[String: Any]]
+
+        XCTAssertEqual(details?.count, 1)
+        XCTAssertTrue((details?.first?["detail"] as? String)?.contains("load 1.2 0.8 0.5") == true)
+        XCTAssertEqual(details?.first?["edge_detail"] as? String, "host net ↓1.5 MB/s ↑240 KB/s")
+        XCTAssertEqual(payload["topology_workspace_count"] as? Int, 2)
+        XCTAssertEqual(payload["topology_unscoped_surface_count"] as? Int, 1)
+        XCTAssertEqual(payload["topology_identified_surface_count"] as? Int, 2)
+    }
 }

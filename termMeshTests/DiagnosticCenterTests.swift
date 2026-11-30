@@ -229,6 +229,29 @@ final class DiagnosticCenterTests: XCTestCase {
         })
     }
 
+    func test_unmatchedLiveRelayCreatesStandalonePeerHierarchy() {
+        let pane = RelayPaneSnapshot(
+            hostKey: "ssh:root@orphan:/run/tm-peer.sock", hostLabel: "orphan",
+            title: "shell", surfaceID: "surface-orphan", startupState: "started",
+            liveness: "live", health: "live", bytesReceived: 10, bytesDelivered: 10,
+            bytesDropped: 0, chunksReceived: 1, outputP95Ms: nil, inputP95Ms: nil,
+            surfaceShortID: "aabbccdd"
+        )
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in DiagnosticsSnapshot(relayPanes: [pane]) }
+        )
+        let peer = center.topologyRows.first { $0.id == "relay-peer:orphan" }
+        let workspace = center.topologyRows.first {
+            $0.parentID == peer?.id && $0.kind == .workspace
+        }
+        let surface = center.topologyRows.first { $0.id == "relay-surface:surface-orphan" }
+
+        XCTAssertEqual(peer?.state, .observed)
+        XCTAssertEqual(workspace?.title, "Unscoped surfaces")
+        XCTAssertEqual(surface?.parentID, workspace?.id)
+        XCTAssertEqual(surface?.title, "shell · aabbccdd")
+    }
+
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
         var value = snapshot()
         value.peerHosts[0].state = "saved"

@@ -200,7 +200,7 @@ final class DiagnosticsWindowModel: ObservableObject {
             "topology_resource_details": topologyResources,
             "topology_workspace_count": relayWorkspaces.count,
             "topology_unscoped_surface_count": relayWorkspaces
-                .filter { $0.title == "Unscoped surfaces" }
+                .filter { $0.id.hasSuffix(":unscoped") }
                 .reduce(0) { total, workspace in
                     total + relaySurfaces.filter { $0.parentID == workspace.id }.count
                 },
