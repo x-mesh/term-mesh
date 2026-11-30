@@ -269,6 +269,73 @@ extension TerminalController {
         return .ok(outcome)
     }
 
+    /// `debug.input.dispatch_latency`: how long an input event waits in the
+    /// app's event queue before AppKit dispatches it.
+    ///
+    /// A socket call that only needs the main queue keeps answering while the
+    /// main thread spins a nested run loop, because that loop drains the main
+    /// queue; input events, though, are only dispatched by the application's
+    /// own event loop. This posts an application-defined event and times its
+    /// arrival at a local monitor, which is what a click or key would wait.
+    func v2DebugInputDispatchLatency(params: [String: Any]) -> V2CallResult {
+        let timeout = Double(max(1, v2Int(params, "timeout_ms") ?? 10_000)) / 1000.0
+        let token = Int.random(in: 1...Int(Int32.max))
+        let dispatched = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var postedAt: TimeInterval?
+        var dispatchedAt: TimeInterval?
+        var monitor: Any?
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+
+        DispatchQueue.main.async {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { event in
+                guard event.subtype.rawValue == 0x7E, event.data1 == token else { return event }
+                lock.lock()
+                dispatchedAt = ProcessInfo.processInfo.systemUptime
+                lock.unlock()
+                dispatched.signal()
+                return nil
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.lock()
+            postedAt = now
+            lock.unlock()
+            if let event = NSEvent.otherEvent(
+                with: .applicationDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: now,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0x7E,
+                data1: token,
+                data2: 0
+            ) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+
+        let arrived = dispatched.wait(timeout: .now() + timeout) == .success
+        DispatchQueue.main.async {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        lock.lock()
+        let posted = postedAt
+        let delivered = dispatchedAt
+        lock.unlock()
+        guard arrived, let posted, let delivered else {
+            return .ok([
+                "dispatched": false,
+                "waited_ms": Int(((ProcessInfo.processInfo.systemUptime - requestedAt) * 1000).rounded()),
+                "posted": posted != nil,
+            ])
+        }
+        return .ok([
+            "dispatched": true,
+            "latency_ms": Int(((delivered - posted) * 1000).rounded()),
+        ])
+    }
+
     /// `debug.appearance.set`: the titlebar sun/moon toggle, for tests. Writes
     /// the mode in-process so the defaults observer applies it, which an
     /// external `defaults write` does not trigger.

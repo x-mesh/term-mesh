@@ -1596,6 +1596,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugWindowClick(params: params))
         case "debug.omnibar.drag":
             return v2Result(id: id, self.v2DebugOmnibarDrag(params: params))
+        case "debug.input.dispatch_latency":
+            return v2Result(id: id, self.v2DebugInputDispatchLatency(params: params))
         case "debug.appearance.set":
             return v2Result(id: id, self.v2DebugAppearanceSet(params: params))
         case "debug.terminal_theme.set":
@@ -1861,6 +1863,7 @@ class TerminalController {
             "debug.window.screenshot",
             "debug.card_ring.status",
             "debug.omnibar.drag",
+            "debug.input.dispatch_latency",
             "debug.appearance.set",
             "debug.terminal_theme.set",
             "debug.drag.simulate_file_drop",
