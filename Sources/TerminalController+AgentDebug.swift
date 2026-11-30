@@ -126,8 +126,19 @@ extension TerminalController {
     /// through the path a pointer drag takes, then returns to where it was.
     func v2DebugPaneDividerDrag(params: [String: Any]) -> V2CallResult {
         let delta = (params["delta"] as? NSNumber)?.doubleValue ?? -200
-        let steps = max(2, (params["steps"] as? NSNumber)?.intValue ?? 40)
+        let steps = (params["steps"] as? NSNumber)?.intValue ?? 40
         let intervalMs = (params["interval_ms"] as? NSNumber)?.doubleValue ?? 16
+        // One request holds the drag flag for steps × interval; keep that to
+        // about a minute so a typo cannot lock out every later drag.
+        guard (2...Self.dividerDragMaxSteps).contains(steps),
+              intervalMs.isFinite, (0...Self.dividerDragMaxIntervalMs).contains(intervalMs),
+              delta.isFinite, abs(delta) <= Self.dividerDragMaxDelta else {
+            return .err(
+                code: "invalid_params",
+                message: "steps must be 2...\(Self.dividerDragMaxSteps), interval_ms 0...\(Int(Self.dividerDragMaxIntervalMs)), |delta| <= \(Int(Self.dividerDragMaxDelta))",
+                data: nil
+            )
+        }
         // "side_by_side" is a divider between a left and a right pane.
         let wantsSideBySide = (params["orientation"] as? String).map { $0 != "stacked" } ?? true
         var splitView: NSSplitView?
@@ -139,7 +150,9 @@ extension TerminalController {
                 busy = true
                 return
             }
-            let window = AppDelegate.shared?.mainWindowContexts.values.first?.window
+            let contexts = Array(AppDelegate.shared?.mainWindowContexts.values ?? [:].values)
+            let active = contexts.first { $0.tabManager === AppDelegate.shared?.tabManager }
+            let window = (active ?? contexts.first)?.window
             guard let found = window?.contentView.flatMap({
                 Self.outermostVisibleSplitView(in: $0, isVertical: wantsSideBySide)
             }) else { return }
@@ -176,9 +189,10 @@ extension TerminalController {
         Thread.sleep(forTimeInterval: 0.6)
         var samples: [Double] = []
         var extent: CGFloat = 0
+        var skipped = 0
         let start = DispatchTime.now().uptimeNanoseconds
         for step in 1...steps {
-            _ = v2MainExec(timeout: 10) {
+            let ran = v2MainExec(timeout: 10) {
                 extent = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
                 let stepStart = DispatchTime.now().uptimeNanoseconds
                 splitView.setPosition(origin + delta * Double(step) / Double(steps), ofDividerAt: 0)
@@ -186,12 +200,19 @@ extension TerminalController {
                 splitView.window?.displayIfNeeded()
                 samples.append(Double(DispatchTime.now().uptimeNanoseconds - stepStart) / 1_000_000)
             }
+            if !ran { skipped += 1 }
             Thread.sleep(forTimeInterval: intervalMs / 1000)
         }
         _ = v2MainExec(timeout: 10) {}
         let totalMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-        guard !samples.isEmpty else {
-            return .err(code: "timeout", message: "Main thread ran none of the drag steps", data: nil)
+        // A step main did not run in time leaves the timings short and the
+        // overrun computed for steps that never happened.
+        guard skipped == 0, samples.count == steps else {
+            return .err(
+                code: "timeout",
+                message: "Main thread ran \(steps - skipped) of \(steps) drag steps in time",
+                data: ["steps": steps, "skipped_steps": skipped]
+            )
         }
         let sorted = samples.sorted()
         return .ok([
@@ -207,6 +228,10 @@ extension TerminalController {
             "sum_ms": samples.reduce(0, +),
         ])
     }
+
+    private static let dividerDragMaxSteps = 600
+    private static let dividerDragMaxIntervalMs = 100.0
+    private static let dividerDragMaxDelta = 4000.0
 
     /// The largest split view of one orientation that is on screen: the
     /// selected workspace's, since the others are hidden.

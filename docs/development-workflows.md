@@ -385,11 +385,15 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"debug.pane.divider_drag","param
 ```
 
 Select the workspace first. The command finds the outermost visible divider of
-that orientation in the first main window. `orientation` is `side_by_side`
-(the default, a divider between a left pane and a right pane) or `stacked`.
+that orientation in the active main window. If no main window is active, it
+uses any main window. `orientation` is `side_by_side` (the default, a divider
+between a left pane and a right pane) or `stacked`.
 
 The divider moves `delta` points in `steps` steps, one step per `interval_ms`
-(default 16), and then goes back to its start position. The split view handles
+(default 16), and then goes back to its start position. `steps` must be 2 to
+600, `interval_ms` 0 to 100, and `delta` at most 4000 points in either
+direction. If the main thread does not run a step in time, the command
+returns a `timeout` error with `skipped_steps` instead of timings. The split view handles
 each step as a step of a pointer drag: it writes the divider position to the
 model and reports a drag geometry change. A split inside one of the two panes
 resizes passively, as it does when a pointer drags the outer divider.
