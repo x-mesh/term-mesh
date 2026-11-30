@@ -2211,6 +2211,40 @@ final class OmnibarTextKit1FieldCell: NSTextFieldCell {
     }
 }
 
+/// Publishing the omnibar selection re-renders the field, and the re-render can
+/// rewrite the editor's string and selection for the inline completion. Doing
+/// that on every mouse-moved step of a drag fights the drag selection inside
+/// AppKit's tracking loop, so while a button is down the gate coalesces every
+/// request into one run after the loop returns to the default run-loop mode.
+final class OmnibarMouseTrackingPublishGate {
+    private let isMouseButtonDown: () -> Bool
+    private let runAfterMouseTracking: (@escaping () -> Void) -> Void
+    private var hasPendingRun = false
+
+    init(
+        isMouseButtonDown: @escaping () -> Bool = { NSEvent.pressedMouseButtons != 0 },
+        runAfterMouseTracking: @escaping (@escaping () -> Void) -> Void = { work in
+            RunLoop.main.perform(inModes: [.default], block: work)
+        }
+    ) {
+        self.isMouseButtonDown = isMouseButtonDown
+        self.runAfterMouseTracking = runAfterMouseTracking
+    }
+
+    func run(_ work: @escaping () -> Void) {
+        guard isMouseButtonDown() else {
+            work()
+            return
+        }
+        guard !hasPendingRun else { return }
+        hasPendingRun = true
+        runAfterMouseTracking { [weak self] in
+            self?.hasPendingRun = false
+            work()
+        }
+    }
+}
+
 final class OmnibarNativeTextField: NSTextField {
     override class var cellClass: AnyClass? {
         get { OmnibarTextKit1FieldCell.self }
@@ -2400,30 +2434,14 @@ private struct OmnibarTextFieldRepresentable: NSViewRepresentable {
                 object: editor,
                 queue: .main
             ) { [weak self] _ in
-                self?.publishSelectionStateOutsideMouseTracking()
-            }
-        }
-
-        private var hasSelectionPublishAfterMouseTracking = false
-
-        /// Publishing re-renders the field, and the re-render can rewrite the
-        /// editor's string and selection for the inline completion. Doing that
-        /// on every mouse-moved step of a drag fights the drag selection
-        /// inside AppKit's tracking loop, so a drag publishes once, after the
-        /// loop returns to the default run-loop mode.
-        private func publishSelectionStateOutsideMouseTracking() {
-            guard NSEvent.pressedMouseButtons != 0 else {
-                publishSelectionState()
-                return
-            }
-            guard !hasSelectionPublishAfterMouseTracking else { return }
-            hasSelectionPublishAfterMouseTracking = true
-            RunLoop.main.perform(inModes: [.default]) { [weak self] in
                 guard let self else { return }
-                self.hasSelectionPublishAfterMouseTracking = false
-                self.publishSelectionState()
+                self.selectionPublishGate.run { [weak self] in
+                    self?.publishSelectionState()
+                }
             }
         }
+
+        private let selectionPublishGate = OmnibarMouseTrackingPublishGate()
 
         func detachSelectionObserver() {
             if let selectionObserver {

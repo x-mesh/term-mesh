@@ -91,6 +91,59 @@ final class BrowserOmnibarFieldEditorTests: XCTestCase {
     }
 }
 
+final class OmnibarMouseTrackingPublishGateTests: XCTestCase {
+    func testDragCoalescesEverySelectionChangeIntoOneRunAfterTracking() {
+        var scheduled: [() -> Void] = []
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(
+            isMouseButtonDown: { true },
+            runAfterMouseTracking: { scheduled.append($0) }
+        )
+
+        for _ in 0..<20 {
+            gate.run { runs += 1 }
+        }
+        XCTAssertEqual(runs, 0, "no publish may run while the button is down")
+        XCTAssertEqual(scheduled.count, 1)
+
+        scheduled.removeFirst()()
+        XCTAssertEqual(runs, 1)
+
+        gate.run { runs += 1 }
+        XCTAssertEqual(scheduled.count, 1, "the next drag schedules its own run")
+    }
+
+    func testSelectionChangeWithoutAButtonDownPublishesAtOnce() {
+        var scheduled = 0
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(
+            isMouseButtonDown: { false },
+            runAfterMouseTracking: { _ in scheduled += 1 }
+        )
+
+        gate.run { runs += 1 }
+        gate.run { runs += 1 }
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(scheduled, 0)
+    }
+
+    /// AppKit's mouse tracking runs the main run loop in the event-tracking
+    /// mode; the deferred publish must not run until the loop is back in the
+    /// default mode.
+    @MainActor
+    func testDeferredRunWaitsUntilTheRunLoopLeavesEventTracking() {
+        var runs = 0
+        let gate = OmnibarMouseTrackingPublishGate(isMouseButtonDown: { true })
+
+        gate.run { runs += 1 }
+        _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(runs, 0)
+
+        _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(runs, 1)
+    }
+}
+
 final class BrowserWaitTimeoutLimitTests: XCTestCase {
     func testWaitTimeoutIsBoundedBecauseTheWaitHoldsInput() {
         let limit = TerminalController.v2BrowserWaitTimeoutLimitMs
