@@ -774,7 +774,9 @@ struct TermMeshApp: App {
                 } label: {
                     commandLabel("Diagnostics…")
                 }
-                .keyboardShortcut("d", modifiers: [.command, .control])
+                // Not ⌃⌘D: that is macOS's Look Up shortcut and can be claimed
+                // system-wide, in which case the key never reaches the app.
+                .keyboardShortcut("d", modifiers: [.command, .control, .option])
 
                 Button {
                     ReviewBoardWindowCommand.requestToggle()
