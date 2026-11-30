@@ -2395,13 +2395,13 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 ),
                 inputP95Ms: Self.nestedPercentile(
                     session.relaySession.inputLatencySnapshot,
-                    section: "stages", stage: "total", key: "p95_ms"
+                    section: "total", stage: nil, key: "p95_ms"
                 )
             )
         }
     }
 
-    private static func nestedPercentile(
+    nonisolated static func nestedPercentile(
         _ value: [String: Any], section: String, stage: String?, key: String
     ) -> Double? {
         guard let sectionValue = value[section] as? [String: Any] else { return nil }

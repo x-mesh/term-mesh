@@ -209,4 +209,26 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertTrue(savedNode.detail.contains("2 configured"))
         XCTAssertFalse(center.topologyRows.contains { $0.title == "alice-host" })
     }
+
+    func test_relayLatencyPercentilesMatchLiveStatusShapes() {
+        let output: [String: Any] = [
+            "receive_to_feed": ["n": 7, "p95_ms": 1.25]
+        ]
+        let input: [String: Any] = [
+            "total": ["n": 17, "p95_ms": 0.175459]
+        ]
+
+        XCTAssertEqual(
+            PeerClientCoordinator.nestedPercentile(
+                output, section: "receive_to_feed", stage: nil, key: "p95_ms"
+            ),
+            1.25
+        )
+        XCTAssertEqual(
+            PeerClientCoordinator.nestedPercentile(
+                input, section: "total", stage: nil, key: "p95_ms"
+            ),
+            0.175459
+        )
+    }
 }
