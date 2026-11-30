@@ -43,6 +43,10 @@ struct PeerHostStats: Equatable, Sendable {
     /// competing for titlebar width.
     let diskAvailableBytes: UInt64
     let diskTotalBytes: UInt64
+    /// Numeric fields already delivered by the existing HostStats push.
+    /// Diagnostics copies this value during its ordinary snapshot refresh;
+    /// it does not subscribe to the store or request another host sample.
+    let topologySnapshot: PeerHostResourceSnapshot
 
     /// True when the peer is close enough to full that the next checkout or
     /// build is at risk. A host that reports no capacity at all (an older
@@ -118,6 +122,14 @@ struct PeerHostStats: Equatable, Sendable {
         self.receivedAt = receivedAt
         self.diskTotalBytes = wire.diskTotalBytes
         self.diskAvailableBytes = wire.diskAvailableBytes
+        self.topologySnapshot = PeerHostResourceSnapshot(
+            load1M: wire.load1M,
+            load5M: wire.load5M,
+            load15M: wire.load15M,
+            memoryPercent: Double(wire.memoryPercent),
+            netRxBytesPerSec: wire.netRxBytesPerSec,
+            netTxBytesPerSec: wire.netTxBytesPerSec
+        )
     }
 
     private static func oneDecimal(_ value: Double) -> String {
@@ -135,6 +147,15 @@ struct PeerHostStats: Equatable, Sendable {
         default: return String(format: "%.1fG", value / 1_000_000_000)
         }
     }
+}
+
+struct PeerHostResourceSnapshot: Equatable, Sendable {
+    let load1M: Double
+    let load5M: Double
+    let load15M: Double
+    let memoryPercent: Double
+    let netRxBytesPerSec: UInt64
+    let netTxBytesPerSec: UInt64
 }
 
 /// The latest stats for each peer host, shared by every workspace attached

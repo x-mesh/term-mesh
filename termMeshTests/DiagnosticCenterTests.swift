@@ -179,7 +179,11 @@ final class DiagnosticCenterTests: XCTestCase {
             hostLabel: "alice-host", title: "shell", surfaceID: "surface-1",
             startupState: "started", liveness: "live", health: "live",
             bytesReceived: 2048, bytesDelivered: 2048, bytesDropped: 0, chunksReceived: 4,
-            outputP95Ms: 1.5, inputP95Ms: 2.0
+            outputP95Ms: 1.5, inputP95Ms: 2.0,
+            hostResources: PeerHostResourceSnapshot(
+                load1M: 1.2, load5M: 0.8, load15M: 0.5, memoryPercent: 63,
+                netRxBytesPerSec: 1_500_000, netTxBytesPerSec: 240_000
+            )
         )])
         value.peerHosts[0].state = "saved"
         let center = DiagnosticCenter(snapshotProvider: { _ in value })
@@ -188,12 +192,30 @@ final class DiagnosticCenterTests: XCTestCase {
         let surface = center.topologyRows.first { $0.id == "relay-surface:surface-1" }
         XCTAssertEqual(host?.state, .observed)
         XCTAssertTrue(host?.detail.contains("1 attached") == true)
+        XCTAssertTrue(host?.detail.contains("load 1.2 0.8 0.5") == true)
+        XCTAssertTrue(host?.detail.contains("mem 63%") == true)
+        XCTAssertEqual(host?.edgeDetail, "host net ↓1.5 MB/s ↑240 KB/s")
         XCTAssertEqual(surface?.state, .observed)
         XCTAssertTrue(surface?.detail.contains("delivered") == true)
         XCTAssertTrue(surface?.detail.contains("output p95 1.5 ms") == true)
         XCTAssertTrue(surface?.detail.contains("input p95 2.0 ms") == true)
         XCTAssertEqual(center.liveSummary.liveRelayCount, 1)
         XCTAssertEqual(center.liveSummary.relayBytesDelivered, 2048)
+    }
+
+    func test_sameDisplayAndSSHLabelDoesNotDuplicateRelayPane() {
+        var value = snapshot(relayPanes: [RelayPaneSnapshot(
+            hostKey: "ssh:root@alice-host:/run/tm-peer.sock",
+            hostLabel: "alice-host", title: "shell", surfaceID: "surface-1",
+            startupState: "started", liveness: "live", health: "live",
+            bytesReceived: 100, bytesDelivered: 100, bytesDropped: 0, chunksReceived: 1,
+            outputP95Ms: nil, inputP95Ms: nil
+        )])
+        value.peerHosts[0].sshTarget = "root@alice-host"
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+        let host = center.topologyRows.first { $0.kind == .peer }
+        XCTAssertTrue(host?.detail.contains("1 attached · 1 live") == true)
+        XCTAssertEqual(center.topologyRows.filter { $0.kind == .surface }.count, 2)
     }
 
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {

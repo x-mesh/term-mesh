@@ -165,6 +165,13 @@ final class DiagnosticsWindowModel: ObservableObject {
 
     func debugSnapshot(window: NSWindow?) -> [String: Any] {
         let frame = window?.contentView?.bounds ?? .zero
+        let topologyResources = center.topologyRows.compactMap { row -> [String: Any]? in
+            guard row.kind == .peer, row.edgeDetail != nil else { return nil }
+            return [
+                "detail": row.detail,
+                "edge_detail": row.edgeDetail ?? NSNull(),
+            ]
+        }
         return [
             "visible": window?.isVisible ?? false,
             "section": selectedSection.rawValue,
@@ -182,6 +189,9 @@ final class DiagnosticsWindowModel: ObservableObject {
             "frame": ["width": frame.width, "height": frame.height],
             "topology_count": center.topologyRows.count,
             "topology_edge_count": center.topologyRows.filter { $0.parentID != nil }.count,
+            // Numeric, host-anonymous evidence only. Do not expose row IDs,
+            // host names, socket paths, or surface titles through DEBUG RPC.
+            "topology_resource_details": topologyResources,
             "live_sample_count": center.liveSamples.count,
         ]
     }

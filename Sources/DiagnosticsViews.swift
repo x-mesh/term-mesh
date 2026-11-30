@@ -439,6 +439,15 @@ private struct TopologyGraph: View {
                         with: .color(row.state == .problem ? .red.opacity(0.72) : .secondary.opacity(0.32)),
                         style: StrokeStyle(lineWidth: row.state == .problem ? 2 : 1.2, dash: row.state == .problem ? [6, 4] : [])
                     )
+                    if let edgeDetail = row.edgeDetail {
+                        context.draw(
+                            Text(edgeDetail)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary),
+                            at: CGPoint(x: midpoint, y: (start.y + end.y) / 2 - 8),
+                            anchor: .center
+                        )
+                    }
                 }
             }
             ForEach(rows) { row in

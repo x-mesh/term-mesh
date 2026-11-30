@@ -324,6 +324,7 @@ struct RelayPaneSnapshot: Equatable {
     var chunksReceived: UInt64
     var outputP95Ms: Double?
     var inputP95Ms: Double?
+    var hostResources: PeerHostResourceSnapshot? = nil
 }
 
 /// Which windows, workspaces, and panes existed when the snapshot was taken.

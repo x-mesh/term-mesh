@@ -22,6 +22,21 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
     let state: DiagnosticsTopologyState
     let detail: String
     let parentID: String?
+    let edgeDetail: String?
+
+    init(
+        id: String, kind: DiagnosticsTopologyKind, title: String,
+        state: DiagnosticsTopologyState, detail: String, parentID: String?,
+        edgeDetail: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.state = state
+        self.detail = detail
+        self.parentID = parentID
+        self.edgeDetail = edgeDetail
+    }
 }
 
 struct DiagnosticsLiveSummary: Equatable {
@@ -267,11 +282,12 @@ final class DiagnosticCenter: ObservableObject {
         var matchedRelayLabels = Set<String>()
         var savedOnlyCount = 0
         for host in snapshot.peerHosts {
-            let hostLabels = [
+            let hostLabels = Set([
                 host.displayName.lowercased(),
                 host.sshTarget?.split(separator: "@").last.map(String.init)?.lowercased(),
-            ].compactMap { $0 }
+            ].compactMap { $0 })
             let livePanes = hostLabels.flatMap { relayGroups[$0] ?? [] }
+            let hostResources = livePanes.compactMap(\.hostResources).first
             matchedRelayLabels.formUnion(hostLabels.filter { relayGroups[$0] != nil })
             if livePanes.isEmpty, host.state == "saved", host.projectRecords.isEmpty {
                 savedOnlyCount += 1
@@ -293,8 +309,9 @@ final class DiagnosticCenter: ObservableObject {
                 state: state,
                 detail: livePanes.isEmpty
                     ? (host.failureReason ?? "Saved host · no live relay pane.")
-                    : relayHostDetail(livePanes),
-                parentID: "app"
+                    : relayHostDetail(livePanes, resources: hostResources),
+                parentID: "app",
+                edgeDetail: hostResources.flatMap(networkEdgeDetail)
             ))
             appendRelayRows(livePanes, parentID: peerID, to: &rows)
             for record in host.projectRecords {
@@ -322,10 +339,12 @@ final class DiagnosticCenter: ObservableObject {
         }
         for (label, panes) in relayGroups where !matchedRelayLabels.contains(label) {
             let peerID = "relay-peer:\(label)"
+            let hostResources = panes.compactMap(\.hostResources).first
             rows.append(DiagnosticsTopologyRow(
                 id: peerID, kind: .peer, title: panes.first?.hostLabel ?? label,
                 state: panes.contains { $0.health == "live" } ? .observed : .problem,
-                detail: relayHostDetail(panes), parentID: "app"
+                detail: relayHostDetail(panes, resources: hostResources), parentID: "app",
+                edgeDetail: hostResources.flatMap(networkEdgeDetail)
             ))
             appendRelayRows(panes, parentID: peerID, to: &rows)
         }
@@ -354,11 +373,39 @@ final class DiagnosticCenter: ObservableObject {
         }
     }
 
-    private static func relayHostDetail(_ panes: [RelayPaneSnapshot]) -> String {
+    private static func relayHostDetail(
+        _ panes: [RelayPaneSnapshot], resources: PeerHostResourceSnapshot?
+    ) -> String {
         let live = panes.filter { $0.health == "live" }.count
         let reconnecting = panes.filter { $0.liveness == "reconnecting" }.count
         let dropped = panes.reduce(0) { $0 + $1.bytesDropped }
-        return "\(panes.count) attached · \(live) live · \(reconnecting) reconnecting · \(dropped) B dropped"
+        let relayDetail = "\(panes.count) attached · \(live) live · \(reconnecting) reconnecting · \(dropped) B dropped"
+        if let resources {
+            var resourceDetail = String(
+                format: "load %.1f %.1f %.1f",
+                resources.load1M, resources.load5M, resources.load15M
+            )
+            if resources.memoryPercent > 0 {
+                resourceDetail += String(format: " · mem %.0f%%", resources.memoryPercent)
+            }
+            return resourceDetail + " · " + relayDetail
+        }
+        return relayDetail
+    }
+
+    private static func networkEdgeDetail(_ resources: PeerHostResourceSnapshot) -> String? {
+        guard resources.netRxBytesPerSec > 0 || resources.netTxBytesPerSec > 0 else { return nil }
+        return "host net ↓\(rate(resources.netRxBytesPerSec))/s ↑\(rate(resources.netTxBytesPerSec))/s"
+    }
+
+    private static func rate(_ bytesPerSecond: UInt64) -> String {
+        let value = Double(bytesPerSecond)
+        switch value {
+        case 0..<1_000: return "\(bytesPerSecond) B"
+        case 1_000..<1_000_000: return String(format: "%.0f KB", value / 1_000)
+        case 1_000_000..<1_000_000_000: return String(format: "%.1f MB", value / 1_000_000)
+        default: return String(format: "%.1f GB", value / 1_000_000_000)
+        }
     }
 
     private static func relayPaneDetail(_ pane: RelayPaneSnapshot) -> String {

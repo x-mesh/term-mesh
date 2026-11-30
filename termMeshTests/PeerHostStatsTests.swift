@@ -88,6 +88,20 @@ final class PeerHostStatsTests: XCTestCase {
         XCTAssertTrue(summary.hasPrefix("load 1.2 2.0 0.5"), "got \(summary)")
     }
 
+    func testTopologySnapshotKeepsExistingNumericHostStats() {
+        let snapshot = PeerHostStats(wire(
+            load: 1.25, load5: 2.0, load15: 0.5, memoryPercent: 63,
+            rx: 1_500_000, tx: 240_000
+        )).topologySnapshot
+
+        XCTAssertEqual(snapshot.load1M, 1.25)
+        XCTAssertEqual(snapshot.load5M, 2.0)
+        XCTAssertEqual(snapshot.load15M, 0.5)
+        XCTAssertEqual(snapshot.memoryPercent, 63)
+        XCTAssertEqual(snapshot.netRxBytesPerSec, 1_500_000)
+        XCTAssertEqual(snapshot.netTxBytesPerSec, 240_000)
+    }
+
     func testDiskAppearsWhenItIsDoingSomething() {
         let summary = PeerHostStats(wire(diskRead: 1_200_000, diskWrite: 340_000)).summary
 

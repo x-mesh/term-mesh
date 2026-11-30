@@ -2377,6 +2377,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     func diagnosticsPaneSnapshots() -> [RelayPaneSnapshot] {
         openPaneSessions.filter { !$0.isTorndown }.map { session in
             let health = session.relaySession.outputHealthSnapshot
+            let hostResources = PeerHostStatsStore.shared.stats(for: session.lease.key)?.topologySnapshot
             return RelayPaneSnapshot(
                 hostKey: session.lease.key.description,
                 hostLabel: session.lease.key.shortLabel,
@@ -2396,7 +2397,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 inputP95Ms: Self.nestedPercentile(
                     session.relaySession.inputLatencySnapshot,
                     section: "total", stage: nil, key: "p95_ms"
-                )
+                ),
+                hostResources: hostResources
             )
         }
     }
