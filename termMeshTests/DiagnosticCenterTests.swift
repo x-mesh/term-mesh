@@ -191,6 +191,7 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(surface?.state, .observed)
         XCTAssertTrue(surface?.detail.contains("delivered") == true)
         XCTAssertTrue(surface?.detail.contains("output p95 1.5 ms") == true)
+        XCTAssertTrue(surface?.detail.contains("input p95 2.0 ms") == true)
         XCTAssertEqual(center.liveSummary.liveRelayCount, 1)
         XCTAssertEqual(center.liveSummary.relayBytesDelivered, 2048)
     }

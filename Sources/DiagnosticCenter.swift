@@ -365,7 +365,13 @@ final class DiagnosticCenter: ObservableObject {
         let delivered = ByteCountFormatter.string(
             fromByteCount: Int64(pane.bytesDelivered), countStyle: .file
         )
-        let latency = pane.outputP95Ms.map { String(format: " · output p95 %.1f ms", $0) } ?? ""
-        return "\(pane.health) · \(delivered) delivered · \(pane.bytesDropped) B dropped\(latency)"
+        let outputLatency = pane.outputP95Ms.map {
+            String(format: " · output p95 %.1f ms", $0)
+        } ?? ""
+        let inputLatency = pane.inputP95Ms.map {
+            String(format: " · input p95 %.1f ms", $0)
+        } ?? ""
+        return "\(pane.health) · \(delivered) delivered · \(pane.bytesDropped) B dropped"
+            + outputLatency + inputLatency
     }
 }
