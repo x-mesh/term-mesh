@@ -2,19 +2,18 @@ import AppKit
 import SwiftUI
 
 /// One window for what is read after the fact rather than watched: the
-/// remote-work log, the peer connections, the checkpoint and incoming-change
-/// lists of the selected workspace, and the app's diagnostics. It used to be a drawer under every workspace with a
+/// remote-work log, the peer connections, and the checkpoint and incoming-change
+/// lists of the selected workspace. It used to be a drawer under every workspace with a
 /// remote pane, open by default, spending 220pt of terminal on lines that are
 /// mostly connection probes.
 @MainActor
 final class ActivityWindowController: NSWindowController {
     static let shared = ActivityWindowController()
 
-    enum Tab: String, CaseIterable {
+    enum Tab: String, CaseIterable, Equatable {
         case logs = "Logs"
         case connections = "Connections"
         case remoteWork = "Remote Work"
-        case diagnostics = "Diagnostics"
 
         /// The name the debug socket uses.
         var key: String {
@@ -22,7 +21,6 @@ final class ActivityWindowController: NSWindowController {
             case .logs: "logs"
             case .connections: "connections"
             case .remoteWork: "remote_work"
-            case .diagnostics: "diagnostics"
             }
         }
 
@@ -30,6 +28,17 @@ final class ActivityWindowController: NSWindowController {
             guard let tab = Self.allCases.first(where: { $0.key == key }) else { return nil }
             self = tab
         }
+    }
+
+    enum DebugTabRoute: Equatable {
+        case activity(Tab)
+        case diagnosticsOverview
+    }
+
+    static func debugTabRoute(for key: String) -> DebugTabRoute? {
+        if key == "diagnostics" { return .diagnosticsOverview }
+        guard let tab = Tab(key: key) else { return nil }
+        return .activity(tab)
     }
 
     private let model = ActivityWindowModel()
@@ -115,8 +124,6 @@ private struct ActivityWindowView: View {
                 ActivityConnectionsView()
                     .onAppear { PeerConnectionsController.shared.activate() }
                     .onDisappear { PeerConnectionsController.shared.deactivate() }
-            case .diagnostics:
-                ActivityDiagnosticsView()
             case .remoteWork:
                 if let workspace = model.workspace {
                     ActivityRemoteWorkView(workspace: workspace)
@@ -369,89 +376,6 @@ private struct ActivityConnectionsView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-// MARK: - Diagnostics
-
-/// The diagnostics bundle a bug report would carry, readable without
-/// starting a report: the live state, or one frozen when a host looked
-/// unhealthy.
-private struct ActivityDiagnosticsView: View {
-    @StateObject private var model = BugReportModel()
-
-    private static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return formatter
-    }()
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("Show", selection: $model.selectedCaptureID) {
-                    Text("Current state").tag(UUID?.none)
-                    ForEach(model.captures) { capture in
-                        Text("\(capture.reason) — \(Self.relative.localizedString(for: capture.capturedAt, relativeTo: Date()))")
-                            .tag(UUID?.some(capture.id))
-                    }
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
-                .controlSize(.small)
-                .help("The live state, or a snapshot frozen when a host looked unhealthy.")
-                .accessibilityIdentifier("activity.diagnostics.capture")
-                Button("Refresh") { model.refresh() }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("activity.diagnostics.refresh")
-                if model.isAwaitingDaemon {
-                    ProgressView().controlSize(.small)
-                    Text("waiting for the daemon…")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(model.bundle, forType: .string)
-                }
-                .controlSize(.small)
-                .disabled(model.bundle.isEmpty)
-                .accessibilityIdentifier("activity.diagnostics.copy")
-                Button("Report an Issue…") { BugReportWindowController.shared.show() }
-                    .controlSize(.small)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            Divider()
-
-            if model.knownSignature?.knownIssue != nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "lightbulb.fill")
-                        .foregroundStyle(.yellow)
-                    Text("This state matches a known issue. Report an Issue shows the answer.")
-                        .font(.system(size: 11))
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.yellow.opacity(0.12))
-                Divider()
-            }
-
-            ScrollView {
-                // Not selectable: dragging inside a selectable `Text` this
-                // long re-enumerates the whole document on every mouse-moved
-                // event (#321). Copy hands over all of it.
-                Text(model.bundle)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-        }
-        .onAppear { model.refresh() }
-        .accessibilityIdentifier("activity.diagnostics")
-    }
 }
 
 // MARK: - Remote Work

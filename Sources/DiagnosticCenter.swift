@@ -1,0 +1,371 @@
+import Combine
+import Foundation
+
+enum DiagnosticsTopologyKind: String, Equatable {
+    case app
+    case daemon
+    case peer
+    case workspace
+    case surface
+}
+
+enum DiagnosticsTopologyState: String, Equatable {
+    case observed
+    case problem
+    case unknown
+}
+
+struct DiagnosticsTopologyRow: Identifiable, Equatable {
+    let id: String
+    let kind: DiagnosticsTopologyKind
+    let title: String
+    let state: DiagnosticsTopologyState
+    let detail: String
+    let parentID: String?
+}
+
+struct DiagnosticsLiveSummary: Equatable {
+    let capturedAt: Date
+    let source: String
+    let activityEventCount: Int
+    let daemonEventCount: Int
+    let latestActivityEvent: String?
+    let latestDaemonEvent: String?
+    let relayPaneCount: Int
+    let liveRelayCount: Int
+    let reconnectingRelayCount: Int
+    let relayBytesReceived: UInt64
+    let relayBytesDelivered: UInt64
+    let relayBytesDropped: UInt64
+    let outputP95Ms: Double?
+    let inputP95Ms: Double?
+}
+
+struct DiagnosticsLiveSample: Identifiable, Equatable {
+    let id: UInt64
+    let capturedAt: Date
+    let activityEventCount: Int
+    let daemonEventCount: Int
+    let problemCount: Int
+    let relayBytesDelivered: UInt64
+    let relayBytesDropped: UInt64
+    let liveRelayCount: Int
+}
+
+@MainActor
+final class DiagnosticCenter: ObservableObject {
+    typealias DaemonStatusProvider = () -> TermMeshDaemon.DaemonStatus
+    typealias SnapshotProvider = @MainActor (TermMeshDaemon.DaemonStatus?) -> DiagnosticsSnapshot
+    typealias Clock = () -> Date
+
+    @Published private(set) var liveSnapshot: DiagnosticsSnapshot
+    @Published private(set) var daemonStatus: TermMeshDaemon.DaemonStatus?
+    @Published private(set) var captures: [DiagnosticsCapture]
+    @Published private(set) var signatures: [DiagnosticsSignature]
+    @Published private(set) var evidence: [DiagnosticsEvidence]
+    @Published private(set) var topologyRows: [DiagnosticsTopologyRow]
+    @Published private(set) var liveSummary: DiagnosticsLiveSummary
+    @Published private(set) var liveSamples: [DiagnosticsLiveSample]
+    @Published private(set) var lastUpdatedAt: Date
+    @Published private(set) var daemonAwaitingStatus: Bool
+    @Published private(set) var isRefreshingDaemon = false
+    @Published private(set) var isVisible = false
+    @Published private(set) var isPeriodicRefreshing = false
+
+    private let daemonStatusProvider: DaemonStatusProvider
+    private let snapshotProvider: SnapshotProvider
+    private let clock: Clock
+    private let captureStore: DiagnosticsCaptureStore
+    private var daemonRefreshInFlight = false
+    private var periodicTask: Task<Void, Never>?
+    private var nextLiveSampleID: UInt64 = 0
+    private static let liveSampleLimit = 120
+
+    init(
+        daemonStatusProvider: @escaping DaemonStatusProvider = { TermMeshDaemon.shared.daemonStatus() },
+        snapshotProvider: @escaping SnapshotProvider = { DiagnosticsReport.current(daemonStatus: $0) },
+        captureStore: DiagnosticsCaptureStore? = nil,
+        clock: @escaping Clock = Date.init
+    ) {
+        self.daemonStatusProvider = daemonStatusProvider
+        self.snapshotProvider = snapshotProvider
+        self.captureStore = captureStore ?? DiagnosticsCaptureStore.shared
+        self.clock = clock
+
+        let initial = snapshotProvider(nil)
+        liveSnapshot = initial
+        daemonStatus = nil
+        captures = self.captureStore.captures
+        signatures = DiagnosticsTriage.liveSignatures(for: initial)
+        evidence = DiagnosticsTriage.liveEvidence(for: initial)
+        topologyRows = Self.makeTopologyRows(snapshot: initial, daemonStatus: nil)
+        liveSummary = Self.makeLiveSummary(snapshot: initial)
+        liveSamples = []
+        lastUpdatedAt = initial.capturedAt
+        daemonAwaitingStatus = true
+        appendLiveSample(snapshot: initial, signatures: signatures)
+    }
+
+    func refreshLocalSnapshot() {
+        apply(snapshotProvider(daemonStatus))
+    }
+
+    func refreshDaemonStatus() async {
+        guard !daemonRefreshInFlight else { return }
+        daemonRefreshInFlight = true
+        isRefreshingDaemon = true
+        defer {
+            daemonRefreshInFlight = false
+            isRefreshingDaemon = false
+        }
+
+        let provider = daemonStatusProvider
+        let status = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: provider())
+            }
+        }
+        daemonStatus = status
+        daemonAwaitingStatus = false
+        apply(snapshotProvider(status))
+    }
+
+    func setVisible(_ visible: Bool, refreshInterval: TimeInterval = 5) {
+        isVisible = visible
+        if !visible {
+            periodicTask?.cancel()
+            periodicTask = nil
+            isPeriodicRefreshing = false
+            return
+        }
+        guard periodicTask == nil else { return }
+        let interval = max(refreshInterval, 0.1)
+        isPeriodicRefreshing = true
+        periodicTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                } catch {
+                    return
+                }
+                guard let self, self.isVisible else { return }
+                await self.refreshDaemonStatus()
+            }
+        }
+    }
+
+    var elapsedSinceLastUpdate: TimeInterval {
+        max(0, clock().timeIntervalSince(lastUpdatedAt))
+    }
+
+    var captureSignatures: [DiagnosticsSignature] {
+        captures.flatMap { DiagnosticsTriage.signatures(for: $0.snapshot) }
+    }
+
+    func safeSnapshotForExport(_ snapshot: DiagnosticsSnapshot? = nil) -> DiagnosticsSnapshot {
+        let source = snapshot ?? liveSnapshot
+        let redactor = DiagnosticsRedactor(
+            seedHosts: source.peerHosts.compactMap { $0.sshTarget }
+        )
+        return DiagnosticsReport.redactedSnapshot(source, redactor: redactor)
+    }
+
+    func exportText(_ snapshot: DiagnosticsSnapshot? = nil) -> String {
+        let source = snapshot ?? liveSnapshot
+        let redactor = DiagnosticsRedactor(
+            seedHosts: source.peerHosts.compactMap { $0.sshTarget }
+        )
+        return DiagnosticsReport.build(source, redactor: redactor)
+    }
+
+    private func apply(_ snapshot: DiagnosticsSnapshot) {
+        liveSnapshot = snapshot
+        captures = captureStore.captures
+        signatures = DiagnosticsTriage.liveSignatures(for: snapshot)
+        evidence = DiagnosticsTriage.liveEvidence(for: snapshot)
+        topologyRows = Self.makeTopologyRows(snapshot: snapshot, daemonStatus: daemonStatus)
+        liveSummary = Self.makeLiveSummary(snapshot: snapshot)
+        appendLiveSample(snapshot: snapshot, signatures: signatures)
+        lastUpdatedAt = snapshot.capturedAt
+    }
+
+    private func appendLiveSample(
+        snapshot: DiagnosticsSnapshot,
+        signatures: [DiagnosticsSignature]
+    ) {
+        nextLiveSampleID &+= 1
+        liveSamples.append(DiagnosticsLiveSample(
+            id: nextLiveSampleID,
+            capturedAt: snapshot.capturedAt,
+            activityEventCount: snapshot.activityTail.count,
+            daemonEventCount: snapshot.daemonLogTail.count,
+            problemCount: signatures.count
+            , relayBytesDelivered: snapshot.relayPanes.reduce(0) { $0 + $1.bytesDelivered }
+            , relayBytesDropped: snapshot.relayPanes.reduce(0) { $0 + $1.bytesDropped }
+            , liveRelayCount: snapshot.relayPanes.filter { $0.health == "live" }.count
+        ))
+        if liveSamples.count > Self.liveSampleLimit {
+            liveSamples.removeFirst(liveSamples.count - Self.liveSampleLimit)
+        }
+    }
+
+    private static func makeLiveSummary(snapshot: DiagnosticsSnapshot) -> DiagnosticsLiveSummary {
+        let outputP95 = snapshot.relayPanes.compactMap(\.outputP95Ms).max()
+        let inputP95 = snapshot.relayPanes.compactMap(\.inputP95Ms).max()
+        return DiagnosticsLiveSummary(
+            capturedAt: snapshot.capturedAt,
+            source: "existing activity and daemon logs",
+            activityEventCount: snapshot.activityTail.count,
+            daemonEventCount: snapshot.daemonLogTail.count,
+            latestActivityEvent: snapshot.activityTail.last,
+            latestDaemonEvent: snapshot.daemonLogTail.last,
+            relayPaneCount: snapshot.relayPanes.count,
+            liveRelayCount: snapshot.relayPanes.filter { $0.health == "live" }.count,
+            reconnectingRelayCount: snapshot.relayPanes.filter { $0.liveness == "reconnecting" }.count,
+            relayBytesReceived: snapshot.relayPanes.reduce(0) { $0 + $1.bytesReceived },
+            relayBytesDelivered: snapshot.relayPanes.reduce(0) { $0 + $1.bytesDelivered },
+            relayBytesDropped: snapshot.relayPanes.reduce(0) { $0 + $1.bytesDropped },
+            outputP95Ms: outputP95,
+            inputP95Ms: inputP95
+        )
+    }
+
+    private static func makeTopologyRows(
+        snapshot: DiagnosticsSnapshot,
+        daemonStatus: TermMeshDaemon.DaemonStatus?
+    ) -> [DiagnosticsTopologyRow] {
+        var rows = [DiagnosticsTopologyRow(
+            id: "app",
+            kind: .app,
+            title: "term-mesh app",
+            state: .observed,
+            detail: "The local application owns the current view.",
+            parentID: nil
+        )]
+
+        let daemonState: DiagnosticsTopologyState
+        let daemonDetail: String
+        if let daemonStatus {
+            daemonState = daemonStatus.connected && daemonStatus.socketExists ? .observed : .problem
+            daemonDetail = daemonStatus.connected && daemonStatus.socketExists
+                ? "Connected through \(daemonStatus.socketPath)."
+                : "The daemon status or socket is unavailable."
+        } else {
+            daemonState = .unknown
+            daemonDetail = "Waiting for the first daemon status refresh."
+        }
+        rows.append(DiagnosticsTopologyRow(
+            id: "daemon",
+            kind: .daemon,
+            title: "term-meshd",
+            state: daemonState,
+            detail: daemonDetail,
+            parentID: "app"
+        ))
+
+        let relayGroups = Dictionary(grouping: snapshot.relayPanes) { $0.hostLabel.lowercased() }
+        var matchedRelayLabels = Set<String>()
+        var savedOnlyCount = 0
+        for host in snapshot.peerHosts {
+            let hostLabels = [
+                host.displayName.lowercased(),
+                host.sshTarget?.split(separator: "@").last.map(String.init)?.lowercased(),
+            ].compactMap { $0 }
+            let livePanes = hostLabels.flatMap { relayGroups[$0] ?? [] }
+            matchedRelayLabels.formUnion(hostLabels.filter { relayGroups[$0] != nil })
+            if livePanes.isEmpty, host.state == "saved", host.projectRecords.isEmpty {
+                savedOnlyCount += 1
+                continue
+            }
+            let state: DiagnosticsTopologyState
+            if livePanes.contains(where: { $0.health == "live" }) {
+                state = .observed
+            } else { switch host.state {
+            case "connected": state = .observed
+            case "failed": state = .problem
+            default: state = .unknown
+            }}
+            let peerID = "peer:\(host.id)"
+            rows.append(DiagnosticsTopologyRow(
+                id: peerID,
+                kind: .peer,
+                title: host.displayName,
+                state: state,
+                detail: livePanes.isEmpty
+                    ? (host.failureReason ?? "Saved host · no live relay pane.")
+                    : relayHostDetail(livePanes),
+                parentID: "app"
+            ))
+            appendRelayRows(livePanes, parentID: peerID, to: &rows)
+            for record in host.projectRecords {
+                let projectID = record.projectID.isEmpty ? record.name : record.projectID
+                let workspaceID = "workspace:\(host.id):\(projectID)"
+                rows.append(DiagnosticsTopologyRow(
+                    id: workspaceID,
+                    kind: .workspace,
+                    title: record.name.isEmpty ? "Unnamed project" : record.name,
+                    state: .observed,
+                    detail: "Project record on \(host.displayName).",
+                    parentID: peerID
+                ))
+                rows.append(DiagnosticsTopologyRow(
+                    id: "surface:\(host.id):\(projectID)",
+                    kind: .surface,
+                    title: "Leader surface",
+                    state: record.leaderSurfacePresent ? .observed : .problem,
+                    detail: record.leaderSurfacePresent
+                        ? "The recorded leader surface exists."
+                        : "The project record has no leader surface.",
+                    parentID: workspaceID
+                ))
+            }
+        }
+        for (label, panes) in relayGroups where !matchedRelayLabels.contains(label) {
+            let peerID = "relay-peer:\(label)"
+            rows.append(DiagnosticsTopologyRow(
+                id: peerID, kind: .peer, title: panes.first?.hostLabel ?? label,
+                state: panes.contains { $0.health == "live" } ? .observed : .problem,
+                detail: relayHostDetail(panes), parentID: "app"
+            ))
+            appendRelayRows(panes, parentID: peerID, to: &rows)
+        }
+        if savedOnlyCount > 0 {
+            rows.append(DiagnosticsTopologyRow(
+                id: "saved-profiles", kind: .peer, title: "Saved host profiles",
+                state: .unknown,
+                detail: "\(savedOnlyCount) configured · no live relay in this app",
+                parentID: "app"
+            ))
+        }
+        return rows
+    }
+
+    private static func appendRelayRows(
+        _ panes: [RelayPaneSnapshot], parentID: String,
+        to rows: inout [DiagnosticsTopologyRow]
+    ) {
+        for pane in panes {
+            rows.append(DiagnosticsTopologyRow(
+                id: "relay-surface:\(pane.surfaceID)", kind: .surface,
+                title: pane.title,
+                state: pane.health == "live" ? .observed : (pane.liveness == "reconnecting" ? .unknown : .problem),
+                detail: relayPaneDetail(pane), parentID: parentID
+            ))
+        }
+    }
+
+    private static func relayHostDetail(_ panes: [RelayPaneSnapshot]) -> String {
+        let live = panes.filter { $0.health == "live" }.count
+        let reconnecting = panes.filter { $0.liveness == "reconnecting" }.count
+        let dropped = panes.reduce(0) { $0 + $1.bytesDropped }
+        return "\(panes.count) attached · \(live) live · \(reconnecting) reconnecting · \(dropped) B dropped"
+    }
+
+    private static func relayPaneDetail(_ pane: RelayPaneSnapshot) -> String {
+        let delivered = ByteCountFormatter.string(
+            fromByteCount: Int64(pane.bytesDelivered), countStyle: .file
+        )
+        let latency = pane.outputP95Ms.map { String(format: " · output p95 %.1f ms", $0) } ?? ""
+        return "\(pane.health) · \(delivered) delivered · \(pane.bytesDropped) B dropped\(latency)"
+    }
+}

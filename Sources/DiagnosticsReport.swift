@@ -310,6 +310,22 @@ struct PeerHostSnapshot {
     var healthBaseline: PeerHostHealthBaseline?
 }
 
+struct RelayPaneSnapshot: Equatable {
+    var hostKey: String
+    var hostLabel: String
+    var title: String
+    var surfaceID: String
+    var startupState: String
+    var liveness: String
+    var health: String
+    var bytesReceived: UInt64
+    var bytesDelivered: UInt64
+    var bytesDropped: UInt64
+    var chunksReceived: UInt64
+    var outputP95Ms: Double?
+    var inputP95Ms: Double?
+}
+
 /// Which windows, workspaces, and panes existed when the snapshot was taken.
 struct DiagnosticsContextSnapshot {
     struct WorkspaceEntry {
@@ -343,6 +359,7 @@ struct DiagnosticsSnapshot {
     var captureReason: String?
     var daemonStatus: TermMeshDaemon.DaemonStatus?
     var peerHosts: [PeerHostSnapshot]
+    var relayPanes: [RelayPaneSnapshot]
     var context: DiagnosticsContextSnapshot?
     var activityTail: [String]
     var daemonLogTail: [String]
@@ -352,6 +369,7 @@ struct DiagnosticsSnapshot {
         captureReason: String? = nil,
         daemonStatus: TermMeshDaemon.DaemonStatus? = nil,
         peerHosts: [PeerHostSnapshot] = [],
+        relayPanes: [RelayPaneSnapshot] = [],
         context: DiagnosticsContextSnapshot? = nil,
         activityTail: [String] = [],
         daemonLogTail: [String] = []
@@ -360,6 +378,7 @@ struct DiagnosticsSnapshot {
         self.captureReason = captureReason
         self.daemonStatus = daemonStatus
         self.peerHosts = peerHosts
+        self.relayPanes = relayPanes
         self.context = context
         self.activityTail = activityTail
         self.daemonLogTail = daemonLogTail
@@ -396,16 +415,51 @@ enum DiagnosticsReport {
         redactor: DiagnosticsRedactor? = nil
     ) -> String {
         let redactor = redactor ?? DiagnosticsRedactor()
+        let safeSnapshot = redactedSnapshot(snapshot, redactor: redactor)
+        return redactor.redact(rawText(safeSnapshot))
+    }
+
+    static func redactedSnapshot(
+        _ snapshot: DiagnosticsSnapshot,
+        redactor: DiagnosticsRedactor
+    ) -> DiagnosticsSnapshot {
         var safeSnapshot = snapshot
         safeSnapshot.peerHosts = snapshot.peerHosts.map { host in
             var safeHost = host
-            let alias = redactor.reserveAlias()
+            let alias = host.sshTarget.map { redactor.alias(forHost: $0) } ?? redactor.reserveAlias()
             if let sshTarget = host.sshTarget {
                 redactor.register(host: sshTarget, as: alias)
             }
             redactor.register(displayName: host.displayName, as: alias)
             safeHost.displayName = alias
+            safeHost.sshTarget = host.sshTarget.map(redactor.redact)
+            safeHost.remoteSockPath = host.remoteSockPath.map(redactor.redact)
+            safeHost.activeSockPath = redactor.redact(host.activeSockPath)
+            safeHost.projectRecords = host.projectRecords.map { record in
+                var safeRecord = record
+                safeRecord.name = redactor.redactingPeerText(record.name)
+                safeRecord.workingDirectory = redactor.redact(record.workingDirectory)
+                return safeRecord
+            }
+            if let health = host.healthBaseline {
+                var safeHealth = health
+                safeHealth.daemonTmpRoot = redactor.redact(health.daemonTmpRoot)
+                safeHealth.controlPath = redactor.redact(health.controlPath)
+                safeHealth.peerPath = redactor.redact(health.peerPath)
+                safeHealth.appBinaryPath = redactor.redact(health.appBinaryPath)
+                safeHealth.guiPeerSocketPath = redactor.redact(health.guiPeerSocketPath)
+                safeHealth.daemonPeerSocketPath = redactor.redact(health.daemonPeerSocketPath)
+                safeHealth.lastPeerServerFailure = redactor.redactingPeerText(health.lastPeerServerFailure)
+                safeHost.healthBaseline = safeHealth
+            }
             return safeHost
+        }
+        safeSnapshot.relayPanes = snapshot.relayPanes.map { pane in
+            var safePane = pane
+            safePane.hostKey = redactor.redact(pane.hostKey)
+            safePane.hostLabel = redactor.redactingPeerText(pane.hostLabel)
+            safePane.title = redactor.redactingPeerText(pane.title)
+            return safePane
         }
         safeSnapshot.peerHosts = safeSnapshot.peerHosts.map { host in
             var safeHost = host
@@ -424,7 +478,23 @@ enum DiagnosticsReport {
         }
         safeSnapshot.activityTail = snapshot.activityTail.map(redactor.redactingPeerText)
         safeSnapshot.daemonLogTail = snapshot.daemonLogTail.map(redactor.redactingPeerText)
-        return redactor.redact(rawText(safeSnapshot))
+        if let daemonStatus = snapshot.daemonStatus {
+            safeSnapshot.daemonStatus = TermMeshDaemon.DaemonStatus(
+                connected: daemonStatus.connected,
+                pid: daemonStatus.pid,
+                uptimeSecs: daemonStatus.uptimeSecs,
+                binaryPath: daemonStatus.binaryPath.map(redactor.redact),
+                binaryExists: daemonStatus.binaryExists,
+                socketPath: redactor.redact(daemonStatus.socketPath),
+                socketExists: daemonStatus.socketExists,
+                logPath: redactor.redact(daemonStatus.logPath),
+                logExists: daemonStatus.logExists,
+                appVariant: daemonStatus.appVariant,
+                bundleIdentifier: daemonStatus.bundleIdentifier,
+                subsystems: daemonStatus.subsystems
+            )
+        }
+        return safeSnapshot
     }
 
     /// Convenience for callers that only have the daemon status to hand; the
@@ -443,6 +513,7 @@ enum DiagnosticsReport {
         DiagnosticsSnapshot(
             daemonStatus: daemonStatus,
             peerHosts: currentPeerHosts(),
+            relayPanes: PeerClientCoordinator.shared.diagnosticsPaneSnapshots(),
             context: currentContext(),
             activityTail: DiagnosticsLogTail.tail(
                 path: RemoteWorkLog.path,

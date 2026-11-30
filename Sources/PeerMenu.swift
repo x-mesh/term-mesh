@@ -2374,6 +2374,41 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         ]
     }
 
+    func diagnosticsPaneSnapshots() -> [RelayPaneSnapshot] {
+        openPaneSessions.filter { !$0.isTorndown }.map { session in
+            let health = session.relaySession.outputHealthSnapshot
+            return RelayPaneSnapshot(
+                hostKey: session.lease.key.description,
+                hostLabel: session.lease.key.shortLabel,
+                title: session.surfaceTitle,
+                surfaceID: session.originSurface.surfaceID.base64EncodedString(),
+                startupState: session.relayStartupState.rawValue,
+                liveness: session.relayLiveness.rawValue,
+                health: session.paneHealth.rawValue,
+                bytesReceived: health.bytesReceived,
+                bytesDelivered: health.bytesDelivered,
+                bytesDropped: health.bytesDropped,
+                chunksReceived: health.chunksReceived,
+                outputP95Ms: Self.nestedPercentile(
+                    session.relaySession.outputLatencySnapshot,
+                    section: "receive_to_feed", stage: nil, key: "p95_ms"
+                ),
+                inputP95Ms: Self.nestedPercentile(
+                    session.relaySession.inputLatencySnapshot,
+                    section: "stages", stage: "total", key: "p95_ms"
+                )
+            )
+        }
+    }
+
+    private static func nestedPercentile(
+        _ value: [String: Any], section: String, stage: String?, key: String
+    ) -> Double? {
+        guard let sectionValue = value[section] as? [String: Any] else { return nil }
+        let values = stage.flatMap { sectionValue[$0] as? [String: Any] } ?? sectionValue
+        return (values[key] as? NSNumber)?.doubleValue
+    }
+
 
     /// Panels with a reconnect currently in flight — repeated banner
     /// clicks must not spawn concurrent reconnect tasks (double panes,

@@ -93,6 +93,8 @@ class TerminalController {
         "debug.shortcut.simulate",
         "debug.command_palette.toggle",
         "debug.activity.show",
+        "debug.diagnostics.show",
+        "debug.diagnostics.provider",
         "debug.notification.focus",
         "debug.app.activate"
     ]
@@ -1413,6 +1415,18 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugToggleCommandPalette(params: params))
         case "debug.activity.show":
             return v2Result(id: id, self.v2DebugActivityShow(params: params))
+        case "debug.diagnostics.show":
+            return v2Result(id: id, self.v2DebugDiagnosticsShow(params: params))
+        case "debug.diagnostics.status":
+            return v2Result(id: id, self.v2DebugDiagnosticsStatus())
+        case "debug.diagnostics.set-section", "debug.diagnostics.set_section":
+            return v2Result(id: id, self.v2DebugDiagnosticsSetSection(params: params))
+        case "debug.diagnostics.set-frame", "debug.diagnostics.set_frame":
+            return v2Result(id: id, self.v2DebugDiagnosticsSetFrame(params: params))
+        case "debug.diagnostics.snapshot":
+            return v2Result(id: id, self.v2DebugDiagnosticsSnapshot(params: params))
+        case "debug.diagnostics.provider":
+            return v2Result(id: id, self.v2DebugDiagnosticsProvider(params: params))
         case "debug.menu.dump":
             return v2Result(id: id, self.v2DebugMenuDump())
         case "debug.agent.transcript":
@@ -1793,6 +1807,12 @@ class TerminalController {
             "debug.sheet.dismiss",
             "debug.command_palette.toggle",
             "debug.activity.show",
+            "debug.diagnostics.show",
+            "debug.diagnostics.status",
+            "debug.diagnostics.set-section",
+            "debug.diagnostics.set-frame",
+            "debug.diagnostics.snapshot",
+            "debug.diagnostics.provider",
             "debug.menu.dump",
             "debug.agent.transcript",
             "debug.agent.render_stats",

@@ -1,0 +1,212 @@
+import XCTest
+
+#if canImport(term_mesh_DEV)
+@testable import term_mesh_DEV
+#elseif canImport(term_mesh)
+@testable import term_mesh
+#endif
+
+@MainActor
+final class DiagnosticCenterTests: XCTestCase {
+    private func status(connected: Bool = true, socketExists: Bool = true) -> TermMeshDaemon.DaemonStatus {
+        TermMeshDaemon.DaemonStatus(
+            connected: connected,
+            pid: connected ? 42 : nil,
+            uptimeSecs: connected ? 10 : nil,
+            binaryPath: "/Users/alice/term-meshd",
+            binaryExists: connected,
+            socketPath: "/tmp/term-meshd.sock",
+            socketExists: socketExists,
+            logPath: "/Users/alice/term-meshd.log",
+            logExists: connected,
+            appVariant: "Debug",
+            bundleIdentifier: "com.termmesh.app.debug",
+            subsystems: []
+        )
+    }
+
+    private func snapshot(
+        daemon: TermMeshDaemon.DaemonStatus? = nil,
+        capturedAt: Date = Date(timeIntervalSince1970: 100),
+        hostState: String = "connected",
+        includeMissingSurface: Bool = false,
+        relayPanes: [RelayPaneSnapshot] = []
+    ) -> DiagnosticsSnapshot {
+        DiagnosticsSnapshot(
+            capturedAt: capturedAt,
+            daemonStatus: daemon,
+            peerHosts: [PeerHostSnapshot(
+                id: "peer-1",
+                displayName: "alice-host",
+                state: hostState,
+                sshTarget: "testuser@198.51.100.7:22",
+                remoteSockPath: "\(NSHomeDirectory())/run/peer.sock",
+                activeSockPath: "/tmp/peer.sock",
+                servingAppVersion: "0.297.0",
+                workspaceCount: 1,
+                teamCount: 1,
+                projectRecords: [ProjectRecordSnapshot(
+                    name: "rca",
+                    projectID: "project-1",
+                    workingDirectory: "\(NSHomeDirectory())/work/rca",
+                    revision: 1,
+                    ownedByRequester: true,
+                    leaderSurfacePresent: !includeMissingSurface,
+                    leaderProcessActive: true,
+                    leaderProcessActiveKnown: true,
+                    agentCount: 1
+                )],
+                isLaunchable: true,
+                teamHostReadiness: "ready",
+                failureReason: hostState == "failed" ? "connection refused" : nil,
+                healthBaseline: nil
+            )],
+            relayPanes: relayPanes
+        )
+    }
+
+    func test_localSnapshotIsAvailableBeforeDaemonRefresh() {
+        let expectedDate = Date(timeIntervalSince1970: 100)
+        let center = DiagnosticCenter(
+            daemonStatusProvider: { XCTFail("daemon status must not be requested during init"); return self.status() },
+            snapshotProvider: { _ in self.snapshot(capturedAt: expectedDate) }
+        )
+
+        XCTAssertEqual(center.liveSnapshot.capturedAt, expectedDate)
+        XCTAssertTrue(center.daemonAwaitingStatus)
+        XCTAssertEqual(center.topologyRows.first?.kind, .app)
+        XCTAssertEqual(center.topologyRows.first?.state, .observed)
+    }
+
+    func test_daemonRefreshIsSingleFlight() async {
+        let lock = NSLock()
+        var callCount = 0
+        let center = DiagnosticCenter(
+            daemonStatusProvider: {
+                lock.lock()
+                callCount += 1
+                lock.unlock()
+                Thread.sleep(forTimeInterval: 0.05)
+                return self.status()
+            },
+            snapshotProvider: { status in self.snapshot(daemon: status) }
+        )
+
+        async let first: Void = center.refreshDaemonStatus()
+        async let second: Void = center.refreshDaemonStatus()
+        _ = await (first, second)
+
+        XCTAssertEqual(callCount, 1)
+        XCTAssertFalse(center.daemonAwaitingStatus)
+        XCTAssertEqual(center.daemonStatus?.connected, true)
+    }
+
+    func test_hiddenCenterStopsPeriodicRefresh() async throws {
+        let center = DiagnosticCenter(
+            daemonStatusProvider: { self.status() },
+            snapshotProvider: { status in self.snapshot(daemon: status) }
+        )
+
+        center.setVisible(true, refreshInterval: 0.01)
+        XCTAssertTrue(center.isPeriodicRefreshing)
+        center.setVisible(false)
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        XCTAssertFalse(center.isPeriodicRefreshing)
+        XCTAssertFalse(center.isVisible)
+    }
+
+    func test_liveHealthDoesNotUseCapturedBaselineAndUnknownIsExplicit() {
+        var live = snapshot()
+        live.peerHosts[0].healthBaseline = PeerHostHealthBaseline(
+            serviceActive: true,
+            controlPathPresent: false,
+            controlRPC: .unavailable,
+            peerPathPresent: true
+        )
+        let evidence = DiagnosticsTriage.liveEvidence(for: live)
+        XCTAssertFalse(evidence.contains { $0.state == .problem && $0.id.contains("health") })
+
+        let unknown = DiagnosticsTriage.liveEvidence(for: DiagnosticsSnapshot())
+        XCTAssertTrue(unknown.contains { $0.id == "daemon.unknown" && $0.state == .unknown })
+    }
+
+    func test_exportUsesOneRedactorForStructuredSnapshotAndText() {
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in self.snapshot() }
+        )
+        let safe = center.safeSnapshotForExport()
+        let text = center.exportText()
+
+        XCTAssertEqual(safe.peerHosts.first?.displayName, "<host-1>")
+        XCTAssertFalse(text.contains("198.51.100.7"))
+        XCTAssertFalse(text.contains("/Users/testuser"))
+        XCTAssertTrue(text.contains("<host-1>"))
+    }
+
+    func test_topologyRowsRepresentOnlyObservedRelationships() {
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in self.snapshot(includeMissingSurface: true) }
+        )
+
+        XCTAssertEqual(center.topologyRows.map(\.kind), [.app, .daemon, .peer, .workspace, .surface])
+        XCTAssertEqual(center.topologyRows.last?.state, .problem)
+        XCTAssertEqual(center.topologyRows.last?.parentID, "workspace:peer-1:project-1")
+    }
+
+    func test_liveSamplesAreBoundedAndKeepMeasuredValues() {
+        var tick = 0
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in
+                tick += 1
+                var value = self.snapshot(capturedAt: Date(timeIntervalSince1970: Double(tick)))
+                value.activityTail = Array(repeating: "activity", count: tick)
+                value.daemonLogTail = Array(repeating: "daemon", count: tick / 2)
+                return value
+            }
+        )
+
+        for _ in 0..<130 { center.refreshLocalSnapshot() }
+
+        XCTAssertEqual(center.liveSamples.count, 120)
+        XCTAssertEqual(center.liveSamples.last?.activityEventCount, 131)
+        XCTAssertEqual(center.liveSamples.last?.daemonEventCount, 65)
+    }
+
+    func test_liveRelayOverridesSavedHostAndAddsSurfaceEvidence() {
+        var value = snapshot(relayPanes: [RelayPaneSnapshot(
+            hostKey: "ssh:testuser@alice-host:/run/tm-peer.sock",
+            hostLabel: "alice-host", title: "shell", surfaceID: "surface-1",
+            startupState: "started", liveness: "live", health: "live",
+            bytesReceived: 2048, bytesDelivered: 2048, bytesDropped: 0, chunksReceived: 4,
+            outputP95Ms: 1.5, inputP95Ms: 2.0
+        )])
+        value.peerHosts[0].state = "saved"
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        let host = center.topologyRows.first { $0.kind == .peer }
+        let surface = center.topologyRows.first { $0.id == "relay-surface:surface-1" }
+        XCTAssertEqual(host?.state, .observed)
+        XCTAssertTrue(host?.detail.contains("1 attached") == true)
+        XCTAssertEqual(surface?.state, .observed)
+        XCTAssertTrue(surface?.detail.contains("delivered") == true)
+        XCTAssertTrue(surface?.detail.contains("output p95 1.5 ms") == true)
+        XCTAssertEqual(center.liveSummary.liveRelayCount, 1)
+        XCTAssertEqual(center.liveSummary.relayBytesDelivered, 2048)
+    }
+
+    func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
+        var value = snapshot()
+        value.peerHosts[0].state = "saved"
+        value.peerHosts[0].projectRecords = []
+        value.peerHosts.append(value.peerHosts[0])
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+        let saved = center.topologyRows.filter { $0.id == "saved-profiles" }
+        guard let savedNode = saved.first else {
+            return XCTFail("saved host profiles were not collapsed: \(center.topologyRows)")
+        }
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertTrue(savedNode.detail.contains("2 configured"))
+        XCTAssertFalse(center.topologyRows.contains { $0.title == "alice-host" })
+    }
+}

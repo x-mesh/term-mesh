@@ -209,12 +209,27 @@ extension TerminalController {
     /// `ActivityWindowController.Tab.key`), and reports what it shows. Main-actor exception: it
     /// orders an AppKit window front.
     func v2DebugActivityShow(params: [String: Any]) -> V2CallResult {
+        if let requested = v2String(params, "tab"),
+           ActivityWindowController.debugTabRoute(for: requested) == .diagnosticsOverview {
+            var diagnosticsParams = params
+            diagnosticsParams["section"] = "overview"
+            let redirected = v2DebugDiagnosticsShow(params: diagnosticsParams)
+            guard case .ok(var payload) = redirected, var dictionary = payload as? [String: Any] else {
+                return redirected
+            }
+            dictionary["redirected"] = true
+            dictionary["window"] = "diagnostics"
+            dictionary["section"] = "overview"
+            payload = dictionary
+            return .ok(payload)
+        }
+
         var tab: ActivityWindowController.Tab?
         if let requested = v2String(params, "tab") {
-            guard let parsed = ActivityWindowController.Tab(key: requested) else {
+            guard case .activity(let parsed) = ActivityWindowController.debugTabRoute(for: requested) else {
                 return .err(
                     code: "invalid_params",
-                    message: "tab must be one of logs, connections, remote_work, diagnostics",
+                    message: "tab must be one of logs, connections, remote_work",
                     data: nil
                 )
             }
@@ -239,6 +254,119 @@ extension TerminalController {
             guard let png = bitmap.representation(using: .png, properties: [:]),
                   (try? png.write(to: url)) != nil else { return }
             payload["snapshot_path"] = url.path
+        }
+        return .ok(payload)
+    }
+
+    /// Shows the standalone Diagnostics window. This is the only diagnostics
+    /// debug command with a focus exception because it explicitly asks AppKit
+    /// to present a window.
+    func v2DebugDiagnosticsShow(params: [String: Any]) -> V2CallResult {
+        let section: DiagnosticsWindowController.Section?
+        if let requested = v2String(params, "section") {
+            guard let parsed = DiagnosticsWindowController.Section(key: requested) else {
+                return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
+            }
+            section = parsed
+        } else {
+            section = nil
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Diagnostics did not open", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            result = .ok(DiagnosticsWindowController.shared.show(section: section))
+        }
+        guard v2Bool(params, "snapshot") == true, case .ok(let shown) = result,
+              var payload = shown as? [String: Any] else { return result }
+        Thread.sleep(forTimeInterval: 0.4)
+        _ = v2MainExec(timeout: 5) {
+            guard let view = DiagnosticsWindowController.shared.window?.contentView,
+                  let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("term-mesh-diagnostics-\(UUID().uuidString).png")
+            guard let png = bitmap.representation(using: .png, properties: [:]),
+                  (try? png.write(to: url)) != nil else { return }
+            payload["snapshot_path"] = url.path
+        }
+        return .ok(payload)
+    }
+
+    func v2DebugDiagnosticsStatus() -> V2CallResult {
+        var payload: [String: Any] = [:]
+        _ = v2MainExec(timeout: 5) {
+            payload = DiagnosticsWindowController.shared.model.debugSnapshot(
+                window: DiagnosticsWindowController.shared.window
+            )
+        }
+        return .ok(payload)
+    }
+
+    func v2DebugDiagnosticsSetSection(params: [String: Any]) -> V2CallResult {
+        guard let raw = v2String(params, "section"),
+              let section = DiagnosticsWindowController.Section(key: raw) else {
+            return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
+        }
+        var payload: [String: Any] = [:]
+        _ = v2MainExec(timeout: 5) {
+            DiagnosticsWindowController.shared.setSection(section)
+            payload = DiagnosticsWindowController.shared.model.debugSnapshot(
+                window: DiagnosticsWindowController.shared.window
+            )
+        }
+        return .ok(payload)
+    }
+
+    func v2DebugDiagnosticsSetFrame(params: [String: Any]) -> V2CallResult {
+        guard let width = v2Int(params, "width"), let height = v2Int(params, "height"),
+              width >= 800, height >= 600 else {
+            return .err(code: "invalid_params", message: "width and height must be at least 800x600", data: nil)
+        }
+        var payload: [String: Any] = [:]
+        _ = v2MainExec(timeout: 5) {
+            DiagnosticsWindowController.shared.setFrame(width: CGFloat(width), height: CGFloat(height))
+            payload = DiagnosticsWindowController.shared.model.debugSnapshot(
+                window: DiagnosticsWindowController.shared.window
+            )
+        }
+        return .ok(payload)
+    }
+
+    func v2DebugDiagnosticsSnapshot(params: [String: Any]) -> V2CallResult {
+        var payload: [String: Any] = [:]
+        _ = v2MainExec(timeout: 5) {
+            DiagnosticsWindowController.shared.model.refresh()
+            payload = DiagnosticsWindowController.shared.model.debugSnapshot(
+                window: DiagnosticsWindowController.shared.window
+            )
+        }
+        return .ok(payload)
+    }
+
+    func v2DebugDiagnosticsProvider(params: [String: Any]) -> V2CallResult {
+        guard let action = v2String(params, "action") else {
+            return .err(code: "invalid_params", message: "action must be start, stop, or delete", data: nil)
+        }
+        var payload: [String: Any] = [:]
+        var invalid = false
+        _ = v2MainExec(timeout: 5) {
+            let model = DiagnosticsWindowController.shared.model
+            switch action {
+            case "start": model.startInputFocus()
+            case "stop": model.stopInputFocus()
+            case "delete": _ = model.deleteInputFocus()
+            case "probe":
+                _ = IMETrace.record(
+                    "debug.probe",
+                    surface: nil,
+                    ["shape=n=1,syl=1", "route=debug"]
+                )
+            default: invalid = true
+            }
+            model.inputFocusProvider.refresh()
+            payload = model.debugSnapshot(window: DiagnosticsWindowController.shared.window)
+        }
+        guard !invalid else {
+            return .err(code: "invalid_params", message: "action must be start, stop, delete, or probe", data: nil)
         }
         return .ok(payload)
     }

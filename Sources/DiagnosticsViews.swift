@@ -1,0 +1,623 @@
+import AppKit
+import SwiftUI
+
+struct DiagnosticsWindowView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            HStack(spacing: 0) {
+                sidebar
+                Divider()
+                content
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 800, minHeight: 600)
+        .onAppear { model.refresh() }
+        .accessibilityIdentifier("diagnostics.window")
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Diagnostics")
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                Text("Find what is wrong, see the evidence, and choose a safe next step.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if model.recording {
+                Label("Recording", systemImage: "record.circle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("diagnostics.recording")
+            }
+            Button { model.refresh() } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("diagnostics.refresh")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(DiagnosticsWindowController.Section.allCases) { section in
+                Button { model.selectedSection = section } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: icon(for: section))
+                            .frame(width: 17)
+                        Text(section.title)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        model.selectedSection == section
+                            ? Color.accentColor.opacity(0.16)
+                            : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.selectedSection == section ? .primary : .secondary)
+                .accessibilityIdentifier("diagnostics.section.\(section.rawValue)")
+            }
+            Spacer()
+            Divider()
+            Text("Read-only checks use existing app state.")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+        }
+        .padding(12)
+        .frame(width: 176, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.selectedSection {
+        case .overview: OverviewDiagnosticsView(model: model)
+        case .live: LiveDiagnosticsView(model: model)
+        case .topology: TopologyDiagnosticsView(model: model)
+        case .investigate: InvestigateDiagnosticsView(model: model)
+        }
+    }
+
+    private func icon(for section: DiagnosticsWindowController.Section) -> String {
+        switch section {
+        case .overview: "checkmark.shield"
+        case .live: "waveform.path.ecg"
+        case .topology: "point.3.connected.trianglepath.dotted"
+        case .investigate: "stethoscope"
+        }
+    }
+}
+
+private struct OverviewDiagnosticsView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                sectionTitle("What we found", subtitle: "The app only states a problem when its current evidence supports it.")
+                HStack(spacing: 10) {
+                    statusCard("Status", model.overviewState, model.hasFindings ? .orange : .secondary)
+                    statusCard("Problems", "\(model.center.signatures.count)", model.hasFindings ? .red : .green)
+                    statusCard("Unknown", "\(model.center.evidence.filter { $0.state == .unknown }.count)", .secondary)
+                }
+                if model.center.signatures.isEmpty {
+                    infoCard(title: model.center.evidence.contains(where: { $0.state == .unknown }) ? "More evidence is needed" : "No known problem found", detail: model.center.evidence.contains(where: { $0.state == .unknown }) ? "Some checks have no live source yet. Inspect the evidence below before drawing a conclusion." : "The current app and daemon state does not match a known failure shape.")
+                } else {
+                    ForEach(model.center.signatures, id: \.id) { finding in
+                        findingCard(finding)
+                    }
+                }
+                sectionTitle("Evidence", subtitle: "These facts came from the current local snapshot and existing logs.")
+                ForEach(model.center.evidence) { evidence in
+                    EvidenceRow(evidence: evidence)
+                }
+                HStack {
+                    Button("Copy Safe Snapshot") { model.copySafeSnapshot() }
+                        .controlSize(.small)
+                    Spacer()
+                    Text("Updated \(model.center.lastUpdatedAt.formatted(date: .omitted, time: .standard))")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(22)
+        }
+        .accessibilityIdentifier("diagnostics.overview")
+    }
+
+    private func findingCard(_ finding: DiagnosticsSignature) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label("Problem", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer()
+                Text("Evidence-backed")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(finding.summary)
+                .font(.system(size: 14, weight: .medium))
+            if let known = finding.knownIssue {
+                Text(known.workaround)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.25)))
+    }
+
+    private func sectionTitle(_ title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 17, weight: .semibold, design: .rounded))
+            Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func statusCard(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 18, weight: .semibold, design: .rounded)).foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func infoCard(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 14, weight: .medium))
+            Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct EvidenceRow: View {
+    let evidence: DiagnosticsEvidence
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(evidence.title).font(.system(size: 12, weight: .medium))
+                Text(evidence.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(evidence.state.rawValue.capitalized)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(color)
+        }
+        .padding(.vertical, 7)
+        .accessibilityIdentifier("diagnostics.evidence.\(evidence.id)")
+    }
+
+    private var icon: String {
+        switch evidence.state {
+        case .observed: "checkmark.circle.fill"
+        case .problem: "xmark.circle.fill"
+        case .unknown: "questionmark.circle.fill"
+        }
+    }
+
+    private var color: Color {
+        switch evidence.state {
+        case .observed: .green
+        case .problem: .red
+        case .unknown: .secondary
+        }
+    }
+}
+
+private struct LiveDiagnosticsView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Live").font(.system(size: 22, weight: .semibold, design: .rounded))
+                Text("A rolling view of existing activity, daemon logs, and detected problems. No new remote measurement starts here.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    metric("Relay panes", value: "\(model.center.liveSummary.liveRelayCount)/\(model.center.liveSummary.relayPaneCount) live", color: .green)
+                    metric("Delivered", value: bytes(model.center.liveSummary.relayBytesDelivered), color: .cyan)
+                    metric("Dropped", value: bytes(model.center.liveSummary.relayBytesDropped), color: model.center.liveSummary.relayBytesDropped > 0 ? .red : .green)
+                    metric("Output p95", value: latency(model.center.liveSummary.outputP95Ms), color: .purple)
+                }
+                DiagnosticsTimeline(samples: model.center.liveSamples)
+                    .frame(minHeight: 260)
+                HStack(alignment: .top, spacing: 10) {
+                    logCard(title: "Latest activity event", value: model.center.liveSummary.latestActivityEvent)
+                    logCard(title: "Latest daemon event", value: model.center.liveSummary.latestDaemonEvent)
+                }
+                Text("Source: \(model.center.liveSummary.source) · updated \(model.center.lastUpdatedAt.formatted(date: .omitted, time: .standard))")
+                    .font(.system(size: 10).monospacedDigit()).foregroundStyle(.tertiary)
+            }
+            .padding(22)
+        }
+        .accessibilityIdentifier("diagnostics.live")
+    }
+
+    private func bytes(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
+    }
+
+    private func latency(_ value: Double?) -> String {
+        value.map { String(format: "%.1f ms", $0) } ?? "Unavailable"
+    }
+
+    private func metric(_ title: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Text(value).font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func logCard(title: String, value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 12, weight: .medium))
+            Text(value ?? "Unavailable")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(value == nil ? .secondary : .primary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct DiagnosticsTimeline: View {
+    let samples: [DiagnosticsLiveSample]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Last 10 minutes").font(.system(size: 12, weight: .medium))
+                Spacer()
+                legend("Delivered Δ", .cyan)
+                legend("Dropped Δ", .red)
+                legend("Live panes", .green)
+            }
+            GeometryReader { proxy in
+                let rect = CGRect(origin: .zero, size: proxy.size)
+                Canvas { context, _ in
+                    drawGrid(context: &context, rect: rect)
+                    guard samples.count > 1 else { return }
+                    let delivered = deltas(samples.map(\.relayBytesDelivered))
+                    let dropped = deltas(samples.map(\.relayBytesDropped))
+                    let live = samples.map { UInt64($0.liveRelayCount) }
+                    let maximum: UInt64 = max(1, (delivered + dropped + live).max() ?? 1)
+                    drawLine(context: &context, rect: rect, maximum: maximum, color: .cyan, values: delivered)
+                    drawLine(context: &context, rect: rect, maximum: maximum, color: .red, values: dropped)
+                    drawLine(context: &context, rect: rect, maximum: maximum, color: .green, values: live)
+                }
+                .overlay {
+                    if samples.count < 2 {
+                        VStack(spacing: 5) {
+                            Image(systemName: "waveform.path.ecg")
+                            Text("Waiting for the next refresh sample")
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(height: 205)
+        }
+        .padding(14)
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)))
+        .accessibilityIdentifier("diagnostics.live.timeline")
+    }
+
+    private func legend(_ title: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func drawGrid(context: inout GraphicsContext, rect: CGRect) {
+        for index in 0...4 {
+            let y = rect.minY + rect.height * CGFloat(index) / 4
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: y))
+            path.addLine(to: CGPoint(x: rect.maxX, y: y))
+            context.stroke(path, with: .color(.secondary.opacity(0.14)), lineWidth: 1)
+        }
+    }
+
+    private func drawLine(
+        context: inout GraphicsContext,
+        rect: CGRect,
+        maximum: UInt64,
+        color: Color,
+        values: [UInt64]
+    ) {
+        var path = Path()
+        for (index, value) in values.enumerated() {
+            let x = rect.minX + rect.width * CGFloat(index) / CGFloat(max(1, samples.count - 1))
+            let y = rect.maxY - rect.height * CGFloat(value) / CGFloat(maximum)
+            let point = CGPoint(x: x, y: y)
+            index == 0 ? path.move(to: point) : path.addLine(to: point)
+        }
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+    }
+
+    private func deltas(_ values: [UInt64]) -> [UInt64] {
+        guard !values.isEmpty else { return [] }
+        return values.enumerated().map { index, value in
+            guard index > 0 else { return 0 }
+            return value >= values[index - 1] ? value - values[index - 1] : 0
+        }
+    }
+}
+
+private struct TopologyDiagnosticsView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Topology").font(.system(size: 22, weight: .semibold, design: .rounded))
+            Text("Live ownership and reference relationships from the current snapshot.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            GeometryReader { proxy in
+                TopologyGraph(rows: model.center.topologyRows, size: proxy.size)
+            }
+            .frame(minHeight: 430)
+        }
+        .padding(22)
+        .accessibilityIdentifier("diagnostics.topology")
+    }
+}
+
+private struct TopologyGraph: View {
+    let rows: [DiagnosticsTopologyRow]
+    let size: CGSize
+
+    private var positions: [String: CGPoint] {
+        let levels = Dictionary(grouping: rows, by: level)
+        var result: [String: CGPoint] = [:]
+        let maxLevel = max(1, levels.keys.max() ?? 1)
+        for (depth, nodes) in levels {
+            for (index, row) in nodes.enumerated() {
+                let x = size.width * CGFloat(depth + 1) / CGFloat(maxLevel + 2)
+                let y = size.height * CGFloat(index + 1) / CGFloat(nodes.count + 1)
+                result[row.id] = CGPoint(x: x, y: y)
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        let points = positions
+        ZStack {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .textBackgroundColor))
+            Canvas { context, _ in
+                for row in rows {
+                    guard let parentID = row.parentID,
+                          let start = points[parentID], let end = points[row.id] else { continue }
+                    var path = Path()
+                    path.move(to: CGPoint(x: start.x + 76, y: start.y))
+                    let midpoint = (start.x + end.x) / 2
+                    path.addCurve(
+                        to: CGPoint(x: end.x - 76, y: end.y),
+                        control1: CGPoint(x: midpoint, y: start.y),
+                        control2: CGPoint(x: midpoint, y: end.y)
+                    )
+                    context.stroke(
+                        path,
+                        with: .color(row.state == .problem ? .red.opacity(0.72) : .secondary.opacity(0.32)),
+                        style: StrokeStyle(lineWidth: row.state == .problem ? 2 : 1.2, dash: row.state == .problem ? [6, 4] : [])
+                    )
+                }
+            }
+            ForEach(rows) { row in
+                if let point = points[row.id] {
+                    node(row)
+                        .position(point)
+                }
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+        .accessibilityIdentifier("diagnostics.topology.graph")
+    }
+
+    private func node(_ row: DiagnosticsTopologyRow) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: icon(for: row.kind))
+                    .foregroundStyle(color(for: row.state))
+                Text(row.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 2)
+                Text(stateLabel(row))
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(color(for: row.state))
+            }
+            Text(row.detail)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(9)
+        .frame(width: 152, alignment: .topLeading)
+        .frame(minHeight: 58, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(color(for: row.state).opacity(row.state == .problem ? 0.7 : 0.22)))
+        .accessibilityIdentifier("diagnostics.topology.\(row.id)")
+    }
+
+    private func level(_ row: DiagnosticsTopologyRow) -> Int {
+        switch row.kind {
+        case .app: 0
+        case .daemon, .peer: 1
+        case .workspace: 2
+        case .surface: 3
+        }
+    }
+
+    private func icon(for kind: DiagnosticsTopologyKind) -> String {
+        switch kind {
+        case .app: "macwindow"
+        case .daemon: "gearshape.2"
+        case .peer: "server.rack"
+        case .workspace: "folder"
+        case .surface: "rectangle.split.3x1"
+        }
+    }
+
+    private func color(for state: DiagnosticsTopologyState) -> Color {
+        switch state {
+        case .observed: .green
+        case .problem: .red
+        case .unknown: .secondary
+        }
+    }
+
+    private func stateLabel(_ row: DiagnosticsTopologyRow) -> String {
+        if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
+            return "LIVE RELAY"
+        }
+        if row.id == "saved-profiles" { return "SAVED ONLY" }
+        switch row.state {
+        case .observed: return "OBSERVED"
+        case .problem: return "PROBLEM"
+        case .unknown: return "UNKNOWN"
+        }
+    }
+}
+
+private struct InvestigateDiagnosticsView: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Investigate").font(.system(size: 22, weight: .semibold, design: .rounded))
+                Text("Choose the symptom you want to reproduce. The first provider records only redacted input and focus shapes.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                inputFocusCard
+                unavailableCard(title: "Remote pane stops updating", detail: "Relay Connection is not available in this build.")
+                unavailableCard(title: "Blank pane or render stall", detail: "Surface & Render is not available in this build.")
+                unavailableCard(title: "Resource usage grows", detail: "Process & Resource is not available in this build.")
+            }
+            .padding(22)
+        }
+        .accessibilityIdentifier("diagnostics.investigate")
+    }
+
+    private var inputFocusCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Korean text separates after switching input source")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("Input & Focus")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(model.inputFocusProvider.status.state.rawValue.capitalized)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(model.recording ? .red : .secondary)
+            }
+            HStack(spacing: 8) {
+                if model.recording {
+                    Button("Stop") { model.stopInputFocus() }
+                        .accessibilityIdentifier("diagnostics.input-focus.stop")
+                } else {
+                    Button("Start") { model.startInputFocus() }
+                        .accessibilityIdentifier("diagnostics.input-focus.start")
+                }
+                Button("Preview") { _ = model.previewInputFocus() }
+                    .disabled(model.inputFocusProvider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.input-focus.preview")
+                Button("Export…") { exportInputFocus() }
+                    .disabled(model.inputFocusProvider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.input-focus.export")
+                Button("Delete") { _ = model.deleteInputFocus() }
+                    .disabled(model.inputFocusProvider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.input-focus.delete")
+            }
+            HStack(spacing: 16) {
+                label("Events", value: model.inputFocusEventCountText)
+                label("Bytes", value: model.inputFocusBytesText)
+                label("Time limit", value: "10 minutes")
+                if model.inputFocusProvider.status.externalRecording {
+                    Label("External source active", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 10)).foregroundStyle(.orange)
+                }
+            }
+            if !model.inputFocusProvider.preview.isEmpty {
+                Text(model.inputFocusProvider.preview)
+                    .font(.system(size: 10, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityIdentifier("diagnostics.input-focus.preview-text")
+            }
+        }
+        .padding(14)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.25)))
+    }
+
+    private func label(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 11, weight: .medium).monospacedDigit())
+        }
+    }
+
+    private func unavailableCard(title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.slash").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 12, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text("Unavailable").font(.system(size: 10)).foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func exportInputFocus() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "term-mesh-input-focus-trace.log"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in _ = model.exportInputFocus(to: url) }
+        }
+    }
+}

@@ -1,0 +1,188 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@MainActor
+final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
+    static let shared = DiagnosticsWindowController()
+
+    enum Section: String, CaseIterable, Identifiable {
+        case overview
+        case live
+        case topology
+        case investigate
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .overview: "Overview"
+            case .live: "Live"
+            case .topology: "Topology"
+            case .investigate: "Investigate"
+            }
+        }
+
+        init?(key: String) {
+            self.init(rawValue: key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    let model: DiagnosticsWindowModel
+
+    private init() {
+        model = DiagnosticsWindowModel(
+            center: DiagnosticCenter(),
+            inputFocusProvider: InputFocusDiagnosticProvider()
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Diagnostics"
+        window.identifier = NSUserInterfaceItemIdentifier("term-mesh.diagnostics")
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 800, height: 600)
+        window.setFrameAutosaveName("term-mesh.diagnostics")
+        window.center()
+        super.init(window: window)
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: DiagnosticsWindowView(model: model))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    @discardableResult
+    func show(section: Section? = nil) -> [String: Any] {
+        if let section { model.selectedSection = section }
+        model.center.setVisible(true)
+        model.refresh()
+        window?.makeKeyAndOrderFront(nil)
+        return model.debugSnapshot(window: window)
+    }
+
+    func setSection(_ section: Section) {
+        model.selectedSection = section
+    }
+
+    func setFrame(width: CGFloat, height: CGFloat) {
+        guard width >= 800, height >= 600 else { return }
+        window?.setContentSize(NSSize(width: width, height: height))
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.center.setVisible(false)
+    }
+}
+
+@MainActor
+final class DiagnosticsWindowModel: ObservableObject {
+    @Published var selectedSection: DiagnosticsWindowController.Section = .overview
+    @Published private(set) var lastExportError: String?
+
+    let center: DiagnosticCenter
+    let inputFocusProvider: InputFocusDiagnosticProvider
+    private var cancellables = Set<AnyCancellable>()
+
+    init(
+        center: DiagnosticCenter,
+        inputFocusProvider: InputFocusDiagnosticProvider
+    ) {
+        self.center = center
+        self.inputFocusProvider = inputFocusProvider
+        center.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        inputFocusProvider.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    var recording: Bool { inputFocusProvider.status.state == .recording }
+
+    var hasFindings: Bool { !center.signatures.isEmpty }
+
+    func providerIsAvailable(_ id: String) -> Bool { id == inputFocusProvider.id }
+
+    func providerUnavailableReason(_ id: String) -> String? {
+        providerIsAvailable(id) ? nil : "This provider is not available in this build."
+    }
+
+    var overviewState: String {
+        if hasFindings { return "Problem found" }
+        if center.evidence.contains(where: { $0.state == .unknown }) { return "Unknown" }
+        return "No known problem"
+    }
+
+    func refresh() {
+        center.refreshLocalSnapshot()
+        inputFocusProvider.refresh()
+    }
+
+    func startInputFocus() { inputFocusProvider.start() }
+    func stopInputFocus() { inputFocusProvider.stop() }
+    func previewInputFocus() -> String { inputFocusProvider.previewTail() }
+
+    func deleteInputFocus() -> DiagnosticTraceDeleteResult {
+        inputFocusProvider.delete()
+    }
+
+    func exportInputFocus(to url: URL) -> Bool {
+        do {
+            try inputFocusProvider.export(to: url)
+            lastExportError = nil
+            return true
+        } catch {
+            lastExportError = error.localizedDescription
+            return false
+        }
+    }
+
+    func safeSnapshotText() -> String { center.exportText() }
+
+    func copySafeSnapshot() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(safeSnapshotText(), forType: .string)
+    }
+
+    var inputFocusEventCountText: String {
+        String(inputFocusProvider.status.eventCount)
+    }
+
+    var inputFocusBytesText: String {
+        ByteCountFormatter.string(
+            fromByteCount: Int64(inputFocusProvider.status.bytesWritten),
+            countStyle: .file
+        )
+    }
+
+    func debugSnapshot(window: NSWindow?) -> [String: Any] {
+        let frame = window?.contentView?.bounds ?? .zero
+        return [
+            "visible": window?.isVisible ?? false,
+            "section": selectedSection.rawValue,
+            "overview_state": overviewState,
+            "finding_count": center.signatures.count,
+            "evidence_count": center.evidence.count,
+            "unknown_count": center.evidence.filter { $0.state == .unknown }.count,
+            "provider": [
+                "id": inputFocusProvider.id,
+                "state": inputFocusProvider.status.state.rawValue,
+                "event_count": inputFocusProvider.status.eventCount,
+                "bytes_written": inputFocusProvider.status.bytesWritten,
+                "external_recording": inputFocusProvider.status.externalRecording,
+            ],
+            "frame": ["width": frame.width, "height": frame.height],
+            "topology_count": center.topologyRows.count,
+            "topology_edge_count": center.topologyRows.filter { $0.parentID != nil }.count,
+            "live_sample_count": center.liveSamples.count,
+        ]
+    }
+}

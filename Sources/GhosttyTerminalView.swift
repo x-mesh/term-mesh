@@ -3439,6 +3439,11 @@ func pushTargetSurfaceSize(_ size: CGSize) {
 #endif
             }
         }
+        if IMETrace.isEnabled {
+            IMETrace.record("focus.become", surface: terminalSurface?.id, [
+                "result=\(result ? 1 : 0)", "marked=\(markedText.length > 0 ? 1 : 0)",
+            ])
+        }
         if result, let surface = ensureSurfaceReadyForInput() {
             let now = CACurrentMediaTime()
             let deltaMs = (now - lastScrollEventTime) * 1000
@@ -3484,6 +3489,13 @@ func pushTargetSurfaceSize(_ size: CGSize) {
     override func resignFirstResponder() -> Bool {
         let hadMarkedText = markedText.length > 0
         let result = super.resignFirstResponder()
+        if IMETrace.isEnabled {
+            IMETrace.record("focus.resign", surface: terminalSurface?.id, [
+                "result=\(result ? 1 : 0)",
+                "hadMarked=\(hadMarkedText ? 1 : 0)",
+                "next=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")",
+            ])
+        }
         #if DEBUG
         dlog("ime.resignFirstResponder hadMarkedText=\(hadMarkedText) resigned=\(result) surface=\(terminalSurface?.id.uuidString.prefix(5) ?? "nil")")
         #endif
@@ -3589,6 +3601,11 @@ func pushTargetSurfaceSize(_ size: CGSize) {
                 && flags.contains(.shift)
             if !isCmdShiftI {
                 if window?.firstResponder !== imeTextView {
+                    if IMETrace.isEnabled {
+                        IMETrace.record("key.equiv.refocusImeBar", surface: terminalSurface?.id, [
+                            "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                        ])
+                    }
                     window?.makeFirstResponder(imeTextView)
                 }
                 return false
@@ -3645,6 +3662,13 @@ func pushTargetSurfaceSize(_ size: CGSize) {
                 }
             }
 
+            if IMETrace.isEnabled {
+                IMETrace.record("key.equiv.dispatch", surface: terminalSurface?.id, [
+                    "via=binding",
+                    "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                    "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                ])
+            }
             keyDown(with: event)
             return true
         }
@@ -3704,6 +3728,13 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         )
 
         if let finalEvent {
+            if IMETrace.isEnabled {
+                IMETrace.record("key.equiv.dispatch", surface: terminalSurface?.id, [
+                    "via=equivalent",
+                    "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                    "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                ])
+            }
             keyDown(with: finalEvent)
             return true
         }
@@ -3719,6 +3750,13 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         // When the IME input bar is active, redirect all key events to its text view
         // so the user can keep typing without manually clicking the IME bar.
         if let imeTextView = enclosingSurfaceScrollView?.findIMETextView() {
+            if IMETrace.isEnabled {
+                IMETrace.record("key.redirect.imeBar", surface: terminalSurface?.id, [
+                    "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                    "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                    "refocus=\(window?.firstResponder !== imeTextView ? 1 : 0)",
+                ])
+            }
             if window?.firstResponder !== imeTextView {
                 window?.makeFirstResponder(imeTextView)
             }
@@ -3727,6 +3765,11 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         }
 
         guard let surface = ensureSurfaceReadyForInput() else {
+            if IMETrace.isEnabled {
+                IMETrace.record("key.noSurface", surface: terminalSurface?.id, [
+                    "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                ])
+            }
             super.keyDown(with: event)
             return
         }
@@ -3765,6 +3808,13 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         }
 
         if flags.contains(.control) && !flags.contains(.command) && !flags.contains(.option) {
+            if IMETrace.isEnabled {
+                IMETrace.record("key.ctrl", surface: terminalSurface?.id, [
+                    "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                    "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                    "marked=\(markedText.length > 0 ? 1 : 0)",
+                ])
+            }
             // Skip re-focus for paused agent surfaces to avoid restarting their CVDisplayLink.
             if terminalSurface?.renderingPaused != true {
                 ghostty_surface_set_focus(surface, true)
@@ -3844,6 +3894,19 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         // so we can detect when composition ends.
         let markedTextBefore = markedText.length > 0
 
+        let traceEnabled = IMETrace.isEnabled
+        let traceSourceBefore = traceEnabled ? IMETrace.currentInputSourceID() : ""
+        if traceEnabled {
+            IMETrace.record("key.begin", surface: terminalSurface?.id, [
+                "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                "rep=\(event.isARepeat ? 1 : 0)",
+                "src=\(traceSourceBefore)",
+                "marked=\(markedTextBefore ? IMETrace.shape(markedText.string) : "-")",
+                "lagMs=\(String(format: "%.1f", max(0, ProcessInfo.processInfo.systemUptime - event.timestamp) * 1000))",
+            ])
+        }
+
         // Let the input system handle the event (for IME, dead keys, etc.)
         interpretKeyEvents([translationEvent])
 
@@ -3877,6 +3940,16 @@ func pushTargetSurfaceSize(_ size: CGSize) {
             hasMarkedTextAfter: markedText.length > 0,
             accumulatedTextIsEmpty: accumulatedTextIsEmpty
         )
+        if traceEnabled {
+            let sourceAfter = IMETrace.currentInputSourceID()
+            IMETrace.record("key.end", surface: terminalSurface?.id, [
+                "src=\(sourceAfter)",
+                "srcChanged=\(sourceAfter != traceSourceBefore ? 1 : 0)",
+                "marked=\(markedText.length > 0 ? IMETrace.shape(markedText.string) : "-")",
+                "accum=[\((keyTextAccumulator ?? []).map(IMETrace.shape).joined(separator: " "))]",
+                "composing=\(keyEvent.composing ? 1 : 0)",
+            ])
+        }
         #if DEBUG
         if event.keyCode == 36 && markedTextBefore && markedText.length == 0 && accumulatedTextIsEmpty {
             dlog("key.return.clearingIME markedTextBefore=true accumulator=empty → composing=false")
@@ -3973,6 +4046,14 @@ func pushTargetSurfaceSize(_ size: CGSize) {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        if IMETrace.isEnabled {
+            IMETrace.record("key.flags", surface: terminalSurface?.id, [
+                "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                "src=\(IMETrace.currentInputSourceID())",
+                "marked=\(markedText.length > 0 ? 1 : 0)",
+            ])
+        }
         guard let surface = surface else {
             super.flagsChanged(with: event)
             return

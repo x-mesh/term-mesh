@@ -962,6 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.async {
             GhosttyNSView.enableInputContext()
         }
+        IMETrace.installObservers()
 
         // TERM-MESH-1: Pre-cache the user keybinding file in the OS buffer cache
         // so that when NSKeyBindingManager initialises on first key press the read
@@ -2879,6 +2880,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
 #endif
                 if self.handleCustomShortcut(event: event) {
+                    if IMETrace.isEnabled {
+                        IMETrace.record("monitor.consumed", surface: nil, [
+                            "by=shortcut",
+                            "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                            "mods=\(IMETrace.modsLabel(event.modifierFlags))",
+                        ])
+                    }
 #if DEBUG
                     dlog("  → consumed by handleCustomShortcut")
                     DebugEventLog.shared.dump()
@@ -2886,6 +2894,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     return nil // Consume the event
                 }
                 if self.absorbCommandPaletteKeyIfUnfocused(event: event) {
+                    if IMETrace.isEnabled {
+                        IMETrace.record("monitor.consumed", surface: nil, [
+                            "by=palette",
+                            "key=\(IMETrace.keyLabel(keyCode: event.keyCode))",
+                        ])
+                    }
 #if DEBUG
                     dlog("  → held for the command palette, which has no input focus yet")
 #endif
