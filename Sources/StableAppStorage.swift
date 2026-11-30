@@ -83,6 +83,7 @@ enum StableDefaultsRegistry {
     private struct Identity: Hashable {
         let store: ObjectIdentifier
         let key: String
+        let valueType: ObjectIdentifier
         let defaultValue: AnyHashable
     }
 
@@ -99,8 +100,14 @@ enum StableDefaultsRegistry {
         lock.lock()
         defer { lock.unlock() }
         // The default is part of the identity: two declarations of one key
-        // with different defaults must not read each other's.
-        let identity = Identity(store: ObjectIdentifier(store), key: key, defaultValue: AnyHashable(defaultValue))
+        // with different defaults must not read each other's. So is the
+        // type, because `AnyHashable(0)` equals `AnyHashable(0.0)`.
+        let identity = Identity(
+            store: ObjectIdentifier(store),
+            key: key,
+            valueType: ObjectIdentifier(Value.self),
+            defaultValue: AnyHashable(defaultValue)
+        )
         if let existing = observers[identity] as? StableDefaultsObserver<Value> {
             return existing
         }

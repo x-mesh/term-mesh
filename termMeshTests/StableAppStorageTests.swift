@@ -65,6 +65,33 @@ final class StableAppStorageTests: XCTestCase {
         XCTAssertFalse(expanded.value)
     }
 
+    /// `AnyHashable(0)` equals `AnyHashable(0.0)`, so the value type has to be
+    /// part of the identity or the second declaration evicts the first.
+    func testDeclarationsOfDifferentTypesWithEqualDefaultsBothFollowTheKey() {
+        let integer = StableDefaultsRegistry.observer(key: "pasteShelf.panel.size", defaultValue: 0, store: store)
+        let double = StableDefaultsRegistry.observer(key: "pasteShelf.panel.size", defaultValue: 0.0, store: store)
+
+        store.set(5, forKey: "pasteShelf.panel.size")
+        XCTAssertEqual(integer.value, 5)
+        XCTAssertEqual(double.value, 5.0)
+    }
+
+    func testAWriteFromABackgroundThreadPublishesOnTheMainThread() {
+        let observer = StableDefaultsRegistry.observer(key: "sidebar.axis.enabled", defaultValue: true, store: store)
+        let published = expectation(description: "published on the main thread")
+        let subscription = observer.$value.dropFirst().sink { value in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(value)
+            published.fulfill()
+        }
+        defer { subscription.cancel() }
+
+        let store = self.store!
+        DispatchQueue.global().async { store.set(false, forKey: "sidebar.axis.enabled") }
+        wait(for: [published], timeout: 2)
+        XCTAssertFalse(observer.value)
+    }
+
     func testAnIntegerStoredForADoubleKeyReadsAsADouble() {
         store.set(320, forKey: "reviewBoard.width")
         let observer = StableDefaultsRegistry.observer(key: "reviewBoard.width", defaultValue: 280.0, store: store)
