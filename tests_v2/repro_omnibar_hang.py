@@ -133,8 +133,9 @@ def main() -> int:
             try:
                 probe._call("workspace.list", {}, timeout_s=args.stall_seconds)
                 last_answer = time.monotonic()
-            except Exception:
-                pass
+            except termmeshError as error:
+                if "Timed out" not in str(error):
+                    raise
             finally:
                 probe.close()
             if time.monotonic() - last_answer > args.stall_seconds:
@@ -162,7 +163,10 @@ def main() -> int:
             f"hit={result.get('hit')} tk2={result.get('editor_textkit2')} "
             f"worst={result.get('worst_drag_ms')}ms len={result.get('text_length')} sel={result.get('selection')}"
         )
-        control._call("debug.omnibar.drag", {"target": "set_text", "text": ROUND_TEXTS[((index + 1) // 2) % len(ROUND_TEXTS)]})
+        wanted = ROUND_TEXTS[((index + 1) // 2) % len(ROUND_TEXTS)]
+        state = control._call("debug.omnibar.drag", {"target": "set_text", "text": wanted})
+        if not state.get("text", "").startswith(wanted):
+            raise SystemExit(f"round={index}: the editor holds {state.get('text')!r}, not {wanted!r}")
         time.sleep(COMPLETION_SETTLE_S)
     exercised = len(results)
     print(f"no stall: {exercised} of {len(plan)} rounds ran a gesture")

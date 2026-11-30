@@ -111,8 +111,10 @@ extension TerminalController {
         guard ["editor", "field_edge", "field_direct", "focus", "set_text"].contains(target) else {
             return .err(code: "invalid_params", message: "target must be editor, field_edge, field_direct, focus or set_text", data: nil)
         }
-        let drags = max(1, v2Int(params, "drags") ?? 10)
-        let steps = max(1, v2Int(params, "steps") ?? 60)
+        // The gesture runs synchronously on the main thread, so its size is
+        // bounded the way a real drag is.
+        let drags = min(max(1, v2Int(params, "drags") ?? 10), 200)
+        let steps = min(max(1, v2Int(params, "steps") ?? 60), 500)
         let clickCount = max(1, v2Int(params, "click_count") ?? 1)
         let mainTimeout = Double(max(1, v2Int(params, "main_timeout_s") ?? 30))
 
@@ -185,7 +187,8 @@ extension TerminalController {
             }
             if target == "set_text" {
                 editor.selectAll(nil)
-                editor.insertText(self.v2String(params, "text") ?? "", replacementRange: editor.selectedRange())
+                let text = String((self.v2String(params, "text") ?? "").prefix(4_096))
+                editor.insertText(text, replacementRange: editor.selectedRange())
                 outcome["text"] = editor.string
                 outcome["selection"] = NSStringFromRange(editor.selectedRange())
                 return
