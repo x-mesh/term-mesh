@@ -152,6 +152,14 @@ final class BrowserWaitTimeoutLimitTests: XCTestCase {
         XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: 600_000, default: 5_000), limit)
         XCTAssertEqual(TerminalController.v2BrowserWaitTimeoutMs(requested: 0, default: 5_000), 1)
     }
+
+    func testOffMainWaitTimeoutIsBoundedButAllowsLongWaits() {
+        let limit = TerminalController.v2BrowserOffMainWaitTimeoutLimitMs
+        XCTAssertGreaterThan(limit, TerminalController.v2BrowserWaitTimeoutLimitMs)
+        XCTAssertEqual(TerminalController.v2BrowserOffMainWaitTimeoutMs(requested: 120_000, default: 5_000), 120_000)
+        XCTAssertEqual(TerminalController.v2BrowserOffMainWaitTimeoutMs(requested: 86_400_000, default: 5_000), limit)
+        XCTAssertEqual(TerminalController.v2BrowserOffMainWaitTimeoutMs(requested: nil, default: 10_000), 10_000)
+    }
 }
 
 final class AppLaunchEnvironmentTests: XCTestCase {

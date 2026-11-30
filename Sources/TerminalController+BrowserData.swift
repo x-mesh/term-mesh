@@ -192,7 +192,7 @@ extension TerminalController {
             }
         }
 
-        let timeoutMs = max(1, requestedMs ?? 10_000)
+        let timeoutMs = Self.v2BrowserOffMainWaitTimeoutMs(requested: requestedMs, default: 10_000)
         let result = v2BrowserPollOffMain(params: params, timeout: Double(timeoutMs) / 1000.0) { ws, surfaceId, _ in
             found(ws, surfaceId)
         }

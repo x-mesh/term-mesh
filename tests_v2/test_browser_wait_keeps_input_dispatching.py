@@ -39,19 +39,25 @@ class Handler(BaseHTTPRequestHandler):
 def input_latency_during(method: str, params: dict) -> tuple[int, str]:
     outcome: dict[str, object] = {}
 
+    sent = threading.Event()
+
     def pending_wait() -> None:
         with termmesh() as waiter:
-            started = time.monotonic()
+            outcome["started"] = time.monotonic()
+            sent.set()
             try:
                 waiter._call(method, params, timeout_s=WAIT_MS / 1000 + 15)
                 outcome["result"] = "returned"
             except termmeshError as error:
                 outcome["result"] = str(error)
-            outcome["elapsed_s"] = time.monotonic() - started
+            outcome["ended"] = time.monotonic()
 
     worker = threading.Thread(target=pending_wait)
     worker.start()
+    if not sent.wait(10):
+        raise termmeshError(f"{method}: the wait was never sent")
     time.sleep(PROBE_DELAY_S)
+    probe_sent = time.monotonic()
     with termmesh() as probe:
         reply = probe._call("debug.input.dispatch_latency", {"timeout_ms": WAIT_MS + 5000}, timeout_s=WAIT_MS / 1000 + 10)
     worker.join(WAIT_MS / 1000 + 20)
@@ -59,7 +65,13 @@ def input_latency_during(method: str, params: dict) -> tuple[int, str]:
         raise termmeshError(f"{method}: the input probe was never dispatched: {reply}")
     if "timeout" not in str(outcome.get("result", "")):
         raise termmeshError(f"{method}: expected the wait to time out, got {outcome}")
-    return int(reply["latency_ms"]), f"{outcome.get('elapsed_s', 0):.1f}s"
+    # A probe that ran after the wait had already returned measures an idle
+    # app and proves nothing, so the wait must have outlasted the probe's send.
+    ended = outcome.get("ended")
+    if not isinstance(ended, float) or ended <= probe_sent:
+        raise termmeshError(f"{method}: the wait returned before the probe was sent; nothing was measured")
+    elapsed = ended - float(outcome["started"])
+    return int(reply["latency_ms"]), f"{elapsed:.1f}s"
 
 
 def main() -> int:

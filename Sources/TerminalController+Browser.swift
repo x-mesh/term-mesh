@@ -989,6 +989,15 @@ extension TerminalController {
         min(max(1, requested ?? defaultMs), Self.v2BrowserWaitTimeoutLimitMs)
     }
 
+    /// A wait polled from the socket thread leaves the app responsive, but it
+    /// still holds that client's connection and takes a browser-command turn
+    /// on every poll, so it is bounded too, far above any real page wait.
+    nonisolated static let v2BrowserOffMainWaitTimeoutLimitMs = 600_000
+
+    nonisolated static func v2BrowserOffMainWaitTimeoutMs(requested: Int?, default defaultMs: Int) -> Int {
+        min(max(1, requested ?? defaultMs), Self.v2BrowserOffMainWaitTimeoutLimitMs)
+    }
+
     nonisolated static let v2BrowserWaitPollInterval: TimeInterval = 0.05
 
     /// Polls a browser condition from the socket thread, hopping to the main
@@ -1085,7 +1094,7 @@ extension TerminalController {
             }
         }
 
-        let timeoutMs = max(1, v2Int(params, "timeout_ms") ?? 5_000)
+        let timeoutMs = Self.v2BrowserOffMainWaitTimeoutMs(requested: v2Int(params, "timeout_ms"), default: 5_000)
         let wrapped = "(() => { try { return !!(\(conditionScript)); } catch (_) { return false; } })()"
         let result = v2BrowserPollOffMain(params: params, timeout: Double(timeoutMs) / 1000.0) { ws, surfaceId, panel in
             let check = self.v2RunBrowserJavaScript(panel.webView, surfaceId: surfaceId, script: wrapped, timeout: 0.5)
