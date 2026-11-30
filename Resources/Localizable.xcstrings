@@ -6231,10 +6231,10 @@
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "입력 소스를 바꾼 뒤 한글 자모가 분리됨" } } }
     },
     "Remote pane stops updating": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 pane이 갱신되지 않음" } } }
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 패널이 갱신되지 않음" } } }
     },
     "Blank pane or render stall": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane이 비거나 화면이 멈춤" } } }
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "패널이 비거나 화면이 멈춤" } } }
     },
     "Resource usage grows": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "자원 사용량이 계속 늘어남" } } }
@@ -6243,7 +6243,7 @@
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "입력·포커스" } } }
     },
     "Relay Connection": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 연결" } } }
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "릴레이 연결" } } }
     },
     "Surface & Render": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "화면 렌더링" } } }
@@ -6274,6 +6274,243 @@
     },
     "External source active": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "외부에서 켠 추적 진행 중" } } }
+    },
+    "Diagnostics": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "진단" } } }
+    },
+    "Health, live activity, history, and investigations for this app.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "앱 상태, 실시간 활동, 기록, 조사를 한곳에서 봅니다." } } }
+    },
+    "Overview": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "개요" } } }
+    },
+    "Live": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "실시간" } } }
+    },
+    "Topology": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "연결 구조" } } }
+    },
+    "Investigate": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "조사" } } }
+    },
+    "Checks are read-only. Buttons act only when you click them.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "점검은 읽기만 합니다. 버튼은 누를 때만 동작합니다." } } }
+    },
+    "What we found": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "발견한 문제" } } }
+    },
+    "The app only states a problem when its current evidence supports it.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "현재 근거가 뒷받침할 때만 문제로 표시합니다." } } }
+    },
+    "Status": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "상태" } } }
+    },
+    "Problems": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "문제" } } }
+    },
+    "Problem found": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "문제 발견" } } }
+    },
+    "No known problem": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "알려진 문제 없음" } } }
+    },
+    "More evidence is needed": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "근거가 더 필요함" } } }
+    },
+    "No known problem found": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "알려진 문제를 찾지 못함" } } }
+    },
+    "Some checks have no live source yet. Inspect the evidence below before drawing a conclusion.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "일부 점검은 아직 실시간 출처가 없습니다. 결론을 내리기 전에 아래 근거를 확인하세요." } } }
+    },
+    "The current app and daemon state does not match a known failure shape.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "현재 앱과 데몬 상태가 알려진 장애 유형과 맞지 않습니다." } } }
+    },
+    "Evidence": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "근거" } } }
+    },
+    "These facts came from the current local snapshot and existing logs.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "현재 로컬 스냅샷과 기존 로그에서 가져온 사실입니다." } } }
+    },
+    "Copy Safe Snapshot": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "안전한 스냅샷 복사" } } }
+    },
+    "Updated %@": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 갱신" } } }
+    },
+    "Problem": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "문제" } } }
+    },
+    "Evidence-backed": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "근거 있음" } } }
+    },
+    "Observed": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "확인됨" } } }
+    },
+    "A rolling view of existing activity, daemon logs, and detected problems. No new remote measurement starts here.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "기존 활동, 데몬 로그, 감지한 문제를 계속 갱신해 보여줍니다. 여기서 원격 측정을 새로 시작하지 않습니다." } } }
+    },
+    "Relay panes": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "릴레이 패널" } } }
+    },
+    "%lld/%lld live": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%lld/%lld 연결됨" } } }
+    },
+    "Delivered": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "전달" } } }
+    },
+    "Dropped": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "버림" } } }
+    },
+    "Output p95": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "출력 p95" } } }
+    },
+    "Remote-work log": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "원격 작업 로그" } } }
+    },
+    "Latest activity event": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "최근 활동 이벤트" } } }
+    },
+    "Latest daemon event": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "최근 데몬 이벤트" } } }
+    },
+    "Source: %@ · updated %@": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "출처: %@ · %@ 갱신" } } }
+    },
+    "Last 10 minutes": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "최근 10분" } } }
+    },
+    "Delivered Δ": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "전달 Δ" } } }
+    },
+    "Dropped Δ": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "버림 Δ" } } }
+    },
+    "Live panes": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "연결된 패널" } } }
+    },
+    "Waiting for the next refresh sample": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "다음 갱신 표본을 기다리는 중…" } } }
+    },
+    "Live ownership and reference relationships from the current snapshot.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "현재 스냅샷에서 본 소유 관계와 참조 관계입니다." } } }
+    },
+    "Connections": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "연결" } } }
+    },
+    "Relays this app opened and panes other apps attached here.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 앱이 연 릴레이와, 다른 앱이 이 앱에 연결한 패널입니다." } } }
+    },
+    "Collapse %@": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 접기" } } }
+    },
+    "Expand %@": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 펼치기" } } }
+    },
+    "LIVE RELAY": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "릴레이 연결 중" } } }
+    },
+    "SAVED ONLY": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "저장만 됨" } } }
+    },
+    "OBSERVED": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "확인됨" } } }
+    },
+    "PROBLEM": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "문제" } } }
+    },
+    "UNKNOWN": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "알 수 없음" } } }
+    },
+    "Checkpoints and incoming changes of the workspace selected in the main window.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "메인 창에서 선택한 워크스페이스의 체크포인트와 받은 변경 사항입니다." } } }
+    },
+    "No workspace is selected.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "선택한 워크스페이스가 없습니다." } } }
+    },
+    "Warnings & Errors": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "경고와 오류" } } }
+    },
+    "Nothing logged yet.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "아직 기록된 로그가 없습니다." } } }
+    },
+    "No line matches.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "맞는 줄이 없습니다." } } }
+    },
+    "Filter": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "필터" } } }
+    },
+    "How much the remote-work path reports here. The log file keeps everything.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "여기에 보여 줄 원격 작업 로그의 양입니다. 로그 파일에는 모두 남습니다." } } }
+    },
+    "Copy Selected": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "선택 항목 복사" } } }
+    },
+    "Click rows to select them; use Command-click or Shift-click for multiple rows.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "줄을 클릭해 선택합니다. 여러 줄은 Command-클릭이나 Shift-클릭으로 고릅니다." } } }
+    },
+    "Copy All": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "모두 복사" } } }
+    },
+    "Clear the lines shown here. The log file keeps them.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "여기에 보이는 줄을 지웁니다. 로그 파일에는 그대로 남습니다." } } }
+    },
+    "Reveal Log": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "로그 파일 보기" } } }
+    },
+    "Copy Line": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "줄 복사" } } }
+    },
+    "Incoming": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "받은 변경" } } }
+    },
+    "Checkpoints": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "체크포인트" } } }
+    },
+    "The workspace selected when Diagnostics was opened.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "진단 창을 열 때 선택돼 있던 워크스페이스입니다." } } }
+    },
+    "No project bound": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "연결된 프로젝트 없음" } } }
+    },
+    "Project": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "프로젝트" } } }
+    },
+    "The project folder pair these actions act on.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "아래 작업이 대상으로 삼는 프로젝트 폴더 쌍입니다." } } }
+    },
+    "Bind a local folder to a folder on a peer.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "로컬 폴더를 피어의 폴더와 연결합니다." } } }
+    },
+    "Change or remove this project's folders.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 프로젝트의 폴더를 바꾸거나 연결을 해제합니다." } } }
+    },
+    "Dry run": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "시험 실행" } } }
+    },
+    "Report what each action would do, without doing it.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "각 작업을 실제로 하지 않고 무엇을 할지만 알려 줍니다." } } }
+    },
+    "Prepare Project": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "프로젝트 준비" } } }
+    },
+    "No changes fetched from a peer yet.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "아직 피어에서 받은 변경 사항이 없습니다." } } }
+    },
+    "%lld files · %@": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "파일 %lld개 · %@" } } }
+    },
+    "Show these changes in the workspace's Changes Inspector.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 변경 사항을 워크스페이스의 Changes Inspector에서 봅니다." } } }
+    },
+    "No checkpoint taken yet.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "아직 만든 체크포인트가 없습니다." } } }
+    },
+    "%lld of %lld": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%2$lld줄 중 %1$lld줄" } } }
+    },
+    "%lld line(s)": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%lld줄" } } }
     },
     "%@ is not implemented yet.": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "%@ 추적은 아직 구현되지 않았습니다." } } }

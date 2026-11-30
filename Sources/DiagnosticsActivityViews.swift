@@ -8,7 +8,7 @@ import SwiftUI
 // own checks and debug RPCs stay read-only.
 
 struct ActivityEmptyState: View {
-    let text: String
+    let text: LocalizedStringKey
 
     var body: some View {
         Text(text)
@@ -105,7 +105,7 @@ struct ActivityLogView: View {
     private func filterControls(entries: [RemoteWorkLogEntry], visible: [RemoteWorkLogEntry]) -> some View {
         HStack(spacing: 8) {
             Picker("", selection: $filter) {
-                ForEach(ActivityLogFilter.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(ActivityLogFilter.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -116,9 +116,9 @@ struct ActivityLogView: View {
                 .controlSize(.small)
                 .frame(minWidth: 140, maxWidth: 220)
                 .accessibilityIdentifier("diagnostics.live.log.query")
-            Text(entries.count > visible.count
-                 ? "\(visible.count) of \(entries.count)"
-                 : "\(entries.count) line(s)")
+            (entries.count > visible.count
+                 ? Text("\(visible.count) of \(entries.count)")
+                 : Text("\(entries.count) line(s)"))
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(.secondary)
         }
@@ -383,12 +383,12 @@ struct ActivityRemoteWorkView: View {
     }
 
     private func section<Content: View>(
-        _ title: String,
+        _ title: LocalizedStringKey,
         count: Int,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(title) \(count)")
+            Text("\(Text(title)) \(count)")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
             content()
@@ -412,7 +412,7 @@ struct ActivityRemoteWorkView: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(String(changeset.checkpointRevision.prefix(10)))
                                     .font(.system(size: 11, weight: .semibold).monospaced())
-                                Text("\(changeset.changedPaths.count) files · \(changeset.state.rawValue)")
+                                Text("\(changeset.changedPaths.count) files · \(Text(verbatim: changeset.state.rawValue))")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }
