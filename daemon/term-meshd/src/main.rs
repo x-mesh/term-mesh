@@ -274,8 +274,37 @@ fn parse_args_or_exit() {
     std::process::exit(code);
 }
 
+/// glibc arenas the daemon may use when `MALLOC_ARENA_MAX` is not set.
+///
+/// glibc gives each contending thread its own arena, up to 8 per CPU. The
+/// daemon frees PTY output from other threads than the ones that allocated
+/// it, so the arenas fragment and the resident set kept growing under
+/// sustained output: about 9 MB a minute with 8 busy surfaces, in v0.300.0 as
+/// well. With 2 arenas it stayed flat.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENAS: libc::c_int = 2;
+
+/// Apply [`MALLOC_ARENAS`] before the Tokio runtime starts its worker
+/// threads, so no thread has created an arena of its own yet. A
+/// `MALLOC_ARENA_MAX` in the environment wins: glibc has applied it already.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: mallopt takes two integers and touches only allocator
+        // settings; no other thread exists yet.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    limit_malloc_arenas();
+    async_main()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn async_main() -> anyhow::Result<()> {
     // Before any subsystem init: a rejected argument must not have started a
     // logger, a socket, or a second peer server.
     parse_args_or_exit();
