@@ -306,6 +306,11 @@ async fn main() -> anyhow::Result<()> {
     // env override; further adjustable at runtime via the
     // peer.replay_capacity RPC / `tm-agent daemon replay-capacity --set`).
     peer::surface::init_replay_capacity_from_env();
+    // Screen engine for peer PTY surfaces (TERMMESH_PEER_SCREEN_ENGINE). An
+    // unknown value stops the daemon here: running the default engine under
+    // a misspelled name would look like the requested one until it didn't.
+    let screen_engine = peer::surface::init_screen_engine_from_env().map_err(anyhow::Error::msg)?;
+    tracing::info!("peer screen engine: {screen_engine:?}");
 
     // 1. Detect orphan worktrees from previous crashed sessions
     worktree::detect_orphan_worktrees();
