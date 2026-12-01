@@ -1150,9 +1150,11 @@ fn clear_stale_socket_entry(path: &std::path::Path) -> std::io::Result<()> {
             // includes a compatibility symlink pointing at a live runtime-dir
             // socket; removing that alias and binding a second listener at the
             // same pathname would create a split-brain daemon pair.
-            let observed = SocketIdentity {
-                device: metadata.dev(),
-                inode: metadata.ino(),
+            let observed = match socket_identity(path) {
+                Ok(identity) => identity,
+                // Gone between the two lookups: nothing is left to clear.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
             };
             if probe_connectivity {
                 match probe_existing_socket(path) {
@@ -1313,21 +1315,58 @@ fn connect_unix_socket_with_timeout(path: &Path, timeout: Duration) -> std::io::
     }
 }
 
-#[derive(Clone, Copy)]
+/// The pathname entry a socket path named when it was looked at.
+///
+/// `(device, inode)` only tells two entries apart while both exist. ext4 and
+/// other Linux filesystems give a new file the number of an inode they just
+/// freed, so a socket created after the owner's was unlinked can carry the
+/// owner's number, and a comparison of the numbers calls it the owner's.
+/// Holding the entry open keeps the kernel from freeing the inode, so a path
+/// that shows this number is this inode. The hold lasts as long as the value.
 struct SocketIdentity {
     device: u64,
     inode: u64,
+    #[cfg(target_os = "linux")]
+    _pin: OwnedFd,
 }
 
 fn socket_identity(path: &Path) -> std::io::Result<SocketIdentity> {
     // Compare the pathname entry itself. Following a symlink here would let
     // an attacker or racing process swap only the link while preserving the
     // target inode, defeating the ownership guard.
-    let metadata = std::fs::symlink_metadata(path)?;
-    Ok(SocketIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    #[cfg(target_os = "linux")]
+    {
+        // O_PATH opens any file type, a socket included, without following
+        // a final symlink. The numbers come from the descriptor, not from a
+        // second lookup, so they belong to the inode that is now held.
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let raw_fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `open` returned this descriptor and nothing else owns it.
+        let pin = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let metadata = std::fs::File::from(pin.try_clone()?).metadata()?;
+        Ok(SocketIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            _pin: pin,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok(SocketIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
 }
 
 fn remove_owned_socket(path: &Path, owner: SocketIdentity) -> std::io::Result<bool> {
