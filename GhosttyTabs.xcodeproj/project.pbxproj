@@ -71,6 +71,16 @@
 		DCT00000000000000000001 /* DiagnosticTraceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000002 /* DiagnosticTraceProvider.swift */; };
 		DCT00000000000000000003 /* InputFocusDiagnosticProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000004 /* InputFocusDiagnosticProvider.swift */; };
 		DCT00000000000000000005 /* InputFocusDiagnosticProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000006 /* InputFocusDiagnosticProviderTests.swift */; };
+		DCT00000000000000000011 /* DiagnosticSessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000012 /* DiagnosticSessionRecorder.swift */; };
+		DCT00000000000000000013 /* SampledDiagnosticProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000014 /* SampledDiagnosticProvider.swift */; };
+		DCT00000000000000000015 /* RelayConnectionDiagnosticProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000016 /* RelayConnectionDiagnosticProvider.swift */; };
+		DCT00000000000000000017 /* SurfaceRenderDiagnosticProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000018 /* SurfaceRenderDiagnosticProvider.swift */; };
+		DCT00000000000000000019 /* ProcessResourceDiagnosticProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000020 /* ProcessResourceDiagnosticProvider.swift */; };
+		DCT00000000000000000021 /* DiagnosticSessionRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000022 /* DiagnosticSessionRecorderTests.swift */; };
+		DCT00000000000000000023 /* SampledDiagnosticProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000024 /* SampledDiagnosticProviderTests.swift */; };
+		DCT00000000000000000025 /* RelayConnectionDiagnosticProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000026 /* RelayConnectionDiagnosticProviderTests.swift */; };
+		DCT00000000000000000027 /* SurfaceRenderDiagnosticProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000028 /* SurfaceRenderDiagnosticProviderTests.swift */; };
+		DCT00000000000000000029 /* ProcessResourceDiagnosticProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCT00000000000000000030 /* ProcessResourceDiagnosticProviderTests.swift */; };
 		A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000038 /* RemotePasteTransfer.swift */; };
 		A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000006 /* WorkspaceRetrievalStore.swift */; };
 		A15100000000000000000003 /* WorkspaceRetrievalViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000007 /* WorkspaceRetrievalViews.swift */; };
@@ -510,6 +520,16 @@
 			DCT00000000000000000002 /* DiagnosticTraceProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticTraceProvider.swift; sourceTree = "<group>"; };
 			DCT00000000000000000004 /* InputFocusDiagnosticProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFocusDiagnosticProvider.swift; sourceTree = "<group>"; };
 			DCT00000000000000000006 /* InputFocusDiagnosticProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFocusDiagnosticProviderTests.swift; sourceTree = "<group>"; };
+			DCT00000000000000000012 /* DiagnosticSessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticSessionRecorder.swift; sourceTree = "<group>"; };
+			DCT00000000000000000014 /* SampledDiagnosticProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampledDiagnosticProvider.swift; sourceTree = "<group>"; };
+			DCT00000000000000000016 /* RelayConnectionDiagnosticProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnectionDiagnosticProvider.swift; sourceTree = "<group>"; };
+			DCT00000000000000000018 /* SurfaceRenderDiagnosticProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceRenderDiagnosticProvider.swift; sourceTree = "<group>"; };
+			DCT00000000000000000020 /* ProcessResourceDiagnosticProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessResourceDiagnosticProvider.swift; sourceTree = "<group>"; };
+			DCT00000000000000000022 /* DiagnosticSessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticSessionRecorderTests.swift; sourceTree = "<group>"; };
+			DCT00000000000000000024 /* SampledDiagnosticProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampledDiagnosticProviderTests.swift; sourceTree = "<group>"; };
+			DCT00000000000000000026 /* RelayConnectionDiagnosticProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnectionDiagnosticProviderTests.swift; sourceTree = "<group>"; };
+			DCT00000000000000000028 /* SurfaceRenderDiagnosticProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceRenderDiagnosticProviderTests.swift; sourceTree = "<group>"; };
+			DCT00000000000000000030 /* ProcessResourceDiagnosticProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessResourceDiagnosticProviderTests.swift; sourceTree = "<group>"; };
 			A15100000000000000000038 /* RemotePasteTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTransfer.swift; sourceTree = "<group>"; };
 			A15100000000000000000006 /* WorkspaceRetrievalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalStore.swift; sourceTree = "<group>"; };
 			A15100000000000000000007 /* WorkspaceRetrievalViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalViews.swift; sourceTree = "<group>"; };
@@ -983,6 +1003,11 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A15200000000000000000102 /* IMETrace.swift */,
 					DCT00000000000000000002 /* DiagnosticTraceProvider.swift */,
 					DCT00000000000000000004 /* InputFocusDiagnosticProvider.swift */,
+					DCT00000000000000000012 /* DiagnosticSessionRecorder.swift */,
+					DCT00000000000000000014 /* SampledDiagnosticProvider.swift */,
+					DCT00000000000000000016 /* RelayConnectionDiagnosticProvider.swift */,
+					DCT00000000000000000018 /* SurfaceRenderDiagnosticProvider.swift */,
+					DCT00000000000000000020 /* ProcessResourceDiagnosticProvider.swift */,
 					A15100000000000000000038 /* RemotePasteTransfer.swift */,
 					A15100000000000000000006 /* WorkspaceRetrievalStore.swift */,
 					A15100000000000000000007 /* WorkspaceRetrievalViews.swift */,
@@ -1320,6 +1345,11 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A15100000000000000000044 /* InputInjectionLogTests.swift */,
 				A15200000000000000000104 /* IMETraceTests.swift */,
 				DCT00000000000000000006 /* InputFocusDiagnosticProviderTests.swift */,
+				DCT00000000000000000022 /* DiagnosticSessionRecorderTests.swift */,
+				DCT00000000000000000024 /* SampledDiagnosticProviderTests.swift */,
+				DCT00000000000000000026 /* RelayConnectionDiagnosticProviderTests.swift */,
+				DCT00000000000000000028 /* SurfaceRenderDiagnosticProviderTests.swift */,
+				DCT00000000000000000030 /* ProcessResourceDiagnosticProviderTests.swift */,
 				A15100000000000000000048 /* FileHandleRaisingAPISourceTests.swift */,
 				FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */,
 				FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */,
@@ -1531,6 +1561,11 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A15200000000000000000101 /* IMETrace.swift in Sources */,
 					DCT00000000000000000001 /* DiagnosticTraceProvider.swift in Sources */,
 					DCT00000000000000000003 /* InputFocusDiagnosticProvider.swift in Sources */,
+					DCT00000000000000000011 /* DiagnosticSessionRecorder.swift in Sources */,
+					DCT00000000000000000013 /* SampledDiagnosticProvider.swift in Sources */,
+					DCT00000000000000000015 /* RelayConnectionDiagnosticProvider.swift in Sources */,
+					DCT00000000000000000017 /* SurfaceRenderDiagnosticProvider.swift in Sources */,
+					DCT00000000000000000019 /* ProcessResourceDiagnosticProvider.swift in Sources */,
 					A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */,
 					A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */,
 					A15100000000000000000003 /* WorkspaceRetrievalViews.swift in Sources */,
@@ -1840,6 +1875,11 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A15100000000000000000043 /* InputInjectionLogTests.swift in Sources */,
 				A15200000000000000000103 /* IMETraceTests.swift in Sources */,
 				DCT00000000000000000005 /* InputFocusDiagnosticProviderTests.swift in Sources */,
+				DCT00000000000000000021 /* DiagnosticSessionRecorderTests.swift in Sources */,
+				DCT00000000000000000023 /* SampledDiagnosticProviderTests.swift in Sources */,
+				DCT00000000000000000025 /* RelayConnectionDiagnosticProviderTests.swift in Sources */,
+				DCT00000000000000000027 /* SurfaceRenderDiagnosticProviderTests.swift in Sources */,
+				DCT00000000000000000029 /* ProcessResourceDiagnosticProviderTests.swift in Sources */,
 				DGN00000000000000000005 /* DiagnosticsWindowModelTests.swift in Sources */,
 				A15100000000000000000047 /* FileHandleRaisingAPISourceTests.swift in Sources */,
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */,

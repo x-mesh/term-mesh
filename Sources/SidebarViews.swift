@@ -3907,10 +3907,15 @@ struct RemoteWorkspaceRowView: View {
         HStack(spacing: 3) {
             Image(systemName: mirrorStatusIcon)
                 .font(.system(size: 8.5, weight: .semibold))
+            // Not fixedSize: "다른 창 · <window title>" can be wider than the
+            // sidebar, and an unshrinkable row widens the whole sidebar
+            // scroll content past the card's trailing edge. Left flexible, the
+            // row's HStack gives a short state its full width and splits the
+            // rest with the workspace title.
             Text(mirrorActionTitle)
                 .font(.system(size: 9.5, weight: .medium))
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .truncationMode(.tail)
         }
         .foregroundColor(mirrorSecondaryColor(0.9))
     }

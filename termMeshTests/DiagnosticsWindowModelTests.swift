@@ -10,10 +10,22 @@ import XCTest
 @MainActor
 final class DiagnosticsWindowModelTests: XCTestCase {
     @MainActor
-    private func model(snapshot: DiagnosticsSnapshot = DiagnosticsSnapshot()) -> DiagnosticsWindowModel {
+    private func model(
+        snapshot: DiagnosticsSnapshot = DiagnosticsSnapshot(),
+        sampledProviders: [SampledDiagnosticProvider] = []
+    ) -> DiagnosticsWindowModel {
         DiagnosticsWindowModel(
             center: DiagnosticCenter(snapshotProvider: { _ in snapshot }, captureStore: nil),
-            inputFocusProvider: InputFocusDiagnosticProvider(duration: 0)
+            inputFocusProvider: InputFocusDiagnosticProvider(duration: 0),
+            sampledProviders: sampledProviders
+        )
+    }
+
+    private func sampledProvider(id: String, implemented: Bool, directory: URL) -> SampledDiagnosticProvider {
+        SampledDiagnosticProvider(
+            id: id, title: "Title \(id)", symptom: "Symptom \(id)", isImplemented: implemented,
+            recorder: DiagnosticSessionRecorder(id: id, directory: directory),
+            sampler: EmptyDiagnosticSampler()
         )
     }
 
@@ -142,11 +154,50 @@ final class DiagnosticsWindowModelTests: XCTestCase {
         XCTAssertTrue(model.center.evidence.contains { $0.state == .unknown })
     }
 
-    func testOnlyInputFocusProviderIsAvailable() {
-        let model = model()
+    func testProviderAvailabilityFollowsImplementation() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("term-mesh-diag-model-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = model(sampledProviders: [
+            sampledProvider(id: "done", implemented: true, directory: directory),
+            sampledProvider(id: "todo", implemented: false, directory: directory),
+        ])
         XCTAssertTrue(model.providerIsAvailable("input-focus"))
+        XCTAssertTrue(model.providerIsAvailable("done"))
+        XCTAssertFalse(model.providerIsAvailable("todo"))
         XCTAssertFalse(model.providerIsAvailable("relay"))
-        XCTAssertEqual(model.providerUnavailableReason("render"), "This provider is not available in this build.")
+        XCTAssertNil(model.providerUnavailableReason("done"))
+        XCTAssertEqual(model.providerUnavailableReason("todo"), "Title todo is not implemented yet.")
+        XCTAssertEqual(model.providerUnavailableReason("relay"), "This provider does not exist.")
+
+        model.start(id: "todo")
+        XCTAssertEqual(model.sampledProvider("todo")?.status.state, .stopped)
+        model.start(id: "done")
+        XCTAssertEqual(model.sampledProvider("done")?.status.state, .recording)
+        model.stop(id: "done")
+        XCTAssertEqual(model.sampledProvider("done")?.status.state, .stopped)
+    }
+
+    func testSampledExportFailureIsReported() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("term-mesh-diag-model-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = model(sampledProviders: [sampledProvider(id: "done", implemented: true, directory: directory)])
+        let destination = directory.appendingPathComponent("missing-dir/export.log")
+        XCTAssertFalse(model.export(id: "done", to: destination))
+        XCTAssertNotNil(model.lastExportError)
+        XCTAssertFalse(model.export(id: "unknown", to: destination))
+    }
+
+    func testDebugSnapshotListsEveryProvider() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("term-mesh-diag-model-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = model(sampledProviders: [sampledProvider(id: "todo", implemented: false, directory: directory)])
+        let providers = model.debugSnapshot(window: nil)["providers"] as? [[String: Any]]
+        XCTAssertEqual(providers?.compactMap { $0["id"] as? String }, ["input-focus", "todo"])
+        XCTAssertEqual(providers?.compactMap { $0["implemented"] as? Bool }, [true, false])
+        XCTAssertEqual(providers?.last?["state"] as? String, "stopped")
     }
 
     func testDebugSnapshotExposesSectionProviderUnknownAndMinimumFrameContract() {

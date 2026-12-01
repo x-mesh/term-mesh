@@ -53,7 +53,7 @@ struct DiagnosticsWindowView: View {
                     HStack(spacing: 9) {
                         Image(systemName: icon(for: section))
                             .frame(width: 17)
-                        Text(section.title)
+                        Text(LocalizedStringKey(section.title))
                         Spacer()
                     }
                     .padding(.horizontal, 10)
@@ -111,9 +111,9 @@ private struct OverviewDiagnosticsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 sectionTitle("What we found", subtitle: "The app only states a problem when its current evidence supports it.")
                 HStack(spacing: 10) {
-                    statusCard("Status", model.overviewState, model.hasFindings ? .orange : .secondary)
-                    statusCard("Problems", "\(model.center.signatures.count)", model.hasFindings ? .red : .green)
-                    statusCard("Unknown", "\(model.center.evidence.filter { $0.state == .unknown }.count)", .secondary)
+                    statusCard("Status", Text(LocalizedStringKey(model.overviewState)), model.hasFindings ? .orange : .secondary)
+                    statusCard("Problems", Text(verbatim: "\(model.center.signatures.count)"), model.hasFindings ? .red : .green)
+                    statusCard("Unknown", Text(verbatim: "\(model.center.evidence.filter { $0.state == .unknown }.count)"), .secondary)
                 }
                 if model.center.signatures.isEmpty {
                     infoCard(title: model.center.evidence.contains(where: { $0.state == .unknown }) ? "More evidence is needed" : "No known problem found", detail: model.center.evidence.contains(where: { $0.state == .unknown }) ? "Some checks have no live source yet. Inspect the evidence below before drawing a conclusion." : "The current app and daemon state does not match a known failure shape.")
@@ -165,24 +165,24 @@ private struct OverviewDiagnosticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.25)))
     }
 
-    private func sectionTitle(_ title: String, subtitle: String) -> some View {
+    private func sectionTitle(_ title: LocalizedStringKey, subtitle: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: 17, weight: .semibold, design: .rounded))
             Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 
-    private func statusCard(_ title: String, _ value: String, _ color: Color) -> some View {
+    private func statusCard(_ title: LocalizedStringKey, _ value: Text, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 18, weight: .semibold, design: .rounded)).foregroundStyle(color)
+            value.font(.system(size: 18, weight: .semibold, design: .rounded)).foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private func infoCard(title: String, detail: String) -> some View {
+    private func infoCard(title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.system(size: 14, weight: .medium))
             Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -206,12 +206,20 @@ private struct EvidenceRow: View {
                 Text(evidence.detail).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(evidence.state.rawValue.capitalized)
+            Text(stateLabel)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(color)
         }
         .padding(.vertical, 7)
         .accessibilityIdentifier("diagnostics.evidence.\(evidence.id)")
+    }
+
+    private var stateLabel: LocalizedStringKey {
+        switch evidence.state {
+        case .observed: "Observed"
+        case .problem: "Problem"
+        case .unknown: "Unknown"
+        }
     }
 
     private var icon: String {
@@ -241,9 +249,9 @@ private struct LiveDiagnosticsView: View {
                 Text("A rolling view of existing activity, daemon logs, and detected problems. No new remote measurement starts here.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
-                    metric("Relay panes", value: "\(model.center.liveSummary.liveRelayCount)/\(model.center.liveSummary.relayPaneCount) live", color: .green)
-                    metric("Delivered", value: bytes(model.center.liveSummary.relayBytesDelivered), color: .cyan)
-                    metric("Dropped", value: bytes(model.center.liveSummary.relayBytesDropped), color: model.center.liveSummary.relayBytesDropped > 0 ? .red : .green)
+                    metric("Relay panes", value: Text("\(model.center.liveSummary.liveRelayCount)/\(model.center.liveSummary.relayPaneCount) live"), color: .green)
+                    metric("Delivered", value: Text(verbatim: bytes(model.center.liveSummary.relayBytesDelivered)), color: .cyan)
+                    metric("Dropped", value: Text(verbatim: bytes(model.center.liveSummary.relayBytesDropped)), color: model.center.liveSummary.relayBytesDropped > 0 ? .red : .green)
                     metric("Output p95", value: latency(model.center.liveSummary.outputP95Ms), color: .purple)
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -271,27 +279,27 @@ private struct LiveDiagnosticsView: View {
         ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
     }
 
-    private func latency(_ value: Double?) -> String {
-        value.map { String(format: "%.1f ms", $0) } ?? "Unavailable"
+    private func latency(_ value: Double?) -> Text {
+        value.map { Text(verbatim: String(format: "%.1f ms", $0)) } ?? Text("Unavailable")
     }
 
-    private func metric(_ title: String, value: String, color: Color) -> some View {
+    private func metric(_ title: LocalizedStringKey, value: Text, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 6, height: 6)
                 Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            Text(value).font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+            value.font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private func logCard(title: String, value: String?) -> some View {
+    private func logCard(title: LocalizedStringKey, value: String?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.system(size: 12, weight: .medium))
-            Text(value ?? "Unavailable")
+            (value.map { Text(verbatim: $0) } ?? Text("Unavailable"))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(value == nil ? .secondary : .primary)
                 .lineLimit(3)
@@ -347,7 +355,7 @@ private struct DiagnosticsTimeline: View {
         .accessibilityIdentifier("diagnostics.live.timeline")
     }
 
-    private func legend(_ title: String, _ color: Color) -> some View {
+    private func legend(_ title: LocalizedStringKey, _ color: Color) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
@@ -522,7 +530,7 @@ private struct TopologyCompactOutline: View {
                             .frame(width: 10, height: 12)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(disclosure.wrappedValue ? "Collapse \(row.title)" : "Expand \(row.title)")
+                    .accessibilityLabel(disclosure.wrappedValue ? Text("Collapse \(row.title)") : Text("Expand \(row.title)"))
                 } else if reservesDisclosureSpace {
                     Color.clear.frame(width: 10, height: 12)
                 }
@@ -563,7 +571,7 @@ private struct TopologyCompactOutline: View {
         }
     }
 
-    private func stateLabel(_ row: DiagnosticsTopologyRow) -> String {
+    private func stateLabel(_ row: DiagnosticsTopologyRow) -> LocalizedStringKey {
         if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
             return "LIVE RELAY"
         }
@@ -689,7 +697,7 @@ private struct TopologyGraph: View {
         }
     }
 
-    private func stateLabel(_ row: DiagnosticsTopologyRow) -> String {
+    private func stateLabel(_ row: DiagnosticsTopologyRow) -> LocalizedStringKey {
         if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
             return "LIVE RELAY"
         }
@@ -708,7 +716,7 @@ private struct HistoryDiagnosticsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(DiagnosticsWindowController.Section.history.title)
+                Text(LocalizedStringKey(DiagnosticsWindowController.Section.history.title))
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                 Text("Checkpoints and incoming changes of the workspace selected in the main window.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -728,6 +736,97 @@ private struct HistoryDiagnosticsView: View {
     }
 }
 
+private func diagnosticTraceStateLabel(_ state: DiagnosticTraceState) -> LocalizedStringKey {
+    switch state {
+    case .recording: "Recording"
+    case .stopped: "Stopped"
+    case .full: "Full"
+    case .failed: "Failed"
+    }
+}
+
+private func diagnosticTimeLimitText(minutes: Int) -> Text {
+    Text("\(minutes) minutes")
+}
+
+/// Controls for one sampled provider, shaped like the Input & Focus card.
+private struct SampledProviderCard: View {
+    @ObservedObject var model: DiagnosticsWindowModel
+    @ObservedObject var provider: SampledDiagnosticProvider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(LocalizedStringKey(provider.symptom)).font(.system(size: 14, weight: .medium))
+                    Text(LocalizedStringKey(provider.title)).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(diagnosticTraceStateLabel(provider.status.state))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(provider.isRecording ? .red : .secondary)
+            }
+            HStack(spacing: 8) {
+                if provider.isRecording {
+                    Button("Stop") { model.stop(id: provider.id) }
+                        .accessibilityIdentifier("diagnostics.\(provider.id).stop")
+                } else {
+                    Button("Start") { model.start(id: provider.id) }
+                        .accessibilityIdentifier("diagnostics.\(provider.id).start")
+                }
+                Button("Preview") { _ = model.preview(id: provider.id) }
+                    .disabled(provider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).preview")
+                Button("Export…") { export() }
+                    .disabled(provider.status.eventCount == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).export")
+                Button("Delete Trace") { _ = model.delete(id: provider.id) }
+                    .disabled(provider.status.eventCount == 0 && provider.status.bytesWritten == 0)
+                    .accessibilityIdentifier("diagnostics.\(provider.id).delete")
+            }
+            HStack(spacing: 16) {
+                stat("Events", value: String(provider.status.eventCount))
+                stat("Bytes", value: ByteCountFormatter.string(
+                    fromByteCount: Int64(provider.status.bytesWritten), countStyle: .file
+                ))
+                stat("Time limit", value: diagnosticTimeLimitText(minutes: Int(provider.duration / 60)))
+            }
+            if !provider.preview.isEmpty {
+                Text(provider.preview)
+                    .font(.system(size: 10, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityIdentifier("diagnostics.\(provider.id).preview-text")
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func stat(_ title: LocalizedStringKey, value: String) -> some View {
+        stat(title, value: Text(verbatim: value))
+    }
+
+    private func stat(_ title: LocalizedStringKey, value: Text) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            value.font(.system(size: 11, weight: .medium).monospacedDigit())
+        }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "term-mesh-\(provider.id)-trace.log"
+        let id = provider.id
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in _ = model.export(id: id, to: url) }
+        }
+    }
+}
+
 private struct InvestigateDiagnosticsView: View {
     @ObservedObject var model: DiagnosticsWindowModel
 
@@ -735,12 +834,19 @@ private struct InvestigateDiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Investigate").font(.system(size: 22, weight: .semibold, design: .rounded))
-                Text("Choose the symptom you want to reproduce. The first provider records only redacted input and focus shapes.")
+                Text("Choose the symptom you want to reproduce. Traces keep shapes and counts only, never typed text, paths, or host names.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 inputFocusCard
-                unavailableCard(title: "Remote pane stops updating", detail: "Relay Connection is not available in this build.")
-                unavailableCard(title: "Blank pane or render stall", detail: "Surface & Render is not available in this build.")
-                unavailableCard(title: "Resource usage grows", detail: "Process & Resource is not available in this build.")
+                ForEach(model.sampledProviders, id: \.id) { provider in
+                    if provider.isImplemented {
+                        SampledProviderCard(model: model, provider: provider)
+                    } else {
+                        unavailableCard(
+                            title: LocalizedStringKey(provider.symptom),
+                            detail: "\(Text(LocalizedStringKey(provider.title))) is not implemented yet."
+                        )
+                    }
+                }
             }
             .padding(22)
         }
@@ -757,7 +863,7 @@ private struct InvestigateDiagnosticsView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(model.inputFocusProvider.status.state.rawValue.capitalized)
+                Text(diagnosticTraceStateLabel(model.inputFocusProvider.status.state))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(model.recording ? .red : .secondary)
             }
@@ -775,14 +881,14 @@ private struct InvestigateDiagnosticsView: View {
                 Button("Export…") { exportInputFocus() }
                     .disabled(model.inputFocusProvider.status.eventCount == 0)
                     .accessibilityIdentifier("diagnostics.input-focus.export")
-                Button("Delete") { _ = model.deleteInputFocus() }
+                Button("Delete Trace") { _ = model.deleteInputFocus() }
                     .disabled(model.inputFocusProvider.status.eventCount == 0)
                     .accessibilityIdentifier("diagnostics.input-focus.delete")
             }
             HStack(spacing: 16) {
                 label("Events", value: model.inputFocusEventCountText)
                 label("Bytes", value: model.inputFocusBytesText)
-                label("Time limit", value: "10 minutes")
+                label("Time limit", value: diagnosticTimeLimitText(minutes: 10))
                 if model.inputFocusProvider.status.externalRecording {
                     Label("External source active", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 10)).foregroundStyle(.orange)
@@ -803,14 +909,18 @@ private struct InvestigateDiagnosticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.25)))
     }
 
-    private func label(_ title: String, value: String) -> some View {
+    private func label(_ title: LocalizedStringKey, value: String) -> some View {
+        label(title, value: Text(verbatim: value))
+    }
+
+    private func label(_ title: LocalizedStringKey, value: Text) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 11, weight: .medium).monospacedDigit())
+            value.font(.system(size: 11, weight: .medium).monospacedDigit())
         }
     }
 
-    private func unavailableCard(title: String, detail: String) -> some View {
+    private func unavailableCard(title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.slash").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
