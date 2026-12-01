@@ -12,10 +12,14 @@ All notable changes to term-mesh are documented here.
 
 - The daemon's screen model for peer PTY surfaces now runs on libghostty-vt, the engine the Mac client renders with, instead of the `vt100` crate. A client that attaches or recovers from dropped output gets a snapshot that also carries the scroll region, custom tab stops and the mouse modes `vt100` did not track. Set `TERMMESH_PEER_SCREEN_ENGINE=vt100` and restart the daemon to go back to the previous engine; the daemon refuses to start on any other value.
 - An idle surface holds less memory: its scrollback is compressed once it has had no output for 250 ms. In a test with 8 surfaces that had each printed 20,000 lines, the daemon held 39.7 MB against 92.0 MB with `vt100`.
+- The daemon spends less CPU on a burst of output. In a test where 4 surfaces each printed 150,000 lines at once, it used 1.1 s of CPU against 2.5 s with `vt100`.
 
 ### Fixed
 
 - A snapshot sent to a viewer that was left on the alternate screen, or in origin mode with a scroll region set, now brings that viewer back to the full primary screen. Before, stale rows could stay above the repainted area.
+- On a Linux host, a pane's shell no longer inherits the PTY of another pane that opened at the same moment. A shell that inherited one kept that PTY allocated after its pane closed, until the shell exited.
+- On a Linux host, a daemon that shuts down no longer risks removing a control socket that another daemon has since created at the same path. Linux reuses inode numbers, so the old daemon could take the new socket for its own.
+- On Linux, `tm-agent gc` no longer risks taking a worktree directory that was deleted and created again after planning for the one it planned to remove. It now compares the directory's creation time as well as its inode number.
 
 ## [0.300.0] - 2026-12-01
 

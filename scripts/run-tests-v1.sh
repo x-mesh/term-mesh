@@ -51,6 +51,8 @@ DAEMON_LOG_PATH="/tmp/term-meshd-v1-e2e.log"
 echo "== build =="
 ./scripts/generate-build-info.sh
 command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found" >&2; exit 1; }
+# term-meshd links the prebuilt libghostty-vt; cargo stops without it.
+./scripts/fetch-libghostty-vt.sh >/dev/null
 (cd daemon && cargo build --release)
 # Work around stale explicit-module cache artifacts (notably Sentry headers) that can
 # intermittently break incremental VM builds with "file ... has been modified since the

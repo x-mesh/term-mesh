@@ -19,7 +19,7 @@ decision this design consumes), [peer-federation.md](./peer-federation.md),
    모바일 listener다. Claude Code와 Codex는 같은 스킬 파일 쌍을 쓴다.
 3. 새 원격 프로토콜을 만들지 않는다. app socket의 `team.read` / `team.leader.send`
    / `surface.read_text` / `surface.send_text` / `surface.send_key`와 daemon의
-   per-surface vt100 screen을 재사용한다.
+   per-surface 화면 모델(기본 libghostty-vt, `TERMMESH_PEER_SCREEN_ENGINE=vt100`이면 vt100)을 재사용한다.
 4. listener는 term-meshd 안의 별도 loopback HTTP(기본 `127.0.0.1:9877`)이며 기존
    dashboard(`:9876`)와 Router를 공유하지 않는다. non-loopback bind는 없다.
 5. 외부 노출과 사용자 신원은 Tailscale Serve가 맡는다. 인증 모드 기본값은
@@ -66,7 +66,7 @@ decision this design consumes), [peer-federation.md](./peer-federation.md),
 | daemon surface env: `TERMMESH_SURFACE_ID`(hex), `CMUX_SURFACE_ID`, `TERMMESH_SOCKET`(그 host의 daemon control socket). 내부 identity는 마지막에 덧붙어 client env로 위조 불가 | `daemon/term-meshd/src/peer/surface.rs:2336` `identity_environment`, 적용 `:938`(PTY), `:1176`(agent), precedence 테스트 `:3660` | 원격 pane 자기 식별 |
 | daemon socket 경로: `default_socket_path()`가 `TERMMESH_DAEMON_UNIX_PATH`를 존중해 bind | `daemon/term-meshd/src/socket.rs:1116`, `main.rs:455` | 주입값과 실제 경로 일치 |
 | `tm-agent`의 daemon socket 해석 순서 `detect_watch_socket` | `daemon/term-mesh-cli/src/tm_agent.rs:12342` | `tm-agent remote`가 재사용 |
-| per-surface `vt100::Parser`, GridSnapshot = `contents_formatted()` | `daemon/term-meshd/src/peer/surface.rs:371`, `:410`, `:1870` | headless surface 화면 텍스트(`contents()`) |
+| per-surface `ScreenModel`(기본 libghostty-vt, 선택 시 `vt100::Parser`), GridSnapshot = `ScreenModel::snapshot()` | `daemon/term-meshd/src/peer/surface.rs` `ScreenModel` | headless surface 화면 텍스트(`PtySurface::screen_text()`) |
 | 키 이름→바이트 표 `key_bytes()` (테스트 포함) | `daemon/term-mesh-cli/src/peer.rs:2092` | 키 allowlist 바이트 |
 | `ghostty_surface_render_grid_json_v2` (cmux fork, "mobile mirrors"용): active area + scrollback N행을 `styles`/`row_spans`/`scrollback_spans`/`cursor`가 든 JSON 프레임으로 export | `ghostty/include/ghostty.h:1437`, `ghostty/src/apprt/embedded.zig` `buildRenderGridJson` | 앱 RPC `surface.read_screen_grid` → 색·dim·반전·정확한 커서가 있는 화면 |
 | daemon RPC 이름 규칙 `watch.on/off/status`, HTTP→app socket proxy `rpc_team_socket` | `daemon/term-meshd/src/socket.rs`, `http.rs` | `remote.*` RPC, listener proxy |
@@ -85,7 +85,7 @@ term-meshd mobile listener  127.0.0.1:9877
   │  exposure registry: surface_id → {kind, team, keys, owner, expires}
   ├─ GUI surface ────── app Unix socket ──┬─ kind=leader: team.read / team.leader.send / surface.send_key
   │                                       └─ kind=pane:   surface.read_text / send_text / send_key
-  ├─ daemon surface ─── in-process ──────── vt100 contents() / Input
+  ├─ daemon surface ─── in-process ──────── screen_text() / Input
   └─ peer host (Phase 3) ── 기존 SSH forward ── 원격 term-meshd의 같은 listener
 ```
 
@@ -241,7 +241,7 @@ composer는 한 줄로 시작한다. 입력창은 1행에서 시작해 최대 12
 |---|---|---|---|---|
 | GUI 리더 pane (relay 리더의 mirror pane 포함) | `team.read leader` | `team.leader.send` (durable, 202) | `surface.send_key` | 1 |
 | GUI 일반 pane (단독 세션, 워커) | `surface.read_text` | `surface.send_text` | `surface.send_key` | 1 |
-| daemon surface (headless, 로컬) | vt100 `contents()` | `Input` | `Input` (allowlist 바이트) | 3 |
+| daemon surface (headless, 로컬) | `screen_text()` | `Input` | `Input` (allowlist 바이트) | 3 |
 | native agent surface (NDJSON) | transcript 텍스트 (`team.read` native 경로와 동일) | `Input.keys` | 해당 없음 | 1 |
 | peer host surface (로컬 mirror 없음) | 원격 host의 같은 listener | 같음 | 같음 | 3 |
 
@@ -524,7 +524,7 @@ tailscale serve reset                 # Serve 설정 전체 제거 (이 Mac은 m
 ### Phase 3 — relay
 
 §8 권장 경로: 원격 listener, 두 번째 SSH forward, `peer.host.list` 포트 노출,
-local daemon headless surface 경로(vt100 `contents()` + `Input`)와 `key_bytes()`의
+local daemon headless surface 경로(`screen_text()` + `Input`)와 `key_bytes()`의
 `peer-proto` 이동,
 Mac proxy route, peer E2E(`tests_v2/peer_client.py` 기반, `scripts/peer-ssh-demo.sh`
 처럼 localhost SSH로 재현).
@@ -557,7 +557,7 @@ Mac proxy route, peer E2E(`tests_v2/peer_client.py` 기반, `scripts/peer-ssh-de
 | 대상 단위 | team leader | surface(pane). 리더는 그중 한 종류 |
 | 켜는 방법 | 설정에서 listener 기동 | `/rc on` 스킬 → `tm-agent remote` → registry |
 | 쓰기 | `team.leader.send`만 | + `surface.send_text` + 키 allowlist |
-| 읽기 | `team.read leader` | + `surface.read_text` + daemon vt100 `contents()` |
+| 읽기 | `team.read leader` | + `surface.read_text` + daemon `screen_text()` |
 | relay | 미정 | Phase 1은 mirror pane, Phase 3은 SSH forward proxy |
 | 인증 | Tailscale 전제 | `tailscale`(기본) / `loopback`(개발) 모드 분리 |
 | 테스트 | tailnet 실기기 포함 | Phase 1은 localhost만 |

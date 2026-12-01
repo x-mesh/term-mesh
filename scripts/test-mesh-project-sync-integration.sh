@@ -207,17 +207,25 @@ project_sync_cli_smoke() (
         "$REPO_ROOT/daemon/target/debug/tm-agent" gc status "$project_id" >/dev/null
 )
 
+# term-meshd links the prebuilt libghostty-vt; each cargo gate below needs it.
+fetch_libghostty_vt() {
+    "$REPO_ROOT/scripts/fetch-libghostty-vt.sh" >/dev/null
+}
+
 cargo_workspace_tests() (
+    fetch_libghostty_vt
     cd "$REPO_ROOT/daemon"
     cargo test --workspace -- --test-threads=1
 )
 
 cargo_debug_build() (
+    fetch_libghostty_vt
     cd "$REPO_ROOT/daemon"
     cargo build -p term-meshd -p term-mesh-cli
 )
 
 cargo_release_daemon_build() (
+    fetch_libghostty_vt
     cd "$REPO_ROOT/daemon"
     cargo build --release -p term-meshd
 )
