@@ -51,9 +51,11 @@ jobs:
           - arch: x86_64
             runner: ubuntu-22.04
             rust_target: x86_64-unknown-linux-gnu
+            vt_target: x86_64-linux-gnu.2.17
           - arch: aarch64
             runner: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
+            vt_target: aarch64-linux-gnu.2.17
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -79,6 +81,16 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: daemon -> target
+
+      # term-meshd links libghostty-vt statically. It comes from the release
+      # asset libghostty-vt-prebuild.yml published for the pinned ghostty SHA,
+      # so this job needs neither the ghostty submodule nor zig 0.17. A missing
+      # asset or a checksum mismatch fails the release here.
+      - name: fetch prebuilt libghostty-vt
+        run: |
+          set -euo pipefail
+          prefix="$(./scripts/fetch-libghostty-vt.sh --target '${{ matrix.vt_target }}')"
+          echo "GHOSTTY_VT_LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
 
       - name: build term-meshd + tm-agent (release, glibc 2.17 floor)
         working-directory: daemon

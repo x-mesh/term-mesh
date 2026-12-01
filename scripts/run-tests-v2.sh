@@ -117,6 +117,14 @@ E2E_DAEMON_PID=""
 E2E_APP_PID_FILE="${TMPDIR:-/tmp}/term-mesh-e2e-app-${E2E_RUN_ID}.pid"
 REMOTE_FIXTURE_SSH_TARGET=""
 REMOTE_FIXTURE_ROOT=""
+# The local daemon inherits TERMMESH_PEER_SCREEN_ENGINE from this script. The
+# fixture daemon starts over ssh with its own environment, so it is handed the
+# same value; empty selects the daemon's default engine.
+REMOTE_FIXTURE_SCREEN_ENGINE="${TERMMESH_PEER_SCREEN_ENGINE:-}"
+case "$REMOTE_FIXTURE_SCREEN_ENGINE" in
+  ""|vt100|ghostty) ;;
+  *) echo "ERROR: TERMMESH_PEER_SCREEN_ENGINE must be vt100 or ghostty" >&2; exit 1 ;;
+esac
 # Where the peer's agent CLI symlink pointed before this run, when it resolved.
 REMOTE_AGENT_CLI_BACKUP=""
 REMOTE_AGENT_CLI_PRESENT=0
@@ -235,6 +243,10 @@ PY
       "tar -xf - -C '$remote_dir' && cd '$remote_dir' && git init -q && \
        git add -A && git -c user.name=term-mesh-e2e -c user.email=e2e@invalid \
        commit -qm candidate"
+  # term-meshd links libghostty-vt. The fixture is a submodule-less archive,
+  # so the script takes the SHA from daemon/ghostty-vt/GHOSTTY_SHA.
+  ssh "$REMOTE_FIXTURE_SSH_TARGET" \
+    "cd '$REMOTE_FIXTURE_ROOT/src' && ./scripts/fetch-libghostty-vt.sh >/dev/null"
   ssh "$REMOTE_FIXTURE_SSH_TARGET" \
     "cd '$REMOTE_FIXTURE_ROOT/src/daemon' && \
      PATH=\"\$HOME/.cargo/bin:\$HOME/.local/bin:/opt/homebrew/opt/rust/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" \
@@ -253,6 +265,7 @@ PY
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/opt/homebrew/opt/rust/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET='$remote_socket' \
        TERMMESH_DAEMON_UNIX_PATH='$REMOTE_FIXTURE_ROOT/term-meshd.sock' \
+       TERMMESH_PEER_SCREEN_ENGINE='$REMOTE_FIXTURE_SCREEN_ENGINE' \
        nohup /tmp/term-mesh-release-relay-target/release/term-meshd \
        >'$REMOTE_FIXTURE_ROOT/daemon.log' 2>&1 & echo \$! >'$REMOTE_FIXTURE_ROOT/pid'"
   for _ in {1..120}; do
@@ -266,6 +279,11 @@ PY
     ssh "$REMOTE_FIXTURE_SSH_TARGET" "tail -100 '$REMOTE_FIXTURE_ROOT/daemon.log'" >&2 || true
     exit 1
   fi
+  # The fixture root is removed at cleanup, so its daemon log is the only
+  # record of which engine the staged daemon ran. Copy that line here.
+  echo "remote fixture $(ssh "$REMOTE_FIXTURE_SSH_TARGET" \
+    "grep -m1 -o 'peer screen engine: .*' '$REMOTE_FIXTURE_ROOT/daemon.log'" \
+    || echo 'peer screen engine: not reported')"
   export TERMMESH_E2E_REMOTE_LEADER_HOST="ssh:$REMOTE_FIXTURE_SSH_TARGET"
   export TERMMESH_E2E_REMOTE_LEADER_DIR="$remote_dir"
   export TERMMESH_E2E_REMOTE_FIXTURE_CANDIDATE_SHA="$candidate_sha"
@@ -312,6 +330,7 @@ restart_remote_relay_fixture_for_repair() {
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET=\"\$root/term-meshd-peer.sock\" \
        TERMMESH_DAEMON_UNIX_PATH=\"\$root/term-meshd.sock\" \
+       TERMMESH_PEER_SCREEN_ENGINE='$REMOTE_FIXTURE_SCREEN_ENGINE' \
        nohup /tmp/term-mesh-release-relay-target/release/term-meshd \
        >\"\$root/daemon.log\" 2>&1 & echo \$! >\"\$root/pid\"; \
      for _ in \$(seq 1 120); do [ -S \"\$root/term-meshd-peer.sock\" ] && exit 0; sleep .25; done; \
@@ -325,6 +344,8 @@ preflight_remote_project_fixture
 echo "== build =="
 ./scripts/generate-build-info.sh
 command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found" >&2; exit 1; }
+# term-meshd links the prebuilt libghostty-vt; cargo stops without it.
+./scripts/fetch-libghostty-vt.sh >/dev/null
 (cd daemon && cargo build --release)
 if [ ! -x "$PYTHON" ] \
   || ! grep -q '^home = /usr/bin$' "$PYTHON_VENV/pyvenv.cfg" 2>/dev/null; then

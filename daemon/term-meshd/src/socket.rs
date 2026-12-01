@@ -1150,9 +1150,11 @@ fn clear_stale_socket_entry(path: &std::path::Path) -> std::io::Result<()> {
             // includes a compatibility symlink pointing at a live runtime-dir
             // socket; removing that alias and binding a second listener at the
             // same pathname would create a split-brain daemon pair.
-            let observed = SocketIdentity {
-                device: metadata.dev(),
-                inode: metadata.ino(),
+            let observed = match socket_identity(path) {
+                Ok(identity) => identity,
+                // Gone between the two lookups: nothing is left to clear.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
             };
             if probe_connectivity {
                 match probe_existing_socket(path) {
@@ -1313,21 +1315,58 @@ fn connect_unix_socket_with_timeout(path: &Path, timeout: Duration) -> std::io::
     }
 }
 
-#[derive(Clone, Copy)]
+/// The pathname entry a socket path named when it was looked at.
+///
+/// `(device, inode)` only tells two entries apart while both exist. ext4 and
+/// other Linux filesystems give a new file the number of an inode they just
+/// freed, so a socket created after the owner's was unlinked can carry the
+/// owner's number, and a comparison of the numbers calls it the owner's.
+/// Holding the entry open keeps the kernel from freeing the inode, so a path
+/// that shows this number is this inode. The hold lasts as long as the value.
 struct SocketIdentity {
     device: u64,
     inode: u64,
+    #[cfg(target_os = "linux")]
+    _pin: OwnedFd,
 }
 
 fn socket_identity(path: &Path) -> std::io::Result<SocketIdentity> {
     // Compare the pathname entry itself. Following a symlink here would let
     // an attacker or racing process swap only the link while preserving the
     // target inode, defeating the ownership guard.
-    let metadata = std::fs::symlink_metadata(path)?;
-    Ok(SocketIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    #[cfg(target_os = "linux")]
+    {
+        // O_PATH opens any file type, a socket included, without following
+        // a final symlink. The numbers come from the descriptor, not from a
+        // second lookup, so they belong to the inode that is now held.
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let raw_fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `open` returned this descriptor and nothing else owns it.
+        let pin = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let metadata = std::fs::File::from(pin.try_clone()?).metadata()?;
+        Ok(SocketIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            _pin: pin,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok(SocketIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
 }
 
 fn remove_owned_socket(path: &Path, owner: SocketIdentity) -> std::io::Result<bool> {
@@ -5226,6 +5265,23 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 Err(e) => Err(format!("invalid params: {e}")),
             }
         }
+        // What each PTY surface holds: screen-model memory (and how much of
+        // it is compressed) plus the replay ring. Each surface's locks are
+        // taken one at a time and released before the next surface.
+        "peer.surface_memory" => match crate::peer::layout::PeerHost::active_host() {
+            Some(host) => Ok(serde_json::json!({
+                "surfaces": host
+                    .pty
+                    .list()
+                    .iter()
+                    .filter_map(|surface| surface.memory())
+                    .collect::<Vec<_>>()
+            })),
+            None => Err(
+                "peer host is not running (daemon started without TERMMESH_PEER_SOCKET)"
+                    .to_string(),
+            ),
+        },
         // Operator view of durable Project manifests: every record with its
         // live-surface count and whether its directory still exists.
         "peer.project_presentations.list" => {
@@ -6945,6 +7001,40 @@ mod tests {
         assert!(super::board_recent_rows(&wd_str, 0).is_empty());
     }
 
+    /// Leave the socket file a dead daemon leaves: bound, nothing listening.
+    ///
+    /// A `UnixListener` would listen, and on macOS a child that another test
+    /// starts at that moment, such as `git` in `pair_review_scope_tests`, can
+    /// hold a copy of it after it is dropped. A connect then succeeds and the
+    /// entry looks live. A socket that never listens refuses connections
+    /// whoever holds it.
+    fn leave_socket_without_listener(path: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: sockaddr_un is plain data; all zeroes is a valid value.
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        assert!(bytes.len() < address.sun_path.len(), "socket path too long");
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
+            *slot = *byte as libc::c_char;
+        }
+        // SAFETY: plain socket(2) and bind(2) calls on a descriptor this
+        // function owns and closes.
+        unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+            let bound = libc::bind(
+                fd,
+                (&address as *const libc::sockaddr_un).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(bound, 0, "bind: {error}");
+        }
+    }
+
     /// A `/run/user/<uid>` socket disappears with the session that made it,
     /// leaving `/tmp/term-meshd.sock` pointing at nothing. The daemon must
     /// still be able to bind there.
@@ -6989,8 +7079,7 @@ mod tests {
     fn stale_socket_entry_clears_a_real_socket_and_tolerates_an_absent_path() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("term-meshd.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        drop(listener);
+        leave_socket_without_listener(&socket);
 
         super::clear_stale_socket_entry(&socket).unwrap();
         assert!(std::fs::symlink_metadata(&socket).is_err());
@@ -7027,8 +7116,7 @@ mod tests {
     fn stale_socket_entry_is_removed_after_connection_refusal() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("term-meshd.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        drop(listener);
+        leave_socket_without_listener(&socket);
 
         super::clear_stale_socket_entry(&socket).unwrap();
         assert!(std::fs::symlink_metadata(&socket).is_err());

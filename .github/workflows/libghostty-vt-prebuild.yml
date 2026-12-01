@@ -1,0 +1,169 @@
+name: libghostty-vt-prebuild
+
+# Builds the libghostty-vt static library for every target term-meshd ships
+# on, whenever the ghostty submodule pin changes, and publishes the tarballs
+# as GitHub Release assets keyed by the ghostty SHA. The daemon build links
+# the downloaded library, so the Linux release workflow needs neither the
+# ghostty submodule nor zig 0.17 (it pins zig 0.13.0 for cargo-zigbuild).
+#
+# One macOS runner cross-compiles all targets: zig carries its own libc
+# headers, and the Linux targets pin glibc 2.17 to match the floor that
+# release-linux.yml links against.
+#
+# Trigger logic mirrors ghostty-prebuild.yml:
+#   - push to feat/ branches and main → build once per ghostty SHA
+#   - manual workflow_dispatch → same, for an arbitrary ref
+#
+# Release tag format: `libghostty-vt-prebuilt-<full-sha>` (prerelease). Kept
+# separate from `ghostty-prebuilt-<sha>` so the two workflows never race on
+# one release.
+#
+# Assets:
+#   libghostty-vt-<sha>-<target>.tar.gz   →  <target>/lib/libghostty-vt.a
+#                                            <target>/include/ghostty/...
+#   libghostty-vt-<sha>.sha256            →  `shasum -a 256` lines for the above
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+    paths:
+      - 'ghostty'
+      - '.gitmodules'
+      - '.github/workflows/libghostty-vt-prebuild.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # required to create releases / upload assets
+
+concurrency:
+  group: libghostty-vt-prebuild
+  cancel-in-progress: false
+
+env:
+  # Targets as zig triples. The asset name carries the triple verbatim, so a
+  # change here is a change to what the fetch script asks for.
+  VT_TARGETS: aarch64-macos x86_64-linux-gnu.2.17 aarch64-linux-gnu.2.17
+
+jobs:
+  prebuild:
+    # Same image as ghostty-prebuild.yml so both prebuilds see one toolchain.
+    runs-on: macos-26
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Resolve ghostty SHA
+        id: sha
+        run: |
+          GHOSTTY_SHA="$(git -C ghostty rev-parse HEAD)"
+          echo "sha=$GHOSTTY_SHA" >> "$GITHUB_OUTPUT"
+          echo "Pinned ghostty SHA: $GHOSTTY_SHA"
+
+      # A release that exists is not proof that it is usable: `gh release
+      # create` makes the release first and uploads after, so a cancelled or
+      # failed run leaves the tag with assets missing. Skipping on the tag
+      # alone would keep that release broken for every later run on this SHA.
+      - name: Skip if the release already has every asset
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.sha.outputs.sha }}"
+          TAG="libghostty-vt-prebuilt-$SHA"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG does not exist; building."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          published="$(gh release view "$TAG" --repo "${{ github.repository }}" \
+            --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
+          expected="libghostty-vt-$SHA.sha256"
+          for target in $VT_TARGETS; do
+            expected="$expected libghostty-vt-$SHA-$target.tar.gz"
+          done
+          missing=""
+          for name in $expected; do
+            printf '%s\n' "$published" | grep -Fxq "$name" || missing="$missing $name"
+          done
+          if [ -z "$missing" ]; then
+            echo "Release $TAG has every asset; skipping rebuild."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Release $TAG is missing:$missing. Rebuilding to repair it."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install zig 0.17.1
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          curl -fsSL https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz \
+            | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-aarch64-macos-0.17.1" >> "$GITHUB_PATH"
+
+      - name: Verify zig
+        if: steps.check.outputs.skip != 'true'
+        run: zig version
+
+      - name: Build libghostty-vt for each target
+        if: steps.check.outputs.skip != 'true'
+        working-directory: ghostty
+        run: |
+          set -euo pipefail
+          for target in $VT_TARGETS; do
+            echo "::group::zig build $target"
+            zig build -Demit-lib-vt=true -Doptimize=ReleaseFast \
+              "-Dtarget=$target" --prefix "$RUNNER_TEMP/vt/$target"
+            echo "::endgroup::"
+          done
+
+      - name: Package artifacts
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.sha.outputs.sha }}"
+          mkdir -p dist
+          for target in $VT_TARGETS; do
+            prefix="$RUNNER_TEMP/vt/$target"
+            test -f "$prefix/lib/libghostty-vt.a"
+            test -f "$prefix/include/ghostty/vt.h"
+            # An archive without the terminal API is a build that silently
+            # produced something else; refuse to publish it.
+            # `grep -c`, not `-q`: -q exits at the first match and the SIGPIPE
+            # it sends to `strings` fails the step under pipefail.
+            strings -a "$prefix/lib/libghostty-vt.a" | grep -c 'ghostty_terminal_compress' >/dev/null
+            stage="$RUNNER_TEMP/stage/$target"
+            mkdir -p "$stage/lib"
+            cp "$prefix/lib/libghostty-vt.a" "$stage/lib/"
+            cp -R "$prefix/include" "$stage/include"
+            tar -czf "dist/libghostty-vt-$SHA-$target.tar.gz" -C "$RUNNER_TEMP/stage" "$target"
+          done
+          (cd dist && shasum -a 256 libghostty-vt-"$SHA"-*.tar.gz > "libghostty-vt-$SHA.sha256")
+          ls -lh dist
+          cat "dist/libghostty-vt-$SHA.sha256"
+
+      - name: Publish release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA="${{ steps.sha.outputs.sha }}"
+          TAG="libghostty-vt-prebuilt-$SHA"
+          if [ "${{ steps.check.outputs.exists }}" = "true" ]; then
+            # Repair an incomplete release. Every asset is replaced, not only
+            # the missing ones, so the checksum file always describes the
+            # tarballs published next to it.
+            gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+            exit 0
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --prerelease \
+            --title "libghostty-vt prebuild · ghostty $SHA" \
+            --notes "Automated prebuild of the \`libghostty-vt\` static library for ghostty SHA \`$SHA\` (targets: \`$VT_TARGETS\`). The term-meshd build downloads the asset for its target and verifies it against \`libghostty-vt-$SHA.sha256\`. Safe to delete; the next push that lands on this SHA recreates it."

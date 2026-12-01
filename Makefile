@@ -48,7 +48,7 @@ DAEMON_BINS   := term-meshd term-mesh-run tm-agent term-mesh-peer-relay tm-agent
 CARGO         := $(shell command -v cargo 2>/dev/null || \
 	{ [ -x "$$HOME/.cargo/bin/cargo" ] && printf '%s' "$$HOME/.cargo/bin/cargo"; })
 
-.PHONY: init doctor sync setup build prod deploy deploy-prod dmg dmg-package run stop clean daemon test install-commands sentry-upload-dsym verify-daemon-binaries require-cargo
+.PHONY: init doctor sync setup build prod deploy deploy-prod dmg dmg-package run stop clean daemon test install-commands sentry-upload-dsym verify-daemon-binaries require-cargo libghostty-vt
 
 # One-shot onboarding: sync the ghostty submodule and build/cache GhosttyKit
 # only when out of date. Safe to run repeatedly — no-op when everything matches.
@@ -111,7 +111,7 @@ sync:
 setup:
 	@./scripts/setup.sh
 
-build: require-cargo
+build: require-cargo libghostty-vt
 	@echo "==> Generating BuildInfo.swift..."
 	@./scripts/generate-build-info.sh
 	@echo "==> Building Xcode (Debug)..."
@@ -147,12 +147,12 @@ build: require-cargo
 		fi
 	@echo "==> Build complete"
 
-daemon: require-cargo
+daemon: require-cargo libghostty-vt
 	@echo "==> Building Rust daemon (release)..."
 	@cd daemon && $(CARGO) build --release
 	@echo "==> daemon: target/release/term-mesh-run, target/release/term-meshd"
 
-test: require-cargo
+test: require-cargo libghostty-vt
 	@cd daemon && $(CARGO) test
 
 deploy: build
@@ -215,7 +215,7 @@ cleanup:
 cleanup-all:
 	@./scripts/cleanup-daemons.sh --all
 
-prod: require-cargo
+prod: require-cargo libghostty-vt
 	@echo "==> Generating BuildInfo.swift..."
 	@./scripts/generate-build-info.sh
 	@echo "==> Building Xcode (Release)..."
@@ -317,6 +317,12 @@ sentry-upload-dsym:
 	echo "==> Uploading dSYMs to Sentry..."; \
 	sentry-cli debug-files upload --include-sources $$ARGS || \
 		echo "==> dSYM upload failed (non-fatal)"
+
+# term-meshd links the prebuilt libghostty-vt. Fetch it before any target runs
+# cargo, so a machine without the cache stops here, before a Release Xcode
+# build, rather than two minutes later inside cargo.
+libghostty-vt:
+	@./scripts/fetch-libghostty-vt.sh >/dev/null
 
 require-cargo:
 	@if [ -z "$(CARGO)" ]; then \

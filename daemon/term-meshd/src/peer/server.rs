@@ -3007,8 +3007,8 @@ mod integration_tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server_task).await;
     }
 
-    /// Register a respawn spec for a child that exits immediately; verify
-    /// that a subsequent attach respawns the surface and PtyData flows
+    /// Register a respawn spec for a child that exits shortly after it
+    /// starts; verify that a subsequent attach respawns the surface and PtyData flows
     /// again. This is the regression guard for the UX bug where typing
     /// `exit` in a session left the default surface permanently dead.
     #[tokio::test]
@@ -3020,14 +3020,18 @@ mod integration_tests {
 
         let manager = Arc::new(PtyManager::new());
         let sid = surface_id_from_name("short-lived");
-        // Child prints MARKER and exits immediately. Every respawn produces
-        // a fresh MARKER-bearing child.
+        // Child prints MARKER and exits. It stays up past the startup grace
+        // first: `spawn` refuses a command that exits inside it
+        // (COMMAND_EXITED), and then no surface or respawn spec exists at
+        // all. A shell that prints and exits at once does that on Linux; on
+        // macOS the child's exit waits for its output to be read. Every
+        // respawn produces a fresh MARKER-bearing child.
         manager.register_and_spawn(
             sid.clone(),
             SpawnSpec {
                 title: "short-lived".into(),
                 command: "/bin/sh".into(),
-                args: vec!["-c".into(), "printf RESPAWN-MARKER".into()],
+                args: vec!["-c".into(), "printf RESPAWN-MARKER; sleep 0.4".into()],
                 cols: 80,
                 rows: 24,
                 cwd: None,
@@ -3036,22 +3040,20 @@ mod integration_tests {
             },
         );
 
-        // Wait for the first child to exit so the surface's `dead` flag
-        // flips before we attempt our attach.
-        for _ in 0..50 {
-            let still_alive = manager
-                .get_or_respawn(&sid)
-                .map(|s| !s.dead.load(std::sync::atomic::Ordering::Acquire))
-                .unwrap_or(false);
-            // Break the moment we observe a live post-respawn surface OR
-            // the initial one is dead and respawn hasn't happened yet.
-            // (get_or_respawn itself revives it, so this tight loop can't
-            // sit on a dead one for long.)
-            if still_alive {
+        // Wait for the first child to exit and be noticed, so the attach
+        // below meets a dead surface. Not through `get_or_respawn`: that
+        // would revive it here and leave nothing for the attach to do.
+        let mut first_child_dead = false;
+        for _ in 0..150 {
+            first_child_dead = manager.list().iter().any(|surface| {
+                surface.surface_id == sid && surface.dead.load(std::sync::atomic::Ordering::Acquire)
+            });
+            if first_child_dead {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        assert!(first_child_dead, "the first child never exited");
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let sp_task = sock_path.clone();

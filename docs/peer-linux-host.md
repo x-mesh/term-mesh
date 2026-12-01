@@ -789,6 +789,29 @@ which the Mac side surfaces as `unexpectedEof`. The `start-peer.sh` pattern
 that avoids this: `kill -9` every `term-meshd`, poll until none remain, then
 remove the socket file and start exactly one.
 
+## Screen engine and surface memory
+
+The daemon keeps a screen model for each PTY surface. A client that attaches receives the current
+screen from that model. The model uses libghostty-vt, the terminal engine that the Mac client
+renders with.
+
+To use the previous engine, set `TERMMESH_PEER_SCREEN_ENGINE=vt100` in the environment of the daemon
+(`~/.config/term-mesh/peer.env` or `/etc/term-mesh/peer.env`). Then restart the daemon. The daemon
+does not start if the value is not `ghostty` or `vt100`. The daemon log shows the engine in the line
+`peer screen engine: ...`.
+
+With libghostty-vt, the daemon compresses the scrollback of a surface that has no output for 250 ms.
+The `vt100` engine keeps the scrollback uncompressed. To see the memory of each surface, run this
+command:
+
+```bash
+tm-agent daemon surface-memory          # table; add --json for the raw result
+```
+
+`RESIDENT` is the memory of the screen model, and `COMPRESSED` is the compressed part of that
+memory. `REPLAY` is the PTY output that the daemon keeps for a client that reconnects. The `vt100`
+engine does not report `RESIDENT` and `COMPRESSED`, and the table shows `-` for them.
+
 ## Diagnosing a host: `tm-agent daemon doctor`
 
 Run this before anything else when a Project misbehaves on a peer host. It is

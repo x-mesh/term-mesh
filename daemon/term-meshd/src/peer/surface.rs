@@ -29,7 +29,7 @@ use peer_proto::v1::SurfaceInfo;
 use sha2::{Digest, Sha256};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Interest};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch, Notify};
 
 use super::pty;
 use super::query_filter::{ModeEvent, QueryFilter};
@@ -101,7 +101,7 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 // buffer up to ~64 MB of unrendered output ahead of a viewer, so a Ctrl+C could
 // still take ~10s while that backlog drained. Capping at 64 chunks keeps the
 // ahead-buffer near the pre-coalescing ~4 MB, bounding post-interrupt drain.
-const BROADCAST_CAPACITY: usize = 64;
+pub(super) const BROADCAST_CAPACITY: usize = 64;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
 /// attached" case without turning the daemon into an unbounded terminal
@@ -515,12 +515,120 @@ impl ReplayBuffer {
 /// atomic (screen, seq) pair: a snapshot is meaningless without knowing which
 /// byte position it is consistent with (`GridSnapshot.byte_seq` on the wire).
 struct ScreenModel {
-    parser: vt100::Parser,
+    screen: Screen,
     /// Host-absolute `byte_seq` position this screen has consumed up to: the
     /// END seq of the last chunk fed (i.e. `chunk.seq + chunk.bytes.len()`).
     /// An attach that dedupes live chunks below this value will never apply
     /// a byte the snapshot already contains, and never miss one it doesn't.
     fed_through: u64,
+}
+
+/// The terminal engine behind a [`ScreenModel`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenEngine {
+    Vt100,
+    /// libghostty-vt, the engine the viewer renders with.
+    Ghostty,
+}
+
+impl ScreenEngine {
+    /// The value `TERMMESH_PEER_SCREEN_ENGINE` selects this engine with.
+    pub fn name(self) -> &'static str {
+        match self {
+            ScreenEngine::Vt100 => "vt100",
+            ScreenEngine::Ghostty => "ghostty",
+        }
+    }
+}
+
+enum Screen {
+    Vt100(vt100::Parser),
+    Ghostty(ghostty_vt::Terminal),
+}
+
+const SCREEN_ENGINE_ENV: &str = "TERMMESH_PEER_SCREEN_ENGINE";
+static SCREEN_ENGINE: OnceLock<ScreenEngine> = OnceLock::new();
+
+fn parse_screen_engine(raw: Option<&str>) -> Result<ScreenEngine, String> {
+    match raw.map(str::trim) {
+        // libghostty-vt is the default. `vt100` stays selectable so a host
+        // can go back to the previous engine without a downgrade.
+        None | Some("") | Some("ghostty") => Ok(ScreenEngine::Ghostty),
+        Some("vt100") => Ok(ScreenEngine::Vt100),
+        Some(other) => Err(format!(
+            "{SCREEN_ENGINE_ENV}={other:?} is not a screen engine; use \"vt100\" or \"ghostty\""
+        )),
+    }
+}
+
+/// The engine an environment lookup selects. A value that is not UTF-8 is a
+/// wrong value like any other: reading it as "unset" would start the default
+/// engine under a name the operator did not write.
+fn screen_engine_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<ScreenEngine, String> {
+    match value {
+        Ok(raw) => parse_screen_engine(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => parse_screen_engine(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+            "{SCREEN_ENGINE_ENV}={raw:?} is not valid UTF-8; use \"vt100\" or \"ghostty\""
+        )),
+    }
+}
+
+/// Fix the screen engine for this process from `TERMMESH_PEER_SCREEN_ENGINE`.
+/// Called once at daemon start, where an unknown value can stop the daemon
+/// with a message instead of quietly running the default engine.
+pub fn init_screen_engine_from_env() -> Result<ScreenEngine, String> {
+    let engine = screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))?;
+    Ok(*SCREEN_ENGINE.get_or_init(|| engine))
+}
+
+fn screen_engine() -> ScreenEngine {
+    // Unit tests build surfaces without passing through `main`, so the first
+    // surface reads the variable here. The daemon has validated it by then.
+    *SCREEN_ENGINE.get_or_init(|| {
+        screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// Resize the screen model and the PTY as one step: both end at `new`, or
+/// both stay at `old` and the caller gets the error. The published size, the
+/// PTY's winsize and the size a snapshot renders at must not drift apart, or
+/// a viewer that attaches later paints a grid of the wrong shape.
+///
+/// The model goes first because it is the half that refuses a size: the
+/// libghostty-vt engine rejects zero columns or rows.
+fn resize_screen_then_pty(
+    mut screen: Option<&mut ScreenModel>,
+    old: (u16, u16),
+    new: (u16, u16),
+    resize_pty: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let restore = |screen: &mut ScreenModel| {
+        if let Err(error) = screen.resize(old.0, old.1) {
+            tracing::warn!(
+                "screen model could not return to {}x{}: {error}",
+                old.0,
+                old.1
+            );
+        }
+    };
+    if let Some(screen) = screen.as_deref_mut() {
+        if let Err(error) = screen.resize(new.0, new.1) {
+            // A resize can fail after it changed the grid, so put it back.
+            restore(screen);
+            return Err(error);
+        }
+    }
+    if let Err(error) = resize_pty() {
+        if let Some(screen) = screen.as_deref_mut() {
+            restore(screen);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Rows of host-side scrollback kept per surface for the on-demand
@@ -549,14 +657,36 @@ fn scrollback_rows_from_env() -> usize {
 }
 
 impl ScreenModel {
-    fn new(cols: u16, rows: u16) -> Self {
-        ScreenModel {
+    fn new(cols: u16, rows: u16) -> std::io::Result<Self> {
+        Self::with_engine(screen_engine(), cols, rows)
+    }
+
+    fn with_engine(engine: ScreenEngine, cols: u16, rows: u16) -> std::io::Result<Self> {
+        let screen = match engine {
             // vt100's constructor takes (rows, cols, scrollback) — the
             // reverse of this repo's (cols, rows) convention everywhere
             // else. Do not "fix" the argument order.
-            parser: vt100::Parser::new(rows, cols, scrollback_rows_from_env()),
+            ScreenEngine::Vt100 => {
+                Screen::Vt100(vt100::Parser::new(rows, cols, scrollback_rows_from_env()))
+            }
+            ScreenEngine::Ghostty => Screen::Ghostty(
+                ghostty_vt::Terminal::new(
+                    cols,
+                    rows,
+                    ghostty_vt::Options {
+                        scrollback_lines: scrollback_rows_from_env(),
+                        // vt100 keeps no images either; a snapshot carries
+                        // cells, not Kitty graphics.
+                        kitty_image_storage_limit: 0,
+                    },
+                )
+                .map_err(std::io::Error::other)?,
+            ),
+        };
+        Ok(ScreenModel {
+            screen,
             fed_through: 0,
-        }
+        })
     }
 
     /// Feed one filtered chunk and advance the consistency watermark.
@@ -564,8 +694,158 @@ impl ScreenModel {
     /// future batching layer — accumulate, feed on a tick — can slot in
     /// without touching the attach path.
     fn feed(&mut self, bytes: &[u8], end_seq: u64) {
-        self.parser.process(bytes);
+        match &mut self.screen {
+            Screen::Vt100(parser) => parser.process(bytes),
+            Screen::Ghostty(terminal) => terminal.write(bytes),
+        }
         self.fed_through = end_seq;
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
+        match &mut self.screen {
+            // vt100's set_size takes (rows, cols) — the reverse of this
+            // function's own signature. Do not swap.
+            Screen::Vt100(parser) => {
+                parser.screen_mut().set_size(rows, cols);
+                Ok(())
+            }
+            Screen::Ghostty(terminal) => terminal.resize(cols, rows).map_err(std::io::Error::other),
+        }
+    }
+
+    fn alternate_screen(&self) -> bool {
+        match &self.screen {
+            Screen::Vt100(parser) => parser.screen().alternate_screen(),
+            Screen::Ghostty(terminal) => terminal.alternate_screen(),
+        }
+    }
+
+    fn application_cursor(&self) -> bool {
+        match &self.screen {
+            Screen::Vt100(parser) => parser.screen().application_cursor(),
+            Screen::Ghostty(terminal) => terminal.application_cursor(),
+        }
+    }
+
+    /// The visible screen as VT bytes a viewer can apply as-is: the
+    /// alternate-screen switch first when that screen is active, then a
+    /// self-contained render that clears, paints, restores input modes and
+    /// places the cursor. `None` when the engine could not render it.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let vt = parser.screen();
+                let mut out = Vec::new();
+                if vt.alternate_screen() {
+                    out.extend_from_slice(b"\x1b[?1049h");
+                }
+                out.extend_from_slice(&vt.state_formatted());
+                Some(out)
+            }
+            Screen::Ghostty(terminal) => terminal.snapshot_ansi().ok(),
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match &self.screen {
+            Screen::Vt100(parser) => Some(parser.screen().contents()),
+            Screen::Ghostty(terminal) => terminal.screen_text().ok(),
+        }
+    }
+
+    /// One screenful of history starting `offset_rows` above the live
+    /// screen, as `(ansi, effective_offset, total_rows)`. The offset is
+    /// clamped to the oldest retained row.
+    fn scrollback_window(&mut self, offset_rows: u32) -> Option<(Vec<u8>, u32, u32)> {
+        match &mut self.screen {
+            Screen::Vt100(parser) => {
+                // Total retained rows: set_scrollback clamps to the deque's
+                // actual length, and `Screen::scrollback()` reads the clamped
+                // offset back — the only way the total is observable through
+                // vt100's public API.
+                parser.screen_mut().set_scrollback(usize::MAX);
+                let total = parser.screen().scrollback();
+                parser.screen_mut().set_scrollback(offset_rows as usize);
+                let effective = parser.screen().scrollback();
+                let ansi = parser.screen().contents_formatted();
+                // vt100 auto-follows a nonzero offset when live output
+                // scrolls, so an offset left dangling would pin every later
+                // snapshot to the past. Absolute 0 is immune to that drift.
+                parser.screen_mut().set_scrollback(0);
+                Some((ansi, effective as u32, total as u32))
+            }
+            Screen::Ghostty(terminal) => {
+                let window = terminal.scrollback_ansi(offset_rows).ok()?;
+                Some((window.ansi, window.effective_offset, window.total_rows))
+            }
+        }
+    }
+
+    fn engine(&self) -> ScreenEngine {
+        match &self.screen {
+            Screen::Vt100(_) => ScreenEngine::Vt100,
+            Screen::Ghostty(_) => ScreenEngine::Ghostty,
+        }
+    }
+
+    /// A token that changes when the screen has new content worth
+    /// compressing. `None` for an engine that keeps nothing compressed.
+    fn compression_activity(&self) -> Option<u64> {
+        match &self.screen {
+            Screen::Vt100(_) => None,
+            Screen::Ghostty(terminal) => Some(terminal.compression_activity()),
+        }
+    }
+
+    /// One bounded piece of scrollback compression (about 0.1 ms measured).
+    /// `None` for an engine that keeps nothing compressed.
+    fn compress_step(&mut self) -> Option<ghostty_vt::CompressStep> {
+        match &mut self.screen {
+            Screen::Vt100(_) => None,
+            Screen::Ghostty(terminal) => Some(terminal.compress_step()),
+        }
+    }
+
+    /// Rows of scrollback held, and the engine's own account of its memory
+    /// where it keeps one.
+    fn memory(&mut self) -> (usize, Option<ghostty_vt::MemoryUsage>) {
+        match &mut self.screen {
+            Screen::Vt100(parser) => {
+                // The same read-back `scrollback_window` uses for the total,
+                // restored to 0 for the reason given there.
+                parser.screen_mut().set_scrollback(usize::MAX);
+                let rows = parser.screen().scrollback();
+                parser.screen_mut().set_scrollback(0);
+                (rows, None)
+            }
+            Screen::Ghostty(terminal) => {
+                (terminal.scrollback_rows(), Some(terminal.memory_usage()))
+            }
+        }
+    }
+
+    /// Grid size as (columns, rows).
+    #[cfg(test)]
+    fn size(&self) -> (u16, u16) {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let (rows, cols) = parser.screen().size();
+                (cols, rows)
+            }
+            Screen::Ghostty(terminal) => (terminal.cols(), terminal.rows()),
+        }
+    }
+
+    /// Cursor as zero-based (column, row).
+    #[cfg(test)]
+    fn cursor(&self) -> (u16, u16) {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let (row, col) = parser.screen().cursor_position();
+                (col, row)
+            }
+            Screen::Ghostty(terminal) => terminal.cursor_position(),
+        }
     }
 }
 
@@ -620,6 +900,123 @@ enum SurfaceIo {
 
 /// PTY-specific state: the master fd plus the three trackers that only
 /// make sense when a terminal grid exists.
+/// How long a surface's output has to stop before its reader compresses
+/// scrollback.
+const IDLE_COMPRESS_AFTER: Duration = Duration::from_millis(250);
+
+/// Decides when the reader task compresses a surface's scrollback.
+///
+/// Compression runs only from the reader's idle branch, one bounded step per
+/// wakeup, so it never sits between a PTY read and its broadcast: output
+/// pushes the next step out by [`IDLE_COMPRESS_AFTER`], and a pass that is
+/// under way simply stops until the surface is quiet again.
+#[derive(Debug, Default)]
+struct IdleCompression {
+    due: Option<tokio::time::Instant>,
+    /// `compression_activity` as of the last completed pass. A step taken
+    /// while the token still has this value would find nothing to do, and
+    /// the engine answers such a call with `Pending`, not `Complete`.
+    done_at: Option<u64>,
+    /// The engine keeps nothing compressed, or said it cannot compress.
+    off: bool,
+}
+
+impl IdleCompression {
+    fn for_screen(screen: &ScreenModel) -> Self {
+        IdleCompression {
+            off: screen.compression_activity().is_none(),
+            ..Default::default()
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        !self.off
+    }
+
+    fn due(&self) -> Option<tokio::time::Instant> {
+        self.due
+    }
+
+    /// The screen was just fed.
+    fn output_at(&mut self, now: tokio::time::Instant) {
+        if !self.off {
+            self.due = Some(now + IDLE_COMPRESS_AFTER);
+        }
+    }
+
+    /// Something other than output touched the screen. A scrollback read
+    /// decompresses the pages it renders and leaves the activity token as it
+    /// was, so the token alone would call the screen finished.
+    fn disturbed_at(&mut self, now: tokio::time::Instant) {
+        if !self.off {
+            self.done_at = None;
+            self.due = Some(now + IDLE_COMPRESS_AFTER);
+        }
+    }
+
+    /// Take one step if the screen has changed since the last full pass.
+    /// Returns what the engine answered, `None` when it was not asked.
+    fn step(
+        &mut self,
+        screen: &mut ScreenModel,
+        now: tokio::time::Instant,
+    ) -> Option<ghostty_vt::CompressStep> {
+        self.due = None;
+        if self.off || self.done_at == screen.compression_activity() {
+            return None;
+        }
+        let outcome = screen.compress_step()?;
+        match outcome {
+            // Continue on the next pass through the reader loop, which
+            // checks for output first.
+            ghostty_vt::CompressStep::Pending => self.due = Some(now),
+            // Read after the step: this is the value the next comparison has
+            // to match for the screen to count as unchanged.
+            ghostty_vt::CompressStep::Complete => self.done_at = screen.compression_activity(),
+            ghostty_vt::CompressStep::Unsupported => self.off = true,
+        }
+        Some(outcome)
+    }
+}
+
+/// Sleep until `due`, or forever when there is nothing to wait for. Lets a
+/// `select!` arm name an optional deadline without unwrapping it: the arm's
+/// future is built even when its `if` guard is false.
+async fn sleep_until_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What one PTY surface holds in memory, for `peer.surface_memory`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SurfaceMemory {
+    pub surface_id: String,
+    pub title: String,
+    pub engine: &'static str,
+    pub scrollback_rows: u64,
+    /// Physical memory of the screen model's pages, compressed pages counted
+    /// at their compressed size. `None` for an engine that does not report
+    /// it (vt100).
+    pub resident_bytes: Option<u64>,
+    /// Compressed data held, already part of `resident_bytes`.
+    pub compressed_bytes: Option<u64>,
+    /// Bytes of PTY output held for replay to a resuming viewer.
+    pub replay_bytes: u64,
+}
+
+/// Marks the reader's output finished however its task ends, so a relay
+/// waiting for it is released by a reader that returned early or panicked
+/// instead of only by the grace running out.
+struct OutputFinishedGuard(Arc<PtySurface>);
+
+impl Drop for OutputFinishedGuard {
+    fn drop(&mut self) {
+        self.0.finish_output();
+    }
+}
+
 struct PtyIo {
     master_fd: RawFd,
     /// DEC private (mouse-tracking) modes currently enabled on this PTY,
@@ -638,6 +1035,11 @@ struct PtyIo {
     /// the reader loop per chunk and by attach-time snapshot reads; never
     /// held across an await.
     screen: Mutex<ScreenModel>,
+    /// Tells the reader task that another task touched the screen in a way
+    /// that leaves it worth compressing again (see
+    /// [`IdleCompression::disturbed_at`]). The reader owns the timing, so
+    /// this only wakes it.
+    compress_kick: Notify,
 }
 
 /// Agent-specific state: the child's stdin write end plus the CLI label
@@ -691,6 +1093,12 @@ pub struct PtySurface {
     /// Notified when `dead` flips; lets relay tasks exit promptly without
     /// polling the flag.
     pub dead_notify: Notify,
+    /// Turns true once the reader task has put this surface's last output in
+    /// the ring and the broadcast, or ended without any. `dead` can be set
+    /// before that: `child_has_exited()` marks the surface dead as soon as
+    /// waitpid sees the exit, while the child's final bytes may still be
+    /// unread in the PTY or pipe. A relay waits for this before it drains.
+    output_finished: watch::Sender<bool>,
     /// Monotonic byte offset for PTY chunks. Used only to de-duplicate replay
     /// bytes against live broadcast bytes at attach time.
     byte_seq: AtomicU64,
@@ -1144,6 +1552,7 @@ impl PtySurface {
             broadcast_tx: tx.clone(),
             dead: AtomicBool::new(false),
             dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
@@ -1151,7 +1560,8 @@ impl PtySurface {
                 master_fd: child.master_fd,
                 modes: Mutex::new(BTreeSet::new()),
                 size_requests: Mutex::new(SizeArbiter::default()),
-                screen: Mutex::new(ScreenModel::new(cols, rows)),
+                screen: Mutex::new(ScreenModel::new(cols, rows)?),
+                compress_kick: Notify::new(),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: child.pid,
@@ -1171,6 +1581,7 @@ impl PtySurface {
         let reader_surface = surface.clone();
         let master_fd = child.master_fd;
         tokio::spawn(async move {
+            let _output_finished = OutputFinishedGuard(reader_surface.clone());
             let Some(pty) = reader_surface.pty_io() else {
                 // Structurally impossible: this task is spawned only by the
                 // PTY constructor above. Guarded rather than unwrapped so a
@@ -1192,20 +1603,42 @@ impl PtySurface {
             let mut buf = vec![0u8; READ_BUF_SIZE];
             let mut filter = QueryFilter::default();
             let mut broadcast_batch = PtyBroadcastBatch::default();
+            let mut idle_compression = pty
+                .screen
+                .lock()
+                .map(|screen| IdleCompression::for_screen(&screen))
+                .unwrap_or_default();
             loop {
-                let ready = if let Some(deadline) = broadcast_batch.deadline() {
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(deadline) => {
-                            send_broadcast_batch_output(
-                                &tx,
-                                broadcast_batch.flush_due_at(tokio::time::Instant::now()),
-                            );
-                            continue;
-                        }
-                        ready = async_fd.readable() => ready,
+                let batch_due = broadcast_batch.deadline();
+                let compress_due = idle_compression.due();
+                // In order: a batch that is due goes out, then output is
+                // read, and only a surface with neither does idle work.
+                let ready = tokio::select! {
+                    biased;
+                    _ = sleep_until_due(batch_due), if batch_due.is_some() => {
+                        send_broadcast_batch_output(
+                            &tx,
+                            broadcast_batch.flush_due_at(tokio::time::Instant::now()),
+                        );
+                        continue;
                     }
-                } else {
-                    async_fd.readable().await
+                    ready = async_fd.readable() => ready,
+                    _ = pty.compress_kick.notified(), if idle_compression.is_on() => {
+                        idle_compression.disturbed_at(tokio::time::Instant::now());
+                        continue;
+                    }
+                    _ = sleep_until_due(compress_due), if compress_due.is_some() => {
+                        let outcome = pty.screen.lock().ok().and_then(|mut screen| {
+                            idle_compression.step(&mut screen, tokio::time::Instant::now())
+                        });
+                        if outcome == Some(ghostty_vt::CompressStep::Unsupported) {
+                            tracing::warn!(
+                                "scrollback compression is not supported here; surface {:?} keeps its scrollback uncompressed",
+                                hex_short(&reader_surface.surface_id)
+                            );
+                        }
+                        continue;
+                    }
                 };
                 let mut guard = match ready {
                     Ok(g) => g,
@@ -1310,11 +1743,13 @@ impl PtySurface {
                         if let Ok(mut replay) = reader_surface.replay.lock() {
                             replay.push(chunk.clone());
                         }
+                        let now = tokio::time::Instant::now();
+                        idle_compression.output_at(now);
                         send_broadcast_batch_output(
                             &tx,
                             broadcast_batch.submit_at(
                                 chunk,
-                                tokio::time::Instant::now(),
+                                now,
                                 reader_surface.has_recent_interactive_input(),
                             ),
                         );
@@ -1330,9 +1765,12 @@ impl PtySurface {
                 }
             }
             send_broadcast_batch_output(&tx, broadcast_batch.flush_remaining());
-            // Final bytes are in replay+broadcast before death becomes
-            // observable. Reap off the async worker so EOF cannot leave a
-            // zombie when waitpid(WNOHANG) loses the process-exit race.
+            // The final bytes are in replay+broadcast. Say so before reaping:
+            // a relay may already have seen the surface die through
+            // `child_has_exited()` and be waiting for them. Reap off the async
+            // worker so EOF cannot leave a zombie when waitpid(WNOHANG) loses
+            // the process-exit race.
+            reader_surface.finish_output();
             let reap_surface = reader_surface.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 reap_surface.finish_after_eof("pty_eof");
@@ -1467,6 +1905,7 @@ impl PtySurface {
             broadcast_tx: tx.clone(),
             dead: AtomicBool::new(false),
             dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
@@ -1505,6 +1944,7 @@ impl PtySurface {
         // `lines()` gave a final unterminated line.
         let reader_surface = surface.clone();
         tokio::spawn(async move {
+            let _output_finished = OutputFinishedGuard(reader_surface.clone());
             let stdout_fd: OwnedFd = stdout.into();
             let receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_fd) {
                 Ok(receiver) => receiver,
@@ -1601,6 +2041,8 @@ impl PtySurface {
                 pending.push(b'\n');
                 emit(pending);
             }
+            // As in the PTY reader: the last line is out before reaping.
+            reader_surface.finish_output();
             let reap_surface = reader_surface.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 reap_surface.finish_after_eof(stream_end);
@@ -1974,6 +2416,30 @@ impl PtySurface {
         }
     }
 
+    /// The reader has put this surface's last output in the ring and the
+    /// broadcast, or ended without any.
+    fn finish_output(&self) {
+        self.output_finished.send_replace(true);
+    }
+
+    /// Wait until the reader has put this surface's last output in the
+    /// broadcast, or until `deadline`. False when the deadline came first:
+    /// a process the child left behind can keep the PTY or pipe open, and
+    /// then the reader does not reach EOF.
+    pub(super) async fn output_finished_by(&self, deadline: tokio::time::Instant) -> bool {
+        let mut finished = self.output_finished.subscribe();
+        tokio::time::timeout_at(deadline, finished.wait_for(|done| *done))
+            .await
+            .is_ok_and(|result| result.is_ok())
+    }
+
+    /// What `child_has_exited()` does when its waitpid sees the exit before
+    /// the reader has drained the child's output.
+    #[cfg(test)]
+    pub(crate) fn mark_dead_before_output_finished(&self) {
+        self.mark_dead("child_exit_observed");
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<PtyChunk> {
         self.broadcast_tx.subscribe()
     }
@@ -2042,13 +2508,7 @@ impl PtySurface {
         // handler onto the byte-replay path, which is exactly what an
         // NDJSON stream wants.
         let screen = self.pty_io()?.screen.lock().ok()?;
-        let vt = screen.parser.screen();
-        let mut out = Vec::new();
-        if vt.alternate_screen() {
-            out.extend_from_slice(b"\x1b[?1049h");
-        }
-        out.extend_from_slice(&vt.state_formatted());
-        Some((out, screen.fed_through))
+        Some((screen.snapshot()?, screen.fed_through))
     }
 
     /// Plain-text render of the visible screen.
@@ -2064,8 +2524,7 @@ impl PtySurface {
     /// surface (no screen model) or a poisoned lock, matching the other
     /// snapshot readers.
     pub fn screen_text(&self) -> Option<String> {
-        let screen = self.pty_io()?.screen.lock().ok()?;
-        Some(screen.parser.screen().contents())
+        self.pty_io()?.screen.lock().ok()?.text()
     }
 
     /// Whether the program on this surface asked for application cursor keys
@@ -2074,7 +2533,7 @@ impl PtySurface {
     /// and types a letter in others.
     pub fn application_cursor(&self) -> Option<bool> {
         let screen = self.pty_io()?.screen.lock().ok()?;
-        Some(screen.parser.screen().application_cursor())
+        Some(screen.application_cursor())
     }
 
     /// Render the scrollback window whose bottom sits `offset_rows` above
@@ -2096,24 +2555,37 @@ impl PtySurface {
     /// restore is to absolute 0, which is immune to that drift. `None` on a
     /// poisoned lock, like [`PtySurface::screen_snapshot`].
     pub fn scrollback_render(&self, offset_rows: u32) -> Option<(Vec<u8>, u32, bool, u32)> {
-        let mut screen = self.pty_io()?.screen.lock().ok()?;
-        if screen.parser.screen().alternate_screen() {
+        let pty = self.pty_io()?;
+        let mut screen = pty.screen.lock().ok()?;
+        if screen.alternate_screen() {
             return Some((Vec::new(), 0, true, 0));
         }
-        // Total retained rows: set_scrollback clamps to the deque's actual
-        // length, and `Screen::scrollback()` reads the clamped offset back —
-        // the only way the total is observable through vt100's public API.
-        screen.parser.screen_mut().set_scrollback(usize::MAX);
-        let total = screen.parser.screen().scrollback();
-        screen
-            .parser
-            .screen_mut()
-            .set_scrollback(offset_rows as usize);
-        let effective = screen.parser.screen().scrollback();
-        let ansi = screen.parser.screen().contents_formatted();
-        screen.parser.screen_mut().set_scrollback(0);
-        let at_top = effective >= total || (effective as u64) < offset_rows as u64;
-        Some((ansi, effective as u32, at_top, total as u32))
+        let (ansi, effective, total) = screen.scrollback_window(offset_rows)?;
+        // Rendering history decompressed the pages it read.
+        pty.compress_kick.notify_one();
+        let at_top = effective >= total || effective < offset_rows;
+        Some((ansi, effective, at_top, total))
+    }
+
+    /// What this surface holds in memory right now. `None` for an agent
+    /// surface, which has no screen model, and on a poisoned lock.
+    pub fn memory(&self) -> Option<SurfaceMemory> {
+        let pty = self.pty_io()?;
+        let (engine, scrollback_rows, usage) = {
+            let mut screen = pty.screen.lock().ok()?;
+            let (rows, usage) = screen.memory();
+            (screen.engine(), rows, usage)
+        };
+        let replay_bytes = self.replay.lock().ok()?.bytes;
+        Some(SurfaceMemory {
+            surface_id: hex_id(&self.surface_id),
+            title: self.title.clone(),
+            engine: engine.name(),
+            scrollback_rows: scrollback_rows as u64,
+            resident_bytes: usage.map(|usage| usage.resident_bytes),
+            compressed_bytes: usage.map(|usage| usage.compressed_bytes),
+            replay_bytes: replay_bytes as u64,
+        })
     }
 
     /// Current value of the surface's monotonic PTY byte-seq counter — the
@@ -2186,15 +2658,21 @@ impl PtySurface {
         let Some(pty) = self.pty_io() else {
             return Ok(());
         };
-        pty::resize(pty.master_fd, cols, rows)?;
+        let old = (
+            self.cols.load(Ordering::Relaxed) as u16,
+            self.rows.load(Ordering::Relaxed) as u16,
+        );
+        // The lock is held across the ioctl so the reader cannot feed the
+        // model between the two halves. A poisoned lock leaves only the PTY
+        // to resize, as before.
+        let mut screen = pty.screen.lock().ok();
+        resize_screen_then_pty(screen.as_deref_mut(), old, (cols, rows), || {
+            pty::resize(pty.master_fd, cols, rows)
+        })?;
         self.cols.store(cols as u32, Ordering::Relaxed);
         self.rows.store(rows as u32, Ordering::Relaxed);
-        // Keep the screen model at the PTY's size, or every later snapshot
-        // renders at a stale width. vt100's set_size takes (rows, cols) —
-        // the reverse of this function's own signature. Do not swap.
-        if let Ok(mut screen) = pty.screen.lock() {
-            screen.parser.screen_mut().set_size(rows, cols);
-        }
+        // A resize reflows the scrollback, which leaves it uncompressed.
+        pty.compress_kick.notify_one();
         Ok(())
     }
 
@@ -3921,15 +4399,15 @@ fn hex_short(bytes: &[u8]) -> String {
 mod tests {
     #[test]
     fn screen_model_survives_resize_clipping_a_wide_character() {
-        let mut model = super::ScreenModel::new(70, 3);
+        let mut model = super::ScreenModel::new(70, 3).unwrap();
         let initial = "\x1b[1;69H한".as_bytes();
         model.feed(initial, initial.len() as u64);
-        model.parser.screen_mut().set_size(3, 69);
+        model.resize(69, 3).unwrap();
         let redraw = b"\x1b[1;69H\x1b[X\x1b[2;1Halive";
         let end_seq = (initial.len() + redraw.len()) as u64;
         model.feed(redraw, end_seq);
         assert_eq!(model.fed_through, end_seq);
-        assert!(model.parser.screen().contents().contains("alive"));
+        assert!(model.text().unwrap().contains("alive"));
     }
 
     use super::*;
@@ -6785,20 +7263,122 @@ mod tests {
     /// viewer can't either.
     #[test]
     fn screen_model_roundtrip_reproduces_contents() {
-        let mut model = ScreenModel::new(80, 24);
+        let mut model = ScreenModel::new(80, 24).unwrap();
         model.feed(b"\x1b[31mred\x1b[m plain\r\nline2 \x1b[1mbold\x1b[m\r\n", 0);
         model.feed(b"\x1b[5;10Hcursor-positioned", 0);
 
-        let mut reparsed = vt100::Parser::new(24, 80, 0);
-        let vt = model.parser.screen();
-        reparsed.process(&vt.state_formatted());
+        let mut reparsed = ScreenModel::new(80, 24).unwrap();
+        reparsed.feed(&model.snapshot().unwrap(), 0);
 
         assert_eq!(
-            reparsed.screen().contents(),
-            vt.contents(),
-            "state_formatted must reproduce the exact screen contents"
+            reparsed.text(),
+            model.text(),
+            "a snapshot must reproduce the exact screen contents"
         );
-        assert_eq!(reparsed.screen().cursor_position(), vt.cursor_position());
+        assert_eq!(reparsed.cursor(), model.cursor());
+    }
+
+    #[test]
+    fn screen_engine_names_parse_and_unknown_names_are_rejected() {
+        assert_eq!(parse_screen_engine(None), Ok(ScreenEngine::Ghostty));
+        assert_eq!(parse_screen_engine(Some("")), Ok(ScreenEngine::Ghostty));
+        assert_eq!(parse_screen_engine(Some("vt100")), Ok(ScreenEngine::Vt100));
+        assert_eq!(
+            parse_screen_engine(Some(" ghostty\n")),
+            Ok(ScreenEngine::Ghostty)
+        );
+        let error = parse_screen_engine(Some("Ghostty")).unwrap_err();
+        assert!(error.contains("TERMMESH_PEER_SCREEN_ENGINE") && error.contains("\"ghostty\""));
+    }
+
+    #[test]
+    fn a_screen_engine_value_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = std::ffi::OsString::from_vec(vec![b'g', 0xff, b'h']);
+        let error = screen_engine_from_var(Err(std::env::VarError::NotUnicode(raw))).unwrap_err();
+        assert!(error.contains(SCREEN_ENGINE_ENV), "{error}");
+        assert!(error.contains("UTF-8"), "{error}");
+        assert_eq!(
+            screen_engine_from_var(Err(std::env::VarError::NotPresent)),
+            Ok(ScreenEngine::Ghostty)
+        );
+        assert_eq!(
+            screen_engine_from_var(Ok("ghostty".into())),
+            Ok(ScreenEngine::Ghostty)
+        );
+    }
+
+    #[test]
+    fn a_resize_the_screen_model_refuses_leaves_the_pty_alone() {
+        let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let mut pty_resized = false;
+        let result = resize_screen_then_pty(Some(&mut model), (80, 24), (0, 24), || {
+            pty_resized = true;
+            Ok(())
+        });
+        assert!(result.is_err(), "libghostty-vt refuses zero columns");
+        assert!(
+            !pty_resized,
+            "the PTY must not take a size the model refused"
+        );
+        assert_eq!(model.size(), (80, 24));
+    }
+
+    #[test]
+    fn a_resize_the_pty_refuses_puts_the_screen_model_back() {
+        for engine in [ScreenEngine::Vt100, ScreenEngine::Ghostty] {
+            let mut model = ScreenModel::with_engine(engine, 80, 24).unwrap();
+            let result = resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || {
+                Err(std::io::Error::other("winsize refused"))
+            });
+            assert_eq!(result.unwrap_err().to_string(), "winsize refused");
+            assert_eq!(model.size(), (80, 24), "{engine:?}");
+
+            resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || Ok(())).unwrap();
+            assert_eq!(model.size(), (120, 40), "{engine:?}");
+        }
+    }
+
+    /// Whatever `TERMMESH_PEER_SCREEN_ENGINE` this test run was started with,
+    /// both engines have to hand a viewer the same screen and the same
+    /// scrollback window.
+    #[test]
+    fn both_screen_engines_give_a_viewer_the_same_screen() {
+        let mut models = [ScreenEngine::Vt100, ScreenEngine::Ghostty]
+            .map(|engine| ScreenModel::with_engine(engine, 40, 6).unwrap());
+        for model in &mut models {
+            for row in 0..30 {
+                model.feed(
+                    format!("\x1b[3{}mrow {row}\x1b[m\r\n", row % 8).as_bytes(),
+                    0,
+                );
+            }
+            model.feed(b"\x1b[?1hlast line", 0);
+            assert!(!model.alternate_screen());
+            assert!(model.application_cursor());
+        }
+        let shown = |bytes: &[u8]| {
+            let mut viewer = ScreenModel::with_engine(ScreenEngine::Ghostty, 40, 6).unwrap();
+            viewer.feed(b"stale\r\nstale\r\nstale", 0);
+            viewer.feed(bytes, 0);
+            (viewer.text().unwrap(), viewer.cursor())
+        };
+        let [vt, gh] = &mut models;
+        assert_eq!(
+            shown(&gh.snapshot().unwrap()),
+            shown(&vt.snapshot().unwrap())
+        );
+        assert_eq!(gh.text(), vt.text());
+
+        let (vt_ansi, vt_effective, vt_total) = vt.scrollback_window(10).unwrap();
+        let (gh_ansi, gh_effective, gh_total) = gh.scrollback_window(10).unwrap();
+        assert_eq!((gh_effective, gh_total), (vt_effective, vt_total));
+        assert_eq!(shown(&gh_ansi).0, shown(&vt_ansi).0);
+        // Browsing history must leave the live screen where it was.
+        assert_eq!(
+            shown(&gh.snapshot().unwrap()),
+            shown(&vt.snapshot().unwrap())
+        );
     }
 
     /// An escape sequence split across two feeds (the 4096-byte read
@@ -6807,17 +7387,17 @@ mod tests {
     /// batching layer can't accidentally break it.
     #[test]
     fn screen_model_survives_escape_split_across_feeds() {
-        let mut split = ScreenModel::new(80, 24);
+        let mut split = ScreenModel::new(80, 24).unwrap();
         // Split an SGR + text mid-sequence: ESC [ 3 | 1 m red
         split.feed(b"\x1b[3", 0);
         split.feed(b"1mred\x1b[m", 0);
 
-        let mut whole = ScreenModel::new(80, 24);
+        let mut whole = ScreenModel::new(80, 24).unwrap();
         whole.feed(b"\x1b[31mred\x1b[m", 0);
 
         assert_eq!(
-            split.parser.screen().state_formatted(),
-            whole.parser.screen().state_formatted(),
+            split.snapshot(),
+            whole.snapshot(),
             "chunk-split escape must render identically to the unsplit form"
         );
     }
@@ -6900,7 +7480,7 @@ mod tests {
     /// about it may block or accumulate.
     #[test]
     fn screen_model_stress_ten_megabytes_of_flood() {
-        let mut model = ScreenModel::new(120, 40);
+        let mut model = ScreenModel::new(120, 40).unwrap();
         let chunk = vec![b'x'; READ_BUF_SIZE];
         let start = std::time::Instant::now();
         let mut fed = 0u64;
@@ -6919,8 +7499,343 @@ mod tests {
         );
         // The screen is still coherent after the flood.
         assert_eq!(model.fed_through, fed);
-        let rendered = model.parser.screen().state_formatted();
+        let rendered = model.snapshot().unwrap();
         assert!(!rendered.is_empty());
+    }
+
+    /// A model with enough history to fill several pages.
+    fn model_with_history(engine: ScreenEngine) -> ScreenModel {
+        let mut model = ScreenModel::with_engine(engine, 120, 40).unwrap();
+        for row in 0..5000 {
+            model.feed(
+                format!(
+                    "\x1b[3{}mrow {row} with enough text to fill part of the line\x1b[m\r\n",
+                    row % 8
+                )
+                .as_bytes(),
+                0,
+            );
+        }
+        model
+    }
+
+    fn compressed_bytes(model: &mut ScreenModel) -> u64 {
+        model.memory().1.map_or(0, |usage| usage.compressed_bytes)
+    }
+
+    /// Run the idle branch until it stops asking to be called again.
+    fn finish_pass(idle: &mut IdleCompression, model: &mut ScreenModel) -> usize {
+        let mut steps = 0;
+        while idle.due().is_some() {
+            idle.step(model, tokio::time::Instant::now());
+            steps += 1;
+            assert!(steps < 100_000, "compression never completed");
+        }
+        steps
+    }
+
+    #[test]
+    fn idle_compression_waits_for_quiet_then_compresses_the_scrollback() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        let supported = model.memory().1.unwrap().compression_supported;
+        let mut idle = IdleCompression::for_screen(&model);
+        assert!(idle.is_on());
+        assert_eq!(idle.due(), None, "nothing is due before any output");
+
+        let fed = tokio::time::Instant::now();
+        idle.output_at(fed);
+        assert_eq!(idle.due(), Some(fed + IDLE_COMPRESS_AFTER));
+
+        let first = idle.step(&mut model, fed + IDLE_COMPRESS_AFTER);
+        if !supported {
+            assert_eq!(first, Some(ghostty_vt::CompressStep::Unsupported));
+            assert!(!idle.is_on());
+            idle.output_at(fed);
+            assert_eq!(idle.due(), None, "an unsupported engine is not asked again");
+            return;
+        }
+        assert_eq!(first, Some(ghostty_vt::CompressStep::Pending));
+        assert_eq!(
+            idle.due(),
+            Some(fed + IDLE_COMPRESS_AFTER),
+            "an unfinished pass continues on the next loop pass"
+        );
+        finish_pass(&mut idle, &mut model);
+        assert!(compressed_bytes(&mut model) > 0);
+
+        // Output that changes nothing worth compressing arms the timer, and
+        // the step it leads to leaves the engine alone.
+        model.feed(b"\x1b[5;5H", 0);
+        idle.output_at(fed);
+        assert_eq!(idle.step(&mut model, fed), None);
+        assert_eq!(idle.due(), None);
+
+        // A row that scrolls into history is worth another pass.
+        model.feed(b"\x1b[40;1Hone more row\r\n", 0);
+        idle.output_at(fed);
+        assert!(idle.step(&mut model, fed).is_some());
+    }
+
+    /// A step after output re-queues itself while the engine answers
+    /// `Pending`, with no pause. That is only safe if every screen reaches
+    /// `Complete` in a few steps, including the ones with nothing to
+    /// compress.
+    #[test]
+    fn a_pass_ends_within_a_few_steps_on_a_screen_with_little_to_compress() {
+        let screens: [(&str, &[u8], usize); 4] = [
+            ("fresh", b"", 2000),
+            ("one line", b"$ ls\r\n", 2000),
+            (
+                "alternate screen",
+                b"shell\r\n\x1b[?1049h\x1b[2J\x1b[Hfull-screen app",
+                2000,
+            ),
+            ("no scrollback", b"", 0),
+        ];
+        for (name, bytes, scrollback_lines) in screens {
+            let terminal = ghostty_vt::Terminal::new(
+                120,
+                40,
+                ghostty_vt::Options {
+                    scrollback_lines,
+                    kitty_image_storage_limit: 0,
+                },
+            )
+            .unwrap();
+            let mut model = ScreenModel {
+                screen: Screen::Ghostty(terminal),
+                fed_through: 0,
+            };
+            if scrollback_lines == 0 {
+                for row in 0..200 {
+                    model.feed(format!("row {row}\r\n").as_bytes(), 0);
+                }
+            }
+            model.feed(bytes, 0);
+            if !model.memory().1.unwrap().compression_supported {
+                return;
+            }
+            let mut idle = IdleCompression::for_screen(&model);
+            idle.output_at(tokio::time::Instant::now());
+            let steps = finish_pass(&mut idle, &mut model);
+            assert!(steps <= 8, "{name}: the pass took {steps} steps");
+            // And the finished screen is left alone afterwards.
+            idle.output_at(tokio::time::Instant::now());
+            assert_eq!(finish_pass(&mut idle, &mut model), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn output_puts_off_a_pass_that_is_under_way() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        if !model.memory().1.unwrap().compression_supported {
+            return;
+        }
+        let mut idle = IdleCompression::for_screen(&model);
+        let start = tokio::time::Instant::now();
+        idle.output_at(start);
+        assert_eq!(
+            idle.step(&mut model, start),
+            Some(ghostty_vt::CompressStep::Pending)
+        );
+        assert_eq!(idle.due(), Some(start));
+
+        let later = start + Duration::from_millis(40);
+        idle.output_at(later);
+        assert_eq!(idle.due(), Some(later + IDLE_COMPRESS_AFTER));
+    }
+
+    /// A scrollback read decompresses what it renders and leaves the
+    /// activity token alone, so only `disturbed_at` gets it compressed again.
+    #[test]
+    fn a_scrollback_read_is_compressed_again_after_it_is_reported() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        if !model.memory().1.unwrap().compression_supported {
+            return;
+        }
+        let mut idle = IdleCompression::for_screen(&model);
+        let now = tokio::time::Instant::now();
+        idle.output_at(now);
+        finish_pass(&mut idle, &mut model);
+        let compressed = compressed_bytes(&mut model);
+
+        model.scrollback_window(1000).expect("window");
+        assert!(
+            compressed_bytes(&mut model) < compressed,
+            "reading history was expected to decompress a page"
+        );
+        idle.output_at(now);
+        assert_eq!(
+            idle.step(&mut model, now),
+            None,
+            "the token alone calls the screen finished"
+        );
+
+        idle.disturbed_at(now);
+        assert_eq!(idle.due(), Some(now + IDLE_COMPRESS_AFTER));
+        finish_pass(&mut idle, &mut model);
+        assert_eq!(compressed_bytes(&mut model), compressed);
+    }
+
+    /// A relay waits for the reader only up to a deadline: a reader that has
+    /// not reached EOF, here because the child is still running, does not
+    /// hold it. Once the child is gone the reader finishes and says so.
+    #[tokio::test]
+    async fn output_finished_by_stops_at_the_deadline_and_reports_a_finished_reader() {
+        let surface = PtySurface::spawn(
+            surface_id_from_name("output-finished"),
+            "output-finished".into(),
+            "/bin/sh",
+            &["-c", "sleep 5"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn output-finished surface");
+
+        let soon = tokio::time::Instant::now() + Duration::from_millis(100);
+        assert!(
+            !surface.output_finished_by(soon).await,
+            "the child is still running, so the reader cannot be done"
+        );
+
+        surface.hangup();
+        let later = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(
+            surface.output_finished_by(later).await,
+            "the reader finishes once the child is gone"
+        );
+    }
+
+    #[test]
+    fn idle_compression_stays_off_for_vt100() {
+        let mut model = model_with_history(ScreenEngine::Vt100);
+        let mut idle = IdleCompression::for_screen(&model);
+        assert!(!idle.is_on());
+        let now = tokio::time::Instant::now();
+        idle.output_at(now);
+        idle.disturbed_at(now);
+        assert_eq!(idle.due(), None);
+        assert_eq!(idle.step(&mut model, now), None);
+        assert_eq!(model.memory(), (2000, None));
+    }
+
+    /// End to end through the reader task: a surface that goes quiet reports
+    /// compressed scrollback under the ghostty engine, and no screen-model
+    /// figures under vt100.
+    #[tokio::test]
+    async fn a_quiet_surface_reports_its_memory() {
+        let surface = PtySurface::spawn(
+            surface_id_from_name("surface-memory"),
+            "surface-memory".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "i=0; while [ $i -lt 6000 ]; do echo \"LINE-$i some text to fill the row\"; i=$((i+1)); done; echo DONE-MARK; sleep 30",
+            ],
+            120,
+            40,
+            None,
+        )
+        .expect("spawn surface-memory surface");
+
+        let mut ready = false;
+        for _ in 0..500 {
+            if let Some((snap, _)) = surface.screen_snapshot() {
+                if snap.windows(9).any(|w| w == b"DONE-MARK") {
+                    ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "the output never reached the screen model");
+
+        let memory = surface.memory().expect("a PTY surface reports memory");
+        assert_eq!(memory.surface_id, hex_id(&surface.surface_id));
+        assert_eq!(memory.title, "surface-memory");
+        assert_eq!(memory.engine, screen_engine().name());
+        // The names `tm-agent daemon surface-memory` reads.
+        let mut keys: Vec<String> = serde_json::to_value(&memory)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "compressed_bytes",
+                "engine",
+                "replay_bytes",
+                "resident_bytes",
+                "scrollback_rows",
+                "surface_id",
+                "title"
+            ]
+        );
+        // libghostty-vt drops history a page at a time, so it holds at
+        // least the configured rows; vt100 holds exactly that many.
+        assert!(memory.scrollback_rows >= 2000, "{memory:?}");
+        assert!(memory.replay_bytes > 0);
+
+        match screen_engine() {
+            ScreenEngine::Vt100 => {
+                assert_eq!(memory.resident_bytes, None);
+                assert_eq!(memory.compressed_bytes, None);
+            }
+            ScreenEngine::Ghostty => {
+                let supported = surface
+                    .pty_io()
+                    .unwrap()
+                    .screen
+                    .lock()
+                    .unwrap()
+                    .memory()
+                    .1
+                    .unwrap()
+                    .compression_supported;
+                let before = memory.resident_bytes.expect("resident bytes");
+                if supported {
+                    // Poll until the figure stops moving: a pass takes a few
+                    // steps, and a value read between two of them is not the
+                    // settled one.
+                    async fn settled(surface: &PtySurface) -> SurfaceMemory {
+                        let mut last = surface.memory().unwrap();
+                        let mut unchanged = 0;
+                        for _ in 0..250 {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let now = surface.memory().unwrap();
+                            unchanged = if now == last { unchanged + 1 } else { 0 };
+                            last = now;
+                            // Longer than IDLE_COMPRESS_AFTER with no change.
+                            if unchanged >= 20 && last.compressed_bytes > Some(0) {
+                                break;
+                            }
+                        }
+                        last
+                    }
+                    let after = settled(&surface).await;
+                    assert!(
+                        after.compressed_bytes > Some(0),
+                        "the reader never compressed the idle surface: {after:?}"
+                    );
+                    assert!(after.resident_bytes < Some(before), "{after:?}");
+
+                    // A history read decompresses; the reader has to notice.
+                    surface.scrollback_render(1000).expect("render");
+                    let read = surface.memory().unwrap();
+                    assert!(
+                        read.compressed_bytes < after.compressed_bytes,
+                        "the history read was expected to decompress a page: {read:?}"
+                    );
+                    assert_eq!(settled(&surface).await, after);
+                }
+            }
+        }
+        surface.hangup();
     }
 
     /// Scrollback window rendering: content that scrolled off the live
