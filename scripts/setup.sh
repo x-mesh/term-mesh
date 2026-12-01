@@ -290,6 +290,9 @@ prune_ghosttykit_cache() {
 
 prune_ghosttykit_cache
 
+echo "==> Fetching libghostty-vt for the daemon build..."
+"$PROJECT_DIR/scripts/fetch-libghostty-vt.sh" >/dev/null
+
 echo "==> Generating BuildInfo.swift..."
 "$PROJECT_DIR/scripts/generate-build-info.sh"
 

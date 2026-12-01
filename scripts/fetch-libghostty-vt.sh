@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fetch the prebuilt libghostty-vt static library that the daemon links.
+#
+# The library is built once per ghostty SHA by
+# .github/workflows/libghostty-vt-prebuild.yml and published as release assets.
+# This script downloads the asset for one target, verifies it against the
+# published SHA-256 file, and unpacks it into a per-SHA cache.
+#
+# Usage:
+#   ./scripts/fetch-libghostty-vt.sh [--target <zig-triple>]
+#
+# Prints the directory holding `lib/libghostty-vt.a` and `include/` on stdout
+# (one line, nothing else); everything else goes to stderr. Pass that
+# directory's `lib` to the daemon build as GHOSTTY_VT_LIB_DIR.
+#
+# Targets: aarch64-macos, x86_64-linux-gnu.2.17, aarch64-linux-gnu.2.17.
+# Without --target the host's own target is used.
+#
+# Environment:
+#   TERMMESH_LIBGHOSTTY_VT_CACHE_DIR      cache root
+#                                         (default ~/.cache/term-mesh/libghostty-vt)
+#   TERMMESH_LIBGHOSTTY_VT_PREBUILT_REPO  owner/name hosting the release
+#                                         (default x-mesh/term-mesh)
+#
+# This script never builds the library itself. A missing or corrupt asset is an
+# error: a silently substituted local build would let a release link something
+# other than what was published and verified.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+PIN_FILE="$PROJECT_DIR/daemon/ghostty-vt/GHOSTTY_SHA"
+
+log() { printf '[libghostty-vt] %s\n' "$1" >&2; }
+die() { printf '[libghostty-vt] ERROR: %s\n' "$1" >&2; exit 1; }
+
+build_hint() {
+    cat >&2 <<EOF
+[libghostty-vt] To build it yourself (zig 0.17.x, ghostty submodule checked out):
+[libghostty-vt]   (cd ghostty && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dtarget=$TARGET --prefix /path/to/out)
+[libghostty-vt] then build the daemon with GHOSTTY_VT_LIB_DIR=/path/to/out/lib.
+EOF
+}
+
+TARGET=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target)
+            [ $# -ge 2 ] || die "--target needs a value"
+            TARGET="$2"
+            shift 2
+            ;;
+        -h|--help)
+            sed -n '4,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            die "unknown argument: $1"
+            ;;
+    esac
+done
+
+if [ -z "$TARGET" ]; then
+    case "$(uname -s)/$(uname -m)" in
+        Darwin/arm64)                 TARGET="aarch64-macos" ;;
+        Linux/x86_64)                 TARGET="x86_64-linux-gnu.2.17" ;;
+        Linux/aarch64|Linux/arm64)    TARGET="aarch64-linux-gnu.2.17" ;;
+        *) die "no prebuilt libghostty-vt for this host ($(uname -s)/$(uname -m)); pass --target or build it yourself" ;;
+    esac
+fi
+
+case "$TARGET" in
+    aarch64-macos|x86_64-linux-gnu.2.17|aarch64-linux-gnu.2.17) ;;
+    *) die "unsupported target '$TARGET' (expected aarch64-macos, x86_64-linux-gnu.2.17, or aarch64-linux-gnu.2.17)" ;;
+esac
+
+[ -f "$PIN_FILE" ] || die "missing pin file: $PIN_FILE"
+SHA="$(tr -d '[:space:]' < "$PIN_FILE")"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "$PIN_FILE does not hold a 40-character commit SHA"
+
+# The pin file is what a submodule-less checkout (release-linux.yml) reads.
+# When the parent repo is available, it must agree with the gitlink, or the
+# daemon would link a library built from a different ghostty than the app.
+if PINNED="$(git -C "$PROJECT_DIR" rev-parse HEAD:ghostty 2>/dev/null)"; then
+    if [ "$PINNED" != "$SHA" ]; then
+        die "daemon/ghostty-vt/GHOSTTY_SHA ($SHA) does not match the ghostty submodule pin ($PINNED). Update the pin file in the same commit that moves the submodule."
+    fi
+fi
+
+CACHE_ROOT="${TERMMESH_LIBGHOSTTY_VT_CACHE_DIR:-$HOME/.cache/term-mesh/libghostty-vt}"
+DEST="$CACHE_ROOT/$SHA/$TARGET"
+
+if [ -f "$DEST/lib/libghostty-vt.a" ] && [ -f "$DEST/include/ghostty/vt.h" ]; then
+    log "cache hit: $DEST"
+    printf '%s\n' "$DEST"
+    exit 0
+fi
+
+REPO="${TERMMESH_LIBGHOSTTY_VT_PREBUILT_REPO:-x-mesh/term-mesh}"
+TAG="libghostty-vt-prebuilt-$SHA"
+ASSET="libghostty-vt-$SHA-$TARGET.tar.gz"
+SUMS="libghostty-vt-$SHA.sha256"
+BASE_URL="https://github.com/$REPO/releases/download/$TAG"
+
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256_of() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+    sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+    die "need sha256sum or shasum to verify the download"
+fi
+
+mkdir -p "$CACHE_ROOT/$SHA"
+TMP="$(mktemp -d "$CACHE_ROOT/$SHA/.dl.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+log "downloading $ASSET from $REPO"
+if ! curl -fL --silent --show-error "$BASE_URL/$SUMS" -o "$TMP/$SUMS" 2>"$TMP/curl.err"; then
+    log "$(cat "$TMP/curl.err")"
+    build_hint
+    die "no checksum file at $BASE_URL/$SUMS. The prebuild workflow may not have run for ghostty $SHA yet."
+fi
+if ! curl -fL --silent --show-error "$BASE_URL/$ASSET" -o "$TMP/$ASSET" 2>"$TMP/curl.err"; then
+    log "$(cat "$TMP/curl.err")"
+    build_hint
+    die "no asset at $BASE_URL/$ASSET"
+fi
+
+EXPECTED="$(awk -v f="$ASSET" '$2 == f {print $1}' "$TMP/$SUMS")"
+[ -n "$EXPECTED" ] || die "$SUMS has no entry for $ASSET"
+ACTUAL="$(sha256_of "$TMP/$ASSET")"
+if [ "$EXPECTED" != "$ACTUAL" ]; then
+    die "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL). Nothing was installed."
+fi
+
+mkdir "$TMP/x"
+tar -xzf "$TMP/$ASSET" -C "$TMP/x"
+[ -f "$TMP/x/$TARGET/lib/libghostty-vt.a" ] || die "$ASSET does not contain $TARGET/lib/libghostty-vt.a"
+[ -f "$TMP/x/$TARGET/include/ghostty/vt.h" ] || die "$ASSET does not contain $TARGET/include/ghostty/vt.h"
+
+if [ -f "$DEST/lib/libghostty-vt.a" ] && [ -f "$DEST/include/ghostty/vt.h" ]; then
+    # Another fetch populated the destination while this one downloaded. Both
+    # verified the same checksum, so the existing copy is equivalent.
+    log "already installed by a concurrent fetch: $DEST"
+else
+    # `mv` onto an existing directory would nest the new one inside it, so an
+    # incomplete leftover has to go first.
+    rm -rf "$DEST"
+    mv "$TMP/x/$TARGET" "$DEST"
+fi
+
+log "installed: $DEST"
+printf '%s\n' "$DEST"
