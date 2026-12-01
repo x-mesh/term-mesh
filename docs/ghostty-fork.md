@@ -16,7 +16,11 @@ merges it directly in dated stages. See "ghostty-org sync".
 2) Commit and push to `origin` (`JINWOO-J/ghostty`), and confirm it landed:
    `git merge-base --is-ancestor HEAD origin/main`.
 3) Update this file with the new change summary + conflict notes.
-4) In the parent repo: `git add ghostty` and commit the submodule SHA.
+4) In the parent repo: write the new submodule SHA to
+   `daemon/ghostty-vt/GHOSTTY_SHA`, then `git add ghostty` and that file and
+   commit them together. The daemon links the libghostty-vt build for the SHA
+   in that file. If the file and the submodule SHA are different,
+   `scripts/fetch-libghostty-vt.sh` stops with an error.
 5) **Only then** run `scripts/setup.sh`. It checks the submodule out at the
    SHA the parent pins, so running it before step 4 quietly reverts the
    submodule to the old commit and builds the old library.
@@ -24,6 +28,12 @@ merges it directly in dated stages. See "ghostty-org sync".
    local `zig build -Doptimize=ReleaseFast` and takes a while. CI publishes a
    `ghostty-prebuilt-<sha>` release once the parent commit reaches
    `main`/`feat/**`, which is what makes later clones fast.
+7) The same gap applies to libghostty-vt. `scripts/setup.sh` builds it from
+   the submodule when no prebuilt asset exists, and puts a `BUILT_LOCALLY`
+   file in the cache entry. CI publishes a `libghostty-vt-prebuilt-<sha>`
+   release for the same branches. The Linux release build downloads that
+   asset and does not build the library. Confirm that the release exists
+   before you start a release.
 
 ## Current fork changes
 

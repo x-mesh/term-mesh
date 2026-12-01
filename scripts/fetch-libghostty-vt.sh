@@ -9,7 +9,7 @@ set -euo pipefail
 # published SHA-256 file, and unpacks it into a per-SHA cache.
 #
 # Usage:
-#   ./scripts/fetch-libghostty-vt.sh [--target <zig-triple>]
+#   ./scripts/fetch-libghostty-vt.sh [--target <zig-triple>] [--build-if-missing]
 #
 # Prints the directory holding `lib/libghostty-vt.a` and `include/` on stdout
 # (one line, nothing else); everything else goes to stderr. Pass that
@@ -24,9 +24,13 @@ set -euo pipefail
 #   TERMMESH_LIBGHOSTTY_VT_PREBUILT_REPO  owner/name hosting the release
 #                                         (default x-mesh/term-mesh)
 #
-# This script never builds the library itself. A missing or corrupt asset is an
-# error: a silently substituted local build would let a release link something
-# other than what was published and verified.
+# By default a missing asset is an error: a silently substituted local build
+# would let a release link something other than what was published and
+# verified. --build-if-missing is the explicit opt-in for a developer machine,
+# where a brand-new ghostty SHA has no prebuild until CI sees the commit. It
+# builds from the ghostty submodule with zig 0.17.x (`ZIG`, else `zig` on PATH)
+# and marks the cache entry with a BUILT_LOCALLY file. A checksum mismatch is
+# always an error, with or without the flag.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -44,6 +48,7 @@ EOF
 }
 
 TARGET=""
+BUILD_IF_MISSING=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --target)
@@ -51,8 +56,12 @@ while [ $# -gt 0 ]; do
             TARGET="$2"
             shift 2
             ;;
+        --build-if-missing)
+            BUILD_IF_MISSING=1
+            shift
+            ;;
         -h|--help)
-            sed -n '4,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '4,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -115,17 +124,56 @@ mkdir -p "$CACHE_ROOT/$SHA"
 TMP="$(mktemp -d "$CACHE_ROOT/$SHA/.dl.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
+install_dest() {
+    # $1: directory holding lib/ and include/
+    if [ -f "$DEST/lib/libghostty-vt.a" ] && [ -f "$DEST/include/ghostty/vt.h" ]; then
+        # Another fetch populated the destination while this one worked. Both
+        # resolved the same ghostty SHA, so the existing copy is equivalent.
+        log "already installed by a concurrent fetch: $DEST"
+    else
+        # `mv` onto an existing directory would nest the new one inside it, so
+        # an incomplete leftover has to go first.
+        rm -rf "$DEST"
+        mv "$1" "$DEST"
+    fi
+}
+
+build_locally() {
+    local zig="${ZIG:-zig}" ghostty="$PROJECT_DIR/ghostty" head
+    command -v "$zig" >/dev/null 2>&1 || die "--build-if-missing needs zig 0.17.x (set ZIG or put zig on PATH)"
+    "$zig" version 2>/dev/null | grep -q '^0\.17\.' \
+        || die "--build-if-missing needs zig 0.17.x, found $("$zig" version 2>&1)"
+    head="$(git -C "$ghostty" rev-parse HEAD 2>/dev/null)" \
+        || die "--build-if-missing needs the ghostty submodule checked out (run ./scripts/sync-submodules.sh)"
+    [ "$head" = "$SHA" ] \
+        || die "ghostty submodule is at $head, not the pinned $SHA (run ./scripts/sync-submodules.sh)"
+    log "no prebuild for ghostty $SHA; building libghostty-vt locally for $TARGET (about a minute)"
+    (cd "$ghostty" && "$zig" build -Demit-lib-vt=true -Doptimize=ReleaseFast \
+        "-Dtarget=$TARGET" --prefix "$TMP/build") >&2
+    [ -f "$TMP/build/lib/libghostty-vt.a" ] || die "local build did not produce lib/libghostty-vt.a"
+    mkdir -p "$TMP/local/lib"
+    cp "$TMP/build/lib/libghostty-vt.a" "$TMP/local/lib/"
+    cp -R "$TMP/build/include" "$TMP/local/include"
+    : > "$TMP/local/BUILT_LOCALLY"
+    install_dest "$TMP/local"
+    log "installed (built locally, not a published asset): $DEST"
+    printf '%s\n' "$DEST"
+    exit 0
+}
+
+missing_asset() {
+    # $1: what was not found
+    log "$(cat "$TMP/curl.err")"
+    [ "$BUILD_IF_MISSING" = 1 ] && build_locally
+    build_hint
+    die "$1"
+}
+
 log "downloading $ASSET from $REPO"
-if ! curl -fL --silent --show-error "$BASE_URL/$SUMS" -o "$TMP/$SUMS" 2>"$TMP/curl.err"; then
-    log "$(cat "$TMP/curl.err")"
-    build_hint
-    die "no checksum file at $BASE_URL/$SUMS. The prebuild workflow may not have run for ghostty $SHA yet."
-fi
-if ! curl -fL --silent --show-error "$BASE_URL/$ASSET" -o "$TMP/$ASSET" 2>"$TMP/curl.err"; then
-    log "$(cat "$TMP/curl.err")"
-    build_hint
-    die "no asset at $BASE_URL/$ASSET"
-fi
+curl -fL --silent --show-error "$BASE_URL/$SUMS" -o "$TMP/$SUMS" 2>"$TMP/curl.err" \
+    || missing_asset "no checksum file at $BASE_URL/$SUMS. The prebuild workflow may not have run for ghostty $SHA yet."
+curl -fL --silent --show-error "$BASE_URL/$ASSET" -o "$TMP/$ASSET" 2>"$TMP/curl.err" \
+    || missing_asset "no asset at $BASE_URL/$ASSET"
 
 EXPECTED="$(awk -v f="$ASSET" '$2 == f {print $1}' "$TMP/$SUMS")"
 [ -n "$EXPECTED" ] || die "$SUMS has no entry for $ASSET"
@@ -139,16 +187,7 @@ tar -xzf "$TMP/$ASSET" -C "$TMP/x"
 [ -f "$TMP/x/$TARGET/lib/libghostty-vt.a" ] || die "$ASSET does not contain $TARGET/lib/libghostty-vt.a"
 [ -f "$TMP/x/$TARGET/include/ghostty/vt.h" ] || die "$ASSET does not contain $TARGET/include/ghostty/vt.h"
 
-if [ -f "$DEST/lib/libghostty-vt.a" ] && [ -f "$DEST/include/ghostty/vt.h" ]; then
-    # Another fetch populated the destination while this one downloaded. Both
-    # verified the same checksum, so the existing copy is equivalent.
-    log "already installed by a concurrent fetch: $DEST"
-else
-    # `mv` onto an existing directory would nest the new one inside it, so an
-    # incomplete leftover has to go first.
-    rm -rf "$DEST"
-    mv "$TMP/x/$TARGET" "$DEST"
-fi
+install_dest "$TMP/x/$TARGET"
 
 log "installed: $DEST"
 printf '%s\n' "$DEST"
