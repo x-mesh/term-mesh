@@ -9,7 +9,6 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::io::RawFd;
-#[cfg(not(target_os = "linux"))]
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -20,11 +19,16 @@ const STARTUP_POLL_MS: u64 = 5;
 const CHILD_STAGE_CHDIR: u8 = 1;
 const CHILD_STAGE_EXEC: u8 = 2;
 
-// Darwin has no pipe2(2). Serialize only this module's non-atomic
-// pipe+fcntl+forkpty window so concurrent PTY spawns cannot inherit each
-// other's handshake write fd. The bounded startup state machine remains the
-// fail-closed defense for unrelated process spawns outside this lock.
-#[cfg(not(target_os = "linux"))]
+// Serializes this module's fork window on every platform, so that a spawn
+// cannot fork while another spawn holds a descriptor that is not yet
+// close-on-exec. Two such descriptors exist:
+//
+// - the master forkpty(3) returns, which carries no flag until `spawn` sets
+//   it after the call (Linux and Darwin alike);
+// - on Darwin, which has no pipe2(2), the handshake pipe.
+//
+// The bounded startup state machine remains the fail-closed defense for
+// unrelated process spawns outside this lock.
 static FORK_FD_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct PtyChild {
@@ -94,7 +98,6 @@ pub fn spawn(
     // The write end is close-on-exec. A small fixed payload reports pre-exec
     // failures. The parent also watches the original pid and a fixed deadline:
     // a foreign process inheriting the write fd can delay EOF, but never spawn.
-    #[cfg(not(target_os = "linux"))]
     let mut fork_fd_guard = Some(lock_fork_fd());
     let (exec_read_fd, exec_write_fd) = exec_handshake_pipe()?;
 
@@ -112,7 +115,6 @@ pub fn spawn(
     if pid == 0 {
         // Do not unlock a copied pthread mutex in the child. exec/_exit drops
         // the private address space; the parent releases the real lock below.
-        #[cfg(not(target_os = "linux"))]
         std::mem::forget(fork_fd_guard.take());
 
         // Child process: only async-signal-safe work from here on.
@@ -160,7 +162,6 @@ pub fn spawn(
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
     drop(fork_fd_guard.take());
 
     if let Some(error) = fork_error {
@@ -320,7 +321,6 @@ fn exec_handshake_pipe() -> io::Result<(RawFd, RawFd)> {
     Ok((fds[0], fds[1]))
 }
 
-#[cfg(not(target_os = "linux"))]
 fn lock_fork_fd() -> MutexGuard<'static, ()> {
     FORK_FD_LOCK
         .lock()
@@ -1107,6 +1107,10 @@ mod tests {
     /// and 8 racing threads never landed a fork inside it. Setting the flag
     /// under the lock removes the window by construction, which is why the code
     /// does that instead of relying on this test to catch it.
+    ///
+    /// It does catch a spawn that takes no lock at all. On Linux the lock was
+    /// compiled out, and this test failed in most runs there (see the commit
+    /// that put the lock back).
     #[test]
     fn concurrent_spawns_do_not_leak_masters_into_children() {
         const SPAWN_COUNT: usize = 8;
