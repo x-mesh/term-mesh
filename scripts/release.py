@@ -1122,6 +1122,9 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         run("bash", "scripts/test-ghostty-kit-guard.sh", cwd=wt)
         run("xcodebuild", "-project", "GhosttyTabs.xcodeproj", "-scheme", "term-mesh",
             "-configuration", "Debug", "-destination", "platform=macOS", "build", cwd=wt)
+        # The daemon links the prebuilt libghostty-vt; a missing asset stops the
+        # release here instead of inside cargo.
+        run("bash", "scripts/fetch-libghostty-vt.sh", cwd=wt)
         run(cargo_path(), "build", "--release", cwd=wt / "daemon")
         run("git", "diff", "--check", cwd=wt)
         gk("push", cwd=wt)
