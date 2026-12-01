@@ -15,12 +15,18 @@ on:
       - "daemon/**"
       - "scripts/fetch-libghostty-vt.sh"
       - ".github/workflows/daemon-linux-link-check.yml"
+      # This check mirrors the release toolchain, so a change to it has to
+      # prove the link still works before a tag depends on it.
+      - ".github/workflows/release-linux.yml"
   push:
     branches: [develop, main]
     paths:
       - "daemon/**"
       - "scripts/fetch-libghostty-vt.sh"
       - ".github/workflows/daemon-linux-link-check.yml"
+      # This check mirrors the release toolchain, so a change to it has to
+      # prove the link still works before a tag depends on it.
+      - ".github/workflows/release-linux.yml"
 
 permissions:
   contents: read
