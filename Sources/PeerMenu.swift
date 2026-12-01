@@ -2418,7 +2418,14 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 workspaceTitle: workspace?.title,
                 workingDirectoryName: cwdName,
                 surfaceShortID: shortID,
-                lastHostByteUptimeNs: health.lastHostByteUptimeNs
+                lastHostByteUptimeNs: health.lastHostByteUptimeNs,
+                hostKind: RelayConnectionDiagnostics.hostKind(
+                    sessionOwnerSocket: host?.sessionHostRemoteSockPath,
+                    servingSocket: host.map { host in
+                        if case .ssh(_, let remoteSockPath, _, _) = host.paneHostSpec { return remoteSockPath }
+                        return host.activeSockPath
+                    }
+                )
             )
         }
     }
