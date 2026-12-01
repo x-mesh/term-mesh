@@ -29,7 +29,8 @@ set -euo pipefail
 # verified. --build-if-missing is the explicit opt-in for a developer machine,
 # where a brand-new ghostty SHA has no prebuild until CI sees the commit. It
 # builds from the ghostty submodule with zig 0.17.x (`ZIG`, else `zig` on PATH)
-# and marks the cache entry with a BUILT_LOCALLY file. A checksum mismatch is
+# and marks the cache entry with a BUILT_LOCALLY file. Only an HTTP 404 counts
+# as a missing asset. A checksum mismatch or any other download failure is
 # always an error, with or without the flag.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -161,19 +162,36 @@ build_locally() {
     exit 0
 }
 
+# Download $1 to $2. Returns 0 on success and 1 when the server answers 404,
+# which is the one outcome that means "this asset was never published". Every
+# other failure (DNS, TLS, timeout, 403, 429, 5xx) stops the script: the asset
+# may well exist, and treating an unreachable release as a missing one would
+# let --build-if-missing install a local build in its place.
+download() {
+    local url="$1" out="$2" status
+    status="$(curl -L --silent --show-error -o "$out" -w '%{http_code}' "$url" 2>"$TMP/curl.err")" || {
+        log "$(cat "$TMP/curl.err")"
+        die "could not download $url (network or TLS failure, not a missing asset). Nothing was installed."
+    }
+    case "$status" in
+        200) return 0 ;;
+        404) return 1 ;;
+        *) die "could not download $url: HTTP $status (not a missing asset). Nothing was installed." ;;
+    esac
+}
+
 missing_asset() {
     # $1: what was not found
-    log "$(cat "$TMP/curl.err")"
     [ "$BUILD_IF_MISSING" = 1 ] && build_locally
     build_hint
     die "$1"
 }
 
 log "downloading $ASSET from $REPO"
-curl -fL --silent --show-error "$BASE_URL/$SUMS" -o "$TMP/$SUMS" 2>"$TMP/curl.err" \
-    || missing_asset "no checksum file at $BASE_URL/$SUMS. The prebuild workflow may not have run for ghostty $SHA yet."
-curl -fL --silent --show-error "$BASE_URL/$ASSET" -o "$TMP/$ASSET" 2>"$TMP/curl.err" \
-    || missing_asset "no asset at $BASE_URL/$ASSET"
+download "$BASE_URL/$SUMS" "$TMP/$SUMS" \
+    || missing_asset "no checksum file at $BASE_URL/$SUMS (HTTP 404). The prebuild workflow may not have run for ghostty $SHA yet."
+download "$BASE_URL/$ASSET" "$TMP/$ASSET" \
+    || missing_asset "no asset at $BASE_URL/$ASSET (HTTP 404)"
 
 EXPECTED="$(awk -v f="$ASSET" '$2 == f {print $1}' "$TMP/$SUMS")"
 [ -n "$EXPECTED" ] || die "$SUMS has no entry for $ASSET"
