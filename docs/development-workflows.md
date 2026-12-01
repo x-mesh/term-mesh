@@ -52,7 +52,7 @@ term-meshd links the libghostty-vt static library. `scripts/setup.sh`, `scripts/
 the ghostty submodule is at a commit that CI did not build yet.
 
 `TERMMESH_PEER_SCREEN_ENGINE` selects the engine for the screen model of a peer PTY surface:
-`vt100` (the default) or `ghostty`. The daemon does not start with a different value. Run the daemon
+`ghostty` (the default) or `vt100`. The daemon does not start with a different value. Run the daemon
 tests with each value before you change code in `daemon/term-meshd/src/peer/surface.rs`.
 
 With the `ghostty` engine, the daemon compresses the scrollback of a surface that has no output for

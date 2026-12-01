@@ -4,6 +4,19 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `tm-agent daemon surface-memory` shows what each peer PTY surface holds in memory: scrollback rows, the screen model's resident and compressed bytes, and the replay buffer. `--json` prints the raw `peer.surface_memory` result.
+
+### Changed
+
+- The daemon's screen model for peer PTY surfaces now runs on libghostty-vt, the engine the Mac client renders with, instead of the `vt100` crate. A client that attaches or recovers from dropped output gets a snapshot that also carries the scroll region, custom tab stops and the mouse modes `vt100` did not track. Set `TERMMESH_PEER_SCREEN_ENGINE=vt100` and restart the daemon to go back to the previous engine; the daemon refuses to start on any other value.
+- An idle surface holds less memory: its scrollback is compressed once it has had no output for 250 ms. In a test with 8 surfaces that had each printed 20,000 lines, the daemon held 39.7 MB against 92.0 MB with `vt100`.
+
+### Fixed
+
+- A snapshot sent to a viewer that was left on the alternate screen, or in origin mode with a scroll region set, now brings that viewer back to the full primary screen. Before, stale rows could stay above the repainted area.
+
 ## [0.300.0] - 2026-12-01
 
 ### Added

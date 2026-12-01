@@ -551,8 +551,10 @@ static SCREEN_ENGINE: OnceLock<ScreenEngine> = OnceLock::new();
 
 fn parse_screen_engine(raw: Option<&str>) -> Result<ScreenEngine, String> {
     match raw.map(str::trim) {
-        None | Some("") | Some("vt100") => Ok(ScreenEngine::Vt100),
-        Some("ghostty") => Ok(ScreenEngine::Ghostty),
+        // libghostty-vt is the default. `vt100` stays selectable so a host
+        // can go back to the previous engine without a downgrade.
+        None | Some("") | Some("ghostty") => Ok(ScreenEngine::Ghostty),
+        Some("vt100") => Ok(ScreenEngine::Vt100),
         Some(other) => Err(format!(
             "{SCREEN_ENGINE_ENV}={other:?} is not a screen engine; use \"vt100\" or \"ghostty\""
         )),
@@ -7228,8 +7230,8 @@ mod tests {
 
     #[test]
     fn screen_engine_names_parse_and_unknown_names_are_rejected() {
-        assert_eq!(parse_screen_engine(None), Ok(ScreenEngine::Vt100));
-        assert_eq!(parse_screen_engine(Some("")), Ok(ScreenEngine::Vt100));
+        assert_eq!(parse_screen_engine(None), Ok(ScreenEngine::Ghostty));
+        assert_eq!(parse_screen_engine(Some("")), Ok(ScreenEngine::Ghostty));
         assert_eq!(parse_screen_engine(Some("vt100")), Ok(ScreenEngine::Vt100));
         assert_eq!(
             parse_screen_engine(Some(" ghostty\n")),
@@ -7248,7 +7250,7 @@ mod tests {
         assert!(error.contains("UTF-8"), "{error}");
         assert_eq!(
             screen_engine_from_var(Err(std::env::VarError::NotPresent)),
-            Ok(ScreenEngine::Vt100)
+            Ok(ScreenEngine::Ghostty)
         );
         assert_eq!(
             screen_engine_from_var(Ok("ghostty".into())),
