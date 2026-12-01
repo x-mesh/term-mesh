@@ -58,6 +58,13 @@ struct AttachEntry {
     cancel: Arc<Notify>,
 }
 
+/// How long a relay that has seen its surface die keeps waiting for the
+/// reader to put the child's last output in the broadcast. The reader
+/// normally gets there within milliseconds of the exit; it does not when a
+/// process the child left behind still holds the PTY or pipe open, and then
+/// the relay detaches after this much time, as it did before it waited.
+const FINAL_OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
 /// How long an observation must age before a repair may act on it.
 ///
 /// A surface can be missing for an instant while it respawns, so one look is
@@ -1855,18 +1862,26 @@ fn spawn_attach_relay(
         // stream. Starts at the end of the replay snapshot.
         let mut last_abs_end = live_min_seq;
         // Flips when the surface dies. The child's FINAL output can still be
-        // sitting in the broadcast channel at that moment — the reader
-        // broadcasts and only then observes EOF — and the biased arm below
-        // would otherwise win the race against `recv()` and drop it on the
-        // floor. Instead of breaking, switch to draining what is already
-        // queued and exit on Empty, so the last bytes a process wrote before
-        // exiting reach the viewer. (Flaky repro before this existed:
-        // `surface_respawns_after_child_exit`, where the respawned child's
-        // entire lifetime fits inside that race window.)
+        // on its way at that moment, in two places. It can sit in the
+        // broadcast channel: the reader broadcasts and only then observes
+        // EOF, and the biased arm below would otherwise win the race against
+        // `recv()` and drop it on the floor. And it can still be unread in
+        // the PTY or pipe: `child_has_exited()` marks the surface dead as soon
+        // as waitpid sees the exit, before the reader has read the child's
+        // last bytes. So after death, keep relaying until the reader says its
+        // output is finished (bounded by FINAL_OUTPUT_GRACE), then drain what
+        // is queued and exit on Empty, so the last bytes a process wrote
+        // before exiting reach the viewer. (Flaky repros before each half
+        // existed: `surface_respawns_after_child_exit`, whose respawned
+        // child's entire lifetime fits inside the window, and
+        // `attaching_a_dead_agent_surface_follows_the_respawn_contract`,
+        // whose death a waitpid saw first.)
         let mut surface_dead = surface_for_task.dead.load(Ordering::Acquire);
+        let mut output_deadline: Option<tokio::time::Instant> = None;
+        let mut output_done = false;
         let mut observed_exit = false;
         loop {
-            let res = if surface_dead {
+            let res = if surface_dead && output_done {
                 match subscriber.try_recv() {
                     Ok(chunk) => Ok(chunk),
                     Err(broadcast::error::TryRecvError::Lagged(n)) => {
@@ -1877,6 +1892,21 @@ fn spawn_attach_relay(
                         tracing::info!("surface died, detaching relay");
                         observed_exit = true;
                         break;
+                    }
+                }
+            } else if surface_dead {
+                let deadline = *output_deadline
+                    .get_or_insert_with(|| tokio::time::Instant::now() + FINAL_OUTPUT_GRACE);
+                tokio::select! {
+                    biased;
+                    _ = cancel_for_task.notified() => break,
+                    // Ahead of the finished arm, so what is already queued
+                    // goes out first and the channel cannot overflow while
+                    // the reader finishes.
+                    res = subscriber.recv() => res,
+                    _ = surface_for_task.output_finished_by(deadline) => {
+                        output_done = true;
+                        continue;
                     }
                 }
             } else {
@@ -5870,6 +5900,58 @@ mod agent_surface_tests {
 
         manager.remove(&declared_id);
         manager.remove(&ensured_id);
+    }
+
+    /// A relay that sees its surface die before the reader has drained the
+    /// child's last output still delivers that output, ahead of
+    /// SurfaceExited. `child_has_exited()` marks a surface dead as soon as
+    /// waitpid sees the exit, which can come before the reader has read the
+    /// pipe; here death is marked while the child has not written yet, so
+    /// the order is the same on every run.
+    #[tokio::test]
+    async fn a_relay_delivers_the_last_output_when_death_is_seen_first() {
+        let manager = Arc::new(PtyManager::new());
+        let id = surface_id_from_name("agent-late-line");
+        manager.register_and_spawn(
+            id.clone(),
+            crate::peer::surface::SpawnSpec {
+                title: "agent-late-line".into(),
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), r#"sleep 0.3; printf 'late\n'"#.into()],
+                cols: 80,
+                rows: 24,
+                cwd: Some("/tmp".into()),
+                kind: SurfaceKind::Agent,
+                agent_cli: "codex".into(),
+            },
+        );
+        let surface = manager
+            .list()
+            .into_iter()
+            .find(|s| s.surface_id == id)
+            .expect("surface registered");
+
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let (mut reader, mut writer) = handshake(host, capability::supported_vec()).await;
+        let granted = attach(&mut reader, &mut writer, 10, id.clone(), 0).await;
+        assert!(granted.accepted, "{}", granted.reason);
+
+        surface.mark_dead_before_output_finished();
+
+        let line = collect_pty_data(&mut reader, &id, b"late\n".len()).await;
+        assert_eq!(line, b"late\n".to_vec());
+        loop {
+            match recv(&mut reader).await.payload {
+                Some(Payload::SurfaceExited(exit)) => {
+                    assert_eq!(exit.surface_id, id);
+                    break;
+                }
+                Some(Payload::WorkspaceUpdate(_)) => continue,
+                other => panic!("expected SurfaceExited after the last output, got {other:?}"),
+            }
+        }
+
+        manager.remove(&id);
     }
 
     /// Gate (b) ordering: the capability refusal is decided BEFORE
