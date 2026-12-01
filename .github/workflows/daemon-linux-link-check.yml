@@ -157,16 +157,33 @@ jobs:
         # first unsupported instruction, on a user's old host. Nehalem has
         # SSE4.2 and no AVX. The memory-growth test is skipped: under
         # emulation it would measure qemu, not the library.
+        #
+        # qemu runs in an ubuntu:24.04 container for its version (8.2), not
+        # the runner's 6.2. libghostty-vt returns pages with
+        # madvise(MADV_DONTNEED) and relies on reading zeros back, which every
+        # Linux kernel provides. qemu-user 6.2 answers the call with success
+        # and leaves the pages as they were, so freed cells come back as
+        # garbage on every CPU model, AVX or not. That would be a failure of
+        # the emulator, and it would hide the one this step looks for.
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user
+          mkdir -p "$RUNNER_TEMP/bins"
           while IFS= read -r bin; do
             [ -n "$bin" ] || continue
-            echo "::group::qemu-x86_64 -cpu Nehalem $bin"
-            qemu-x86_64 -cpu Nehalem "$bin" --test-threads=1 \
-              --skip an_unterminated_string_sequence_does_not_grow_without_bound
-            echo "::endgroup::"
+            cp "$bin" "$RUNNER_TEMP/bins/"
           done <<'EOF'
           ${{ steps.bins.outputs.list }}
           EOF
+          docker run --rm -v "$RUNNER_TEMP/bins:/bins:ro" ubuntu:24.04 bash -euo pipefail -c '
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq qemu-user >/dev/null
+            qemu-x86_64 --version | head -n1
+            ran=0
+            for bin in /bins/*; do
+              echo "== qemu-x86_64 -cpu Nehalem $(basename "$bin")"
+              qemu-x86_64 -cpu Nehalem "$bin" --test-threads=1 \
+                --skip an_unterminated_string_sequence_does_not_grow_without_bound
+              ran=$((ran + 1))
+            done
+            [ "$ran" = 3 ] || { echo "ERROR: ran $ran test binaries, expected 3" >&2; exit 1; }
+          '
