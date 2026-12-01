@@ -78,12 +78,24 @@ pub const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 /// multi-million-file tree.
 const SIZE_WALK_BUDGET: usize = 500_000;
 
+/// What a scan saw of a path, to tell later whether the same entry is still
+/// there. The plan keeps it in memory until the sweep runs, which can be a
+/// while later.
+///
+/// `(device, inode)` alone is not enough: ext4 and other Linux filesystems
+/// give a new file the number of an inode they just freed, so a directory
+/// removed and created again at the same path can carry the old number. The
+/// birth time does not repeat, and unlike the modification time it does not
+/// move when a worktree's files change. A filesystem that reports none gives
+/// `None` on both sides, which leaves the pair to decide as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileIdentity {
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
     inode: u64,
+    #[cfg(unix)]
+    born: Option<(u64, u32)>,
     #[cfg(not(unix))]
     modified_ms: u64,
     #[cfg(not(unix))]
@@ -1537,6 +1549,11 @@ fn file_identity(metadata: &fs::Metadata) -> FileIdentity {
     FileIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
+        born: metadata
+            .created()
+            .ok()
+            .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since_epoch| (since_epoch.as_secs(), since_epoch.subsec_nanos())),
     }
 }
 
