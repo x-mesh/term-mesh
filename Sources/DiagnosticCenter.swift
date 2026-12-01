@@ -24,11 +24,16 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
     let parentID: String?
     let edgeDetail: String?
     let hostID: String?
+    /// The process's version as the node shows it, e.g. `daemon v0.301.0`.
+    let version: String?
+    /// The version parses and is not the local app's version.
+    let versionDiffers: Bool
 
     init(
         id: String, kind: DiagnosticsTopologyKind, title: String,
         state: DiagnosticsTopologyState, detail: String, parentID: String?,
-        edgeDetail: String? = nil, hostID: String? = nil
+        edgeDetail: String? = nil, hostID: String? = nil,
+        version: String? = nil, versionDiffers: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -38,6 +43,8 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
         self.parentID = parentID
         self.edgeDetail = edgeDetail
         self.hostID = hostID
+        self.version = version
+        self.versionDiffers = versionDiffers
     }
 }
 
@@ -91,6 +98,7 @@ final class DiagnosticCenter: ObservableObject {
 
     private let daemonStatusProvider: DaemonStatusProvider
     private let snapshotProvider: SnapshotProvider
+    private let appVersion: String?
     private let clock: Clock
     private let captureStore: DiagnosticsCaptureStore
     private var daemonRefreshInFlight = false
@@ -102,10 +110,12 @@ final class DiagnosticCenter: ObservableObject {
         daemonStatusProvider: @escaping DaemonStatusProvider = { TermMeshDaemon.shared.daemonStatus() },
         snapshotProvider: @escaping SnapshotProvider = { DiagnosticsReport.current(daemonStatus: $0) },
         captureStore: DiagnosticsCaptureStore? = nil,
+        appVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
         clock: @escaping Clock = Date.init
     ) {
         self.daemonStatusProvider = daemonStatusProvider
         self.snapshotProvider = snapshotProvider
+        self.appVersion = appVersion
         self.captureStore = captureStore ?? DiagnosticsCaptureStore.shared
         self.clock = clock
 
@@ -115,7 +125,7 @@ final class DiagnosticCenter: ObservableObject {
         captures = self.captureStore.captures
         signatures = DiagnosticsTriage.liveSignatures(for: initial)
         evidence = DiagnosticsTriage.liveEvidence(for: initial)
-        topologyRows = Self.makeTopologyRows(snapshot: initial, daemonStatus: nil)
+        topologyRows = Self.makeTopologyRows(snapshot: initial, daemonStatus: nil, appVersion: appVersion)
         liveSummary = Self.makeLiveSummary(snapshot: initial)
         liveSamples = []
         lastUpdatedAt = initial.capturedAt
@@ -206,7 +216,9 @@ final class DiagnosticCenter: ObservableObject {
         captures = captureStore.captures
         signatures = DiagnosticsTriage.liveSignatures(for: snapshot)
         evidence = DiagnosticsTriage.liveEvidence(for: snapshot)
-        topologyRows = Self.makeTopologyRows(snapshot: snapshot, daemonStatus: daemonStatus)
+        topologyRows = Self.makeTopologyRows(
+            snapshot: snapshot, daemonStatus: daemonStatus, appVersion: appVersion
+        )
         liveSummary = Self.makeLiveSummary(snapshot: snapshot)
         appendLiveSample(snapshot: snapshot, signatures: signatures)
         lastUpdatedAt = snapshot.capturedAt
@@ -255,7 +267,8 @@ final class DiagnosticCenter: ObservableObject {
 
     private static func makeTopologyRows(
         snapshot: DiagnosticsSnapshot,
-        daemonStatus: TermMeshDaemon.DaemonStatus?
+        daemonStatus: TermMeshDaemon.DaemonStatus?,
+        appVersion: String?
     ) -> [DiagnosticsTopologyRow] {
         var rows = [DiagnosticsTopologyRow(
             id: "app",
@@ -263,7 +276,8 @@ final class DiagnosticCenter: ObservableObject {
             title: "term-mesh app",
             state: .observed,
             detail: "The local application owns the current view.",
-            parentID: nil
+            parentID: nil,
+            version: versionLabel(appVersion)
         )]
 
         let daemonState: DiagnosticsTopologyState
@@ -283,7 +297,9 @@ final class DiagnosticCenter: ObservableObject {
             title: "term-meshd",
             state: daemonState,
             detail: daemonDetail,
-            parentID: "app"
+            parentID: "app",
+            version: versionLabel(daemonStatus?.version),
+            versionDiffers: versionsDiffer(daemonStatus?.version, appVersion)
         ))
 
         let relayGroups = Dictionary(grouping: snapshot.relayPanes) { $0.hostLabel.lowercased() }
@@ -310,6 +326,7 @@ final class DiagnosticCenter: ObservableObject {
             default: state = .unknown
             }}
             let peerID = "peer:\(host.id)"
+            let hostVersion = host.servingAppVersion ?? livePanes.compactMap(\.hostVersion).first
             rows.append(DiagnosticsTopologyRow(
                 id: peerID,
                 kind: .peer,
@@ -320,7 +337,9 @@ final class DiagnosticCenter: ObservableObject {
                     : relayHostDetail(livePanes, resources: hostResources),
                 parentID: "app",
                 edgeDetail: hostResources.flatMap(networkEdgeDetail),
-                hostID: peerID
+                hostID: peerID,
+                version: peerVersionLabel(hostVersion, panes: livePanes),
+                versionDiffers: versionsDiffer(hostVersion, appVersion)
             ))
             appendRelayRows(livePanes, hostID: peerID, to: &rows)
             for record in host.projectRecords {
@@ -348,12 +367,15 @@ final class DiagnosticCenter: ObservableObject {
         for (label, panes) in relayGroups where !matchedRelayLabels.contains(label) {
             let peerID = "relay-peer:\(label)"
             let hostResources = panes.compactMap(\.hostResources).first
+            let hostVersion = panes.compactMap(\.hostVersion).first
             rows.append(DiagnosticsTopologyRow(
                 id: peerID, kind: .peer, title: panes.first?.hostLabel ?? label,
                 state: panes.contains { $0.health == "live" } ? .observed : .problem,
                 detail: relayHostDetail(panes, resources: hostResources), parentID: "app",
                 edgeDetail: hostResources.flatMap(networkEdgeDetail),
-                hostID: peerID
+                hostID: peerID,
+                version: peerVersionLabel(hostVersion, panes: panes),
+                versionDiffers: versionsDiffer(hostVersion, appVersion)
             ))
             appendRelayRows(panes, hostID: peerID, to: &rows)
         }
@@ -396,6 +418,33 @@ final class DiagnosticCenter: ObservableObject {
             ))
             }
         }
+    }
+
+    /// `v0.301.0` for a semver string, the trimmed text otherwise, nil when empty.
+    private static func versionLabel(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        guard PeerDaemonVersion.parseComponents(value) != nil,
+              !value.hasPrefix("v"), !value.hasPrefix("V") else { return value }
+        return "v\(value)"
+    }
+
+    /// Prefixes the relay endpoint's kind when a pane's handshake named it.
+    private static func peerVersionLabel(_ raw: String?, panes: [RelayPaneSnapshot]) -> String? {
+        guard let version = versionLabel(raw) else { return nil }
+        guard let kind = panes.map(\.hostKind).first(where: { $0 == "daemon" || $0 == "app" }) else {
+            return version
+        }
+        return "\(kind) \(version)"
+    }
+
+    /// Only a claim when both sides parse; an unparsable version is shown, not judged.
+    private static func versionsDiffer(_ version: String?, _ appVersion: String?) -> Bool {
+        guard let version, let appVersion,
+              let lhs = PeerDaemonVersion.parseComponents(version),
+              let rhs = PeerDaemonVersion.parseComponents(appVersion) else { return false }
+        return PeerDaemonVersion.compareComponents(lhs, rhs) != .orderedSame
     }
 
     private static func relaySurfaceTitle(_ pane: RelayPaneSnapshot) -> String {

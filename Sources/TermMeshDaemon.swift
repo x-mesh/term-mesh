@@ -1120,6 +1120,8 @@ final class TermMeshDaemon: ObservableObject {
         let appVariant: String       // "Release", "Debug", "Staging", "Nightly", "Debug (tag)"
         let bundleIdentifier: String
         let subsystems: [SubsystemStatus]
+        /// `daemon.status`'s `version`; nil when the daemon did not answer.
+        var version: String? = nil
     }
 
     struct SubsystemStatus: Identifiable {
@@ -1177,7 +1179,9 @@ final class TermMeshDaemon: ObservableObject {
             }
         }
 
-        return base(true, pid, uptime, subs)
+        var status = base(true, pid, uptime, subs)
+        status.version = Self.daemonStatusSnapshot(from: response).version
+        return status
     }
 
     /// Determine the current app variant from bundle identifier and build config.

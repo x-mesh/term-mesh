@@ -539,6 +539,7 @@ private struct TopologyCompactOutline: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if row.versionDiffers { TopologyVersionDiffersBadge() }
                 Text(stateLabel(row))
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(color(for: row.state))
@@ -548,6 +549,10 @@ private struct TopologyCompactOutline: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .padding(.leading, detailInset)
+            if let version = row.version {
+                TopologyVersionLine(version: version, differs: row.versionDiffers)
+                    .padding(.leading, detailInset)
+            }
             if showTraffic, let traffic = row.edgeDetail {
                 Text("NET  \(traffic.replacingOccurrences(of: "host net ", with: ""))")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
@@ -581,6 +586,29 @@ private struct TopologyCompactOutline: View {
         case .problem: return "PROBLEM"
         case .unknown: return "UNKNOWN"
         }
+    }
+}
+
+private struct TopologyVersionLine: View {
+    let version: String
+    let differs: Bool
+
+    var body: some View {
+        Text(verbatim: version)
+            .font(.system(size: 9, weight: .medium, design: .monospaced))
+            .foregroundStyle(differs ? Color.orange : Color.secondary)
+            .lineLimit(1)
+    }
+}
+
+/// A version that differs from this app's is not by itself a failure,
+/// so this stays out of the red problem state.
+private struct TopologyVersionDiffersBadge: View {
+    var body: some View {
+        Text("VERSION DIFFERS")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(.orange)
+            .help(Text("This process runs a different version than this app."))
     }
 }
 
@@ -661,6 +689,10 @@ private struct TopologyGraph: View {
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            if let version = row.version {
+                TopologyVersionLine(version: version, differs: row.versionDiffers)
+            }
+            if row.versionDiffers { TopologyVersionDiffersBadge() }
         }
         .padding(9)
         .frame(width: 152, alignment: .topLeading)

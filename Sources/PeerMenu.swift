@@ -2425,7 +2425,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                         if case .ssh(_, let remoteSockPath, _, _) = host.paneHostSpec { return remoteSockPath }
                         return host.activeSockPath
                     }
-                )
+                ),
+                hostVersion: host?.servingAppVersion
             )
         }
     }

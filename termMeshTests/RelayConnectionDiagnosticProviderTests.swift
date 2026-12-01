@@ -17,7 +17,7 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
         surface: String = "SECRET-SURFACE", host: String = "ssh:secret@example.com:/tmp/secret.sock",
         rx: UInt64 = 0, tx: UInt64 = 0, drop: UInt64 = 0, chunks: UInt64 = 0,
         liveness: String = "live", health: String = "ok", startup: String = "ready",
-        lastNs: UInt64? = nil, hostKind: String = "unknown"
+        lastNs: UInt64? = nil, hostKind: String = "unknown", hostVersion: String? = nil
     ) -> RelayPaneSnapshot {
         RelayPaneSnapshot(
             hostKey: host, hostLabel: "SECRET-LABEL", title: "SECRET-TITLE", surfaceID: surface,
@@ -25,7 +25,7 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
             bytesReceived: rx, bytesDelivered: tx, bytesDropped: drop, chunksReceived: chunks,
             outputP95Ms: nil, inputP95Ms: nil,
             workspaceTitle: "SECRET-WS", workingDirectoryName: "SECRET-CWD", surfaceShortID: "SECRET-SHORT",
-            lastHostByteUptimeNs: lastNs, hostKind: hostKind
+            lastHostByteUptimeNs: lastNs, hostKind: hostKind, hostVersion: hostVersion
         )
     }
 
@@ -155,6 +155,27 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
             let sample = sampler.sample(now: Date()).first { $0.event == "relay.sample" }
             XCTAssertEqual(sample.flatMap { value($0, "host_kind") }, expected)
         }
+    }
+
+    func testAppearRecordsTheHostVersionAndALaterChangeIsATransition() {
+        var current = pane(hostVersion: "0.297.0")
+        let sampler = makeSampler { [current] }
+        let appear = sampler.sample(now: Date()).first { $0.event == "relay.appear" }
+        XCTAssertEqual(appear.flatMap { value($0, "host_version") }, "0.297.0")
+        current = pane(hostVersion: "0.301.0")
+        let transitions = sampler.sample(now: Date()).filter { $0.event == "relay.transition" }
+        XCTAssertEqual(transitions.map { $0.fields.map(\.value) }, [["p1", "host_version", "0.297.0", "0.301.0"]])
+    }
+
+    func testRecordedVersionKeepsOnlyVersionText() {
+        typealias Diagnostics = RelayConnectionDiagnostics
+        XCTAssertEqual(Diagnostics.recordedVersion("0.301.0"), "0.301.0")
+        XCTAssertEqual(Diagnostics.recordedVersion(" 1.4.1-HEAD+3c9f85e\n"), "1.4.1-HEAD+3c9f85e")
+        XCTAssertEqual(Diagnostics.recordedVersion(nil), "unknown")
+        XCTAssertEqual(Diagnostics.recordedVersion(""), "unknown")
+        XCTAssertEqual(Diagnostics.recordedVersion("/Users/secret"), "unknown")
+        XCTAssertEqual(Diagnostics.recordedVersion("0.301.0 alice@host"), "unknown")
+        XCTAssertEqual(Diagnostics.recordedVersion(String(repeating: "1", count: 33)), "unknown")
     }
 
     func testFactoryIsImplemented() {

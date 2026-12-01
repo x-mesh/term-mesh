@@ -6410,6 +6410,12 @@
     "LIVE RELAY": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "릴레이 연결 중" } } }
     },
+    "VERSION DIFFERS": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "버전 다름" } } }
+    },
+    "This process runs a different version than this app.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 프로세스는 앱과 다른 버전으로 실행 중입니다." } } }
+    },
     "SAVED ONLY": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "저장만 됨" } } }
     },
