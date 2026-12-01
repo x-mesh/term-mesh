@@ -290,6 +290,11 @@ prune_ghosttykit_cache() {
 
 prune_ghosttykit_cache
 
+# A brand-new ghostty SHA has no prebuild until CI sees the parent commit, the
+# same gap the GhosttyKit step above covers with a local build.
+echo "==> Fetching libghostty-vt for the daemon build..."
+"$PROJECT_DIR/scripts/fetch-libghostty-vt.sh" --build-if-missing >/dev/null
+
 echo "==> Generating BuildInfo.swift..."
 "$PROJECT_DIR/scripts/generate-build-info.sh"
 
