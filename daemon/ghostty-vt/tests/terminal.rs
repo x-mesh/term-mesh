@@ -40,7 +40,7 @@ fn snapshot_reproduces_the_screen_on_a_dirty_terminal() {
     let mut source = terminal(40, 6, 100);
     source.write(b"hello \x1b[1;31mred\x1b[0m\r\nsecond\r\n\x1b[?1h\x1b[?2004hXY");
     let snapshot = source.snapshot_ansi().expect("snapshot");
-    assert!(snapshot.starts_with(b"\x1b[H\x1b[2J"));
+    assert!(snapshot.starts_with(b"\x1b[?1049l\x1b[H\x1b[J"));
 
     let mut viewer = terminal(40, 6, 100);
     viewer.write(b"stale 1\r\nstale 2\r\nstale 3\r\nstale 4\r\nstale 5");
@@ -83,6 +83,52 @@ fn snapshot_of_the_alternate_screen_leads_with_the_switch() {
     assert_eq!(viewer.screen_text().unwrap(), "ALT");
     viewer.write(b"\x1b[?1049l");
     assert_eq!(viewer.screen_text().unwrap(), "viewer primary");
+}
+
+#[test]
+fn snapshot_of_the_primary_screen_brings_a_viewer_back_from_the_alternate_one() {
+    let mut source = terminal(40, 6, 100);
+    source.write(b"primary now");
+
+    // A viewer that never saw the program leave the alternate screen.
+    let mut viewer = terminal(40, 6, 100);
+    viewer.write(b"old primary\x1b[?1049h\x1b[2J\x1b[Hstale tui");
+    assert!(viewer.alternate_screen());
+    viewer.write(&source.snapshot_ansi().unwrap());
+
+    assert!(!viewer.alternate_screen());
+    assert_eq!(viewer.screen_text().unwrap(), "primary now");
+    assert_eq!(viewer.cursor_position(), source.cursor_position());
+}
+
+/// One 1x1 RGB pixel through the Kitty graphics protocol, transmit and
+/// display.
+const KITTY_PIXEL: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1;/wAA\x1b\\";
+
+#[test]
+fn a_zero_image_limit_stores_no_kitty_graphics() {
+    let mut t = terminal(40, 6, 100);
+    t.write(b"before ");
+    t.write(KITTY_PIXEL);
+    t.write(b"after");
+    assert!(t.vt_ground());
+    assert_eq!(t.memory_usage().image_bytes, 0);
+    assert!(t.screen_text().unwrap().starts_with("before"));
+    assert!(t.screen_text().unwrap().contains("after"));
+
+    // The same bytes are stored once the limit allows it, so the zero above
+    // comes from the limit and not from an image the parser never accepted.
+    let mut storing = Terminal::new(
+        40,
+        6,
+        Options {
+            scrollback_lines: 100,
+            kitty_image_storage_limit: 1024 * 1024,
+        },
+    )
+    .unwrap();
+    storing.write(KITTY_PIXEL);
+    assert!(storing.memory_usage().image_bytes > 0);
 }
 
 #[test]

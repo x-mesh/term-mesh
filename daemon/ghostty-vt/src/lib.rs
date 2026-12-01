@@ -76,6 +76,8 @@ pub struct MemoryUsage {
     pub compressed_bytes: u64,
     pub compressed_pages: u64,
     pub pages: u64,
+    /// Kitty graphics image data stored, not included in `resident_bytes`.
+    pub image_bytes: u64,
     /// False where compressing scrollback cannot free memory; then
     /// [`Terminal::compress_step`] reports [`CompressStep::Unsupported`].
     pub compression_supported: bool,
@@ -121,8 +123,12 @@ const SNAPSHOT_EXTRAS: u32 = ffi::GHOSTTY_FORMATTER_EXTRA_MODES
 const SCROLLBACK_EXTRAS: u32 =
     ffi::GHOSTTY_FORMATTER_EXTRA_STYLE | ffi::GHOSTTY_FORMATTER_EXTRA_HYPERLINK;
 
-const CLEAR_AND_HOME: &[u8] = b"\x1b[H\x1b[2J";
+/// Home, then erase to the end of the screen. The same preamble vt100's
+/// formatted output leads with, so a snapshot starts the same way whichever
+/// engine produced it.
+const CLEAR_AND_HOME: &[u8] = b"\x1b[H\x1b[J";
 const ENTER_ALT_SCREEN: &[u8] = b"\x1b[?1049h";
+const LEAVE_ALT_SCREEN: &[u8] = b"\x1b[?1049l";
 
 /// DECCKM, as the library encodes a DEC private mode: the number in the low
 /// 15 bits, the ANSI flag (clear here) in the top one.
@@ -286,6 +292,7 @@ impl Terminal {
             compressed_bytes: raw.primary_compressed_bytes + raw.alternate_compressed_bytes,
             compressed_pages: raw.primary_compressed_pages + raw.alternate_compressed_pages,
             pages: raw.primary_pages + raw.alternate_pages,
+            image_bytes: raw.primary_image_bytes + raw.alternate_image_bytes,
             compression_supported: raw.compression_supported,
         }
     }
@@ -321,15 +328,21 @@ impl Terminal {
     }
 
     /// The visible screen as VT bytes that reproduce it on any terminal:
-    /// the alternate-screen switch first when that screen is active, then
+    /// the switch to the screen that is active (alternate or primary), then
     /// clear + home, the cells with their styles, the input modes, and the
     /// cursor position last. Scrollback is not included.
     pub fn snapshot_ansi(&self) -> Result<Vec<u8>, Error> {
         let rows = self.rows();
         let mut out = Vec::new();
-        if self.alternate_screen() {
-            out.extend_from_slice(ENTER_ALT_SCREEN);
-        }
+        // Name the screen either way. A viewer is not always fresh: the host
+        // may send a snapshot in place of output it dropped, and if the
+        // dropped bytes held the program's exit from the alternate screen,
+        // the viewer is still on it.
+        out.extend_from_slice(if self.alternate_screen() {
+            ENTER_ALT_SCREEN
+        } else {
+            LEAVE_ALT_SCREEN
+        });
         out.extend_from_slice(CLEAR_AND_HOME);
         let region = self.rows_selection(ffi::GHOSTTY_POINT_TAG_ACTIVE, 0, rows)?;
         self.format_into(
