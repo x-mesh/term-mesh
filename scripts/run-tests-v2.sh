@@ -279,6 +279,11 @@ PY
     ssh "$REMOTE_FIXTURE_SSH_TARGET" "tail -100 '$REMOTE_FIXTURE_ROOT/daemon.log'" >&2 || true
     exit 1
   fi
+  # The fixture root is removed at cleanup, so its daemon log is the only
+  # record of which engine the staged daemon ran. Copy that line here.
+  echo "remote fixture $(ssh "$REMOTE_FIXTURE_SSH_TARGET" \
+    "grep -m1 -o 'peer screen engine: .*' '$REMOTE_FIXTURE_ROOT/daemon.log'" \
+    || echo 'peer screen engine: not reported')"
   export TERMMESH_E2E_REMOTE_LEADER_HOST="ssh:$REMOTE_FIXTURE_SSH_TARGET"
   export TERMMESH_E2E_REMOTE_LEADER_DIR="$remote_dir"
   export TERMMESH_E2E_REMOTE_FIXTURE_CANDIDATE_SHA="$candidate_sha"
