@@ -1,0 +1,13 @@
+[package]
+name = "ghostty-vt"
+version = "0.1.0"
+edition = "2021"
+description = "Safe wrapper over the libghostty-vt terminal engine (statically linked)"
+build = "build.rs"
+links = "ghostty-vt"
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+libc = "0.2"

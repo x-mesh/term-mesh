@@ -8,6 +8,7 @@ members = [
     "sync-protocol",
     "tm-coordinator",
     "tm-agent-bridge",
+    "ghostty-vt",
 ]
 
 # Force static linking of zlib so term-meshd doesn't depend on Homebrew's libz.
