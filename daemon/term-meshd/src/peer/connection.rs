@@ -5890,6 +5890,20 @@ mod agent_surface_tests {
         );
         let line = collect_pty_data(&mut reader, &declared_id, b"gen\n".len()).await;
         assert_eq!(line, b"gen\n".to_vec());
+        // The respawned child exits right after its line, so its exit
+        // arrives on this connection on its own schedule. Take it here, after
+        // the line it follows, so it cannot land where the next attach
+        // expects its own reply.
+        loop {
+            match recv(&mut reader).await.payload {
+                Some(Payload::SurfaceExited(exit)) => {
+                    assert_eq!(exit.surface_id, declared_id);
+                    break;
+                }
+                Some(Payload::WorkspaceUpdate(_)) => continue,
+                other => panic!("expected the respawned agent's exit, got {other:?}"),
+            }
+        }
 
         let refused = attach(&mut reader, &mut writer, 11, ensured_id.clone(), 0).await;
         assert!(
