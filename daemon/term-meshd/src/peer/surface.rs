@@ -7408,6 +7408,55 @@ mod tests {
         assert!(idle.step(&mut model, fed).is_some());
     }
 
+    /// A step after output re-queues itself while the engine answers
+    /// `Pending`, with no pause. That is only safe if every screen reaches
+    /// `Complete` in a few steps, including the ones with nothing to
+    /// compress.
+    #[test]
+    fn a_pass_ends_within_a_few_steps_on_a_screen_with_little_to_compress() {
+        let screens: [(&str, &[u8], usize); 4] = [
+            ("fresh", b"", 2000),
+            ("one line", b"$ ls\r\n", 2000),
+            (
+                "alternate screen",
+                b"shell\r\n\x1b[?1049h\x1b[2J\x1b[Hfull-screen app",
+                2000,
+            ),
+            ("no scrollback", b"", 0),
+        ];
+        for (name, bytes, scrollback_lines) in screens {
+            let terminal = ghostty_vt::Terminal::new(
+                120,
+                40,
+                ghostty_vt::Options {
+                    scrollback_lines,
+                    kitty_image_storage_limit: 0,
+                },
+            )
+            .unwrap();
+            let mut model = ScreenModel {
+                screen: Screen::Ghostty(terminal),
+                fed_through: 0,
+            };
+            if scrollback_lines == 0 {
+                for row in 0..200 {
+                    model.feed(format!("row {row}\r\n").as_bytes(), 0);
+                }
+            }
+            model.feed(bytes, 0);
+            if !model.memory().1.unwrap().compression_supported {
+                return;
+            }
+            let mut idle = IdleCompression::for_screen(&model);
+            idle.output_at(tokio::time::Instant::now());
+            let steps = finish_pass(&mut idle, &mut model);
+            assert!(steps <= 8, "{name}: the pass took {steps} steps");
+            // And the finished screen is left alone afterwards.
+            idle.output_at(tokio::time::Instant::now());
+            assert_eq!(finish_pass(&mut idle, &mut model), 1, "{name}");
+        }
+    }
+
     #[test]
     fn output_puts_off_a_pass_that_is_under_way() {
         let mut model = model_with_history(ScreenEngine::Ghostty);
@@ -7508,6 +7557,27 @@ mod tests {
         assert_eq!(memory.surface_id, hex_id(&surface.surface_id));
         assert_eq!(memory.title, "surface-memory");
         assert_eq!(memory.engine, screen_engine().name());
+        // The names `tm-agent daemon surface-memory` reads.
+        let mut keys: Vec<String> = serde_json::to_value(&memory)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "compressed_bytes",
+                "engine",
+                "replay_bytes",
+                "resident_bytes",
+                "scrollback_rows",
+                "surface_id",
+                "title"
+            ]
+        );
         // libghostty-vt drops history a page at a time, so it holds at
         // least the configured rows; vt100 holds exactly that many.
         assert!(memory.scrollback_rows >= 2000, "{memory:?}");
@@ -7531,32 +7601,39 @@ mod tests {
                     .compression_supported;
                 let before = memory.resident_bytes.expect("resident bytes");
                 if supported {
-                    let mut after = memory;
-                    for _ in 0..250 {
-                        after = surface.memory().unwrap();
-                        if after.compressed_bytes > Some(0) && after.resident_bytes < Some(before) {
-                            break;
+                    // Poll until the figure stops moving: a pass takes a few
+                    // steps, and a value read between two of them is not the
+                    // settled one.
+                    async fn settled(surface: &PtySurface) -> SurfaceMemory {
+                        let mut last = surface.memory().unwrap();
+                        let mut unchanged = 0;
+                        for _ in 0..250 {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let now = surface.memory().unwrap();
+                            unchanged = if now == last { unchanged + 1 } else { 0 };
+                            last = now;
+                            // Longer than IDLE_COMPRESS_AFTER with no change.
+                            if unchanged >= 20 && last.compressed_bytes > Some(0) {
+                                break;
+                            }
                         }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        last
                     }
+                    let after = settled(&surface).await;
                     assert!(
                         after.compressed_bytes > Some(0),
                         "the reader never compressed the idle surface: {after:?}"
                     );
-                    assert!(after.resident_bytes <= Some(before));
+                    assert!(after.resident_bytes < Some(before), "{after:?}");
 
                     // A history read decompresses; the reader has to notice.
-                    let settled = after.compressed_bytes;
                     surface.scrollback_render(1000).expect("render");
-                    let mut again = surface.memory().unwrap();
-                    for _ in 0..250 {
-                        if again.compressed_bytes == settled {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        again = surface.memory().unwrap();
-                    }
-                    assert_eq!(again.compressed_bytes, settled);
+                    let read = surface.memory().unwrap();
+                    assert!(
+                        read.compressed_bytes < after.compressed_bytes,
+                        "the history read was expected to decompress a page: {read:?}"
+                    );
+                    assert_eq!(settled(&surface).await, after);
                 }
             }
         }
