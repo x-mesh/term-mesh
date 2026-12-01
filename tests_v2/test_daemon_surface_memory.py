@@ -47,7 +47,7 @@ def surfaces() -> list:
 
 
 def main() -> int:
-    expected_engine = os.environ.get("TERMMESH_PEER_SCREEN_ENGINE", "").strip() or "vt100"
+    expected_engine = os.environ.get("TERMMESH_PEER_SCREEN_ENGINE", "").strip() or "ghostty"
     if expected_engine not in ENGINES:
         raise termmeshError(f"TERMMESH_PEER_SCREEN_ENGINE={expected_engine!r} is not an engine")
 
