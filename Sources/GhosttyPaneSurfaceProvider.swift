@@ -2857,10 +2857,12 @@ private func absorbPasteContinuation(
 }
 
 /// FIX B: Return the number of trailing bytes in `arr` that form an
-/// incomplete ESC-introduced sequence (CSI/OSC/SS3 head split across a frame
-/// boundary). Scans backward up to `bound` bytes from the end looking for
-/// the rightmost 0x1b; if found and `peerEscapeSequenceLength` returns nil
-/// (incomplete), returns the tail length — caller should buffer those bytes.
+/// incomplete ESC-introduced sequence (CSI/OSC/DCS/APC/SS3 head split across a
+/// frame boundary). Looks at the last `bound` bytes for the leftmost 0x1b that
+/// starts a still-completable prefix and returns the tail length from there —
+/// caller should buffer those bytes. Leftmost, because a string sequence cut
+/// inside its ST (`\e_Gi=31;OK\e`) ends with an ESC of its own; deferring
+/// only that ESC would replay the head as an Escape key plus typed text.
 /// Returns 0 when no incomplete tail is detected.
 ///
 /// Scenarios where tail > 0:
@@ -2869,27 +2871,26 @@ private func absorbPasteContinuation(
 ///   - Partial CSI with params    ("\e[<35")     → tailLen 4+
 ///   - SS3 missing final byte     ("\eO")        → tailLen 2
 ///   - OSC without BEL/ST         ("\e]0;txt")   → tailLen varies
+///   - APC cut inside its ST      ("\e_Gi=31;OK\e") → tailLen varies
 ///
 /// Bound cap: ESC is only searched within the last `bound` bytes, so
 /// tailLen ≤ bound. A giant OSC split across >32-byte frames falls through
 /// with tailLen = 0 (the leading ESC is beyond the search window) — this
 /// matches the pre-FIX-B behavior for that edge case.
 private func trailingIncompleteEscape(_ arr: [UInt8], bound: Int) -> Int {
-    let start = max(0, arr.count - bound)
-    var i = arr.count - 1
-    while i >= start {
-        if arr[i] == 0x1b {
-            let tail = Array(arr[i..<arr.count])
-            return peerEscapePrefixCouldComplete(tail) ? arr.count - i : 0
+    var i = max(0, arr.count - bound)
+    while i < arr.count {
+        if arr[i] == 0x1b, peerEscapePrefixCouldComplete(Array(arr[i..<arr.count])) {
+            return arr.count - i
         }
-        i -= 1
+        i += 1
     }
     return 0
 }
 
 /// True when `tail` (which begins with ESC) is a *prefix* of a still-
 /// completable escape sequence — i.e. more bytes could turn it into a valid
-/// CSI / OSC / SS3. This is the crucial distinction `peerEscapeSequenceLength`
+/// CSI / OSC / DCS / APC / SS3. This is the crucial distinction `peerEscapeSequenceLength`
 /// alone cannot make: that helper returns nil for BOTH a genuinely incomplete
 /// head ("\e[" waiting for a final byte) AND a complete ESC keypress followed
 /// by literal input ("\e:" = Escape then ':'). Deferring the latter is the bug
@@ -2912,18 +2913,20 @@ private func peerEscapePrefixCouldComplete(_ tail: [UInt8]) -> Bool {
             if !(0x20...0x3f).contains(b) { return false }  // invalid CSI body byte
         }
         return true                                          // valid, unterminated
-    case 0x5d: // ']' — OSC, completable until BEL (0x07) or ST (ESC '\')
+    case 0x5d, 0x50, 0x58, 0x5e, 0x5f:
+        // OSC, DCS, SOS, PM, APC: completable until ST (ESC '\'), or BEL for
+        // OSC. Any other byte after an inner ESC ends the sequence.
         var k = 2
         while k < tail.count {
-            if tail[k] == 0x07 { return false }
-            if tail[k] == 0x1b, k + 1 < tail.count, tail[k + 1] == 0x5c { return false }
+            if tail[k] == 0x07, tail[1] == 0x5d { return false }
+            if tail[k] == 0x1b, k + 1 < tail.count { return false }
             k += 1
         }
         return true
     case 0x4f: // 'O' — SS3, needs exactly one final byte
         return tail.count < 3
     default:
-        // ESC + a byte that cannot introduce CSI/OSC/SS3 ⇒ a complete Escape
+        // ESC + a byte that cannot introduce CSI/OSC/DCS/APC/SS3 ⇒ a complete Escape
         // keypress immediately followed by literal input. Never defer.
         return false
     }
@@ -3302,7 +3305,7 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
             continue
         }
 
-        // Unrecognized CSI/OSC/SS3/SS2: DROP silently.
+        // Unrecognized CSI/OSC/DCS/APC/SS3/SS2: DROP silently.
         //
         // Sending via sendPeerKeyEvent(text: ESC…) is broken for two reasons:
         //   1. ghostty_surface_key re-encodes the leading ESC byte (kitty mode
@@ -3446,6 +3449,8 @@ private func peerEscapeKeySequence(
 /// malformed. Recognized shapes:
 ///   * CSI:  `\e[` parameters (0x20-0x3F) terminated by 0x40-0x7E
 ///   * OSC:  `\e]` body terminated by BEL (0x07) or ESC `\` (ST)
+///   * DCS / SOS / PM / APC: `\eP` / `\eX` / `\e^` / `\e_` body terminated
+///     by ESC `\` (ST)
 ///   * SS3:  `\eO` + one final byte (3 bytes total)
 /// Used to forward bracketed-paste markers and other unrecognized escape
 /// sequences as a single contiguous text payload instead of splitting
@@ -3475,6 +3480,19 @@ private func peerEscapeSequenceLength(_ bytes: [UInt8], start: Int) -> Int? {
             }
             if b == 0x1b, i + 1 < bytes.count, bytes[i + 1] == 0x5c {
                 return i - start + 2
+            }
+            i += 1
+        }
+        return nil
+    case 0x50, 0x58, 0x5e, 0x5f: // 'P' DCS, 'X' SOS, '^' PM, '_' APC
+        // A viewer's terminal answers these (XTVERSION's DCS, the kitty
+        // graphics APC reply). Replayed byte by byte, the ESCs become Escape
+        // keys and the body becomes typed text: Claude Code clears its input
+        // on the second Escape and keeps the trailing `\`.
+        var i = start + 2
+        while i + 1 < bytes.count {
+            if bytes[i] == 0x1b {
+                return bytes[i + 1] == 0x5c ? i - start + 2 : nil
             }
             i += 1
         }
