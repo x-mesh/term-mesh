@@ -314,9 +314,7 @@ final class GhosttySurfaceCallbackContext {
     weak var terminalSurface: TerminalSurface?
     let surfaceId: UUID
     let cachedTabId: UUID?
-    #if DEBUG
     let renderTokenProbe = RenderTokenProbe()
-    #endif
 
     init(surfaceView: GhosttyNSView, terminalSurface: TerminalSurface) {
         self.surfaceView = surfaceView
@@ -334,7 +332,8 @@ final class GhosttySurfaceCallbackContext {
     }
 }
 
-#if DEBUG
+/// Release builds use the probe for Diagnostics' Surface & Render stall check;
+/// DEBUG socket tooling uses it for ground-truth frame capture.
 enum RenderTokenProbeOutcome: String {
     case presented
     case discarded
@@ -413,6 +412,21 @@ final class RenderTokenProbe {
         )
     }
 
+    /// The finished result for `token`, without waiting; nil while pending.
+    func poll(token: UInt64) -> RenderTokenProbeResult? {
+        condition.lock()
+        defer { condition.unlock() }
+        guard let completed, completed.token == token else { return nil }
+        return completed
+    }
+
+    /// Stops waiting for `token`, so a later `begin` can start a new probe.
+    func cancel(token: UInt64) {
+        condition.lock()
+        defer { condition.unlock() }
+        if pending?.token == token { pending = nil }
+    }
+
     func wait(token: UInt64, timeout: TimeInterval) -> RenderTokenProbeResult {
         let deadline = Date().addingTimeInterval(timeout)
         condition.lock()
@@ -460,7 +474,6 @@ final class RenderTokenProbe {
         return Double(now &- startedAt) / 1_000_000
     }
 }
-#endif
 
 // Minimal Ghostty wrapper for terminal rendering
 // This uses libghostty (GhosttyKit.xcframework) for actual terminal emulation

@@ -17,7 +17,7 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
         surface: String = "SECRET-SURFACE", host: String = "ssh:secret@example.com:/tmp/secret.sock",
         rx: UInt64 = 0, tx: UInt64 = 0, drop: UInt64 = 0, chunks: UInt64 = 0,
         liveness: String = "live", health: String = "ok", startup: String = "ready",
-        lastNs: UInt64? = nil
+        lastNs: UInt64? = nil, hostKind: String = "unknown"
     ) -> RelayPaneSnapshot {
         RelayPaneSnapshot(
             hostKey: host, hostLabel: "SECRET-LABEL", title: "SECRET-TITLE", surfaceID: surface,
@@ -25,7 +25,7 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
             bytesReceived: rx, bytesDelivered: tx, bytesDropped: drop, chunksReceived: chunks,
             outputP95Ms: nil, inputP95Ms: nil,
             workspaceTitle: "SECRET-WS", workingDirectoryName: "SECRET-CWD", surfaceShortID: "SECRET-SHORT",
-            lastHostByteUptimeNs: lastNs
+            lastHostByteUptimeNs: lastNs, hostKind: hostKind
         )
     }
 
@@ -135,6 +135,26 @@ final class RelayConnectionDiagnosticProviderTests: XCTestCase {
         let sampler = makeSampler({ [self.pane(lastNs: 20_000_000_000)] }, uptime: 10_000_000_000)
         let sample = sampler.sample(now: Date()).first { $0.event == "relay.sample" }!
         XCTAssertEqual(value(sample, "last_host_byte_age_ms"), "0")
+    }
+
+    func testHostKindFollowsTheAdvertisedSessionOwner() {
+        typealias Diagnostics = RelayConnectionDiagnostics
+        // No handshake has answered yet.
+        XCTAssertEqual(Diagnostics.hostKind(sessionOwnerSocket: nil, servingSocket: "/r/peer.sock"), "unknown")
+        // A daemon owns its own sessions: it advertises nothing or its own socket.
+        XCTAssertEqual(Diagnostics.hostKind(sessionOwnerSocket: "", servingSocket: "/r/peer.sock"), "daemon")
+        XCTAssertEqual(Diagnostics.hostKind(sessionOwnerSocket: "/r/peer.sock", servingSocket: "/r/peer.sock"), "daemon")
+        // A Mac app names its separate daemon as the session owner.
+        XCTAssertEqual(Diagnostics.hostKind(sessionOwnerSocket: "/r/meshd.sock", servingSocket: "/r/peer.sock"), "app")
+        XCTAssertEqual(Diagnostics.hostKind(sessionOwnerSocket: "/r/meshd.sock", servingSocket: nil), "app")
+    }
+
+    func testSampleWritesHostKindOnlyFromTheAllowList() {
+        for (kind, expected) in [("daemon", "daemon"), ("app", "app"), ("unknown", "unknown"), ("/Users/secret", "unknown")] {
+            let sampler = makeSampler { [self.pane(hostKind: kind)] }
+            let sample = sampler.sample(now: Date()).first { $0.event == "relay.sample" }
+            XCTAssertEqual(sample.flatMap { value($0, "host_kind") }, expected)
+        }
     }
 
     func testFactoryIsImplemented() {

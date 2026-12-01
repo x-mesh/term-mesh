@@ -14,6 +14,17 @@ enum RelayConnectionDiagnostics {
             sampler: RelayConnectionSampler()
         )
     }
+
+    /// Whether the relay ends at a daemon or at a Mac app, from the session
+    /// owner the host's handshake advertised (`Hello.session_host_socket`).
+    /// Mirrors `PeerHostEditorView.relayEndpointRole`: a daemon owns its own
+    /// sessions ("" or its own socket), while an app names a separate daemon.
+    /// `nil` means no handshake has answered yet.
+    static func hostKind(sessionOwnerSocket: String?, servingSocket: String?) -> String {
+        guard let owner = sessionOwnerSocket else { return "unknown" }
+        if owner.isEmpty || owner == servingSocket { return "daemon" }
+        return "app"
+    }
 }
 
 /// Records per-pane relay counters once per tick. Panes and hosts are written
@@ -31,6 +42,8 @@ final class RelayConnectionSampler: DiagnosticSampler {
         var startup: String
         var health: String
     }
+
+    private static let allowedHostKinds: Set<String> = ["daemon", "app", "unknown"]
 
     private let snapshotProvider: SnapshotProvider
     private let uptimeNs: UptimeClock
@@ -108,9 +121,7 @@ final class RelayConnectionSampler: DiagnosticSampler {
                 fields += [("rx_delta", "0"), ("tx_delta", "0"), ("drop_delta", "0"), ("chunk_delta", "0")]
             }
             fields.append(("last_host_byte_age_ms", ageMs(pane.lastHostByteUptimeNs, nowNs: nowNs)))
-            // The live app model does not record whether a remote host is a
-            // daemon or an app; only an on-demand health probe measures it.
-            fields.append(("host_kind", "unknown"))
+            fields.append(("host_kind", Self.allowedHostKinds.contains(pane.hostKind) ? pane.hostKind : "unknown"))
             records.append(DiagnosticSampleRecord("relay.sample", fields))
             previous[key] = current
         }
