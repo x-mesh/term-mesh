@@ -676,10 +676,14 @@ pub(crate) fn surface_memory_table(result: &Value) -> String {
         "{:<16} {:<8} {:>10} {:>10} {:>10} {:>10}  {}\n",
         "SURFACE", "ENGINE", "SCROLLBACK", "RESIDENT", "COMPRESSED", "REPLAY", "TITLE"
     );
-    let (mut resident, mut replay) = (0u64, 0u64);
+    // Stays `None` while no surface reports a screen model figure, so the
+    // total reads `-`, not a zero nobody measured.
+    let (mut resident, mut replay) = (None::<u64>, 0u64);
     for surface in surfaces {
         let id = surface["surface_id"].as_str().unwrap_or("?");
-        resident += surface["resident_bytes"].as_u64().unwrap_or(0);
+        if let Some(bytes) = surface["resident_bytes"].as_u64() {
+            resident = Some(resident.unwrap_or(0) + bytes);
+        }
         replay += surface["replay_bytes"].as_u64().unwrap_or(0);
         out.push_str(&format!(
             "{:<16} {:<8} {:>10} {:>10} {:>10} {:>10}  {}\n",
@@ -695,7 +699,7 @@ pub(crate) fn surface_memory_table(result: &Value) -> String {
     out.push_str(&format!(
         "{} surface(s): screen model {}, replay {}\n",
         surfaces.len(),
-        human_bytes(resident),
+        resident.map_or_else(|| "-".to_string(), human_bytes),
         human_bytes(replay)
     ));
     out
@@ -774,6 +778,23 @@ mod daemon_surface_memory_tests {
             ]
         );
         assert_eq!(lines[3], "2 surface(s): screen model 441.0K, replay 2.0M");
+    }
+
+    #[test]
+    fn total_shows_a_dash_when_no_surface_reports_the_screen_model() {
+        let table = surface_memory_table(&json!({ "surfaces": [{
+            "surface_id": "ffeeddccbbaa99887766554433221100",
+            "title": "shell",
+            "engine": "vt100",
+            "scrollback_rows": 2000,
+            "resident_bytes": null,
+            "compressed_bytes": null,
+            "replay_bytes": 512,
+        }]}));
+        assert_eq!(
+            table.lines().last(),
+            Some("1 surface(s): screen model -, replay 512B")
+        );
     }
 
     #[test]
