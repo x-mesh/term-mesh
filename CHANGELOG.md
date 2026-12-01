@@ -4,6 +4,8 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.301.0] - 2026-12-01
+
 ### Added
 
 - `tm-agent daemon surface-memory` shows what each peer PTY surface holds in memory: scrollback rows, the screen model's resident and compressed bytes, and the replay buffer. `--json` prints the raw `peer.surface_memory` result.
@@ -20,6 +22,11 @@ All notable changes to term-mesh are documented here.
 - On a Linux host, a pane's shell no longer inherits the PTY of another pane that opened at the same moment. A shell that inherited one kept that PTY allocated after its pane closed, until the shell exited.
 - On a Linux host, a daemon that shuts down no longer risks removing a control socket that another daemon has since created at the same path. Linux reuses inode numbers, so the old daemon could take the new socket for its own.
 - On Linux, `tm-agent gc` no longer risks taking a worktree directory that was deleted and created again after planning for the one it planned to remove. It now compares the directory's creation time as well as its inode number.
+- A viewer attached to a pane now gets the last output a process wrote before it exited. The daemon could notice the exit first and end the stream before those bytes were read.
+- A viewer attached to a pane whose process exited is now told so within about 2 seconds, even when a background process the shell started keeps writing to the pane. Before, the stream never ended.
+- The Linux daemon holds less memory under sustained output. In a test where 8 surfaces kept printing for an hour, it held 378 MB against 473 MB before.
+
+Thanks to @JINWOO-J for these changes.
 
 ## [0.300.0] - 2026-12-01
 
