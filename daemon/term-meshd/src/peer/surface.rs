@@ -29,7 +29,7 @@ use peer_proto::v1::SurfaceInfo;
 use sha2::{Digest, Sha256};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Interest};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch, Notify};
 
 use super::pty;
 use super::query_filter::{ModeEvent, QueryFilter};
@@ -101,7 +101,7 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 // buffer up to ~64 MB of unrendered output ahead of a viewer, so a Ctrl+C could
 // still take ~10s while that backlog drained. Capping at 64 chunks keeps the
 // ahead-buffer near the pre-coalescing ~4 MB, bounding post-interrupt drain.
-const BROADCAST_CAPACITY: usize = 64;
+pub(super) const BROADCAST_CAPACITY: usize = 64;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
 /// attached" case without turning the daemon into an unbounded terminal
@@ -1006,6 +1006,17 @@ pub struct SurfaceMemory {
     pub replay_bytes: u64,
 }
 
+/// Marks the reader's output finished however its task ends, so a relay
+/// waiting for it is released by a reader that returned early or panicked
+/// instead of only by the grace running out.
+struct OutputFinishedGuard(Arc<PtySurface>);
+
+impl Drop for OutputFinishedGuard {
+    fn drop(&mut self) {
+        self.0.finish_output();
+    }
+}
+
 struct PtyIo {
     master_fd: RawFd,
     /// DEC private (mouse-tracking) modes currently enabled on this PTY,
@@ -1082,6 +1093,12 @@ pub struct PtySurface {
     /// Notified when `dead` flips; lets relay tasks exit promptly without
     /// polling the flag.
     pub dead_notify: Notify,
+    /// Turns true once the reader task has put this surface's last output in
+    /// the ring and the broadcast, or ended without any. `dead` can be set
+    /// before that: `child_has_exited()` marks the surface dead as soon as
+    /// waitpid sees the exit, while the child's final bytes may still be
+    /// unread in the PTY or pipe. A relay waits for this before it drains.
+    output_finished: watch::Sender<bool>,
     /// Monotonic byte offset for PTY chunks. Used only to de-duplicate replay
     /// bytes against live broadcast bytes at attach time.
     byte_seq: AtomicU64,
@@ -1535,6 +1552,7 @@ impl PtySurface {
             broadcast_tx: tx.clone(),
             dead: AtomicBool::new(false),
             dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
@@ -1563,6 +1581,7 @@ impl PtySurface {
         let reader_surface = surface.clone();
         let master_fd = child.master_fd;
         tokio::spawn(async move {
+            let _output_finished = OutputFinishedGuard(reader_surface.clone());
             let Some(pty) = reader_surface.pty_io() else {
                 // Structurally impossible: this task is spawned only by the
                 // PTY constructor above. Guarded rather than unwrapped so a
@@ -1746,9 +1765,12 @@ impl PtySurface {
                 }
             }
             send_broadcast_batch_output(&tx, broadcast_batch.flush_remaining());
-            // Final bytes are in replay+broadcast before death becomes
-            // observable. Reap off the async worker so EOF cannot leave a
-            // zombie when waitpid(WNOHANG) loses the process-exit race.
+            // The final bytes are in replay+broadcast. Say so before reaping:
+            // a relay may already have seen the surface die through
+            // `child_has_exited()` and be waiting for them. Reap off the async
+            // worker so EOF cannot leave a zombie when waitpid(WNOHANG) loses
+            // the process-exit race.
+            reader_surface.finish_output();
             let reap_surface = reader_surface.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 reap_surface.finish_after_eof("pty_eof");
@@ -1883,6 +1905,7 @@ impl PtySurface {
             broadcast_tx: tx.clone(),
             dead: AtomicBool::new(false),
             dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
@@ -1921,6 +1944,7 @@ impl PtySurface {
         // `lines()` gave a final unterminated line.
         let reader_surface = surface.clone();
         tokio::spawn(async move {
+            let _output_finished = OutputFinishedGuard(reader_surface.clone());
             let stdout_fd: OwnedFd = stdout.into();
             let receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_fd) {
                 Ok(receiver) => receiver,
@@ -2017,6 +2041,8 @@ impl PtySurface {
                 pending.push(b'\n');
                 emit(pending);
             }
+            // As in the PTY reader: the last line is out before reaping.
+            reader_surface.finish_output();
             let reap_surface = reader_surface.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 reap_surface.finish_after_eof(stream_end);
@@ -2388,6 +2414,30 @@ impl PtySurface {
             );
             self.dead_notify.notify_waiters();
         }
+    }
+
+    /// The reader has put this surface's last output in the ring and the
+    /// broadcast, or ended without any.
+    fn finish_output(&self) {
+        self.output_finished.send_replace(true);
+    }
+
+    /// Wait until the reader has put this surface's last output in the
+    /// broadcast, or until `deadline`. False when the deadline came first:
+    /// a process the child left behind can keep the PTY or pipe open, and
+    /// then the reader does not reach EOF.
+    pub(super) async fn output_finished_by(&self, deadline: tokio::time::Instant) -> bool {
+        let mut finished = self.output_finished.subscribe();
+        tokio::time::timeout_at(deadline, finished.wait_for(|done| *done))
+            .await
+            .is_ok_and(|result| result.is_ok())
+    }
+
+    /// What `child_has_exited()` does when its waitpid sees the exit before
+    /// the reader has drained the child's output.
+    #[cfg(test)]
+    pub(crate) fn mark_dead_before_output_finished(&self) {
+        self.mark_dead("child_exit_observed");
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PtyChunk> {
@@ -7625,6 +7675,36 @@ mod tests {
         assert_eq!(idle.due(), Some(now + IDLE_COMPRESS_AFTER));
         finish_pass(&mut idle, &mut model);
         assert_eq!(compressed_bytes(&mut model), compressed);
+    }
+
+    /// A relay waits for the reader only up to a deadline: a reader that has
+    /// not reached EOF, here because the child is still running, does not
+    /// hold it. Once the child is gone the reader finishes and says so.
+    #[tokio::test]
+    async fn output_finished_by_stops_at_the_deadline_and_reports_a_finished_reader() {
+        let surface = PtySurface::spawn(
+            surface_id_from_name("output-finished"),
+            "output-finished".into(),
+            "/bin/sh",
+            &["-c", "sleep 5"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn output-finished surface");
+
+        let soon = tokio::time::Instant::now() + Duration::from_millis(100);
+        assert!(
+            !surface.output_finished_by(soon).await,
+            "the child is still running, so the reader cannot be done"
+        );
+
+        surface.hangup();
+        let later = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(
+            surface.output_finished_by(later).await,
+            "the reader finishes once the child is gone"
+        );
     }
 
     #[test]
