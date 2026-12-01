@@ -367,6 +367,22 @@ fn every_known_difference_names_a_case() {
     }
 }
 
+/// A viewer's full state with the final cursor placement removed.
+fn cells_and_styles(viewer: &Terminal) -> String {
+    let state = String::from_utf8_lossy(&viewer.snapshot_ansi().unwrap()).into_owned();
+    let cursor = state
+        .rfind("\x1b[")
+        .and_then(|reset| state[..reset].rfind("\x1b["));
+    let Some(cursor) = cursor else {
+        panic!("snapshot does not end with a cursor placement: {state:?}");
+    };
+    assert!(
+        state[cursor..].ends_with("H\x1b[0m"),
+        "snapshot does not end with a cursor placement: {state:?}"
+    );
+    state[..cursor].to_string()
+}
+
 #[test]
 fn scrollback_windows_show_the_same_rows() {
     let (cols, rows) = (40u16, 10u16);
@@ -408,6 +424,16 @@ fn scrollback_windows_show_the_same_rows() {
             from_gh.screen_text().unwrap(),
             from_vt.screen_text().unwrap(),
             "offset {offset}"
+        );
+        // Cells with their styles, not just the text: a window that lost its
+        // colors would still read the same. Where the cursor rests after a
+        // history window is drawn is left out: vt100 parks it at the start of
+        // the last row and libghostty-vt after the last character, and a
+        // history window has no live cursor for either to be right about.
+        assert_eq!(
+            cells_and_styles(&from_gh),
+            cells_and_styles(&from_vt),
+            "offset {offset}: styles differ"
         );
     }
 }
