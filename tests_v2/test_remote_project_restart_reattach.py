@@ -246,6 +246,24 @@ def _project_deletion_succeeded(c: termmesh, operation_id: str):
     return status if status.get("state") == "succeeded" else None
 
 
+def _wait_layout_settled(c: termmesh, team_name: str, quiet_s: float = 1.2,
+                         timeout_s: float = 15.0) -> dict:
+    """Return the live Project layout once it has not changed for `quiet_s`."""
+    deadline = time.time() + timeout_s
+    last = c.debug_project_layout(team_name)["live"]
+    last_change = time.time()
+    while time.time() < deadline:
+        time.sleep(0.2)
+        current = c.debug_project_layout(team_name)["live"]
+        if current != last:
+            last, last_change = current, time.time()
+        elif time.time() - last_change >= quiet_s:
+            return current
+    raise termmeshError(
+        f"Project layout kept changing for {timeout_s:.0f} s: last={last!r}"
+    )
+
+
 def _wait_for_project_deletion(c: termmesh, operation_id: str, timeout_s: float = 45.0):
     """Wait for the deletion receipt without swallowing a terminal failure."""
     deadline = time.time() + timeout_s
@@ -706,7 +724,11 @@ def _phase_create_inner(
     panes = c.list_panes()
     if len(panes) < 2:
         raise termmeshError(f"Project layout has fewer than two panes: {panes!r}")
-    layout_before_resize = c.debug_project_layout(team_name)["live"]
+    # A member that just attached has agent-grid equalization passes still
+    # scheduled, the last 0.8 s later, and each one puts the root divider back
+    # at 0.5. A resize made before they run is undone, and the sidecar saves
+    # the equalized layout. Wait until the live layout has stopped changing.
+    layout_before_resize = _wait_layout_settled(c, team_name)
     dividers_before_resize = _layout_dividers(layout_before_resize)
     # Depending on which side of the root split this pane occupies, only one
     # horizontal direction grows it. Try both and require an observed mutation.
