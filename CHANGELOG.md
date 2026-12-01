@@ -4,6 +4,19 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.300.0] - 2026-12-01
+
+### Added
+
+- Diagnostics › Investigate can record three more symptoms: Remote pane stops updating (Relay Connection), Blank pane or render stall (Surface & Render), and Resource usage grows (Process & Resource). Each card has Start, Stop, Preview, Export, and Delete like Input & Focus, and stops after 10 minutes or 8 MiB. While recording it samples counters once a second: for relays, bytes and chunks received, delivered, and dropped, connection state, and whether the relay ends at a daemon or an app; for terminals, whether a new frame landed, renderer state, blank-pane recovery, and a renderer check when output stays unpainted for 3 seconds; for processes, the app's and daemon's memory, CPU time, threads, and open files, plus peer host load. Traces hold counts and states only, never typed text, paths, host names, or titles, and are not attached to bug reports.
+
+### Fixed
+
+- The Diagnostics window shows Korean labels on a Korean system. Most labels had no Korean entry, and several that had one were drawn without looking it up. Finding summaries, evidence details, topology node text, and the Connections table are still in English.
+- A remote workspace open in another window no longer pushes the sidebar past its card when that window's title is long. The status label now truncates, so rows keep their padding and rounded corners and host rows still show Offline.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.299.0] - 2026-11-30
 
 ### Changed
