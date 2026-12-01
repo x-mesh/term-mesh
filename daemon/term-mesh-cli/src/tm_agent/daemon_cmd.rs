@@ -662,6 +662,150 @@ pub(crate) fn cmd_daemon_replay_capacity(sock: &PathBuf, set: Option<&str>) {
     }
 }
 
+/// The table `tm-agent daemon surface-memory` prints for a
+/// `peer.surface_memory` result. A figure the engine does not report shows
+/// as `-`.
+pub(crate) fn surface_memory_table(result: &Value) -> String {
+    let empty = Vec::new();
+    let surfaces = result["surfaces"].as_array().unwrap_or(&empty);
+    if surfaces.is_empty() {
+        return "no PTY surfaces\n".to_string();
+    }
+    let bytes = |value: &Value| value.as_u64().map_or_else(|| "-".to_string(), human_bytes);
+    let mut out = format!(
+        "{:<16} {:<8} {:>10} {:>10} {:>10} {:>10}  {}\n",
+        "SURFACE", "ENGINE", "SCROLLBACK", "RESIDENT", "COMPRESSED", "REPLAY", "TITLE"
+    );
+    // Stays `None` while no surface reports a screen model figure, so the
+    // total reads `-`, not a zero nobody measured.
+    let (mut resident, mut replay) = (None::<u64>, 0u64);
+    for surface in surfaces {
+        let id = surface["surface_id"].as_str().unwrap_or("?");
+        if let Some(bytes) = surface["resident_bytes"].as_u64() {
+            resident = Some(resident.unwrap_or(0) + bytes);
+        }
+        replay += surface["replay_bytes"].as_u64().unwrap_or(0);
+        out.push_str(&format!(
+            "{:<16} {:<8} {:>10} {:>10} {:>10} {:>10}  {}\n",
+            id.get(..16).unwrap_or(id),
+            surface["engine"].as_str().unwrap_or("?"),
+            surface["scrollback_rows"].as_u64().unwrap_or(0),
+            bytes(&surface["resident_bytes"]),
+            bytes(&surface["compressed_bytes"]),
+            bytes(&surface["replay_bytes"]),
+            surface["title"].as_str().unwrap_or(""),
+        ));
+    }
+    out.push_str(&format!(
+        "{} surface(s): screen model {}, replay {}\n",
+        surfaces.len(),
+        resident.map_or_else(|| "-".to_string(), human_bytes),
+        human_bytes(replay)
+    ));
+    out
+}
+
+/// `tm-agent daemon surface-memory [--json]` — per-surface memory via the
+/// `peer.surface_memory` RPC.
+pub(crate) fn cmd_daemon_surface_memory(sock: &PathBuf, json: bool) {
+    match cmd_daemon_rpc(sock, "peer.surface_memory", json!({})) {
+        Ok(result) if json => println!("{}", pretty(&result)),
+        Ok(result) => print!("{}", surface_memory_table(&result)),
+        Err(message) if message.contains("unknown method") => {
+            eprintln!(
+                "Error: the daemon on {} does not report surface memory (it is older than this tm-agent)",
+                sock.display()
+            );
+            process::exit(1);
+        }
+        Err(message) => {
+            eprintln!("Error: {message}");
+            process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod daemon_surface_memory_tests {
+    use super::*;
+
+    #[test]
+    fn table_shows_a_dash_for_figures_the_engine_does_not_report() {
+        let table = surface_memory_table(&json!({ "surfaces": [
+            {
+                "surface_id": "00112233445566778899aabbccddeeff",
+                "title": "build",
+                "engine": "ghostty",
+                "scrollback_rows": 2398,
+                "resident_bytes": 451539,
+                "compressed_bytes": 41939,
+                "replay_bytes": 2 * 1024 * 1024,
+            },
+            {
+                "surface_id": "ffeeddccbbaa99887766554433221100",
+                "title": "shell",
+                "engine": "vt100",
+                "scrollback_rows": 2000,
+                "resident_bytes": null,
+                "compressed_bytes": null,
+                "replay_bytes": 512,
+            },
+        ]}));
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            lines[1].split_whitespace().collect::<Vec<_>>(),
+            [
+                "0011223344556677",
+                "ghostty",
+                "2398",
+                "441.0K",
+                "41.0K",
+                "2.0M",
+                "build"
+            ]
+        );
+        assert_eq!(
+            lines[2].split_whitespace().collect::<Vec<_>>(),
+            [
+                "ffeeddccbbaa9988",
+                "vt100",
+                "2000",
+                "-",
+                "-",
+                "512B",
+                "shell"
+            ]
+        );
+        assert_eq!(lines[3], "2 surface(s): screen model 441.0K, replay 2.0M");
+    }
+
+    #[test]
+    fn total_shows_a_dash_when_no_surface_reports_the_screen_model() {
+        let table = surface_memory_table(&json!({ "surfaces": [{
+            "surface_id": "ffeeddccbbaa99887766554433221100",
+            "title": "shell",
+            "engine": "vt100",
+            "scrollback_rows": 2000,
+            "resident_bytes": null,
+            "compressed_bytes": null,
+            "replay_bytes": 512,
+        }]}));
+        assert_eq!(
+            table.lines().last(),
+            Some("1 surface(s): screen model -, replay 512B")
+        );
+    }
+
+    #[test]
+    fn table_says_so_when_there_are_no_surfaces() {
+        assert_eq!(
+            surface_memory_table(&json!({ "surfaces": [] })),
+            "no PTY surfaces\n"
+        );
+    }
+}
+
 #[cfg(test)]
 mod daemon_replay_capacity_tests {
     use super::*;

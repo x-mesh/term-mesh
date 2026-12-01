@@ -55,6 +55,12 @@ the ghostty submodule is at a commit that CI did not build yet.
 `vt100` (the default) or `ghostty`. The daemon does not start with a different value. Run the daemon
 tests with each value before you change code in `daemon/term-meshd/src/peer/surface.rs`.
 
+With the `ghostty` engine, the daemon compresses the scrollback of a surface that has no output for
+250 ms. `tm-agent daemon surface-memory` prints the memory of each PTY surface: the scrollback rows,
+the resident bytes and compressed bytes of the screen model, and the bytes in the replay buffer. The
+`vt100` engine does not report the screen model bytes, and the table shows `-` for them. Add `--json`
+for the raw `peer.surface_memory` result.
+
 Run build and test commands so their own exit status is visible. Do not use pipelines such as
 `cargo build | tail` without `set -o pipefail`: a successful `tail` masks a missing or failed
 `cargo` as exit 0. Check tool availability (including `~/.cargo/bin`) and the build/test command's

@@ -531,6 +531,16 @@ pub enum ScreenEngine {
     Ghostty,
 }
 
+impl ScreenEngine {
+    /// The value `TERMMESH_PEER_SCREEN_ENGINE` selects this engine with.
+    pub fn name(self) -> &'static str {
+        match self {
+            ScreenEngine::Vt100 => "vt100",
+            ScreenEngine::Ghostty => "ghostty",
+        }
+    }
+}
+
 enum Screen {
     Vt100(vt100::Parser),
     Ghostty(ghostty_vt::Terminal),
@@ -769,6 +779,49 @@ impl ScreenModel {
         }
     }
 
+    fn engine(&self) -> ScreenEngine {
+        match &self.screen {
+            Screen::Vt100(_) => ScreenEngine::Vt100,
+            Screen::Ghostty(_) => ScreenEngine::Ghostty,
+        }
+    }
+
+    /// A token that changes when the screen has new content worth
+    /// compressing. `None` for an engine that keeps nothing compressed.
+    fn compression_activity(&self) -> Option<u64> {
+        match &self.screen {
+            Screen::Vt100(_) => None,
+            Screen::Ghostty(terminal) => Some(terminal.compression_activity()),
+        }
+    }
+
+    /// One bounded piece of scrollback compression (about 0.1 ms measured).
+    /// `None` for an engine that keeps nothing compressed.
+    fn compress_step(&mut self) -> Option<ghostty_vt::CompressStep> {
+        match &mut self.screen {
+            Screen::Vt100(_) => None,
+            Screen::Ghostty(terminal) => Some(terminal.compress_step()),
+        }
+    }
+
+    /// Rows of scrollback held, and the engine's own account of its memory
+    /// where it keeps one.
+    fn memory(&mut self) -> (usize, Option<ghostty_vt::MemoryUsage>) {
+        match &mut self.screen {
+            Screen::Vt100(parser) => {
+                // The same read-back `scrollback_window` uses for the total,
+                // restored to 0 for the reason given there.
+                parser.screen_mut().set_scrollback(usize::MAX);
+                let rows = parser.screen().scrollback();
+                parser.screen_mut().set_scrollback(0);
+                (rows, None)
+            }
+            Screen::Ghostty(terminal) => {
+                (terminal.scrollback_rows(), Some(terminal.memory_usage()))
+            }
+        }
+    }
+
     /// Grid size as (columns, rows).
     #[cfg(test)]
     fn size(&self) -> (u16, u16) {
@@ -845,6 +898,112 @@ enum SurfaceIo {
 
 /// PTY-specific state: the master fd plus the three trackers that only
 /// make sense when a terminal grid exists.
+/// How long a surface's output has to stop before its reader compresses
+/// scrollback.
+const IDLE_COMPRESS_AFTER: Duration = Duration::from_millis(250);
+
+/// Decides when the reader task compresses a surface's scrollback.
+///
+/// Compression runs only from the reader's idle branch, one bounded step per
+/// wakeup, so it never sits between a PTY read and its broadcast: output
+/// pushes the next step out by [`IDLE_COMPRESS_AFTER`], and a pass that is
+/// under way simply stops until the surface is quiet again.
+#[derive(Debug, Default)]
+struct IdleCompression {
+    due: Option<tokio::time::Instant>,
+    /// `compression_activity` as of the last completed pass. A step taken
+    /// while the token still has this value would find nothing to do, and
+    /// the engine answers such a call with `Pending`, not `Complete`.
+    done_at: Option<u64>,
+    /// The engine keeps nothing compressed, or said it cannot compress.
+    off: bool,
+}
+
+impl IdleCompression {
+    fn for_screen(screen: &ScreenModel) -> Self {
+        IdleCompression {
+            off: screen.compression_activity().is_none(),
+            ..Default::default()
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        !self.off
+    }
+
+    fn due(&self) -> Option<tokio::time::Instant> {
+        self.due
+    }
+
+    /// The screen was just fed.
+    fn output_at(&mut self, now: tokio::time::Instant) {
+        if !self.off {
+            self.due = Some(now + IDLE_COMPRESS_AFTER);
+        }
+    }
+
+    /// Something other than output touched the screen. A scrollback read
+    /// decompresses the pages it renders and leaves the activity token as it
+    /// was, so the token alone would call the screen finished.
+    fn disturbed_at(&mut self, now: tokio::time::Instant) {
+        if !self.off {
+            self.done_at = None;
+            self.due = Some(now + IDLE_COMPRESS_AFTER);
+        }
+    }
+
+    /// Take one step if the screen has changed since the last full pass.
+    /// Returns what the engine answered, `None` when it was not asked.
+    fn step(
+        &mut self,
+        screen: &mut ScreenModel,
+        now: tokio::time::Instant,
+    ) -> Option<ghostty_vt::CompressStep> {
+        self.due = None;
+        if self.off || self.done_at == screen.compression_activity() {
+            return None;
+        }
+        let outcome = screen.compress_step()?;
+        match outcome {
+            // Continue on the next pass through the reader loop, which
+            // checks for output first.
+            ghostty_vt::CompressStep::Pending => self.due = Some(now),
+            // Read after the step: this is the value the next comparison has
+            // to match for the screen to count as unchanged.
+            ghostty_vt::CompressStep::Complete => self.done_at = screen.compression_activity(),
+            ghostty_vt::CompressStep::Unsupported => self.off = true,
+        }
+        Some(outcome)
+    }
+}
+
+/// Sleep until `due`, or forever when there is nothing to wait for. Lets a
+/// `select!` arm name an optional deadline without unwrapping it: the arm's
+/// future is built even when its `if` guard is false.
+async fn sleep_until_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What one PTY surface holds in memory, for `peer.surface_memory`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SurfaceMemory {
+    pub surface_id: String,
+    pub title: String,
+    pub engine: &'static str,
+    pub scrollback_rows: u64,
+    /// Physical memory of the screen model's pages, compressed pages counted
+    /// at their compressed size. `None` for an engine that does not report
+    /// it (vt100).
+    pub resident_bytes: Option<u64>,
+    /// Compressed data held, already part of `resident_bytes`.
+    pub compressed_bytes: Option<u64>,
+    /// Bytes of PTY output held for replay to a resuming viewer.
+    pub replay_bytes: u64,
+}
+
 struct PtyIo {
     master_fd: RawFd,
     /// DEC private (mouse-tracking) modes currently enabled on this PTY,
@@ -863,6 +1022,11 @@ struct PtyIo {
     /// the reader loop per chunk and by attach-time snapshot reads; never
     /// held across an await.
     screen: Mutex<ScreenModel>,
+    /// Tells the reader task that another task touched the screen in a way
+    /// that leaves it worth compressing again (see
+    /// [`IdleCompression::disturbed_at`]). The reader owns the timing, so
+    /// this only wakes it.
+    compress_kick: Notify,
 }
 
 /// Agent-specific state: the child's stdin write end plus the CLI label
@@ -1377,6 +1541,7 @@ impl PtySurface {
                 modes: Mutex::new(BTreeSet::new()),
                 size_requests: Mutex::new(SizeArbiter::default()),
                 screen: Mutex::new(ScreenModel::new(cols, rows)?),
+                compress_kick: Notify::new(),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: child.pid,
@@ -1417,20 +1582,42 @@ impl PtySurface {
             let mut buf = vec![0u8; READ_BUF_SIZE];
             let mut filter = QueryFilter::default();
             let mut broadcast_batch = PtyBroadcastBatch::default();
+            let mut idle_compression = pty
+                .screen
+                .lock()
+                .map(|screen| IdleCompression::for_screen(&screen))
+                .unwrap_or_default();
             loop {
-                let ready = if let Some(deadline) = broadcast_batch.deadline() {
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(deadline) => {
-                            send_broadcast_batch_output(
-                                &tx,
-                                broadcast_batch.flush_due_at(tokio::time::Instant::now()),
-                            );
-                            continue;
-                        }
-                        ready = async_fd.readable() => ready,
+                let batch_due = broadcast_batch.deadline();
+                let compress_due = idle_compression.due();
+                // In order: a batch that is due goes out, then output is
+                // read, and only a surface with neither does idle work.
+                let ready = tokio::select! {
+                    biased;
+                    _ = sleep_until_due(batch_due), if batch_due.is_some() => {
+                        send_broadcast_batch_output(
+                            &tx,
+                            broadcast_batch.flush_due_at(tokio::time::Instant::now()),
+                        );
+                        continue;
                     }
-                } else {
-                    async_fd.readable().await
+                    ready = async_fd.readable() => ready,
+                    _ = pty.compress_kick.notified(), if idle_compression.is_on() => {
+                        idle_compression.disturbed_at(tokio::time::Instant::now());
+                        continue;
+                    }
+                    _ = sleep_until_due(compress_due), if compress_due.is_some() => {
+                        let outcome = pty.screen.lock().ok().and_then(|mut screen| {
+                            idle_compression.step(&mut screen, tokio::time::Instant::now())
+                        });
+                        if outcome == Some(ghostty_vt::CompressStep::Unsupported) {
+                            tracing::warn!(
+                                "scrollback compression is not supported here; surface {:?} keeps its scrollback uncompressed",
+                                hex_short(&reader_surface.surface_id)
+                            );
+                        }
+                        continue;
+                    }
                 };
                 let mut guard = match ready {
                     Ok(g) => g,
@@ -1535,11 +1722,13 @@ impl PtySurface {
                         if let Ok(mut replay) = reader_surface.replay.lock() {
                             replay.push(chunk.clone());
                         }
+                        let now = tokio::time::Instant::now();
+                        idle_compression.output_at(now);
                         send_broadcast_batch_output(
                             &tx,
                             broadcast_batch.submit_at(
                                 chunk,
-                                tokio::time::Instant::now(),
+                                now,
                                 reader_surface.has_recent_interactive_input(),
                             ),
                         );
@@ -2314,13 +2503,37 @@ impl PtySurface {
     /// restore is to absolute 0, which is immune to that drift. `None` on a
     /// poisoned lock, like [`PtySurface::screen_snapshot`].
     pub fn scrollback_render(&self, offset_rows: u32) -> Option<(Vec<u8>, u32, bool, u32)> {
-        let mut screen = self.pty_io()?.screen.lock().ok()?;
+        let pty = self.pty_io()?;
+        let mut screen = pty.screen.lock().ok()?;
         if screen.alternate_screen() {
             return Some((Vec::new(), 0, true, 0));
         }
         let (ansi, effective, total) = screen.scrollback_window(offset_rows)?;
+        // Rendering history decompressed the pages it read.
+        pty.compress_kick.notify_one();
         let at_top = effective >= total || effective < offset_rows;
         Some((ansi, effective, at_top, total))
+    }
+
+    /// What this surface holds in memory right now. `None` for an agent
+    /// surface, which has no screen model, and on a poisoned lock.
+    pub fn memory(&self) -> Option<SurfaceMemory> {
+        let pty = self.pty_io()?;
+        let (engine, scrollback_rows, usage) = {
+            let mut screen = pty.screen.lock().ok()?;
+            let (rows, usage) = screen.memory();
+            (screen.engine(), rows, usage)
+        };
+        let replay_bytes = self.replay.lock().ok()?.bytes;
+        Some(SurfaceMemory {
+            surface_id: hex_id(&self.surface_id),
+            title: self.title.clone(),
+            engine: engine.name(),
+            scrollback_rows: scrollback_rows as u64,
+            resident_bytes: usage.map(|usage| usage.resident_bytes),
+            compressed_bytes: usage.map(|usage| usage.compressed_bytes),
+            replay_bytes: replay_bytes as u64,
+        })
     }
 
     /// Current value of the surface's monotonic PTY byte-seq counter — the
@@ -2406,6 +2619,8 @@ impl PtySurface {
         })?;
         self.cols.store(cols as u32, Ordering::Relaxed);
         self.rows.store(rows as u32, Ordering::Relaxed);
+        // A resize reflows the scrollback, which leaves it uncompressed.
+        pty.compress_kick.notify_one();
         Ok(())
     }
 
@@ -7234,6 +7449,311 @@ mod tests {
         assert_eq!(model.fed_through, fed);
         let rendered = model.snapshot().unwrap();
         assert!(!rendered.is_empty());
+    }
+
+    /// A model with enough history to fill several pages.
+    fn model_with_history(engine: ScreenEngine) -> ScreenModel {
+        let mut model = ScreenModel::with_engine(engine, 120, 40).unwrap();
+        for row in 0..5000 {
+            model.feed(
+                format!(
+                    "\x1b[3{}mrow {row} with enough text to fill part of the line\x1b[m\r\n",
+                    row % 8
+                )
+                .as_bytes(),
+                0,
+            );
+        }
+        model
+    }
+
+    fn compressed_bytes(model: &mut ScreenModel) -> u64 {
+        model.memory().1.map_or(0, |usage| usage.compressed_bytes)
+    }
+
+    /// Run the idle branch until it stops asking to be called again.
+    fn finish_pass(idle: &mut IdleCompression, model: &mut ScreenModel) -> usize {
+        let mut steps = 0;
+        while idle.due().is_some() {
+            idle.step(model, tokio::time::Instant::now());
+            steps += 1;
+            assert!(steps < 100_000, "compression never completed");
+        }
+        steps
+    }
+
+    #[test]
+    fn idle_compression_waits_for_quiet_then_compresses_the_scrollback() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        let supported = model.memory().1.unwrap().compression_supported;
+        let mut idle = IdleCompression::for_screen(&model);
+        assert!(idle.is_on());
+        assert_eq!(idle.due(), None, "nothing is due before any output");
+
+        let fed = tokio::time::Instant::now();
+        idle.output_at(fed);
+        assert_eq!(idle.due(), Some(fed + IDLE_COMPRESS_AFTER));
+
+        let first = idle.step(&mut model, fed + IDLE_COMPRESS_AFTER);
+        if !supported {
+            assert_eq!(first, Some(ghostty_vt::CompressStep::Unsupported));
+            assert!(!idle.is_on());
+            idle.output_at(fed);
+            assert_eq!(idle.due(), None, "an unsupported engine is not asked again");
+            return;
+        }
+        assert_eq!(first, Some(ghostty_vt::CompressStep::Pending));
+        assert_eq!(
+            idle.due(),
+            Some(fed + IDLE_COMPRESS_AFTER),
+            "an unfinished pass continues on the next loop pass"
+        );
+        finish_pass(&mut idle, &mut model);
+        assert!(compressed_bytes(&mut model) > 0);
+
+        // Output that changes nothing worth compressing arms the timer, and
+        // the step it leads to leaves the engine alone.
+        model.feed(b"\x1b[5;5H", 0);
+        idle.output_at(fed);
+        assert_eq!(idle.step(&mut model, fed), None);
+        assert_eq!(idle.due(), None);
+
+        // A row that scrolls into history is worth another pass.
+        model.feed(b"\x1b[40;1Hone more row\r\n", 0);
+        idle.output_at(fed);
+        assert!(idle.step(&mut model, fed).is_some());
+    }
+
+    /// A step after output re-queues itself while the engine answers
+    /// `Pending`, with no pause. That is only safe if every screen reaches
+    /// `Complete` in a few steps, including the ones with nothing to
+    /// compress.
+    #[test]
+    fn a_pass_ends_within_a_few_steps_on_a_screen_with_little_to_compress() {
+        let screens: [(&str, &[u8], usize); 4] = [
+            ("fresh", b"", 2000),
+            ("one line", b"$ ls\r\n", 2000),
+            (
+                "alternate screen",
+                b"shell\r\n\x1b[?1049h\x1b[2J\x1b[Hfull-screen app",
+                2000,
+            ),
+            ("no scrollback", b"", 0),
+        ];
+        for (name, bytes, scrollback_lines) in screens {
+            let terminal = ghostty_vt::Terminal::new(
+                120,
+                40,
+                ghostty_vt::Options {
+                    scrollback_lines,
+                    kitty_image_storage_limit: 0,
+                },
+            )
+            .unwrap();
+            let mut model = ScreenModel {
+                screen: Screen::Ghostty(terminal),
+                fed_through: 0,
+            };
+            if scrollback_lines == 0 {
+                for row in 0..200 {
+                    model.feed(format!("row {row}\r\n").as_bytes(), 0);
+                }
+            }
+            model.feed(bytes, 0);
+            if !model.memory().1.unwrap().compression_supported {
+                return;
+            }
+            let mut idle = IdleCompression::for_screen(&model);
+            idle.output_at(tokio::time::Instant::now());
+            let steps = finish_pass(&mut idle, &mut model);
+            assert!(steps <= 8, "{name}: the pass took {steps} steps");
+            // And the finished screen is left alone afterwards.
+            idle.output_at(tokio::time::Instant::now());
+            assert_eq!(finish_pass(&mut idle, &mut model), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn output_puts_off_a_pass_that_is_under_way() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        if !model.memory().1.unwrap().compression_supported {
+            return;
+        }
+        let mut idle = IdleCompression::for_screen(&model);
+        let start = tokio::time::Instant::now();
+        idle.output_at(start);
+        assert_eq!(
+            idle.step(&mut model, start),
+            Some(ghostty_vt::CompressStep::Pending)
+        );
+        assert_eq!(idle.due(), Some(start));
+
+        let later = start + Duration::from_millis(40);
+        idle.output_at(later);
+        assert_eq!(idle.due(), Some(later + IDLE_COMPRESS_AFTER));
+    }
+
+    /// A scrollback read decompresses what it renders and leaves the
+    /// activity token alone, so only `disturbed_at` gets it compressed again.
+    #[test]
+    fn a_scrollback_read_is_compressed_again_after_it_is_reported() {
+        let mut model = model_with_history(ScreenEngine::Ghostty);
+        if !model.memory().1.unwrap().compression_supported {
+            return;
+        }
+        let mut idle = IdleCompression::for_screen(&model);
+        let now = tokio::time::Instant::now();
+        idle.output_at(now);
+        finish_pass(&mut idle, &mut model);
+        let compressed = compressed_bytes(&mut model);
+
+        model.scrollback_window(1000).expect("window");
+        assert!(
+            compressed_bytes(&mut model) < compressed,
+            "reading history was expected to decompress a page"
+        );
+        idle.output_at(now);
+        assert_eq!(
+            idle.step(&mut model, now),
+            None,
+            "the token alone calls the screen finished"
+        );
+
+        idle.disturbed_at(now);
+        assert_eq!(idle.due(), Some(now + IDLE_COMPRESS_AFTER));
+        finish_pass(&mut idle, &mut model);
+        assert_eq!(compressed_bytes(&mut model), compressed);
+    }
+
+    #[test]
+    fn idle_compression_stays_off_for_vt100() {
+        let mut model = model_with_history(ScreenEngine::Vt100);
+        let mut idle = IdleCompression::for_screen(&model);
+        assert!(!idle.is_on());
+        let now = tokio::time::Instant::now();
+        idle.output_at(now);
+        idle.disturbed_at(now);
+        assert_eq!(idle.due(), None);
+        assert_eq!(idle.step(&mut model, now), None);
+        assert_eq!(model.memory(), (2000, None));
+    }
+
+    /// End to end through the reader task: a surface that goes quiet reports
+    /// compressed scrollback under the ghostty engine, and no screen-model
+    /// figures under vt100.
+    #[tokio::test]
+    async fn a_quiet_surface_reports_its_memory() {
+        let surface = PtySurface::spawn(
+            surface_id_from_name("surface-memory"),
+            "surface-memory".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "i=0; while [ $i -lt 6000 ]; do echo \"LINE-$i some text to fill the row\"; i=$((i+1)); done; echo DONE-MARK; sleep 30",
+            ],
+            120,
+            40,
+            None,
+        )
+        .expect("spawn surface-memory surface");
+
+        let mut ready = false;
+        for _ in 0..500 {
+            if let Some((snap, _)) = surface.screen_snapshot() {
+                if snap.windows(9).any(|w| w == b"DONE-MARK") {
+                    ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "the output never reached the screen model");
+
+        let memory = surface.memory().expect("a PTY surface reports memory");
+        assert_eq!(memory.surface_id, hex_id(&surface.surface_id));
+        assert_eq!(memory.title, "surface-memory");
+        assert_eq!(memory.engine, screen_engine().name());
+        // The names `tm-agent daemon surface-memory` reads.
+        let mut keys: Vec<String> = serde_json::to_value(&memory)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "compressed_bytes",
+                "engine",
+                "replay_bytes",
+                "resident_bytes",
+                "scrollback_rows",
+                "surface_id",
+                "title"
+            ]
+        );
+        // libghostty-vt drops history a page at a time, so it holds at
+        // least the configured rows; vt100 holds exactly that many.
+        assert!(memory.scrollback_rows >= 2000, "{memory:?}");
+        assert!(memory.replay_bytes > 0);
+
+        match screen_engine() {
+            ScreenEngine::Vt100 => {
+                assert_eq!(memory.resident_bytes, None);
+                assert_eq!(memory.compressed_bytes, None);
+            }
+            ScreenEngine::Ghostty => {
+                let supported = surface
+                    .pty_io()
+                    .unwrap()
+                    .screen
+                    .lock()
+                    .unwrap()
+                    .memory()
+                    .1
+                    .unwrap()
+                    .compression_supported;
+                let before = memory.resident_bytes.expect("resident bytes");
+                if supported {
+                    // Poll until the figure stops moving: a pass takes a few
+                    // steps, and a value read between two of them is not the
+                    // settled one.
+                    async fn settled(surface: &PtySurface) -> SurfaceMemory {
+                        let mut last = surface.memory().unwrap();
+                        let mut unchanged = 0;
+                        for _ in 0..250 {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let now = surface.memory().unwrap();
+                            unchanged = if now == last { unchanged + 1 } else { 0 };
+                            last = now;
+                            // Longer than IDLE_COMPRESS_AFTER with no change.
+                            if unchanged >= 20 && last.compressed_bytes > Some(0) {
+                                break;
+                            }
+                        }
+                        last
+                    }
+                    let after = settled(&surface).await;
+                    assert!(
+                        after.compressed_bytes > Some(0),
+                        "the reader never compressed the idle surface: {after:?}"
+                    );
+                    assert!(after.resident_bytes < Some(before), "{after:?}");
+
+                    // A history read decompresses; the reader has to notice.
+                    surface.scrollback_render(1000).expect("render");
+                    let read = surface.memory().unwrap();
+                    assert!(
+                        read.compressed_bytes < after.compressed_bytes,
+                        "the history read was expected to decompress a page: {read:?}"
+                    );
+                    assert_eq!(settled(&surface).await, after);
+                }
+            }
+        }
+        surface.hangup();
     }
 
     /// Scrollback window rendering: content that scrolled off the live
