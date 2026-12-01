@@ -10,7 +10,6 @@ import Bonsplit
 import IOSurface
 import os
 
-#if DEBUG
 private func ghosttyRenderTokenPresented(
     _ userdata: UnsafeMutableRawPointer?,
     _ token: UInt64
@@ -35,7 +34,6 @@ private func ghosttyRenderTokenFailed(
         .renderTokenProbe
         .fail(token: token, status: status)
 }
-#endif
 
 enum TerminalAutoBlankRecoveryDecision: Equatable {
     case healthy
@@ -1090,7 +1088,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
             return
         }
         guard let createdSurface = surface else { return }
-        #if DEBUG
+        // Ghostty invokes these only for tokened renders, which the app requests
+        // from Diagnostics' stall check and DEBUG frame capture; ordinary
+        // frames never reach them.
         let callbackUserdata = callbackContext.toOpaque()
         if !ghostty_surface_set_render_presented_callback(
             createdSurface,
@@ -1103,7 +1103,6 @@ final class TerminalSurface: Identifiable, ObservableObject {
         ) {
             Logger.ui.error("Failed to install render-token callbacks")
         }
-        #endif
         // A newly-created Ghostty surface always starts with a realized renderer. If the
         // owning workspace was hidden while creation/retry completed, apply that state now;
         // the visibility setter will arrange the delayed GPU release without extending it
@@ -1733,7 +1732,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
     /// Read-only render counters for diagnostics sampling. Reads existing state only.
     @MainActor func diagnosticRenderSnapshot() -> (
-        frameSeed: UInt32?,
+        frameKey: UInt64?,
+        outputBytes: Int,
+        onScreen: Bool,
         realized: Bool,
         visibleRequested: Bool,
         paused: Bool,
@@ -1743,14 +1744,22 @@ final class TerminalSurface: Identifiable, ObservableObject {
         problem: String?
     ) {
         // GhosttyMetalLayer is not installed in normal runs, so frames are read
-        // from the IOSurface seed, which changes each time a new frame lands.
-        var frameSeed: UInt32?
+        // from the layer's IOSurface. The Metal renderer rotates three of them,
+        // so a frame is the surface's ID together with its seed, not the seed alone.
+        var frameKey: UInt64?
         if let contents = attachedView?.layer?.contents,
            CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() {
-            frameSeed = IOSurfaceGetSeed(contents as! IOSurfaceRef)
+            let ioSurface = contents as! IOSurfaceRef
+            frameKey = UInt64(IOSurfaceGetID(ioSurface)) << 32 | UInt64(IOSurfaceGetSeed(ioSurface))
+        }
+        var onScreen = false
+        if let view = attachedView, let window = view.window,
+           view.bounds.width > 0, view.bounds.height > 0 {
+            onScreen = window.isVisible && !window.isMiniaturized
+                && window.occlusionState.contains(.visible)
         }
         let recovery = autoBlankRecoveryState()
-        return (frameSeed, rendererRealized, rendererVisibilityRequested, renderingPaused,
+        return (frameKey, ptyOutputBytes, onScreen, rendererRealized, rendererVisibilityRequested, renderingPaused,
                 recovery.checks, recovery.rebuilds, recovery.pending, recovery.currentProblem)
     }
 
@@ -1829,7 +1838,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
         releaseGhosttySurfaceAsync(reason: "panelClose")
     }
 
-    #if DEBUG
+    /// Queues one tokened forced render. This is the one sanctioned exception
+    /// to relying on Ghostty wakeups: Diagnostics calls it only while a
+    /// Surface & Render recording runs, for one surface at a time whose output
+    /// has gone unpainted for `SurfaceRenderDiagnostics.stallAfter`, so an
+    /// unanswered token tells a stuck renderer from a screen with nothing to draw.
     @MainActor
     func requestRenderTokenProbe() -> (probe: RenderTokenProbe, token: UInt64, accepted: Bool)? {
         guard let surface,
@@ -1843,7 +1856,6 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
         return (callbackContext.renderTokenProbe, token, accepted)
     }
-    #endif
 
     // MARK: - Surface read lease API (Phase 1 infrastructure)
 
