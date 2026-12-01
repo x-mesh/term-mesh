@@ -5226,6 +5226,23 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 Err(e) => Err(format!("invalid params: {e}")),
             }
         }
+        // What each PTY surface holds: screen-model memory (and how much of
+        // it is compressed) plus the replay ring. Each surface's locks are
+        // taken one at a time and released before the next surface.
+        "peer.surface_memory" => match crate::peer::layout::PeerHost::active_host() {
+            Some(host) => Ok(serde_json::json!({
+                "surfaces": host
+                    .pty
+                    .list()
+                    .iter()
+                    .filter_map(|surface| surface.memory())
+                    .collect::<Vec<_>>()
+            })),
+            None => Err(
+                "peer host is not running (daemon started without TERMMESH_PEER_SOCKET)"
+                    .to_string(),
+            ),
+        },
         // Operator view of durable Project manifests: every record with its
         // live-surface count and whether its directory still exists.
         "peer.project_presentations.list" => {

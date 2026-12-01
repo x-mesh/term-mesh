@@ -272,6 +272,16 @@ mod project_sync_cli_tests {
             assert!(matches!(pp.command, ProjectPresentationsCommand::List));
         }
 
+        for argv in [
+            ["tm-agent", "daemon", "surface-memory", "--json"],
+            ["tm-agent", "d", "mem", "--json"],
+        ] {
+            assert!(matches!(
+                daemon_command(argv),
+                DaemonCommand::SurfaceMemory { json: true }
+            ));
+        }
+
         let long = daemon_command(["tm-agent", "daemon", "replay-capacity", "--set", "2mb"]);
         let short = daemon_command(["tm-agent", "d", "replay", "2mb"]);
         for parsed in [long, short] {
@@ -2485,6 +2495,15 @@ enum DaemonCommand {
         #[arg(long)]
         set: Option<String>,
     },
+    /// Show what each peer PTY surface holds in memory: the screen model
+    /// (and how much of it is compressed) and the replay buffer
+    /// (`peer.surface_memory` RPC).
+    #[command(visible_alias = "mem")]
+    SurfaceMemory {
+        /// Print the raw RPC result.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect or prune this host's durable Project manifests
     /// (`peer-project-presentations.json`). Records another installation
     /// owns cannot be deleted over the peer protocol; this is the
@@ -4075,6 +4094,16 @@ fn main() {
                 // parse time, so either one alone is the requested capacity.
                 let requested = capacity.as_deref().or(set.as_deref());
                 cmd_daemon_replay_capacity(&sock, requested);
+                return;
+            }
+            DaemonCommand::SurfaceMemory { json } => {
+                let sock = detect_daemon_socket()
+                    .or_else(detect_socket)
+                    .unwrap_or_else(|| {
+                        eprintln!("Error: no daemon socket found");
+                        process::exit(1);
+                    });
+                cmd_daemon_surface_memory(&sock, *json);
                 return;
             }
             DaemonCommand::Doctor { json, interactive } => {
