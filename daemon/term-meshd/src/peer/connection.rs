@@ -6051,18 +6051,15 @@ mod agent_surface_tests {
         }
         surface.mark_dead_before_output_finished();
 
-        // Generous: the frames already queued for this slow viewer arrive
-        // before SurfaceExited. Without the fix it never arrives.
-        let exited = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        // The frames already queued arrive before SurfaceExited, so allow
+        // for reading them. Without the fix it never arrives.
+        let exited = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {
                 match recv(&mut reader).await.payload {
                     Some(Payload::SurfaceExited(exit)) => break exit,
-                    // A slow viewer keeps the channel full, so the
-                    // relay always finds output ready.
-                    Some(Payload::PtyData(_)) => {
-                        tokio::time::sleep(std::time::Duration::from_millis(2)).await
-                    }
-                    Some(Payload::WorkspaceUpdate(_)) => continue,
+                    // The relay is far behind `yes` by now, so it finds
+                    // output ready however fast this reads.
+                    Some(Payload::PtyData(_)) | Some(Payload::WorkspaceUpdate(_)) => continue,
                     other => panic!("expected PtyData or SurfaceExited, got {other:?}"),
                 }
             }
