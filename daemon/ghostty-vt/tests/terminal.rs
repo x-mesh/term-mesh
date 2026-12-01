@@ -40,7 +40,7 @@ fn snapshot_reproduces_the_screen_on_a_dirty_terminal() {
     let mut source = terminal(40, 6, 100);
     source.write(b"hello \x1b[1;31mred\x1b[0m\r\nsecond\r\n\x1b[?1h\x1b[?2004hXY");
     let snapshot = source.snapshot_ansi().expect("snapshot");
-    assert!(snapshot.starts_with(b"\x1b[H\x1b[J"));
+    assert!(snapshot.starts_with(b"\x1b[H\x1b[2J"));
 
     let mut viewer = terminal(40, 6, 100);
     viewer.write(b"stale 1\r\nstale 2\r\nstale 3\r\nstale 4\r\nstale 5");
