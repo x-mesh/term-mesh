@@ -40,7 +40,7 @@ fn snapshot_reproduces_the_screen_on_a_dirty_terminal() {
     let mut source = terminal(40, 6, 100);
     source.write(b"hello \x1b[1;31mred\x1b[0m\r\nsecond\r\n\x1b[?1h\x1b[?2004hXY");
     let snapshot = source.snapshot_ansi().expect("snapshot");
-    assert!(snapshot.starts_with(b"\x1b[?1049l\x1b[H\x1b[J"));
+    assert!(snapshot.starts_with(b"\x1b[?1049l\x1b[?6l\x1b[r\x1b[H\x1b[J"));
 
     let mut viewer = terminal(40, 6, 100);
     viewer.write(b"stale 1\r\nstale 2\r\nstale 3\r\nstale 4\r\nstale 5");
@@ -99,6 +99,30 @@ fn snapshot_of_the_primary_screen_brings_a_viewer_back_from_the_alternate_one() 
     assert!(!viewer.alternate_screen());
     assert_eq!(viewer.screen_text().unwrap(), "primary now");
     assert_eq!(viewer.cursor_position(), source.cursor_position());
+}
+
+#[test]
+fn snapshot_clears_the_whole_screen_of_a_viewer_left_in_origin_mode() {
+    let mut source = terminal(40, 6, 100);
+    source.write(b"top\r\nsecond");
+
+    // A viewer that never saw the program undo its scroll region and origin
+    // mode: there, CSI H homes to the region's first row, not the screen's.
+    let mut viewer = terminal(40, 6, 100);
+    viewer.write(b"stale 1\r\nstale 2\r\nstale 3\r\nstale 4\r\nstale 5");
+    viewer.write(b"\x1b[2;5r\x1b[?6h");
+    viewer.write(&source.snapshot_ansi().unwrap());
+
+    assert_eq!(viewer.screen_text().unwrap(), "top\nsecond");
+    assert_eq!(viewer.cursor_position(), source.cursor_position());
+    // The region and the mode are gone too, not only painted over: output
+    // that follows scrolls the whole screen and addresses absolute rows.
+    viewer.write(b"\x1b[6;1Hlast row");
+    assert_eq!(viewer.cursor_position().1, 5);
+    assert_eq!(viewer.snapshot_ansi().unwrap(), {
+        source.write(b"\x1b[6;1Hlast row");
+        source.snapshot_ansi().unwrap()
+    });
 }
 
 /// One 1x1 RGB pixel through the Kitty graphics protocol, transmit and
