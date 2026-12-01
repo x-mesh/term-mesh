@@ -101,7 +101,7 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 // buffer up to ~64 MB of unrendered output ahead of a viewer, so a Ctrl+C could
 // still take ~10s while that backlog drained. Capping at 64 chunks keeps the
 // ahead-buffer near the pre-coalescing ~4 MB, bounding post-interrupt drain.
-const BROADCAST_CAPACITY: usize = 64;
+pub(super) const BROADCAST_CAPACITY: usize = 64;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
 /// attached" case without turning the daemon into an unbounded terminal
