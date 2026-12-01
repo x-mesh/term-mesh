@@ -7001,6 +7001,40 @@ mod tests {
         assert!(super::board_recent_rows(&wd_str, 0).is_empty());
     }
 
+    /// Leave the socket file a dead daemon leaves: bound, nothing listening.
+    ///
+    /// A `UnixListener` would listen, and on macOS a child that another test
+    /// starts at that moment, such as `git` in `pair_review_scope_tests`, can
+    /// hold a copy of it after it is dropped. A connect then succeeds and the
+    /// entry looks live. A socket that never listens refuses connections
+    /// whoever holds it.
+    fn leave_socket_without_listener(path: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: sockaddr_un is plain data; all zeroes is a valid value.
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        assert!(bytes.len() < address.sun_path.len(), "socket path too long");
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
+            *slot = *byte as libc::c_char;
+        }
+        // SAFETY: plain socket(2) and bind(2) calls on a descriptor this
+        // function owns and closes.
+        unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+            let bound = libc::bind(
+                fd,
+                (&address as *const libc::sockaddr_un).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(bound, 0, "bind: {error}");
+        }
+    }
+
     /// A `/run/user/<uid>` socket disappears with the session that made it,
     /// leaving `/tmp/term-meshd.sock` pointing at nothing. The daemon must
     /// still be able to bind there.
@@ -7045,8 +7079,7 @@ mod tests {
     fn stale_socket_entry_clears_a_real_socket_and_tolerates_an_absent_path() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("term-meshd.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        drop(listener);
+        leave_socket_without_listener(&socket);
 
         super::clear_stale_socket_entry(&socket).unwrap();
         assert!(std::fs::symlink_metadata(&socket).is_err());
@@ -7083,8 +7116,7 @@ mod tests {
     fn stale_socket_entry_is_removed_after_connection_refusal() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("term-meshd.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        drop(listener);
+        leave_socket_without_listener(&socket);
 
         super::clear_stale_socket_entry(&socket).unwrap();
         assert!(std::fs::symlink_metadata(&socket).is_err());
