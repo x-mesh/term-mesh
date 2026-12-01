@@ -549,11 +549,26 @@ fn parse_screen_engine(raw: Option<&str>) -> Result<ScreenEngine, String> {
     }
 }
 
+/// The engine an environment lookup selects. A value that is not UTF-8 is a
+/// wrong value like any other: reading it as "unset" would start the default
+/// engine under a name the operator did not write.
+fn screen_engine_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<ScreenEngine, String> {
+    match value {
+        Ok(raw) => parse_screen_engine(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => parse_screen_engine(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+            "{SCREEN_ENGINE_ENV}={raw:?} is not valid UTF-8; use \"vt100\" or \"ghostty\""
+        )),
+    }
+}
+
 /// Fix the screen engine for this process from `TERMMESH_PEER_SCREEN_ENGINE`.
 /// Called once at daemon start, where an unknown value can stop the daemon
 /// with a message instead of quietly running the default engine.
 pub fn init_screen_engine_from_env() -> Result<ScreenEngine, String> {
-    let engine = parse_screen_engine(std::env::var(SCREEN_ENGINE_ENV).ok().as_deref())?;
+    let engine = screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))?;
     Ok(*SCREEN_ENGINE.get_or_init(|| engine))
 }
 
@@ -561,9 +576,47 @@ fn screen_engine() -> ScreenEngine {
     // Unit tests build surfaces without passing through `main`, so the first
     // surface reads the variable here. The daemon has validated it by then.
     *SCREEN_ENGINE.get_or_init(|| {
-        parse_screen_engine(std::env::var(SCREEN_ENGINE_ENV).ok().as_deref())
+        screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))
             .unwrap_or_else(|message| panic!("{message}"))
     })
+}
+
+/// Resize the screen model and the PTY as one step: both end at `new`, or
+/// both stay at `old` and the caller gets the error. The published size, the
+/// PTY's winsize and the size a snapshot renders at must not drift apart, or
+/// a viewer that attaches later paints a grid of the wrong shape.
+///
+/// The model goes first because it is the half that refuses a size: the
+/// libghostty-vt engine rejects zero columns or rows.
+fn resize_screen_then_pty(
+    mut screen: Option<&mut ScreenModel>,
+    old: (u16, u16),
+    new: (u16, u16),
+    resize_pty: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let restore = |screen: &mut ScreenModel| {
+        if let Err(error) = screen.resize(old.0, old.1) {
+            tracing::warn!(
+                "screen model could not return to {}x{}: {error}",
+                old.0,
+                old.1
+            );
+        }
+    };
+    if let Some(screen) = screen.as_deref_mut() {
+        if let Err(error) = screen.resize(new.0, new.1) {
+            // A resize can fail after it changed the grid, so put it back.
+            restore(screen);
+            return Err(error);
+        }
+    }
+    if let Err(error) = resize_pty() {
+        if let Some(screen) = screen.as_deref_mut() {
+            restore(screen);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Rows of host-side scrollback kept per surface for the on-demand
@@ -713,6 +766,18 @@ impl ScreenModel {
                 let window = terminal.scrollback_ansi(offset_rows).ok()?;
                 Some((window.ansi, window.effective_offset, window.total_rows))
             }
+        }
+    }
+
+    /// Grid size as (columns, rows).
+    #[cfg(test)]
+    fn size(&self) -> (u16, u16) {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let (rows, cols) = parser.screen().size();
+                (cols, rows)
+            }
+            Screen::Ghostty(terminal) => (terminal.cols(), terminal.rows()),
         }
     }
 
@@ -2328,16 +2393,19 @@ impl PtySurface {
         let Some(pty) = self.pty_io() else {
             return Ok(());
         };
-        pty::resize(pty.master_fd, cols, rows)?;
+        let old = (
+            self.cols.load(Ordering::Relaxed) as u16,
+            self.rows.load(Ordering::Relaxed) as u16,
+        );
+        // The lock is held across the ioctl so the reader cannot feed the
+        // model between the two halves. A poisoned lock leaves only the PTY
+        // to resize, as before.
+        let mut screen = pty.screen.lock().ok();
+        resize_screen_then_pty(screen.as_deref_mut(), old, (cols, rows), || {
+            pty::resize(pty.master_fd, cols, rows)
+        })?;
         self.cols.store(cols as u32, Ordering::Relaxed);
         self.rows.store(rows as u32, Ordering::Relaxed);
-        // Keep the screen model at the PTY's size, or every later snapshot
-        // renders at a stale width.
-        if let Ok(mut screen) = pty.screen.lock() {
-            if let Err(error) = screen.resize(cols, rows) {
-                tracing::warn!("screen model resize to {cols}x{rows} failed: {error}");
-            }
-        }
         Ok(())
     }
 
@@ -6954,6 +7022,54 @@ mod tests {
         );
         let error = parse_screen_engine(Some("Ghostty")).unwrap_err();
         assert!(error.contains("TERMMESH_PEER_SCREEN_ENGINE") && error.contains("\"ghostty\""));
+    }
+
+    #[test]
+    fn a_screen_engine_value_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = std::ffi::OsString::from_vec(vec![b'g', 0xff, b'h']);
+        let error = screen_engine_from_var(Err(std::env::VarError::NotUnicode(raw))).unwrap_err();
+        assert!(error.contains(SCREEN_ENGINE_ENV), "{error}");
+        assert!(error.contains("UTF-8"), "{error}");
+        assert_eq!(
+            screen_engine_from_var(Err(std::env::VarError::NotPresent)),
+            Ok(ScreenEngine::Vt100)
+        );
+        assert_eq!(
+            screen_engine_from_var(Ok("ghostty".into())),
+            Ok(ScreenEngine::Ghostty)
+        );
+    }
+
+    #[test]
+    fn a_resize_the_screen_model_refuses_leaves_the_pty_alone() {
+        let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let mut pty_resized = false;
+        let result = resize_screen_then_pty(Some(&mut model), (80, 24), (0, 24), || {
+            pty_resized = true;
+            Ok(())
+        });
+        assert!(result.is_err(), "libghostty-vt refuses zero columns");
+        assert!(
+            !pty_resized,
+            "the PTY must not take a size the model refused"
+        );
+        assert_eq!(model.size(), (80, 24));
+    }
+
+    #[test]
+    fn a_resize_the_pty_refuses_puts_the_screen_model_back() {
+        for engine in [ScreenEngine::Vt100, ScreenEngine::Ghostty] {
+            let mut model = ScreenModel::with_engine(engine, 80, 24).unwrap();
+            let result = resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || {
+                Err(std::io::Error::other("winsize refused"))
+            });
+            assert_eq!(result.unwrap_err().to_string(), "winsize refused");
+            assert_eq!(model.size(), (80, 24), "{engine:?}");
+
+            resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || Ok(())).unwrap();
+            assert_eq!(model.size(), (120, 40), "{engine:?}");
+        }
     }
 
     /// Whatever `TERMMESH_PEER_SCREEN_ENGINE` this test run was started with,
