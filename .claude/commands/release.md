@@ -31,6 +31,7 @@ Accepted forms:
      git diff --quiet --ignore-submodules HEAD && \
      test -z "$(git status --porcelain -- daemon Proto)" && \
      ./scripts/sync-submodules.sh && \
+     ./scripts/fetch-libghostty-vt.sh >/dev/null && \
      cd daemon && cargo test --workspace --no-fail-fast --locked -- --test-threads=4'
    ```
 

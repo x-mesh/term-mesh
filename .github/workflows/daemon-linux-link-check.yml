@@ -1,0 +1,195 @@
+name: daemon-linux-link-check
+
+# Links the ghostty-vt crate on Linux the way release-linux.yml links the
+# daemon — cargo-zigbuild with zig 0.13.0 against a glibc 2.17 floor — and
+# runs its tests on both architectures.
+#
+# The release workflow is the only other place this link happens, and it runs
+# after the tag is public. A prebuilt libghostty-vt that the release linker
+# cannot take, or one that needs a newer glibc or CPU than the hosts term-mesh
+# supports, has to fail here on the pull request instead.
+
+on:
+  pull_request:
+    paths:
+      - "daemon/**"
+      - "scripts/fetch-libghostty-vt.sh"
+      - ".github/workflows/daemon-linux-link-check.yml"
+      # This check mirrors the release toolchain, so a change to it has to
+      # prove the link still works before a tag depends on it.
+      - ".github/workflows/release-linux.yml"
+  push:
+    branches: [develop, main]
+    paths:
+      - "daemon/**"
+      - "scripts/fetch-libghostty-vt.sh"
+      - ".github/workflows/daemon-linux-link-check.yml"
+      # This check mirrors the release toolchain, so a change to it has to
+      # prove the link still works before a tag depends on it.
+      - ".github/workflows/release-linux.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daemon-linux-link-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  link:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Same runners and Rust targets as release-linux.yml.
+          - arch: x86_64
+            runner: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            vt_target: x86_64-linux-gnu.2.17
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            vt_target: aarch64-linux-gnu.2.17
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # No submodules, as in release-linux.yml: the library comes from the
+      # prebuilt release asset, never from a local zig build.
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      # The linker under test. Keep in step with release-linux.yml.
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: daemon -> target
+
+      - name: fetch prebuilt libghostty-vt
+        run: |
+          set -euo pipefail
+          prefix="$(./scripts/fetch-libghostty-vt.sh --target '${{ matrix.vt_target }}')"
+          echo "GHOSTTY_VT_LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
+
+      - name: build ghostty-vt tests (release, glibc 2.17 floor)
+        id: bins
+        working-directory: daemon
+        # Cargo reports where it put each test executable; the directory layout
+        # under target/ is not something to guess at.
+        run: |
+          set -euo pipefail
+          cargo zigbuild --release -p ghostty-vt --tests \
+            --target '${{ matrix.rust_target }}.2.17' \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          bins="$(python3 - "$RUNNER_TEMP/build.json" <<'PY'
+          import json, sys
+          for line in open(sys.argv[1]):
+              try:
+                  message = json.loads(line)
+              except ValueError:
+                  continue
+              if (message.get("reason") == "compiler-artifact"
+                      and message.get("executable")
+                      and message.get("profile", {}).get("test")):
+                  print(message["executable"])
+          PY
+          )"
+          count="$(printf '%s\n' "$bins" | grep -c . || true)"
+          # The crate's unit tests plus tests/terminal.rs and
+          # tests/parity_vt100.rs. A missing binary would turn every later
+          # step into a silent no-op.
+          if [ "$count" != "3" ]; then
+            echo "ERROR: expected 3 test binaries, found $count:" >&2
+            printf '%s\n' "$bins" >&2
+            exit 1
+          fi
+          {
+            echo "list<<EOF"
+            printf '%s\n' "$bins"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: run tests
+        working-directory: daemon
+        run: |
+          set -euo pipefail
+          while IFS= read -r bin; do
+            [ -n "$bin" ] || continue
+            echo "::group::$bin"
+            "$bin"
+            echo "::endgroup::"
+          done <<'EOF'
+          ${{ steps.bins.outputs.list }}
+          EOF
+
+      - name: verify glibc floor
+        working-directory: daemon
+        # Same gate as release-linux.yml, on binaries that link libghostty-vt.
+        run: |
+          set -euo pipefail
+          command -v objdump >/dev/null || { echo "ERROR: objdump is required for the GLIBC gate" >&2; exit 1; }
+          while IFS= read -r bin; do
+            [ -n "$bin" ] || continue
+            objdump_output=$(objdump -T "$bin")
+            maxsym=$(printf '%s\n' "$objdump_output" \
+              | awk '{ line = $0; while (match(line, /GLIBC_[0-9]+(\.[0-9]+)*/)) { print substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH) } }' \
+              | sort -V \
+              | tail -n1)
+            echo "$bin: max glibc symbol required: ${maxsym:-none}"
+            if [ -n "$maxsym" ]; then
+              ver=${maxsym#GLIBC_}
+              if [ "$(printf '%s\n2.17\n' "$ver" | sort -V | tail -n1)" != "2.17" ]; then
+                echo "ERROR: $bin requires ${maxsym}, above the 2.17 floor" >&2
+                exit 1
+              fi
+            fi
+          done <<'EOF'
+          ${{ steps.bins.outputs.list }}
+          EOF
+
+      - name: run on a pre-AVX CPU model
+        if: matrix.arch == 'x86_64'
+        working-directory: daemon
+        # A library built for a newer x86-64 level dies with SIGILL at the
+        # first unsupported instruction, on a user's old host. Nehalem has
+        # SSE4.2 and no AVX. The memory-growth test is skipped: under
+        # emulation it would measure qemu, not the library.
+        #
+        # qemu runs in an ubuntu:24.04 container for its version (8.2), not
+        # the runner's 6.2. libghostty-vt returns pages with
+        # madvise(MADV_DONTNEED) and relies on reading zeros back, which every
+        # Linux kernel provides. qemu-user 6.2 answers the call with success
+        # and leaves the pages as they were, so freed cells come back as
+        # garbage on every CPU model, AVX or not. That would be a failure of
+        # the emulator, and it would hide the one this step looks for.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins"
+          while IFS= read -r bin; do
+            [ -n "$bin" ] || continue
+            cp "$bin" "$RUNNER_TEMP/bins/"
+          done <<'EOF'
+          ${{ steps.bins.outputs.list }}
+          EOF
+          docker run --rm -v "$RUNNER_TEMP/bins:/bins:ro" ubuntu:24.04 bash -euo pipefail -c '
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq qemu-user >/dev/null
+            qemu-x86_64 --version | head -n1
+            ran=0
+            for bin in /bins/*; do
+              echo "== qemu-x86_64 -cpu Nehalem $(basename "$bin")"
+              qemu-x86_64 -cpu Nehalem "$bin" --test-threads=1 \
+                --skip an_unterminated_string_sequence_does_not_grow_without_bound
+              ran=$((ran + 1))
+            done
+            [ "$ran" = 3 ] || { echo "ERROR: ran $ran test binaries, expected 3" >&2; exit 1; }
+          '
