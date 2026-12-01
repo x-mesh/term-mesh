@@ -129,6 +129,12 @@ const SCROLLBACK_EXTRAS: u32 =
 const CLEAR_AND_HOME: &[u8] = b"\x1b[H\x1b[J";
 const ENTER_ALT_SCREEN: &[u8] = b"\x1b[?1049h";
 const LEAVE_ALT_SCREEN: &[u8] = b"\x1b[?1049l";
+/// Origin mode off (DECOM), then the scroll region back to the full screen
+/// (DECSTBM). While either is in force `CLEAR_AND_HOME` homes to the region's
+/// first row and erases from there down, and the cells that follow land on
+/// the wrong rows. The snapshot writes the source's own region and modes
+/// after the cells, so this costs a viewer nothing it should keep.
+const RESET_ORIGIN_AND_REGION: &[u8] = b"\x1b[?6l\x1b[r";
 
 /// DECCKM, as the library encodes a DEC private mode: the number in the low
 /// 15 bits, the ANSI flag (clear here) in the top one.
@@ -328,9 +334,10 @@ impl Terminal {
     }
 
     /// The visible screen as VT bytes that reproduce it on any terminal:
-    /// the switch to the screen that is active (alternate or primary), then
-    /// clear + home, the cells with their styles, the input modes, and the
-    /// cursor position last. Scrollback is not included.
+    /// the switch to the screen that is active (alternate or primary), a
+    /// reset of origin mode and the scroll region, then clear + home, the
+    /// cells with their styles, the input modes, and the cursor position
+    /// last. Scrollback is not included.
     pub fn snapshot_ansi(&self) -> Result<Vec<u8>, Error> {
         let rows = self.rows();
         let mut out = Vec::new();
@@ -343,6 +350,9 @@ impl Terminal {
         } else {
             LEAVE_ALT_SCREEN
         });
+        // The same reasoning covers the viewer's origin mode and scroll
+        // region: the bytes that undid them may be the ones that were lost.
+        out.extend_from_slice(RESET_ORIGIN_AND_REGION);
         out.extend_from_slice(CLEAR_AND_HOME);
         let region = self.rows_selection(ffi::GHOSTTY_POINT_TAG_ACTIVE, 0, rows)?;
         self.format_into(
