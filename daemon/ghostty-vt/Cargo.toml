@@ -11,3 +11,6 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 libc = "0.2"
+# The engine this crate replaces. Kept only to compare the two until the
+# daemon stops using it.
+vt100 = "0.16"

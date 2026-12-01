@@ -336,14 +336,16 @@ impl Terminal {
             &mut out,
             ffi::GHOSTTY_FORMATTER_FORMAT_VT,
             false,
+            true,
             SNAPSHOT_EXTRAS,
             &region,
         )?;
         Ok(out)
     }
 
-    /// The visible screen as plain text, one line per row, trailing spaces
-    /// and trailing blank rows removed.
+    /// The visible screen as plain text: one line per line the program wrote
+    /// (a line the terminal wrapped onto several rows is joined again), with
+    /// trailing spaces and trailing blank lines removed.
     pub fn screen_text(&self) -> Result<String, Error> {
         let rows = self.rows();
         let mut out = Vec::new();
@@ -351,6 +353,7 @@ impl Terminal {
         self.format_into(
             &mut out,
             ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN,
+            true,
             true,
             0,
             &region,
@@ -372,6 +375,7 @@ impl Terminal {
             &mut ansi,
             ffi::GHOSTTY_FORMATTER_FORMAT_VT,
             false,
+            true,
             SCROLLBACK_EXTRAS,
             &region,
         )?;
@@ -424,6 +428,7 @@ impl Terminal {
         out: &mut Vec<u8>,
         format: ffi::GhosttyFormatterFormat,
         trim: bool,
+        unwrap: bool,
         extras: u32,
         region: &ffi::GhosttySelection,
     ) -> Result<(), Error> {
@@ -437,6 +442,7 @@ impl Terminal {
         let guard = FormatterGuard(formatter);
         guard.set(ffi::GHOSTTY_FORMATTER_OPT_EMIT, &format)?;
         guard.set(ffi::GHOSTTY_FORMATTER_OPT_TRIM, &trim)?;
+        guard.set(ffi::GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap)?;
         guard.set(ffi::GHOSTTY_FORMATTER_OPT_EXTRAS, &extras)?;
         guard.set(ffi::GHOSTTY_FORMATTER_OPT_SELECTION, region)?;
 

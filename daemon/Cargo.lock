@@ -823,6 +823,7 @@ name = "ghostty-vt"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "vt100",
 ]
 
 [[package]]
