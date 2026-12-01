@@ -46,6 +46,15 @@ When rebuilding term-meshd (the Rust daemon):
 cd daemon && cargo build --release
 ```
 
+term-meshd links the libghostty-vt static library. `scripts/setup.sh`, `scripts/reload.sh` and
+`scripts/reloads.sh` put it in `~/.cache/term-mesh/libghostty-vt/`. If `cargo` stops with
+"libghostty-vt.a not found", run `./scripts/fetch-libghostty-vt.sh`. Add `--build-if-missing` when
+the ghostty submodule is at a commit that CI did not build yet.
+
+`TERMMESH_PEER_SCREEN_ENGINE` selects the engine for the screen model of a peer PTY surface:
+`vt100` (the default) or `ghostty`. The daemon does not start with a different value. Run the daemon
+tests with each value before you change code in `daemon/term-meshd/src/peer/surface.rs`.
+
 Run build and test commands so their own exit status is visible. Do not use pipelines such as
 `cargo build | tail` without `set -o pipefail`: a successful `tail` masks a missing or failed
 `cargo` as exit 0. Check tool availability (including `~/.cargo/bin`) and the build/test command's

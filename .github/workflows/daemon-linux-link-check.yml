@@ -1,8 +1,8 @@
 name: daemon-linux-link-check
 
-# Links the ghostty-vt crate on Linux the way release-linux.yml links the
-# daemon — cargo-zigbuild with zig 0.13.0 against a glibc 2.17 floor — and
-# runs its tests on both architectures.
+# Links the ghostty-vt crate and term-meshd on Linux the way release-linux.yml
+# does — cargo-zigbuild with zig 0.13.0 against a glibc 2.17 floor — and runs
+# the crate's tests on both architectures.
 #
 # The release workflow is the only other place this link happens, and it runs
 # after the tag is public. A prebuilt libghostty-vt that the release linker
@@ -155,6 +155,32 @@ jobs:
           done <<'EOF'
           ${{ steps.bins.outputs.list }}
           EOF
+
+      - name: build term-meshd (release, glibc 2.17 floor)
+        working-directory: daemon
+        # The binary the release ships, with the same command release-linux.yml
+        # runs, so a link failure shows on the pull request.
+        run: cargo zigbuild --release -p term-meshd --target '${{ matrix.rust_target }}.2.17'
+
+      - name: verify term-meshd glibc floor
+        working-directory: daemon
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.rust_target }}/release/term-meshd"
+          test -x "$bin"
+          objdump_output=$(objdump -T "$bin")
+          maxsym=$(printf '%s\n' "$objdump_output" \
+            | awk '{ line = $0; while (match(line, /GLIBC_[0-9]+(\.[0-9]+)*/)) { print substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH) } }' \
+            | sort -V \
+            | tail -n1)
+          echo "term-meshd: max glibc symbol required: ${maxsym:-none}"
+          if [ -n "$maxsym" ]; then
+            ver=${maxsym#GLIBC_}
+            if [ "$(printf '%s\n2.17\n' "$ver" | sort -V | tail -n1)" != "2.17" ]; then
+              echo "ERROR: term-meshd requires ${maxsym}, above the 2.17 floor" >&2
+              exit 1
+            fi
+          fi
 
       - name: run on a pre-AVX CPU model
         if: matrix.arch == 'x86_64'

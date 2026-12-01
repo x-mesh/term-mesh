@@ -323,6 +323,9 @@ DAEMON_BUILT=0
 if [[ -d "$PWD/daemon" && -f "$PWD/daemon/Cargo.toml" ]]; then
   if ! resolve_cargo; then
     echo "warning: cargo not found — no daemon binaries will be copied into the bundle" >&2
+  elif ! "$PWD/scripts/fetch-libghostty-vt.sh" --build-if-missing >/dev/null; then
+    echo "error: libghostty-vt is not available — the daemon links it and cannot be built without it" >&2
+    exit 1
   elif ! (cd "$PWD/daemon" && "$CARGO_BIN" build --release); then
     echo "error: daemon build failed — refusing to launch with a daemon this build did not produce" >&2
     exit 1

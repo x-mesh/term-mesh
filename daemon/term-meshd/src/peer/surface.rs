@@ -515,12 +515,108 @@ impl ReplayBuffer {
 /// atomic (screen, seq) pair: a snapshot is meaningless without knowing which
 /// byte position it is consistent with (`GridSnapshot.byte_seq` on the wire).
 struct ScreenModel {
-    parser: vt100::Parser,
+    screen: Screen,
     /// Host-absolute `byte_seq` position this screen has consumed up to: the
     /// END seq of the last chunk fed (i.e. `chunk.seq + chunk.bytes.len()`).
     /// An attach that dedupes live chunks below this value will never apply
     /// a byte the snapshot already contains, and never miss one it doesn't.
     fed_through: u64,
+}
+
+/// The terminal engine behind a [`ScreenModel`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenEngine {
+    Vt100,
+    /// libghostty-vt, the engine the viewer renders with.
+    Ghostty,
+}
+
+enum Screen {
+    Vt100(vt100::Parser),
+    Ghostty(ghostty_vt::Terminal),
+}
+
+const SCREEN_ENGINE_ENV: &str = "TERMMESH_PEER_SCREEN_ENGINE";
+static SCREEN_ENGINE: OnceLock<ScreenEngine> = OnceLock::new();
+
+fn parse_screen_engine(raw: Option<&str>) -> Result<ScreenEngine, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("vt100") => Ok(ScreenEngine::Vt100),
+        Some("ghostty") => Ok(ScreenEngine::Ghostty),
+        Some(other) => Err(format!(
+            "{SCREEN_ENGINE_ENV}={other:?} is not a screen engine; use \"vt100\" or \"ghostty\""
+        )),
+    }
+}
+
+/// The engine an environment lookup selects. A value that is not UTF-8 is a
+/// wrong value like any other: reading it as "unset" would start the default
+/// engine under a name the operator did not write.
+fn screen_engine_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<ScreenEngine, String> {
+    match value {
+        Ok(raw) => parse_screen_engine(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => parse_screen_engine(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+            "{SCREEN_ENGINE_ENV}={raw:?} is not valid UTF-8; use \"vt100\" or \"ghostty\""
+        )),
+    }
+}
+
+/// Fix the screen engine for this process from `TERMMESH_PEER_SCREEN_ENGINE`.
+/// Called once at daemon start, where an unknown value can stop the daemon
+/// with a message instead of quietly running the default engine.
+pub fn init_screen_engine_from_env() -> Result<ScreenEngine, String> {
+    let engine = screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))?;
+    Ok(*SCREEN_ENGINE.get_or_init(|| engine))
+}
+
+fn screen_engine() -> ScreenEngine {
+    // Unit tests build surfaces without passing through `main`, so the first
+    // surface reads the variable here. The daemon has validated it by then.
+    *SCREEN_ENGINE.get_or_init(|| {
+        screen_engine_from_var(std::env::var(SCREEN_ENGINE_ENV))
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// Resize the screen model and the PTY as one step: both end at `new`, or
+/// both stay at `old` and the caller gets the error. The published size, the
+/// PTY's winsize and the size a snapshot renders at must not drift apart, or
+/// a viewer that attaches later paints a grid of the wrong shape.
+///
+/// The model goes first because it is the half that refuses a size: the
+/// libghostty-vt engine rejects zero columns or rows.
+fn resize_screen_then_pty(
+    mut screen: Option<&mut ScreenModel>,
+    old: (u16, u16),
+    new: (u16, u16),
+    resize_pty: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let restore = |screen: &mut ScreenModel| {
+        if let Err(error) = screen.resize(old.0, old.1) {
+            tracing::warn!(
+                "screen model could not return to {}x{}: {error}",
+                old.0,
+                old.1
+            );
+        }
+    };
+    if let Some(screen) = screen.as_deref_mut() {
+        if let Err(error) = screen.resize(new.0, new.1) {
+            // A resize can fail after it changed the grid, so put it back.
+            restore(screen);
+            return Err(error);
+        }
+    }
+    if let Err(error) = resize_pty() {
+        if let Some(screen) = screen.as_deref_mut() {
+            restore(screen);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Rows of host-side scrollback kept per surface for the on-demand
@@ -549,14 +645,36 @@ fn scrollback_rows_from_env() -> usize {
 }
 
 impl ScreenModel {
-    fn new(cols: u16, rows: u16) -> Self {
-        ScreenModel {
+    fn new(cols: u16, rows: u16) -> std::io::Result<Self> {
+        Self::with_engine(screen_engine(), cols, rows)
+    }
+
+    fn with_engine(engine: ScreenEngine, cols: u16, rows: u16) -> std::io::Result<Self> {
+        let screen = match engine {
             // vt100's constructor takes (rows, cols, scrollback) — the
             // reverse of this repo's (cols, rows) convention everywhere
             // else. Do not "fix" the argument order.
-            parser: vt100::Parser::new(rows, cols, scrollback_rows_from_env()),
+            ScreenEngine::Vt100 => {
+                Screen::Vt100(vt100::Parser::new(rows, cols, scrollback_rows_from_env()))
+            }
+            ScreenEngine::Ghostty => Screen::Ghostty(
+                ghostty_vt::Terminal::new(
+                    cols,
+                    rows,
+                    ghostty_vt::Options {
+                        scrollback_lines: scrollback_rows_from_env(),
+                        // vt100 keeps no images either; a snapshot carries
+                        // cells, not Kitty graphics.
+                        kitty_image_storage_limit: 0,
+                    },
+                )
+                .map_err(std::io::Error::other)?,
+            ),
+        };
+        Ok(ScreenModel {
+            screen,
             fed_through: 0,
-        }
+        })
     }
 
     /// Feed one filtered chunk and advance the consistency watermark.
@@ -564,8 +682,115 @@ impl ScreenModel {
     /// future batching layer — accumulate, feed on a tick — can slot in
     /// without touching the attach path.
     fn feed(&mut self, bytes: &[u8], end_seq: u64) {
-        self.parser.process(bytes);
+        match &mut self.screen {
+            Screen::Vt100(parser) => parser.process(bytes),
+            Screen::Ghostty(terminal) => terminal.write(bytes),
+        }
         self.fed_through = end_seq;
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
+        match &mut self.screen {
+            // vt100's set_size takes (rows, cols) — the reverse of this
+            // function's own signature. Do not swap.
+            Screen::Vt100(parser) => {
+                parser.screen_mut().set_size(rows, cols);
+                Ok(())
+            }
+            Screen::Ghostty(terminal) => terminal.resize(cols, rows).map_err(std::io::Error::other),
+        }
+    }
+
+    fn alternate_screen(&self) -> bool {
+        match &self.screen {
+            Screen::Vt100(parser) => parser.screen().alternate_screen(),
+            Screen::Ghostty(terminal) => terminal.alternate_screen(),
+        }
+    }
+
+    fn application_cursor(&self) -> bool {
+        match &self.screen {
+            Screen::Vt100(parser) => parser.screen().application_cursor(),
+            Screen::Ghostty(terminal) => terminal.application_cursor(),
+        }
+    }
+
+    /// The visible screen as VT bytes a viewer can apply as-is: the
+    /// alternate-screen switch first when that screen is active, then a
+    /// self-contained render that clears, paints, restores input modes and
+    /// places the cursor. `None` when the engine could not render it.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let vt = parser.screen();
+                let mut out = Vec::new();
+                if vt.alternate_screen() {
+                    out.extend_from_slice(b"\x1b[?1049h");
+                }
+                out.extend_from_slice(&vt.state_formatted());
+                Some(out)
+            }
+            Screen::Ghostty(terminal) => terminal.snapshot_ansi().ok(),
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match &self.screen {
+            Screen::Vt100(parser) => Some(parser.screen().contents()),
+            Screen::Ghostty(terminal) => terminal.screen_text().ok(),
+        }
+    }
+
+    /// One screenful of history starting `offset_rows` above the live
+    /// screen, as `(ansi, effective_offset, total_rows)`. The offset is
+    /// clamped to the oldest retained row.
+    fn scrollback_window(&mut self, offset_rows: u32) -> Option<(Vec<u8>, u32, u32)> {
+        match &mut self.screen {
+            Screen::Vt100(parser) => {
+                // Total retained rows: set_scrollback clamps to the deque's
+                // actual length, and `Screen::scrollback()` reads the clamped
+                // offset back — the only way the total is observable through
+                // vt100's public API.
+                parser.screen_mut().set_scrollback(usize::MAX);
+                let total = parser.screen().scrollback();
+                parser.screen_mut().set_scrollback(offset_rows as usize);
+                let effective = parser.screen().scrollback();
+                let ansi = parser.screen().contents_formatted();
+                // vt100 auto-follows a nonzero offset when live output
+                // scrolls, so an offset left dangling would pin every later
+                // snapshot to the past. Absolute 0 is immune to that drift.
+                parser.screen_mut().set_scrollback(0);
+                Some((ansi, effective as u32, total as u32))
+            }
+            Screen::Ghostty(terminal) => {
+                let window = terminal.scrollback_ansi(offset_rows).ok()?;
+                Some((window.ansi, window.effective_offset, window.total_rows))
+            }
+        }
+    }
+
+    /// Grid size as (columns, rows).
+    #[cfg(test)]
+    fn size(&self) -> (u16, u16) {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let (rows, cols) = parser.screen().size();
+                (cols, rows)
+            }
+            Screen::Ghostty(terminal) => (terminal.cols(), terminal.rows()),
+        }
+    }
+
+    /// Cursor as zero-based (column, row).
+    #[cfg(test)]
+    fn cursor(&self) -> (u16, u16) {
+        match &self.screen {
+            Screen::Vt100(parser) => {
+                let (row, col) = parser.screen().cursor_position();
+                (col, row)
+            }
+            Screen::Ghostty(terminal) => terminal.cursor_position(),
+        }
     }
 }
 
@@ -1151,7 +1376,7 @@ impl PtySurface {
                 master_fd: child.master_fd,
                 modes: Mutex::new(BTreeSet::new()),
                 size_requests: Mutex::new(SizeArbiter::default()),
-                screen: Mutex::new(ScreenModel::new(cols, rows)),
+                screen: Mutex::new(ScreenModel::new(cols, rows)?),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: child.pid,
@@ -2042,13 +2267,7 @@ impl PtySurface {
         // handler onto the byte-replay path, which is exactly what an
         // NDJSON stream wants.
         let screen = self.pty_io()?.screen.lock().ok()?;
-        let vt = screen.parser.screen();
-        let mut out = Vec::new();
-        if vt.alternate_screen() {
-            out.extend_from_slice(b"\x1b[?1049h");
-        }
-        out.extend_from_slice(&vt.state_formatted());
-        Some((out, screen.fed_through))
+        Some((screen.snapshot()?, screen.fed_through))
     }
 
     /// Plain-text render of the visible screen.
@@ -2064,8 +2283,7 @@ impl PtySurface {
     /// surface (no screen model) or a poisoned lock, matching the other
     /// snapshot readers.
     pub fn screen_text(&self) -> Option<String> {
-        let screen = self.pty_io()?.screen.lock().ok()?;
-        Some(screen.parser.screen().contents())
+        self.pty_io()?.screen.lock().ok()?.text()
     }
 
     /// Whether the program on this surface asked for application cursor keys
@@ -2074,7 +2292,7 @@ impl PtySurface {
     /// and types a letter in others.
     pub fn application_cursor(&self) -> Option<bool> {
         let screen = self.pty_io()?.screen.lock().ok()?;
-        Some(screen.parser.screen().application_cursor())
+        Some(screen.application_cursor())
     }
 
     /// Render the scrollback window whose bottom sits `offset_rows` above
@@ -2097,23 +2315,12 @@ impl PtySurface {
     /// poisoned lock, like [`PtySurface::screen_snapshot`].
     pub fn scrollback_render(&self, offset_rows: u32) -> Option<(Vec<u8>, u32, bool, u32)> {
         let mut screen = self.pty_io()?.screen.lock().ok()?;
-        if screen.parser.screen().alternate_screen() {
+        if screen.alternate_screen() {
             return Some((Vec::new(), 0, true, 0));
         }
-        // Total retained rows: set_scrollback clamps to the deque's actual
-        // length, and `Screen::scrollback()` reads the clamped offset back —
-        // the only way the total is observable through vt100's public API.
-        screen.parser.screen_mut().set_scrollback(usize::MAX);
-        let total = screen.parser.screen().scrollback();
-        screen
-            .parser
-            .screen_mut()
-            .set_scrollback(offset_rows as usize);
-        let effective = screen.parser.screen().scrollback();
-        let ansi = screen.parser.screen().contents_formatted();
-        screen.parser.screen_mut().set_scrollback(0);
-        let at_top = effective >= total || (effective as u64) < offset_rows as u64;
-        Some((ansi, effective as u32, at_top, total as u32))
+        let (ansi, effective, total) = screen.scrollback_window(offset_rows)?;
+        let at_top = effective >= total || effective < offset_rows;
+        Some((ansi, effective, at_top, total))
     }
 
     /// Current value of the surface's monotonic PTY byte-seq counter — the
@@ -2186,15 +2393,19 @@ impl PtySurface {
         let Some(pty) = self.pty_io() else {
             return Ok(());
         };
-        pty::resize(pty.master_fd, cols, rows)?;
+        let old = (
+            self.cols.load(Ordering::Relaxed) as u16,
+            self.rows.load(Ordering::Relaxed) as u16,
+        );
+        // The lock is held across the ioctl so the reader cannot feed the
+        // model between the two halves. A poisoned lock leaves only the PTY
+        // to resize, as before.
+        let mut screen = pty.screen.lock().ok();
+        resize_screen_then_pty(screen.as_deref_mut(), old, (cols, rows), || {
+            pty::resize(pty.master_fd, cols, rows)
+        })?;
         self.cols.store(cols as u32, Ordering::Relaxed);
         self.rows.store(rows as u32, Ordering::Relaxed);
-        // Keep the screen model at the PTY's size, or every later snapshot
-        // renders at a stale width. vt100's set_size takes (rows, cols) —
-        // the reverse of this function's own signature. Do not swap.
-        if let Ok(mut screen) = pty.screen.lock() {
-            screen.parser.screen_mut().set_size(rows, cols);
-        }
         Ok(())
     }
 
@@ -3921,15 +4132,15 @@ fn hex_short(bytes: &[u8]) -> String {
 mod tests {
     #[test]
     fn screen_model_survives_resize_clipping_a_wide_character() {
-        let mut model = super::ScreenModel::new(70, 3);
+        let mut model = super::ScreenModel::new(70, 3).unwrap();
         let initial = "\x1b[1;69H한".as_bytes();
         model.feed(initial, initial.len() as u64);
-        model.parser.screen_mut().set_size(3, 69);
+        model.resize(69, 3).unwrap();
         let redraw = b"\x1b[1;69H\x1b[X\x1b[2;1Halive";
         let end_seq = (initial.len() + redraw.len()) as u64;
         model.feed(redraw, end_seq);
         assert_eq!(model.fed_through, end_seq);
-        assert!(model.parser.screen().contents().contains("alive"));
+        assert!(model.text().unwrap().contains("alive"));
     }
 
     use super::*;
@@ -6785,20 +6996,122 @@ mod tests {
     /// viewer can't either.
     #[test]
     fn screen_model_roundtrip_reproduces_contents() {
-        let mut model = ScreenModel::new(80, 24);
+        let mut model = ScreenModel::new(80, 24).unwrap();
         model.feed(b"\x1b[31mred\x1b[m plain\r\nline2 \x1b[1mbold\x1b[m\r\n", 0);
         model.feed(b"\x1b[5;10Hcursor-positioned", 0);
 
-        let mut reparsed = vt100::Parser::new(24, 80, 0);
-        let vt = model.parser.screen();
-        reparsed.process(&vt.state_formatted());
+        let mut reparsed = ScreenModel::new(80, 24).unwrap();
+        reparsed.feed(&model.snapshot().unwrap(), 0);
 
         assert_eq!(
-            reparsed.screen().contents(),
-            vt.contents(),
-            "state_formatted must reproduce the exact screen contents"
+            reparsed.text(),
+            model.text(),
+            "a snapshot must reproduce the exact screen contents"
         );
-        assert_eq!(reparsed.screen().cursor_position(), vt.cursor_position());
+        assert_eq!(reparsed.cursor(), model.cursor());
+    }
+
+    #[test]
+    fn screen_engine_names_parse_and_unknown_names_are_rejected() {
+        assert_eq!(parse_screen_engine(None), Ok(ScreenEngine::Vt100));
+        assert_eq!(parse_screen_engine(Some("")), Ok(ScreenEngine::Vt100));
+        assert_eq!(parse_screen_engine(Some("vt100")), Ok(ScreenEngine::Vt100));
+        assert_eq!(
+            parse_screen_engine(Some(" ghostty\n")),
+            Ok(ScreenEngine::Ghostty)
+        );
+        let error = parse_screen_engine(Some("Ghostty")).unwrap_err();
+        assert!(error.contains("TERMMESH_PEER_SCREEN_ENGINE") && error.contains("\"ghostty\""));
+    }
+
+    #[test]
+    fn a_screen_engine_value_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = std::ffi::OsString::from_vec(vec![b'g', 0xff, b'h']);
+        let error = screen_engine_from_var(Err(std::env::VarError::NotUnicode(raw))).unwrap_err();
+        assert!(error.contains(SCREEN_ENGINE_ENV), "{error}");
+        assert!(error.contains("UTF-8"), "{error}");
+        assert_eq!(
+            screen_engine_from_var(Err(std::env::VarError::NotPresent)),
+            Ok(ScreenEngine::Vt100)
+        );
+        assert_eq!(
+            screen_engine_from_var(Ok("ghostty".into())),
+            Ok(ScreenEngine::Ghostty)
+        );
+    }
+
+    #[test]
+    fn a_resize_the_screen_model_refuses_leaves_the_pty_alone() {
+        let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let mut pty_resized = false;
+        let result = resize_screen_then_pty(Some(&mut model), (80, 24), (0, 24), || {
+            pty_resized = true;
+            Ok(())
+        });
+        assert!(result.is_err(), "libghostty-vt refuses zero columns");
+        assert!(
+            !pty_resized,
+            "the PTY must not take a size the model refused"
+        );
+        assert_eq!(model.size(), (80, 24));
+    }
+
+    #[test]
+    fn a_resize_the_pty_refuses_puts_the_screen_model_back() {
+        for engine in [ScreenEngine::Vt100, ScreenEngine::Ghostty] {
+            let mut model = ScreenModel::with_engine(engine, 80, 24).unwrap();
+            let result = resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || {
+                Err(std::io::Error::other("winsize refused"))
+            });
+            assert_eq!(result.unwrap_err().to_string(), "winsize refused");
+            assert_eq!(model.size(), (80, 24), "{engine:?}");
+
+            resize_screen_then_pty(Some(&mut model), (80, 24), (120, 40), || Ok(())).unwrap();
+            assert_eq!(model.size(), (120, 40), "{engine:?}");
+        }
+    }
+
+    /// Whatever `TERMMESH_PEER_SCREEN_ENGINE` this test run was started with,
+    /// both engines have to hand a viewer the same screen and the same
+    /// scrollback window.
+    #[test]
+    fn both_screen_engines_give_a_viewer_the_same_screen() {
+        let mut models = [ScreenEngine::Vt100, ScreenEngine::Ghostty]
+            .map(|engine| ScreenModel::with_engine(engine, 40, 6).unwrap());
+        for model in &mut models {
+            for row in 0..30 {
+                model.feed(
+                    format!("\x1b[3{}mrow {row}\x1b[m\r\n", row % 8).as_bytes(),
+                    0,
+                );
+            }
+            model.feed(b"\x1b[?1hlast line", 0);
+            assert!(!model.alternate_screen());
+            assert!(model.application_cursor());
+        }
+        let shown = |bytes: &[u8]| {
+            let mut viewer = ScreenModel::with_engine(ScreenEngine::Ghostty, 40, 6).unwrap();
+            viewer.feed(b"stale\r\nstale\r\nstale", 0);
+            viewer.feed(bytes, 0);
+            (viewer.text().unwrap(), viewer.cursor())
+        };
+        let [vt, gh] = &mut models;
+        assert_eq!(
+            shown(&gh.snapshot().unwrap()),
+            shown(&vt.snapshot().unwrap())
+        );
+        assert_eq!(gh.text(), vt.text());
+
+        let (vt_ansi, vt_effective, vt_total) = vt.scrollback_window(10).unwrap();
+        let (gh_ansi, gh_effective, gh_total) = gh.scrollback_window(10).unwrap();
+        assert_eq!((gh_effective, gh_total), (vt_effective, vt_total));
+        assert_eq!(shown(&gh_ansi).0, shown(&vt_ansi).0);
+        // Browsing history must leave the live screen where it was.
+        assert_eq!(
+            shown(&gh.snapshot().unwrap()),
+            shown(&vt.snapshot().unwrap())
+        );
     }
 
     /// An escape sequence split across two feeds (the 4096-byte read
@@ -6807,17 +7120,17 @@ mod tests {
     /// batching layer can't accidentally break it.
     #[test]
     fn screen_model_survives_escape_split_across_feeds() {
-        let mut split = ScreenModel::new(80, 24);
+        let mut split = ScreenModel::new(80, 24).unwrap();
         // Split an SGR + text mid-sequence: ESC [ 3 | 1 m red
         split.feed(b"\x1b[3", 0);
         split.feed(b"1mred\x1b[m", 0);
 
-        let mut whole = ScreenModel::new(80, 24);
+        let mut whole = ScreenModel::new(80, 24).unwrap();
         whole.feed(b"\x1b[31mred\x1b[m", 0);
 
         assert_eq!(
-            split.parser.screen().state_formatted(),
-            whole.parser.screen().state_formatted(),
+            split.snapshot(),
+            whole.snapshot(),
             "chunk-split escape must render identically to the unsplit form"
         );
     }
@@ -6900,7 +7213,7 @@ mod tests {
     /// about it may block or accumulate.
     #[test]
     fn screen_model_stress_ten_megabytes_of_flood() {
-        let mut model = ScreenModel::new(120, 40);
+        let mut model = ScreenModel::new(120, 40).unwrap();
         let chunk = vec![b'x'; READ_BUF_SIZE];
         let start = std::time::Instant::now();
         let mut fed = 0u64;
@@ -6919,7 +7232,7 @@ mod tests {
         );
         // The screen is still coherent after the flood.
         assert_eq!(model.fed_through, fed);
-        let rendered = model.parser.screen().state_formatted();
+        let rendered = model.snapshot().unwrap();
         assert!(!rendered.is_empty());
     }
 
