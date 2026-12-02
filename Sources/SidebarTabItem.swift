@@ -649,14 +649,34 @@ struct TabItemView: View, Equatable {
                     .offset(y: index == 0 ? 0 : -(rowSpacing / 2))
             }
         }
-        .onDrag {
-            #if DEBUG
-            dlog("sidebar.onDrag tab=\(tab.id.uuidString.prefix(5))")
-            #endif
-            draggedTabId = tab.id
-            dropIndicator = nil
-            return SidebarTabDragPayload.provider(for: tab.id)
-        }
+        // An AppKit session, not onDrag, so the drag ends where it was let go:
+        // outside every window the workspace moves to a new window of its own.
+        .background(
+            DragSessionSourceView(
+                pasteboardType: NSPasteboard.PasteboardType(SidebarTabDragPayload.typeIdentifier),
+                onBegin: {
+                    #if DEBUG
+                    dlog("sidebar.drag tab=\(tab.id.uuidString.prefix(5))")
+                    #endif
+                    draggedTabId = tab.id
+                    dropIndicator = nil
+                    return SidebarTabDragPayload.payload(for: tab.id)
+                },
+                dragImage: { tab.dragPreviewImage() },
+                onEnd: { point, operation in
+                    SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
+                    guard operation.isEmpty,
+                          let app = AppDelegate.shared,
+                          app.isOutsideAllAppWindows(point) else { return }
+                    let result = app.tearOffWorkspace(workspaceId: tab.id, dropPoint: point)
+                    #if DEBUG
+                    dlog("sidebar.tearOff tab=\(tab.id.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
+                    #else
+                    _ = result
+                    #endif
+                }
+            )
+        )
         .onDrop(
             of: [SidebarTabDragPayload.typeIdentifier, SidebarPaneSpringLoadDropDelegate.paneDragTypeIdentifier],
             delegate: SidebarRowDropDelegate(

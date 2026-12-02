@@ -1256,6 +1256,36 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         )
     }
 
+    func testSidebarTearOffKeepsTheOnlyWorkspaceAndRefusesUnknownIds() throws {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let windowId = UUID()
+        let window = makeMainWindow(id: windowId)
+        defer { window.orderOut(nil) }
+
+        let manager = TabManager()
+        app.registerMainWindow(
+            window,
+            windowId: windowId,
+            tabManager: manager,
+            sidebarState: SidebarState(),
+            sidebarSelectionState: SidebarSelectionState()
+        )
+        let workspace = try XCTUnwrap(manager.tabs.first)
+        XCTAssertEqual(manager.tabs.count, 1)
+
+        XCTAssertEqual(
+            app.tearOffWorkspace(workspaceId: workspace.id, dropPoint: nil).outcome,
+            .noop,
+            "Every window keeps at least one workspace"
+        )
+        XCTAssertEqual(manager.tabs.map(\.id), [workspace.id])
+        XCTAssertEqual(
+            app.tearOffWorkspace(workspaceId: UUID(), dropPoint: nil).outcome,
+            .refused
+        )
+    }
+
     func testExternalLocalPaneDropMovesExistingPanelBetweenWorkspaces() throws {
         _ = NSApplication.shared
         let app = AppDelegate()

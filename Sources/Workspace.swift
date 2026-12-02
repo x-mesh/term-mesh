@@ -2857,13 +2857,25 @@ final class Workspace: Identifiable {
         return true
     }
 
+    /// The card a dragged sidebar row shows: the workspace's title over its
+    /// focused pane's content.
+    @MainActor
+    func dragPreviewImage() -> NSImage? {
+        guard let panelId = focusedPanelId ?? panels.keys.first else { return nil }
+        return dragPreviewImage(forPanel: panelId, title: title, trailing: nil)
+    }
+
     /// The pane card a dragged tab-strip tab will become, with the terminal's
     /// latest screen lines, or the page address or folder for other panels.
     @MainActor
     private func dragPreviewImage(forTab tabId: TabID) -> NSImage? {
-        guard let panelId = panelIdFromSurfaceId(tabId),
-              let panel = panels[panelId] else { return nil }
-        let title = bonsplitController.tab(tabId)?.title ?? ""
+        guard let panelId = panelIdFromSurfaceId(tabId) else { return nil }
+        return dragPreviewImage(forPanel: panelId, title: bonsplitController.tab(tabId)?.title ?? "", trailing: nil)
+    }
+
+    @MainActor
+    private func dragPreviewImage(forPanel panelId: UUID, title: String, trailing: String?) -> NSImage? {
+        guard let panel = panels[panelId] else { return nil }
         var icon = "rectangle"
         var lines: [String] = []
         var details: [String] = []
@@ -2882,7 +2894,7 @@ final class Workspace: Identifiable {
         return PaneDragPreviewCard(
             icon: icon,
             title: title,
-            trailing: nil,
+            trailing: trailing,
             lines: lines,
             details: details,
             appearance: bonsplitController.configuration.appearance

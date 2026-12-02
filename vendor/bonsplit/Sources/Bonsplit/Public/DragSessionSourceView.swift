@@ -2,7 +2,7 @@ import AppKit
 import UniformTypeIdentifiers
 import SwiftUI
 
-/// Starts a tab-transfer drag as an AppKit dragging session.
+/// Starts an in-app drag (a tab transfer by default) as an AppKit dragging session.
 ///
 /// Used instead of SwiftUI's `onDrag`, which reports neither where nor when a
 /// drag ends outside the app (its mouse-up never reaches the app), and whose
@@ -11,17 +11,21 @@ import SwiftUI
 /// never takes a click, and begins the session once a left-button press on it
 /// has moved past the drag threshold.
 public struct DragSessionSourceView: NSViewRepresentable {
+    let pasteboardType: NSPasteboard.PasteboardType
     let onBegin: () -> Data?
     let dragImage: () -> NSImage?
     /// Called once per started session with the end point in screen coordinates.
     let onEnd: (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
 
-    /// `onBegin` returns the tab-transfer payload, or nil to not drag.
+    /// `onBegin` returns the payload put on the pasteboard as `pasteboardType`
+    /// (Bonsplit's tab transfer by default), or nil to not drag.
     public init(
+        pasteboardType: NSPasteboard.PasteboardType = NSPasteboard.PasteboardType("com.splittabbar.tabtransfer"),
         onBegin: @escaping () -> Data?,
         dragImage: @escaping () -> NSImage?,
         onEnd: @escaping (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
     ) {
+        self.pasteboardType = pasteboardType
         self.onBegin = onBegin
         self.dragImage = dragImage
         self.onEnd = onEnd
@@ -91,7 +95,7 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
     private func beginSession(with event: NSEvent) {
         guard let handlers, let data = handlers.onBegin() else { return }
         let item = NSPasteboardItem()
-        item.setData(data, forType: NSPasteboard.PasteboardType(UTType.tabTransfer.identifier))
+        item.setData(data, forType: handlers.pasteboardType)
 
         let draggingItem = NSDraggingItem(pasteboardWriter: item)
         let image = handlers.dragImage() ?? NSImage(size: bounds.size)

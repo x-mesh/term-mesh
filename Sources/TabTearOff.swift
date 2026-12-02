@@ -96,6 +96,24 @@ extension AppDelegate {
         return TabTearOffResult(outcome: .viewerCopyStarted)
     }
 
+    /// Moves a whole workspace (a sidebar row) into a new window. The only
+    /// workspace of a window stays: every window keeps at least one.
+    @MainActor
+    func tearOffWorkspace(workspaceId: UUID, dropPoint: NSPoint?) -> TabTearOffResult {
+        guard let manager = tabManagerFor(tabId: workspaceId),
+              let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
+            return .refused("workspace not found")
+        }
+        guard manager.tabs.count > 1 else { return TabTearOffResult(outcome: .noop) }
+        return tearOffWorkspace(
+            workspace,
+            from: manager,
+            sourceFrame: windowId(for: manager).flatMap { mainWindow(for: $0) }?.frame,
+            dropPoint: dropPoint,
+            focus: true
+        )
+    }
+
     @MainActor
     func tearOffSurface(panelId: UUID, dropPoint: NSPoint?, focus: Bool) -> TabTearOffResult {
         guard let source = locateSurface(surfaceId: panelId),
