@@ -71,16 +71,28 @@ impl From<&PersistedWorkspace> for PersistedWorkspaceJson {
     }
 }
 
-/// `dirs::data_local_dir()/term-meshd/peer-workspaces.json`, the
-/// production persistence path. Falls back to `/tmp` when the platform
-/// data dir is unavailable, matching `agent::default_db_path`'s
-/// convention. Callers that need test isolation pass their own path to
-/// `load`/`save`/`boot` instead of this one — see their doc comments.
+/// `TERMMESH_PEER_STATE_DIR` — the directory holding every peer state file
+/// (`peer-workspaces.json` and its siblings). An isolated daemon needs it on
+/// macOS, where `dirs::data_local_dir()` ignores `XDG_DATA_HOME`: without it
+/// an E2E daemon reads and rewrites the production daemon's workspaces.
+/// `tm-agent daemon reset` reads the same variable so it repairs the same
+/// directory.
+pub const STATE_DIR_ENV: &str = "TERMMESH_PEER_STATE_DIR";
+
+/// `peer-workspaces.json` under `TERMMESH_PEER_STATE_DIR` when it is set,
+/// else under `dirs::data_local_dir()/term-meshd`, the production path. Falls
+/// back to `/tmp` when the platform data dir is unavailable, matching
+/// `agent::default_db_path`'s convention. Callers that need test isolation
+/// pass their own path to `load`/`save`/`boot` instead of this one — see
+/// their doc comments.
 pub fn default_workspaces_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("term-meshd")
-        .join("peer-workspaces.json")
+    let dir = match std::env::var_os(STATE_DIR_ENV) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("term-meshd"),
+    };
+    dir.join("peer-workspaces.json")
 }
 
 /// Logical ensured-surface records intentionally live outside
@@ -511,10 +523,10 @@ fn backup_state_file_at(path: &Path, stamp: u64) -> Result<Option<String>, &'sta
 /// lifetime.
 ///
 /// The peer socket lock in `server.rs` is keyed on the socket path, so two
-/// daemons started with different socket paths hold different locks. But
-/// `default_workspaces_path` has no env override, so both of them write the
-/// same three state files, and every writer here saves a *full snapshot* —
-/// the last one to finish silently drops whatever the other had recorded.
+/// daemons started with different socket paths hold different locks. Unless
+/// one of them sets `TERMMESH_PEER_STATE_DIR`, both write the same three
+/// state files, and every writer here saves a *full snapshot* — the last one
+/// to finish silently drops whatever the other had recorded.
 ///
 /// This lock does not fix that. It exists so a repair tool can tell whether
 /// any daemon still owns this directory before rewriting the files: a daemon
@@ -643,6 +655,40 @@ mod tests {
             name: name.to_string(),
             is_default,
         }
+    }
+
+    #[test]
+    fn state_dir_env_moves_every_peer_state_file() {
+        let _guard = EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var(STATE_DIR_ENV, dir.path());
+        let workspaces = default_workspaces_path();
+        std::env::remove_var(STATE_DIR_ENV);
+
+        assert_eq!(workspaces, dir.path().join("peer-workspaces.json"));
+        assert_eq!(state_lock_path(&workspaces).parent(), Some(dir.path()));
+        assert_eq!(
+            ensured_surfaces_path(&workspaces).parent(),
+            Some(dir.path())
+        );
+        assert_eq!(
+            project_presentations_path(&workspaces).parent(),
+            Some(dir.path())
+        );
+    }
+
+    #[test]
+    fn empty_state_dir_env_keeps_the_platform_default() {
+        let _guard = EnvGuard::new();
+        std::env::set_var(STATE_DIR_ENV, "");
+        let workspaces = default_workspaces_path();
+        std::env::remove_var(STATE_DIR_ENV);
+
+        let expected = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("term-meshd")
+            .join("peer-workspaces.json");
+        assert_eq!(workspaces, expected);
     }
 
     #[test]
