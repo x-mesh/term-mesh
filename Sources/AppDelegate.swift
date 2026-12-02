@@ -1675,6 +1675,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return nil
     }
 
+    /// Select the workspace and pane that mirror a peer surface and bring its
+    /// window forward. Called from a click in Diagnostics, so it may activate.
+    @discardableResult
+    func revealPeerSurface(base64SurfaceID: String) -> Bool {
+        guard let surfaceID = Data(base64Encoded: base64SurfaceID) else { return false }
+        for ctx in mainWindowContexts.values {
+            for workspace in ctx.tabManager.tabs {
+                guard let panelID = workspace.panelID(forPeerSurfaceID: surfaceID) else { continue }
+                ctx.tabManager.selectWorkspace(workspace)
+                workspace.focusPanel(panelID)
+                if let window = ctx.window ?? windowForMainWindowId(ctx.windowId) {
+                    bringToFront(window)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     func focusMainWindow(windowId: UUID) -> Bool {
         guard let window = windowForMainWindowId(windowId) else { return false }
         if TerminalController.shouldSuppressSocketCommandActivation() {

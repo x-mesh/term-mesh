@@ -6419,6 +6419,18 @@
     "This process runs a different version than this app.": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 프로세스는 앱과 다른 버전으로 실행 중입니다." } } }
     },
+    "NOT OPENED": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "열리지 않음" } } }
+    },
+    "STARTING": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "시작 중" } } }
+    },
+    "Open Pane": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane 열기" } } }
+    },
+    "Select the pane so its relay starts.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane을 선택해 릴레이를 시작합니다." } } }
+    },
     "SAVED ONLY": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "저장만 됨" } } }
     },

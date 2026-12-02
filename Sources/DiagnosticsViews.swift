@@ -429,7 +429,10 @@ private struct TopologyDiagnosticsView: View {
                 TopologyCompactOutline(rows: rows)
             } else {
                 let height = TopologyGraphLayout.height(for: rows)
-                TopologyGraph(rows: rows, size: CGSize(width: contentWidth, height: height))
+                TopologyGraph(
+                    rows: rows, size: CGSize(width: contentWidth, height: height),
+                    openSurface: { AppDelegate.shared?.revealPeerSurface(base64SurfaceID: $0) }
+                )
                     .frame(width: contentWidth, height: height)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -590,6 +593,8 @@ private struct TopologyCompactOutline: View {
     }
 
     private func stateLabel(_ row: DiagnosticsTopologyRow) -> LocalizedStringKey {
+        if row.relayHealth == "pending" { return "NOT OPENED" }
+        if row.relayHealth == "starting" { return "STARTING" }
         if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
             return "LIVE RELAY"
         }
@@ -693,6 +698,7 @@ enum TopologyGraphLayout {
 private struct TopologyGraph: View {
     let rows: [DiagnosticsTopologyRow]
     let size: CGSize
+    var openSurface: (String) -> Void = { _ in }
     /// Manual displacement from the computed position, kept per node id so a
     /// node the reader moved stays put when rows refresh.
     @State private var offsets: [String: CGSize] = [:]
@@ -807,6 +813,12 @@ private struct TopologyGraph: View {
                 TopologyVersionLine(version: version, differs: row.versionDiffers)
             }
             if row.versionDiffers { TopologyVersionDiffersBadge() }
+            if row.relayHealth == "pending", let surfaceID = row.peerSurfaceID {
+                Button("Open Pane") { openSurface(surfaceID) }
+                    .controlSize(.mini)
+                    .help("Select the pane so its relay starts.")
+                    .accessibilityIdentifier("diagnostics.topology.open.\(row.id)")
+            }
         }
         .padding(9)
         .frame(width: 152, alignment: .topLeading)
@@ -836,6 +848,8 @@ private struct TopologyGraph: View {
     }
 
     private func stateLabel(_ row: DiagnosticsTopologyRow) -> LocalizedStringKey {
+        if row.relayHealth == "pending" { return "NOT OPENED" }
+        if row.relayHealth == "starting" { return "STARTING" }
         if row.kind == .peer, row.detail.contains("attached"), row.state == .observed {
             return "LIVE RELAY"
         }
