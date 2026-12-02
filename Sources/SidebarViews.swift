@@ -3493,6 +3493,18 @@ struct RemoteHostGroupView: View, Equatable {
         }
     }
 
+    /// `m:ss`, or `h:mm:ss` from an hour on: the form `Text(_, style: .timer)` showed.
+    static func connectionElapsedText(since start: Date, now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(start)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             hostHeader
@@ -3500,7 +3512,10 @@ struct RemoteHostGroupView: View, Equatable {
                 HStack(spacing: 4) {
                     Text(phase.label).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(startedAt, style: .timer).monospacedDigit()
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(Self.connectionElapsedText(since: startedAt, now: context.date))
+                            .monospacedDigit()
+                    }
                 }
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
