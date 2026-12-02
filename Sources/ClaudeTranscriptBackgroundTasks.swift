@@ -140,19 +140,81 @@ struct ClaudeTranscriptBackgroundTracker {
 /// What the Review Board shows for panes outside any team, keyed by pane.
 @Observable @MainActor
 final class PaneBackgroundTaskStore {
+    enum Source: Hashable, Sendable { case claude, codex }
+
     static let shared = PaneBackgroundTaskStore()
 
-    /// A key exists once a Claude session in that pane has been read, so an
-    /// empty list means "reported, nothing in the background".
-    private(set) var tasksByPanel: [UUID: [AgentBackgroundTask]] = [:]
+    /// A key exists once an agent session in that pane has been read, so an
+    /// empty list means "reported, nothing in the background". A pane can run
+    /// claude and codex one after the other; each keeps its own rows.
+    private(set) var tasksByPanel: [UUID: [Source: [AgentBackgroundTask]]] = [:]
 
-    func update(panelID: UUID, tasks: [AgentBackgroundTask]) {
-        guard tasksByPanel[panelID] != tasks else { return }
-        tasksByPanel[panelID] = tasks
+    func update(panelID: UUID, source: Source, tasks: [AgentBackgroundTask]) {
+        guard tasksByPanel[panelID]?[source] != tasks else { return }
+        tasksByPanel[panelID, default: [:]][source] = tasks
     }
 
     func tasks(forPanel panelID: UUID) -> [AgentBackgroundTask]? {
-        tasksByPanel[panelID]
+        guard let bySource = tasksByPanel[panelID] else { return nil }
+        return [Source.claude, .codex].flatMap { bySource[$0] ?? [] }
+            .enumerated()
+            .sorted { a, b in
+                if a.element.isRunning != b.element.isRunning { return a.element.isRunning }
+                if a.element.startedAt != b.element.startedAt { return a.element.startedAt > b.element.startedAt }
+                return a.offset < b.offset
+            }
+            .map(\.element)
+    }
+}
+
+/// Reads a JSON Lines file a little at a time, handing back whole lines only.
+struct JSONLineTail {
+    let path: String
+    /// How much of an existing file the first read takes from its end.
+    let initialReadLimit: UInt64
+    private var offset: UInt64?
+    private var pending = Data()
+
+    init(path: String, initialReadLimit: UInt64) {
+        self.path = path
+        self.initialReadLimit = initialReadLimit
+    }
+
+    var hasRead: Bool { offset != nil }
+
+    mutating func readLines(maxBytes: Int) -> [Data] {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return [] }
+        var dropFirstLine = false
+        if offset == nil {
+            dropFirstLine = size > initialReadLimit
+            offset = dropFirstLine ? size - initialReadLimit : 0
+        }
+        guard var start = offset else { return [] }
+        if size < start {
+            start = 0
+            pending.removeAll()
+        }
+        guard size > start,
+              (try? handle.seek(toOffset: start)) != nil,
+              let chunk = try? handle.read(upToCount: maxBytes), !chunk.isEmpty else {
+            offset = start
+            return []
+        }
+        offset = start + UInt64(chunk.count)
+        var buffer = pending + chunk
+        if dropFirstLine, let newline = buffer.firstIndex(of: 0x0A) {
+            buffer.removeSubrange(buffer.startIndex...newline)
+        }
+        var lines: [Data] = []
+        var lineStart = buffer.startIndex
+        while let newline = buffer[lineStart...].firstIndex(of: 0x0A) {
+            lines.append(Data(buffer[lineStart..<newline]))
+            lineStart = buffer.index(after: newline)
+        }
+        pending = Data(buffer[lineStart...])
+        return lines
     }
 }
 
@@ -278,8 +340,7 @@ final class ClaudeTranscriptBackgroundWatcher {
 
     private struct Tail {
         var session: ClaudePaneSession
-        var offset: UInt64?
-        var pending = Data()
+        var file: JSONLineTail
         var tracker: ClaudeTranscriptBackgroundTracker
         var misses = 0
         var ended = false
@@ -296,7 +357,7 @@ final class ClaudeTranscriptBackgroundWatcher {
          publish: @escaping @Sendable (UUID, [AgentBackgroundTask]) -> Void = { panelID, tasks in
              DispatchQueue.main.async {
                  MainActor.assumeIsolated {
-                     PaneBackgroundTaskStore.shared.update(panelID: panelID, tasks: tasks)
+                     PaneBackgroundTaskStore.shared.update(panelID: panelID, source: .claude, tasks: tasks)
                  }
              }
          }) {
@@ -326,13 +387,15 @@ final class ClaudeTranscriptBackgroundWatcher {
                 if existing.session.sessionID != session.sessionID || existing.session.pid != session.pid
                     || existing.ended {
                     tail.tracker.sessionReplaced(now: now)
-                    tail = Tail(session: session, tracker: tail.tracker)
+                    tail = Tail(session: session, file: Self.file(for: session), tracker: tail.tracker)
                 }
             } else {
-                tail = Tail(session: session, tracker: ClaudeTranscriptBackgroundTracker())
+                tail = Tail(session: session, file: Self.file(for: session), tracker: ClaudeTranscriptBackgroundTracker())
             }
             tail.misses = 0
-            read(&tail, now: now)
+            for line in tail.file.readLines(maxBytes: Self.maxReadPerTick) {
+                tail.tracker.ingest(line: line, now: now)
+            }
             tail.tracker.abandonRunning(startedBefore: session.startedAt, now: now)
             tails[session.surfaceID] = tail
         }
@@ -351,36 +414,7 @@ final class ClaudeTranscriptBackgroundWatcher {
         }
     }
 
-    private func read(_ tail: inout Tail, now: Date) {
-        guard let handle = FileHandle(forReadingAtPath: tail.session.transcriptPath) else { return }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return }
-        var dropFirstLine = false
-        if tail.offset == nil {
-            dropFirstLine = size > Self.initialReadLimit
-            tail.offset = dropFirstLine ? size - Self.initialReadLimit : 0
-        }
-        guard var offset = tail.offset else { return }
-        if size < offset {
-            offset = 0
-            tail.pending.removeAll()
-        }
-        guard size > offset,
-              (try? handle.seek(toOffset: offset)) != nil,
-              let chunk = try? handle.read(upToCount: Self.maxReadPerTick), !chunk.isEmpty else {
-            tail.offset = offset
-            return
-        }
-        tail.offset = offset + UInt64(chunk.count)
-        var buffer = tail.pending + chunk
-        if dropFirstLine, let newline = buffer.firstIndex(of: 0x0A) {
-            buffer.removeSubrange(buffer.startIndex...newline)
-        }
-        var lineStart = buffer.startIndex
-        while let newline = buffer[lineStart...].firstIndex(of: 0x0A) {
-            tail.tracker.ingest(line: Data(buffer[lineStart..<newline]), now: now)
-            lineStart = buffer.index(after: newline)
-        }
-        tail.pending = Data(buffer[lineStart...])
+    private static func file(for session: ClaudePaneSession) -> JSONLineTail {
+        JSONLineTail(path: session.transcriptPath, initialReadLimit: initialReadLimit)
     }
 }

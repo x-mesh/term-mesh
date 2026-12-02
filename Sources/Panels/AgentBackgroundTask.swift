@@ -27,6 +27,7 @@ struct AgentBackgroundTask: Identifiable, Equatable, Sendable {
         switch taskType {
         case "local_bash": return "BASH"
         case "local_agent": return "AGENT"
+        case "codex_exec": return "CODEX"
         default: return taskType.uppercased()
         }
     }
