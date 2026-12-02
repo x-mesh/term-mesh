@@ -419,14 +419,22 @@ pub(crate) fn cmd_daemon_rpc_print(
 
 /// The peer state directory term-meshd writes.
 ///
-/// Mirrors `peer::persist::default_workspaces_path`'s base deliberately: that
-/// function reads no environment variable, so every daemon on this machine —
-/// tagged dev builds included — shares one directory, and an offline reset has
-/// exactly one place to look.
+/// Mirrors `peer::persist::default_workspaces_path`'s base deliberately. A
+/// daemon started without `TERMMESH_PEER_STATE_DIR` — every production and
+/// tagged dev build — shares one directory, so an offline reset has exactly
+/// one place to look. An isolated daemon (socket E2E) names its own, and a
+/// reset run with the same variable repairs that one instead.
 pub(crate) fn peer_state_dir() -> std::path::PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-        .join("term-meshd")
+    peer_state_dir_from(std::env::var_os("TERMMESH_PEER_STATE_DIR"))
+}
+
+fn peer_state_dir_from(override_dir: Option<std::ffi::OsString>) -> std::path::PathBuf {
+    match override_dir {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+        _ => dirs::data_local_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+            .join("term-meshd"),
+    }
 }
 
 /// Which files a scope covers. Ensured-surface records are never included:
@@ -1991,6 +1999,36 @@ pub(crate) fn cmd_doctor(verbose: bool, json_output: bool) {
             "no live sockets found"
         }
     );
+}
+
+#[cfg(test)]
+mod peer_state_dir_tests {
+    use super::peer_state_dir_from;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn platform_default() -> PathBuf {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("term-meshd")
+    }
+
+    #[test]
+    fn the_override_names_the_directory_a_reset_repairs() {
+        assert_eq!(
+            peer_state_dir_from(Some(OsString::from("/tmp/e2e-peer-state"))),
+            PathBuf::from("/tmp/e2e-peer-state")
+        );
+    }
+
+    #[test]
+    fn unset_or_empty_keeps_the_shared_production_directory() {
+        assert_eq!(peer_state_dir_from(None), platform_default());
+        assert_eq!(
+            peer_state_dir_from(Some(OsString::new())),
+            platform_default()
+        );
+    }
 }
 
 #[cfg(test)]

@@ -587,17 +587,24 @@ class TermMeshDaemon:
         self._log_file = None
 
     @property
-    def workspaces_path(self) -> Path:
-        """Where this instance's `peer-workspaces.json` lives, for tests
-        that want to assert on the persisted file directly."""
+    def peer_state_dir(self) -> Path:
         if sys.platform == "darwin":
             data_root = self.home_dir / "Library" / "Application Support"
         else:
             data_root = self.xdg_data_dir
-        return data_root / "term-meshd" / "peer-workspaces.json"
+        return data_root / "term-meshd"
+
+    @property
+    def workspaces_path(self) -> Path:
+        """Where this instance's `peer-workspaces.json` lives, for tests
+        that want to assert on the persisted file directly."""
+        return self.peer_state_dir / "peer-workspaces.json"
 
     def _env(self) -> Dict[str, str]:
         env = dict(os.environ)
+        # The runner exports its own daemon's TERMMESH_PEER_STATE_DIR; inheriting
+        # it would point this daemon at that daemon's files.
+        env["TERMMESH_PEER_STATE_DIR"] = str(self.peer_state_dir)
         env["HOME"] = str(self.home_dir)
         env["XDG_DATA_HOME"] = str(self.xdg_data_dir)
         env["XDG_CONFIG_HOME"] = str(self.xdg_config_dir)
