@@ -28,12 +28,17 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
     let version: String?
     /// The version parses and is not the local app's version.
     let versionDiffers: Bool
+    /// Relay surfaces only: `PeerPaneSession.PaneHealth` raw value.
+    let relayHealth: String?
+    /// Relay surfaces only: the mirrored peer surface ID, base64.
+    let peerSurfaceID: String?
 
     init(
         id: String, kind: DiagnosticsTopologyKind, title: String,
         state: DiagnosticsTopologyState, detail: String, parentID: String?,
         edgeDetail: String? = nil, hostID: String? = nil,
-        version: String? = nil, versionDiffers: Bool = false
+        version: String? = nil, versionDiffers: Bool = false,
+        relayHealth: String? = nil, peerSurfaceID: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -45,6 +50,8 @@ struct DiagnosticsTopologyRow: Identifiable, Equatable {
         self.hostID = hostID
         self.version = version
         self.versionDiffers = versionDiffers
+        self.relayHealth = relayHealth
+        self.peerSurfaceID = peerSurfaceID
     }
 }
 
@@ -413,8 +420,9 @@ final class DiagnosticCenter: ObservableObject {
             rows.append(DiagnosticsTopologyRow(
                 id: "relay-surface:\(pane.surfaceID)", kind: .surface,
                 title: relaySurfaceTitle(pane),
-                state: pane.health == "live" ? .observed : (pane.liveness == "reconnecting" ? .unknown : .problem),
-                detail: relayPaneDetail(pane), parentID: workspaceID, hostID: hostID
+                state: relaySurfaceState(pane),
+                detail: relayPaneDetail(pane), parentID: workspaceID, hostID: hostID,
+                relayHealth: pane.health, peerSurfaceID: pane.surfaceID
             ))
             }
         }
@@ -447,6 +455,16 @@ final class DiagnosticCenter: ObservableObject {
         return PeerDaemonVersion.compareComponents(lhs, rhs) != .orderedSame
     }
 
+    /// A pane whose view was never mounted is `pending` by design: its relay
+    /// helper starts only when the pane enters a window. That is not a fault.
+    static func relaySurfaceState(_ pane: RelayPaneSnapshot) -> DiagnosticsTopologyState {
+        switch pane.health {
+        case "live": return .observed
+        case "pending", "starting", "reconnecting": return .unknown
+        default: return pane.liveness == "reconnecting" ? .unknown : .problem
+        }
+    }
+
     private static func relaySurfaceTitle(_ pane: RelayPaneSnapshot) -> String {
         var parts = [pane.title.isEmpty ? "Untitled surface" : pane.title]
         if let shortID = pane.surfaceShortID, !shortID.isEmpty { parts.append(shortID) }
@@ -462,7 +480,7 @@ final class DiagnosticCenter: ObservableObject {
             return ("Leader surface", .problem, "The project record has no leader surface.")
         case .inactive:
             return ("Leader inactive", .problem,
-                    "A leader surface is recorded, but its leader process is not running.")
+                    "The host reports no leader process: it exited, or its surface is gone.")
         case .active:
             return ("Leader", .observed, "The recorded leader process is active.")
         case .unmeasured:
