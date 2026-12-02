@@ -2494,6 +2494,7 @@ final class AgentSession {
         hostedCLI = cli
         streamDiagnostic = nil
         remoteSink = sink
+        isRemoteSession = true
         let named = cli.map { "`\($0)`" } ?? "the agent CLI"
         armStartupWatchdog(
             "no output from the remote agent in \(Int(Self.startupSilenceGrace))s. "
@@ -2880,6 +2881,8 @@ final class AgentSession {
         cancelExtendedSilenceWatchdog()
         cancelTaskStatusDeadline()
         backgroundTaskCount = 0
+        backgroundLedger.agentExited(now: Date())
+        publishBackgroundTasks()
         setThinking(false)
         streamOpen.removeAll()
         clearStreamingIds()
@@ -3327,6 +3330,11 @@ final class AgentSession {
     /// Size of the CLI's own background task list, as its last
     /// `background_tasks_changed` stated it. Only Claude reports this.
     @ObservationIgnored private var backgroundTaskCount = 0
+    @ObservationIgnored private var backgroundLedger = AgentBackgroundTaskLedger()
+    /// The agent's own background jobs, folded from its task events.
+    private(set) var backgroundTasks: [AgentBackgroundTask] = []
+    /// True once `startRemote` ran; stays true after the remote ends.
+    private(set) var isRemoteSession = false
 
     static func taskId(in text: String) -> String? {
         for raw in text.components(separatedBy: "\n") {
@@ -3595,7 +3603,13 @@ final class AgentSession {
         }
     }
 
+    private func publishBackgroundTasks() {
+        if backgroundTasks != backgroundLedger.tasks { backgroundTasks = backgroundLedger.tasks }
+    }
+
     private func system(_ o: [String: Any]) {
+        backgroundLedger.apply(system: o, now: Date())
+        publishBackgroundTasks()
         if o["subtype"] as? String == "background_tasks_changed",
            let tasks = o["tasks"] as? [Any] {
             noteBackgroundTasks(count: tasks.count)
@@ -3628,6 +3642,10 @@ final class AgentSession {
     }
 
     private func user(_ o: [String: Any]) {
+        if let result = o["tool_use_result"] as? [String: Any] {
+            backgroundLedger.apply(toolUseResult: result)
+            publishBackgroundTasks()
+        }
         let message = o["message"] as? [String: Any] ?? [:]
         if let text = message["content"] as? String {
             noteTaskActivity()
