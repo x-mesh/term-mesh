@@ -111,8 +111,7 @@ def main() -> int:
         #        at least one eviction -> falls back to mode=snapshot.
         sid2 = c.new_surface(panel_type="terminal")
         c.focus_surface(sid2)
-        if not _wait(lambda: c.read_terminal_text(sid2).strip() != "", timeout_s=10):
-            raise termmeshError(f"surface {sid2} shell prompt never rendered")
+        c.wait_for_terminal_text(sid2, timeout_s=10)
 
         armed2 = c.replay_probe(sid2)
         if armed2.get("ok") is not True:
@@ -159,8 +158,7 @@ def main() -> int:
         marker3 = f"REPLAYPLAIN_{token3}"
         sid3 = c.new_surface(panel_type="terminal")
         c.focus_surface(sid3)
-        if not _wait(lambda: c.read_terminal_text(sid3).strip() != "", timeout_s=10):
-            raise termmeshError(f"surface {sid3} shell prompt never rendered")
+        c.wait_for_terminal_text(sid3, timeout_s=10)
 
         armed3 = c.replay_probe(sid3)
         if armed3.get("ok") is not True:
@@ -172,6 +170,16 @@ def main() -> int:
                 f"marker {marker3!r} never echoed to the surface. "
                 f"screen:\n{c.read_terminal_text(sid3)}"
             )
+        # Same as scenario 1: the screen can show the marker before the tap
+        # has delivered those bytes to the ring buffer, which fills
+        # asynchronously. Until it does, the empty buffer correctly reports
+        # mode=snapshot. Poll the probe; a timeout means the buffer never
+        # received the output and the assert below reports it.
+        if not _wait(
+            lambda: marker3 in str(c.replay_probe(sid3).get("bytes_text") or ""),
+            timeout_s=8,
+        ):
+            pass  # fall through to the assert for the diagnostic
 
         probe3 = c.replay_probe(sid3)
         if probe3.get("ok") is not True:
