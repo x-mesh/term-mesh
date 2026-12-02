@@ -599,6 +599,8 @@ mod tests {
                 surface_id: vec![0xCD; 16],
                 byte_seq: 12345,
                 payload: b"hello world\r\n".to_vec(),
+                pty_cols: 0,
+                pty_rows: 0,
             })),
         };
         let bytes = env.encode_to_vec();

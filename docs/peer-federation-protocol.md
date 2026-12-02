@@ -262,6 +262,8 @@ message PtyData {
   bytes  surface_id = 1;
   uint64 byte_seq   = 2;   // cumulative byte offset since attach
   bytes  payload    = 3;
+  uint32 pty_cols   = 4;   // PTY grid when the host sent these bytes; 0 = not reported
+  uint32 pty_rows   = 5;
 }
 
 message Input {
@@ -293,6 +295,14 @@ message Resize {
   uint32 pixel_height = 5;
 }
 ```
+
+Several viewers can attach to one PTY, but the PTY has one size. The host
+sets it from the viewer that typed last. Other viewers can have a different
+grid. A full-screen program draws for the PTY grid, so a viewer must render
+at `pty_cols` x `pty_rows`, not at its own grid. A viewer still sends its own
+grid in `Resize`, because the host uses that size when the viewer types.
+If `pty_cols` or `pty_rows` is 0, the host did not report a grid. Then the
+viewer keeps its own grid.
 
 ### GridSnapshot
 

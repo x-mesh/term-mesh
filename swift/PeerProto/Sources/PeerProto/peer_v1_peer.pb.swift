@@ -1937,6 +1937,16 @@ public nonisolated struct Termmesh_Peer_V1_PtyData: Sendable {
 
   public var payload: Data = Data()
 
+  /// The PTY grid the host held when it forwarded these bytes. Several
+  /// viewers can share one PTY, and only one of them decides its size, so
+  /// a full-screen program such as vim positions its output for a grid
+  /// that another viewer may not have. A viewer renders correctly only at
+  /// this grid. 0 means the host did not report it (an older host, or an
+  /// agent surface, which has no grid).
+  public var ptyCols: UInt32 = 0
+
+  public var ptyRows: UInt32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -5911,7 +5921,7 @@ nonisolated extension Termmesh_Peer_V1_ActivateTabRequest: SwiftProtobuf.Message
 
 nonisolated extension Termmesh_Peer_V1_PtyData: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PtyData"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{3}byte_seq\0\u{1}payload\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{3}byte_seq\0\u{1}payload\0\u{3}pty_cols\0\u{3}pty_rows\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5922,6 +5932,8 @@ nonisolated extension Termmesh_Peer_V1_PtyData: SwiftProtobuf.Message, SwiftProt
       case 1: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self.byteSeq) }()
       case 3: try { try decoder.decodeSingularBytesField(value: &self.payload) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.ptyCols) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.ptyRows) }()
       default: break
       }
     }
@@ -5937,6 +5949,12 @@ nonisolated extension Termmesh_Peer_V1_PtyData: SwiftProtobuf.Message, SwiftProt
     if !self.payload.isEmpty {
       try visitor.visitSingularBytesField(value: self.payload, fieldNumber: 3)
     }
+    if self.ptyCols != 0 {
+      try visitor.visitSingularUInt32Field(value: self.ptyCols, fieldNumber: 4)
+    }
+    if self.ptyRows != 0 {
+      try visitor.visitSingularUInt32Field(value: self.ptyRows, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -5944,6 +5962,8 @@ nonisolated extension Termmesh_Peer_V1_PtyData: SwiftProtobuf.Message, SwiftProt
     if lhs.surfaceID != rhs.surfaceID {return false}
     if lhs.byteSeq != rhs.byteSeq {return false}
     if lhs.payload != rhs.payload {return false}
+    if lhs.ptyCols != rhs.ptyCols {return false}
+    if lhs.ptyRows != rhs.ptyRows {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
