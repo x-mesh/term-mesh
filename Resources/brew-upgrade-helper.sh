@@ -60,9 +60,11 @@ if [[ -z "${TERMMESH_BREW_HELPER_LOCKED:-}" ]]; then
         log "another helper holds $LOCK_FILE; exiting without touching the install"
         exit 0
     fi
-    # Without a lock file the upgrade still has to run: the app has quit and
-    # waits for this helper to relaunch it.
-    log "WARN: cannot lock $LOCK_FILE (lockf exit=$RC); upgrading without the lock"
+    # No lock means no way to keep a second helper out, so this one must not
+    # touch the install either. The app has already quit, so it still waits
+    # for the caller and relaunches the build that is there.
+    log "ERROR: cannot lock $LOCK_FILE (lockf exit=$RC); skipping the upgrade"
+    SKIP_UPGRADE=1
 else
     [[ -n "${TERMMESH_BREW_HELPER_MARKER:-}" ]] && echo started >"$TERMMESH_BREW_HELPER_MARKER"
 fi
@@ -104,21 +106,29 @@ sleep 1
 # newest version. A fresh `brew update` lets the single upgrade below target the
 # true latest cask version. Failure is non-fatal — we still try the upgrade
 # against whatever tap state exists.
-log "running: $BREW update (refresh tap so upgrade targets the true latest)"
-# Homebrew forces colour whenever HOMEBREW_COLOR is set, even to 0, and this
-# script inherits the app's environment; drop it and ask for no colour.
-unset HOMEBREW_COLOR
-HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-    "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
+if [[ -n "${SKIP_UPGRADE:-}" ]]; then
+    RC=1
+else
+    log "running: $BREW update (refresh tap so upgrade targets the true latest)"
+    # Homebrew forces colour whenever HOMEBREW_COLOR is set, even to 0, and this
+    # script inherits the app's environment; drop it and ask for no colour.
+    unset HOMEBREW_COLOR
+    HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+        "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
 
-log "running: $BREW upgrade --cask --force $CASK"
-HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-    "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
-RC=$?
-log "brew upgrade exit=$RC"
+    log "running: $BREW upgrade --cask --force $CASK"
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+        "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
+    RC=$?
+fi
 
-if [[ $RC -ne 0 ]]; then
-    log "ERROR: brew upgrade failed; relaunching old build at $APP"
+if [[ -n "${SKIP_UPGRADE:-}" ]]; then
+    log "upgrade skipped; relaunching the installed build at $APP"
+else
+    log "brew upgrade exit=$RC"
+    if [[ $RC -ne 0 ]]; then
+        log "ERROR: brew upgrade failed; relaunching old build at $APP"
+    fi
 fi
 
 # A directory alone is not an app: a failed upgrade can leave an empty

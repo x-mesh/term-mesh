@@ -69,16 +69,21 @@ fi
 UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
 [[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade after the first helper exited, saw $UPGRADES"
 
-# 4. A lock file that cannot be created does not stop the upgrade: the app
-# has already quit and waits for the helper.
+# 4. Without a lock file no helper upgrades, even two at once, since none
+# can keep the other out.
 : >"$CALLS"
 rm -rf "$HOME/Library/Caches"
 mkdir -p "$HOME/Library"
 : >"$HOME/Library/Caches"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" &
+FIRST=$!
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || true
-grep -q "WARN: cannot lock .*; upgrading without the lock" "$LOG" \
-  || fail "missing lock directory was not reported"
+wait "$FIRST" || true
+grep -q "ERROR: cannot lock .*; skipping the upgrade" "$LOG" \
+  || fail "missing lock file was not reported"
 UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
-[[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade without a lock file, saw $UPGRADES"
+[[ "$UPGRADES" -eq 0 ]] || fail "expected no brew upgrade without a lock file, saw $UPGRADES"
+grep -q "upgrade skipped; relaunching the installed build at $APP" "$LOG" \
+  || fail "helper without a lock did not go on to the relaunch step"
 
-echo "PASS: brew upgrade helper runs one upgrade at a time, still upgrades without a lock file, and relaunches only a complete bundle"
+echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, and relaunches only a complete bundle"
