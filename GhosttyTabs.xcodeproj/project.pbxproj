@@ -48,6 +48,11 @@
 		A1740000000000000000000B /* ProcessRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1740000000000000000000C /* ProcessRun.swift */; };
 		A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8180000000000000000000C /* TaskUncommittedCheck.swift */; };
 		A17000000000000000000002 /* ReviewBoardViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000006 /* ReviewBoardViewModel.swift */; };
+		BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000001 /* BackgroundTasksBoard.swift */; };
+		BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000017 /* BackgroundTabStateTests.swift */; };
+		BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000015 /* BackgroundTasksTabView.swift */; };
+		BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000011 /* BackgroundTabState.swift */; };
+		BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */; };
 		A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000007 /* ReviewBoardPanelView.swift */; };
 		A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000008 /* ReviewBoardViewModelTests.swift */; };
 		U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = U1A1000000000002 /* ReviewBoardPresentationTests.swift */; };
@@ -354,6 +359,8 @@
 		LT2608240000000000000003 /* LeaderTurnLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LT2608240000000000000004 /* LeaderTurnLogTests.swift */; };
 		CS210000000000000003 /* ControlSocketFramingP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CS210000000000000006 /* ControlSocketFramingP1Tests.swift */; };
 		RL170000000000000003 /* RemoteLeaderReattachTriStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL170000000000000006 /* RemoteLeaderReattachTriStateTests.swift */; };
+		BD1A00000000000000000003 /* AgentBackgroundTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1A00000000000000000001 /* AgentBackgroundTask.swift */; };
+		BD1A00000000000000000004 /* AgentBackgroundTaskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1A00000000000000000002 /* AgentBackgroundTaskTests.swift */; };
 		A5009020 /* AgentSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5009021 /* AgentSessionTests.swift */; };
 		34D5FE20C3967F9AA72F817D /* UntrustedURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 672D2B977DA48F96BDC4A7FE /* UntrustedURLTests.swift */; };
 		AGA1000000000001 /* AgentLiveAppendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AGA1000000000002 /* AgentLiveAppendTests.swift */; };
@@ -500,6 +507,11 @@
 			A1740000000000000000000C /* ProcessRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessRun.swift; sourceTree = "<group>"; };
 			A8180000000000000000000C /* TaskUncommittedCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskUncommittedCheck.swift; sourceTree = "<group>"; };
 			A17000000000000000000006 /* ReviewBoardViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardViewModel.swift; sourceTree = "<group>"; };
+			BD1B00000000000000000001 /* BackgroundTasksBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksBoard.swift; sourceTree = "<group>"; };
+			BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksBoardTests.swift; sourceTree = "<group>"; };
+			BD1B00000000000000000017 /* BackgroundTabStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabStateTests.swift; sourceTree = "<group>"; };
+			BD1B00000000000000000015 /* BackgroundTasksTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksTabView.swift; sourceTree = "<group>"; };
+			BD1B00000000000000000011 /* BackgroundTabState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabState.swift; sourceTree = "<group>"; };
 			A17000000000000000000007 /* ReviewBoardPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardPanelView.swift; sourceTree = "<group>"; };
 			A17000000000000000000008 /* ReviewBoardViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardViewModelTests.swift; sourceTree = "<group>"; };
 		U1A1000000000002 /* ReviewBoardPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardPresentationTests.swift; sourceTree = "<group>"; };
@@ -696,6 +708,8 @@
 		A5001412 /* BrowserPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/BrowserPanel.swift; sourceTree = "<group>"; };
 		A5001413 /* TerminalPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/TerminalPanelView.swift; sourceTree = "<group>"; };
 		A5001414 /* BrowserPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/BrowserPanelView.swift; sourceTree = "<group>"; };
+		BD1A00000000000000000001 /* AgentBackgroundTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/AgentBackgroundTask.swift; sourceTree = "<group>"; };
+		BD1A00000000000000000002 /* AgentBackgroundTaskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentBackgroundTaskTests.swift; sourceTree = "<group>"; };
 		A5009008 /* AgentSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/AgentSession.swift; sourceTree = "<group>"; };
 		A5009009 /* AgentPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/AgentPanel.swift; sourceTree = "<group>"; };
 		A500900A /* AgentPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/AgentPanelView.swift; sourceTree = "<group>"; };
@@ -1000,6 +1014,9 @@ A1750000000000000000000C /* ReviewBoardMergeRunner.swift */,
 A1740000000000000000000C /* ProcessRun.swift */,
 A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A17000000000000000000006 /* ReviewBoardViewModel.swift */,
+					BD1B00000000000000000001 /* BackgroundTasksBoard.swift */,
+					BD1B00000000000000000015 /* BackgroundTasksTabView.swift */,
+					BD1B00000000000000000011 /* BackgroundTabState.swift */,
 					A17000000000000000000007 /* ReviewBoardPanelView.swift */,
 					A17100000000000000000003 /* ReviewBoardCoordinatorService.swift */,
 					A15000000000000000000003 /* WorkspaceRemoteRetrievalModels.swift */,
@@ -1186,6 +1203,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001413 /* TerminalPanelView.swift */,
 				A5001414 /* BrowserPanelView.swift */,
 				A5009008 /* AgentSession.swift */,
+				BD1A00000000000000000001 /* AgentBackgroundTask.swift */,
 				A5009009 /* AgentPanel.swift */,
 				A500900A /* AgentPanelView.swift */,
 				A5009081 /* AgentMarkdown.swift */,
@@ -1314,6 +1332,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CS210000000000000006 /* ControlSocketFramingP1Tests.swift */,
 				RL170000000000000006 /* RemoteLeaderReattachTriStateTests.swift */,
 				A5009021 /* AgentSessionTests.swift */,
+				BD1A00000000000000000002 /* AgentBackgroundTaskTests.swift */,
 				672D2B977DA48F96BDC4A7FE /* UntrustedURLTests.swift */,
 				AGA1000000000002 /* AgentLiveAppendTests.swift */,
 				D7E7DE02 /* SidebarDetachedProjectTests.swift */,
@@ -1378,6 +1397,8 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				RBVT00000000000000006 /* ReviewBoardVisibilityTests.swift */,
 				ASPT000000000000000006 /* AgentStartupPromptTests.swift */,
 				A17000000000000000000008 /* ReviewBoardViewModelTests.swift */,
+				BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */,
+				BD1B00000000000000000017 /* BackgroundTabStateTests.swift */,
 				U1A1000000000002 /* ReviewBoardPresentationTests.swift */,
 				A17000000000000000000108 /* RemoteExposureStoreTests.swift */,
 				A17100000000000000000004 /* ReviewBoardCoordinatorServiceTests.swift */,
@@ -1561,6 +1582,9 @@ A1750000000000000000000B /* ReviewBoardMergeRunner.swift in Sources */,
 A1740000000000000000000B /* ProcessRun.swift in Sources */,
 A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A17000000000000000000002 /* ReviewBoardViewModel.swift in Sources */,
+					BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */,
+					BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */,
+					BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */,
 					A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */,
 					A17100000000000000000001 /* ReviewBoardCoordinatorService.swift in Sources */,
 					A15000000000000000000001 /* WorkspaceRemoteRetrievalModels.swift in Sources */,
@@ -1752,6 +1776,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001403 /* TerminalPanelView.swift in Sources */,
 				A5001404 /* BrowserPanelView.swift in Sources */,
 				A5009001 /* AgentSession.swift in Sources */,
+				BD1A00000000000000000003 /* AgentBackgroundTask.swift in Sources */,
 				A5009006 /* AgentPanel.swift in Sources */,
 				A5009007 /* AgentPanelView.swift in Sources */,
 				A5009080 /* AgentMarkdown.swift in Sources */,
@@ -1847,6 +1872,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CS210000000000000003 /* ControlSocketFramingP1Tests.swift in Sources */,
 				RL170000000000000003 /* RemoteLeaderReattachTriStateTests.swift in Sources */,
 				A5009020 /* AgentSessionTests.swift in Sources */,
+				BD1A00000000000000000004 /* AgentBackgroundTaskTests.swift in Sources */,
 				34D5FE20C3967F9AA72F817D /* UntrustedURLTests.swift in Sources */,
 				AGA1000000000001 /* AgentLiveAppendTests.swift in Sources */,
 				D7E7DE01 /* SidebarDetachedProjectTests.swift in Sources */,
@@ -1912,6 +1938,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				RBVT00000000000000003 /* ReviewBoardVisibilityTests.swift in Sources */,
 				ASPT000000000000000003 /* AgentStartupPromptTests.swift in Sources */,
 				A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */,
+				BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */,
+				BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */,
 				U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */,
 				A17000000000000000000104 /* RemoteExposureStoreTests.swift in Sources */,
 				A17100000000000000000002 /* ReviewBoardCoordinatorServiceTests.swift in Sources */,

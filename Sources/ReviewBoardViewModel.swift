@@ -299,9 +299,11 @@ final class ReviewBoardViewModel: ObservableObject {
         keepSelectionValid()
     }
 
+    private var scopeTeamName: String? { activeTeamName ?? snapshot.tasks.first?.teamName }
+
     /// Re-derive everything that is a pure function of `snapshot`.
     private func rebuildDerivedSnapshotState() {
-        let currentTeam = activeTeamName ?? snapshot.tasks.first?.teamName
+        let currentTeam = scopeTeamName
         let scopedTasks = snapshot.tasks.filter {
             projectScope == .allProjects || $0.teamName == currentTeam
         }
@@ -1590,6 +1592,39 @@ final class ReviewBoardViewModel: ObservableObject {
               let agent = team.agents.first(where: { $0.name == assignee }),
               let panelID = agent.panelId else { return nil }
         return (agent.workspaceId, panelID)
+    }
+
+    /// Background jobs of every agent in the teams the board is scoped to.
+    func backgroundBoard() -> BackgroundTasksBoard {
+        let orchestrator = TeamOrchestrator.shared
+        let teamNames = projectScope == .allProjects
+            ? orchestrator.teams.keys.sorted()
+            : [scopeTeamName].compactMap { $0 }
+        let agents = teamNames.flatMap { teamName in
+            (orchestrator.teams[teamName]?.agents ?? []).map { agent in
+                let session = orchestrator.nativeAgentSession(
+                    teamName: teamName, agentName: agent.name, agentInstanceId: agent.agentInstanceId
+                )
+                return BackgroundTasksBoard.AgentInput(
+                    agentName: agent.name, agentInstanceId: agent.agentInstanceId,
+                    teamName: teamName, isRemote: session?.isRemoteSession ?? false,
+                    tasks: session?.backgroundTasks
+                )
+            }
+        }
+        return BackgroundTasksBoard(agents: agents)
+    }
+
+    /// nil when the assignee is ambiguous or has no native session to report.
+    func backgroundCounts(for task: ReviewBoardTask) -> (running: Int, failed: Int)? {
+        guard let assignee = task.assignee,
+              let team = TeamOrchestrator.shared.teams[task.teamName] else { return nil }
+        let matches = team.agents.filter { $0.name == assignee }
+        guard matches.count == 1, let agent = matches.first,
+              let session = TeamOrchestrator.shared.nativeAgentSession(
+                  teamName: task.teamName, agentName: agent.name, agentInstanceId: agent.agentInstanceId
+              ) else { return nil }
+        return BackgroundTasksBoard.counts(of: session.backgroundTasks)
     }
 
     /// Go to the work. The board is an index of what is happening; the pane is
