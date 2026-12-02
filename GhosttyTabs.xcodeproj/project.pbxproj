@@ -258,6 +258,8 @@
 		A5009092 /* AgentSlashCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5009093 /* AgentSlashCommands.swift */; };
 		A5001405 /* PanelContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001415 /* PanelContentView.swift */; };
 		A5001406 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001416 /* Workspace.swift */; };
+		TT0FF0000000000000000002 /* TabTearOff.swift in Sources */ = {isa = PBXBuildFile; fileRef = TT0FF0000000000000000001 /* TabTearOff.swift */; };
+		TT0FF0000000000000000004 /* TabTearOffPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TT0FF0000000000000000003 /* TabTearOffPolicyTests.swift */; };
 		A5001407 /* WorkspaceContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001417 /* WorkspaceContentView.swift */; };
 		CLI00001 /* ClaudeCommandInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLI00002 /* ClaudeCommandInstaller.swift */; };
 					B1F00002 /* BuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F00001 /* BuildInfo.swift */; };
@@ -718,6 +720,8 @@
 		A5009093 /* AgentSlashCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/AgentSlashCommands.swift; sourceTree = "<group>"; };
 		A5001415 /* PanelContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/PanelContentView.swift; sourceTree = "<group>"; };
 		A5001416 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		TT0FF0000000000000000001 /* TabTearOff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabTearOff.swift; sourceTree = "<group>"; };
+		TT0FF0000000000000000003 /* TabTearOffPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabTearOffPolicyTests.swift; sourceTree = "<group>"; };
 		A5001417 /* WorkspaceContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceContentView.swift; sourceTree = "<group>"; };
 		CLI00002 /* ClaudeCommandInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeCommandInstaller.swift; sourceTree = "<group>"; };
 				B1F00001 /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.swift; sourceTree = "<group>"; };
@@ -1122,6 +1126,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001019 /* TerminalController.swift */,
 				TC0F0001 /* TerminalController+Process.swift */,
 				TC0F0002 /* TerminalController+Workspace.swift */,
+				TT0FF0000000000000000001 /* TabTearOff.swift */,
 				TC0F0003 /* TerminalController+Surface.swift */,
 				TC0F0004 /* TerminalController+Pane.swift */,
 				TC0F0099 /* TerminalController+Peer.swift */,
@@ -1398,6 +1403,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				ASPT000000000000000006 /* AgentStartupPromptTests.swift */,
 				A17000000000000000000008 /* ReviewBoardViewModelTests.swift */,
 				BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */,
+				TT0FF0000000000000000003 /* TabTearOffPolicyTests.swift */,
 				BD1B00000000000000000017 /* BackgroundTabStateTests.swift */,
 				U1A1000000000002 /* ReviewBoardPresentationTests.swift */,
 				A17000000000000000000108 /* RemoteExposureStoreTests.swift */,
@@ -1678,6 +1684,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 						A5001501 /* UITestRecorder.swift in Sources */,
 						A5001521 /* PostHogAnalytics.swift in Sources */,
 						A5001406 /* Workspace.swift in Sources */,
+						TT0FF0000000000000000002 /* TabTearOff.swift in Sources */,
 				A5001407 /* WorkspaceContentView.swift in Sources */,
 				A5001004 /* GhosttyConfig.swift in Sources */,
 				A5001005 /* GhosttyTerminalView.swift in Sources */,
@@ -1939,6 +1946,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				ASPT000000000000000003 /* AgentStartupPromptTests.swift in Sources */,
 				A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */,
 				BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */,
+				TT0FF0000000000000000004 /* TabTearOffPolicyTests.swift in Sources */,
 				BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */,
 				U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */,
 				A17000000000000000000104 /* RemoteExposureStoreTests.swift in Sources */,
