@@ -101,6 +101,8 @@ final class BackgroundTasksBoardTests: XCTestCase {
                        .unavailable("no output path reported yet"))
     }
 
+    private let root = NSTemporaryDirectory()
+
     private func tempFile(_ data: Data) throws -> String {
         let path = NSTemporaryDirectory() + "bg-tail-\(UUID().uuidString).output"
         try data.write(to: URL(fileURLWithPath: path))
@@ -116,27 +118,91 @@ final class BackgroundTasksBoardTests: XCTestCase {
 
     func testTailOfSmallFileIsWholeAndNotTruncated() throws {
         let path = try tempFile(Data("one\ntwo\n".utf8))
-        XCTAssertEqual(BackgroundTaskLogTail.read(path: path), .text("one\ntwo\n", truncated: false))
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: root), .text("one\ntwo\n", truncated: false))
     }
 
     func testTailOfEmptyFile() throws {
         let path = try tempFile(Data())
-        XCTAssertEqual(BackgroundTaskLogTail.read(path: path), .text("", truncated: false))
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: root), .text("", truncated: false))
     }
 
     func testTruncationStartsAtNextLineBoundary() throws {
         let path = try tempFile(Data("aaaa\nbbbb\ncccc\n".utf8))
-        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, maxBytes: 8), .text("cccc\n", truncated: true))
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, maxBytes: 8, allowedRoot: root), .text("cccc\n", truncated: true))
         // The cut falls exactly on a line start, so that line is kept.
-        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, maxBytes: 10), .text("bbbb\ncccc\n", truncated: true))
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, maxBytes: 10, allowedRoot: root), .text("bbbb\ncccc\n", truncated: true))
     }
 
     func testInvalidUTF8IsDecodedLossily() throws {
         let path = try tempFile(Data([0x61, 0xFF, 0x62, 0x0A]))
-        guard case let .text(text, truncated) = BackgroundTaskLogTail.read(path: path) else {
+        guard case let .text(text, truncated) = BackgroundTaskLogTail.read(path: path, allowedRoot: root) else {
             return XCTFail("expected text")
         }
         XCTAssertFalse(truncated)
         XCTAssertEqual(text, "a\u{FFFD}b\n")
+    }
+    func testDefaultRootReadsClaudeTaskOutput() throws {
+        let dir = BackgroundTaskLogTail.claudeTaskOutputRoot + "/bg-test-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir + "/tasks", withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/tasks/b1.output"
+        try Data("tick 1\n".utf8).write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path), .text("tick 1\n", truncated: false))
+    }
+
+    func testPathOutsideTheAllowedRootIsNotRead() throws {
+        let path = try tempFile(Data("secret\n".utf8))
+        let otherRoot = NSTemporaryDirectory() + "bg-root-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: otherRoot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: otherRoot) }
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: otherRoot),
+                       .unavailable(reason: "the output path is outside claude's task directory"))
+    }
+
+    func testSymlinkInsideTheRootPointingOutIsNotRead() throws {
+        let target = try tempFile(Data("secret\n".utf8))
+        let rootDir = NSTemporaryDirectory() + "bg-root-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: rootDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: rootDir) }
+        let link = rootDir + "/task.output"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: link, allowedRoot: rootDir),
+                       .unavailable(reason: "the output path is outside claude's task directory"))
+    }
+
+    func testFifoIsRejectedWithoutBlocking() throws {
+        let path = NSTemporaryDirectory() + "bg-fifo-\(UUID().uuidString).output"
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: root),
+                       .unavailable(reason: "the output path is not a regular file"))
+    }
+
+    func testFileThatGrowsAfterMeasurementIsReadOnlyUpToTheCap() throws {
+        let path = try tempFile(Data("aa\n".utf8))
+        let handle = try XCTUnwrap(FileHandle(forReadingAtPath: path))
+        defer { try? handle.close() }
+        let writer = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data(repeating: UInt8(ascii: "x"), count: 10_000))
+        try writer.close()
+        guard case let .text(text, truncated) = BackgroundTaskLogTail.tail(
+            of: handle, measuredSize: 3, maxBytes: 8) else {
+            return XCTFail("expected text")
+        }
+        XCTAssertFalse(truncated)
+        XCTAssertEqual(text.utf8.count, 8)
+    }
+
+    func testMeasuredLargeFileThatGrowsStillReadsOnlyTheCap() throws {
+        let path = try tempFile(Data("aaaa\nbbbb\ncccc\n".utf8))
+        let handle = try XCTUnwrap(FileHandle(forReadingAtPath: path))
+        defer { try? handle.close() }
+        let writer = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data(repeating: UInt8(ascii: "x"), count: 10_000))
+        try writer.close()
+        XCTAssertEqual(BackgroundTaskLogTail.tail(of: handle, measuredSize: 15, maxBytes: 8),
+                       .text("cccc\n", truncated: true))
     }
 }
