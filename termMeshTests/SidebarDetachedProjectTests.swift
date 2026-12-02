@@ -61,3 +61,27 @@ final class SidebarDetachedProjectTests: XCTestCase {
         ))
     }
 }
+
+final class RemoteHostConnectionElapsedTextTests: XCTestCase {
+    private let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+
+    private func text(after seconds: TimeInterval) -> String {
+        RemoteHostGroupView.connectionElapsedText(since: start, now: start.addingTimeInterval(seconds))
+    }
+
+    func testShowsMinutesAndSecondsUnderAnHour() {
+        XCTAssertEqual(text(after: 0), "0:00")
+        XCTAssertEqual(text(after: 5.9), "0:05")
+        XCTAssertEqual(text(after: 65), "1:05")
+        XCTAssertEqual(text(after: 3599), "59:59")
+    }
+
+    func testAddsHoursFromAnHour() {
+        XCTAssertEqual(text(after: 3600), "1:00:00")
+        XCTAssertEqual(text(after: 3661), "1:01:01")
+    }
+
+    func testClockSkewBeforeTheStartShowsZero() {
+        XCTAssertEqual(text(after: -3), "0:00")
+    }
+}
