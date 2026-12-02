@@ -3489,7 +3489,7 @@ final class Workspace: Identifiable {
     /// Materialize an already-attached remote session at the exact Bonsplit
     /// drop destination. Layout mutation completes before session binding on
     /// the main actor after the network attach completes.
-    private func placeExternalRemotePane(
+    func placeExternalRemotePane(
         session: PeerPaneSession,
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> Bool {

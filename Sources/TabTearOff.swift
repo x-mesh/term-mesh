@@ -92,7 +92,17 @@ extension AppDelegate {
         case .noop:
             return TabTearOffResult(outcome: .noop)
         case .copyViewer:
-            return .refused("relay viewer copy not implemented")
+            guard let sourceSession = (panel as? TerminalPanel)?.peerPaneSession else {
+                return .refused("relay viewer has no session")
+            }
+            tearOffViewerCopy(
+                of: sourceSession,
+                sourcePanelId: panelId,
+                sourceWorkspace: sourceWorkspace,
+                sourceFrame: sourceFrame,
+                dropPoint: dropPoint
+            )
+            return TabTearOffResult(outcome: .viewerCopyStarted)
         case .moveWorkspace:
             return tearOffWorkspace(
                 sourceWorkspace,
@@ -156,6 +166,71 @@ extension AppDelegate {
             windowId: windowId,
             workspaceId: placeholderWorkspace.id
         )
+    }
+
+    /// A relay viewer shows a host-owned surface, so tearing it off opens one more
+    /// viewer in a new window and leaves the original in place, as a drop into
+    /// another workspace does. The window is created only after the attach succeeds.
+    @MainActor
+    private func tearOffViewerCopy(
+        of sourceSession: PeerPaneSession,
+        sourcePanelId: UUID,
+        sourceWorkspace: Workspace,
+        sourceFrame: NSRect?,
+        dropPoint: NSPoint?
+    ) {
+        Task { @MainActor [weak self, weak sourceWorkspace] in
+            let session: PeerPaneSession
+            do {
+                session = try await PeerPaneSession.attach(
+                    lease: sourceSession.lease,
+                    surface: sourceSession.originSurface,
+                    title: sourceSession.surfaceTitle,
+                    spec: sourceSession.originSpec
+                )
+            } catch {
+                RemoteWorkLog.info("Remote pane tear-off failed: \(error.localizedDescription)")
+                return
+            }
+            guard let self, let sourceWorkspace, sourceWorkspace.panels[sourcePanelId] != nil else {
+                session.teardown()
+                RemoteWorkLog.info("Remote pane tear-off dropped because the source tab closed during attach.")
+                return
+            }
+
+            let windowId = self.createTearOffWindow(sourceFrame: sourceFrame, dropPoint: dropPoint)
+            guard let destination = self.tabManagerFor(windowId: windowId),
+                  let workspace = destination.tabs.first,
+                  let pane = workspace.bonsplitController.focusedPaneId
+                    ?? workspace.bonsplitController.allPaneIds.first else {
+                session.teardown()
+                _ = self.closeMainWindow(windowId: windowId)
+                RemoteWorkLog.info("Remote pane tear-off failed because the new window has no pane.")
+                return
+            }
+
+            let placeholderPanelIds = Set(workspace.panels.keys)
+            guard Workspace.finalizeExternalRemotePaneDrop(
+                isDestinationWritable: !workspace.mirrorForwardsLocalActions,
+                place: {
+                    workspace.placeExternalRemotePane(
+                        session: session,
+                        destination: .insert(targetPane: pane, targetIndex: nil)
+                    )
+                },
+                teardown: { session.teardown() }
+            ) else {
+                _ = self.closeMainWindow(windowId: windowId)
+                RemoteWorkLog.info("Remote pane tear-off failed to place the viewer.")
+                return
+            }
+            for placeholderId in placeholderPanelIds {
+                let closed = workspace.closePanel(placeholderId, force: true)
+#if DEBUG
+                if !closed { dlog("tearOff.placeholderCloseFailed panel=\(placeholderId.uuidString.prefix(5))") }
+#endif
+            }
+        }
     }
 
     @MainActor
