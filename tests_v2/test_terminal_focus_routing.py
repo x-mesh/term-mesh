@@ -131,6 +131,48 @@ def _theme_reload_preserves_selected_terminal_input(c: termmesh, panel_id: str) 
     _assert_routed_to_surface(c, panel_id, panel_id)
 
 
+def _settings_window_state(c: termmesh, **params: bool) -> dict:
+    return c._call("debug.settings.window", params)
+
+
+def _settings_reload_keeps_settings_in_front(c: termmesh, panel_id: str) -> None:
+    """A terminal setting changed while Settings is open must leave Settings in front.
+
+    Window order is asserted, not key status: an app launched over SSH is
+    often refused activation, and then no window is key.
+    """
+    c.activate_app()
+    state = _settings_window_state(c, show=True)
+    deadline = time.time() + 3.0
+    while not state.get("front") and time.time() < deadline:
+        time.sleep(0.05)
+        state = _settings_window_state(c)
+    if not (state.get("visible") and state.get("front")):
+        raise termmeshError(f"Settings did not open as the front window: {state}")
+    if not state.get("key"):
+        # What the main window does on resign-key when Settings takes key.
+        _settings_window_state(c, resign_main_responders=True)
+
+    try:
+        # Swapped from the pair the previous step set, so the defaults change.
+        c._call(
+            "debug.terminal_theme.set",
+            {"light": "Catppuccin Mocha", "dark": "Catppuccin Latte"},
+        )
+        # Covers the async recovery hop and the ensureFocus retries (3 x 30 ms).
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            state = _settings_window_state(c)
+            if not (state.get("visible") and state.get("front")):
+                raise termmeshError(f"Settings left the front after a terminal setting change: {state}")
+            time.sleep(0.05)
+    finally:
+        _settings_window_state(c, close=True)
+
+    # Back on the main window, the selected terminal still takes input.
+    _assert_routed_to_surface(c, panel_id, panel_id)
+
+
 def main() -> int:
     with termmesh(SOCKET_PATH) as c:
         # Isolate from any user workspace state.
@@ -165,6 +207,7 @@ def main() -> int:
         _focus_and_wait(c, right_id, total_timeout_s=8.0)
         _assert_routed_to_surface(c, right_id, right_id)
         _theme_reload_preserves_selected_terminal_input(c, right_id)
+        _settings_reload_keeps_settings_in_front(c, right_id)
 
         # Stress: repeated split/close should never leave focus on a detached/hidden terminal.
         for _ in range(10):

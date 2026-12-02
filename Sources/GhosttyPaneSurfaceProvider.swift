@@ -2594,6 +2594,22 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
     }
 
+    /// Each terminal `collectSurfaces` serves, with the agent CLI this Mac's
+    /// daemon last reported in it (`TerminalAgentIconMonitor`).
+    func servedTerminalAgents() -> [(surfaceID: UUID, cli: TerminalAgentCLI?)] {
+        var result: [(surfaceID: UUID, cli: TerminalAgentCLI?)] = []
+        for ctx in allWindowContexts() {
+            for workspace in ctx.tabManager.tabs {
+                for (_, panel) in workspace.panels {
+                    guard let terminal = panel as? TerminalPanel,
+                          !terminal.isRemoteOrigin else { continue }
+                    result.append((terminal.surface.id, terminal.agentCLI))
+                }
+            }
+        }
+        return result
+    }
+
     private func collectSurfaces() -> [Termmesh_Peer_V1_SurfaceInfo] {
         var result: [Termmesh_Peer_V1_SurfaceInfo] = []
         for ctx in allWindowContexts() {
@@ -2857,10 +2873,12 @@ private func absorbPasteContinuation(
 }
 
 /// FIX B: Return the number of trailing bytes in `arr` that form an
-/// incomplete ESC-introduced sequence (CSI/OSC/SS3 head split across a frame
-/// boundary). Scans backward up to `bound` bytes from the end looking for
-/// the rightmost 0x1b; if found and `peerEscapeSequenceLength` returns nil
-/// (incomplete), returns the tail length — caller should buffer those bytes.
+/// incomplete ESC-introduced sequence (CSI/OSC/DCS/APC/SS3 head split across a
+/// frame boundary). Looks at the last `bound` bytes for the leftmost 0x1b that
+/// starts a still-completable prefix and returns the tail length from there —
+/// caller should buffer those bytes. Leftmost, because a string sequence cut
+/// inside its ST (`\e_Gi=31;OK\e`) ends with an ESC of its own; deferring
+/// only that ESC would replay the head as an Escape key plus typed text.
 /// Returns 0 when no incomplete tail is detected.
 ///
 /// Scenarios where tail > 0:
@@ -2869,27 +2887,26 @@ private func absorbPasteContinuation(
 ///   - Partial CSI with params    ("\e[<35")     → tailLen 4+
 ///   - SS3 missing final byte     ("\eO")        → tailLen 2
 ///   - OSC without BEL/ST         ("\e]0;txt")   → tailLen varies
+///   - APC cut inside its ST      ("\e_Gi=31;OK\e") → tailLen varies
 ///
 /// Bound cap: ESC is only searched within the last `bound` bytes, so
 /// tailLen ≤ bound. A giant OSC split across >32-byte frames falls through
 /// with tailLen = 0 (the leading ESC is beyond the search window) — this
 /// matches the pre-FIX-B behavior for that edge case.
 private func trailingIncompleteEscape(_ arr: [UInt8], bound: Int) -> Int {
-    let start = max(0, arr.count - bound)
-    var i = arr.count - 1
-    while i >= start {
-        if arr[i] == 0x1b {
-            let tail = Array(arr[i..<arr.count])
-            return peerEscapePrefixCouldComplete(tail) ? arr.count - i : 0
+    var i = max(0, arr.count - bound)
+    while i < arr.count {
+        if arr[i] == 0x1b, peerEscapePrefixCouldComplete(Array(arr[i..<arr.count])) {
+            return arr.count - i
         }
-        i -= 1
+        i += 1
     }
     return 0
 }
 
 /// True when `tail` (which begins with ESC) is a *prefix* of a still-
 /// completable escape sequence — i.e. more bytes could turn it into a valid
-/// CSI / OSC / SS3. This is the crucial distinction `peerEscapeSequenceLength`
+/// CSI / OSC / DCS / APC / SS3. This is the crucial distinction `peerEscapeSequenceLength`
 /// alone cannot make: that helper returns nil for BOTH a genuinely incomplete
 /// head ("\e[" waiting for a final byte) AND a complete ESC keypress followed
 /// by literal input ("\e:" = Escape then ':'). Deferring the latter is the bug
@@ -2912,18 +2929,20 @@ private func peerEscapePrefixCouldComplete(_ tail: [UInt8]) -> Bool {
             if !(0x20...0x3f).contains(b) { return false }  // invalid CSI body byte
         }
         return true                                          // valid, unterminated
-    case 0x5d: // ']' — OSC, completable until BEL (0x07) or ST (ESC '\')
+    case 0x5d, 0x50, 0x58, 0x5e, 0x5f:
+        // OSC, DCS, SOS, PM, APC: completable until ST (ESC '\'), or BEL for
+        // OSC. Any other byte after an inner ESC ends the sequence.
         var k = 2
         while k < tail.count {
-            if tail[k] == 0x07 { return false }
-            if tail[k] == 0x1b, k + 1 < tail.count, tail[k + 1] == 0x5c { return false }
+            if tail[k] == 0x07, tail[1] == 0x5d { return false }
+            if tail[k] == 0x1b, k + 1 < tail.count { return false }
             k += 1
         }
         return true
     case 0x4f: // 'O' — SS3, needs exactly one final byte
         return tail.count < 3
     default:
-        // ESC + a byte that cannot introduce CSI/OSC/SS3 ⇒ a complete Escape
+        // ESC + a byte that cannot introduce CSI/OSC/DCS/APC/SS3 ⇒ a complete Escape
         // keypress immediately followed by literal input. Never defer.
         return false
     }
@@ -3250,8 +3269,14 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
             // surface's cursor to the viewer-reported cell first so the
             // re-encoded report survives that guard AND carries the cell
             // the viewer actually scrolled over.
-            movePeerMouseToReportedCell(
-                surface, surfaceKey: surfaceKey, col: wheel.col, row: wheel.row)
+            guard movePeerMouseToReportedCell(
+                surface, col: wheel.col, row: wheel.row) else {
+                #if DEBUG
+                dlog("peer.input.sgr_wheel dropped=no_grid_metrics cell=\(wheel.col),\(wheel.row)")
+                #endif
+                i += wheel.consumed
+                continue
+            }
             // One incoming report must re-encode as exactly ONE outgoing
             // report. The viewer's ghostty already applied
             // mouse-scroll-multiplier when it turned the physical wheel
@@ -3282,8 +3307,19 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
         // click/motion/release fell through to the drop branch below — the
         // reason peer viewers could scroll but never select/drag in claude/vim.
         if byte == 0x1b, let m = peerSgrButtonReport(arr, start: i) {
-            movePeerMouseToReportedCell(
-                surface, surfaceKey: surfaceKey, col: m.col, row: m.row)
+            let placed = movePeerMouseToReportedCell(
+                surface, col: m.col, row: m.row)
+            // Without a placed cursor a press or motion would land on the
+            // old position, so it is dropped. A release still goes through:
+            // a press forwarded earlier holds the button on the host, and
+            // dropping its release would turn every later motion into a drag.
+            guard placed || (!m.press && !m.motion) else {
+                #if DEBUG
+                dlog("peer.input.sgr_button dropped=no_grid_metrics press=\(m.press) motion=\(m.motion) cell=\(m.col),\(m.row)")
+                #endif
+                i += m.consumed
+                continue
+            }
             // Motion reports carry no button transition: the pos warp above is
             // enough — with a button still held from an earlier press, the host
             // core emits the drag-motion report itself. Press/release forward a
@@ -3302,7 +3338,7 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
             continue
         }
 
-        // Unrecognized CSI/OSC/SS3/SS2: DROP silently.
+        // Unrecognized CSI/OSC/DCS/APC/SS3/SS2: DROP silently.
         //
         // Sending via sendPeerKeyEvent(text: ESC…) is broken for two reasons:
         //   1. ghostty_surface_key re-encodes the leading ESC byte (kitty mode
@@ -3446,6 +3482,8 @@ private func peerEscapeKeySequence(
 /// malformed. Recognized shapes:
 ///   * CSI:  `\e[` parameters (0x20-0x3F) terminated by 0x40-0x7E
 ///   * OSC:  `\e]` body terminated by BEL (0x07) or ESC `\` (ST)
+///   * DCS / SOS / PM / APC: `\eP` / `\eX` / `\e^` / `\e_` body terminated
+///     by ESC `\` (ST)
 ///   * SS3:  `\eO` + one final byte (3 bytes total)
 /// Used to forward bracketed-paste markers and other unrecognized escape
 /// sequences as a single contiguous text payload instead of splitting
@@ -3475,6 +3513,19 @@ private func peerEscapeSequenceLength(_ bytes: [UInt8], start: Int) -> Int? {
             }
             if b == 0x1b, i + 1 < bytes.count, bytes[i + 1] == 0x5c {
                 return i - start + 2
+            }
+            i += 1
+        }
+        return nil
+    case 0x50, 0x58, 0x5e, 0x5f: // 'P' DCS, 'X' SOS, '^' PM, '_' APC
+        // A viewer's terminal answers these (XTVERSION's DCS, the kitty
+        // graphics APC reply). Replayed byte by byte, the ESCs become Escape
+        // keys and the body becomes typed text: Claude Code clears its input
+        // on the second Escape and keeps the trailing `\`.
+        var i = start + 2
+        while i + 1 < bytes.count {
+            if bytes[i] == 0x1b {
+                return bytes[i + 1] == 0x5c ? i - start + 2 : nil
             }
             i += 1
         }
@@ -3546,43 +3597,62 @@ private func peerSgrWheelReport(
     return nil
 }
 
-/// Warp the host surface's cursor position to the center of the 1-based
-/// cell a viewer's SGR wheel report named, expressed in the surface view's
-/// point coordinates (top-left origin — the same convention the local
-/// mouse handlers use via `bounds.height - point.y`). Clamped into the
-/// view so an out-of-range report still lands inside the viewport. Best
-/// effort: when the surface is no longer registered (detached mid-frame)
-/// the warp is skipped and the report may be dropped by the encoder's
-/// out-of-viewport guard — the pre-fix behavior.
+/// The point, in the surface's top-left-origin points that
+/// `ghostty_surface_mouse_pos` takes, at the center of the 1-based cell a
+/// viewer's SGR report named. Clamped into the grid so an out-of-range report
+/// still lands inside the viewport. Nil when the grid has no size, as while
+/// the grid and the screen disagree mid-resize.
+///
+/// Ghostty maps a mouse point to a cell by subtracting the window padding and
+/// flooring by the cell size (renderer/size.zig). This inverts that with the
+/// same padding and cell size; leaving the padding out lands one cell left
+/// once the horizontal padding passes half a cell.
+nonisolated func peerMouseCellPoint(
+    col: Int,
+    row: Int,
+    columns: Int,
+    rows: Int,
+    cellWidth: Double,
+    cellHeight: Double,
+    paddingLeft: Double,
+    paddingTop: Double
+) -> CGPoint? {
+    guard columns > 0, rows > 0, cellWidth > 0, cellHeight > 0 else { return nil }
+    let clampedCol = min(max(col, 1), columns)
+    let clampedRow = min(max(row, 1), rows)
+    return CGPoint(
+        x: paddingLeft + (Double(clampedCol) - 0.5) * cellWidth,
+        y: paddingTop + (Double(clampedRow) - 0.5) * cellHeight
+    )
+}
+
+/// Warp the host surface's cursor to the cell a viewer's SGR report named.
+/// Returns false when Ghostty has no grid metrics, and then the cursor stays
+/// where it was. A caller that dispatched the report anyway would have the
+/// host encode it at that old position, a different cell of the remote TUI.
+/// The metrics come from the surface itself, not the view frame, because a
+/// peer-attached pane can be a background tab whose view has no laid-out
+/// bounds.
 @MainActor
 private func movePeerMouseToReportedCell(
     _ surface: ghostty_surface_t,
-    surfaceKey: UInt,
     col: Int,
     row: Int
-) {
-    let size = ghostty_surface_size(surface)
-    guard size.width_px > 0, size.height_px > 0,
-          size.cell_width_px > 0, size.cell_height_px > 0 else { return }
-    // ghostty_surface_mouse_pos takes view POINTS (the embedded apprt
-    // multiplies by the content scale on the way in), but a peer-attached
-    // pane can be a background tab whose view has no laid-out bounds, so
-    // derive points from the surface's own pixel dimensions and the
-    // display scale instead of the view frame. Same-source consistency:
-    // the app feeds ghostty_surface_set_content_scale from the identical
-    // window/screen backingScaleFactor chain.
-    let window = peerSurfaceRefForKey[surfaceKey]?.value?.hostedView.window
-    let scale = max(
-        1.0,
-        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-    )
-    let cellW = CGFloat(size.cell_width_px) / scale
-    let cellH = CGFloat(size.cell_height_px) / scale
-    let maxX = CGFloat(size.width_px) / scale - 1
-    let maxY = CGFloat(size.height_px) / scale - 1
-    let x = min(max((CGFloat(col) - 0.5) * cellW, 0), maxX)
-    let y = min(max((CGFloat(row) - 0.5) * cellH, 0), maxY)
-    ghostty_surface_mouse_pos(surface, Double(x), Double(y), GHOSTTY_MODS_NONE)
+) -> Bool {
+    var metrics = ghostty_surface_grid_metrics_s()
+    guard ghostty_surface_grid_metrics(surface, &metrics),
+          let point = peerMouseCellPoint(
+              col: col,
+              row: row,
+              columns: Int(metrics.columns),
+              rows: Int(metrics.rows),
+              cellWidth: metrics.cell_width,
+              cellHeight: metrics.cell_height,
+              paddingLeft: metrics.padding_left,
+              paddingTop: metrics.padding_top
+          ) else { return false }
+    ghostty_surface_mouse_pos(surface, point.x, point.y, GHOSTTY_MODS_NONE)
+    return true
 }
 
 /// Parse an SGR mouse BUTTON / MOTION / RELEASE report (`\e[<Pb;Px;Py` + `M`

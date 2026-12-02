@@ -523,6 +523,10 @@ reset_e2e_state() {
 E2E_STATE_DIR="${TMPDIR:-/tmp}/termmesh-e2e-state.$$"
 export TERMMESH_E2E_STATE_DIR="$E2E_STATE_DIR"
 export TERMMESH_E2E_REATTACH_STATE="$E2E_STATE_DIR/remote-project-reattach.json"
+# macOS ignores XDG_DATA_HOME for the daemon's peer state, so without this the
+# E2E daemon (and any daemon the app respawns, which inherits this env) shares
+# the production peer-workspaces.json and restores every workspace it holds.
+export TERMMESH_PEER_STATE_DIR="$E2E_STATE_DIR/peer-state"
 export TERMMESH_E2E_MOBILE_ADDR="$MOBILE_LISTENER_ADDR"
 # A test that relaunches the app respawns this exact binary with this exact env.
 export TERMMESH_APP_BIN="$APP/Contents/MacOS/term-mesh DEV"

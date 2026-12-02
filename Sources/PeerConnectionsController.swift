@@ -38,17 +38,39 @@ final class InboundDisconnectButton: NSButton {
     var peerID: Data?
 }
 
+/// The Topology page scrolls as a whole and these tables only size to their
+/// rows, so a vertical wheel over a table belongs to the page. Horizontal
+/// wheels stay here because the columns can be wider than a narrow window.
 @MainActor
-final class PeerConnectionsController: NSObject {
+final class PageScrollingTableScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), let next = nextResponder {
+            next.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+}
+
+@MainActor
+final class PeerConnectionsController: NSObject, ObservableObject {
     static let shared = PeerConnectionsController()
 
     /// The two tables, for whoever hosts them.
     let contentView = NSView()
+    /// The height that shows every row of both tables; the host sizes
+    /// `contentView` to it.
+    @Published private(set) var contentHeight: CGFloat = 0
 
     private var rows: [PeerRelayConnectionInfo] = []
     private var inboundRows: [PeerHostCoordinator.InboundConnectionRow] = []
     private var tableView: NSTableView!
     private var inboundTableView: NSTableView!
+    private var outgoingHeight: NSLayoutConstraint!
+    private var incomingHeight: NSLayoutConstraint!
+    private var outgoingPlaceholder: NSTextField!
+    private var incomingPlaceholder: NSTextField!
+    private var sectionLabelHeight: CGFloat = 0
     private var refreshTimer: Timer?
     private var observerToken: NSObjectProtocol?
     private var inboundObserverToken: NSObjectProtocol?
@@ -110,6 +132,7 @@ final class PeerConnectionsController: NSObject {
                 }
                 self.tableView?.reloadData()
                 self.inboundTableView?.reloadData()
+                self.updateHeights()
                 self.reloadInbound()
             }
         }
@@ -129,7 +152,7 @@ final class PeerConnectionsController: NSObject {
             ("target", "Target", 160),
             ("attached", "Attached", 80),
             ("action", "", 80),
-        ])
+        ], flexibleColumn: "target")
         tableView = outgoing.table
         let incoming = makeTable(columns: [
             ("machine", "Machine", 180),
@@ -139,15 +162,19 @@ final class PeerConnectionsController: NSObject {
             ("sizeOwner", "Size follows", 110),
             ("connected", "Connected", 80),
             ("action", "", 90),
-        ])
+        ], flexibleColumn: "pane")
         inboundTableView = incoming.table
 
         let outgoingLabel = makeSectionLabel("Outgoing — machines this Mac is viewing")
         let incomingLabel = makeSectionLabel("Incoming — machines viewing this Mac")
+        sectionLabelHeight = outgoingLabel.intrinsicContentSize.height
         let container = contentView
         for view in [outgoingLabel, outgoing.scroll, incomingLabel, incoming.scroll] {
             container.addSubview(view)
         }
+        // Siblings, not subviews: NSScrollView lays out its own subviews.
+        outgoingPlaceholder = makePlaceholder(for: outgoing.table, in: outgoing.scroll)
+        incomingPlaceholder = makePlaceholder(for: incoming.table, in: incoming.scroll)
         NSLayoutConstraint.activate([
             outgoingLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
             outgoingLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
@@ -159,15 +186,23 @@ final class PeerConnectionsController: NSObject {
             incoming.scroll.topAnchor.constraint(equalTo: incomingLabel.bottomAnchor, constant: 4),
             incoming.scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             incoming.scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            incoming.scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
-            incoming.scroll.heightAnchor.constraint(equalTo: outgoing.scroll.heightAnchor),
+            incoming.scroll.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -8),
         ])
+        outgoingHeight = outgoing.scroll.heightAnchor.constraint(equalToConstant: 0)
+        incomingHeight = incoming.scroll.heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([outgoingHeight, incomingHeight])
+        updateHeights()
     }
 
-    private func makeTable(columns: [(String, String, CGFloat)]) -> (scroll: NSScrollView, table: NSTableView) {
-        let scroll = NSScrollView()
+    private func makeTable(
+        columns: [(String, String, CGFloat)],
+        flexibleColumn: String
+    ) -> (scroll: NSScrollView, table: NSTableView) {
+        let scroll = PageScrollingTableScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
 
         let table = NSTableView()
@@ -176,17 +211,77 @@ final class PeerConnectionsController: NSObject {
         table.usesAlternatingRowBackgroundColors = true
         table.rowHeight = 28
         table.headerView = NSTableHeaderView()
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         for (id, title, width) in columns {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             col.title = title
             col.width = width
             col.minWidth = 40
+            // Only one column absorbs spare width; otherwise the last one
+            // does and stretches the Disconnect button across the table.
+            col.resizingMask = id == flexibleColumn ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
             table.addTableColumn(col)
         }
         table.dataSource = self
         table.delegate = self
         scroll.documentView = table
         return (scroll, table)
+    }
+
+    private func makePlaceholder(for table: NSTableView, in scroll: NSScrollView) -> NSTextField {
+        let label = NSTextField(labelWithString: "No connections")
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .tertiaryLabelColor
+        contentView.addSubview(label, positioned: .above, relativeTo: scroll)
+        let headerHeight = table.headerView?.frame.height ?? 0
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 18),
+            label.topAnchor.constraint(equalTo: scroll.topAnchor, constant: headerHeight + 8),
+        ])
+        return label
+    }
+
+    /// Sizes each table to its rows (one placeholder row when empty) and
+    /// publishes the total, so nothing inside the page scrolls vertically.
+    private func updateHeights() {
+        guard let tableView, let inboundTableView else { return }
+        guard let outgoingScroll = tableView.enclosingScrollView,
+              let incomingScroll = inboundTableView.enclosingScrollView else { return }
+        let outgoing = Self.fittingHeight(of: tableView, in: outgoingScroll)
+        let incoming = Self.fittingHeight(of: inboundTableView, in: incomingScroll)
+        if outgoingHeight.constant != outgoing { outgoingHeight.constant = outgoing }
+        if incomingHeight.constant != incoming { incomingHeight.constant = incoming }
+        outgoingPlaceholder.isHidden = tableView.numberOfRows > 0
+        incomingPlaceholder.isHidden = inboundTableView.numberOfRows > 0
+        // Label and gap constants match installContent's constraints.
+        let total = 10 + sectionLabelHeight + 4 + outgoing + 10 + sectionLabelHeight + 4 + incoming + 8
+        if contentHeight != total { contentHeight = total }
+    }
+
+    static func fittingHeight(of table: NSTableView, in scroll: NSScrollView) -> CGFloat {
+        let header = table.headerView?.frame.height ?? 0
+        let rowPitch = table.rowHeight + table.intercellSpacing.height
+        let rowsBottom = table.numberOfRows > 0
+            ? table.rect(ofRow: table.numberOfRows - 1).maxY
+            : rowPitch
+        // The inset style leaves room under the last row; without it the
+        // bottom row sits on the clip edge.
+        return ceil(header + rowsBottom + 12) + ceil(horizontalScrollerSpace(in: scroll, table: table))
+    }
+
+    /// An overlay scroller floats over the rows, but a legacy one ("Show
+    /// scroll bars: Always", or a mouse attached) takes its own strip and
+    /// would cover the last row. It autohides, so it shows only when the
+    /// columns are wider than the visible area.
+    private static func horizontalScrollerSpace(in scroll: NSScrollView, table: NSTableView) -> CGFloat {
+        guard scroll.hasHorizontalScroller, scroll.scrollerStyle == .legacy else { return 0 }
+        let overflows = table.frame.width > scroll.contentView.bounds.width + 0.5
+        guard overflows || !scroll.autohidesScrollers else { return 0 }
+        return NSScroller.scrollerWidth(
+            for: scroll.horizontalScroller?.controlSize ?? .regular,
+            scrollerStyle: .legacy
+        )
     }
 
     private func makeSectionLabel(_ text: String) -> NSTextField {
@@ -205,6 +300,7 @@ final class PeerConnectionsController: NSObject {
         dlog("peer.connections.panel reload rows=\(rows.count)")
 #endif
         tableView?.reloadData()
+        updateHeights()
         reloadInbound()
     }
 
@@ -218,6 +314,7 @@ final class PeerConnectionsController: NSObject {
             guard fetched != self.inboundRows else { return }
             self.inboundRows = fetched
             self.inboundTableView?.reloadData()
+            self.updateHeights()
         }
     }
 }

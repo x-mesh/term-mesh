@@ -41,12 +41,16 @@ class termmeshError(Exception):
 
     `code` carries the protocol's own error code when the failure came back
     over the socket, so callers can branch on it instead of matching prose
-    that is free to change.
+    that is free to change. `data` is the error's structured payload, when the
+    server sent one.
     """
 
-    def __init__(self, message: str, code: Optional[str] = None) -> None:
+    def __init__(
+        self, message: str, code: Optional[str] = None, data: Optional[Any] = None
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.data = data
 
 
 def _default_socket_path() -> str:
@@ -337,7 +341,7 @@ class termmesh:
         msg = err.get("message") or "Unknown error"
         data = err.get("data")
         if data is not None:
-            raise termmeshError(f"{code}: {msg} ({data})", code=code)
+            raise termmeshError(f"{code}: {msg} ({data})", code=code, data=data)
         raise termmeshError(f"{code}: {msg}", code=code)
 
     # ---------------------------------------------------------------------
@@ -1056,8 +1060,9 @@ class termmesh:
 
         `surface.create` answers with an id before the surface is registered
         for reads, so a read issued right after it fails with "Terminal surface
-        not found". That is a not-ready signal while the deadline holds; any
-        other error propagates on the spot.
+        not found", and a registered surface Ghostty has not mounted yet fails
+        with `unavailable` and `retryable: true`. Both are not-ready signals
+        while the deadline holds; any other error propagates on the spot.
         """
         deadline = time.time() + timeout_s
         while True:
@@ -1066,10 +1071,20 @@ class termmesh:
                 if text.strip():
                     return text
             except termmeshError as exc:
-                # Only the surface being unknown *yet* is a not-ready signal.
-                # A wrong id raises the same code, so the deadline below is
-                # what separates them; every other failure is immediate.
-                if exc.code != "internal_error" or "surface not found" not in str(exc).lower():
+                # Only the surface being unknown or unmounted *yet* is a
+                # not-ready signal. A wrong id raises the same code as an
+                # unknown one, so the deadline below is what separates them;
+                # every other failure is immediate.
+                not_found = (
+                    exc.code == "internal_error"
+                    and "surface not found" in str(exc).lower()
+                )
+                mounting = (
+                    exc.code == "unavailable"
+                    and isinstance(exc.data, dict)
+                    and exc.data.get("retryable") is True
+                )
+                if not (not_found or mounting):
                     raise
             if time.time() >= deadline:
                 raise termmeshError(

@@ -60,6 +60,33 @@ final class LeaderParticipationPolicyTests: XCTestCase {
         )
     }
 
+    /// Shadow, then Canary, then Shadow again. The Canary write had reached the
+    /// remote file but not yet returned, so the last payload on record was
+    /// still Shadow and the switch back was skipped as a repeat. The leader
+    /// kept reading Canary until some later sync happened to resend.
+    func testControlChangeBackToTheLastWrittenPayloadIsNotSkippedWhileAnotherIsWriting() {
+        let shadow = Data("shadow".utf8)
+        let canary = Data("canary".utf8)
+        XCTAssertTrue(TeamOrchestrator.leaderControlNeedsWrite(
+            shadow, pending: nil, writing: canary, written: shadow
+        ))
+        XCTAssertFalse(TeamOrchestrator.leaderControlNeedsWrite(
+            canary, pending: nil, writing: canary, written: shadow
+        ))
+        XCTAssertTrue(TeamOrchestrator.leaderControlNeedsWrite(
+            canary, pending: shadow, writing: canary, written: shadow
+        ))
+        XCTAssertFalse(TeamOrchestrator.leaderControlNeedsWrite(
+            shadow, pending: shadow, writing: canary, written: nil
+        ))
+        XCTAssertFalse(TeamOrchestrator.leaderControlNeedsWrite(
+            shadow, pending: nil, writing: nil, written: shadow
+        ))
+        XCTAssertTrue(TeamOrchestrator.leaderControlNeedsWrite(
+            shadow, pending: nil, writing: nil, written: nil
+        ))
+    }
+
     func testLegacyRolloutSettingsRoundTripWithoutChangingDelegatedGuidance() {
         let defaults = UserDefaults(suiteName: "leader-participation.\(UUID().uuidString)")!
         XCTAssertEqual(LeaderParticipationSettings.load(from: defaults), .default)

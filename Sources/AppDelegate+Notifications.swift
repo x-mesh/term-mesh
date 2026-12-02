@@ -161,8 +161,15 @@ extension AppDelegate {
             queue: .main
         ) { [weak self] note in
             guard let self, let window = note.object as? NSWindow else { return }
-            self.setActiveMainWindow(window)
+            self.mainWindowDidBecomeKey(window)
         }
+    }
+
+    func mainWindowDidBecomeKey(_ window: NSWindow) {
+        if let windowId = contextForMainWindow(window)?.windowId {
+            socketOpenedWindowIDsAwaitingKey.remove(windowId)
+        }
+        setActiveMainWindow(window)
     }
 
     func installBrowserAddressBarFocusObservers() {

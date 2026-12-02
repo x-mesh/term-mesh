@@ -44,7 +44,8 @@ for raw in sys.stdin:
     elif method == "turn/start":
         print(json.dumps({"id": request_id, "result": {"turn": {"id": "e2e-turn"}}}), flush=True)
         completed = {"method": "item/completed", "params": {"item": {
-            "type": "agentMessage", "text": "pong"
+            "type": "agentMessage",
+            "text": "STATUS: DONE\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\npong"
         }}}
         print(json.dumps(completed), flush=True)
         done = {"method": "turn/completed", "params": {

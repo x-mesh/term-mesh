@@ -25,6 +25,21 @@ enum RelayConnectionDiagnostics {
         if owner.isEmpty || owner == servingSocket { return "daemon" }
         return "app"
     }
+
+    /// A host's advertised version as it may appear in a recording: version
+    /// characters only, at most 32 of them, else `unknown`. The handshake
+    /// field is free text from the remote side.
+    static func recordedVersion(_ raw: String?) -> String {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              (1...32).contains(value.count),
+              value.unicodeScalars.allSatisfy({ allowedVersionScalars.contains($0) })
+        else { return "unknown" }
+        return value
+    }
+
+    private static let allowedVersionScalars = CharacterSet(
+        charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-"
+    )
 }
 
 /// Records per-pane relay counters once per tick. Panes and hosts are written
@@ -41,6 +56,7 @@ final class RelayConnectionSampler: DiagnosticSampler {
         var liveness: String
         var startup: String
         var health: String
+        var hostVersion: String
     }
 
     private static let allowedHostKinds: Set<String> = ["daemon", "app", "unknown"]
@@ -84,7 +100,8 @@ final class RelayConnectionSampler: DiagnosticSampler {
                 chunks: pane.chunksReceived,
                 liveness: pane.liveness,
                 startup: pane.startupState,
-                health: pane.health
+                health: pane.health,
+                hostVersion: RelayConnectionDiagnostics.recordedVersion(pane.hostVersion)
             )
             var fields: [(key: String, value: String)] = [
                 ("pane", name), ("host", host),
@@ -111,13 +128,16 @@ final class RelayConnectionSampler: DiagnosticSampler {
                     ("liveness", old.liveness, current.liveness),
                     ("startup", old.startup, current.startup),
                     ("health", old.health, current.health),
+                    ("host_version", old.hostVersion, current.hostVersion),
                 ] where from != to {
                     records.append(DiagnosticSampleRecord("relay.transition", [
                         ("pane", name), ("field", field), ("from", from), ("to", to),
                     ]))
                 }
             } else {
-                records.append(DiagnosticSampleRecord("relay.appear", [("pane", name), ("host", host)]))
+                records.append(DiagnosticSampleRecord("relay.appear", [
+                    ("pane", name), ("host", host), ("host_version", current.hostVersion),
+                ]))
                 fields += [("rx_delta", "0"), ("tx_delta", "0"), ("drop_delta", "0"), ("chunk_delta", "0")]
             }
             fields.append(("last_host_byte_age_ms", ageMs(pane.lastHostByteUptimeNs, nowNs: nowNs)))

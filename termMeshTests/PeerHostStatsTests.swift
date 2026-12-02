@@ -370,4 +370,24 @@ final class PeerHostStatsTests: XCTestCase {
         XCTAssertTrue(rendered.summary.contains("load 1.5 2.2 3.0"), "got \(rendered.summary)")
         XCTAssertFalse(rendered.isDiskLow, "120GB of 500GB is not low")
     }
+
+    /// A viewer matches `surface_agents` against the surface id it attached,
+    /// the raw 16 UUID bytes. A terminal with no agent CLI is left out, so
+    /// the viewer clears that tab's logo.
+    func testSurfaceAgentsCarryEachTerminalsCLIUnderItsSurfaceID() throws {
+        let claude = UUID()
+        let shell = UUID()
+        let codex = UUID()
+        let agents = LocalHostStatsSample.surfaceAgents([
+            (claude, .claude),
+            (shell, nil),
+            (codex, .codex),
+        ])
+        XCTAssertEqual(agents.map(\.cli), ["claude", "codex"])
+        XCTAssertEqual(agents.map(\.surfaceID), [
+            withUnsafeBytes(of: claude.uuid) { Data($0) },
+            withUnsafeBytes(of: codex.uuid) { Data($0) },
+        ])
+        XCTAssertEqual(agents.first?.surfaceID.count, 16)
+    }
 }

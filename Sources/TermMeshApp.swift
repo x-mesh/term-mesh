@@ -738,7 +738,7 @@ struct TermMeshApp: App {
                         commandLabel("Hide Find Bar")
                     }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .disabled(!(activeTabManager.isFindVisible))
+                    .disabled(!(keyWindowTabManager.isFindVisible))
 
                     Divider()
 
@@ -748,7 +748,7 @@ struct TermMeshApp: App {
                         commandLabel("Use Selection for Find")
                     }
                     .keyboardShortcut("e", modifiers: .command)
-                    .disabled(!(activeTabManager.canUseSelectionForFind))
+                    .disabled(!(keyWindowTabManager.canUseSelectionForFind))
                 }
 
                 Divider()
@@ -1190,10 +1190,19 @@ struct TermMeshApp: App {
         NotificationMenuSnapshotBuilder.make(notifications: notificationStore.notifications)
     }
 
+    /// For menu actions: re-points the app's active window at the key window.
     private var activeTabManager: TabManager {
         AppDelegate.shared?.synchronizeActiveMainWindowContext(
             preferredWindow: NSApp.keyWindow ?? NSApp.mainWindow
         ) ?? tabManager
+    }
+
+    /// For menu state the body reads on every render. `activeTabManager` would
+    /// move the active window to the key window on each re-render and undo a
+    /// socket `window.focus`, which selects a window without making it key.
+    private var keyWindowTabManager: TabManager {
+        AppDelegate.shared?.contextForMainWindow(NSApp.keyWindow ?? NSApp.mainWindow)?.tabManager
+            ?? tabManager
     }
 
     private func decodeShortcut(from data: Data, fallback: StoredShortcut) -> StoredShortcut {

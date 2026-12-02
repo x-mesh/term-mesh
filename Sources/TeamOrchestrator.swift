@@ -68,6 +68,10 @@ final class TeamOrchestrator: ObservableObject {
     /// through one `refreshLeaderParticipationControls()` call, so if that one
     /// call was the skipped one, nothing retried and the leader never saw it.
     private var leaderParticipationControlPending: [String: RemoteLeaderControlWrite] = [:]
+    /// The payload each team's writer is sending right now. The remote file
+    /// can already hold it while `leaderParticipationControlPayloads` still
+    /// names the one before.
+    private var leaderParticipationControlWriting: [String: Data] = [:]
 
     struct RemoteLeaderControlWrite {
         let hostKey: String
@@ -4606,7 +4610,12 @@ final class TeamOrchestrator: ObservableObject {
                     teamName: team.id, sessionID: team.leaderSessionId,
                     supportedLeader: supported, delegationState: delegationState,
                     healthScope: .executionHost, measurement: measurement
-                ), leaderParticipationControlPayloads[team.id] != data else { continue }
+                ), Self.leaderControlNeedsWrite(
+                    data,
+                    pending: leaderParticipationControlPending[team.id]?.payload,
+                    writing: leaderParticipationControlWriting[team.id],
+                    written: leaderParticipationControlPayloads[team.id]
+                ) else { continue }
                 let teamID = team.id
                 // Queue the newest payload, then start a writer only if none is
                 // running. A writer already draining picks this up on its next
@@ -4655,12 +4664,27 @@ final class TeamOrchestrator: ObservableObject {
             // payload compared equal on every later sync, so the leader kept
             // reading the stale control file for the rest of the session.
             // Leaving the cache untouched lets the next sync re-queue.
+            leaderParticipationControlWriting[teamID] = job.payload
             let written = await Self.refreshRemoteLeaderParticipationControl(
                 hostKey: job.hostKey, teamUUID: job.teamUUID, teamName: teamID,
                 payload: job.payload
             )
+            leaderParticipationControlWriting[teamID] = nil
             if written { leaderParticipationControlPayloads[teamID] = job.payload }
         }
+    }
+
+    /// Whether `data` must be queued for a peer leader's control file.
+    ///
+    /// Compare with what the file will hold once the writer is done: the
+    /// queued payload, else the one being written, else the last one written.
+    /// Comparing with the last one written alone dropped a change back to it:
+    /// with A written and B being written, a request for A matched the stale
+    /// record and was skipped, and B stayed in the file.
+    static func leaderControlNeedsWrite(
+        _ data: Data, pending: Data?, writing: Data?, written: Data?
+    ) -> Bool {
+        data != (pending ?? writing ?? written)
     }
 
     static func supportsLeaderTurnMeasurement(cli: String) -> Bool {

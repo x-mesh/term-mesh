@@ -430,6 +430,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     weak var sidebarSelectionState: SidebarSelectionState?
     var workspaceObserver: NSObjectProtocol?
     var windowKeyObserver: NSObjectProtocol?
+    /// Main windows a socket command opened. Their first surface still asks for
+    /// focus after the command has returned, outside the socket policy, and
+    /// `ensureFocus` must not make the window key for that request. Cleared when
+    /// the window becomes key by any other route.
+    var socketOpenedWindowIDsAwaitingKey: Set<UUID> = []
     var shortcutMonitor: Any?
     var shortcutDefaultsObserver: NSObjectProtocol?
     private var terminalSettingsDefaultsObserver: NSObjectProtocol?
@@ -1211,10 +1216,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 TerminalThemeOverride.write(for: mode.rawValue)
                 self.configProvider.reloadConfiguration(source: "settings.terminal")
                 // A full Ghostty config update can temporarily clear the
-                // responder attached to the selected terminal while the
-                // Settings window remains key. Restore only the model-selected
-                // pane on the already active main-window manager; do not
-                // activate a window or alter workspace selection.
+                // responder attached to the selected terminal. Restore only
+                // the model-selected pane; do not activate a window, reorder
+                // windows, or alter workspace selection.
                 self.scheduleFocusedTerminalInputRecoveryAfterConfigReload()
             }
             }
@@ -1227,15 +1231,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func scheduleFocusedTerminalInputRecoveryAfterConfigReload() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            var managers: [TabManager] = []
-            if let active = self.tabManager {
-                managers.append(active)
-            }
-            for context in self.mainWindowContexts.values where !managers.contains(where: { $0 === context.tabManager }) {
-                managers.append(context.tabManager)
-            }
-            for manager in managers {
-                manager.selectedWorkspace?.scheduleFocusReconcile()
+            // Only the key main window. Focus reconcile ends in
+            // `ensureFocus`, which orders a non-key window front, so running
+            // it while Settings is key hid Settings behind the main window
+            // after every font change. A non-key main window gave up its
+            // terminal responder on resign and restores it on become-key.
+            for context in self.mainWindowContexts.values where context.window?.isKeyWindow == true {
+                context.tabManager.selectedWorkspace?.scheduleFocusReconcile()
             }
         }
     }
@@ -1736,6 +1738,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return mainWindowContexts[ObjectIdentifier(window)]
     }
 
+    func isSocketOpenedWindowAwaitingKey(_ window: NSWindow) -> Bool {
+        guard let windowId = contextForMainWindow(window)?.windowId else { return false }
+        return socketOpenedWindowIDsAwaitingKey.contains(windowId)
+    }
+
 #if DEBUG
     func debugManagerToken(_ manager: TabManager?) -> String {
         guard let manager else { return "nil" }
@@ -2094,6 +2101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         installFileDropOverlay(on: window, tabManager: tabManager)
         if TerminalController.shouldSuppressSocketCommandActivation() {
             window.orderFront(nil)
+            socketOpenedWindowIDsAwaitingKey.insert(windowId)
             if TerminalController.socketCommandAllowsInAppFocusMutations() {
                 setActiveMainWindow(window)
             }
