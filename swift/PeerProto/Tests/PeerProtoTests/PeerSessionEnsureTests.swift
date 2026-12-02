@@ -503,6 +503,68 @@ final class PeerSessionEnsureTests: XCTestCase {
         XCTAssertEqual(payload, Data("kept".utf8))
     }
 
+    /// The PTY grid a host tags on its output reaches the caller as sent. An
+    /// older host never sets the fields, and they arrive as 0: "not reported".
+    func testPtyAndSnapshotGridsReachTheCaller() async throws {
+        let transport = MockTransport()
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) }
+        )
+        let surface = Data(repeating: 0x41, count: 16)
+
+        var tagged = Termmesh_Peer_V1_PtyData()
+        tagged.surfaceID = surface
+        tagged.byteSeq = 1
+        tagged.payload = Data("a".utf8)
+        tagged.ptyCols = 181
+        tagged.ptyRows = 60
+        var untagged = Termmesh_Peer_V1_PtyData()
+        untagged.surfaceID = surface
+        untagged.byteSeq = 2
+        untagged.payload = Data("b".utf8)
+        var snapshot = Termmesh_Peer_V1_GridSnapshot()
+        snapshot.surfaceID = surface
+        snapshot.byteSeq = 3
+        snapshot.cols = 120
+        snapshot.rows = 40
+
+        var envelopes = [Termmesh_Peer_V1_Envelope](repeating: .init(), count: 3)
+        envelopes[0].ptyData = tagged
+        envelopes[1].ptyData = untagged
+        envelopes[2].gridSnapshot = snapshot
+        for (index, var envelope) in envelopes.enumerated() {
+            envelope.seq = UInt64(index + 1)
+            await transport.serverWrite(try encodeFrame(envelope))
+        }
+
+        guard case .ptyData(_, 1, _, let cols, let rows) = try await session.receiveNextMessage() else {
+            return XCTFail("expected the tagged PtyData")
+        }
+        XCTAssertEqual([cols, rows], [181, 60])
+        guard case .ptyData(_, 2, _, let oldCols, let oldRows) = try await session.receiveNextMessage() else {
+            return XCTFail("expected the untagged PtyData")
+        }
+        XCTAssertEqual([oldCols, oldRows], [0, 0])
+        guard case .gridSnapshot(_, 3, _, _, let snapCols, let snapRows) = try await session.receiveNextMessage() else {
+            return XCTFail("expected the GridSnapshot")
+        }
+        XCTAssertEqual([snapCols, snapRows], [120, 40])
+    }
+
+    func testDemuxDeliversThePtyGridWithTheChunk() async {
+        let demux = PeerSessionDemux()
+        let surface = Data(repeating: 0x42, count: 16)
+        let stream = await demux.register(surfaceID: surface)
+        await demux.route(surfaceID: surface, byteSeq: 9, payload: Data("x".utf8), ptyCols: 181, ptyRows: 60)
+        await demux.deregister(surfaceID: surface)
+
+        var iterator = stream.makeAsyncIterator()
+        let chunk = await iterator.next()
+        XCTAssertEqual(chunk?.byteSeq, 9)
+        XCTAssertEqual(chunk.map { [$0.ptyCols, $0.ptyRows] }, [181, 60])
+    }
+
     func testTerminateResponseIsDemuxedWhileInboundPumpOwnsReads() async throws {
         let sockPath = "/tmp/tm-peer-terminate-demux-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: sockPath) }
