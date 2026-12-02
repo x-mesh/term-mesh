@@ -1211,10 +1211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 TerminalThemeOverride.write(for: mode.rawValue)
                 self.configProvider.reloadConfiguration(source: "settings.terminal")
                 // A full Ghostty config update can temporarily clear the
-                // responder attached to the selected terminal while the
-                // Settings window remains key. Restore only the model-selected
-                // pane on the already active main-window manager; do not
-                // activate a window or alter workspace selection.
+                // responder attached to the selected terminal. Restore only
+                // the model-selected pane; do not activate a window, reorder
+                // windows, or alter workspace selection.
                 self.scheduleFocusedTerminalInputRecoveryAfterConfigReload()
             }
             }
@@ -1227,15 +1226,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func scheduleFocusedTerminalInputRecoveryAfterConfigReload() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            var managers: [TabManager] = []
-            if let active = self.tabManager {
-                managers.append(active)
-            }
-            for context in self.mainWindowContexts.values where !managers.contains(where: { $0 === context.tabManager }) {
-                managers.append(context.tabManager)
-            }
-            for manager in managers {
-                manager.selectedWorkspace?.scheduleFocusReconcile()
+            // Only the key main window. Focus reconcile ends in
+            // `ensureFocus`, which orders a non-key window front, so running
+            // it while Settings is key hid Settings behind the main window
+            // after every font change. A non-key main window gave up its
+            // terminal responder on resign and restores it on become-key.
+            for context in self.mainWindowContexts.values where context.window?.isKeyWindow == true {
+                context.tabManager.selectedWorkspace?.scheduleFocusReconcile()
             }
         }
     }
