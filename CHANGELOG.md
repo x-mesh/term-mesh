@@ -4,6 +4,14 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.304.0] - 2026-12-02
+
+### Added
+
+- The Review Board has a Background tab that lists the background shells and subagents each team agent's Claude CLI is running, with running and failed counts. A task card shows its agent's counts, and clicking them opens the tab filtered to that agent. Selecting a running shell shows its log as it grows.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.303.0] - 2026-12-02
 
 ### Added
