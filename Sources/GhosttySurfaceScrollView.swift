@@ -2273,7 +2273,10 @@ final class GhosttySurfaceScrollView: NSView {
             return
         }
 
-        if !window.isKeyWindow {
+        // A window a socket command opened stays out of key until something
+        // else makes it key; its surface still takes first responder below.
+        if !window.isKeyWindow,
+           AppDelegate.shared?.isSocketOpenedWindowAwaitingKey(window) != true {
             window.makeKeyAndOrderFront(nil)
         }
         // Suppress onFocus to prevent the same re-entrant layout loop as
