@@ -35,6 +35,40 @@ CASK="$2"
 APP="$3"
 CALLER_PID="$4"
 
+# One helper at a time. Two `brew upgrade` runs of the same cask race on the
+# Caskroom: on 2026-12-02 a late run backed up the bundle an earlier run had
+# just installed, removed it from /Applications, failed on the staged copy,
+# and could not roll back, leaving an empty /Applications/term-mesh.app.
+# The script re-runs itself under lockf(1). The kernel drops the lock when its
+# holder exits, even when it is killed, so there is no stale lock to take
+# over. -k keeps the lock file, so no helper can lock a file another one is
+# about to unlink. The marker file tells a lockf result (73, 75) apart from
+# the same exit code coming back from the locked run.
+if [[ -z "${TERMMESH_BREW_HELPER_LOCKED:-}" ]]; then
+    LOCK_FILE="${HOME}/Library/Caches/term-mesh/brew-upgrade-helper.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+    MARKER=$(mktemp "${TMPDIR:-/tmp}/term-mesh-brew-helper.XXXXXX")
+    TERMMESH_BREW_HELPER_LOCKED=1 TERMMESH_BREW_HELPER_MARKER="$MARKER" \
+        /usr/bin/lockf -k -s -t 0 "$LOCK_FILE" /bin/bash "$0" "$@" 2>>"$LOG"
+    RC=$?
+    STARTED=$(cat "$MARKER" 2>/dev/null || true)
+    rm -f "$MARKER"
+    if [[ -n "$STARTED" ]]; then
+        exit "$RC"
+    fi
+    if [[ $RC -eq 75 ]]; then
+        log "another helper holds $LOCK_FILE; exiting without touching the install"
+        exit 0
+    fi
+    # No lock means no way to keep a second helper out, so this one must not
+    # touch the install either. The app has already quit, so it still waits
+    # for the caller and relaunches the build that is there.
+    log "ERROR: cannot lock $LOCK_FILE (lockf exit=$RC); skipping the upgrade"
+    SKIP_UPGRADE=1
+else
+    [[ -n "${TERMMESH_BREW_HELPER_MARKER:-}" ]] && echo started >"$TERMMESH_BREW_HELPER_MARKER"
+fi
+
 log "=================================================="
 log "brew-upgrade-helper start: cask=$CASK app=$APP brew=$BREW pid=$$ caller=$CALLER_PID"
 
@@ -72,38 +106,40 @@ sleep 1
 # newest version. A fresh `brew update` lets the single upgrade below target the
 # true latest cask version. Failure is non-fatal — we still try the upgrade
 # against whatever tap state exists.
-log "running: $BREW update (refresh tap so upgrade targets the true latest)"
-# Homebrew forces colour whenever HOMEBREW_COLOR is set, even to 0, and this
-# script inherits the app's environment; drop it and ask for no colour.
-unset HOMEBREW_COLOR
-HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-    "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
+if [[ -n "${SKIP_UPGRADE:-}" ]]; then
+    RC=1
+else
+    log "running: $BREW update (refresh tap so upgrade targets the true latest)"
+    # Homebrew forces colour whenever HOMEBREW_COLOR is set, even to 0, and this
+    # script inherits the app's environment; drop it and ask for no colour.
+    unset HOMEBREW_COLOR
+    HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+        "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
 
-log "running: $BREW upgrade --cask --force $CASK"
-HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-    "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
-RC=$?
-log "brew upgrade exit=$RC"
-
-if [[ $RC -ne 0 ]]; then
-    log "ERROR: brew upgrade failed; relaunching old build at $APP"
+    log "running: $BREW upgrade --cask --force $CASK"
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+        "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
+    RC=$?
 fi
 
-if [[ -d "$APP" ]]; then
+if [[ -n "${SKIP_UPGRADE:-}" ]]; then
+    log "upgrade skipped; relaunching the installed build at $APP"
+else
+    log "brew upgrade exit=$RC"
+    if [[ $RC -ne 0 ]]; then
+        log "ERROR: brew upgrade failed; relaunching old build at $APP"
+    fi
+fi
+
+# A directory alone is not an app: a failed upgrade can leave an empty
+# /Applications/term-mesh.app behind. Relaunch only a complete bundle, and by
+# path. Asking for the app by name lets Launch Services pick any other copy
+# with that name, such as an old Xcode build.
+if [[ -f "$APP/Contents/Info.plist" ]]; then
     log "relaunching $APP"
     /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
-    # Belt-and-suspenders: explicitly activate so the relaunched window
-    # comes to foreground even if another app currently has focus.
-    # Pass the bundle name as an osascript argv item so embedded quotes/special
-    # characters in the path can't break out of the AppleScript string.
-    APP_BASENAME=$(basename "$APP" .app)
-    /usr/bin/osascript \
-        -e 'on run argv' \
-        -e 'tell application (item 1 of argv) to activate' \
-        -e 'end run' \
-        -- "$APP_BASENAME" >>"$LOG" 2>&1 || log "WARN: osascript activate failed"
 else
-    log "WARN: app path not found: $APP — skipping relaunch"
+    log "ERROR: no app bundle at $APP — skipping relaunch; reinstall with: $BREW install --cask --force $CASK"
 fi
 
 log "brew-upgrade-helper done"
