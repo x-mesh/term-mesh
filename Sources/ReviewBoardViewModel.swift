@@ -26,6 +26,12 @@ struct ReviewBoardActions {
     )
 }
 
+struct BoardTerminalPane: Equatable {
+    let panelID: UUID
+    let title: String
+    let workspaceTitle: String
+}
+
 @MainActor
 final class ReviewBoardViewModel: ObservableObject {
     @Published private(set) var snapshot: ReviewBoardSnapshot
@@ -70,6 +76,7 @@ final class ReviewBoardViewModel: ObservableObject {
     private var snapshotProvider: @MainActor () -> ReviewBoardSnapshot
     private var activeTeamProvider: @MainActor () -> String? = { nil }
     private var remoteContextProvider: @MainActor () -> RemoteLiveProject.BoardContext? = { nil }
+    private var terminalPaneProvider: @MainActor (ReviewBoardProjectScope) -> [BoardTerminalPane] = { _ in [] }
     /// Where the auto pilot policy is read and written. Injected so a test can
     /// exercise the toggle without arming unattended merging for whoever is
     /// running the tests.
@@ -1003,6 +1010,12 @@ final class ReviewBoardViewModel: ObservableObject {
         refreshDelegationPanel()
     }
 
+    func setTerminalPaneProvider(
+        _ provider: @escaping @MainActor (ReviewBoardProjectScope) -> [BoardTerminalPane]
+    ) {
+        terminalPaneProvider = provider
+    }
+
     func setActiveTeam(_ teamName: String?) {
         guard activeTeamName != teamName else { return }
         activeTeamName = teamName
@@ -1594,13 +1607,14 @@ final class ReviewBoardViewModel: ObservableObject {
         return (agent.workspaceId, panelID)
     }
 
-    /// Background jobs of every agent in the teams the board is scoped to.
+    /// Background jobs of every agent in the teams the board is scoped to,
+    /// then of each Claude session running in a plain terminal pane in scope.
     func backgroundBoard() -> BackgroundTasksBoard {
         let orchestrator = TeamOrchestrator.shared
         let teamNames = projectScope == .allProjects
             ? orchestrator.teams.keys.sorted()
             : [scopeTeamName].compactMap { $0 }
-        let agents = teamNames.flatMap { teamName in
+        let teamAgents = teamNames.flatMap { teamName in
             (orchestrator.teams[teamName]?.agents ?? []).map { agent in
                 let session = orchestrator.nativeAgentSession(
                     teamName: teamName, agentName: agent.name, agentInstanceId: agent.agentInstanceId
@@ -1609,22 +1623,43 @@ final class ReviewBoardViewModel: ObservableObject {
                     agentName: agent.name, agentInstanceId: agent.agentInstanceId,
                     teamName: teamName, isRemote: session?.isRemoteSession ?? false,
                     tasks: session?.backgroundTasks
+                        ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:))
                 )
             }
         }
-        return BackgroundTasksBoard(agents: agents)
+        let agentPanels = Set(orchestrator.teams.values.flatMap { $0.agents.compactMap(\.panelId) })
+        let paneAgents = Self.terminalPaneAgents(
+            terminalPaneProvider(projectScope), excluding: agentPanels,
+            tasks: PaneBackgroundTaskStore.shared.tasks(forPanel:)
+        )
+        return BackgroundTasksBoard(agents: teamAgents + paneAgents)
     }
 
-    /// nil when the assignee is ambiguous or has no native session to report.
+    /// A pane joins the board once a Claude session in it has been read; a
+    /// team agent's pane is already listed under its team.
+    static func terminalPaneAgents(
+        _ panes: [BoardTerminalPane], excluding agentPanels: Set<UUID>,
+        tasks: (UUID) -> [AgentBackgroundTask]?
+    ) -> [BackgroundTasksBoard.AgentInput] {
+        panes.compactMap { pane in
+            guard !agentPanels.contains(pane.panelID), let tasks = tasks(pane.panelID) else { return nil }
+            return BackgroundTasksBoard.AgentInput(
+                agentName: pane.title, agentInstanceId: "pane:\(pane.panelID.uuidString)",
+                teamName: pane.workspaceTitle, isRemote: false, tasks: tasks
+            )
+        }
+    }
+
+    /// nil when the assignee is ambiguous or nothing reports its jobs.
     func backgroundCounts(for task: ReviewBoardTask) -> (running: Int, failed: Int)? {
         guard let assignee = task.assignee,
               let team = TeamOrchestrator.shared.teams[task.teamName] else { return nil }
         let matches = team.agents.filter { $0.name == assignee }
-        guard matches.count == 1, let agent = matches.first,
-              let session = TeamOrchestrator.shared.nativeAgentSession(
-                  teamName: task.teamName, agentName: agent.name, agentInstanceId: agent.agentInstanceId
-              ) else { return nil }
-        return BackgroundTasksBoard.counts(of: session.backgroundTasks)
+        guard matches.count == 1, let agent = matches.first else { return nil }
+        let tasks = TeamOrchestrator.shared.nativeAgentSession(
+            teamName: task.teamName, agentName: agent.name, agentInstanceId: agent.agentInstanceId
+        )?.backgroundTasks ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:))
+        return tasks.map(BackgroundTasksBoard.counts(of:))
     }
 
     /// Go to the work. The board is an index of what is happening; the pane is

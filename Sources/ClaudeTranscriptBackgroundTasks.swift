@@ -1,0 +1,386 @@
+import Foundation
+import Observation
+
+/// The background jobs of a Claude session running in a terminal pane, read
+/// from its transcript. A native agent reports the same jobs through its
+/// stream; a pane's TUI draws them only to the screen, so the transcript is
+/// the one structured record left.
+struct ClaudeTranscriptBackgroundTracker {
+    static let maxRememberedLaunches = 64
+
+    private(set) var ledger = AgentBackgroundTaskLedger()
+    /// Bash calls seen but not yet answered, by tool_use id, so the row can
+    /// carry the description Claude gave the call. A call that was not asked
+    /// to run in the background can still end up there when it outlasts its
+    /// timeout, so every Bash call is remembered.
+    private var launches: [(id: String, description: String)] = []
+
+    var tasks: [AgentBackgroundTask] { ledger.tasks }
+
+    /// Quoted text — an assistant reply, a queued prompt, a request blob —
+    /// repeats task ids and notification markup, so a line counts only when
+    /// its top-level shape says it is the event itself.
+    mutating func ingest(line: Data, now fallback: Date) {
+        guard Self.mayCarryEvent(line),
+              let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              object["isSidechain"] as? Bool != true else { return }
+        let now = (object["timestamp"] as? String).flatMap(Self.parseTimestamp) ?? fallback
+        switch object["type"] as? String {
+        case "assistant":
+            rememberLaunches(in: object)
+        case "user":
+            if let result = object["toolUseResult"] as? [String: Any] {
+                applyLaunchResult(result, message: object["message"] as? [String: Any], now: now)
+            } else if (object["origin"] as? [String: Any])?["kind"] as? String == "task-notification",
+                      let event = Self.notificationEvent(from: object["message"] as? [String: Any]) {
+                ledger.apply(system: event, now: now)
+            }
+        default:
+            return
+        }
+    }
+
+    mutating func agentExited(now: Date) {
+        ledger.agentExited(now: now)
+    }
+
+    /// A new session in the same pane: what the old one left running is no
+    /// longer reported by anyone.
+    mutating func sessionReplaced(now: Date) {
+        ledger.abandonRunning(now: now)
+        launches.removeAll()
+    }
+
+    /// A resumed transcript carries the jobs of the process that wrote it
+    /// before; any it left without a notification is not running now.
+    mutating func abandonRunning(startedBefore cutoff: Date, now: Date) {
+        ledger.abandonRunning(startedBefore: cutoff, now: now)
+    }
+
+    static func parseTimestamp(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: text)
+    }
+
+    private static let markers = ["\"Bash\"", "run_in_background", "backgroundTaskId", "isAsync", "task-notification"]
+        .map { Data($0.utf8) }
+
+    private static func mayCarryEvent(_ line: Data) -> Bool {
+        markers.contains { line.range(of: $0) != nil }
+    }
+
+    private mutating func rememberLaunches(in object: [String: Any]) {
+        let content = (object["message"] as? [String: Any])?["content"] as? [Any] ?? []
+        for case let block as [String: Any] in content where block["type"] as? String == "tool_use" {
+            guard let id = block["id"] as? String,
+                  let input = block["input"] as? [String: Any],
+                  block["name"] as? String == "Bash" || input["run_in_background"] as? Bool == true else { continue }
+            let description = (input["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? input["command"] as? String ?? ""
+            launches.removeAll { $0.id == id }
+            launches.append((id, description))
+        }
+        if launches.count > Self.maxRememberedLaunches {
+            launches.removeFirst(launches.count - Self.maxRememberedLaunches)
+        }
+    }
+
+    private mutating func applyLaunchResult(_ result: [String: Any], message: [String: Any]?, now: Date) {
+        if result["isAsync"] as? Bool == true, let agentID = result["agentId"] as? String, !agentID.isEmpty {
+            var started: [String: Any] = [
+                "subtype": "task_started", "task_id": agentID, "task_type": "local_agent", "is_backgrounded": true,
+            ]
+            started["description"] = result["description"] as? String
+            ledger.apply(system: started, now: now)
+            return
+        }
+        guard let taskID = result["backgroundTaskId"] as? String, !taskID.isEmpty else { return }
+        let toolUseID = ((message?["content"] as? [Any])?.first as? [String: Any])?["tool_use_id"] as? String
+        var started: [String: Any] = [
+            "subtype": "task_started", "task_id": taskID, "task_type": "local_bash", "is_backgrounded": true,
+        ]
+        if let toolUseID, let index = launches.firstIndex(where: { $0.id == toolUseID }) {
+            started["description"] = launches[index].description
+            launches.remove(at: index)
+        }
+        ledger.apply(system: started, now: now)
+        ledger.apply(toolUseResult: result)
+    }
+
+    /// Claude delivers a finished job to the model as a user turn of tagged
+    /// text; the ledger reads the stream's `task_notification` instead.
+    static func notificationEvent(from message: [String: Any]?) -> [String: Any]? {
+        let text: String
+        if let string = message?["content"] as? String {
+            text = string
+        } else if let blocks = message?["content"] as? [Any] {
+            text = blocks.compactMap { ($0 as? [String: Any])?["text"] as? String }.joined(separator: "\n")
+        } else {
+            return nil
+        }
+        guard let taskID = tag("task-id", in: text) else { return nil }
+        var event: [String: Any] = ["subtype": "task_notification", "task_id": taskID]
+        event["status"] = tag("status", in: text).map { $0 == "killed" ? "stopped" : $0 }
+        event["summary"] = tag("summary", in: text)
+        event["output_file"] = tag("output-file", in: text)
+        return event
+    }
+
+    private static func tag(_ name: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(name)>"),
+              let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+        let value = text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+}
+
+/// What the Review Board shows for panes outside any team, keyed by pane.
+@Observable @MainActor
+final class PaneBackgroundTaskStore {
+    static let shared = PaneBackgroundTaskStore()
+
+    /// A key exists once a Claude session in that pane has been read, so an
+    /// empty list means "reported, nothing in the background".
+    private(set) var tasksByPanel: [UUID: [AgentBackgroundTask]] = [:]
+
+    func update(panelID: UUID, tasks: [AgentBackgroundTask]) {
+        guard tasksByPanel[panelID] != tasks else { return }
+        tasksByPanel[panelID] = tasks
+    }
+
+    func tasks(forPanel panelID: UUID) -> [AgentBackgroundTask]? {
+        tasksByPanel[panelID]
+    }
+}
+
+/// A live interactive Claude session and the pane it runs in.
+struct ClaudePaneSession: Equatable {
+    let surfaceID: UUID
+    let pid: pid_t
+    let sessionID: String
+    let startedAt: Date
+    let transcriptPath: String
+}
+
+/// Finds Claude sessions from the files Claude keeps for each live process,
+/// so a `claude` typed by hand counts even though it skips term-mesh's
+/// wrapper and its hooks: `~/.claude/sessions/<pid>.json` names the session,
+/// and the process's own environment names the pane it was started in.
+final class ClaudePaneSessionDiscovery {
+    /// A pid file whose process started this long after the file's own start
+    /// belongs to a recycled pid.
+    static let pidReuseSlack: TimeInterval = 5
+
+    private struct SessionFile: Decodable {
+        let pid: Int32
+        let sessionId: String
+        let startedAt: Double
+        let kind: String?
+    }
+
+    private let claudeHome: URL
+    private var surfaceByProcess: [String: UUID?] = [:]
+    private var transcriptBySession: [String: String] = [:]
+
+    init(claudeHome: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")) {
+        self.claudeHome = claudeHome
+    }
+
+    /// One session per pane: the newest, should two claim the same one.
+    func liveSessions(
+        isAlive: (pid_t) -> Bool = ClaudePaneSessionDiscovery.isAlive,
+        startTime: (pid_t) -> Date? = ClaudePaneSessionDiscovery.startTime,
+        surface: (pid_t) -> UUID? = ClaudePaneSessionDiscovery.surface
+    ) -> [ClaudePaneSession] {
+        let directory = claudeHome.appendingPathComponent("sessions", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var newest: [UUID: ClaudePaneSession] = [:]
+        var seenProcesses = Set<String>()
+        for name in names where name.hasSuffix(".json") {
+            guard let data = FileManager.default.contents(atPath: directory.appendingPathComponent(name).path),
+                  let file = try? JSONDecoder().decode(SessionFile.self, from: data),
+                  file.kind == nil || file.kind == "interactive",
+                  file.pid > 0, isAlive(file.pid) else { continue }
+            let startedAt = Date(timeIntervalSince1970: file.startedAt / 1000)
+            if let started = startTime(file.pid),
+               started.timeIntervalSince(startedAt) > Self.pidReuseSlack { continue }
+            let processKey = "\(file.pid)@\(file.startedAt)"
+            seenProcesses.insert(processKey)
+            let surfaceID: UUID?
+            if let cached = surfaceByProcess[processKey] {
+                surfaceID = cached
+            } else {
+                surfaceID = surface(file.pid)
+                surfaceByProcess[processKey] = surfaceID
+            }
+            guard let surfaceID, let transcript = transcriptPath(for: file.sessionId) else { continue }
+            let session = ClaudePaneSession(
+                surfaceID: surfaceID, pid: file.pid, sessionID: file.sessionId,
+                startedAt: startedAt, transcriptPath: transcript
+            )
+            if let current = newest[surfaceID], current.startedAt >= startedAt { continue }
+            newest[surfaceID] = session
+        }
+        surfaceByProcess = surfaceByProcess.filter { seenProcesses.contains($0.key) }
+        return Array(newest.values)
+    }
+
+    /// The transcript lives under a directory named after the project, which
+    /// is not always the session's cwd, so it is found by session id.
+    private func transcriptPath(for sessionID: String) -> String? {
+        if let cached = transcriptBySession[sessionID] { return cached }
+        let projects = claudeHome.appendingPathComponent("projects", isDirectory: true)
+        let fileName = "\(sessionID).jsonl"
+        for project in (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? [] {
+            let candidate = projects.appendingPathComponent(project).appendingPathComponent(fileName).path
+            if FileManager.default.fileExists(atPath: candidate) {
+                transcriptBySession[sessionID] = candidate
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    static func isAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    static func startTime(_ pid: pid_t) -> Date? {
+        TerminalController.processStartTime(of: pid).map { Date(timeIntervalSince1970: Double($0) / 1_000_000) }
+    }
+
+    static func surface(_ pid: pid_t) -> UUID? {
+        guard let environment = CodexLeaderThreadLocator.processImage(pid: pid)?.environment else { return nil }
+        let raw = environment["TERMMESH_SURFACE_ID"] ?? environment["CMUX_SURFACE_ID"]
+        return raw.flatMap(UUID.init(uuidString:))
+    }
+}
+
+/// Tails the transcript of every Claude session found in a terminal pane and
+/// folds it into `PaneBackgroundTaskStore`.
+final class ClaudeTranscriptBackgroundWatcher {
+    static let shared = ClaudeTranscriptBackgroundWatcher(sessions: {
+        let discovery = ClaudePaneSessionDiscovery()
+        return { discovery.liveSessions() }
+    }())
+
+    /// A resumed session can bring a long transcript; its newest part holds
+    /// any job still running.
+    static let initialReadLimit: UInt64 = 16 << 20
+    static let maxReadPerTick = 4 << 20
+    static let pollInterval: DispatchTimeInterval = .seconds(2)
+    /// Claude rewrites its session file in place, so one unreadable poll is
+    /// not an exit.
+    static let missesBeforeExit = 2
+
+    private struct Tail {
+        var session: ClaudePaneSession
+        var offset: UInt64?
+        var pending = Data()
+        var tracker: ClaudeTranscriptBackgroundTracker
+        var misses = 0
+        var ended = false
+        var published: [AgentBackgroundTask]?
+    }
+
+    private let sessions: () -> [ClaudePaneSession]
+    private let queue = DispatchQueue(label: "term-mesh.claude-transcript-background", qos: .utility)
+    private var timer: DispatchSourceTimer?
+    private var tails: [UUID: Tail] = [:]
+    private let publish: @Sendable (UUID, [AgentBackgroundTask]) -> Void
+
+    init(sessions: @escaping () -> [ClaudePaneSession],
+         publish: @escaping @Sendable (UUID, [AgentBackgroundTask]) -> Void = { panelID, tasks in
+             DispatchQueue.main.async {
+                 MainActor.assumeIsolated {
+                     PaneBackgroundTaskStore.shared.update(panelID: panelID, tasks: tasks)
+                 }
+             }
+         }) {
+        self.sessions = sessions
+        self.publish = publish
+    }
+
+    func startIfNeeded() {
+        queue.async { [self] in
+            guard timer == nil else { return }
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.schedule(deadline: .now(), repeating: Self.pollInterval, leeway: .milliseconds(500))
+            source.setEventHandler { [weak self] in self?.tick(now: Date()) }
+            timer = source
+            source.resume()
+        }
+    }
+
+    /// Runs on `queue`, or directly from a test.
+    func tick(now: Date) {
+        var seen = Set<UUID>()
+        for session in sessions() {
+            seen.insert(session.surfaceID)
+            var tail: Tail
+            if let existing = tails[session.surfaceID] {
+                tail = existing
+                if existing.session.sessionID != session.sessionID || existing.session.pid != session.pid
+                    || existing.ended {
+                    tail.tracker.sessionReplaced(now: now)
+                    tail = Tail(session: session, tracker: tail.tracker)
+                }
+            } else {
+                tail = Tail(session: session, tracker: ClaudeTranscriptBackgroundTracker())
+            }
+            tail.misses = 0
+            read(&tail, now: now)
+            tail.tracker.abandonRunning(startedBefore: session.startedAt, now: now)
+            tails[session.surfaceID] = tail
+        }
+        for (surface, var tail) in tails where !seen.contains(surface) && !tail.ended {
+            tail.misses += 1
+            if tail.misses >= Self.missesBeforeExit {
+                tail.tracker.agentExited(now: now)
+                tail.ended = true
+            }
+            tails[surface] = tail
+        }
+        for (surface, var tail) in tails where tail.published != tail.tracker.tasks {
+            tail.published = tail.tracker.tasks
+            tails[surface] = tail
+            publish(surface, tail.tracker.tasks)
+        }
+    }
+
+    private func read(_ tail: inout Tail, now: Date) {
+        guard let handle = FileHandle(forReadingAtPath: tail.session.transcriptPath) else { return }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return }
+        var dropFirstLine = false
+        if tail.offset == nil {
+            dropFirstLine = size > Self.initialReadLimit
+            tail.offset = dropFirstLine ? size - Self.initialReadLimit : 0
+        }
+        guard var offset = tail.offset else { return }
+        if size < offset {
+            offset = 0
+            tail.pending.removeAll()
+        }
+        guard size > offset,
+              (try? handle.seek(toOffset: offset)) != nil,
+              let chunk = try? handle.read(upToCount: Self.maxReadPerTick), !chunk.isEmpty else {
+            tail.offset = offset
+            return
+        }
+        tail.offset = offset + UInt64(chunk.count)
+        var buffer = tail.pending + chunk
+        if dropFirstLine, let newline = buffer.firstIndex(of: 0x0A) {
+            buffer.removeSubrange(buffer.startIndex...newline)
+        }
+        var lineStart = buffer.startIndex
+        while let newline = buffer[lineStart...].firstIndex(of: 0x0A) {
+            tail.tracker.ingest(line: Data(buffer[lineStart..<newline]), now: now)
+            lineStart = buffer.index(after: newline)
+        }
+        tail.pending = Data(buffer[lineStart...])
+    }
+}

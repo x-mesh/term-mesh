@@ -98,6 +98,14 @@ struct AgentBackgroundTaskLedger: Equatable, Sendable {
         settle()
     }
 
+    mutating func abandonRunning(startedBefore cutoff: Date = .distantFuture, now: Date) {
+        for index in tasks.indices where tasks[index].isRunning && tasks[index].startedAt < cutoff {
+            tasks[index].status = .lost
+            tasks[index].endedAt = now
+        }
+        settle()
+    }
+
     private mutating func applyListing(_ listed: [Any], now: Date) {
         var listedIDs = Set<String>()
         for case let entry as [String: Any] in listed {
