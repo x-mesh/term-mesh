@@ -92,7 +92,9 @@ public struct PeerAttachOutcome: Sendable, Equatable {
 /// we don't model yet (WorkspaceUpdate.splitChanged, DataAck, Pong, etc.)
 /// so callers don't have to handle every oneof variant.
 public enum PeerIncomingMessage: Sendable {
-    case ptyData(surfaceID: Data, byteSeq: UInt64, payload: Data)
+    /// `ptyCols`/`ptyRows` are the host PTY grid these bytes were drawn
+    /// for, or 0 when the host does not report it (see `PtyData.pty_cols`).
+    case ptyData(surfaceID: Data, byteSeq: UInt64, payload: Data, ptyCols: UInt32, ptyRows: UInt32)
     /// Terminal status for one surface process, delivered after its final
     /// `PtyData`. Gated behind client capability `surface.exit.v1`.
     case surfaceExited(surfaceID: Data, exitCode: Int32, signal: Int32, reason: String)
@@ -100,7 +102,7 @@ public enum PeerIncomingMessage: Sendable {
     /// rendered current screen as ANSI, consistent with `byteSeq`. The
     /// consumer must reset its wire-gap baseline to `byteSeq` — snapshot
     /// bytes are synthetic and sit outside the PtyData byte_seq space.
-    case gridSnapshot(surfaceID: Data, byteSeq: UInt64, altScreen: Bool, ansi: Data)
+    case gridSnapshot(surfaceID: Data, byteSeq: UInt64, altScreen: Bool, ansi: Data, cols: UInt32, rows: UInt32)
     /// One rendered scrollback window (tmux copy-mode model): a full-screen
     /// replacement render at `offsetRows` above the live bottom. `atTop`
     /// means the host has nothing older; offset 0 is the live screen itself
@@ -1508,7 +1510,13 @@ public actor PeerSession {
             pongSeenSinceLastTick = true
             return .other
         case .ptyData(let p):
-            return .ptyData(surfaceID: p.surfaceID, byteSeq: p.byteSeq, payload: p.payload)
+            return .ptyData(
+                surfaceID: p.surfaceID,
+                byteSeq: p.byteSeq,
+                payload: p.payload,
+                ptyCols: p.ptyCols,
+                ptyRows: p.ptyRows
+            )
         case .surfaceExited(let exited):
             return .surfaceExited(
                 surfaceID: exited.surfaceID,
@@ -1521,7 +1529,9 @@ public actor PeerSession {
                 surfaceID: g.surfaceID,
                 byteSeq: g.byteSeq,
                 altScreen: g.altScreen,
-                ansi: g.ansi
+                ansi: g.ansi,
+                cols: g.cols,
+                rows: g.rows
             )
         case .scrollbackChunk(let c):
             return .scrollbackChunk(

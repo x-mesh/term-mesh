@@ -274,7 +274,7 @@ final class UnixSocketTransportTests: XCTestCase {
             while Date() < hardDeadline {
                 let msg = try await session.receiveNextMessage()
                 switch msg {
-                case .ptyData(_, _, let payload):
+                case .ptyData(_, _, let payload, _, _):
                     aggregated.append(payload)
                     if aggregated.range(of: Data("MARKER-C3C".utf8)) != nil {
                         return true

@@ -494,7 +494,7 @@ final class PeerSessionEnsureTests: XCTestCase {
 
         _ = try await request.value
         let incoming = try await session.receiveNextMessage()
-        guard case .ptyData(let surfaceID, let byteSeq, let payload) = incoming else {
+        guard case .ptyData(let surfaceID, let byteSeq, let payload, _, _) = incoming else {
             XCTFail("PTY frame must remain available; ensure response must not surface as .other")
             return
         }
