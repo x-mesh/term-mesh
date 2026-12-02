@@ -55,6 +55,11 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
     var handlers: DragSessionSourceView?
 
     private static let dragThreshold: CGFloat = 4
+    /// The source that owns the current press. Sources can nest (a row inside a
+    /// draggable card): every one of them sees the press through its monitor,
+    /// and only the smallest one under the pointer may start the drag.
+    private static weak var pressOwner: DragSessionSourceNSView?
+    private static var pressEventNumber: Int?
     private var monitor: Any?
     private var pressLocation: NSPoint?
     private var sessionActive = false
@@ -87,9 +92,20 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
         switch event.type {
         case .leftMouseDown:
             let local = convert(event.locationInWindow, from: nil)
-            pressLocation = (bounds.contains(local) && !isHiddenOrHasHiddenAncestor) ? event.locationInWindow : nil
+            guard bounds.contains(local), !isHiddenOrHasHiddenAncestor else {
+                pressLocation = nil
+                return
+            }
+            pressLocation = event.locationInWindow
+            let area = bounds.width * bounds.height
+            if Self.pressEventNumber != event.eventNumber
+                || Self.pressOwner == nil
+                || area < (Self.pressOwner.map { $0.bounds.width * $0.bounds.height } ?? .infinity) {
+                Self.pressOwner = self
+                Self.pressEventNumber = event.eventNumber
+            }
         case .leftMouseDragged:
-            guard let start = pressLocation, !sessionActive else { return }
+            guard let start = pressLocation, !sessionActive, Self.pressOwner === self else { return }
             let dx = event.locationInWindow.x - start.x
             let dy = event.locationInWindow.y - start.y
             guard dx * dx + dy * dy >= Self.dragThreshold * Self.dragThreshold else { return }

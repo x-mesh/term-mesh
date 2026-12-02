@@ -816,6 +816,16 @@
         }
       }
     },
+    "Can't Move a Window's Last Workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마지막 workspace는 뺄 수 없음"
+          }
+        }
+      }
+    },
     "Can't Open in a New Window": {
       "localizations": {
         "ko": {
@@ -1747,16 +1757,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "기존 컴퓨터 연결이 끊길 수 있지만 이 Mac의 프로젝트 소유권은 유지됩니다. ID를 다시 만든 뒤 진행 중인 연결을 직접 다시 시작하세요."
-          }
-        }
-      }
-    },
-    "Move Window": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "창 이동"
           }
         }
       }

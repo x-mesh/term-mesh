@@ -4306,19 +4306,47 @@ struct RemoteWorkspaceRowView: View {
         // use. A row with nothing open is not draggable: there is no view to
         // move, and opening one belongs to the menu above, where the person
         // can say which window.
+        // Let go outside every window, the mirror moves into a new window of its
+        // own, as a local workspace row does: its host-owned layout is untouched.
         .opacity(isBeingDragged ? 0.6 : 1)
-        .onDrag {
-            guard let mirror = mirroredWorkspace else {
+        .background(
+            DragSessionSourceView(
+                pasteboardType: NSPasteboard.PasteboardType(SidebarTabDragPayload.typeIdentifier),
+                onBegin: {
+                    guard let mirror = mirroredWorkspace else {
 #if DEBUG
-                dlog("sidebar.onDrag.peer.skip reason=noMirror host=\(host.displayName)")
+                        dlog("sidebar.drag.peer.skip reason=noMirror host=\(host.displayName)")
 #endif
-                return NSItemProvider()
-            }
+                        return nil
+                    }
 #if DEBUG
-            dlog("sidebar.onDrag.peer tab=\(mirror.id.uuidString.prefix(5)) host=\(host.displayName)")
+                    dlog("sidebar.drag.peer tab=\(mirror.id.uuidString.prefix(5)) host=\(host.displayName)")
 #endif
-            return SidebarTabDragPayload.provider(for: mirror.id)
-        }
+                    return SidebarTabDragPayload.payload(for: mirror.id)
+                },
+                dragImage: { mirroredWorkspace?.dragPreviewImage() },
+                outsideDragImage: {
+                    guard let mirror = mirroredWorkspace else { return nil }
+                    let workspaceCount = AppDelegate.shared?.tabManagerFor(tabId: mirror.id)?.tabs.count ?? 1
+                    return mirror.dragPreviewImage(
+                        badge: TabTearOffPolicy.dragBadge(for: workspaceCount > 1 ? .moveWorkspace : .noop)
+                    )
+                },
+                onEnd: { point, operation in
+                    SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
+                    guard operation.isEmpty,
+                          let mirror = mirroredWorkspace,
+                          let app = AppDelegate.shared,
+                          app.isOutsideAllAppWindows(point) else { return }
+                    let result = app.tearOffWorkspace(workspaceId: mirror.id, dropPoint: point)
+#if DEBUG
+                    dlog("sidebar.tearOff.peer tab=\(mirror.id.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
+#else
+                    _ = result
+#endif
+                }
+            )
+        )
         .contextMenu {
             // Live mirror (Phase 2B): host-authoritative layout sync —
             // splits/closes follow the host and local actions forward.

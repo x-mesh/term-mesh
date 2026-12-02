@@ -34,7 +34,7 @@ final class TabTearOffPolicyTests: XCTestCase {
     }
 
     func testOnlySurfaceOfOnlyWorkspaceIsNoop() {
-        XCTAssertEqual(decide(surfaces: 1, workspaces: 1), .moveWindow)
+        XCTAssertEqual(decide(surfaces: 1, workspaces: 1), .noop)
     }
 
     func testOnlySurfaceWithOtherWorkspacesMovesTheWorkspace() {
@@ -92,13 +92,13 @@ final class TabTearOffPolicyTests: XCTestCase {
     }
 
     func testDragBadgeSaysWhatADropOutsideWillDo() {
-        XCTAssertEqual(TabTearOffPolicy.dragBadge(for: .moveWindow).systemImage, "macwindow")
+        XCTAssertEqual(TabTearOffPolicy.dragBadge(for: .noop).systemImage, "nosign")
         XCTAssertEqual(TabTearOffPolicy.dragBadge(for: .refuse(reason: "x")).systemImage, "nosign")
         for decision in [TabTearOffDecision.copyViewer, .moveWorkspace, .moveSurface] {
             XCTAssertEqual(TabTearOffPolicy.dragBadge(for: decision).systemImage, "macwindow.badge.plus")
         }
         XCTAssertNotEqual(
-            TabTearOffPolicy.dragBadge(for: .moveWindow).text,
+            TabTearOffPolicy.dragBadge(for: .noop).text,
             TabTearOffPolicy.dragBadge(for: .moveSurface).text
         )
     }

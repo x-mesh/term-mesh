@@ -4,8 +4,8 @@ import Foundation
 
 enum TabTearOffDecision: Equatable {
     case refuse(reason: String)
-    /// The only surface of the only workspace: the window itself moves to the drop point.
-    case moveWindow
+    /// The only surface of the only workspace: every window keeps one, so nothing moves.
+    case noop
     case copyViewer
     case moveWorkspace
     case moveSurface
@@ -25,7 +25,7 @@ enum TabTearOffPolicy {
             return .copyViewer
         }
         if surfaceCountInWorkspace <= 1 {
-            return workspaceCountInWindow <= 1 ? .moveWindow : .moveWorkspace
+            return workspaceCountInWindow <= 1 ? .noop : .moveWorkspace
         }
         return .moveSurface
     }
@@ -43,8 +43,8 @@ enum TabTearOffPolicy {
         switch decision {
         case .refuse:
             return TabTearOffBadge(text: LanguageSettings.localized("Can't Open in a New Window"), systemImage: "nosign")
-        case .moveWindow:
-            return TabTearOffBadge(text: LanguageSettings.localized("Move Window"), systemImage: "macwindow")
+        case .noop:
+            return TabTearOffBadge(text: LanguageSettings.localized("Can't Move a Window's Last Workspace"), systemImage: "nosign")
         case .copyViewer, .moveWorkspace, .moveSurface:
             return TabTearOffBadge(text: LanguageSettings.localized("Open in New Window"), systemImage: "macwindow.badge.plus")
         }
@@ -69,7 +69,6 @@ struct TabTearOffResult: Equatable {
     enum Outcome: String {
         case refused
         case noop
-        case movedWindow = "moved_window"
         case movedSurface = "moved_surface"
         case movedWorkspace = "moved_workspace"
         case viewerCopyStarted = "viewer_copy_started"
@@ -115,19 +114,15 @@ extension AppDelegate {
         return TabTearOffResult(outcome: .viewerCopyStarted)
     }
 
-    /// Moves a whole workspace (a sidebar row) into a new window. The only
-    /// workspace of a window stays, since every window keeps at least one:
-    /// the window itself moves to the drop point instead.
+    /// Moves a whole workspace (a local or remote sidebar row) into a new
+    /// window. The only workspace of a window stays: every window keeps one.
     @MainActor
     func tearOffWorkspace(workspaceId: UUID, dropPoint: NSPoint?) -> TabTearOffResult {
         guard let manager = tabManagerFor(tabId: workspaceId),
               let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
             return .refused("workspace not found")
         }
-        guard manager.tabs.count > 1 else {
-            guard let windowId = windowId(for: manager) else { return .refused("window not found") }
-            return moveWindow(windowId, to: dropPoint)
-        }
+        guard manager.tabs.count > 1 else { return TabTearOffResult(outcome: .noop) }
         return tearOffWorkspace(
             workspace,
             from: manager,
@@ -167,8 +162,8 @@ extension AppDelegate {
         switch decision {
         case .refuse(let reason):
             return .refused(reason)
-        case .moveWindow:
-            return moveWindow(source.windowId, to: dropPoint)
+        case .noop:
+            return TabTearOffResult(outcome: .noop)
         case .copyViewer:
             guard let sourceSession = (panel as? TerminalPanel)?.peerPaneSession else {
                 return .refused("relay viewer has no session")
@@ -198,21 +193,6 @@ extension AppDelegate {
                 focus: focus
             )
         }
-    }
-
-    /// Without a drop point (a socket call with no x/y) there is nowhere to move to.
-    @MainActor
-    private func moveWindow(_ windowId: UUID, to dropPoint: NSPoint?) -> TabTearOffResult {
-        guard let dropPoint else { return TabTearOffResult(outcome: .noop, windowId: windowId) }
-        guard let window = mainWindow(for: windowId),
-              let screen = NSScreen.screens.first(where: { NSMouseInRect(dropPoint, $0.frame, false) }) ?? NSScreen.main else {
-            return .refused("window not found")
-        }
-        window.setFrame(
-            TabTearOffPolicy.windowFrame(size: window.frame.size, topLeft: dropPoint, visibleFrame: screen.visibleFrame),
-            display: true
-        )
-        return TabTearOffResult(outcome: .movedWindow, windowId: windowId)
     }
 
     @MainActor

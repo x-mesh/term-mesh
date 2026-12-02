@@ -665,7 +665,7 @@ struct TabItemView: View, Equatable {
                 dragImage: { tab.dragPreviewImage() },
                 outsideDragImage: {
                     tab.dragPreviewImage(
-                        badge: TabTearOffPolicy.dragBadge(for: tabManager.tabs.count > 1 ? .moveWorkspace : .moveWindow)
+                        badge: TabTearOffPolicy.dragBadge(for: tabManager.tabs.count > 1 ? .moveWorkspace : .noop)
                     )
                 },
                 onEnd: { point, operation in
