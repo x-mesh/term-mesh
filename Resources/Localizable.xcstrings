@@ -301,6 +301,16 @@
         }
       }
     },
+    "Adds a faint light along the top of the focused pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane 위쪽 가장자리에 옅은 빛을 둡니다."
+          }
+        }
+      }
+    },
     "After current": {
       "localizations": {
         "ko": {
@@ -732,6 +742,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "블록"
+          }
+        }
+      }
+    },
+    "Bold Focused Pane Title": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 제목 굵게"
           }
         }
       }
@@ -1386,6 +1406,16 @@
         }
       }
     },
+    "Draws the focused pane's tab title in bold.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane의 제목을 굵고 밝게 표시합니다."
+          }
+        }
+      }
+    },
     "Execution level": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "실행 수준" } }
@@ -1552,6 +1582,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "리더 동기 대기 측정 안 됨"
+          }
+        }
+      }
+    },
+    "Light Focused Pane Top Edge": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane 윗면 빛"
           }
         }
       }

@@ -270,6 +270,11 @@ struct TabBarView: View {
             showsZoomIndicator: showsZoomIndicator,
             appearance: appearance,
             saturation: tabBarSaturation,
+            titleEmphasis: TabItemStyling.titleEmphasis(
+                isEnabled: appearance.emphasizesFocusedTabTitle,
+                isPaneFocused: isFocused,
+                isSelected: pane.selectedTabId == tab.id
+            ),
             controlShortcutDigit: tabControlShortcutDigit(for: index, tabCount: pane.tabs.count),
             showsControlShortcutHint: showsControlShortcutHints,
             shortcutModifierSymbol: controlKeyMonitor.shortcutModifierSymbol,

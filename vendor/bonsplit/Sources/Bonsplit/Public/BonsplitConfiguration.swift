@@ -196,6 +196,13 @@ extension BonsplitConfiguration {
             }
         }
 
+        /// Draws the focused pane's selected tab title in a heavier, opaque
+        /// weight. Off by default so existing chrome is unchanged.
+        public var emphasizesFocusedTabTitle: Bool
+
+        /// Lights the focused pane card's top edge and tab bar band.
+        public var showsFocusedTopHighlight: Bool
+
         static func clampedCardGap(_ value: CGFloat) -> CGFloat {
             // NaN fails every comparison, so min/max would hand it back unchanged.
             guard !value.isNaN else { return BonsplitCardMetrics.gap }
@@ -233,7 +240,9 @@ extension BonsplitConfiguration {
             animationDuration: Double = 0.15,
             enableAnimations: Bool = true,
             chromeColors: ChromeColors = .init(),
-            cardGap: CGFloat = BonsplitCardMetrics.gap
+            cardGap: CGFloat = BonsplitCardMetrics.gap,
+            emphasizesFocusedTabTitle: Bool = false,
+            showsFocusedTopHighlight: Bool = false
         ) {
             self.tabBarHeight = tabBarHeight
             self.tabMinWidth = tabMinWidth
@@ -247,6 +256,8 @@ extension BonsplitConfiguration {
             self.enableAnimations = enableAnimations
             self.chromeColors = chromeColors
             self.cardGap = Self.clampedCardGap(cardGap)
+            self.emphasizesFocusedTabTitle = emphasizesFocusedTabTitle
+            self.showsFocusedTopHighlight = showsFocusedTopHighlight
         }
     }
 }

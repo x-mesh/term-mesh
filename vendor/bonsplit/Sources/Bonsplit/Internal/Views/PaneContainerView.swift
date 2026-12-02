@@ -227,12 +227,37 @@ struct PaneContainerView<Content: View, EmptyContent: View>: View {
         let appearance = bonsplitController.configuration.appearance
         return cardShape
             .fill(TabBarColors.paneBackground(for: appearance))
+            .overlay(alignment: .top) {
+                if isFocused && appearance.showsFocusedTopHighlight {
+                    focusedTopHighlight(for: appearance)
+                }
+            }
             .overlay(
                 cardShape.strokeBorder(
                     TabBarColors.cardBorder(for: appearance, isFocused: isFocused),
                     lineWidth: BonsplitCardMetrics.borderWidth
                 )
             )
+    }
+
+    /// Drawn behind the tab bar, which has no fill of its own, and kept to the
+    /// tab bar's height: the terminal below is hosted above SwiftUI and would
+    /// hide anything drawn under it.
+    private func focusedTopHighlight(for appearance: BonsplitConfiguration.Appearance) -> some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color(nsColor: TabBarColors.nsColorFocusedTopHighlight(for: appearance)))
+                .frame(height: 1)
+                .padding(.horizontal, BonsplitCardMetrics.cornerRadius)
+            LinearGradient(
+                colors: [Color(nsColor: TabBarColors.nsColorFocusedTopGlow(for: appearance)), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: TabBarMetrics.barHeight - 1)
+        }
+        .padding(.top, BonsplitCardMetrics.borderWidth)
+        .allowsHitTesting(false)
     }
 
     // MARK: - Content Area with Drop Zones
