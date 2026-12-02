@@ -400,22 +400,38 @@ private struct DiagnosticsTimeline: View {
 
 private struct TopologyDiagnosticsView: View {
     @ObservedObject var model: DiagnosticsWindowModel
+    @ObservedObject private var connections = PeerConnectionsController.shared
 
-    // No outer ScrollView: the outline and the connection tables scroll on
-    // their own, and nesting them under a page scroll traps the wheel.
+    private static let pagePadding: CGFloat = 22
+
+    // One page scroll and nothing inside it scrolls vertically: the graph,
+    // the outline and the connection tables all take their content height.
+    // A nested vertical scroll would trap the wheel.
     var body: some View {
+        GeometryReader { proxy in
+            let contentWidth = max(0, proxy.size.width - Self.pagePadding * 2)
+            ScrollView(.vertical) {
+                page(contentWidth: contentWidth)
+                    .padding(Self.pagePadding)
+                    .frame(width: proxy.size.width, alignment: .topLeading)
+            }
+        }
+        .accessibilityIdentifier("diagnostics.topology")
+    }
+
+    private func page(contentWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Topology").font(.system(size: 22, weight: .semibold, design: .rounded))
             Text("Live ownership and reference relationships from the current snapshot.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
-            GeometryReader { proxy in
-                if proxy.size.width < 980 {
-                    TopologyCompactOutline(rows: model.center.topologyRows)
-                } else {
-                    TopologyGraph(rows: model.center.topologyRows, size: proxy.size)
-                }
+            let rows = model.center.topologyRows
+            if contentWidth < 980 {
+                TopologyCompactOutline(rows: rows)
+            } else {
+                let height = TopologyGraphLayout.height(for: rows)
+                TopologyGraph(rows: rows, size: CGSize(width: contentWidth, height: height))
+                    .frame(width: contentWidth, height: height)
             }
-            .frame(minHeight: 150)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Connections").font(.system(size: 14, weight: .semibold, design: .rounded))
                 Text("Relays this app opened and panes other apps attached here.")
@@ -423,15 +439,13 @@ private struct TopologyDiagnosticsView: View {
             }
             .padding(.top, 4)
             ActivityConnectionsView()
-                .frame(height: 220)
+                .frame(height: connections.contentHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
                 .onAppear { PeerConnectionsController.shared.activate() }
                 .onDisappear { PeerConnectionsController.shared.deactivate() }
                 .accessibilityIdentifier("diagnostics.topology.connections")
         }
-        .padding(22)
-        .accessibilityIdentifier("diagnostics.topology")
     }
 }
 
@@ -444,48 +458,47 @@ private struct TopologyCompactOutline: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                ForEach(rows.filter { $0.kind == .app || $0.kind == .daemon }) { row in
-                    compactRow(row, inset: 0, reservesDisclosureSpace: true)
-                }
-                ForEach(peers) { peer in
-                    let peerChildren = rows.filter { $0.parentID == peer.id }
-                    let workspaces = peerChildren.filter { $0.kind == .workspace }
-                    let peerDisclosure = peerChildren.isEmpty ? nil : binding(for: peer.id)
-                    VStack(alignment: .leading, spacing: 2) {
-                        compactRow(
-                            peer, inset: 0, showTraffic: true,
-                            disclosure: peerDisclosure, reservesDisclosureSpace: true
-                        )
-                        if peerDisclosure != nil, expanded.contains(peer.id) {
-                        if workspaces.isEmpty {
-                            ForEach(peerChildren) { child in
-                                compactRow(child, inset: 18)
-                            }
-                        } else {
-                            ForEach(workspaces) { workspace in
-                                let surfaces = rows.filter { $0.parentID == workspace.id }
-                                let workspaceDisclosure = surfaces.isEmpty ? nil : binding(for: workspace.id)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    compactRow(
-                                        workspace, inset: 18,
-                                        disclosure: workspaceDisclosure, reservesDisclosureSpace: true
-                                    )
-                                    if workspaceDisclosure != nil, expanded.contains(workspace.id) {
-                                    ForEach(surfaces) { surface in
-                                        compactRow(surface, inset: 54)
-                                    }
-                                    }
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(rows.filter { $0.kind == .app || $0.kind == .daemon }) { row in
+                compactRow(row, inset: 0, reservesDisclosureSpace: true)
+            }
+            ForEach(peers) { peer in
+                let peerChildren = rows.filter { $0.parentID == peer.id }
+                let workspaces = peerChildren.filter { $0.kind == .workspace }
+                let peerDisclosure = peerChildren.isEmpty ? nil : binding(for: peer.id)
+                VStack(alignment: .leading, spacing: 2) {
+                    compactRow(
+                        peer, inset: 0, showTraffic: true,
+                        disclosure: peerDisclosure, reservesDisclosureSpace: true
+                    )
+                    if peerDisclosure != nil, expanded.contains(peer.id) {
+                    if workspaces.isEmpty {
+                        ForEach(peerChildren) { child in
+                            compactRow(child, inset: 18)
+                        }
+                    } else {
+                        ForEach(workspaces) { workspace in
+                            let surfaces = rows.filter { $0.parentID == workspace.id }
+                            let workspaceDisclosure = surfaces.isEmpty ? nil : binding(for: workspace.id)
+                            VStack(alignment: .leading, spacing: 2) {
+                                compactRow(
+                                    workspace, inset: 18,
+                                    disclosure: workspaceDisclosure, reservesDisclosureSpace: true
+                                )
+                                if workspaceDisclosure != nil, expanded.contains(workspace.id) {
+                                ForEach(surfaces) { surface in
+                                    compactRow(surface, inset: 54)
+                                }
                                 }
                             }
                         }
-                        }
+                    }
                     }
                 }
             }
-            .padding(12)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
         .onAppear {
@@ -612,12 +625,42 @@ private struct TopologyVersionDiffersBadge: View {
     }
 }
 
+/// The graph's height comes from its tallest column, so a column of many
+/// surfaces gets room for every node instead of overlapping in the viewport.
+enum TopologyGraphLayout {
+    static let minimumHeight: CGFloat = 360
+    /// Node with title, two detail lines and the version line, plus the gap.
+    static let versionedNodePitch: CGFloat = 104
+    /// Node with title and two detail lines, plus the gap.
+    static let plainNodePitch: CGFloat = 76
+
+    static func level(of row: DiagnosticsTopologyRow) -> Int {
+        switch row.kind {
+        case .app: 0
+        case .daemon, .peer: 1
+        case .workspace: 2
+        case .surface: 3
+        }
+    }
+
+    static func height(for rows: [DiagnosticsTopologyRow]) -> CGFloat {
+        let levels = Dictionary(grouping: rows, by: level(of:))
+        let tallest = levels.values.map { nodes -> CGFloat in
+            let pitch = nodes.contains { $0.version != nil || $0.versionDiffers }
+                ? versionedNodePitch : plainNodePitch
+            // Positions divide the height into count + 1 gaps.
+            return CGFloat(nodes.count + 1) * pitch
+        }.max() ?? 0
+        return max(minimumHeight, tallest)
+    }
+}
+
 private struct TopologyGraph: View {
     let rows: [DiagnosticsTopologyRow]
     let size: CGSize
 
     private var positions: [String: CGPoint] {
-        let levels = Dictionary(grouping: rows, by: level)
+        let levels = Dictionary(grouping: rows, by: TopologyGraphLayout.level(of:))
         var result: [String: CGPoint] = [:]
         let maxLevel = max(1, levels.keys.max() ?? 1)
         for (depth, nodes) in levels {
@@ -700,15 +743,6 @@ private struct TopologyGraph: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(color(for: row.state).opacity(row.state == .problem ? 0.7 : 0.22)))
         .accessibilityIdentifier("diagnostics.topology.\(row.id)")
-    }
-
-    private func level(_ row: DiagnosticsTopologyRow) -> Int {
-        switch row.kind {
-        case .app: 0
-        case .daemon, .peer: 1
-        case .workspace: 2
-        case .surface: 3
-        }
     }
 
     private func icon(for kind: DiagnosticsTopologyKind) -> String {
