@@ -430,6 +430,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     weak var sidebarSelectionState: SidebarSelectionState?
     var workspaceObserver: NSObjectProtocol?
     var windowKeyObserver: NSObjectProtocol?
+    /// Main windows a socket command opened. Their first surface still asks for
+    /// focus after the command has returned, outside the socket policy, and
+    /// `ensureFocus` must not make the window key for that request. Cleared when
+    /// the window becomes key by any other route.
+    var socketOpenedWindowIDsAwaitingKey: Set<UUID> = []
     var shortcutMonitor: Any?
     var shortcutDefaultsObserver: NSObjectProtocol?
     private var terminalSettingsDefaultsObserver: NSObjectProtocol?
@@ -1733,6 +1738,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return mainWindowContexts[ObjectIdentifier(window)]
     }
 
+    func isSocketOpenedWindowAwaitingKey(_ window: NSWindow) -> Bool {
+        guard let windowId = contextForMainWindow(window)?.windowId else { return false }
+        return socketOpenedWindowIDsAwaitingKey.contains(windowId)
+    }
+
 #if DEBUG
     func debugManagerToken(_ manager: TabManager?) -> String {
         guard let manager else { return "nil" }
@@ -2091,6 +2101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         installFileDropOverlay(on: window, tabManager: tabManager)
         if TerminalController.shouldSuppressSocketCommandActivation() {
             window.orderFront(nil)
+            socketOpenedWindowIDsAwaitingKey.insert(windowId)
             if TerminalController.socketCommandAllowsInAppFocusMutations() {
                 setActiveMainWindow(window)
             }
