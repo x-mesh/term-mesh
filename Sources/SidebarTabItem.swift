@@ -657,16 +657,22 @@ struct TabItemView: View, Equatable {
             dropIndicator = nil
             return SidebarTabDragPayload.provider(for: tab.id)
         }
-        .onDrop(of: [SidebarTabDragPayload.typeIdentifier], delegate: SidebarTabDropDelegate(
-            targetTabId: tab.id,
-            tabManager: tabManager,
-            draggedTabId: draggedTabIdBinding,
-            selectedTabIds: selectedTabIdsBinding,
-            lastSidebarSelectionIndex: lastSidebarSelectionIndexBinding,
-            targetRowHeight: rowHeight,
-            dragAutoScrollController: dragAutoScrollController,
-            dropIndicator: dropIndicatorBinding
-        ))
+        .onDrop(
+            of: [SidebarTabDragPayload.typeIdentifier, SidebarPaneSpringLoadDropDelegate.paneDragTypeIdentifier],
+            delegate: SidebarRowDropDelegate(
+                reorder: SidebarTabDropDelegate(
+                    targetTabId: tab.id,
+                    tabManager: tabManager,
+                    draggedTabId: draggedTabIdBinding,
+                    selectedTabIds: selectedTabIdsBinding,
+                    lastSidebarSelectionIndex: lastSidebarSelectionIndexBinding,
+                    targetRowHeight: rowHeight,
+                    dragAutoScrollController: dragAutoScrollController,
+                    dropIndicator: dropIndicatorBinding
+                ),
+                springLoad: SidebarPaneSpringLoadDropDelegate(open: openForPaneDrag)
+            )
+        )
         .onTapGesture {
             updateSelection()
         }
@@ -907,6 +913,17 @@ struct TabItemView: View, Equatable {
             selectedTabIds = [tab.id]
         }
 
+        lastSidebarSelectionIndex = index
+        tabManager.selectTab(tab)
+        selection = .tabs
+    }
+
+    private func openForPaneDrag() {
+        guard tabManager.selectedTabId != tab.id else { return }
+#if DEBUG
+        dlog("sidebar.paneDrag.springLoad workspace=\(tab.id.uuidString.prefix(5))")
+#endif
+        selectedTabIds = [tab.id]
         lastSidebarSelectionIndex = index
         tabManager.selectTab(tab)
         selection = .tabs

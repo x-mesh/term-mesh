@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import AppKit
 import Bonsplit
 
@@ -1010,5 +1011,96 @@ struct SidebarWindowMoveDropDelegate: DropDelegate {
         selectedTabIds = [tabId]
         lastSidebarSelectionIndex = tabManager.tabs.firstIndex { $0.id == tabId }
         return true
+    }
+}
+
+/// Finder-style spring-loading for pane drags: holding a dragged pane over a
+/// workspace row opens that workspace, so the pane can land in its splits.
+/// The row itself never takes the pane.
+struct SidebarPaneSpringLoadDropDelegate: DropDelegate {
+    /// Bonsplit's tab-transfer type, which every pane and tab drag carries.
+    static let paneDragTypeIdentifier = "com.splittabbar.tabtransfer"
+    static let paneDragType = UTType(exportedAs: paneDragTypeIdentifier, conformingTo: .data)
+    static let delay: TimeInterval = 0.5
+
+    let open: @MainActor () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [Self.paneDragType])
+    }
+
+    func dropEntered(info: DropInfo) {
+#if DEBUG
+        dlog("sidebar.paneDrag.entered")
+#endif
+        MainActor.assumeIsolated { SidebarPaneSpringLoadTimer.shared.start(after: Self.delay, open) }
+    }
+
+    func dropExited(info: DropInfo) {
+        MainActor.assumeIsolated { SidebarPaneSpringLoadTimer.shared.cancel() }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    /// Released on the row before the timer fired: open the workspace now,
+    /// but report no drop so the pane is not consumed.
+    func performDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated {
+            SidebarPaneSpringLoadTimer.shared.cancel()
+            open()
+        }
+        return false
+    }
+}
+
+/// A workspace row takes both sidebar reorders and pane drags through one
+/// `onDrop`: a second `onDrop` on the row was never called during a pane drag.
+struct SidebarRowDropDelegate: DropDelegate {
+    let reorder: SidebarTabDropDelegate
+    let springLoad: SidebarPaneSpringLoadDropDelegate
+
+    private func isPaneDrag(_ info: DropInfo) -> Bool {
+        !info.hasItemsConforming(to: [SidebarTabDragPayload.typeIdentifier])
+            && info.hasItemsConforming(to: [SidebarPaneSpringLoadDropDelegate.paneDragType])
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isPaneDrag(info) ? springLoad.validateDrop(info: info) : reorder.validateDrop(info: info)
+    }
+
+    func dropEntered(info: DropInfo) {
+        if isPaneDrag(info) { springLoad.dropEntered(info: info) } else { reorder.dropEntered(info: info) }
+    }
+
+    func dropExited(info: DropInfo) {
+        if isPaneDrag(info) { springLoad.dropExited(info: info) } else { reorder.dropExited(info: info) }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        isPaneDrag(info) ? springLoad.dropUpdated(info: info) : reorder.dropUpdated(info: info)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isPaneDrag(info) ? springLoad.performDrop(info: info) : reorder.performDrop(info: info)
+    }
+}
+
+@MainActor
+final class SidebarPaneSpringLoadTimer {
+    static let shared = SidebarPaneSpringLoadTimer()
+    private var pending: DispatchWorkItem?
+
+    func start(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+        pending?.cancel()
+        let item = DispatchWorkItem { MainActor.assumeIsolated { action() } }
+        pending = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
     }
 }

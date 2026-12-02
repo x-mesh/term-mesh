@@ -4100,6 +4100,16 @@ struct RemoteWorkspaceRowView: View {
                     .padding(.leading, 10)
                 }
                 .padding(.vertical, 2)
+                .padding(.horizontal, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(mirrorPrimaryColor.opacity(hoveredPaneID == pane.id ? 0.14 : 0))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(mirrorPrimaryColor.opacity(hoveredPaneID == pane.id ? 0.35 : 0))
+                )
+                .padding(.horizontal, -6)
                 .contentShape(Rectangle())
                 .onHover { hovering in
                     if hovering {
