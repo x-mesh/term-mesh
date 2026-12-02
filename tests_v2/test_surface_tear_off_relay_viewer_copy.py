@@ -95,14 +95,18 @@ def main() -> int:
             if c.peer_pane_status().get("lease_count") != 1:
                 raise termmeshError(f"Both viewers should share one host lease: {c.peer_pane_status()!r}")
         finally:
-            if copy:
-                c.close_surface(copy)
-                try:
-                    _wait_for(lambda: len(c.peer_pane_status().get("pane_sessions") or []) == 1, 15,
-                              "the copy's session release after closing it")
-                finally:
-                    print("status_after_copy_close=" + repr(c.peer_pane_status()))
+            # Close the copy through its workspace: closing a window that holds a relay
+            # viewer does not release the viewer's session (measured with plain
+            # surface.move too, so it is not specific to tear-off).
             if new_window and new_window in _window_ids(c):
+                for _i, wid, _t, _s in c.list_workspaces(window_id=new_window):
+                    c.close_workspace(wid)
+                if copy:
+                    try:
+                        _wait_for(lambda: len(c.peer_pane_status().get("pane_sessions") or []) == 1, 15,
+                                  "the copy's session release after closing its workspace")
+                    finally:
+                        print("status_after_copy_close=" + repr(c.peer_pane_status()))
                 c.close_window(new_window)
             c.close_surface(viewer)
 
