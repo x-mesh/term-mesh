@@ -17,6 +17,23 @@ enum PaneGapSettings {
     }
 }
 
+/// How the focused pane stands out beyond the unfocused-pane dimming Ghostty
+/// applies. Both are off by default so existing chrome does not change.
+enum PaneFocusEmphasisSettings {
+    static let titleKey = "paneFocusedTitleBold"
+    static let topHighlightKey = "paneFocusedTopHighlight"
+    static let defaultTitle = false
+    static let defaultTopHighlight = false
+
+    static var isTitleEnabled: Bool {
+        UserDefaults.standard.object(forKey: titleKey) as? Bool ?? defaultTitle
+    }
+
+    static var isTopHighlightEnabled: Bool {
+        UserDefaults.standard.object(forKey: topHighlightKey) as? Bool ?? defaultTopHighlight
+    }
+}
+
 /// Whether pane splits and zooms slide, and whether the pane they leave in
 /// focus glows.
 ///

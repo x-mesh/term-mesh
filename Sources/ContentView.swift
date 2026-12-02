@@ -816,6 +816,9 @@ struct ContentView: View {
 
     @State private var titlebarLeadingInset: CGFloat = 12
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
+    @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+    @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
+    private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
     @AppStorage(PaneTransitionAnimationSettings.key) private var paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
     @AppStorage(PaneTransitionAnimationSettings.durationKey)
     private var paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration
@@ -2409,6 +2412,18 @@ struct ContentView: View {
             let gap = PaneGapSettings.clamped(paneCardGap)
             for workspace in tabManager.tabs {
                 workspace.applyCardGap(gap)
+            }
+        })
+
+        view = AnyView(view.onChange(of: paneFocusedTitleBold) { _ in
+            for workspace in tabManager.tabs {
+                workspace.applyFocusedTitleEmphasis(paneFocusedTitleBold)
+            }
+        })
+
+        view = AnyView(view.onChange(of: paneFocusedTopHighlight) { _ in
+            for workspace in tabManager.tabs {
+                workspace.applyFocusedTopHighlight(paneFocusedTopHighlight)
             }
         })
 

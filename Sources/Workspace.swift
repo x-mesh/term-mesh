@@ -334,7 +334,9 @@ final class Workspace: Identifiable {
             animationDuration: PaneTransitionAnimationSettings.duration,
             enableAnimations: PaneTransitionAnimationSettings.isEnabled,
             chromeColors: chromeColors,
-            cardGap: PaneGapSettings.current
+            cardGap: PaneGapSettings.current,
+            emphasizesFocusedTabTitle: PaneFocusEmphasisSettings.isTitleEnabled,
+            showsFocusedTopHighlight: PaneFocusEmphasisSettings.isTopHighlightEnabled
         )
     }
 
@@ -362,7 +364,9 @@ final class Workspace: Identifiable {
             animationDuration: PaneTransitionAnimationSettings.duration,
             enableAnimations: PaneTransitionAnimationSettings.isEnabled,
             chromeColors: chromeColors,
-            cardGap: PaneGapSettings.current
+            cardGap: PaneGapSettings.current,
+            emphasizesFocusedTabTitle: PaneFocusEmphasisSettings.isTitleEnabled,
+            showsFocusedTopHighlight: PaneFocusEmphasisSettings.isTopHighlightEnabled
         )
     }
 
@@ -376,6 +380,16 @@ final class Workspace: Identifiable {
     func applyCardGap(_ gap: CGFloat) {
         guard bonsplitController.configuration.appearance.cardGap != gap else { return }
         bonsplitController.configuration.appearance.cardGap = gap
+    }
+
+    func applyFocusedTitleEmphasis(_ enabled: Bool) {
+        guard bonsplitController.configuration.appearance.emphasizesFocusedTabTitle != enabled else { return }
+        bonsplitController.configuration.appearance.emphasizesFocusedTabTitle = enabled
+    }
+
+    func applyFocusedTopHighlight(_ enabled: Bool) {
+        guard bonsplitController.configuration.appearance.showsFocusedTopHighlight != enabled else { return }
+        bonsplitController.configuration.appearance.showsFocusedTopHighlight = enabled
     }
 
     func applyPaneTransitionAnimations(_ enabled: Bool) {
