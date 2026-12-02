@@ -135,24 +135,36 @@ enum BackgroundTaskLogTail {
     /// file has grown to since `measuredSize` was taken.
     static func tail(of handle: FileHandle, measuredSize size: UInt64, maxBytes: Int) -> Result {
         do {
-            let truncated = size > UInt64(maxBytes)
-            // One byte of look-behind tells whether the cut landed on a line start.
-            try handle.seek(toOffset: truncated ? size - UInt64(maxBytes) - 1 : 0)
-            var data = try handle.read(upToCount: truncated ? maxBytes + 1 : maxBytes) ?? Data()
-            if truncated {
-                let newline = UInt8(ascii: "\n")
-                if data.first == newline {
-                    data.removeFirst()
-                } else if let cut = data.firstIndex(of: newline) {
-                    data = data[data.index(after: cut)...]
-                } else {
-                    data = Data()
+            guard size > UInt64(maxBytes) else {
+                try handle.seek(toOffset: 0)
+                let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+                if data.count <= maxBytes {
+                    return .text(String(decoding: data, as: UTF8.self), truncated: false)
                 }
+                // It grew past the cap after it was measured: the head of the
+                // file is not what a tail view shows, so cut at its new size.
+                let grown = try handle.seekToEnd()
+                return try truncatedTail(of: handle, size: max(grown, UInt64(maxBytes) + 1), maxBytes: maxBytes)
             }
-            return .text(String(decoding: data, as: UTF8.self), truncated: truncated)
+            return try truncatedTail(of: handle, size: size, maxBytes: maxBytes)
         } catch {
             return .unavailable(reason: "cannot read the output file")
         }
+    }
+
+    private static func truncatedTail(of handle: FileHandle, size: UInt64, maxBytes: Int) throws -> Result {
+        // One byte of look-behind tells whether the cut landed on a line start.
+        try handle.seek(toOffset: size - UInt64(maxBytes) - 1)
+        var data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        let newline = UInt8(ascii: "\n")
+        if data.first == newline {
+            data.removeFirst()
+        } else if let cut = data.firstIndex(of: newline) {
+            data = data[data.index(after: cut)...]
+        } else {
+            data = Data()
+        }
+        return .text(String(decoding: data, as: UTF8.self), truncated: true)
     }
 
     private static func canonicalPath(_ path: String) -> String? {

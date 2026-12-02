@@ -178,20 +178,35 @@ final class BackgroundTasksBoardTests: XCTestCase {
                        .unavailable(reason: "the output path is not a regular file"))
     }
 
-    func testFileThatGrowsAfterMeasurementIsReadOnlyUpToTheCap() throws {
+    func testFileThatGrowsPastTheCapAfterMeasurementIsTailedAndMarkedTruncated() throws {
         let path = try tempFile(Data("aa\n".utf8))
         let handle = try XCTUnwrap(FileHandle(forReadingAtPath: path))
         defer { try? handle.close() }
         let writer = try XCTUnwrap(FileHandle(forWritingAtPath: path))
         try writer.seekToEnd()
-        try writer.write(contentsOf: Data(repeating: UInt8(ascii: "x"), count: 10_000))
+        try writer.write(contentsOf: Data("bbbb\ncccc\n".utf8))
         try writer.close()
-        guard case let .text(text, truncated) = BackgroundTaskLogTail.tail(
-            of: handle, measuredSize: 3, maxBytes: 8) else {
-            return XCTFail("expected text")
-        }
-        XCTAssertFalse(truncated)
-        XCTAssertEqual(text.utf8.count, 8)
+        XCTAssertEqual(BackgroundTaskLogTail.tail(of: handle, measuredSize: 3, maxBytes: 8),
+                       .text("cccc\n", truncated: true))
+    }
+
+    func testFileThatGrowsWithinTheCapIsReadWhole() throws {
+        let path = try tempFile(Data("aa\n".utf8))
+        let handle = try XCTUnwrap(FileHandle(forReadingAtPath: path))
+        defer { try? handle.close() }
+        let writer = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data("bb\n".utf8))
+        try writer.close()
+        XCTAssertEqual(BackgroundTaskLogTail.tail(of: handle, measuredSize: 3, maxBytes: 8),
+                       .text("aa\nbb\n", truncated: false))
+    }
+
+    func testMissingAllowedRootIsUnavailable() throws {
+        let path = try tempFile(Data("one\n".utf8))
+        let missingRoot = NSTemporaryDirectory() + "bg-missing-\(UUID().uuidString)"
+        XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: missingRoot),
+                       .unavailable(reason: "claude's task directory does not exist"))
     }
 
     func testMeasuredLargeFileThatGrowsStillReadsOnlyTheCap() throws {
