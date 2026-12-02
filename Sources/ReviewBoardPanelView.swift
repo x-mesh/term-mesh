@@ -1,5 +1,11 @@
 import SwiftUI
 
+#if DEBUG
+extension Notification.Name {
+    static let debugReviewBoardSelectTab = Notification.Name("term-mesh.debug.reviewBoard.selectTab")
+}
+#endif
+
 enum ReviewBoardPanelLayout {
     static let compactWidth: CGFloat = 260
 
@@ -48,7 +54,18 @@ struct ReviewBoardPanelView: View {
             isPanelVisible = true
         }
         .onDisappear { isPanelVisible = false }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .debugReviewBoardSelectTab)) { note in
+            guard let tab = note.object as? DebugTab else { return }
+            tabState.tab = tab == .background ? .background : .review
+        }
+        #endif
     }
+
+    #if DEBUG
+    /// What `debug.reviewboard.tab` asks for.
+    enum DebugTab: String { case review, background }
+    #endif
 
     private func panel(compact: Bool) -> some View {
         let board = viewModel.backgroundBoard()
