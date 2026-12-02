@@ -348,6 +348,8 @@ struct RelayPaneSnapshot: Equatable {
     var lastHostByteUptimeNs: UInt64? = nil
     /// `daemon`, `app`, or `unknown`; see `RelayConnectionDiagnostics.hostKind`.
     var hostKind: String = "unknown"
+    /// The version the host's handshake advertised (`servingAppVersion`).
+    var hostVersion: String? = nil
 }
 
 /// Which windows, workspaces, and panes existed when the snapshot was taken.

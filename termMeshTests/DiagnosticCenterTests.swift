@@ -275,6 +275,67 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(surface?.title, "shell · aabbccdd")
     }
 
+    func test_topologyNodesShowVersionsAndFlagAVersionUnlikeTheApp() async {
+        var daemon = status()
+        daemon.version = "0.301.0"
+        let value = snapshot(relayPanes: [RelayPaneSnapshot(
+            hostKey: "ssh:testuser@alice-host:/run/tm-peer.sock",
+            hostLabel: "alice-host", title: "shell", surfaceID: "surface-1",
+            startupState: "started", liveness: "live", health: "live",
+            bytesReceived: 1, bytesDelivered: 1, bytesDropped: 0, chunksReceived: 1,
+            outputP95Ms: nil, inputP95Ms: nil, hostKind: "daemon", hostVersion: "0.297.0"
+        )])
+        let center = DiagnosticCenter(
+            daemonStatusProvider: { daemon },
+            snapshotProvider: { _ in value },
+            appVersion: "0.301.0"
+        )
+        await center.refreshDaemonStatus()
+
+        let app = center.topologyRows.first { $0.kind == .app }
+        let daemonRow = center.topologyRows.first { $0.kind == .daemon }
+        let peer = center.topologyRows.first { $0.kind == .peer }
+        XCTAssertEqual(app?.version, "v0.301.0")
+        XCTAssertEqual(app?.versionDiffers, false)
+        XCTAssertEqual(daemonRow?.version, "v0.301.0")
+        XCTAssertEqual(daemonRow?.versionDiffers, false)
+        XCTAssertEqual(peer?.version, "daemon v0.297.0")
+        XCTAssertEqual(peer?.versionDiffers, true)
+        XCTAssertEqual(peer?.state, .observed, "a version difference is not a problem state")
+    }
+
+    func test_topologyShowsButDoesNotJudgeAnUnparsableOrMissingVersion() {
+        var value = snapshot()
+        value.peerHosts[0].servingAppVersion = "dev-build"
+        let unparsable = DiagnosticCenter(snapshotProvider: { _ in value }, appVersion: "0.301.0")
+        let peer = unparsable.topologyRows.first { $0.kind == .peer }
+        XCTAssertEqual(peer?.version, "dev-build")
+        XCTAssertEqual(peer?.versionDiffers, false)
+        XCTAssertNil(unparsable.topologyRows.first { $0.kind == .daemon }?.version)
+
+        let noAppVersion = DiagnosticCenter(snapshotProvider: { _ in self.snapshot() }, appVersion: nil)
+        XCTAssertNil(noAppVersion.topologyRows.first { $0.kind == .app }?.version)
+        XCTAssertEqual(noAppVersion.topologyRows.first { $0.kind == .peer }?.version, "v0.297.0")
+        XCTAssertEqual(noAppVersion.topologyRows.first { $0.kind == .peer }?.versionDiffers, false)
+    }
+
+    func test_unmatchedRelayPeerTakesItsVersionFromThePane() {
+        let pane = RelayPaneSnapshot(
+            hostKey: "ssh:root@orphan:/run/tm-peer.sock", hostLabel: "orphan",
+            title: "shell", surfaceID: "surface-orphan", startupState: "started",
+            liveness: "live", health: "live", bytesReceived: 10, bytesDelivered: 10,
+            bytesDropped: 0, chunksReceived: 1, outputP95Ms: nil, inputP95Ms: nil,
+            hostKind: "app", hostVersion: "v0.301.0"
+        )
+        let center = DiagnosticCenter(
+            snapshotProvider: { _ in DiagnosticsSnapshot(relayPanes: [pane]) },
+            appVersion: "0.301.0"
+        )
+        let peer = center.topologyRows.first { $0.id == "relay-peer:orphan" }
+        XCTAssertEqual(peer?.version, "app v0.301.0")
+        XCTAssertEqual(peer?.versionDiffers, false)
+    }
+
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
         var value = snapshot()
         value.peerHosts[0].state = "saved"
