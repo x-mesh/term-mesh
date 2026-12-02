@@ -2212,3 +2212,21 @@ final class PtyTapHubResyncLivenessTests: XCTestCase {
 private final class ReadCounter: @unchecked Sendable {
     var count = 0
 }
+
+final class RemotePaneDragPreviewTextTests: XCTestCase {
+    func testKeepsTheLastLinesAndDropsTrailingBlankRows() {
+        let text = (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n\n   \n"
+        let lines = RemotePaneDragPreviewText.lines(from: text, maxLines: 3, maxColumns: 80)
+        XCTAssertEqual(lines, ["line 18", "line 19", "line 20"])
+    }
+
+    func testCutsLongLinesAndTrailingSpaces() {
+        let lines = RemotePaneDragPreviewText.lines(from: "abcdefgh  \r\nxy   ", maxLines: 5, maxColumns: 4)
+        XCTAssertEqual(lines, ["abcd", "xy"])
+    }
+
+    func testBlankScreenGivesNoLines() {
+        XCTAssertEqual(RemotePaneDragPreviewText.lines(from: "\n   \n\n"), [])
+        XCTAssertEqual(RemotePaneDragPreviewText.lines(from: ""), [])
+    }
+}

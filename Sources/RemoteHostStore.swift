@@ -3451,6 +3451,18 @@ final class RemoteHostStore: ObservableObject {
         }
     }
 
+    /// Sidebar pane row entry — attach that one pane beside the focused pane
+    /// of the current workspace, without a picker and without opening the
+    /// remote workspace as a mirror first.
+    func openPaneInCurrentWorkspace(_ pane: RemotePaneSummary, workspace: WorkspaceSummary, host: HostEntry) {
+        let spec = host.paneHostSpec
+        Task {
+            await PeerClientCoordinator.shared.openWorkspaceSurfaceAsPane(
+                spec: spec, workspaceID: workspace.id, surfaceID: pane.id
+            )
+        }
+    }
+
     /// Open this host workspace as a main-window workspace mirror.
     /// live=true (Phase 2B): host-authoritative layout sync; false
     /// (Phase 2A): one-shot snapshot placement, local layout afterwards.

@@ -17,4 +17,14 @@ public enum BonsplitCardPalette {
     ) -> NSColor {
         TabBarColors.nsColorCardBorder(for: appearance, isFocused: isFocused)
     }
+
+    /// The selected tab title's color on a card.
+    public static func primaryText(for appearance: BonsplitConfiguration.Appearance) -> NSColor {
+        TabBarColors.nsColorActiveText(for: appearance)
+    }
+
+    /// An unselected tab title's color on a card.
+    public static func secondaryText(for appearance: BonsplitConfiguration.Appearance) -> NSColor {
+        TabBarColors.nsColorInactiveText(for: appearance)
+    }
 }
