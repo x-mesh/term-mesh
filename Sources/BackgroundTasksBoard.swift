@@ -97,19 +97,48 @@ enum BackgroundTaskLogTail {
         return .file(path)
     }
 
+    /// claude writes a backgrounded shell's output to
+    /// `/tmp/claude-<uid>/<project>/<session>/tasks/<id>.output`. The path
+    /// arrives in the agent's stream, so nothing outside this root is opened.
+    static let claudeTaskOutputRoot = "/tmp/claude-\(getuid())"
+
     /// Blocking file I/O: call it off the main thread.
-    static func read(path: String, maxBytes: Int = 65_536) -> Result {
-        let handle: FileHandle
-        do { handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path)) } catch {
+    static func read(path: String, maxBytes: Int = 65_536,
+                     allowedRoot: String = claudeTaskOutputRoot) -> Result {
+        guard let root = canonicalPath(allowedRoot) else {
+            return .unavailable(reason: "claude's task directory does not exist")
+        }
+        guard let resolved = canonicalPath(path) else {
             return .unavailable(reason: "cannot open the output file")
         }
-        defer { try? handle.close() }
+        guard isInside(resolved, root: root) else {
+            return .unavailable(reason: "the output path is outside claude's task directory")
+        }
+        // O_NONBLOCK: opening a FIFO for reading would otherwise wait for a
+        // writer, and this runs on every poll.
+        let fd = open(resolved, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return .unavailable(reason: "cannot open the output file") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            return .unavailable(reason: "the output path is not a regular file")
+        }
+        // The file opened may not be the one checked if a path component was
+        // swapped in between; ask the descriptor where it points.
+        guard let opened = openedPath(fd), isInside(opened, root: root) else {
+            return .unavailable(reason: "the output path is outside claude's task directory")
+        }
+        return tail(of: handle, measuredSize: UInt64(info.st_size), maxBytes: maxBytes)
+    }
+
+    /// Reads at most `maxBytes` (plus one byte of look-behind) whatever the
+    /// file has grown to since `measuredSize` was taken.
+    static func tail(of handle: FileHandle, measuredSize size: UInt64, maxBytes: Int) -> Result {
         do {
-            let size = try handle.seekToEnd()
             let truncated = size > UInt64(maxBytes)
             // One byte of look-behind tells whether the cut landed on a line start.
             try handle.seek(toOffset: truncated ? size - UInt64(maxBytes) - 1 : 0)
-            var data = try handle.readToEnd() ?? Data()
+            var data = try handle.read(upToCount: truncated ? maxBytes + 1 : maxBytes) ?? Data()
             if truncated {
                 let newline = UInt8(ascii: "\n")
                 if data.first == newline {
@@ -124,5 +153,21 @@ enum BackgroundTaskLogTail {
         } catch {
             return .unavailable(reason: "cannot read the output file")
         }
+    }
+
+    private static func canonicalPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    private static func openedPath(_ fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    private static func isInside(_ path: String, root: String) -> Bool {
+        path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 }
