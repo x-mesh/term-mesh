@@ -4,6 +4,24 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.303.0] - 2026-12-02
+
+### Added
+
+- A pane row under a remote workspace in the sidebar shows an attach button on hover and has an Open Pane in Current Workspace context menu item. Either one opens that pane beside the focused pane of the selected local workspace, without opening the remote workspace first. A hovered pane row is highlighted.
+- Dragging a remote pane row shows a small copy of the pane with its title, host, and last screen lines.
+- Holding a pane drag over a workspace row in the sidebar for half a second opens that workspace, so the pane can be dropped into its splits.
+- Settings › Terminal › Focus has two switches, Bold Focused Pane Title and Light Focused Pane Top Edge, that make the focused pane easier to find. Both are off by default.
+- Nodes in Diagnostics › Topology can be dragged, and Reset Layout puts them back. Edge labels no longer sit under the nodes, and hovering a node shows its full title.
+
+### Fixed
+
+- A relay viewer that is not the one that typed last no longer shows full-screen programs such as vim as scrambled text. The viewer shrinks its font so the host's terminal size fits, down to 6 pt, and returns to your font when it fits again. The host needs this version.
+- Diagnostics › Topology no longer marks a relay pane that was never opened as a problem. It shows NOT OPENED with an Open Pane button.
+- Updating through Homebrew runs one upgrade at a time. Before, several upgrades could run at once and leave `/Applications/term-mesh.app` empty, and the relaunch could start an old build. The app now relaunches only a complete bundle.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.302.0] - 2026-12-02
 
 ### Added
