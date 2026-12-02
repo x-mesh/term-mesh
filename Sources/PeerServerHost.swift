@@ -58,6 +58,21 @@ enum LocalHostStatsSample {
         return stats
     }
 
+    /// The agent CLI in each served terminal, as `surface_agents`. The
+    /// daemon's peer path fills the same field (`surface_agents` in
+    /// `peer/layout.rs`), and a viewer puts that CLI's logo on the pane's tab.
+    static func surfaceAgents(
+        _ terminals: [(surfaceID: UUID, cli: TerminalAgentCLI?)]
+    ) -> [Termmesh_Peer_V1_SurfaceAgent] {
+        terminals.compactMap { terminal in
+            guard let cli = terminal.cli else { return nil }
+            var agent = Termmesh_Peer_V1_SurfaceAgent()
+            agent.surfaceID = withUnsafeBytes(of: terminal.surfaceID.uuid) { Data($0) }
+            agent.cli = cli.rawValue
+            return agent
+        }
+    }
+
     /// JSON numbers arrive as `NSNumber` whatever their Rust type was, so one
     /// coercion per width rather than a cast that silently fails on the other.
     private static func double(_ value: Any?) -> Double {
@@ -514,8 +529,10 @@ final class PeerHostCoordinator: NSObject {
         // `host.stats.v1`: capabilities describe implemented support, while a
         // temporarily absent sample is normal during daemon startup.
         config.hostStatsProvider = {
-            guard let snapshot = await TermMeshDaemon.shared.monitorSnapshot() else { return nil }
-            return LocalHostStatsSample.make(from: snapshot)
+            guard let snapshot = await TermMeshDaemon.shared.monitorSnapshot(),
+                  var stats = LocalHostStatsSample.make(from: snapshot) else { return nil }
+            stats.surfaceAgents = LocalHostStatsSample.surfaceAgents(await provider.servedTerminalAgents())
+            return stats
         }
         config.relayTelemetryProvider = {
             await provider.relayTelemetrySnapshot()
