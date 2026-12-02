@@ -646,6 +646,9 @@ final class Workspace: Identifiable {
         bonsplitController.onExternalTabDrop = { [weak self] request in
             self?.handleExternalTabDrop(request) ?? false
         }
+        bonsplitController.onTabDragEnded = { [weak self] end in
+            self?.tearOffTabIfDroppedOutside(end)
+        }
         bonsplitController.onZoomSlideSettled = { [weak self] in
             self?.zoomSlideDidSettle()
         }
@@ -2849,6 +2852,23 @@ final class Workspace: Identifiable {
         }
         scheduleTerminalGeometryReconcile()
         return true
+    }
+
+    /// A tab that no drop target took and that was let go outside every app
+    /// window leaves for a new window. A drop inside a window frame that no
+    /// target accepted is a cancelled drag, not a tear-off.
+    private func tearOffTabIfDroppedOutside(_ end: BonsplitController.TabDragEnd) {
+        guard !end.wasAccepted,
+              let panelId = panelIdFromSurfaceId(end.tabId) else { return }
+        let frames = NSApp.windows.filter(\.isVisible).map(\.frame)
+        guard TabTearOffPolicy.isOutsideAllWindows(point: end.screenPoint, windowFrames: frames),
+              let app = AppDelegate.shared else { return }
+        let result = app.tearOffSurface(panelId: panelId, dropPoint: end.screenPoint, focus: true)
+#if DEBUG
+        dlog("tearOff.drag panel=\(panelId.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
+#else
+        _ = result
+#endif
     }
 
     func detachSurface(panelId: UUID) -> DetachedSurfaceTransfer? {

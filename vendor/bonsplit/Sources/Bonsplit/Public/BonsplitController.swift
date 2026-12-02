@@ -112,6 +112,19 @@ public final class BonsplitController {
     /// Return `true` when the drop has been handled by the host application.
     @ObservationIgnored public var onExternalTabDrop: ((ExternalTabDropRequest) -> Bool)?
 
+    /// Where a tab-strip drag ended. `wasAccepted` is false when no drop target in
+    /// the app took the tab; other applications are never offered it.
+    public struct TabDragEnd {
+        public let tabId: TabID
+        public let sourcePaneId: PaneID
+        public let screenPoint: NSPoint
+        public let wasAccepted: Bool
+    }
+
+    /// Called on the main thread after every tab-strip drag ends, once the drag
+    /// state is cleared. A host can tear the tab off when no target accepted it.
+    @ObservationIgnored public var onTabDragEnded: ((TabDragEnd) -> Void)?
+
     /// Called when the user explicitly requests to close a tab from the tab strip UI.
     /// Internal host-driven closes should not use this hook.
     @ObservationIgnored public var onTabCloseRequest: ((_ tabId: TabID, _ paneId: PaneID) -> Void)?
