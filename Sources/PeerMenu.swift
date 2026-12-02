@@ -1292,8 +1292,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// Sidebar workspace-row entry — same tail as `openRemotePane`, but
     /// the surface candidates are resolved from a single remote
     /// workspace's layout tree instead of the host's flat surface list.
-    func openWorkspaceSurfaceAsPane(spec: PeerPaneHostSpec, workspaceID: Data) async {
-        await openRemotePaneFlow(spec: spec, workspaceID: workspaceID)
+    func openWorkspaceSurfaceAsPane(spec: PeerPaneHostSpec, workspaceID: Data, surfaceID: Data? = nil) async {
+        await openRemotePaneFlow(spec: spec, workspaceID: workspaceID, surfaceID: surfaceID)
     }
 
     /// Shared tail: lease → list surfaces → pick → attach → split into
@@ -1307,8 +1307,15 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// workspace's layout tree via a fresh `ListWorkspaces` round-trip —
     /// `SurfaceInfo` carries no workspace id, so a flat surface list can't
     /// be scoped after the fact.
+    ///
+    /// `surfaceID` set (sidebar pane row) attaches exactly that surface with
+    /// no picker, and fails when the host no longer lists it as attachable.
     @discardableResult
-    private func openRemotePaneFlow(spec: PeerPaneHostSpec, workspaceID: Data? = nil) async -> Bool {
+    private func openRemotePaneFlow(
+        spec: PeerPaneHostSpec,
+        workspaceID: Data? = nil,
+        surfaceID: Data? = nil
+    ) async -> Bool {
         // A direct connection back into this app is not a remote pane.  Apart
         // from wasting a relay, it creates a self-attach loop whose output is
         // fed back into the same Ghostty surface.  Cross-host re-export is
@@ -1367,7 +1374,17 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         }
 
         let chosen: Termmesh_Peer_V1_SurfaceInfo?
-        if attachable.count == 1 {
+        if let surfaceID {
+            guard let match = attachable.first(where: { $0.surfaceID == surfaceID }) else {
+                registry.release(lease)
+                self.showAlert(
+                    title: LanguageSettings.localized("Pane Unavailable"),
+                    body: LanguageSettings.localized("This remote pane is no longer available on the host.")
+                )
+                return false
+            }
+            chosen = match
+        } else if attachable.count == 1 {
             chosen = attachable[0]
         } else {
             // Multi-candidate picker: backfill workspace names on the flat
@@ -1418,6 +1435,17 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             self.showAlert(
                 title: LanguageSettings.localized("No Active Workspace"),
                 body: LanguageSettings.localized("Open a terminal workspace first, then add the remote pane.")
+            )
+            return false
+        }
+        // A live mirror follows its host's layout and refuses local splits
+        // (`newTerminalSplit` beeps), which used to surface after the attach
+        // as a misleading "no focused terminal pane" alert.
+        guard !workspace.mirrorForwardsLocalActions else {
+            registry.release(lease)
+            self.showAlert(
+                title: LanguageSettings.localized("Select a Local Workspace"),
+                body: LanguageSettings.localized("A live remote workspace follows its host's layout, so a pane cannot be added to it. Select a local workspace, then try again.")
             )
             return false
         }
