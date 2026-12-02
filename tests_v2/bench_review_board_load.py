@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -39,6 +40,9 @@ AGENTS = [f"rbl{i}-{uuid.uuid4().hex[:4]}" for i in range(1, 9)]
 DOMAIN = "com.termmesh.app.debug"
 KEYS = {"cliPath.claude": ("-string", None), "reviewBoard.isClosed": ("-bool", "false")}
 BG_TAB = os.environ.get("RBLOAD_BG_TAB") == "1"
+# Under claude's task directory so the Background tab reads it; per run so two
+# runs never share or delete each other's logs.
+LOG_DIR = f"/tmp/claude-{os.getuid()}/rbload-bench-{TEAM_NAME}"
 LABEL = os.environ.get("RBLOAD_LABEL", "run")
 FRAMES = ["BackgroundTaskLogTail", "BackgroundTasksTabView", "backgroundBoard", "backgroundCounts", "nativeAgentSession",
           "refreshWhileWorkIsRunning", "BackgroundTasksBoard", "ReviewBoardPanelView"]
@@ -46,6 +50,7 @@ FRAMES = ["BackgroundTaskLogTail", "BackgroundTasksTabView", "backgroundBoard", 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys, threading, time, uuid
 SID = str(uuid.uuid4())
+LOG_DIR = @LOG_DIR@
 def out(o):
     o.setdefault("session_id", SID)
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
@@ -73,7 +78,7 @@ for raw in sys.stdin:
          "is_backgrounded": True, "task_type": "local_bash", "description": "bench loop"})
     out({"type": "system", "subtype": "background_tasks_changed",
          "tasks": [{"task_id": tid, "run_id": "r-" + tid, "task_type": "local_bash", "description": "bench loop"}]})
-    logdir = "/tmp/claude-%d/rbload-bench/tasks" % os.getuid()
+    logdir = os.path.join(LOG_DIR, "tasks")
     os.makedirs(logdir, exist_ok=True)
     logpath = os.path.join(logdir, tid + ".output")
     def grow(path=logpath):
@@ -160,11 +165,11 @@ def main() -> int:
     saved = {key: _read(key) for key in KEYS}
     with tempfile.TemporaryDirectory(prefix="term-mesh-fake-claude-") as tmp:
         fake = Path(tmp) / "claude"
-        fake.write_text(FAKE_CLAUDE)
+        fake.write_text(FAKE_CLAUDE.replace("@LOG_DIR@", json.dumps(LOG_DIR)))
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
-        _write("cliPath.claude", "-string", str(fake))
-        _write("reviewBoard.isClosed", "-bool", "false")
         try:
+            _write("cliPath.claude", "-string", str(fake))
+            _write("reviewBoard.isClosed", "-bool", "false")
             with termmesh() as client:
                 client.team_create(TEAM_NAME, [])
                 try:
@@ -195,8 +200,8 @@ def main() -> int:
                                               cwd=repo, env=env, text=True, capture_output=True, timeout=30)
                         if send.returncode != 0:
                             raise termmeshError(f"send {agent} exited {send.returncode}:\n{send.stdout}{send.stderr}")
-                    if BG_TAB:
-                        client._call("debug.reviewboard.tab", {"tab": "background"})
+                    # Both ways: a reused app can still show the tab an earlier run chose.
+                    client._call("debug.reviewboard.tab", {"tab": "background" if BG_TAB else "review"})
                     time.sleep(8)
                     shot = client._call("debug.window.screenshot", {})
                     print(f"SHOT {shot.get('path') if isinstance(shot, dict) else shot}")
@@ -224,7 +229,7 @@ def main() -> int:
                     client.team_destroy(TEAM_NAME)
         finally:
             _restore(saved)
-            subprocess.run(["rm", "-rf", "/tmp/claude-%d/rbload-bench" % os.getuid()])
+            shutil.rmtree(LOG_DIR, ignore_errors=True)
     print("PASS: review board load bench recorded")
     return 0
 
