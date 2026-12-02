@@ -2594,6 +2594,22 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
     }
 
+    /// Each terminal `collectSurfaces` serves, with the agent CLI this Mac's
+    /// daemon last reported in it (`TerminalAgentIconMonitor`).
+    func servedTerminalAgents() -> [(surfaceID: UUID, cli: TerminalAgentCLI?)] {
+        var result: [(surfaceID: UUID, cli: TerminalAgentCLI?)] = []
+        for ctx in allWindowContexts() {
+            for workspace in ctx.tabManager.tabs {
+                for (_, panel) in workspace.panels {
+                    guard let terminal = panel as? TerminalPanel,
+                          !terminal.isRemoteOrigin else { continue }
+                    result.append((terminal.surface.id, terminal.agentCLI))
+                }
+            }
+        }
+        return result
+    }
+
     private func collectSurfaces() -> [Termmesh_Peer_V1_SurfaceInfo] {
         var result: [Termmesh_Peer_V1_SurfaceInfo] = []
         for ctx in allWindowContexts() {
