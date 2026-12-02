@@ -4,6 +4,25 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.302.0] - 2026-12-02
+
+### Added
+
+- Diagnostics › Topology shows the version of the app, the daemon, and each peer host, and marks a process that runs a different version than this app with VERSION DIFFERS. A Remote pane stops updating recording also records the host's version.
+
+### Fixed
+
+- Settings stays in front when you change a terminal setting such as font size or font smoothing. Before, the main window came in front after each change, so Settings looked closed.
+- A relay tab for a pane served by a Mac app host shows the Claude or Codex logo, as a tab for a pane on a Linux daemon host already did. The Mac that serves the pane needs this version.
+- A click or scroll on a remote pane lands on the cell under the pointer. Since the window padding grew past half a cell, each one landed one column to the left. While the remote pane is resizing and has no cell size, a click, drag, or scroll is dropped instead of landing on another cell.
+- Replies a viewer's terminal sends on its own, such as its version or a kitty graphics answer, no longer reach a remote pane as Escape keys and typed text. Claude Code in that pane cleared its input on the second Escape.
+- Diagnostics › Topology scrolls as one page. Connection tables show all their rows, columns with many surfaces no longer overlap, and with scroll bars always shown the last connection row is no longer cut off.
+- A window opened with the `window.create` socket command no longer takes focus from the current window when its first terminal appears.
+- A window selected with `window.focus` stays selected. The menu's next redraw moved the selection back to the key window, so a shortcut sent next went to the other window.
+- Switching a remote Project leader's participation mode back to the previous one right after a change now reaches the leader. Before, the leader kept the newer mode until a later sync.
+
+Thanks to @JINWOO-J for these changes.
+
 ## [0.301.0] - 2026-12-01
 
 ### Added
