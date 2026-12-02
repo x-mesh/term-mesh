@@ -4123,41 +4123,39 @@ struct RemoteWorkspaceRowView: View {
                         store.openPaneInCurrentWorkspace(pane, workspace: workspace, host: host)
                     }
                 }
-                // A pane row represents one already-open relay viewer. Export
-                // its backing Bonsplit tab so dropping it into a local
-                // workspace creates another viewer of the same host surface.
-                // The workspace card itself remains draggable for the
-                // separate move-to-another-window interaction.
-                .onDrag {
-                    guard let mirror = mirroredWorkspace,
-                          let panelId = mirror.peerMirror?.panelBySurfaceID[pane.id],
-                          let tabId = mirror.surfaceIdFromPanelId(panelId),
-                          let provider = mirror.bonsplitController
-                              .externalTabDragItemProvider(for: tabId)
-                    else {
+                // An AppKit session, not onDrag, so the drag ends where it was let go and
+                // no other application (Finder) is offered the payload: outside every
+                // window the row opens one more viewer of its surface in a new window.
+                .background(
+                    DragSessionSourceView(
+                        onBegin: { paneRowDragPayload(for: pane) },
+                        dragImage: {
+                            PaneDragPreviewCard(
+                                icon: "terminal",
+                                title: pane.title,
+                                trailing: host.displayName,
+                                lines: dragPreviewLines(for: pane),
+                                details: [
+                                    pane.workingDirectoryPath,
+                                    pane.columns > 0 && pane.rows > 0 ? "\(pane.columns)×\(pane.rows)" : nil
+                                ].compactMap { $0 },
+                                appearance: dragPreviewAppearance
+                            ).image()
+                        },
+                        onEnd: { point, operation in
+                            guard operation.isEmpty,
+                                  let panelId = mirroredWorkspace?.peerMirror?.panelBySurfaceID[pane.id],
+                                  let app = AppDelegate.shared,
+                                  app.isOutsideAllAppWindows(point) else { return }
+                            let result = app.tearOffViewerCopy(panelId: panelId, dropPoint: point)
 #if DEBUG
-                        dlog("sidebar.onDrag.peerPane.skip reason=noBackingTab host=\(host.displayName)")
+                            dlog("sidebar.peerPane.tearOff outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
+#else
+                            _ = result
 #endif
-                        return NSItemProvider()
-                    }
-#if DEBUG
-                    dlog(
-                        "sidebar.onDrag.peerPane tab=\(tabId.uuid.uuidString.prefix(5)) "
-                            + "host=\(host.displayName)"
+                        }
                     )
-#endif
-                    return provider
-                } preview: {
-                    // Built while the sidebar renders, not when the drag
-                    // starts; hovering the row re-renders it, so the lines are
-                    // as fresh as the hover that precedes a drag.
-                    RemotePaneDragPreview(
-                        hostName: host.displayName,
-                        pane: pane,
-                        lines: dragPreviewLines(for: pane),
-                        appearance: dragPreviewAppearance
-                    )
-                }
+                )
             }
         }
         .padding(.leading, 33)
@@ -4166,6 +4164,27 @@ struct RemoteWorkspaceRowView: View {
         .contentShape(Rectangle())
         .onTapGesture { handleTap() }
         .transition(.opacity)
+    }
+
+    /// A pane row represents one already-open relay viewer. Export its backing
+    /// Bonsplit tab so dropping it into a local workspace creates another viewer
+    /// of the same host surface. The workspace card itself remains draggable for
+    /// the separate move-to-another-window interaction.
+    private func paneRowDragPayload(for pane: RemotePaneSummary) -> Data? {
+        guard let mirror = mirroredWorkspace,
+              let panelId = mirror.peerMirror?.panelBySurfaceID[pane.id],
+              let tabId = mirror.surfaceIdFromPanelId(panelId),
+              let payload = mirror.bonsplitController.externalTabDragPayload(for: tabId)
+        else {
+#if DEBUG
+            dlog("sidebar.drag.peerPane.skip reason=noBackingTab host=\(host.displayName)")
+#endif
+            return nil
+        }
+#if DEBUG
+        dlog("sidebar.drag.peerPane tab=\(tabId.uuid.uuidString.prefix(5)) host=\(host.displayName)")
+#endif
+        return payload
     }
 
     /// The pane's latest screen lines, read from its live mirror when one is
@@ -4480,7 +4499,7 @@ enum RemotePaneDragPreviewText {
 }
 
 @MainActor
-private func remotePaneViewportText(_ surface: ghostty_surface_t) -> String? {
+func remotePaneViewportText(_ surface: ghostty_surface_t) -> String? {
     let selection = ghostty_selection_s(
         top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
         bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
@@ -4493,14 +4512,15 @@ private func remotePaneViewportText(_ surface: ghostty_surface_t) -> String? {
     return String(decoding: Data(bytes: pointer, count: Int(text.text_len)), as: UTF8.self)
 }
 
-/// The image that follows the pointer while a sidebar remote pane row is
-/// dragged: a small copy of the pane card it will become, in the same card,
-/// tab-title and border colors, showing the pane's latest lines when they are
-/// known and otherwise its folder and size.
-struct RemotePaneDragPreview: View {
-    let hostName: String
-    let pane: RemotePaneSummary
+/// A small copy of a pane card in the same card, tab-title and border colors,
+/// used as the image that follows the pointer while a pane is dragged. Shows
+/// `lines` (the pane's latest screen lines) when there are any, else `details`.
+struct PaneDragPreviewCard: View {
+    let icon: String
+    let title: String
+    let trailing: String?
     let lines: [String]
+    let details: [String]
     let appearance: BonsplitConfiguration.Appearance
 
     private var primary: Color { Color(nsColor: BonsplitCardPalette.primaryText(for: appearance)) }
@@ -4510,18 +4530,20 @@ struct RemotePaneDragPreview: View {
         let card = RoundedRectangle(cornerRadius: BonsplitCardMetrics.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Image(systemName: "terminal")
+                Image(systemName: icon)
                     .font(.system(size: 10))
                     .foregroundColor(secondary)
-                Text(pane.title)
+                Text(title)
                     .font(.system(size: 11))
                     .foregroundColor(primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(hostName)
-                    .font(.system(size: 10))
-                    .foregroundColor(secondary)
-                    .lineLimit(1)
+                if let trailing {
+                    Text(trailing)
+                        .font(.system(size: 10))
+                        .foregroundColor(secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
@@ -4529,13 +4551,10 @@ struct RemotePaneDragPreview: View {
             Group {
                 if lines.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
-                        if let path = pane.workingDirectoryPath {
-                            Text(path)
+                        ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
+                            Text(detail)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                        }
-                        if pane.columns > 0, pane.rows > 0 {
-                            Text("\(pane.columns)×\(pane.rows)")
                                 .monospacedDigit()
                         }
                     }
@@ -4564,5 +4583,13 @@ struct RemotePaneDragPreview: View {
             )
         )
         .clipShape(card)
+    }
+
+    /// The card as an AppKit drag image.
+    @MainActor
+    func image() -> NSImage? {
+        let renderer = ImageRenderer(content: self)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        return renderer.nsImage
     }
 }

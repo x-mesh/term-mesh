@@ -649,6 +649,9 @@ final class Workspace: Identifiable {
         bonsplitController.onTabDragEnded = { [weak self] end in
             self?.tearOffTabIfDroppedOutside(end)
         }
+        bonsplitController.tabDragPreviewImage = { [weak self] tabId in
+            self?.dragPreviewImage(forTab: tabId)
+        }
         bonsplitController.onZoomSlideSettled = { [weak self] in
             self?.zoomSlideDidSettle()
         }
@@ -2854,15 +2857,45 @@ final class Workspace: Identifiable {
         return true
     }
 
+    /// The pane card a dragged tab-strip tab will become, with the terminal's
+    /// latest screen lines, or the page address or folder for other panels.
+    @MainActor
+    private func dragPreviewImage(forTab tabId: TabID) -> NSImage? {
+        guard let panelId = panelIdFromSurfaceId(tabId),
+              let panel = panels[panelId] else { return nil }
+        let title = bonsplitController.tab(tabId)?.title ?? ""
+        var icon = "rectangle"
+        var lines: [String] = []
+        var details: [String] = []
+        if let terminal = panel as? TerminalPanel {
+            icon = "terminal"
+            if let surface = terminal.surface.surface, let text = remotePaneViewportText(surface) {
+                lines = RemotePaneDragPreviewText.lines(from: text)
+            }
+        } else if let browser = panel as? BrowserPanel {
+            icon = "globe"
+            if let url = browser.currentURL?.absoluteString { details.append(url) }
+        }
+        if details.isEmpty, let directory = panelDirectories[panelId] {
+            details.append(directory)
+        }
+        return PaneDragPreviewCard(
+            icon: icon,
+            title: title,
+            trailing: nil,
+            lines: lines,
+            details: details,
+            appearance: bonsplitController.configuration.appearance
+        ).image()
+    }
+
     /// A tab that no drop target took and that was let go outside every app
     /// window leaves for a new window. A drop inside a window frame that no
     /// target accepted is a cancelled drag, not a tear-off.
     private func tearOffTabIfDroppedOutside(_ end: BonsplitController.TabDragEnd) {
         guard !end.wasAccepted,
               let panelId = panelIdFromSurfaceId(end.tabId) else { return }
-        let frames = NSApp.windows.filter(\.isVisible).map(\.frame)
-        guard TabTearOffPolicy.isOutsideAllWindows(point: end.screenPoint, windowFrames: frames),
-              let app = AppDelegate.shared else { return }
+        guard let app = AppDelegate.shared, app.isOutsideAllAppWindows(end.screenPoint) else { return }
         let result = app.tearOffSurface(panelId: panelId, dropPoint: end.screenPoint, focus: true)
 #if DEBUG
         dlog("tearOff.drag panel=\(panelId.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")

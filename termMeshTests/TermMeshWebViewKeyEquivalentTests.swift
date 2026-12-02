@@ -1240,18 +1240,15 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         XCTAssertEqual(located.windowId, windowId)
         XCTAssertTrue(located.workspace === workspace)
         XCTAssertEqual(located.panelId, panelId)
-        let provider = try XCTUnwrap(
-            workspace.bonsplitController.externalTabDragItemProvider(for: tabId)
-        )
-        XCTAssertTrue(
-            provider.hasItemConformingToTypeIdentifier("com.splittabbar.tabtransfer"),
+        XCTAssertNotNil(
+            workspace.bonsplitController.externalTabDragPayload(for: tabId),
             "A sidebar relay-pane drag must use Bonsplit's external-tab payload"
         )
         XCTAssertNil(
-            workspace.bonsplitController.externalTabDragItemProvider(
+            workspace.bonsplitController.externalTabDragPayload(
                 for: TabID(uuid: UUID())
             ),
-            "An unknown tab must not produce a same-process drag payload"
+            "An unknown tab must not produce a drag payload"
         )
         XCTAssertNil(
             app.locateBonsplitTab(tabId: tabId, sourcePaneId: PaneID(id: UUID())),

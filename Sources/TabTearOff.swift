@@ -68,6 +68,35 @@ struct TabTearOffResult: Equatable {
 
 extension AppDelegate {
     @MainActor
+    func isOutsideAllAppWindows(_ screenPoint: NSPoint) -> Bool {
+        TabTearOffPolicy.isOutsideAllWindows(
+            point: screenPoint,
+            windowFrames: NSApp.windows.filter(\.isVisible).map(\.frame)
+        )
+    }
+
+    /// Opens one more viewer of a relay panel's host surface in a new window and
+    /// leaves the panel where it is. Unlike `tearOffSurface` this is allowed for
+    /// a mirror workspace's panel (a sidebar pane row): a copy never changes the
+    /// mirror's host-owned layout.
+    @MainActor
+    func tearOffViewerCopy(panelId: UUID, dropPoint: NSPoint?) -> TabTearOffResult {
+        guard let source = locateSurface(surfaceId: panelId),
+              let sourceWorkspace = source.tabManager.tabs.first(where: { $0.id == source.workspaceId }),
+              let session = (sourceWorkspace.panels[panelId] as? TerminalPanel)?.peerPaneSession else {
+            return .refused("relay viewer not found")
+        }
+        tearOffViewerCopy(
+            of: session,
+            sourcePanelId: panelId,
+            sourceWorkspace: sourceWorkspace,
+            sourceFrame: mainWindow(for: source.windowId)?.frame,
+            dropPoint: dropPoint
+        )
+        return TabTearOffResult(outcome: .viewerCopyStarted)
+    }
+
+    @MainActor
     func tearOffSurface(panelId: UUID, dropPoint: NSPoint?, focus: Bool) -> TabTearOffResult {
         guard let source = locateSurface(surfaceId: panelId),
               let sourceWorkspace = source.tabManager.tabs.first(where: { $0.id == source.workspaceId }),

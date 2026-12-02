@@ -2,47 +2,57 @@ import AppKit
 import UniformTypeIdentifiers
 import SwiftUI
 
-/// Starts a pane-tab drag as an AppKit dragging session.
+/// Starts a tab-transfer drag as an AppKit dragging session.
 ///
-/// SwiftUI's `onDrag` was replaced because it reports neither where nor when a
-/// drag ends outside the app (its mouse-up never reaches the app), and its item
-/// provider is published to other apps as a file promise, so Finder wrote a
-/// "Bonsplit Tab Transfer" file. This view sits behind the tab, never takes a
-/// click, and begins the session once a left-button press on the tab has moved
-/// past the drag threshold.
-struct TabDragSourceView: NSViewRepresentable {
-    /// Prepares drag state and returns the pasteboard payload, or nil to not drag.
+/// Used instead of SwiftUI's `onDrag`, which reports neither where nor when a
+/// drag ends outside the app (its mouse-up never reaches the app), and whose
+/// item provider is published to other apps as a file promise, so Finder wrote
+/// a "Bonsplit Tab Transfer" file. Put this view behind the dragged content: it
+/// never takes a click, and begins the session once a left-button press on it
+/// has moved past the drag threshold.
+public struct DragSessionSourceView: NSViewRepresentable {
     let onBegin: () -> Data?
     let dragImage: () -> NSImage?
     /// Called once per started session with the end point in screen coordinates.
     let onEnd: (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
 
-    func makeNSView(context: Context) -> TabDragSourceNSView {
-        let view = TabDragSourceNSView()
+    /// `onBegin` returns the tab-transfer payload, or nil to not drag.
+    public init(
+        onBegin: @escaping () -> Data?,
+        dragImage: @escaping () -> NSImage?,
+        onEnd: @escaping (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
+    ) {
+        self.onBegin = onBegin
+        self.dragImage = dragImage
+        self.onEnd = onEnd
+    }
+
+    public func makeNSView(context: Context) -> DragSessionSourceNSView {
+        let view = DragSessionSourceNSView()
         view.handlers = self
         return view
     }
 
-    func updateNSView(_ nsView: TabDragSourceNSView, context: Context) {
+    public func updateNSView(_ nsView: DragSessionSourceNSView, context: Context) {
         nsView.handlers = self
     }
 
-    static func dismantleNSView(_ nsView: TabDragSourceNSView, coordinator: ()) {
+    public static func dismantleNSView(_ nsView: DragSessionSourceNSView, coordinator: ()) {
         nsView.removeMonitor()
     }
 }
 
-final class TabDragSourceNSView: NSView, NSDraggingSource {
-    var handlers: TabDragSourceView?
+public final class DragSessionSourceNSView: NSView, NSDraggingSource {
+    var handlers: DragSessionSourceView?
 
     private static let dragThreshold: CGFloat = 4
     private var monitor: Any?
     private var pressLocation: NSPoint?
     private var sessionActive = false
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override public func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func viewDidMoveToWindow() {
+    override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         removeMonitor()
         guard window != nil else { return }
@@ -101,7 +111,7 @@ final class TabDragSourceNSView: NSView, NSDraggingSource {
         session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
-    func draggingSession(
+    public func draggingSession(
         _ session: NSDraggingSession,
         sourceOperationMaskFor context: NSDraggingContext
     ) -> NSDragOperation {
@@ -112,7 +122,7 @@ final class TabDragSourceNSView: NSView, NSDraggingSource {
         context == .withinApplication ? [.move, .copy] : []
     }
 
-    func draggingSession(
+    public func draggingSession(
         _ session: NSDraggingSession,
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation

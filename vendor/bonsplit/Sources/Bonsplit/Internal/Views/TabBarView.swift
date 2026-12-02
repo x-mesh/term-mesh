@@ -317,7 +317,7 @@ struct TabBarView: View {
         // title instead.
         .frame(maxWidth: tabMaxWidth)
         .background(
-            TabDragSourceView(
+            DragSessionSourceView(
                 onBegin: { beginTabDrag(for: tab) },
                 dragImage: { tabDragImage(for: tab) },
                 onEnd: { point, operation in endTabDrag(for: tab, screenPoint: point, operation: operation) }
@@ -422,6 +422,9 @@ struct TabBarView: View {
 
     @MainActor
     private func tabDragImage(for tab: TabItem) -> NSImage? {
+        if let image = controller.tabDragPreviewImage?(TabID(id: tab.id)) {
+            return image
+        }
         let renderer = ImageRenderer(content: TabDragPreview(tab: tab, appearance: appearance))
         renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
         return renderer.nsImage
