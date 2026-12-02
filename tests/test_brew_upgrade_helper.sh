@@ -17,7 +17,6 @@ trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"
 mkdir -p "$HOME"
 LOG="$HOME/Library/Logs/term-mesh-brew-upgrade.log"
-LOCK_DIR="$HOME/Library/Caches/term-mesh/brew-upgrade-helper.lock"
 CALLS="$WORK/brew-calls"
 APP="$WORK/Applications/term-mesh.app"
 mkdir -p "$APP"
@@ -54,9 +53,8 @@ wait "$FIRST" || true
 [[ "$SECOND_RC" -eq 0 ]] || fail "second helper exited $SECOND_RC"
 UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
 [[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade, saw $UPGRADES"
-grep -q "is upgrading; exiting without touching the install" "$LOG" \
+grep -q "another helper holds .*; exiting without touching the install" "$LOG" \
   || fail "second helper did not report the running one"
-[[ ! -e "$LOCK_DIR" ]] || fail "lock left behind after the helper finished"
 
 # 2. An app folder without a bundle is not relaunched.
 grep -q "no app bundle at $APP — skipping relaunch" "$LOG" \
@@ -65,14 +63,22 @@ if grep -q "relaunching $APP" "$LOG"; then
   fail "helper tried to relaunch an empty app folder"
 fi
 
-# 3. A lock whose holder is gone is taken over.
+# 3. The lock is free again once its holder has exited.
 : >"$CALLS"
-mkdir -p "$LOCK_DIR"
-echo "$GONE_PID" >"$LOCK_DIR/pid"
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || true
-grep -q "taking over stale lock (holder=$GONE_PID)" "$LOG" \
-  || fail "stale lock was not taken over"
 UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
-[[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade after a stale lock, saw $UPGRADES"
+[[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade after the first helper exited, saw $UPGRADES"
 
-echo "PASS: brew upgrade helper runs one upgrade at a time and relaunches only a complete bundle"
+# 4. A lock file that cannot be created does not stop the upgrade: the app
+# has already quit and waits for the helper.
+: >"$CALLS"
+rm -rf "$HOME/Library/Caches"
+mkdir -p "$HOME/Library"
+: >"$HOME/Library/Caches"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || true
+grep -q "WARN: cannot lock .*; upgrading without the lock" "$LOG" \
+  || fail "missing lock directory was not reported"
+UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
+[[ "$UPGRADES" -eq 1 ]] || fail "expected 1 brew upgrade without a lock file, saw $UPGRADES"
+
+echo "PASS: brew upgrade helper runs one upgrade at a time, still upgrades without a lock file, and relaunches only a complete bundle"

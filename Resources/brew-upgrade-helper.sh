@@ -35,6 +35,38 @@ CASK="$2"
 APP="$3"
 CALLER_PID="$4"
 
+# One helper at a time. Two `brew upgrade` runs of the same cask race on the
+# Caskroom: on 2026-12-02 a late run backed up the bundle an earlier run had
+# just installed, removed it from /Applications, failed on the staged copy,
+# and could not roll back, leaving an empty /Applications/term-mesh.app.
+# The script re-runs itself under lockf(1). The kernel drops the lock when its
+# holder exits, even when it is killed, so there is no stale lock to take
+# over. -k keeps the lock file, so no helper can lock a file another one is
+# about to unlink. The marker file tells a lockf result (73, 75) apart from
+# the same exit code coming back from the locked run.
+if [[ -z "${TERMMESH_BREW_HELPER_LOCKED:-}" ]]; then
+    LOCK_FILE="${HOME}/Library/Caches/term-mesh/brew-upgrade-helper.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+    MARKER=$(mktemp "${TMPDIR:-/tmp}/term-mesh-brew-helper.XXXXXX")
+    TERMMESH_BREW_HELPER_LOCKED=1 TERMMESH_BREW_HELPER_MARKER="$MARKER" \
+        /usr/bin/lockf -k -s -t 0 "$LOCK_FILE" /bin/bash "$0" "$@" 2>>"$LOG"
+    RC=$?
+    STARTED=$(cat "$MARKER" 2>/dev/null || true)
+    rm -f "$MARKER"
+    if [[ -n "$STARTED" ]]; then
+        exit "$RC"
+    fi
+    if [[ $RC -eq 75 ]]; then
+        log "another helper holds $LOCK_FILE; exiting without touching the install"
+        exit 0
+    fi
+    # Without a lock file the upgrade still has to run: the app has quit and
+    # waits for this helper to relaunch it.
+    log "WARN: cannot lock $LOCK_FILE (lockf exit=$RC); upgrading without the lock"
+else
+    [[ -n "${TERMMESH_BREW_HELPER_MARKER:-}" ]] && echo started >"$TERMMESH_BREW_HELPER_MARKER"
+fi
+
 log "=================================================="
 log "brew-upgrade-helper start: cask=$CASK app=$APP brew=$BREW pid=$$ caller=$CALLER_PID"
 
@@ -49,30 +81,6 @@ if [[ ! -x "$BREW" ]]; then
     log "ERROR: brew binary not executable: $BREW"
     exit 1
 fi
-
-# One helper at a time. Two `brew upgrade` runs of the same cask race on the
-# Caskroom: on 2026-12-02 a late run backed up the bundle an earlier run had
-# just installed, removed it from /Applications, failed on the staged copy,
-# and could not roll back, leaving an empty /Applications/term-mesh.app.
-# mkdir is atomic, and the pid inside lets a lock left by a killed helper be
-# taken over.
-LOCK_DIR="${HOME}/Library/Caches/term-mesh/brew-upgrade-helper.lock"
-mkdir -p "$(dirname "$LOCK_DIR")" 2>/dev/null || true
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    HOLDER=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
-    if [[ "$HOLDER" =~ ^[0-9]+$ ]] && kill -0 "$HOLDER" 2>/dev/null; then
-        log "another helper pid=$HOLDER is upgrading; exiting without touching the install"
-        exit 0
-    fi
-    log "taking over stale lock (holder=${HOLDER:-none})"
-    rm -rf "$LOCK_DIR"
-    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-        log "another helper took the lock first; exiting without touching the install"
-        exit 0
-    fi
-fi
-echo "$$" >"$LOCK_DIR/pid"
-trap 'rm -rf "$LOCK_DIR"' EXIT
 
 # Wait up to 60s for the calling app's PID to exit. `kill -0 $PID` returns
 # success while the process exists; we poll until it disappears.
