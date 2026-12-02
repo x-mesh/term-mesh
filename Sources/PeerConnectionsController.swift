@@ -246,8 +246,10 @@ final class PeerConnectionsController: NSObject, ObservableObject {
     /// publishes the total, so nothing inside the page scrolls vertically.
     private func updateHeights() {
         guard let tableView, let inboundTableView else { return }
-        let outgoing = Self.fittingHeight(of: tableView)
-        let incoming = Self.fittingHeight(of: inboundTableView)
+        guard let outgoingScroll = tableView.enclosingScrollView,
+              let incomingScroll = inboundTableView.enclosingScrollView else { return }
+        let outgoing = Self.fittingHeight(of: tableView, in: outgoingScroll)
+        let incoming = Self.fittingHeight(of: inboundTableView, in: incomingScroll)
         if outgoingHeight.constant != outgoing { outgoingHeight.constant = outgoing }
         if incomingHeight.constant != incoming { incomingHeight.constant = incoming }
         outgoingPlaceholder.isHidden = tableView.numberOfRows > 0
@@ -257,15 +259,29 @@ final class PeerConnectionsController: NSObject, ObservableObject {
         if contentHeight != total { contentHeight = total }
     }
 
-    private static func fittingHeight(of table: NSTableView) -> CGFloat {
+    static func fittingHeight(of table: NSTableView, in scroll: NSScrollView) -> CGFloat {
         let header = table.headerView?.frame.height ?? 0
         let rowPitch = table.rowHeight + table.intercellSpacing.height
         let rowsBottom = table.numberOfRows > 0
             ? table.rect(ofRow: table.numberOfRows - 1).maxY
             : rowPitch
         // The inset style leaves room under the last row; without it the
-        // bottom row sits on the clip edge. A horizontal scroller can overlay it.
-        return ceil(header + rowsBottom + 12)
+        // bottom row sits on the clip edge.
+        return ceil(header + rowsBottom + 12) + ceil(horizontalScrollerSpace(in: scroll, table: table))
+    }
+
+    /// An overlay scroller floats over the rows, but a legacy one ("Show
+    /// scroll bars: Always", or a mouse attached) takes its own strip and
+    /// would cover the last row. It autohides, so it shows only when the
+    /// columns are wider than the visible area.
+    private static func horizontalScrollerSpace(in scroll: NSScrollView, table: NSTableView) -> CGFloat {
+        guard scroll.hasHorizontalScroller, scroll.scrollerStyle == .legacy else { return 0 }
+        let overflows = table.frame.width > scroll.contentView.bounds.width + 0.5
+        guard overflows || !scroll.autohidesScrollers else { return 0 }
+        return NSScroller.scrollerWidth(
+            for: scroll.horizontalScroller?.controlSize ?? .regular,
+            scrollerStyle: .legacy
+        )
     }
 
     private func makeSectionLabel(_ text: String) -> NSTextField {
