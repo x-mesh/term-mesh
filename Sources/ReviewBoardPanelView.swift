@@ -1,5 +1,11 @@
 import SwiftUI
 
+#if DEBUG
+extension Notification.Name {
+    static let debugReviewBoardSelectTab = Notification.Name("term-mesh.debug.reviewBoard.selectTab")
+}
+#endif
+
 enum ReviewBoardPanelLayout {
     static let compactWidth: CGFloat = 260
 
@@ -18,6 +24,8 @@ struct ReviewBoardPanelView: View {
     /// it when the panel closes is correct.
     @State private var rejectReason = ""
     @State private var isRejecting = false
+    @State private var tabState = BackgroundTabState()
+    @State private var isPanelVisible = false
 
     /// Folded state for the two settings sections below the work.
     ///
@@ -43,13 +51,44 @@ struct ReviewBoardPanelView: View {
         .onAppear {
             viewModel.refresh()
             viewModel.reloadAutoPilotJournals()
+            isPanelVisible = true
         }
+        .onDisappear { isPanelVisible = false }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .debugReviewBoardSelectTab)) { note in
+            guard let tab = note.object as? DebugTab else { return }
+            tabState.tab = tab == .background ? .background : .review
+        }
+        #endif
     }
 
+    #if DEBUG
+    /// What `debug.reviewboard.tab` asks for.
+    enum DebugTab: String { case review, background }
+    #endif
+
     private func panel(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let board = viewModel.backgroundBoard()
+        return VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            tabStrip(board: board)
+            Divider()
+            if tabState.tab == .background {
+                BackgroundTasksTabView(
+                    board: board,
+                    scopeTitle: viewModel.projectScope.title,
+                    panelVisible: isPanelVisible,
+                    state: $tabState,
+                    originTitle: tabState.originTaskID.flatMap { id in
+                        viewModel.tasks.first(where: { $0.id == id }).map { ReviewBoardText.splitDirective($0.title).rest }
+                    },
+                    onBack: {
+                        tabState.goBack()
+                        if let id = tabState.originTaskID { viewModel.selectTask(id: id) }
+                    }
+                )
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     scopeControl(compact: compact)
@@ -88,7 +127,51 @@ struct ReviewBoardPanelView: View {
                 }
                 .padding(12)
             }
+            }
         }
+    }
+
+    private func tabStrip(board: BackgroundTasksBoard) -> some View {
+        HStack(spacing: 14) {
+            tabButton("Review Board", tab: .review, identifier: "reviewBoard.tab.review")
+            tabButton(backgroundTabTitle(board), tab: .background, identifier: "reviewBoard.tab.background")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+    }
+
+    private func backgroundTabTitle(_ board: BackgroundTasksBoard) -> String {
+        var parts = ["Background"]
+        if board.totalRunning > 0 { parts.append("\(board.totalRunning) running") }
+        if board.totalFailed > 0 { parts.append("\(board.totalFailed) failed") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func tabButton(_ title: String, tab: BackgroundTabState.Tab, identifier: String) -> some View {
+        let isSelected = tabState.tab == tab
+        return Button { tabState.tab = tab } label: {
+            Text(title)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                .foregroundColor(isSelected ? .primary : .secondary)
+                .lineLimit(1)
+                .padding(.vertical, 4)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(isSelected ? Color.accentColor : Color.clear)
+                        .frame(height: 2)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func backgroundChip(for task: ReviewBoardTask, board: BackgroundTasksBoard) -> ReviewBoardTaskRow.BackgroundChip? {
+        guard let counts = viewModel.backgroundCounts(for: task),
+              let assignee = task.assignee,
+              let group = board.groups.first(where: { $0.agent.teamName == task.teamName && $0.agent.agentName == assignee }),
+              !group.tasks.isEmpty else { return nil }
+        return .init(running: counts.running, failed: counts.failed, agentInstanceId: group.id)
     }
 
     private var header: some View {
@@ -300,6 +383,7 @@ struct ReviewBoardPanelView: View {
         // team's agents. Both are settled here and handed down as values.
         let selectedID = viewModel.selectedTask?.id
         let working = viewModel.workingAssignees
+        let board = viewModel.backgroundBoard()
         let groups = ReviewBoardTask.groupedCached(scopedTasks)
         let attention = groups.filter { group in
             group.members.contains(where: \.requiresAttention)
@@ -311,14 +395,14 @@ struct ReviewBoardPanelView: View {
             !attention.contains(group) && !active.contains(group)
         }
         return VStack(alignment: .leading, spacing: 10) {
-            taskGroup("Attention", groups: attention, selectedID: selectedID, working: working, compact: compact)
-            taskGroup("Active", groups: active, selectedID: selectedID, working: working, compact: compact)
-            taskGroup("Recent Completion", groups: Array(completed.prefix(6)), selectedID: selectedID, working: working, compact: compact)
+            taskGroup("Attention", groups: attention, selectedID: selectedID, working: working, board: board, compact: compact)
+            taskGroup("Active", groups: active, selectedID: selectedID, working: working, board: board, compact: compact)
+            taskGroup("Recent Completion", groups: Array(completed.prefix(6)), selectedID: selectedID, working: working, board: board, compact: compact)
         }
     }
 
     @ViewBuilder
-    private func taskGroup(_ title: String, groups: [ReviewBoardTaskGroup], selectedID: String?, working: Set<String>, compact: Bool) -> some View {
+    private func taskGroup(_ title: String, groups: [ReviewBoardTaskGroup], selectedID: String?, working: Set<String>, board: BackgroundTasksBoard, compact: Bool) -> some View {
         if !groups.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
                 sectionTitle("\(title) (\(groups.count))")
@@ -328,8 +412,12 @@ struct ReviewBoardPanelView: View {
                             task: task,
                             isSelected: selectedID == task.id,
                             isWorking: task.assignee.map(working.contains) ?? false,
+                            backgroundChip: backgroundChip(for: task, board: board),
                             onSelect: { viewModel.selectTask(id: task.id) },
-                            onReveal: { viewModel.revealPane(for: task) }
+                            onReveal: { viewModel.revealPane(for: task) },
+                            onOpenBackground: { chip in
+                                tabState.openFromCard(taskID: task.id, agentInstanceId: chip.agentInstanceId)
+                            }
                         )
                         .equatable()
                     } else {
@@ -483,8 +571,18 @@ private struct ReviewBoardTaskRow: View, Equatable {
     let task: ReviewBoardTask
     let isSelected: Bool
     let isWorking: Bool
+    let backgroundChip: BackgroundChip?
     let onSelect: () -> Void
     let onReveal: () -> Void
+    let onOpenBackground: (BackgroundChip) -> Void
+
+    struct BackgroundChip: Equatable {
+        var running: Int
+        var failed: Int
+        var agentInstanceId: String
+
+        var title: String { failed > 0 ? "\(running) running · \(failed) failed" : "\(running) running" }
+    }
 
     /// The closures are rebuilt by the parent on every pass and capture nothing
     /// that changes what this card draws, so comparing them would defeat the
@@ -497,6 +595,7 @@ private struct ReviewBoardTaskRow: View, Equatable {
         lhs.task == rhs.task
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking
+            && lhs.backgroundChip == rhs.backgroundChip
     }
 
     var body: some View {
@@ -550,6 +649,20 @@ private struct ReviewBoardTaskRow: View, Equatable {
                         Text("·")
                         Text("done \(finished)")
                             .monospacedDigit()
+                    }
+                    if let chip = backgroundChip {
+                        Button { onOpenBackground(chip) } label: {
+                            Text(chip.title)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundColor(chip.failed > 0 ? .red : .accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.secondary.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Background tasks, \(chip.title)")
+                        .accessibilityIdentifier("reviewBoard.task.backgroundChip")
                     }
                     Spacer(minLength: 4)
                     Text("P\(task.priority)")
