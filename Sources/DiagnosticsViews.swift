@@ -633,6 +633,41 @@ enum TopologyGraphLayout {
     static let versionedNodePitch: CGFloat = 104
     /// Node with title and two detail lines, plus the gap.
     static let plainNodePitch: CGFloat = 76
+    static let nodeWidth: CGFloat = 152
+    /// Keeps a dragged node's top and title inside the graph.
+    static let nodeDragMargin: CGFloat = 32
+    private static let sideMargin: CGFloat = 16
+    private static let plainGap: CGFloat = 44
+    /// Wide enough for a `host net ↓123 KB/s ↑458 KB/s` label between two columns.
+    private static let labelledGap: CGFloat = 156
+
+    /// Node centers. Columns are laid out from fixed widths, and a column
+    /// whose edges carry a label gets a wider gap, so labels never sit on nodes.
+    static func positions(for rows: [DiagnosticsTopologyRow], size: CGSize) -> [String: CGPoint] {
+        let levels = Dictionary(grouping: rows, by: level(of:))
+        let maxLevel = max(1, levels.keys.max() ?? 1)
+        let gaps = (0..<maxLevel).map { index -> CGFloat in
+            (levels[index + 1] ?? []).contains { $0.edgeDetail != nil } ? labelledGap : plainGap
+        }
+        let needed = nodeWidth * CGFloat(maxLevel + 1) + gaps.reduce(0, +)
+        let spare = max(0, size.width - sideMargin * 2 - needed) / CGFloat(maxLevel)
+        var centers: [CGFloat] = []
+        var left = sideMargin
+        for depth in 0...maxLevel {
+            centers.append(left + nodeWidth / 2)
+            left += nodeWidth + (depth < maxLevel ? gaps[depth] + spare : 0)
+        }
+        var result: [String: CGPoint] = [:]
+        for (depth, nodes) in levels {
+            for (index, row) in nodes.enumerated() {
+                result[row.id] = CGPoint(
+                    x: centers[depth],
+                    y: size.height * CGFloat(index + 1) / CGFloat(nodes.count + 1)
+                )
+            }
+        }
+        return result
+    }
 
     static func level(of row: DiagnosticsTopologyRow) -> Int {
         switch row.kind {
@@ -658,35 +693,51 @@ enum TopologyGraphLayout {
 private struct TopologyGraph: View {
     let rows: [DiagnosticsTopologyRow]
     let size: CGSize
+    /// Manual displacement from the computed position, kept per node id so a
+    /// node the reader moved stays put when rows refresh.
+    @State private var offsets: [String: CGSize] = [:]
+    @State private var dragOrigin: (id: String, offset: CGSize)?
 
-    private var positions: [String: CGPoint] {
-        let levels = Dictionary(grouping: rows, by: TopologyGraphLayout.level(of:))
-        var result: [String: CGPoint] = [:]
-        let maxLevel = max(1, levels.keys.max() ?? 1)
-        for (depth, nodes) in levels {
-            for (index, row) in nodes.enumerated() {
-                let x = size.width * CGFloat(depth + 1) / CGFloat(maxLevel + 2)
-                let y = size.height * CGFloat(index + 1) / CGFloat(nodes.count + 1)
-                result[row.id] = CGPoint(x: x, y: y)
-            }
+    private static let spaceName = "diagnostics.topology.space"
+
+    private func basePoints() -> [String: CGPoint] {
+        TopologyGraphLayout.positions(for: rows, size: size)
+    }
+
+    private func current(_ id: String, base: [String: CGPoint]) -> CGPoint? {
+        guard let point = base[id] else { return nil }
+        let offset = offsets[id] ?? .zero
+        return CGPoint(x: point.x + offset.width, y: point.y + offset.height)
+    }
+
+    private func drag(_ row: DiagnosticsTopologyRow, translation: CGSize, base: CGPoint) {
+        if dragOrigin?.id != row.id {
+            dragOrigin = (row.id, offsets[row.id] ?? .zero)
         }
-        return result
+        guard let origin = dragOrigin?.offset else { return }
+        let halfWidth = TopologyGraphLayout.nodeWidth / 2
+        let halfHeight = TopologyGraphLayout.nodeDragMargin
+        let x = min(max(base.x + origin.width + translation.width, halfWidth), size.width - halfWidth)
+        let y = min(max(base.y + origin.height + translation.height, halfHeight), size.height - halfHeight)
+        offsets[row.id] = CGSize(width: x - base.x, height: y - base.y)
     }
 
     var body: some View {
-        let points = positions
+        let base = basePoints()
         ZStack {
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color(nsColor: .textBackgroundColor))
             Canvas { context, _ in
                 for row in rows {
                     guard let parentID = row.parentID,
-                          let start = points[parentID], let end = points[row.id] else { continue }
+                          let start = current(parentID, base: base),
+                          let end = current(row.id, base: base) else { continue }
+                    let half = TopologyGraphLayout.nodeWidth / 2
                     var path = Path()
-                    path.move(to: CGPoint(x: start.x + 76, y: start.y))
+                    path.move(to: CGPoint(x: start.x + half, y: start.y))
                     let midpoint = (start.x + end.x) / 2
                     path.addCurve(
-                        to: CGPoint(x: end.x - 76, y: end.y),
+                        to: CGPoint(x: end.x - half, y: end.y),
                         control1: CGPoint(x: midpoint, y: start.y),
                         control2: CGPoint(x: midpoint, y: end.y)
                     )
@@ -695,25 +746,45 @@ private struct TopologyGraph: View {
                         with: .color(row.state == .problem ? .red.opacity(0.72) : .secondary.opacity(0.32)),
                         style: StrokeStyle(lineWidth: row.state == .problem ? 2 : 1.2, dash: row.state == .problem ? [6, 4] : [])
                     )
-                    if let edgeDetail = row.edgeDetail {
-                        context.draw(
-                            Text(edgeDetail)
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary),
-                            at: CGPoint(x: midpoint, y: (start.y + end.y) / 2 - 8),
-                            anchor: .center
-                        )
-                    }
                 }
             }
             ForEach(rows) { row in
-                if let point = points[row.id] {
+                if let point = current(row.id, base: base), let origin = base[row.id] {
                     node(row)
                         .position(point)
+                        .gesture(
+                            DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.spaceName))
+                                .onChanged { drag(row, translation: $0.translation, base: origin) }
+                                .onEnded { _ in dragOrigin = nil }
+                        )
+                }
+            }
+            // Labels sit above the nodes so a node never hides them.
+            ForEach(rows) { row in
+                if let detail = row.edgeDetail, let parentID = row.parentID,
+                   let start = current(parentID, base: base), let end = current(row.id, base: base) {
+                    Text(detail)
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color(nsColor: .textBackgroundColor).opacity(0.92), in: RoundedRectangle(cornerRadius: 4))
+                        .fixedSize()
+                        .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 - 8)
+                        .allowsHitTesting(false)
                 }
             }
         }
+        .coordinateSpace(name: Self.spaceName)
+        .overlay(alignment: .topTrailing) {
+            if !offsets.isEmpty {
+                Button("Reset Layout") { offsets = [:] }
+                    .controlSize(.small)
+                    .padding(8)
+                    .accessibilityIdentifier("diagnostics.topology.reset-layout")
+            }
+        }
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+        .transaction { $0.animation = nil }
         .accessibilityIdentifier("diagnostics.topology.graph")
     }
 
@@ -742,6 +813,7 @@ private struct TopologyGraph: View {
         .frame(minHeight: 58, alignment: .topLeading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(color(for: row.state).opacity(row.state == .problem ? 0.7 : 0.22)))
+        .help("\(row.title)\n\(row.detail)")
         .accessibilityIdentifier("diagnostics.topology.\(row.id)")
     }
 

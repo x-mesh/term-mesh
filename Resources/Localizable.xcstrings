@@ -6215,6 +6215,9 @@
     "No panels": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "패널 없음" } } }
     },
+    "Reset Layout": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "배치 초기화" } } }
+    },
     "Preview": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "미리보기" } } }
     },
