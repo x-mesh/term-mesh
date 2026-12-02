@@ -370,6 +370,41 @@ extension TerminalController {
         return .ok(["light": light, "dark": dark])
     }
 
+    /// Test-only Settings window probe. With `show: true` it opens Settings
+    /// the way the menu does, activating the app; `close: true` closes it.
+    /// `resign_main_responders: true` clears each main window's first
+    /// responder, as its did-resign-key observer does when Settings becomes
+    /// key. A runner whose app is refused activation never gets that
+    /// transition.
+    func v2DebugSettingsWindow(params: [String: Any]) -> V2CallResult {
+        let show = v2Bool(params, "show") ?? false
+        let close = v2Bool(params, "close") ?? false
+        let resignMainResponders = v2Bool(params, "resign_main_responders") ?? false
+        let state: [String: Any] = v2MainSync {
+            if show {
+                SettingsWindowController.shared.show(navigateTo: nil)
+            }
+            if resignMainResponders {
+                for window in AppDelegate.shared?.mainWindowContexts.values.compactMap(\.window) ?? [] {
+                    window.makeFirstResponder(nil)
+                }
+            }
+            let settings = NSApp.windows.first { $0.identifier?.rawValue == "term-mesh.settings" }
+            if close {
+                settings?.close()
+            }
+            let front = NSApp.orderedWindows.first { $0.isVisible }
+            return [
+                "visible": settings?.isVisible ?? false,
+                "key": settings?.isKeyWindow ?? false,
+                "front": settings != nil && front === settings,
+                "app_active": NSApp.isActive,
+                "key_window": NSApp.keyWindow.map { $0.identifier?.rawValue ?? String(describing: type(of: $0)) } ?? "",
+            ]
+        }
+        return .ok(state)
+    }
+
     func v2DebugDragSimulateFileDrop(params: [String: Any]) -> V2CallResult {
         guard let surfaceId = v2String(params, "surface_id"),
               let paths = v2String(params, "paths") else {
