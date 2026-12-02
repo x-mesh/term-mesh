@@ -50,6 +50,30 @@ if [[ ! -x "$BREW" ]]; then
     exit 1
 fi
 
+# One helper at a time. Two `brew upgrade` runs of the same cask race on the
+# Caskroom: on 2026-12-02 a late run backed up the bundle an earlier run had
+# just installed, removed it from /Applications, failed on the staged copy,
+# and could not roll back, leaving an empty /Applications/term-mesh.app.
+# mkdir is atomic, and the pid inside lets a lock left by a killed helper be
+# taken over.
+LOCK_DIR="${HOME}/Library/Caches/term-mesh/brew-upgrade-helper.lock"
+mkdir -p "$(dirname "$LOCK_DIR")" 2>/dev/null || true
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    HOLDER=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [[ "$HOLDER" =~ ^[0-9]+$ ]] && kill -0 "$HOLDER" 2>/dev/null; then
+        log "another helper pid=$HOLDER is upgrading; exiting without touching the install"
+        exit 0
+    fi
+    log "taking over stale lock (holder=${HOLDER:-none})"
+    rm -rf "$LOCK_DIR"
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        log "another helper took the lock first; exiting without touching the install"
+        exit 0
+    fi
+fi
+echo "$$" >"$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR"' EXIT
+
 # Wait up to 60s for the calling app's PID to exit. `kill -0 $PID` returns
 # success while the process exists; we poll until it disappears.
 log "waiting for caller pid=$CALLER_PID to exit (max 60s)…"
@@ -89,21 +113,15 @@ if [[ $RC -ne 0 ]]; then
     log "ERROR: brew upgrade failed; relaunching old build at $APP"
 fi
 
-if [[ -d "$APP" ]]; then
+# A directory alone is not an app: a failed upgrade can leave an empty
+# /Applications/term-mesh.app behind. Relaunch only a complete bundle, and by
+# path. Asking for the app by name lets Launch Services pick any other copy
+# with that name, such as an old Xcode build.
+if [[ -f "$APP/Contents/Info.plist" ]]; then
     log "relaunching $APP"
     /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
-    # Belt-and-suspenders: explicitly activate so the relaunched window
-    # comes to foreground even if another app currently has focus.
-    # Pass the bundle name as an osascript argv item so embedded quotes/special
-    # characters in the path can't break out of the AppleScript string.
-    APP_BASENAME=$(basename "$APP" .app)
-    /usr/bin/osascript \
-        -e 'on run argv' \
-        -e 'tell application (item 1 of argv) to activate' \
-        -e 'end run' \
-        -- "$APP_BASENAME" >>"$LOG" 2>&1 || log "WARN: osascript activate failed"
 else
-    log "WARN: app path not found: $APP — skipping relaunch"
+    log "ERROR: no app bundle at $APP — skipping relaunch; reinstall with: $BREW install --cask --force $CASK"
 fi
 
 log "brew-upgrade-helper done"

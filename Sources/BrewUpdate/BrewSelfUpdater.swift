@@ -103,6 +103,10 @@ final class BrewSelfUpdater {
     private var isRunningCheck = false
     private var isRunningRefresh = false
     private var isRunningFetch = false
+    /// Set once the upgrade helper is running. Until this process quits, a
+    /// second helper would run its own `brew upgrade` against the same
+    /// Caskroom, and the two remove each other's install.
+    private var helperSpawned = false
     private let pathMonitor = NWPathMonitor()
     private var isOnline = true
     /// Cached brew binary path captured once at init; reused on background tasks
@@ -326,6 +330,11 @@ final class BrewSelfUpdater {
     /// and relaunches the new bundle.
     @discardableResult
     func triggerInstallAndRestart() -> Bool {
+        if helperSpawned {
+            UpdateLogStore.shared.append("brew self-update: helper already spawned — asking to quit again instead of spawning another")
+            NSApp.terminate(nil)
+            return false
+        }
         guard canTriggerRestartAndUpgrade else {
             UpdateLogStore.shared.append("brew self-update: triggerInstall blocked — preconditions unmet")
             return false
@@ -383,6 +392,7 @@ final class BrewSelfUpdater {
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            helperSpawned = true
         } catch {
             UpdateLogStore.shared.append("brew self-update: helper spawn failed — \(error.localizedDescription)")
             viewModel.update(state: .error(message: "Failed to launch update helper: \(error.localizedDescription)"))
