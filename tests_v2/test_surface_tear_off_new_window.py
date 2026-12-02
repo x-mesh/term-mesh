@@ -25,7 +25,13 @@ def _wait_for(predicate, timeout_s: float, what: str):
     deadline = time.time() + timeout_s
     last = None
     while time.time() < deadline:
-        last = predicate()
+        try:
+            last = predicate()
+        except termmeshError as exc:
+            # A terminal that is still mounting answers with a retryable error.
+            if not (getattr(exc, "data", None) or {}).get("retryable"):
+                raise
+            last = None
         if last:
             return last
         time.sleep(0.1)
@@ -111,10 +117,12 @@ def main() -> int:
                 raise termmeshError(f"Focused surface changed: {focused_before} -> {focused_after}")
 
             # Case 2: the only surface of a workspace takes the workspace along.
-            ws_b = c.new_workspace(select=False)
+            # Selected while planting, so its terminal mounts; ws_a is selected again before the tear-off.
+            ws_b = c.new_workspace()
             created_workspaces.append(ws_b)
             only = _wait_for(lambda: (_surface_ids(c, ws_b) or [None])[0], 5, "surface of ws_b")
             marker_b, value_b = _plant_state(c, only)
+            c.select_workspace(ws_a)
             windows_before = _window_ids(c)
 
             result = c.tear_off_surface(only)
