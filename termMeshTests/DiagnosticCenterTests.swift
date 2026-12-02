@@ -336,6 +336,30 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(peer?.versionDiffers, false)
     }
 
+    func test_topologyGraphHeightGivesEveryNodeOfTheTallestColumnRoom() {
+        func row(_ id: String, _ kind: DiagnosticsTopologyKind, version: String? = nil) -> DiagnosticsTopologyRow {
+            DiagnosticsTopologyRow(
+                id: id, kind: kind, title: id, state: .observed,
+                detail: "", parentID: nil, version: version
+            )
+        }
+        let small = [row("app", .app, version: "v1"), row("d", .daemon, version: "v1")]
+        XCTAssertEqual(TopologyGraphLayout.height(for: small), TopologyGraphLayout.minimumHeight)
+
+        let surfaces = (0..<23).map { row("s\($0)", .surface) }
+        let crowded = small + surfaces
+        let height = TopologyGraphLayout.height(for: crowded)
+        // Positions put count nodes on count + 1 equal gaps.
+        XCTAssertGreaterThanOrEqual(height / 24, TopologyGraphLayout.plainNodePitch)
+
+        let peers = (0..<6).map { row("p\($0)", .peer, version: "daemon v1") }
+        XCTAssertGreaterThanOrEqual(
+            TopologyGraphLayout.height(for: small + peers) / 8,
+            TopologyGraphLayout.versionedNodePitch,
+            "a column with version lines uses the taller pitch"
+        )
+    }
+
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
         var value = snapshot()
         value.peerHosts[0].state = "saved"
