@@ -599,6 +599,8 @@ mod tests {
                 surface_id: vec![0xCD; 16],
                 byte_seq: 12345,
                 payload: b"hello world\r\n".to_vec(),
+                pty_cols: 181,
+                pty_rows: 60,
             })),
         };
         let bytes = env.encode_to_vec();
@@ -607,6 +609,7 @@ mod tests {
             envelope::Payload::PtyData(p) => {
                 assert_eq!(p.byte_seq, 12345);
                 assert_eq!(p.payload, b"hello world\r\n");
+                assert_eq!((p.pty_cols, p.pty_rows), (181, 60));
             }
             _ => panic!(),
         }

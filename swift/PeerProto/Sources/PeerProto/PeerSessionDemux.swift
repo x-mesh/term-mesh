@@ -30,9 +30,14 @@ import Foundation
 public struct PeerPtyChunk: Sendable, Equatable {
     public let byteSeq: UInt64
     public let payload: Data
-    public init(byteSeq: UInt64, payload: Data) {
+    /// Host PTY grid the payload was drawn for; 0 when not reported.
+    public let ptyCols: UInt32
+    public let ptyRows: UInt32
+    public init(byteSeq: UInt64, payload: Data, ptyCols: UInt32 = 0, ptyRows: UInt32 = 0) {
         self.byteSeq = byteSeq
         self.payload = payload
+        self.ptyCols = ptyCols
+        self.ptyRows = ptyRows
     }
 }
 
@@ -256,9 +261,17 @@ public actor PeerSessionDemux {
     /// Deliver one PtyData frame to the surface's consumer, or drop it if
     /// no consumer is (or is no longer) registered — a frame for a pane
     /// that detached is discarded here rather than leaking to a sibling.
-    public func route(surfaceID: Data, byteSeq: UInt64, payload: Data) {
+    public func route(
+        surfaceID: Data,
+        byteSeq: UInt64,
+        payload: Data,
+        ptyCols: UInt32 = 0,
+        ptyRows: UInt32 = 0
+    ) {
         guard let continuation = continuations[surfaceID] else { return }
-        let result = continuation.yield(PeerPtyChunk(byteSeq: byteSeq, payload: payload))
+        let result = continuation.yield(
+            PeerPtyChunk(byteSeq: byteSeq, payload: payload, ptyCols: ptyCols, ptyRows: ptyRows)
+        )
         // `.bufferingNewest(256)` returns `.dropped(evictedOldest)` when the
         // consumer (this pane's hostToRelay pump) can't keep up. Count and
         // report it — this is silent content loss otherwise.

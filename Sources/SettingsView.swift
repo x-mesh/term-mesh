@@ -214,7 +214,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var searchKeywords: [String] {
         switch self {
         case .app: return ["app", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
-        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
+        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
         case .workspaceColors: return ["workspace", "color", "indicator", "palette", "custom"]
         case .automation: return ["automation", "socket", "claude", "port", "integration", "password"]
         case .agentTeams: return ["agent", "team", "leader", "model", "directory", "rendering", "interval", "refresh", "recycle", "auto", "delegation", "distribution", "worker", "participation", "canary", "shadow", "overlap"]
@@ -340,6 +340,9 @@ struct SettingsView: View {
     @AppStorage(TerminalSettingsOverride.scrollbackLimitKey) private var terminalScrollback: Int = 0
     @AppStorage(TerminalSettingsOverride.unfocusedSplitOpacityKey) private var terminalUnfocusedOpacity: Double = -1
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
+    @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+    @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
+    private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
     @AppStorage(PaneTransitionAnimationSettings.key) private var paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
     @AppStorage(PaneTransitionAnimationSettings.durationKey)
     private var paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration
@@ -1100,6 +1103,7 @@ struct SettingsView: View {
         let showsCursorColor = settingsMatch("cursor", "color", "terminal")
         let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
+        let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
         let showsDividerColor = settingsMatch("split", "divider", "color", "border", "separator", "terminal")
         let showsSpacing = settingsMatch("pane", "gap", "spacing", "margin", "split", "terminal")
         let showsPadding = settingsMatch("pane", "padding", "inset", "margin", "terminal")
@@ -1108,7 +1112,7 @@ struct SettingsView: View {
         )
         let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
         let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsScrollback
-        let showsPaneSettings = showsOpacity || showsDividerColor || showsSpacing || showsPadding || showsMotion
+        let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
         if showsTerminalAppearance {
         SettingsCard {
@@ -1457,8 +1461,42 @@ struct SettingsView: View {
                     }
                 }
 
-                if showsDividerColor {
+                if showsFocusEmphasis {
                     if showsOpacity {
+                        SettingsCardDivider()
+                    } else if !isSearching {
+                        SettingsSectionHeader(title: "Focus")
+                    }
+
+                    SettingsCardRow(
+                        "Bold Focused Pane Title",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            appSettingSource(isCustom: paneFocusedTitleBold != PaneFocusEmphasisSettings.defaultTitle),
+                            detail: LanguageSettings.localized("Draws the focused pane's tab title in bold.")
+                        )
+                    ) {
+                        Toggle("", isOn: $paneFocusedTitleBold)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+
+                    SettingsCardDivider()
+
+                    SettingsCardRow(
+                        "Light Focused Pane Top Edge",
+                        verbatimSubtitle: settingsStatusSubtitle(
+                            appSettingSource(isCustom: paneFocusedTopHighlight != PaneFocusEmphasisSettings.defaultTopHighlight),
+                            detail: LanguageSettings.localized("Adds a faint light along the top of the focused pane.")
+                        )
+                    ) {
+                        Toggle("", isOn: $paneFocusedTopHighlight)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                }
+
+                if showsDividerColor {
+                    if showsOpacity || showsFocusEmphasis {
                         SettingsCardDivider()
                     } else if !isSearching {
                         SettingsSectionHeader(title: "Focus")
@@ -1495,7 +1533,7 @@ struct SettingsView: View {
                 }
 
                 if showsSpacing {
-                    if showsOpacity || showsDividerColor {
+                    if showsOpacity || showsFocusEmphasis || showsDividerColor {
                         SettingsCardDivider()
                     }
                     if !isSearching {
@@ -1526,7 +1564,7 @@ struct SettingsView: View {
                     if showsSpacing {
                         SettingsCardDivider()
                     } else {
-                        if showsOpacity || showsDividerColor {
+                        if showsOpacity || showsFocusEmphasis || showsDividerColor {
                             SettingsCardDivider()
                         }
                         if !isSearching {
@@ -1542,7 +1580,7 @@ struct SettingsView: View {
                 }
 
                 if showsMotion {
-                    if showsOpacity || showsDividerColor || showsSpacing || showsPadding {
+                    if showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding {
                         SettingsCardDivider()
                     }
                     if !isSearching {
@@ -3565,6 +3603,8 @@ struct SettingsView: View {
         panePaddingTop = PanePaddingSettings.defaultTop
         panePaddingBottom = PanePaddingSettings.defaultBottom
         paneCardGap = PaneGapSettings.defaultValue
+        paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+        paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
         paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
         paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration
         TerminalSettingsOverride.remove()

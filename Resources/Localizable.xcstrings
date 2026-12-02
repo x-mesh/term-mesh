@@ -221,6 +221,16 @@
         }
       }
     },
+    "A live remote workspace follows its host's layout, so a pane cannot be added to it. Select a local workspace, then try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실시간 원격 workspace는 호스트의 배치를 따르므로 pane을 추가할 수 없습니다. 로컬 workspace를 선택한 뒤 다시 시도하세요."
+          }
+        }
+      }
+    },
     "A recovery export can restore project access. Store it offline. Revoking a device cannot be undone from that device.": {
       "localizations": {
         "ko": {
@@ -297,6 +307,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "CLI별 사용자 지정 모델을 추가하며, 팀 생성 화면에서 기본 모델과 함께 보여줍니다."
+          }
+        }
+      }
+    },
+    "Adds a faint light along the top of the focused pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane 위쪽 가장자리에 옅은 빛을 둡니다."
           }
         }
       }
@@ -732,6 +752,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "블록"
+          }
+        }
+      }
+    },
+    "Bold Focused Pane Title": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 제목 굵게"
           }
         }
       }
@@ -1386,6 +1416,16 @@
         }
       }
     },
+    "Draws the focused pane's tab title in bold.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane의 제목을 굵고 밝게 표시합니다."
+          }
+        }
+      }
+    },
     "Execution level": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "실행 수준" } }
@@ -1552,6 +1592,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "리더 동기 대기 측정 안 됨"
+          }
+        }
+      }
+    },
+    "Light Focused Pane Top Edge": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 pane 윗면 빛"
           }
         }
       }
@@ -1756,6 +1806,16 @@
         }
       }
     },
+    "Open Pane in Current Workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 workspace에 pane 열기"
+          }
+        }
+      }
+    },
     "Open Settings > Worktrees to reclaim build caches": {
       "localizations": {
         "ko": {
@@ -1802,6 +1862,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "pane 간격"
+          }
+        }
+      }
+    },
+    "Pane Unavailable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane을 찾을 수 없음"
           }
         }
       }
@@ -1961,6 +2031,16 @@
         }
       }
     },
+    "Select a Local Workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 workspace 선택"
+          }
+        }
+      }
+    },
     "Serial implementation goes to one worker; independent units still run in parallel.": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "직렬 구현을 워커 한 명에게 맡기고, 독립 단위는 그대로 병렬로 실행합니다." } }
@@ -2059,6 +2139,16 @@
     "The leader handles serial work and delegates only independent parallel units.": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "리더가 직렬 작업을 맡고, 서로 독립적인 병렬 단위만 위임합니다." } }
+      }
+    },
+    "This remote pane is no longer available on the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 원격 pane이 호스트에 더 이상 없습니다."
+          }
+        }
       }
     },
     "This removes the worktree and its git registration:\n%@\n\nA worktree with uncommitted changes is kept — you will be asked again before anything is discarded.": {
@@ -6215,6 +6305,9 @@
     "No panels": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "패널 없음" } } }
     },
+    "Reset Layout": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "배치 초기화" } } }
+    },
     "Preview": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "미리보기" } } }
     },
@@ -6415,6 +6508,18 @@
     },
     "This process runs a different version than this app.": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "이 프로세스는 앱과 다른 버전으로 실행 중입니다." } } }
+    },
+    "NOT OPENED": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "열리지 않음" } } }
+    },
+    "STARTING": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "시작 중" } } }
+    },
+    "Open Pane": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane 열기" } } }
+    },
+    "Select the pane so its relay starts.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "pane을 선택해 릴레이를 시작합니다." } } }
     },
     "SAVED ONLY": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "저장만 됨" } } }

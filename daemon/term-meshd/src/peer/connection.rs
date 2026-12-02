@@ -1838,6 +1838,8 @@ fn spawn_attach_relay(
                     surface_id: surface_for_task.surface_id.clone(),
                     byte_seq: attach_seq,
                     payload: mode_prefix,
+                    pty_cols: surface_for_task.cols.load(Ordering::Relaxed),
+                    pty_rows: surface_for_task.rows.load(Ordering::Relaxed),
                 })),
             };
             attach_seq += len;
@@ -1855,6 +1857,8 @@ fn spawn_attach_relay(
                     surface_id: surface_for_task.surface_id.clone(),
                     byte_seq: attach_seq,
                     payload: chunk.bytes,
+                    pty_cols: surface_for_task.cols.load(Ordering::Relaxed),
+                    pty_rows: surface_for_task.rows.load(Ordering::Relaxed),
                 })),
             };
             attach_seq += len;
@@ -1991,6 +1995,14 @@ fn spawn_attach_relay(
                                     surface_id: surface_for_task.surface_id.clone(),
                                     byte_seq: attach_seq,
                                     payload: chunk.bytes,
+                                    // Read per chunk, not once per attach:
+                                    // another attacher's typing can resize
+                                    // the PTY at any time, and the redraw
+                                    // the program then emits must reach this
+                                    // viewer tagged with the grid it was
+                                    // drawn for.
+                                    pty_cols: surface_for_task.cols.load(Ordering::Relaxed),
+                                    pty_rows: surface_for_task.rows.load(Ordering::Relaxed),
                                 })),
                             };
                             attach_seq += len;
@@ -5612,6 +5624,118 @@ mod agent_surface_tests {
             }
         }
         acc
+    }
+
+    fn cat_terminal_spec() -> SurfaceSpec {
+        SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: EnsureRestartPolicy::OnDaemonRestart,
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        }
+    }
+
+    async fn send_resize(
+        writer: &mut OwnedWriteHalf,
+        seq: u64,
+        surface_id: Vec<u8>,
+        cols: u32,
+        rows: u32,
+    ) {
+        write_envelope(
+            writer,
+            &Envelope {
+                seq,
+                correlation_id: 0,
+                payload: Some(Payload::Resize(peer_proto::v1::Resize {
+                    surface_id,
+                    cols,
+                    rows,
+                    claim_authority: false,
+                    ..Default::default()
+                })),
+            },
+        )
+        .await
+        .expect("send resize");
+    }
+
+    /// Read until a PtyData frame for `surface_id` carries `marker`, and
+    /// return the PTY grid that frame was tagged with.
+    async fn grid_of_pty_data_with(
+        reader: &mut OwnedReadHalf,
+        surface_id: &[u8],
+        marker: &[u8],
+    ) -> (u32, u32) {
+        loop {
+            if let Some(Payload::PtyData(data)) = recv(reader).await.payload {
+                if data.surface_id == surface_id
+                    && data.payload.windows(marker.len()).any(|w| w == marker)
+                {
+                    return (data.pty_cols, data.pty_rows);
+                }
+            }
+        }
+    }
+
+    /// Two viewers of different sizes share one PTY, and whoever typed last
+    /// decides its grid. Each viewer must learn that grid from the bytes it
+    /// receives, or it renders a full-screen program drawn for the other
+    /// viewer's grid into its own (vim's ruler split across two rows on the
+    /// smaller one). Both directions: the small passive viewer is told the
+    /// typist's larger grid, and once it types itself the PTY takes its own
+    /// requested size, which the large viewer is then told.
+    #[tokio::test]
+    async fn pty_data_reports_the_grid_the_typist_set() {
+        let manager = Arc::new(PtyManager::new());
+        let surface_id = manager
+            .ensure("term-grid-tag", &cat_terminal_spec())
+            .expect("ensure terminal")
+            .surface_id;
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let caps = capability::supported_vec();
+
+        // Large viewer: the attach helper requests 120x40.
+        let (mut large_r, mut large_w) =
+            handshake_as(host.clone(), caps.clone(), vec![0x51; 16]).await;
+        let granted = attach(&mut large_r, &mut large_w, 10, surface_id.clone(), 0).await;
+        assert!(granted.accepted, "{}", granted.reason);
+
+        // Small viewer: attaches at 120x40 too, then reports its real 80x24.
+        let (mut small_r, mut small_w) = handshake_as(host.clone(), caps, vec![0x52; 16]).await;
+        let granted = attach(&mut small_r, &mut small_w, 10, surface_id.clone(), 0).await;
+        assert!(granted.accepted, "{}", granted.reason);
+        send_resize(&mut small_w, 11, surface_id.clone(), 80, 24).await;
+
+        send_keys(
+            &mut large_w,
+            12,
+            surface_id.clone(),
+            b"large-typed\n".to_vec(),
+        )
+        .await;
+        assert_eq!(
+            grid_of_pty_data_with(&mut small_r, &surface_id, b"large-typed").await,
+            (120, 40),
+            "the passive viewer must be told the typist's grid"
+        );
+
+        send_keys(
+            &mut small_w,
+            13,
+            surface_id.clone(),
+            b"small-typed\n".to_vec(),
+        )
+        .await;
+        assert_eq!(
+            grid_of_pty_data_with(&mut large_r, &surface_id, b"small-typed").await,
+            (80, 24),
+            "typing hands the PTY to the small viewer's own size"
+        );
+
+        manager.remove(&surface_id);
     }
 
     /// Gate (a) + (b), from the client that motivates them: a viewer that

@@ -30,9 +30,25 @@ enum TabHostBadgeStyle {
     }
 }
 
+/// How a tab draws its title when focused-title emphasis may apply.
+enum TabTitleEmphasis: Equatable {
+    /// Emphasis is off: the title looks as it always has.
+    case none
+    /// Emphasis is on for another tab. The title keeps its regular weight but
+    /// holds the emphasized width, so moving focus does not resize the tab.
+    case reserved
+    /// The selected tab of the focused pane.
+    case emphasized
+}
+
 enum TabItemStyling {
     static func iconSaturation(hasRasterIcon: Bool, tabSaturation: Double) -> Double {
         hasRasterIcon ? 1.0 : tabSaturation
+    }
+
+    static func titleEmphasis(isEnabled: Bool, isPaneFocused: Bool, isSelected: Bool) -> TabTitleEmphasis {
+        guard isEnabled else { return .none }
+        return isPaneFocused && isSelected ? .emphasized : .reserved
     }
 
     static func shouldShowHoverBackground(isHovered: Bool, isSelected: Bool) -> Bool {
@@ -66,6 +82,7 @@ struct TabItemView: View {
     let showsZoomIndicator: Bool
     let appearance: BonsplitConfiguration.Appearance
     let saturation: Double
+    var titleEmphasis: TabTitleEmphasis = .none
     let controlShortcutDigit: Int?
     let showsControlShortcutHint: Bool
     let shortcutModifierSymbol: String
@@ -355,16 +372,37 @@ struct TabItemView: View {
         )
     }
 
+    @ViewBuilder
     private var titleText: some View {
-        Text(tab.title)
-            .font(.system(size: TabBarMetrics.titleFontSize))
-            .lineLimit(1)
-            .foregroundStyle(
-                isSelected
-                    ? TabBarColors.activeText(for: appearance)
-                    : TabBarColors.inactiveText(for: appearance)
-            )
+        switch titleEmphasis {
+        case .none:
+            titleLabel(weight: .regular)
+                .foregroundStyle(titleColor)
+                .saturation(saturation)
+        case .reserved, .emphasized:
+            ZStack(alignment: .leading) {
+                titleLabel(weight: .semibold)
+                    .hidden()
+                titleLabel(weight: titleEmphasis == .emphasized ? .semibold : .regular)
+                    .foregroundStyle(titleColor)
+            }
             .saturation(saturation)
+        }
+    }
+
+    private func titleLabel(weight: Font.Weight) -> some View {
+        Text(tab.title)
+            .font(.system(size: TabBarMetrics.titleFontSize, weight: weight))
+            .lineLimit(1)
+    }
+
+    private var titleColor: Color {
+        if titleEmphasis == .emphasized {
+            return TabBarColors.emphasizedText(for: appearance)
+        }
+        return isSelected
+            ? TabBarColors.activeText(for: appearance)
+            : TabBarColors.inactiveText(for: appearance)
     }
 
     /// The title, then the host chip. When the two do not fit, the chip drops

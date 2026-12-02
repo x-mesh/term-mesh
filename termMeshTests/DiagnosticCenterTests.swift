@@ -360,6 +360,58 @@ final class DiagnosticCenterTests: XCTestCase {
         )
     }
 
+    func test_graphPositionsKeepNodesApartAndLeaveRoomForEdgeLabels() {
+        func row(_ id: String, _ kind: DiagnosticsTopologyKind, edge: String? = nil) -> DiagnosticsTopologyRow {
+            DiagnosticsTopologyRow(
+                id: id, kind: kind, title: id, state: .observed, detail: "",
+                parentID: nil, edgeDetail: edge
+            )
+        }
+        var rows = [row("app", .app), row("daemon", .daemon)]
+        rows += (0..<7).map { row("p\($0)", .peer, edge: "host net ↓1 KB/s ↑2 KB/s") }
+        rows += (0..<4).map { row("s\($0)", .surface) }
+        let size = CGSize(width: 980, height: TopologyGraphLayout.height(for: rows))
+        let points = TopologyGraphLayout.positions(for: rows, size: size)
+        XCTAssertEqual(points.count, rows.count)
+
+        let width = TopologyGraphLayout.nodeWidth
+        let app = points["app"]!, peer = points["p0"]!
+        XCTAssertGreaterThanOrEqual(peer.x - app.x - width, 150, "labelled gap fits an edge label")
+        for point in points.values {
+            XCTAssertGreaterThanOrEqual(point.x - width / 2, 0)
+            XCTAssertLessThanOrEqual(point.x + width / 2, size.width)
+        }
+        let peerYs = (0..<7).map { points["p\($0)"]!.y }.sorted()
+        for pair in zip(peerYs, peerYs.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(pair.1 - pair.0, TopologyGraphLayout.plainNodePitch - 1)
+        }
+    }
+
+    func test_unmountedRelayPaneIsNotAProblemButAFailedOneIs() {
+        func pane(_ id: String, health: String, startup: String, liveness: String) -> RelayPaneSnapshot {
+            RelayPaneSnapshot(
+                hostKey: "ssh:testuser@alice-host:/run/tm-peer.sock",
+                hostLabel: "alice-host", title: "shell", surfaceID: id,
+                startupState: startup, liveness: liveness, health: health,
+                bytesReceived: 0, bytesDelivered: 0, bytesDropped: 0, chunksReceived: 0,
+                workspaceID: "workspace-1", workspaceTitle: "Project aic"
+            )
+        }
+        let value = snapshot(relayPanes: [
+            pane("surface-pending", health: "pending", startup: "pending", liveness: "live"),
+            pane("surface-starting", health: "starting", startup: "starting", liveness: "live"),
+            pane("surface-failed", health: "failed", startup: "failed", liveness: "ended"),
+        ])
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+        let row = { (id: String) in center.topologyRows.first { $0.id == "relay-surface:\(id)" } }
+
+        XCTAssertEqual(row("surface-pending")?.state, .unknown)
+        XCTAssertEqual(row("surface-pending")?.relayHealth, "pending")
+        XCTAssertEqual(row("surface-pending")?.peerSurfaceID, "surface-pending")
+        XCTAssertEqual(row("surface-starting")?.state, .unknown)
+        XCTAssertEqual(row("surface-failed")?.state, .problem)
+    }
+
     func test_savedHostsWithoutLiveEvidenceAreCollapsed() {
         var value = snapshot()
         value.peerHosts[0].state = "saved"

@@ -150,4 +150,48 @@ final class CardChromeTests: XCTestCase {
         XCTAssertFalse(TabBarStyling.foldsPaneTools(barWidth: 600))
         XCTAssertFalse(TabBarStyling.foldsPaneTools(barWidth: 0), "unmeasured bars keep the full row")
     }
+
+    func testFocusEmphasisIsOffByDefault() {
+        let look = BonsplitConfiguration.Appearance()
+        XCTAssertFalse(look.emphasizesFocusedTabTitle)
+        XCTAssertFalse(look.showsFocusedTopHighlight)
+    }
+
+    func testTitleEmphasisAppliesOnlyToTheFocusedPanesSelectedTab() {
+        for focused in [true, false] {
+            for selected in [true, false] {
+                XCTAssertEqual(
+                    TabItemStyling.titleEmphasis(isEnabled: false, isPaneFocused: focused, isSelected: selected),
+                    .none
+                )
+            }
+        }
+        XCTAssertEqual(TabItemStyling.titleEmphasis(isEnabled: true, isPaneFocused: true, isSelected: true), .emphasized)
+        XCTAssertEqual(TabItemStyling.titleEmphasis(isEnabled: true, isPaneFocused: true, isSelected: false), .reserved)
+        XCTAssertEqual(TabItemStyling.titleEmphasis(isEnabled: true, isPaneFocused: false, isSelected: true), .reserved)
+        XCTAssertEqual(TabItemStyling.titleEmphasis(isEnabled: true, isPaneFocused: false, isSelected: false), .reserved)
+    }
+
+    func testEmphasizedTitleReadsAtLeastAsStronglyAsTheActiveTitle() {
+        for hex in [Self.darkTheme, Self.lightTheme] {
+            let look = appearance(hex)
+            let card = TabBarColors.nsColorPaneBackground(for: look)
+            let cardLum = luminance(card)
+            let active = contrast(luminance(TabBarColors.nsColorActiveText(for: look), over: card), cardLum)
+            let emphasized = contrast(luminance(TabBarColors.nsColorEmphasizedText(for: look), over: card), cardLum)
+            XCTAssertGreaterThan(emphasized, active, "theme \(hex)")
+        }
+    }
+
+    func testFocusedTopHighlightShowsOnDarkAndLightCards() {
+        for hex in [Self.darkTheme, Self.lightTheme] {
+            let look = appearance(hex)
+            let card = TabBarColors.nsColorPaneBackground(for: look)
+            let cardLum = luminance(card)
+            let line = luminance(TabBarColors.nsColorFocusedTopHighlight(for: look), over: card)
+            let glow = luminance(TabBarColors.nsColorFocusedTopGlow(for: look), over: card)
+            XCTAssertGreaterThanOrEqual(contrast(line, cardLum), 1.1, "theme \(hex)")
+            XCTAssertLessThan(contrast(glow, cardLum), contrast(line, cardLum), "theme \(hex)")
+        }
+    }
 }

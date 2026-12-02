@@ -176,6 +176,33 @@ final class UnixSocketTransportTests: XCTestCase {
         return fd
     }
 
+    /// A daemon started with only PATH reads the real account's saved peer
+    /// workspaces through HOME, and binds its main socket at
+    /// `/tmp/term-meshd.sock`, unlinking whatever is there first. Everything it
+    /// writes or reads goes under `root` instead.
+    private static func isolatedDaemonEnvironment(
+        root: URL,
+        peerSocket: String,
+        displayName: String,
+        surfaces: String
+    ) throws -> [String: String] {
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        return [
+            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
+            "HOME": home.path,
+            "XDG_DATA_HOME": home.appendingPathComponent("data").path,
+            "XDG_CONFIG_HOME": home.appendingPathComponent("config").path,
+            "XDG_CACHE_HOME": home.appendingPathComponent("cache").path,
+            "TMPDIR": root.path,
+            "TERMMESH_DAEMON_UNIX_PATH": root.appendingPathComponent("d.sock").path,
+            "TERM_MESH_HTTP_DISABLED": "1",
+            "TERMMESH_PEER_SOCKET": peerSocket,
+            "TERMMESH_PEER_DISPLAY_NAME": displayName,
+            "TERMMESH_PEER_SURFACES": surfaces,
+        ]
+    }
+
     private static func terminate(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
@@ -206,23 +233,25 @@ final class UnixSocketTransportTests: XCTestCase {
             .appendingPathComponent("tm-peer-swift-c3c-\(UUID().uuidString).log")
         fm.createFile(atPath: logURL.path, contents: nil)
         let logHandle = try FileHandle(forWritingTo: logURL)
+        // Short: the daemon's socket lives here, under the sun_path limit.
+        let daemonRoot = URL(fileURLWithPath: "/tmp/tm-swift-c3c-\(UUID().uuidString.prefix(8))")
         defer {
             try? logHandle.close()
             try? fm.removeItem(atPath: logURL.path)
             try? fm.removeItem(atPath: sockPath)
+            try? fm.removeItem(at: daemonRoot)
         }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Self.daemonPath)
-        process.environment = [
-            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
-            "TERM_MESH_HTTP_DISABLED": "1",
-            "TERMMESH_PEER_SOCKET": sockPath,
-            "TERMMESH_PEER_DISPLAY_NAME": "swift-c3c-host",
-            // /bin/cat echoes stdin → stdout; the PTY's default termios
-            // also echoes typed characters, so MARKER arrives at least once.
-            "TERMMESH_PEER_SURFACES": "echo=/bin/cat",
-        ]
+        // /bin/cat echoes stdin → stdout; the PTY's default termios
+        // also echoes typed characters, so MARKER arrives at least once.
+        process.environment = try Self.isolatedDaemonEnvironment(
+            root: daemonRoot,
+            peerSocket: sockPath,
+            displayName: "swift-c3c-host",
+            surfaces: "echo=/bin/cat"
+        )
         process.standardError = logHandle
         process.standardOutput = logHandle
         try process.run()
@@ -274,7 +303,7 @@ final class UnixSocketTransportTests: XCTestCase {
             while Date() < hardDeadline {
                 let msg = try await session.receiveNextMessage()
                 switch msg {
-                case .ptyData(_, _, let payload):
+                case .ptyData(_, _, let payload, _, _):
                     aggregated.append(payload)
                     if aggregated.range(of: Data("MARKER-C3C".utf8)) != nil {
                         return true
@@ -310,25 +339,26 @@ final class UnixSocketTransportTests: XCTestCase {
             .appendingPathComponent("tm-peer-swift-itest-\(UUID().uuidString).log")
         fm.createFile(atPath: logURL.path, contents: nil)
         let logHandle = try FileHandle(forWritingTo: logURL)
+        let daemonRoot = URL(fileURLWithPath: "/tmp/tm-swift-itest-\(UUID().uuidString.prefix(8))")
         defer {
             try? logHandle.close()
             try? fm.removeItem(atPath: logURL.path)
             try? fm.removeItem(atPath: sockPath)
+            try? fm.removeItem(at: daemonRoot)
         }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Self.daemonPath)
         process.arguments = []
-        process.environment = [
-            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
-            "TERM_MESH_HTTP_DISABLED": "1",
-            "TERMMESH_PEER_SOCKET": sockPath,
-            "TERMMESH_PEER_DISPLAY_NAME": "swift-itest-host",
-            "TERMMESH_PEER_SURFACES": """
+        process.environment = try Self.isolatedDaemonEnvironment(
+            root: daemonRoot,
+            peerSocket: sockPath,
+            displayName: "swift-itest-host",
+            surfaces: """
                 alpha=while :; do printf A; sleep 1; done
                 bravo=while :; do printf B; sleep 1; done
-                """,
-        ]
+                """
+        )
         // Capture output so failures come with diagnostics.
         process.standardError = logHandle
         process.standardOutput = logHandle

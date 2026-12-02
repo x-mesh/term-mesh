@@ -3746,6 +3746,7 @@ struct RemoteWorkspaceRowView: View {
     @State private var shellCleanupError: String?
     @State private var panesExpanded = false
     @State private var manuallyCollapsedWhileSelected = false
+    @State private var hoveredPaneID: Data?
     @FocusState private var renameFieldFocused: Bool
 
     private var canManage: Bool { host.supportsWorkspaceLifecycle == true }
@@ -4063,7 +4064,17 @@ struct RemoteWorkspaceRowView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 4)
-                        if pane.columns > 0, pane.rows > 0 {
+                        if hoveredPaneID == pane.id {
+                            Button {
+                                store.openPaneInCurrentWorkspace(pane, workspace: workspace, host: host)
+                            } label: {
+                                Image(systemName: "rectangle.righthalf.inset.filled")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(mirrorPrimaryColor)
+                            }
+                            .buttonStyle(.plain)
+                            .help(LanguageSettings.localized("Open Pane in Current Workspace"))
+                        } else if pane.columns > 0, pane.rows > 0 {
                             Text("\(pane.columns)×\(pane.rows)")
                                 .font(.system(size: 9))
                                 .monospacedDigit()
@@ -4089,6 +4100,29 @@ struct RemoteWorkspaceRowView: View {
                     .padding(.leading, 10)
                 }
                 .padding(.vertical, 2)
+                .padding(.horizontal, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(mirrorPrimaryColor.opacity(hoveredPaneID == pane.id ? 0.14 : 0))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(mirrorPrimaryColor.opacity(hoveredPaneID == pane.id ? 0.35 : 0))
+                )
+                .padding(.horizontal, -6)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    if hovering {
+                        hoveredPaneID = pane.id
+                    } else if hoveredPaneID == pane.id {
+                        hoveredPaneID = nil
+                    }
+                }
+                .contextMenu {
+                    Button("Open Pane in Current Workspace") {
+                        store.openPaneInCurrentWorkspace(pane, workspace: workspace, host: host)
+                    }
+                }
                 // A pane row represents one already-open relay viewer. Export
                 // its backing Bonsplit tab so dropping it into a local
                 // workspace creates another viewer of the same host surface.
@@ -4113,6 +4147,16 @@ struct RemoteWorkspaceRowView: View {
                     )
 #endif
                     return provider
+                } preview: {
+                    // Built while the sidebar renders, not when the drag
+                    // starts; hovering the row re-renders it, so the lines are
+                    // as fresh as the hover that precedes a drag.
+                    RemotePaneDragPreview(
+                        hostName: host.displayName,
+                        pane: pane,
+                        lines: dragPreviewLines(for: pane),
+                        appearance: dragPreviewAppearance
+                    )
                 }
             }
         }
@@ -4122,6 +4166,26 @@ struct RemoteWorkspaceRowView: View {
         .contentShape(Rectangle())
         .onTapGesture { handleTap() }
         .transition(.opacity)
+    }
+
+    /// The pane's latest screen lines, read from its live mirror when one is
+    /// open here. Empty otherwise: the host only sends a screen to an attached
+    /// viewer, and attaching just to draw a drag image would resize its PTY.
+    private func dragPreviewLines(for pane: RemotePaneSummary) -> [String] {
+        guard let mirror = mirroredWorkspace,
+              let panelId = mirror.peerMirror?.panelBySurfaceID[pane.id],
+              let panel = mirror.panels[panelId] as? TerminalPanel,
+              let surface = panel.surface.surface,
+              let text = remotePaneViewportText(surface)
+        else { return [] }
+        return RemotePaneDragPreviewText.lines(from: text)
+    }
+
+    /// The chrome the dragged pane will take on: the mirror's when it is open,
+    /// else the selected workspace's, which is where a drop usually lands.
+    private var dragPreviewAppearance: BonsplitConfiguration.Appearance {
+        (mirroredWorkspace ?? AppDelegate.shared?.tabManager?.selectedWorkspace)?
+            .bonsplitController.configuration.appearance ?? BonsplitConfiguration.Appearance()
     }
 
     @ViewBuilder
@@ -4394,5 +4458,111 @@ struct RemoteWorkspaceRowView: View {
             shellCleanupError = message
         }
         shellCleanupLoading = false
+    }
+}
+
+/// Trims a terminal's visible text to what a drag image can show.
+enum RemotePaneDragPreviewText {
+    static let maxLines = 12
+    static let maxColumns = 64
+
+    /// The last `maxLines` lines of `text` with trailing blank lines dropped,
+    /// each cut to `maxColumns` characters without trailing spaces.
+    static func lines(from text: String, maxLines: Int = maxLines, maxColumns: Int = maxColumns) -> [String] {
+        var rows = text.components(separatedBy: "\n").map { line -> String in
+            var trimmed = Substring(line)
+            while let last = trimmed.last, last == " " || last == "\r" { trimmed.removeLast() }
+            return String(trimmed.prefix(maxColumns))
+        }
+        while rows.last?.isEmpty == true { rows.removeLast() }
+        return Array(rows.suffix(maxLines))
+    }
+}
+
+@MainActor
+private func remotePaneViewportText(_ surface: ghostty_surface_t) -> String? {
+    let selection = ghostty_selection_s(
+        top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+        bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+        rectangle: true
+    )
+    var text = ghostty_text_s()
+    guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
+    defer { ghostty_surface_free_text(surface, &text) }
+    guard let pointer = text.text, text.text_len > 0 else { return "" }
+    return String(decoding: Data(bytes: pointer, count: Int(text.text_len)), as: UTF8.self)
+}
+
+/// The image that follows the pointer while a sidebar remote pane row is
+/// dragged: a small copy of the pane card it will become, in the same card,
+/// tab-title and border colors, showing the pane's latest lines when they are
+/// known and otherwise its folder and size.
+struct RemotePaneDragPreview: View {
+    let hostName: String
+    let pane: RemotePaneSummary
+    let lines: [String]
+    let appearance: BonsplitConfiguration.Appearance
+
+    private var primary: Color { Color(nsColor: BonsplitCardPalette.primaryText(for: appearance)) }
+    private var secondary: Color { Color(nsColor: BonsplitCardPalette.secondaryText(for: appearance)) }
+
+    var body: some View {
+        let card = RoundedRectangle(cornerRadius: BonsplitCardMetrics.cornerRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 10))
+                    .foregroundColor(secondary)
+                Text(pane.title)
+                    .font(.system(size: 11))
+                    .foregroundColor(primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(hostName)
+                    .font(.system(size: 10))
+                    .foregroundColor(secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+
+            Group {
+                if lines.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let path = pane.workingDirectoryPath {
+                            Text(path)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if pane.columns > 0, pane.rows > 0 {
+                            Text("\(pane.columns)×\(pane.rows)")
+                                .monospacedDigit()
+                        }
+                    }
+                    .font(.system(size: 10))
+                    .foregroundColor(secondary)
+                } else {
+                    Text(lines.joined(separator: "\n"))
+                        .font(.system(size: 7, design: .monospaced))
+                        .foregroundColor(primary)
+                        .lineLimit(RemotePaneDragPreviewText.maxLines)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+        .frame(width: 300, alignment: .leading)
+        // The drag image is laid out in a size the system proposes, which
+        // collapsed the screen text to one line; keep the card's ideal height.
+        .fixedSize(horizontal: false, vertical: true)
+        .background(card.fill(Color(nsColor: BonsplitCardPalette.cardBackground(for: appearance))))
+        .overlay(
+            card.strokeBorder(
+                Color(nsColor: BonsplitCardPalette.cardBorder(for: appearance, isFocused: true)),
+                lineWidth: BonsplitCardMetrics.borderWidth
+            )
+        )
+        .clipShape(card)
     }
 }

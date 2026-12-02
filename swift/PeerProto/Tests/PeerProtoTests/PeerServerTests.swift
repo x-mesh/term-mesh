@@ -196,7 +196,7 @@ final class PeerServerTests: XCTestCase {
         var received = Data()
         while received.count < chunkCount * chunkSize {
             let message = try await session.receiveNextMessage()
-            if case .ptyData(let receivedID, let seq, let bytes) = message {
+            if case .ptyData(let receivedID, let seq, let bytes, _, _) = message {
                 XCTAssertEqual(receivedID, surfaceID)
                 XCTAssertEqual(seq, UInt64(received.count))
                 received.append(bytes)
@@ -1108,7 +1108,7 @@ final class PeerServerTests: XCTestCase {
             while Date() < hardDeadline {
                 let msg = try await session.receiveNextMessage()
                 switch msg {
-                case .ptyData(_, _, let payload):
+                case .ptyData(_, _, let payload, _, _):
                     aggregated.append(payload)
                     if aggregated.range(of: Data(marker.utf8)) != nil {
                         return true
@@ -1160,7 +1160,7 @@ final class PeerServerTests: XCTestCase {
         let received = try await Task {
             for _ in 0..<5 {
                 switch try await session.receiveNextMessage() {
-                case .gridSnapshot(_, let byteSeq, _, let ansi):
+                case .gridSnapshot(_, let byteSeq, _, let ansi, _, _):
                     snapshot = (byteSeq, ansi)
                     if byteSeq == 30 { return true }
                 case .goodbye, .error:

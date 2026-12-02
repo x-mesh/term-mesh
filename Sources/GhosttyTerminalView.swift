@@ -1159,6 +1159,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
         flushPendingTextIfNeeded()
 
+        if let relaySocket = additionalEnvironment["TERMMESH_PEER_RELAY_SOCKET"] {
+            MainActor.assumeIsolated {
+                PeerRelayGridFitRegistry.register(self, relaySocket: relaySocket)
+            }
+        }
+
         // Register the PTY data callback so we can detect when the child
         // process (claude / codex / shell) starts writing output — that's
         // our cleanest signal that its stdin reader is alive. Used by
@@ -2676,6 +2682,70 @@ final class TerminalSurface: Identifiable, ObservableObject {
         guard let surface = surface else { return false }
         return action.withCString { cString in
             ghostty_surface_binding_action(surface, cString, UInt(strlen(cString)))
+        }
+    }
+
+    // MARK: - Relay pane grid fit (see PeerRelayGridFit)
+
+    private var relayGridFit = PeerRelayGridFit()
+    /// Bounds the shrink-and-measure retries after one font change.
+    private static let relayGridFitVerifyBudget = 16
+
+    func relayHostGridChanged(_ grid: PeerRelayGridFit.Grid) {
+        relayGridFit.setHostGrid(grid)
+        refreshRelayGridFit()
+    }
+
+    func relayNaturalGrid(reported: PeerRelayGridFit.Grid) -> PeerRelayGridFit.Grid {
+        guard let surface, let font = termMeshCurrentSurfaceFontSizePoints(surface) else {
+            return reported
+        }
+        let natural = relayGridFit.observe(
+            grid: reported,
+            pixels: relayViewPixels,
+            currentFont: font
+        )
+        refreshRelayGridFit()
+        return natural
+    }
+
+    /// The pixel area this pane gives Ghostty. Not `ghostty_surface_size`'s
+    /// `width_px`/`height_px`: those follow the grid, so they change with the
+    /// font and would read every shrink as a pane resize.
+    private var relayViewPixels: PeerRelayGridFit.Pixels {
+        .init(width: lastPixelWidth, height: lastPixelHeight)
+    }
+
+    private func refreshRelayGridFit() {
+        guard let surface else { return }
+        if relayGridFit.naturalGrid == nil, let font = termMeshCurrentSurfaceFontSizePoints(surface) {
+            let size = ghostty_surface_size(surface)
+            _ = relayGridFit.observe(
+                grid: .init(cols: UInt32(size.columns), rows: UInt32(size.rows)),
+                pixels: relayViewPixels,
+                currentFont: font
+            )
+        }
+        guard let target = relayGridFit.desiredFont() else { return }
+        applyRelayFont(target, verifyBudget: Self.relayGridFitVerifyBudget)
+    }
+
+    private func applyRelayFont(_ font: Float, verifyBudget: Int) {
+        guard performBindingAction(String(format: "set_font_size:%.2f", font)) else { return }
+        relayGridFit.noteApplied(font: font)
+        #if DEBUG
+        dlog("peer.relay.gridFit font=\(font) host=\(String(describing: relayGridFit.hostGrid)) natural=\(String(describing: relayGridFit.naturalGrid))")
+        #endif
+        guard relayGridFit.isAdjusted, verifyBudget > 0 else { return }
+        // Ghostty rounds cells to whole pixels, so the computed font can leave
+        // the grid a column short. Measure once the new font is in effect.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let surface = self.surface else { return }
+            let size = ghostty_surface_size(surface)
+            let actual = PeerRelayGridFit.Grid(cols: UInt32(size.columns), rows: UInt32(size.rows))
+            if let next = self.relayGridFit.nextFontIfShort(of: actual) {
+                self.applyRelayFont(next, verifyBudget: verifyBudget - 1)
+            }
         }
     }
 

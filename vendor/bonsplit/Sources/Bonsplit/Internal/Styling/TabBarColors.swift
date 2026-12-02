@@ -118,6 +118,14 @@ enum TabBarColors {
         effectiveTextColor(for: appearance, secondary: false)
     }
 
+    static func emphasizedText(for appearance: BonsplitConfiguration.Appearance) -> Color {
+        Color(nsColor: nsColorEmphasizedText(for: appearance))
+    }
+
+    static func nsColorEmphasizedText(for appearance: BonsplitConfiguration.Appearance) -> NSColor {
+        effectiveTextColor(for: appearance, secondary: false).withAlphaComponent(1)
+    }
+
     static var inactiveText: Color {
         Color(nsColor: .secondaryLabelColor)
     }
@@ -210,6 +218,10 @@ enum TabBarColors {
         static let focusedShadowAlphaOnDark: CGFloat = 0.6
         static let focusedShadowAlphaOnLight: CGFloat = 0.18
         static let opaqueAlphaThreshold: CGFloat = 0.999
+        static let focusedTopHighlightOnDark: CGFloat = 0.11
+        static let focusedTopHighlightOnLight: CGFloat = 0.08
+        static let focusedTopGlowOnDark: CGFloat = 0.05
+        static let focusedTopGlowOnLight: CGFloat = 0.03
     }
 
     /// Panes are separate cards, so the gap between them uses the same window
@@ -268,6 +280,20 @@ enum TabBarColors {
 
     static func cardFocusedShadow(for appearance: BonsplitConfiguration.Appearance) -> Color {
         Color(nsColor: nsColorCardFocusedShadow(for: appearance))
+    }
+
+    /// White would vanish on a light card, so a light card's highlight is a
+    /// faint dark line instead.
+    static func nsColorFocusedTopHighlight(for appearance: BonsplitConfiguration.Appearance) -> NSColor {
+        nsColorPaneBackground(for: appearance).isBonsplitLightColor
+            ? NSColor.black.withAlphaComponent(CardTone.focusedTopHighlightOnLight)
+            : NSColor.white.withAlphaComponent(CardTone.focusedTopHighlightOnDark)
+    }
+
+    static func nsColorFocusedTopGlow(for appearance: BonsplitConfiguration.Appearance) -> NSColor {
+        nsColorPaneBackground(for: appearance).isBonsplitLightColor
+            ? NSColor.black.withAlphaComponent(CardTone.focusedTopGlowOnLight)
+            : NSColor.white.withAlphaComponent(CardTone.focusedTopGlowOnDark)
     }
 
     // MARK: - Shadows

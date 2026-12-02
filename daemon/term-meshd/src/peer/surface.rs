@@ -2667,10 +2667,18 @@ impl PtySurface {
         // to resize, as before.
         let mut screen = pty.screen.lock().ok();
         resize_screen_then_pty(screen.as_deref_mut(), old, (cols, rows), || {
-            pty::resize(pty.master_fd, cols, rows)
+            // Publish before the ioctl. The ioctl delivers SIGWINCH, and the
+            // redraw the child answers with is tagged with this size when an
+            // attach relay forwards it (PtyData.pty_cols/pty_rows). Storing
+            // afterwards leaves a window in which that redraw goes out
+            // carrying the old grid, and a viewer would render it there.
+            self.cols.store(cols as u32, Ordering::Relaxed);
+            self.rows.store(rows as u32, Ordering::Relaxed);
+            pty::resize(pty.master_fd, cols, rows).inspect_err(|_| {
+                self.cols.store(old.0 as u32, Ordering::Relaxed);
+                self.rows.store(old.1 as u32, Ordering::Relaxed);
+            })
         })?;
-        self.cols.store(cols as u32, Ordering::Relaxed);
-        self.rows.store(rows as u32, Ordering::Relaxed);
         // A resize reflows the scrollback, which leaves it uncompressed.
         pty.compress_kick.notify_one();
         Ok(())
@@ -6029,6 +6037,8 @@ mod tests {
                         surface_id: surface.surface_id.clone(),
                         byte_seq: chunk.seq,
                         payload: chunk.bytes.clone(),
+                        pty_cols: 0,
+                        pty_rows: 0,
                     },
                 )),
             };
