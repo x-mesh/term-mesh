@@ -103,3 +103,35 @@ final class StrayMouseReportTests: XCTestCase {
         XCTAssertTrue(AutoReplyPoller.showsStrayMouseReports(inPaneText: pane))
     }
 }
+
+/// Where a viewer's SGR mouse report lands on the host surface.
+final class PeerMouseCellPointTests: XCTestCase {
+    private func point(col: Int, row: Int, columns: Int = 80, rows: Int = 24,
+                       cellWidth: Double = 8, cellHeight: Double = 16) -> CGPoint? {
+        peerMouseCellPoint(
+            col: col, row: row, columns: columns, rows: rows,
+            cellWidth: cellWidth, cellHeight: cellHeight,
+            paddingLeft: 6, paddingTop: 4
+        )
+    }
+
+    /// The center of the named cell, past the window padding.
+    func testPointIsTheCellCenterPastThePadding() {
+        XCTAssertEqual(point(col: 1, row: 1), CGPoint(x: 10, y: 12))
+        XCTAssertEqual(point(col: 10, row: 3), CGPoint(x: 82, y: 44))
+    }
+
+    func testOutOfRangeCellsAreClampedIntoTheGrid() {
+        XCTAssertEqual(point(col: 0, row: 0), point(col: 1, row: 1))
+        XCTAssertEqual(point(col: 500, row: 500), point(col: 80, row: 24))
+    }
+
+    /// Mid-resize the surface reports no grid. There is no cell to put the
+    /// cursor on, so the caller must not dispatch the report.
+    func testNoPointWithoutAGrid() {
+        XCTAssertNil(point(col: 1, row: 1, columns: 0))
+        XCTAssertNil(point(col: 1, row: 1, rows: 0))
+        XCTAssertNil(point(col: 1, row: 1, cellWidth: 0))
+        XCTAssertNil(point(col: 1, row: 1, cellHeight: 0))
+    }
+}

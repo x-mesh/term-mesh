@@ -3269,8 +3269,14 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
             // surface's cursor to the viewer-reported cell first so the
             // re-encoded report survives that guard AND carries the cell
             // the viewer actually scrolled over.
-            movePeerMouseToReportedCell(
-                surface, surfaceKey: surfaceKey, col: wheel.col, row: wheel.row)
+            guard movePeerMouseToReportedCell(
+                surface, col: wheel.col, row: wheel.row) else {
+                #if DEBUG
+                dlog("peer.input.sgr_wheel dropped=no_grid_metrics cell=\(wheel.col),\(wheel.row)")
+                #endif
+                i += wheel.consumed
+                continue
+            }
             // One incoming report must re-encode as exactly ONE outgoing
             // report. The viewer's ghostty already applied
             // mouse-scroll-multiplier when it turned the physical wheel
@@ -3301,8 +3307,19 @@ private func sendPeerInputBytes(_ surface: ghostty_surface_t, bytes: Data, final
         // click/motion/release fell through to the drop branch below — the
         // reason peer viewers could scroll but never select/drag in claude/vim.
         if byte == 0x1b, let m = peerSgrButtonReport(arr, start: i) {
-            movePeerMouseToReportedCell(
-                surface, surfaceKey: surfaceKey, col: m.col, row: m.row)
+            let placed = movePeerMouseToReportedCell(
+                surface, col: m.col, row: m.row)
+            // Without a placed cursor a press or motion would land on the
+            // old position, so it is dropped. A release still goes through:
+            // a press forwarded earlier holds the button on the host, and
+            // dropping its release would turn every later motion into a drag.
+            guard placed || (!m.press && !m.motion) else {
+                #if DEBUG
+                dlog("peer.input.sgr_button dropped=no_grid_metrics press=\(m.press) motion=\(m.motion) cell=\(m.col),\(m.row)")
+                #endif
+                i += m.consumed
+                continue
+            }
             // Motion reports carry no button transition: the pos warp above is
             // enough — with a button still held from an earlier press, the host
             // core emits the drag-motion report itself. Press/release forward a
@@ -3580,43 +3597,62 @@ private func peerSgrWheelReport(
     return nil
 }
 
-/// Warp the host surface's cursor position to the center of the 1-based
-/// cell a viewer's SGR wheel report named, expressed in the surface view's
-/// point coordinates (top-left origin — the same convention the local
-/// mouse handlers use via `bounds.height - point.y`). Clamped into the
-/// view so an out-of-range report still lands inside the viewport. Best
-/// effort: when the surface is no longer registered (detached mid-frame)
-/// the warp is skipped and the report may be dropped by the encoder's
-/// out-of-viewport guard — the pre-fix behavior.
+/// The point, in the surface's top-left-origin points that
+/// `ghostty_surface_mouse_pos` takes, at the center of the 1-based cell a
+/// viewer's SGR report named. Clamped into the grid so an out-of-range report
+/// still lands inside the viewport. Nil when the grid has no size, as while
+/// the grid and the screen disagree mid-resize.
+///
+/// Ghostty maps a mouse point to a cell by subtracting the window padding and
+/// flooring by the cell size (renderer/size.zig). This inverts that with the
+/// same padding and cell size; leaving the padding out lands one cell left
+/// once the horizontal padding passes half a cell.
+nonisolated func peerMouseCellPoint(
+    col: Int,
+    row: Int,
+    columns: Int,
+    rows: Int,
+    cellWidth: Double,
+    cellHeight: Double,
+    paddingLeft: Double,
+    paddingTop: Double
+) -> CGPoint? {
+    guard columns > 0, rows > 0, cellWidth > 0, cellHeight > 0 else { return nil }
+    let clampedCol = min(max(col, 1), columns)
+    let clampedRow = min(max(row, 1), rows)
+    return CGPoint(
+        x: paddingLeft + (Double(clampedCol) - 0.5) * cellWidth,
+        y: paddingTop + (Double(clampedRow) - 0.5) * cellHeight
+    )
+}
+
+/// Warp the host surface's cursor to the cell a viewer's SGR report named.
+/// Returns false when Ghostty has no grid metrics, and then the cursor stays
+/// where it was. A caller that dispatched the report anyway would have the
+/// host encode it at that old position, a different cell of the remote TUI.
+/// The metrics come from the surface itself, not the view frame, because a
+/// peer-attached pane can be a background tab whose view has no laid-out
+/// bounds.
 @MainActor
 private func movePeerMouseToReportedCell(
     _ surface: ghostty_surface_t,
-    surfaceKey: UInt,
     col: Int,
     row: Int
-) {
-    let size = ghostty_surface_size(surface)
-    guard size.width_px > 0, size.height_px > 0,
-          size.cell_width_px > 0, size.cell_height_px > 0 else { return }
-    // ghostty_surface_mouse_pos takes view POINTS (the embedded apprt
-    // multiplies by the content scale on the way in), but a peer-attached
-    // pane can be a background tab whose view has no laid-out bounds, so
-    // derive points from the surface's own pixel dimensions and the
-    // display scale instead of the view frame. Same-source consistency:
-    // the app feeds ghostty_surface_set_content_scale from the identical
-    // window/screen backingScaleFactor chain.
-    let window = peerSurfaceRefForKey[surfaceKey]?.value?.hostedView.window
-    let scale = max(
-        1.0,
-        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-    )
-    let cellW = CGFloat(size.cell_width_px) / scale
-    let cellH = CGFloat(size.cell_height_px) / scale
-    let maxX = CGFloat(size.width_px) / scale - 1
-    let maxY = CGFloat(size.height_px) / scale - 1
-    let x = min(max((CGFloat(col) - 0.5) * cellW, 0), maxX)
-    let y = min(max((CGFloat(row) - 0.5) * cellH, 0), maxY)
-    ghostty_surface_mouse_pos(surface, Double(x), Double(y), GHOSTTY_MODS_NONE)
+) -> Bool {
+    var metrics = ghostty_surface_grid_metrics_s()
+    guard ghostty_surface_grid_metrics(surface, &metrics),
+          let point = peerMouseCellPoint(
+              col: col,
+              row: row,
+              columns: Int(metrics.columns),
+              rows: Int(metrics.rows),
+              cellWidth: metrics.cell_width,
+              cellHeight: metrics.cell_height,
+              paddingLeft: metrics.padding_left,
+              paddingTop: metrics.padding_top
+          ) else { return false }
+    ghostty_surface_mouse_pos(surface, point.x, point.y, GHOSTTY_MODS_NONE)
+    return true
 }
 
 /// Parse an SGR mouse BUTTON / MOTION / RELEASE report (`\e[<Pb;Px;Py` + `M`
