@@ -67,6 +67,7 @@ def main() -> int:
             raise termmeshError(f"viewer {viewer} not in the current workspace")
         windows_before = _window_ids(c)
         new_window = None
+        copy = None
         try:
             torn = c.tear_off_surface(viewer)
             if torn.get("outcome") != "viewer_copy_started":
@@ -94,7 +95,14 @@ def main() -> int:
             if c.peer_pane_status().get("lease_count") != 1:
                 raise termmeshError(f"Both viewers should share one host lease: {c.peer_pane_status()!r}")
         finally:
-            if new_window:
+            if copy:
+                c.close_surface(copy)
+                try:
+                    _wait_for(lambda: len(c.peer_pane_status().get("pane_sessions") or []) == 1, 15,
+                              "the copy's session release after closing it")
+                finally:
+                    print("status_after_copy_close=" + repr(c.peer_pane_status()))
+            if new_window and new_window in _window_ids(c):
                 c.close_window(new_window)
             c.close_surface(viewer)
 
@@ -102,7 +110,10 @@ def main() -> int:
             s = c.peer_pane_status()
             return not (s.get("pane_sessions") or []) and s.get("lease_count", 1) == 0
 
-        _wait_for(_cleaned_up, 15, "session and lease release after closing both viewers")
+        try:
+            _wait_for(_cleaned_up, 15, "session and lease release after closing both viewers")
+        finally:
+            print("status_after_viewer_close=" + repr(c.peer_pane_status()))
 
     print("PASS: tearing off a relay viewer opens a second viewer in a new window and keeps the first")
     return 0
