@@ -951,8 +951,14 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                     // sibling's frame (a naive per-pane surface_id filter on a
                     // shared session would do both). Non-PtyData messages fall
                     // through to the existing layout/goodbye handling.
-                    if case .ptyData(let sid, let seq, let payload) = msg {
-                        await demux.route(surfaceID: sid, byteSeq: seq, payload: payload)
+                    if case .ptyData(let sid, let seq, let payload, let ptyCols, let ptyRows) = msg {
+                        await demux.route(
+                            surfaceID: sid,
+                            byteSeq: seq,
+                            payload: payload,
+                            ptyCols: ptyCols,
+                            ptyRows: ptyRows
+                        )
                         continue
                     }
                     if case .workspaceLayoutChanged(let wid, let layout) = msg {

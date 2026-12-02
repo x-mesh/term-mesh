@@ -3214,7 +3214,7 @@ final class PeerConsoleWindowController: NSWindowController, NSWindowDelegate {
 
     private func handle(_ msg: PeerIncomingMessage) {
         switch msg {
-        case .ptyData(_, _, let payload):
+        case .ptyData(_, _, let payload, _, _):
             append(payload)
         case .workspaceMeta(let cwd, let branch, _, _):
             appendText("[workspace: cwd=\(cwd)\(branch.isEmpty ? "" : " @\(branch)")]\n")

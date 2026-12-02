@@ -703,6 +703,14 @@ message PtyData {
   // Cumulative byte offset since this attach session began.
   uint64 byte_seq = 2;
   bytes payload = 3;
+  // The PTY grid the host held when it forwarded these bytes. Several
+  // viewers can share one PTY, and only one of them decides its size, so
+  // a full-screen program such as vim positions its output for a grid
+  // that another viewer may not have. A viewer renders correctly only at
+  // this grid. 0 means the host did not report it (an older host, or an
+  // agent surface, which has no grid).
+  uint32 pty_cols = 4;
+  uint32 pty_rows = 5;
 }
 
 message Input {

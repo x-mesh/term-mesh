@@ -115,6 +115,7 @@
 		WBE00002 /* WorkerBuildEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = WBE00001 /* WorkerBuildEnvironment.swift */; };
 		DDG00002 /* DelegateDiskGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDG00001 /* DelegateDiskGate.swift */; };
 			CVB00931 /* PeerTerminalQueryStripper.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00931 /* PeerTerminalQueryStripper.swift */; };
+			CVB01F17 /* PeerRelayGridFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS01F17 /* PeerRelayGridFit.swift */; };
 			CVB00085 /* PeerRelayWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00085 /* PeerRelayWindowController.swift */; };
 			CVB00086 /* PeerRelayWorkspaceWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00086 /* PeerRelayWorkspaceWindowController.swift */; };
 			CVB00087 /* PeerSSHTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00087 /* PeerSSHTunnel.swift */; };
@@ -396,6 +397,7 @@
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */; };
 			FD000010A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */; };
 			FD000020A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */; };
+			FD0000F0A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */; };
 				FE000000A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */; };
 				PHCBDR0000000000000000A1 /* PeerHostCLIBinDirsReadinessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */; };
 		/* End PBXBuildFile section */
@@ -562,6 +564,7 @@
 		WBE00001 /* WorkerBuildEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkerBuildEnvironment.swift; sourceTree = "<group>"; };
 		DDG00001 /* DelegateDiskGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDiskGate.swift; sourceTree = "<group>"; };
 			CVS00931 /* PeerTerminalQueryStripper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTerminalQueryStripper.swift; sourceTree = "<group>"; };
+			CVS01F17 /* PeerRelayGridFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayGridFit.swift; sourceTree = "<group>"; };
 			CVS00085 /* PeerRelayWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayWindowController.swift; sourceTree = "<group>"; };
 			CVS00086 /* PeerRelayWorkspaceWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayWorkspaceWindowController.swift; sourceTree = "<group>"; };
 			CVS00087 /* PeerSSHTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerSSHTunnel.swift; sourceTree = "<group>"; };
@@ -844,6 +847,7 @@
 			FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerDaemonVersionTests.swift; sourceTree = "<group>"; };
 			FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOverrideIsolationTests.swift; sourceTree = "<group>"; };
 			FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTerminalQueryStripperTests.swift; sourceTree = "<group>"; };
+			FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayGridFitTests.swift; sourceTree = "<group>"; };
 			FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostProfileDedupeTests.swift; sourceTree = "<group>"; };
 			PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostCLIBinDirsReadinessTests.swift; sourceTree = "<group>"; };
 		/* End PBXFileReference section */
@@ -1040,6 +1044,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				WBE00001 /* WorkerBuildEnvironment.swift */,
 				DDG00001 /* DelegateDiskGate.swift */,
 				CVS00931 /* PeerTerminalQueryStripper.swift */,
+				CVS01F17 /* PeerRelayGridFit.swift */,
 				CVS00085 /* PeerRelayWindowController.swift */,
 				CVS00086 /* PeerRelayWorkspaceWindowController.swift */,
 				CVS00087 /* PeerSSHTunnel.swift */,
@@ -1357,6 +1362,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */,
 				FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */,
 				FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */,
+				FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */,
 				FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */,
 				PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */,
 				A14000000000000000000006 /* ProjectSyncViewModelTests.swift */,
@@ -1599,6 +1605,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				WBE00002 /* WorkerBuildEnvironment.swift in Sources */,
 				DDG00002 /* DelegateDiskGate.swift in Sources */,
 				CVB00931 /* PeerTerminalQueryStripper.swift in Sources */,
+				CVB01F17 /* PeerRelayGridFit.swift in Sources */,
 				CVB00085 /* PeerRelayWindowController.swift in Sources */,
 				CVB00086 /* PeerRelayWorkspaceWindowController.swift in Sources */,
 				CVB00087 /* PeerSSHTunnel.swift in Sources */,
@@ -1889,6 +1896,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */,
 				FD000010A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift in Sources */,
 				FD000020A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift in Sources */,
+				FD0000F0A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift in Sources */,
 				FE000000A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift in Sources */,
 				PHCBDR0000000000000000A1 /* PeerHostCLIBinDirsReadinessTests.swift in Sources */,
 				A14000000000000000000003 /* ProjectSyncViewModelTests.swift in Sources */,
