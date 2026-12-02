@@ -4,7 +4,8 @@
 Covers the moves a pane-tab drop outside every window performs:
 - a surface with siblings moves alone; the live terminal keeps its scrollback and shell state
 - the only surface of a workspace takes its workspace along
-- the only surface of the only workspace in a window stays put
+- the only surface of the only workspace in a window moves the window itself to the
+  drop point, and stays put when no drop point is given
 - the source window keeps its selected workspace and focused surface
 """
 
@@ -136,7 +137,8 @@ def main() -> int:
                 raise termmeshError("ws_b is still listed under the source window")
             _assert_state_survived(c, only, marker_b, value_b)
 
-            # Case 3: the only surface of the only workspace stays put.
+            # Case 3: the only surface of the only workspace stays put without a drop
+            # point, and moves its own window (no new window) with one.
             lonely_surface = _surface_ids(c, ws_b)[0]
             windows_before = _window_ids(c)
             result = c.tear_off_surface(lonely_surface)
@@ -144,6 +146,13 @@ def main() -> int:
                 raise termmeshError(f"Expected noop, got {result}")
             if _window_ids(c) != windows_before:
                 raise termmeshError("noop tear-off changed the window list")
+            result = c.tear_off_surface(lonely_surface, x=200, y=700)
+            if result.get("outcome") != "moved_window" or str(result.get("window_id")) != new_window_b:
+                raise termmeshError(f"Expected moved_window for {new_window_b}, got {result}")
+            if _window_ids(c) != windows_before:
+                raise termmeshError("moving the window changed the window list")
+            if _surface_ids(c, ws_b) != [lonely_surface]:
+                raise termmeshError("moving the window changed its surfaces")
         finally:
             for window_id in created_windows:
                 try:

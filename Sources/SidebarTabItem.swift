@@ -663,6 +663,11 @@ struct TabItemView: View, Equatable {
                     return SidebarTabDragPayload.payload(for: tab.id)
                 },
                 dragImage: { tab.dragPreviewImage() },
+                outsideDragImage: {
+                    tab.dragPreviewImage(
+                        badge: TabTearOffPolicy.dragBadge(for: tabManager.tabs.count > 1 ? .moveWorkspace : .moveWindow)
+                    )
+                },
                 onEnd: { point, operation in
                     SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
                     guard operation.isEmpty,

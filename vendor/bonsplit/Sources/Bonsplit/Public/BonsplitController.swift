@@ -125,9 +125,10 @@ public final class BonsplitController {
     /// state is cleared. A host can tear the tab off when no target accepted it.
     @ObservationIgnored public var onTabDragEnded: ((TabDragEnd) -> Void)?
 
-    /// The image that follows the pointer while a tab-strip tab is dragged. When
-    /// nil or returning nil, Bonsplit draws a copy of the tab itself.
-    @ObservationIgnored public var tabDragPreviewImage: ((TabID) -> NSImage?)?
+    /// The image that follows the pointer while a tab-strip tab is dragged; the
+    /// flag is true while the pointer is outside every app window. When nil or
+    /// returning nil, Bonsplit draws a copy of the tab itself.
+    @ObservationIgnored public var tabDragPreviewImage: ((_ tabId: TabID, _ isOutsideAppWindows: Bool) -> NSImage?)?
 
     /// Called when the user explicitly requests to close a tab from the tab strip UI.
     /// Internal host-driven closes should not use this hook.

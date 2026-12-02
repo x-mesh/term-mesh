@@ -649,8 +649,8 @@ final class Workspace: Identifiable {
         bonsplitController.onTabDragEnded = { [weak self] end in
             self?.tearOffTabIfDroppedOutside(end)
         }
-        bonsplitController.tabDragPreviewImage = { [weak self] tabId in
-            self?.dragPreviewImage(forTab: tabId)
+        bonsplitController.tabDragPreviewImage = { [weak self] tabId, isOutsideAppWindows in
+            self?.dragPreviewImage(forTab: tabId, showsTearOffBadge: isOutsideAppWindows)
         }
         bonsplitController.onZoomSlideSettled = { [weak self] in
             self?.zoomSlideDidSettle()
@@ -2860,21 +2860,29 @@ final class Workspace: Identifiable {
     /// The card a dragged sidebar row shows: the workspace's title over its
     /// focused pane's content.
     @MainActor
-    func dragPreviewImage() -> NSImage? {
+    func dragPreviewImage(badge: TabTearOffBadge? = nil) -> NSImage? {
         guard let panelId = focusedPanelId ?? panels.keys.first else { return nil }
-        return dragPreviewImage(forPanel: panelId, title: title, trailing: nil)
+        return dragPreviewImage(forPanel: panelId, title: title, trailing: nil, badge: badge)
     }
 
     /// The pane card a dragged tab-strip tab will become, with the terminal's
     /// latest screen lines, or the page address or folder for other panels.
     @MainActor
-    private func dragPreviewImage(forTab tabId: TabID) -> NSImage? {
+    private func dragPreviewImage(forTab tabId: TabID, showsTearOffBadge: Bool) -> NSImage? {
         guard let panelId = panelIdFromSurfaceId(tabId) else { return nil }
-        return dragPreviewImage(forPanel: panelId, title: bonsplitController.tab(tabId)?.title ?? "", trailing: nil)
+        let badge = showsTearOffBadge
+            ? AppDelegate.shared?.tearOffDecision(panelId: panelId).map(TabTearOffPolicy.dragBadge(for:))
+            : nil
+        return dragPreviewImage(
+            forPanel: panelId,
+            title: bonsplitController.tab(tabId)?.title ?? "",
+            trailing: nil,
+            badge: badge
+        )
     }
 
     @MainActor
-    private func dragPreviewImage(forPanel panelId: UUID, title: String, trailing: String?) -> NSImage? {
+    private func dragPreviewImage(forPanel panelId: UUID, title: String, trailing: String?, badge: TabTearOffBadge?) -> NSImage? {
         guard let panel = panels[panelId] else { return nil }
         var icon = "rectangle"
         var lines: [String] = []
@@ -2897,7 +2905,8 @@ final class Workspace: Identifiable {
             trailing: trailing,
             lines: lines,
             details: details,
-            appearance: bonsplitController.configuration.appearance
+            appearance: bonsplitController.configuration.appearance,
+            badge: badge
         ).image()
     }
 

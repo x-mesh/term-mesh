@@ -14,6 +14,9 @@ public struct DragSessionSourceView: NSViewRepresentable {
     let pasteboardType: NSPasteboard.PasteboardType
     let onBegin: () -> Data?
     let dragImage: () -> NSImage?
+    /// Shown instead of `dragImage` while the pointer is outside every window of
+    /// the app, so the image can say what a drop there will do.
+    let outsideDragImage: (() -> NSImage?)?
     /// Called once per started session with the end point in screen coordinates.
     let onEnd: (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
 
@@ -23,8 +26,10 @@ public struct DragSessionSourceView: NSViewRepresentable {
         pasteboardType: NSPasteboard.PasteboardType = NSPasteboard.PasteboardType("com.splittabbar.tabtransfer"),
         onBegin: @escaping () -> Data?,
         dragImage: @escaping () -> NSImage?,
+        outsideDragImage: (() -> NSImage?)? = nil,
         onEnd: @escaping (_ screenPoint: NSPoint, _ operation: NSDragOperation) -> Void
     ) {
+        self.outsideDragImage = outsideDragImage
         self.pasteboardType = pasteboardType
         self.onBegin = onBegin
         self.dragImage = dragImage
@@ -53,6 +58,9 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
     private var monitor: Any?
     private var pressLocation: NSPoint?
     private var sessionActive = false
+    private var insideImage: NSImage?
+    private var outsideImage: NSImage?
+    private var showsOutsideImage = false
 
     override public func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -109,6 +117,9 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
             ),
             contents: image
         )
+        insideImage = image
+        outsideImage = nil
+        showsOutsideImage = false
         sessionActive = true
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         // A drop outside every window becomes a new window, so the image must not fly back.
@@ -126,12 +137,41 @@ public final class DragSessionSourceNSView: NSView, NSDraggingSource {
         context == .withinApplication ? [.move, .copy] : []
     }
 
+    public func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        guard let outsideDragImage = handlers?.outsideDragImage else { return }
+        let outside = !NSApp.windows.contains { $0.isVisible && NSMouseInRect(screenPoint, $0.frame, false) }
+        guard outside != showsOutsideImage else { return }
+        showsOutsideImage = outside
+        if outside, outsideImage == nil { outsideImage = outsideDragImage() }
+        guard let image = outside ? outsideImage : insideImage else { return }
+        session.enumerateDraggingItems(
+            options: [],
+            for: self,
+            classes: [NSPasteboardItem.self],
+            searchOptions: [:]
+        ) { item, _, _ in
+            let frame = item.draggingFrame
+            // Keep the top edge under the pointer so the card grows downward.
+            item.setDraggingFrame(
+                NSRect(
+                    x: frame.midX - image.size.width / 2,
+                    y: frame.maxY - image.size.height,
+                    width: image.size.width,
+                    height: image.size.height
+                ),
+                contents: image
+            )
+        }
+    }
+
     public func draggingSession(
         _ session: NSDraggingSession,
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
         sessionActive = false
+        insideImage = nil
+        outsideImage = nil
         handlers?.onEnd(screenPoint, operation)
     }
 }

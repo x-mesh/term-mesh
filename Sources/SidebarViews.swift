@@ -4142,6 +4142,17 @@ struct RemoteWorkspaceRowView: View {
                                 appearance: dragPreviewAppearance
                             ).image()
                         },
+                        outsideDragImage: {
+                            PaneDragPreviewCard(
+                                icon: "terminal",
+                                title: pane.title,
+                                trailing: host.displayName,
+                                lines: dragPreviewLines(for: pane),
+                                details: [pane.workingDirectoryPath].compactMap { $0 },
+                                appearance: dragPreviewAppearance,
+                                badge: TabTearOffPolicy.dragBadge(for: .copyViewer)
+                            ).image()
+                        },
                         onEnd: { point, operation in
                             guard operation.isEmpty,
                                   let panelId = mirroredWorkspace?.peerMirror?.panelBySurfaceID[pane.id],
@@ -4522,6 +4533,8 @@ struct PaneDragPreviewCard: View {
     let lines: [String]
     let details: [String]
     let appearance: BonsplitConfiguration.Appearance
+    /// What a drop will do, shown while the pointer is outside every window.
+    var badge: TabTearOffBadge? = nil
 
     private var primary: Color { Color(nsColor: BonsplitCardPalette.primaryText(for: appearance)) }
     private var secondary: Color { Color(nsColor: BonsplitCardPalette.secondaryText(for: appearance)) }
@@ -4547,6 +4560,21 @@ struct PaneDragPreviewCard: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
+
+            if let badge {
+                HStack(spacing: 4) {
+                    Image(systemName: badge.systemImage)
+                    Text(badge.text)
+                        .lineLimit(1)
+                }
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.accentColor))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            }
 
             Group {
                 if lines.isEmpty {

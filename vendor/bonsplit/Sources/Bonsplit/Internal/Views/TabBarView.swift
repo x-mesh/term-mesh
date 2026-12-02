@@ -320,6 +320,7 @@ struct TabBarView: View {
             DragSessionSourceView(
                 onBegin: { beginTabDrag(for: tab) },
                 dragImage: { tabDragImage(for: tab) },
+                outsideDragImage: { controller.tabDragPreviewImage?(TabID(id: tab.id), true) },
                 onEnd: { point, operation in endTabDrag(for: tab, screenPoint: point, operation: operation) }
             )
         )
@@ -422,7 +423,7 @@ struct TabBarView: View {
 
     @MainActor
     private func tabDragImage(for tab: TabItem) -> NSImage? {
-        if let image = controller.tabDragPreviewImage?(TabID(id: tab.id)) {
+        if let image = controller.tabDragPreviewImage?(TabID(id: tab.id), false) {
             return image
         }
         let renderer = ImageRenderer(content: TabDragPreview(tab: tab, appearance: appearance))

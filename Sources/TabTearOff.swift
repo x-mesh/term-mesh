@@ -4,7 +4,8 @@ import Foundation
 
 enum TabTearOffDecision: Equatable {
     case refuse(reason: String)
-    case noop
+    /// The only surface of the only workspace: the window itself moves to the drop point.
+    case moveWindow
     case copyViewer
     case moveWorkspace
     case moveSurface
@@ -24,7 +25,7 @@ enum TabTearOffPolicy {
             return .copyViewer
         }
         if surfaceCountInWorkspace <= 1 {
-            return workspaceCountInWindow <= 1 ? .noop : .moveWorkspace
+            return workspaceCountInWindow <= 1 ? .moveWindow : .moveWorkspace
         }
         return .moveSurface
     }
@@ -34,6 +35,18 @@ enum TabTearOffPolicy {
         !windowFrames.contains { frame in
             point.x >= frame.minX && point.x <= frame.maxX
                 && point.y >= frame.minY && point.y <= frame.maxY
+        }
+    }
+
+    /// What the drag image says once the pointer is outside every window.
+    static func dragBadge(for decision: TabTearOffDecision) -> TabTearOffBadge {
+        switch decision {
+        case .refuse:
+            return TabTearOffBadge(text: LanguageSettings.localized("Can't Open in a New Window"), systemImage: "nosign")
+        case .moveWindow:
+            return TabTearOffBadge(text: LanguageSettings.localized("Move Window"), systemImage: "macwindow")
+        case .copyViewer, .moveWorkspace, .moveSurface:
+            return TabTearOffBadge(text: LanguageSettings.localized("Open in New Window"), systemImage: "macwindow.badge.plus")
         }
     }
 
@@ -47,10 +60,16 @@ enum TabTearOffPolicy {
     }
 }
 
+struct TabTearOffBadge: Equatable {
+    let text: String
+    let systemImage: String
+}
+
 struct TabTearOffResult: Equatable {
     enum Outcome: String {
         case refused
         case noop
+        case movedWindow = "moved_window"
         case movedSurface = "moved_surface"
         case movedWorkspace = "moved_workspace"
         case viewerCopyStarted = "viewer_copy_started"
@@ -97,14 +116,18 @@ extension AppDelegate {
     }
 
     /// Moves a whole workspace (a sidebar row) into a new window. The only
-    /// workspace of a window stays: every window keeps at least one.
+    /// workspace of a window stays, since every window keeps at least one:
+    /// the window itself moves to the drop point instead.
     @MainActor
     func tearOffWorkspace(workspaceId: UUID, dropPoint: NSPoint?) -> TabTearOffResult {
         guard let manager = tabManagerFor(tabId: workspaceId),
               let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
             return .refused("workspace not found")
         }
-        guard manager.tabs.count > 1 else { return TabTearOffResult(outcome: .noop) }
+        guard manager.tabs.count > 1 else {
+            guard let windowId = windowId(for: manager) else { return .refused("window not found") }
+            return moveWindow(windowId, to: dropPoint)
+        }
         return tearOffWorkspace(
             workspace,
             from: manager,
@@ -114,20 +137,28 @@ extension AppDelegate {
         )
     }
 
+    /// What tearing `panelId` off would do, for the drag image; nil when the panel is gone.
     @MainActor
-    func tearOffSurface(panelId: UUID, dropPoint: NSPoint?, focus: Bool) -> TabTearOffResult {
+    func tearOffDecision(panelId: UUID) -> TabTearOffDecision? {
         guard let source = locateSurface(surfaceId: panelId),
               let sourceWorkspace = source.tabManager.tabs.first(where: { $0.id == source.workspaceId }),
-              let panel = sourceWorkspace.panels[panelId] else {
-            return .refused("surface not found")
-        }
-
-        let decision = TabTearOffPolicy.decide(
+              let panel = sourceWorkspace.panels[panelId] else { return nil }
+        return TabTearOffPolicy.decide(
             isMirrorWorkspace: sourceWorkspace.mirrorForwardsLocalActions,
             isRelayViewer: (panel as? TerminalPanel)?.peerPaneSession != nil,
             surfaceCountInWorkspace: sourceWorkspace.panels.count,
             workspaceCountInWindow: source.tabManager.tabs.count
         )
+    }
+
+    @MainActor
+    func tearOffSurface(panelId: UUID, dropPoint: NSPoint?, focus: Bool) -> TabTearOffResult {
+        guard let source = locateSurface(surfaceId: panelId),
+              let sourceWorkspace = source.tabManager.tabs.first(where: { $0.id == source.workspaceId }),
+              let panel = sourceWorkspace.panels[panelId],
+              let decision = tearOffDecision(panelId: panelId) else {
+            return .refused("surface not found")
+        }
 #if DEBUG
         dlog("tearOff.decide panel=\(panelId.uuidString.prefix(5)) decision=\(decision)")
 #endif
@@ -136,8 +167,8 @@ extension AppDelegate {
         switch decision {
         case .refuse(let reason):
             return .refused(reason)
-        case .noop:
-            return TabTearOffResult(outcome: .noop)
+        case .moveWindow:
+            return moveWindow(source.windowId, to: dropPoint)
         case .copyViewer:
             guard let sourceSession = (panel as? TerminalPanel)?.peerPaneSession else {
                 return .refused("relay viewer has no session")
@@ -167,6 +198,21 @@ extension AppDelegate {
                 focus: focus
             )
         }
+    }
+
+    /// Without a drop point (a socket call with no x/y) there is nowhere to move to.
+    @MainActor
+    private func moveWindow(_ windowId: UUID, to dropPoint: NSPoint?) -> TabTearOffResult {
+        guard let dropPoint else { return TabTearOffResult(outcome: .noop, windowId: windowId) }
+        guard let window = mainWindow(for: windowId),
+              let screen = NSScreen.screens.first(where: { NSMouseInRect(dropPoint, $0.frame, false) }) ?? NSScreen.main else {
+            return .refused("window not found")
+        }
+        window.setFrame(
+            TabTearOffPolicy.windowFrame(size: window.frame.size, topLeft: dropPoint, visibleFrame: screen.visibleFrame),
+            display: true
+        )
+        return TabTearOffResult(outcome: .movedWindow, windowId: windowId)
     }
 
     @MainActor
