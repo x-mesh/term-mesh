@@ -339,6 +339,7 @@ enum TermMeshUserDefaultsObserver {
         TerminalSettingsOverride.backgroundOpacityKey,
         TerminalSettingsOverride.cursorColorKey,
         TerminalSettingsOverride.cursorStyleKey,
+        TerminalSettingsOverride.cursorEffectKey,
         TerminalSettingsOverride.scrollbackLimitKey,
         TerminalSettingsOverride.unfocusedSplitOpacityKey,
         TerminalSettingsOverride.splitDividerColorKey,

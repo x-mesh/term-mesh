@@ -3936,6 +3936,136 @@
         }
       }
     },
+    "Warp": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워프"
+          }
+        }
+      }
+    },
+    "Sweep": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스윕"
+          }
+        }
+      }
+    },
+    "Tail": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "혜성 꼬리"
+          }
+        }
+      }
+    },
+    "Ripple": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잔물결"
+          }
+        }
+      }
+    },
+    "Ripple Rectangle": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사각 잔물결"
+          }
+        }
+      }
+    },
+    "Sonic Boom": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음파"
+          }
+        }
+      }
+    },
+    "Rectangle Boom": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사각 음파"
+          }
+        }
+      }
+    },
+    "When the cursor moves": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커서가 움직일 때"
+          }
+        }
+      }
+    },
+    "When the cursor changes shape": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커서 모양이 바뀔 때"
+          }
+        }
+      }
+    },
+    "Redraws every frame while focused": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "포커스된 동안 매 프레임 다시 그림"
+          }
+        }
+      }
+    },
+    "Cursor Effect": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커서 효과"
+          }
+        }
+      }
+    },
+    "Trail": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "꼬리"
+          }
+        }
+      }
+    },
+    "Pulse": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파동"
+          }
+        }
+      }
+    },
     "One KEY=VALUE per line.": {
       "localizations": {
         "ko": {
