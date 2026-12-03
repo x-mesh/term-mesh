@@ -4586,6 +4586,7 @@ fn main() {
                     if let Some(ref path) = result_path {
                         params["result_path"] = json!(path.to_string_lossy());
                     }
+                    add_worker_task_owner(&mut params);
                     rpc_call(&sock, "team.task.done", params)
                 }
                 TaskCommands::Block { task_id, reason } => rpc_call(
@@ -4862,14 +4863,14 @@ fn main() {
                 "team_name": team, "task_id": task_id, "status": "in_progress",
             }),
         ),
-        Commands::TaskDone { task_id, result } => rpc_call(
-            &sock,
-            "team.task.done",
-            json!({
+        Commands::TaskDone { task_id, result } => {
+            let mut params = json!({
                 "team_name": team, "task_id": task_id,
                 "result": result.as_deref().unwrap_or("done"),
-            }),
-        ),
+            });
+            add_worker_task_owner(&mut params);
+            rpc_call(&sock, "team.task.done", params)
+        }
         Commands::TaskBlock { task_id, reason } => rpc_call(
             &sock,
             "team.task.block",

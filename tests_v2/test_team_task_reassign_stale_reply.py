@@ -5,7 +5,8 @@ After `team.task.reassign` moves a task from alpha to beta, alpha's late
 `tm-agent reply --task-id <id>` used to complete the task, overwrite its result,
 or overwrite `<task>.md` (with or without an agent instance id), while printing
 "closed task". Now the reply is kept in alpha's own alias file and the leader's
-inbox only, and the CLI exits 2 with `task_not_owned`.
+inbox only, and the CLI exits 2 with `task_not_owned`. Alpha's
+`tm-agent task done <id>` is refused too; the leader's still closes any task.
 """
 
 import json
@@ -32,21 +33,26 @@ BETA_RESULT = "STATUS: DONE\nBETA-RESULT"
 ALPHA_RESULT = "STATUS: DONE\nALPHA-STALE-RESULT"
 
 
-def _reply(client, team, agent, instance, task_id, text):
+def _tm_agent(client, team, agent, instance, args):
     env = os.environ.copy()
     for key in INHERITED:
         env.pop(key, None)
     env["TERMMESH_SOCKET"] = client.socket_path
     env["TERMMESH_SOCKET_PATH"] = client.socket_path
     env["TERMMESH_TEAM"] = team
-    env["TERMMESH_AGENT_NAME"] = agent
+    if agent:
+        env["TERMMESH_AGENT_NAME"] = agent
     if instance:
         env["TERMMESH_AGENT_INSTANCE_ID"] = instance
     proc = subprocess.run(
-        [str(TM_AGENT), "reply", text, "--task-id", task_id],
+        [str(TM_AGENT), *args],
         cwd=REPO, env=env, text=True, capture_output=True, timeout=60,
     )
     return proc.returncode, proc.stdout + proc.stderr
+
+
+def _reply(client, team, agent, instance, task_id, text):
+    return _tm_agent(client, team, agent, instance, ["reply", text, "--task-id", task_id])
 
 
 def _task(client, team, task_id):
@@ -111,6 +117,11 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
                 raise termmeshError(f"{name}: alpha closed beta's task: {after!r}")
             if _task_file(team, task_id) is not None:
                 raise termmeshError(f"{name}: alpha wrote {task_id}.md for beta's task")
+            rc, out = _tm_agent(client, team, "alpha", None, ["task", "done", task_id, "ALPHA-DONE"])
+            if "task_identity_mismatch" not in out:
+                raise termmeshError(f"{name}: alpha's task done was not refused rc={rc}:\n{out}")
+            if _task(client, team, task_id).get("status") == "completed":
+                raise termmeshError(f"{name}: alpha's task done closed beta's task")
             rc, out = _reply(client, team, "beta", beta_instance, task_id, BETA_RESULT)
             if rc != 0 or _task(client, team, task_id).get("status") != "completed":
                 raise termmeshError(f"{name}: beta could not close its task afterwards rc={rc}:\n{out}")
@@ -126,6 +137,14 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
                 raise
         else:
             raise termmeshError(f"{name}: team.task.update accepted expected_assignee=alpha")
+        # The leader names no owner and may still close any task.
+        leader_task = client._call("team.task.create", {
+            "team_name": team, "title": "leader closes", "description": "leader closes",
+            "assignee": "beta",
+        })["id"]
+        rc, out = _tm_agent(client, team, None, None, ["task", "done", leader_task, "LEADER-DONE"])
+        if rc != 0 or _task(client, team, leader_task).get("status") != "completed":
+            raise termmeshError(f"{name}: the leader's task done failed rc={rc}:\n{out}")
         print(json.dumps({"case": name, "status": _task(client, team, task_id).get("status")}))
     finally:
         try:

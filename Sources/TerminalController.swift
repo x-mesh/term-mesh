@@ -4542,12 +4542,33 @@ class TerminalController {
         }
         let taskResult = params["result"] as? String
         let resultPath = params["result_path"] as? String
+        // A worker's `tm-agent task done` names itself, so a task that already
+        // moved to another agent is refused instead of closed. The leader sends
+        // neither and may close any task.
+        let expectedAssignee = (params["expected_assignee"] as? String)?.nilIfBlankTC
+        let expectedInstanceId = (params["agent_instance_id"] as? String)?.nilIfBlankTC
         let store = TeamDataStore.shared
 
+        func ownerMismatch(_ task: TeamOrchestrator.TeamTask) -> Bool {
+            (expectedAssignee.map { task.assignee != $0 } ?? false)
+                || (expectedInstanceId.map { task.assigneeInstanceId != $0 } ?? false)
+        }
+        if let current = store.getTask(teamName: teamName, taskId: taskId), ownerMismatch(current) {
+            return v2Error(id: id, code: "task_identity_mismatch",
+                           message: "Task is assigned to \(current.assignee ?? "nobody"), not this agent")
+        }
         guard let task = store.updateTask(
             teamName: teamName, taskId: taskId,
-            status: "completed", result: taskResult, resultPath: resultPath
+            status: "completed", result: taskResult, resultPath: resultPath,
+            expectedAssignee: expectedAssignee,
+            expectedAssigneeInstanceId: expectedInstanceId.map { .some($0) }
         ) else {
+            // The store re-checks ownership under its lock; a reassignment that
+            // landed after the check above is a mismatch, not a missing task.
+            if let current = store.getTask(teamName: teamName, taskId: taskId), ownerMismatch(current) {
+                return v2Error(id: id, code: "task_identity_mismatch",
+                               message: "Task is assigned to \(current.assignee ?? "nobody"), not this agent")
+            }
             return v2Error(id: id, code: "not_found", message: "Task not found")
         }
 

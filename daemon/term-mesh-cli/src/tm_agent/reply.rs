@@ -374,6 +374,36 @@ pub(crate) fn instance_id_from_current_pane(
     }
 }
 
+/// The agent a worker pane runs as, from its `TERMMESH_AGENT_NAME` and
+/// `TERMMESH_AGENT_INSTANCE_ID`. None for the leader (or an unnamed shell),
+/// which may close any task; a worker may close only its own.
+pub(crate) fn worker_task_owner(
+    agent_name: Option<&str>,
+    instance_id: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let name = agent_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "leader")?;
+    let instance = instance_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    Some((name.to_owned(), instance))
+}
+
+/// Adds the caller's ownership to a `team.task.done` request from a worker pane,
+/// so a task already moved to another agent is refused instead of closed.
+pub(crate) fn add_worker_task_owner(params: &mut Value) {
+    let name = env::var("TERMMESH_AGENT_NAME").ok();
+    let instance = env::var("TERMMESH_AGENT_INSTANCE_ID").ok();
+    if let Some((name, instance)) = worker_task_owner(name.as_deref(), instance.as_deref()) {
+        params["expected_assignee"] = json!(name);
+        if let Some(instance) = instance {
+            params["agent_instance_id"] = json!(instance);
+        }
+    }
+}
+
 /// Why the instance behind a reply could not be resolved.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReplyInstanceError {

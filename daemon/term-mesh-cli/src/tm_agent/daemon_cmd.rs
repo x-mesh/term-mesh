@@ -835,6 +835,21 @@ mod daemon_replay_capacity_tests {
     }
 
     #[test]
+    fn task_done_names_a_worker_owner_but_not_the_leader() {
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("instance-a")),
+            Some(("alpha".to_string(), Some("instance-a".to_string())))
+        );
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("  ")),
+            Some(("alpha".to_string(), None))
+        );
+        assert_eq!(worker_task_owner(Some("leader"), Some("instance-l")), None);
+        assert_eq!(worker_task_owner(Some(""), None), None);
+        assert_eq!(worker_task_owner(None, Some("instance-a")), None);
+    }
+
+    #[test]
     fn reply_to_a_task_moved_to_another_agent_is_not_owned() {
         // After `task reassign` the old assignee's late `reply --task-id` must
         // not close the task or write its result file, with or without an
