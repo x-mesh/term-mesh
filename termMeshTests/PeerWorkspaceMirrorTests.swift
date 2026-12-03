@@ -1345,6 +1345,7 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         private var collected: [UInt32] = []
         private var collectedRows: [UInt32] = []
         private var authorityClaims: [Bool] = []
+        private var smallestGridPreferences: [Bool] = []
 
         func add(_ data: Data) {
             pending.append(data)
@@ -1353,6 +1354,7 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
                     collected.append(r.cols)
                     collectedRows.append(r.rows)
                     authorityClaims.append(r.claimAuthority)
+                    smallestGridPreferences.append(r.preferSmallestGrid)
                 }
             }
         }
@@ -1360,6 +1362,56 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         func cols() -> [UInt32] { collected }
         func rows() -> [UInt32] { collectedRows }
         func claims() -> [Bool] { authorityClaims }
+        func smallestGrid() -> [Bool] { smallestGridPreferences }
+    }
+
+    /// The host keeps each viewer's rule with its size request, so a changed
+    /// setting only reaches it on a Resize, and the helper reports geometry
+    /// changes only. The coalescer must resend the size it already has,
+    /// carrying the new rule, without claiming size authority.
+    func testSizeRuleChangeResendsTheCurrentSizePassivelyWithTheNewRule() async throws {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: PeerFederationSettings.sharedSizeRuleKey)
+        defer { defaults.removeObject(forKey: PeerFederationSettings.sharedSizeRuleKey) }
+
+        let collector = ResizeColsCollector()
+        let coalescer = RelayResizeCoalescer(
+            session: makeSession(collector),
+            surfaceID: Data(repeating: 0xD8, count: 16),
+            initialCols: 80,
+            initialRows: 24,
+            authorityEligible: true,
+            delayMs: 10_000,
+            onHeal: { _, _ in }
+        )
+        await coalescer.submit(cols: 120, rows: 36)
+        await coalescer.flushNow()
+
+        await MainActor.run {
+            defaults.set(PeerSharedSizeRule.smallest.rawValue, forKey: PeerFederationSettings.sharedSizeRuleKey)
+        }
+        NotificationCenter.default.post(name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil)
+        for _ in 0..<200 {
+            await coalescer.flushNow()
+            if await collector.cols().count == 2 { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        let cols = await collector.cols()
+        let rows = await collector.rows()
+        let claims = await collector.claims()
+        let smallest = await collector.smallestGrid()
+        XCTAssertEqual(cols, [120, 120], "the rule change resends the size already shown")
+        XCTAssertEqual(rows, [36, 36])
+        XCTAssertEqual(claims, [false, false], "changing a setting must not take size authority")
+        XCTAssertEqual(smallest, [false, true])
+        await coalescer.cancel()
+
+        NotificationCenter.default.post(name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await coalescer.flushNow()
+        let afterCancel = await collector.cols()
+        XCTAssertEqual(afterCancel.count, 2, "a cancelled coalescer stops listening")
     }
 
     func testFocusedInitialResizeRemainsPassiveForExistingAuthority() async throws {

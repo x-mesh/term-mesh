@@ -2464,6 +2464,23 @@ extension TerminalController {
         return .ok(["ok": true, "started": true])
     }
 
+    /// Test-only: what the Settings picker does, so a socket test can switch
+    /// the shared-size rule and have open relays and hosted panes re-arbitrate.
+    func v2DebugPeerSetSharedSizeRule(params: [String: Any]) -> V2CallResult {
+        guard let raw = v2String(params, "rule"), let rule = PeerSharedSizeRule(rawValue: raw) else {
+            return .err(
+                code: "invalid_params",
+                message: "rule must be one of: \(PeerSharedSizeRule.allCases.map(\.rawValue).joined(separator: ", "))",
+                data: nil
+            )
+        }
+        v2MainSync {
+            UserDefaults.standard.set(rule.rawValue, forKey: PeerFederationSettings.sharedSizeRuleKey)
+            NotificationCenter.default.post(name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil)
+        }
+        return .ok(["rule": rule.rawValue])
+    }
+
     /// Test-only: fire-and-forget headless workspace mirror (2A
     /// snapshot by default; {live: true} for the 2B live mirror). Same
     /// polling contract as open_remote_pane.

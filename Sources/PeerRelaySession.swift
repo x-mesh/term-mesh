@@ -847,6 +847,7 @@ actor RelayResizeCoalescer {
         case helper(pastInitialResize: Bool)
         case focusReassert
         case sessionAdopted
+        case sizeRuleChanged
     }
 
     private struct PendingResize {
@@ -904,6 +905,7 @@ actor RelayResizeCoalescer {
     /// lull for the trailing debounce to ever fire) still gets periodic
     /// redraws, and backs both paths off while one flood keeps re-lagging.
     private var pacing: RelayGapHealPacing
+    private var sizeRuleObserver: RelaySizeRuleObserver?
 
     init(
         session: PeerSession,
@@ -934,6 +936,20 @@ actor RelayResizeCoalescer {
         if initialCols > 0 && initialRows > 0 {
             self.lastSize = (initialCols, initialRows)
         }
+        self.sizeRuleObserver = RelaySizeRuleObserver { [weak self] in
+            Task { await self?.resendForSizeRuleChange() }
+        }
+    }
+
+    /// Tell the host about a changed shared-size rule at the size this pane
+    /// already has. The host keeps each viewer's rule with its size request,
+    /// so nothing reaches it until a Resize does, and the helper only reports
+    /// geometry changes. Passive: changing a setting is not the person moving
+    /// to this window, so it must not take size authority.
+    func resendForSizeRuleChange() {
+        guard !isCancelled, pending == nil, let size = lastHelperObservedSize else { return }
+        pending = PendingResize(cols: size.cols, rows: size.rows, reason: .sizeRuleChanged)
+        scheduleFlushIfNeeded()
     }
 
     /// R3: re-target this actor's normal (non-heal) resize forwarding at a
@@ -1016,6 +1032,8 @@ actor RelayResizeCoalescer {
             return pastInitialResize
         case .focusReassert, .sessionAdopted:
             return true
+        case .sizeRuleChanged:
+            return false
         }
     }
 
@@ -1057,6 +1075,7 @@ actor RelayResizeCoalescer {
     func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
+        sizeRuleObserver = nil
         flushTask?.cancel()
         flushTask = nil
         healTask?.cancel()
@@ -1083,7 +1102,8 @@ actor RelayResizeCoalescer {
                 surfaceID: surfaceID,
                 cols: size.cols,
                 rows: size.rows,
-                claimAuthority: claimAuthorityNow(size)
+                claimAuthority: claimAuthorityNow(size),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {
@@ -1118,7 +1138,8 @@ actor RelayResizeCoalescer {
                 surfaceID: surfaceID,
                 cols: size.cols,
                 rows: size.rows,
-                claimAuthority: claimAuthorityNow(size)
+                claimAuthority: claimAuthorityNow(size),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {
@@ -1230,6 +1251,19 @@ actor RelayResizeCoalescer {
         #endif
         await onHeal(reason, gapGeneration)
     }
+}
+
+/// Holds one `sharedSizeRuleDidChange` observer and removes it with itself.
+final class RelaySizeRuleObserver {
+    private let token: NSObjectProtocol
+
+    init(_ onChange: @escaping @Sendable () -> Void) {
+        token = NotificationCenter.default.addObserver(
+            forName: PeerFederationSettings.sharedSizeRuleDidChange, object: nil, queue: nil
+        ) { _ in onChange() }
+    }
+
+    deinit { NotificationCenter.default.removeObserver(token) }
 }
 
 /// Heal spacing for one pane's gap episodes.
@@ -3112,7 +3146,8 @@ final class PeerRelaySession {
                 id: surface.surfaceID,
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
-                rows: UInt32(surface.rows)
+                rows: UInt32(surface.rows),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             await connection.transport.setReadTimeoutSeconds(nil)
@@ -3298,7 +3333,8 @@ final class PeerRelaySession {
                 id: surfaceID,
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
-                rows: UInt32(surface.rows)
+                rows: UInt32(surface.rows),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             await demux.deregister(surfaceID: surfaceID)
@@ -4621,8 +4657,15 @@ final class PeerRelaySession {
             #if DEBUG
             dlog("peer.relay.gap.heal.sharedFallback nudge redraw reason=\(reason) cols=\(size.cols) rows=\(size.rows)")
             #endif
-            try? await oldSession.sendResize(surfaceID: surfaceID, cols: size.cols - 1, rows: size.rows)
-            try? await oldSession.sendResize(surfaceID: surfaceID, cols: size.cols, rows: size.rows)
+            let preferSmallest = PeerFederationSettings.prefersSmallestGrid
+            try? await oldSession.sendResize(
+                surfaceID: surfaceID, cols: size.cols - 1, rows: size.rows,
+                preferSmallestGrid: preferSmallest
+            )
+            try? await oldSession.sendResize(
+                surfaceID: surfaceID, cols: size.cols, rows: size.rows,
+                preferSmallestGrid: preferSmallest
+            )
             return
         }
         guard let oldTransport = transport else { return }
@@ -4703,7 +4746,8 @@ final class PeerRelaySession {
                 mode: .coWrite,
                 cols: size.cols,
                 rows: size.rows,
-                resumeFromSeq: resumeFromSeq
+                resumeFromSeq: resumeFromSeq,
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             #if DEBUG
@@ -5128,7 +5172,8 @@ final class PeerRelaySession {
         do {
             outcome = try await connection.session.attachSurface(
                 id: surfaceID, mode: .coWrite, cols: size.cols, rows: size.rows,
-                resumeFromSeq: resumeFromSeq
+                resumeFromSeq: resumeFromSeq,
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             #if DEBUG

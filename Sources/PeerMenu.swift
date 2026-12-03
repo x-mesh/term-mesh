@@ -2974,7 +2974,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 id: chosen.surfaceID,
                 mode: .coWrite,
                 cols: 80,
-                rows: 24
+                rows: 24,
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
             await transport.setReadTimeoutSeconds(nil)
 

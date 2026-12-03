@@ -7151,6 +7151,55 @@ final class RemoteViewerSizeArbitrationTests: XCTestCase {
     /// wraps at a column that is no longer the edge and keeps a cursor the
     /// screen does not show there, which is where the next keystroke lands.
     /// Margin, by contrast, loses nothing.
+    /// The smallest-grid rule keeps the min even after either side typed, so
+    /// a full-screen program fits in both windows.
+    func test_smallest_rule_keeps_the_min_whoever_typed() {
+        for typedLast in [Bool?.some(true), .some(false), .none] {
+            let size = TerminalSurface.resolvePixelSize(
+                local: (w: 1200, h: 800),
+                remote: (w: 900, h: 1000),
+                localOnScreen: true,
+                remoteTypedLast: typedLast,
+                smallestRule: true,
+                fallback: (w: 0, h: 0)
+            )
+            XCTAssertEqual(size.w, 900)
+            XCTAssertEqual(size.h, 800)
+            XCTAssertEqual(
+                TerminalSurface.sharedSizeOwner(
+                    hasLocalSize: true, hasRemoteSize: true, localOnScreen: true,
+                    remoteTypedLast: typedLast, smallestRule: true
+                ),
+                .smallest
+            )
+        }
+    }
+
+    /// Nobody reads a hidden local pane, so the rule has nothing to protect.
+    func test_smallest_rule_still_yields_to_the_viewer_when_the_local_pane_is_hidden() {
+        let size = TerminalSurface.resolvePixelSize(
+            local: (w: 400, h: 300),
+            remote: (w: 900, h: 1000),
+            localOnScreen: false,
+            remoteTypedLast: false,
+            smallestRule: true,
+            fallback: (w: 0, h: 0)
+        )
+        XCTAssertEqual(size.w, 900)
+        XCTAssertEqual(size.h, 1000)
+    }
+
+    func test_shared_size_rule_defaults_to_the_most_recent_viewer() throws {
+        let suite = "SharedSizeRuleDefault.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(PeerFederationSettings.sharedSizeRule(defaults: defaults), .latestViewer)
+        defaults.set("bogus", forKey: PeerFederationSettings.sharedSizeRuleKey)
+        XCTAssertEqual(PeerFederationSettings.sharedSizeRule(defaults: defaults), .latestViewer)
+        defaults.set(PeerSharedSizeRule.smallest.rawValue, forKey: PeerFederationSettings.sharedSizeRuleKey)
+        XCTAssertEqual(PeerFederationSettings.sharedSizeRule(defaults: defaults), .smallest)
+    }
+
     func test_both_on_screen_takes_the_smaller_of_the_two() {
         let size = TerminalSurface.resolvePixelSize(
             local: (w: 1200, h: 800),
