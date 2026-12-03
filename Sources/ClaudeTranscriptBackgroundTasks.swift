@@ -14,6 +14,11 @@ struct ClaudeTranscriptBackgroundTracker {
     /// to run in the background can still end up there when it outlasts its
     /// timeout, so every Bash call is remembered.
     private var launches: [(id: String, description: String)] = []
+    /// Notifications for tasks whose launch result has not been written yet.
+    /// Code Mode records a REPL script's shell calls only when the script
+    /// settles, so a job that ends while the script still runs is announced
+    /// before it is launched.
+    private var earlyNotifications: [(taskID: String, event: [String: Any])] = []
 
     var tasks: [AgentBackgroundTask] { ledger.tasks }
 
@@ -33,8 +38,17 @@ struct ClaudeTranscriptBackgroundTracker {
                 applyLaunchResult(result, message: object["message"] as? [String: Any], now: now)
             } else if (object["origin"] as? [String: Any])?["kind"] as? String == "task-notification",
                       let event = Self.notificationEvent(from: object["message"] as? [String: Any]) {
-                ledger.apply(system: event, now: now)
+                applyNotification(event, now: now)
             }
+        case "attachment":
+            // A notification that lands while claude is mid-turn is recorded
+            // only as a queued command, never as a user turn.
+            guard let attachment = object["attachment"] as? [String: Any],
+                  attachment["type"] as? String == "queued_command",
+                  (attachment["origin"] as? [String: Any])?["kind"] as? String == "task-notification",
+                  let prompt = attachment["prompt"] as? String,
+                  let event = Self.notificationEvent(from: ["content": prompt]) else { return }
+            applyNotification(event, now: now)
         default:
             return
         }
@@ -49,6 +63,7 @@ struct ClaudeTranscriptBackgroundTracker {
     mutating func sessionReplaced(now: Date) {
         ledger.abandonRunning(now: now)
         launches.removeAll()
+        earlyNotifications.removeAll()
     }
 
     /// A resumed transcript carries the jobs of the process that wrote it
@@ -88,6 +103,24 @@ struct ClaudeTranscriptBackgroundTracker {
         }
     }
 
+    private mutating func applyNotification(_ event: [String: Any], now: Date) {
+        guard let taskID = event["task_id"] as? String else { return }
+        if ledger.tasks.contains(where: { $0.id == taskID }) {
+            ledger.apply(system: event, now: now)
+            return
+        }
+        earlyNotifications.removeAll { $0.taskID == taskID }
+        earlyNotifications.append((taskID, event))
+        if earlyNotifications.count > Self.maxRememberedLaunches {
+            earlyNotifications.removeFirst(earlyNotifications.count - Self.maxRememberedLaunches)
+        }
+    }
+
+    private mutating func applyEarlyNotification(for taskID: String, now: Date) {
+        guard let index = earlyNotifications.firstIndex(where: { $0.taskID == taskID }) else { return }
+        ledger.apply(system: earlyNotifications.remove(at: index).event, now: now)
+    }
+
     private mutating func applyLaunchResult(_ result: [String: Any], message: [String: Any]?, now: Date) {
         if result["isAsync"] as? Bool == true, let agentID = result["agentId"] as? String, !agentID.isEmpty {
             var started: [String: Any] = [
@@ -95,6 +128,7 @@ struct ClaudeTranscriptBackgroundTracker {
             ]
             started["description"] = result["description"] as? String
             ledger.apply(system: started, now: now)
+            applyEarlyNotification(for: agentID, now: now)
             return
         }
         guard let taskID = result["backgroundTaskId"] as? String, !taskID.isEmpty else { return }
@@ -108,6 +142,7 @@ struct ClaudeTranscriptBackgroundTracker {
         }
         ledger.apply(system: started, now: now)
         ledger.apply(toolUseResult: result)
+        applyEarlyNotification(for: taskID, now: now)
     }
 
     /// Claude delivers a finished job to the model as a user turn of tagged
