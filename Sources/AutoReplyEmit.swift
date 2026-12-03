@@ -203,14 +203,20 @@ enum AutoReplyEmit {
         agentInstanceId: String?,
         final: String,
         taskId: String?,
+        // The TASK_ATTEMPT of the capsule this turn answered, recorded when the
+        // session wrote it. It outranks the header: the session knows which
+        // delivery started the turn, the agent only copies a line.
+        dispatchedAttempt: Int? = nil,
         toolFailures: TaskToolFailures? = nil,
         store: TeamDataStore = .shared
     ) {
         guard let taskId else { return }
         if AgentPipeCompletion.explicitStatus(in: final) != nil {
+            var event = AgentPipeCompletion.headerEvent(from: final)
+            if let dispatchedAttempt { event.attempt = dispatchedAttempt }
             emit(
                 teamName: teamName, agentName: agentName,
-                event: AgentPipeCompletion.headerEvent(from: final),
+                event: event,
                 preferredTaskId: taskId, agentInstanceId: agentInstanceId,
                 toolFailures: toolFailures,
                 store: store

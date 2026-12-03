@@ -1320,6 +1320,32 @@ final class TaskAttemptFenceTests: XCTestCase {
         XCTAssertNil(AgentPipeCompletion.headerEvent(from: "STATUS: DONE\nFILES: none").attempt)
     }
 
+    func testACapsuleNamesItsAttempt() {
+        XCTAssertEqual(AgentPipeCompletion.taskAttempt(in: "TASK_ID: t\nTASK_ATTEMPT: 3\n[GOAL]"), 3)
+        XCTAssertNil(AgentPipeCompletion.taskAttempt(in: "TASK_ID: t\n[GOAL]"))
+    }
+
+    /// The session recorded which delivery started the turn, so a header that
+    /// copied the newer number cannot pass an older turn off as current.
+    func testANativeTurnIsSettledAgainstTheAttemptItWasDispatchedUnder() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-native-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil), .init(name: "beta", instanceId: nil)])
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "beta")
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")
+        let header = "STATUS: DONE\nATTEMPT: 3\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nfirst turn"
+
+        AutoReplyEmit.settleNativeTurn(teamName: team, agentName: "alpha", agentInstanceId: nil,
+                                       final: header, taskId: task.id, dispatchedAttempt: 1, store: store)
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "assigned")
+
+        AutoReplyEmit.settleNativeTurn(teamName: team, agentName: "alpha", agentInstanceId: nil,
+                                       final: header, taskId: task.id, dispatchedAttempt: 3, store: store)
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "completed")
+    }
+
     func testUpdateRefusesAnOlderExpectedAttempt() throws {
         let store = TeamDataStore.shared
         let team = "attempt-update-\(UUID().uuidString)"

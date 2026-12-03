@@ -7407,6 +7407,7 @@ final class TeamOrchestrator: ObservableObject {
                 teamName: teamName, agentName: agentName,
                 agentInstanceId: agentInstanceId,
                 final: final, taskId: reportTaskId,
+                dispatchedAttempt: session?.lastTurnAttempt,
                 toolFailures: session?.turnToolFailures
             )
         }
