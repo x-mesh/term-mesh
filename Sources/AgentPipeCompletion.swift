@@ -48,6 +48,8 @@ final class AgentPipeCompletion {
         /// The task the last instruction carried, so its answer closes it and
         /// not whichever task happens to be first in the list.
         var pendingTaskId: String?
+        /// The `TASK_ATTEMPT` of the instruction that set `pendingTaskId`.
+        var pendingAttempt: Int?
         /// Identifies the delivery that installed the pending task. A failed
         /// write may finish after another delivery replaced the expectation;
         /// only its own token may roll its reservation back.
@@ -133,6 +135,7 @@ final class AgentPipeCompletion {
         guard let taskId = Self.taskId(in: instruction) else { return nil }
         let token = ExpectationToken(value: UUID())
         watches[agentId]?.pendingTaskId = taskId
+        watches[agentId]?.pendingAttempt = Self.taskAttempt(in: instruction)
         watches[agentId]?.pendingExpectationToken = token.value
         return token
     }
@@ -144,7 +147,18 @@ final class AgentPipeCompletion {
               watches[agentId]?.pendingExpectationToken == token.value
         else { return }
         watches[agentId]?.pendingTaskId = nil
+        watches[agentId]?.pendingAttempt = nil
         watches[agentId]?.pendingExpectationToken = nil
+    }
+
+    /// The `TASK_ATTEMPT:` a capsule names, read when this side sends it.
+    nonisolated static func taskAttempt(in text: String) -> Int? {
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("TASK_ATTEMPT:") else { continue }
+            return Int(line.dropFirst("TASK_ATTEMPT:".count).trimmingCharacters(in: .whitespaces))
+        }
+        return nil
     }
 
     static func taskId(in text: String) -> String? {
@@ -257,7 +271,11 @@ final class AgentPipeCompletion {
 
         // The turn is over — that part is stated. What the agent decided is
         // still its own words, read here from a clean string.
-        let event = Self.headerEvent(from: finalText)
+        var event = Self.headerEvent(from: finalText)
+        // The expectation is replaced when the next instruction is delivered,
+        // which can be before this turn's result arrives, so the attempt the
+        // agent quoted wins and the delivered one only fills in when it did not.
+        if event.attempt == nil { event.attempt = watch.pendingAttempt }
         // Only a turn whose task is known may close one. Without a task
         // `AutoReplyEmit` falls back to guessing the newest open one, and that
         // guess was measured completing work this turn had nothing to do with —
@@ -306,6 +324,7 @@ final class AgentPipeCompletion {
         // does state STATUS still has to find the same task.
         guard stated else { return }
         watches[agentId]?.pendingTaskId = nil
+        watches[agentId]?.pendingAttempt = nil
         watches[agentId]?.pendingExpectationToken = nil
     }
 
@@ -327,7 +346,7 @@ final class AgentPipeCompletion {
     /// the agent stated no verdict, and inventing the good one is the worst
     /// available guess. NEEDS_REVIEW says what is true: it is finished and
     /// nobody has said whether it worked.
-    nonisolated static let headerKeys = ["STATUS", "FILES", "VERIFY", "NEXT", "FULL_REPORT"]
+    nonisolated static let headerKeys = ["STATUS", "ATTEMPT", "FILES", "VERIFY", "NEXT", "FULL_REPORT"]
 
     /// Split a line that packed several fields onto it.
     ///
@@ -379,7 +398,8 @@ final class AgentPipeCompletion {
             next: fields["NEXT"] ?? "NONE",
             fullReport: fields["FULL_REPORT"] ?? "n/a",
             body: text,
-            raw: text
+            raw: text,
+            attempt: fields["ATTEMPT"].flatMap { Int($0) }
         )
     }
 

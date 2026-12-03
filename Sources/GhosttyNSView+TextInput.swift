@@ -127,15 +127,35 @@ extension GhosttyNSView: NSTextInputClient {
         }
 #endif
 
-        // Ghostty coordinates are top-left origin; AppKit expects bottom-left.
-        let viewRect = NSRect(
+        let winRect = convert(cursorViewRect(x: x, y: y, width: w, height: h), to: nil)
+        return window.convertToScreen(winRect)
+    }
+
+    /// The cursor cell in window coordinates, or nil when the view has no
+    /// surface or is not in a window.
+    func cursorRectInWindow() -> NSRect? {
+        guard window != nil, let surface else { return nil }
+        var x: Double = 0
+        var y: Double = 0
+        var w: Double = 0
+        var h: Double = 0
+        ghostty_surface_ime_point(surface, &x, &y, &w, &h)
+        // Ghostty reports the middle of the cell's bottom edge, in points, from
+        // the top-left; `cellSize` is in backing pixels.
+        let cell = convertFromBacking(cellSize)
+        let rect = NSRect(x: x - cell.width / 2, y: frame.size.height - y, width: cell.width, height: h)
+        return convert(rect, to: nil)
+    }
+
+    /// Ghostty reports the cursor with a top-left origin; AppKit views use
+    /// bottom-left.
+    private func cursorViewRect(x: Double, y: Double, width: Double, height: Double) -> NSRect {
+        NSRect(
             x: x,
             y: frame.size.height - y,
-            width: w,
-            height: max(h, cellSize.height)
+            width: width,
+            height: max(height, cellSize.height)
         )
-        let winRect = convert(viewRect, to: nil)
-        return window.convertToScreen(winRect)
     }
 
     func insertText(_ string: Any, replacementRange: NSRange) {

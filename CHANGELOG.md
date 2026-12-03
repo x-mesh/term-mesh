@@ -4,6 +4,15 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Settings › Terminal › Cursor has a Cursor Effect option. Trail and Pulse are term-mesh's own; Warp, Sweep, Tail, Ripple, Ripple Rectangle, Sonic Boom and Rectangle Boom come from [sahaj-b/cursor-shaders](https://github.com/sahaj-b/cursor-shaders) (MIT). The last four play when the cursor changes shape, for example between block and bar in vim. An effect redraws the focused pane every frame, so it is off by default.
+- When focus moves to another pane, the cursor travels from the old pane's cursor to the new one. With the Pulse, Ripple, Ripple Rectangle, Sonic Boom or Rectangle Boom cursor effect, a ring or rectangle also bursts where it lands. Settings › Terminal › Cursor › Cursor Jump Between Panes picks Trail, Lightning, Light Beam or Rainbow, or turns it off. It does not play with Reduce Motion on, or when switching tabs inside one pane.
+
+### Changed
+
+- Pane Transition Duration in Settings › Terminal defaults to 150 ms, so a split or zoom slide finishes sooner. Before, it was 320 ms. A duration you already chose stays as it is.
+
 ## [0.305.0] - 2026-12-03
 
 ### Added

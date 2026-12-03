@@ -174,6 +174,13 @@ pub(crate) fn format_task_instruction(
     if let Some(p) = task["priority"].as_u64() {
         lines.push(format!("TASK_PRIORITY: {p}"));
     }
+    // A reply that quotes an older attempt cannot close this one, so the
+    // number has to travel back in the reply header.
+    let attempt = task["attempt"].as_u64().unwrap_or(1);
+    lines.push(format!("TASK_ATTEMPT: {attempt}"));
+    lines.push(format!(
+        "ATTEMPT_INSTRUCTION: put `ATTEMPT: {attempt}` on the line after STATUS in your reply header"
+    ));
     if let Some(path) = task["worktree_path"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("WORKTREE_PATH: {path}"));
         if let Some(branch) = task["worktree_branch"].as_str().filter(|s| !s.is_empty()) {

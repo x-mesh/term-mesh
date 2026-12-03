@@ -56,6 +56,11 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         XCTAssertEqual(paneTransitionSpeed(for: 0.6), .slow)
     }
 
+    func test_paneTransitionDurationDefaultsTo150ms() {
+        XCTAssertEqual(PaneTransitionAnimationSettings.defaultDuration, 0.15)
+        XCTAssertEqual(paneTransitionSpeedDetail(for: PaneTransitionAnimationSettings.defaultDuration), "\(LanguageSettings.localized("Fast")) · 150 ms")
+    }
+
     func test_fontFamilySearch_matchesCaseInsensitively() {
         let fonts = ["JetBrains Mono", "Menlo", "SF Mono"]
 
@@ -250,6 +255,172 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         defaults.set(1.0, forKey: TerminalSettingsOverride.unfocusedSplitOpacityKey)
         let lines = try XCTUnwrap(TerminalSettingsOverride.configLines(defaults: defaults, mode: .dark))
         XCTAssertTrue(lines.contains("unfocused-split-opacity = 1.00"), "got \(lines)")
+    }
+
+    func test_configLines_cursorEffectWritesShaderAndAnimation() throws {
+        defaults.set(CursorEffect.trail.rawValue, forKey: TerminalSettingsOverride.cursorEffectKey)
+        let directory = URL(fileURLWithPath: "/tmp/term mesh/cursor-shaders", isDirectory: true)
+        let lines = try XCTUnwrap(TerminalSettingsOverride.configLines(
+            defaults: defaults, mode: .dark, cursorShaderDirectory: directory
+        ))
+        XCTAssertTrue(lines.contains("custom-shader = \"/tmp/term mesh/cursor-shaders/trail.glsl\""), "got \(lines)")
+        XCTAssertTrue(lines.contains("custom-shader-animation = true"), "got \(lines)")
+    }
+
+    func test_configLines_cursorEffectOffOrUnknownWritesNoShader() {
+        let directory = URL(fileURLWithPath: "/tmp/cursor-shaders", isDirectory: true)
+        for value in ["", "sparkle"] {
+            defaults.set(value, forKey: TerminalSettingsOverride.cursorEffectKey)
+            let lines = TerminalSettingsOverride.configLines(
+                defaults: defaults, mode: .dark, cursorShaderDirectory: directory
+            )
+            XCTAssertNil(lines, "value \(value.debugDescription) must override nothing; got \(lines ?? [])")
+        }
+    }
+
+    /// The build script copies Resources/cursor-shaders into the app bundle;
+    /// a missing file would make Ghostty draw no effect at all.
+    func test_everyCursorEffectShaderIsBundled() throws {
+        let directory = try XCTUnwrap(CursorEffect.bundledDirectory)
+        for effect in CursorEffect.allCases {
+            let url = effect.shaderURL(in: directory)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "missing \(url.path)")
+        }
+    }
+
+    func test_cursorEffectRawValuesAreStable() {
+        // The raw value is what UserDefaults stores; renaming a case must not
+        // silently turn a saved choice off.
+        XCTAssertEqual(CursorEffect.allCases.map(\.rawValue), [
+            "trail", "pulse", "warp", "sweep", "tail",
+            "ripple", "rippleRectangle", "sonicBoom", "rectangleBoom",
+        ])
+        let directory = URL(fileURLWithPath: "/x", isDirectory: true)
+        XCTAssertEqual(CursorEffect.warp.shaderURL(in: directory).lastPathComponent, "cursor_warp.glsl")
+        XCTAssertEqual(CursorEffect.sonicBoom.shaderURL(in: directory).lastPathComponent, "sonic_boom_cursor.glsl")
+    }
+
+    func test_paneCursorJumpStyleDefaultsToTrail() {
+        XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .trail)
+        defaults.set("off", forKey: PaneCursorJumpSettings.styleKey)
+        XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .off)
+        defaults.set("sparkle", forKey: PaneCursorJumpSettings.styleKey)
+        XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .trail)
+        // UserDefaults stores the raw value; renaming a case must not reset a choice.
+        XCTAssertEqual(PaneCursorJumpStyle.allCases.map(\.rawValue), ["off", "trail", "lightning", "light", "rainbow"])
+    }
+
+    func test_paneCursorJumpLightningKeepsItsEndsAndStaysNearTheLine() {
+        let start = CGPoint(x: 0, y: 0)
+        let end = CGPoint(x: 400, y: 0)
+        let bolt = PaneCursorJumpGeometry.lightningBolt(from: start, to: end, seed: 7)
+        XCTAssertEqual(bolt.count, 33)
+        XCTAssertEqual(bolt.first, start)
+        XCTAssertEqual(bolt.last, end)
+        // Each pass halves the reach, so the sum bounds how far a point strays.
+        let bound = 400 * PaneCursorJumpGeometry.lightningJaggedness * 2
+        XCTAssertTrue(bolt.allSatisfy { abs($0.y) <= bound }, "\(bolt)")
+        XCTAssertTrue(bolt.contains { $0.y != 0 })
+        XCTAssertEqual(bolt, PaneCursorJumpGeometry.lightningBolt(from: start, to: end, seed: 7))
+        XCTAssertNotEqual(bolt, PaneCursorJumpGeometry.lightningBolt(from: start, to: end, seed: 8))
+    }
+
+    func test_paneCursorJumpRainbowRunsFromOldCursorToNew() {
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let axis = PaneCursorJumpGeometry.gradientAxis(from: CGPoint(x: 20, y: 90), to: CGPoint(x: 180, y: 10), in: bounds)
+        XCTAssertEqual(axis.0.x, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(axis.0.y, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(axis.1.x, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(axis.1.y, 0.1, accuracy: 0.0001)
+    }
+
+    func test_paneCursorJumpTrailStartsThinAndLandsCursorSized() {
+        let from = CGRect(x: 10, y: 10, width: 8, height: 16)
+        let to = CGRect(x: 400, y: 10, width: 8, height: 16)
+        let hull = PaneCursorJumpGeometry.trailHull(from: from, to: to)
+        for corner in [CGPoint(x: 400, y: 10), CGPoint(x: 408, y: 10), CGPoint(x: 408, y: 26), CGPoint(x: 400, y: 26)] {
+            XCTAssertTrue(hull.contains(corner), "\(corner)")
+        }
+        // At the old cursor the trail is a single point.
+        XCTAssertEqual(hull.filter { $0.x < 20 }, [CGPoint(x: 14, y: 18)])
+        XCTAssertEqual(hull.count, 5)
+        XCTAssertEqual(PaneCursorJumpGeometry.startRect(from: from, to: to).midX, from.midX, accuracy: 0.001)
+    }
+
+    func test_paneCursorJumpLandsAsWideAsTheCursorCell() {
+        let from = CGRect(x: 0, y: 0, width: 8, height: 16)
+        // Sideways: the cursor's height. Straight down: its width.
+        XCTAssertEqual(PaneCursorJumpGeometry.landingWidth(from: from, to: from.offsetBy(dx: 400, dy: 0)), 16, accuracy: 0.001)
+        XCTAssertEqual(PaneCursorJumpGeometry.landingWidth(from: from, to: from.offsetBy(dx: 0, dy: -300)), 8, accuracy: 0.001)
+        // Whatever the direction, the shape covers the whole cell, overlap included.
+        for to in [from.offsetBy(dx: 400, dy: 0), from.offsetBy(dx: -400, dy: 0), from.offsetBy(dx: 300, dy: 400)] {
+            let path = PaneCursorJumpGeometry.landingRibbon([CGPoint(x: from.midX, y: from.midY), CGPoint(x: to.midX, y: to.midY)], from: from, to: to)
+            for point in [CGPoint(x: to.midX, y: to.midY), CGPoint(x: to.minX + 1, y: to.minY + 1), CGPoint(x: to.maxX - 1, y: to.maxY - 1)] {
+                XCTAssertTrue(path.contains(point), "\(to) \(point)")
+            }
+        }
+    }
+
+    func test_paneCursorJumpRibbonWidensTowardTheCursor() {
+        let ribbon = PaneCursorJumpGeometry.taperedRibbon(
+            [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 200, y: 0)], startWidth: 2, endWidth: 8
+        )
+        XCTAssertEqual(ribbon.count, 6)
+        XCTAssertEqual(ribbon[0].y - ribbon[5].y, 2, accuracy: 0.001)
+        XCTAssertEqual(ribbon[1].y - ribbon[4].y, 5, accuracy: 0.001)
+        XCTAssertEqual(ribbon[2].y - ribbon[3].y, 8, accuracy: 0.001)
+    }
+
+    func test_paneCursorJumpBeamGrowsFromOldCursorThenRetractsIntoNew() {
+        let from = CGRect(x: 0, y: 0, width: 8, height: 16)
+        let to = CGRect(x: 400, y: 0, width: 8, height: 16)
+        func box(_ t: CGFloat) -> CGRect {
+            PaneCursorJumpGeometry.beamRevealPath(from: from, to: to, progress: t, headShare: 0.5).boundingBoxOfPath
+        }
+        XCTAssertLessThan(box(0).width, 3)
+        XCTAssertLessThan(box(0.1).maxX, box(0.4).maxX)
+        XCTAssertTrue(box(0.5).contains(CGPoint(x: 4, y: 8)) && box(0.5).contains(CGPoint(x: 404, y: 8)))
+        XCTAssertGreaterThan(box(0.75).minX, box(0.6).minX)
+        XCTAssertTrue(box(1).isEmpty)
+    }
+
+    func test_paneCursorJumpTrailRetractsIntoNewCursor() {
+        let from = CGRect(x: 0, y: 0, width: 8, height: 16)
+        let to = CGRect(x: 300, y: 400, width: 8, height: 16)
+        XCTAssertEqual(PaneCursorJumpGeometry.revealDistance(from: from, to: to, progress: 0), 500, accuracy: 0.001)
+        XCTAssertEqual(PaneCursorJumpGeometry.revealDistance(from: from, to: to, progress: 1), 0, accuracy: 0.001)
+        let samples = stride(from: 0.0, through: 1.0, by: 0.1).map {
+            PaneCursorJumpGeometry.revealDistance(from: from, to: to, progress: CGFloat($0))
+        }
+        XCTAssertEqual(samples, samples.sorted(by: >))
+        XCTAssertTrue(PaneCursorJumpGeometry.revealPath(from: from, to: to, progress: 1).boundingBoxOfPath.isEmpty)
+    }
+
+    func test_paneCursorJumpArrivalFollowsCursorEffect() {
+        XCTAssertEqual(PaneCursorJumpArrival(effect: nil), .none)
+        for effect in [CursorEffect.trail, .warp, .sweep, .tail] {
+            XCTAssertEqual(PaneCursorJumpArrival(effect: effect), .none, "\(effect)")
+        }
+        for effect in [CursorEffect.pulse, .ripple, .sonicBoom] {
+            XCTAssertEqual(PaneCursorJumpArrival(effect: effect), .ring, "\(effect)")
+        }
+        for effect in [CursorEffect.rippleRectangle, .rectangleBoom] {
+            XCTAssertEqual(PaneCursorJumpArrival(effect: effect), .rectangle, "\(effect)")
+        }
+        defaults.set(CursorEffect.sonicBoom.rawValue, forKey: TerminalSettingsOverride.cursorEffectKey)
+        XCTAssertEqual(PaneCursorJumpArrival.current(defaults: defaults), .ring)
+    }
+
+    func test_paneCursorJumpArrivalGrowsFromTheCursor() throws {
+        let cell = CGRect(x: 100, y: 200, width: 10, height: 20)
+        XCTAssertNil(PaneCursorJumpGeometry.arrivalPath(.none, at: cell, progress: 0))
+        for kind in [PaneCursorJumpArrival.ring, .rectangle] {
+            let start = try XCTUnwrap(PaneCursorJumpGeometry.arrivalPath(kind, at: cell, progress: 0)).boundingBoxOfPath
+            let end = try XCTUnwrap(PaneCursorJumpGeometry.arrivalPath(kind, at: cell, progress: 1)).boundingBoxOfPath
+            XCTAssertTrue(start.contains(CGPoint(x: cell.midX, y: cell.midY)), "\(kind)")
+            XCTAssertGreaterThan(end.width, start.width, "\(kind)")
+            XCTAssertEqual(end.midX, cell.midX, accuracy: 0.001)
+        }
     }
 
     func test_configLines_setSplitDividerColorIsWritten() throws {

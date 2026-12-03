@@ -1017,6 +1017,10 @@ final class Workspace: Identifiable {
     @ObservationIgnored var splitEntryHoldGeneration: UInt64 = 0
     @ObservationIgnored var isApplyingTabSelection = false
     @ObservationIgnored var pendingTabSelection: (tabId: TabID, pane: PaneID)?
+    /// The panel the last tab selection focused. Bonsplit moves its focused
+    /// pane before it reports the change, so `focusedPanelId` already names the
+    /// new panel by then and cannot say where the cursor jump starts.
+    @ObservationIgnored var cursorJumpLastFocusedPanelId: UUID?
     @ObservationIgnored var isReconcilingFocusState = false
     @ObservationIgnored var focusReconcileScheduled = false
     @ObservationIgnored var geometryReconcileScheduled = false

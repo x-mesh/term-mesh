@@ -3244,6 +3244,24 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(lost, ["5e5e5e5e"])
     }
 
+    /// The same task sent again while the first delivery's turn still runs:
+    /// each turn reports the attempt its own capsule named, recorded when the
+    /// session wrote it, not whichever was sent last.
+    func testEachTurnAnswersTheAttemptItsCapsuleNamed() throws {
+        var seen: [String] = []
+        let s = AgentSession()
+        s.onTurnEnd = { [weak s] _, _, task in
+            seen.append("\(task ?? "-")@\(s?.lastTurnAttempt.map(String.init) ?? "-")")
+        }
+        s.startRemote { _ in }
+        try s.send("TASK_ID: 5e5e5e5e\nTASK_ATTEMPT: 1\nbuild it", from: .leader)
+        try s.send("TASK_ID: 5e5e5e5e\nTASK_ATTEMPT: 3\nbuild it again", from: .leader)
+        s.ingestForTesting(resultSaying("STATUS: DONE"))
+        s.ingestForTesting(resultSaying("STATUS: DONE"))
+        XCTAssertEqual(seen, ["5e5e5e5e@1", "5e5e5e5e@3"])
+        s.stop()
+    }
+
     func testAPaneRebuildNamesTheRebuildWhenItLosesThePendingTask() throws {
         var lost: [(String, AgentSession.TaskCorrelationLoss)] = []
         let s = AgentSession()

@@ -935,6 +935,10 @@ final class GhosttySurfaceScrollView: NSView {
         }
     }
 
+    func cursorRectInWindow() -> NSRect? {
+        surfaceView.cursorRectInWindow()
+    }
+
     func playTransitionGlow(delay: CFTimeInterval) {
         syncCardRing()
         cardRingView.playTransitionGlow(delay: delay)

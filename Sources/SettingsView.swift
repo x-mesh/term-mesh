@@ -337,6 +337,8 @@ struct SettingsView: View {
     @AppStorage(TerminalSettingsOverride.backgroundOpacityKey) private var terminalBgOpacity: Double = -1
     @AppStorage(TerminalSettingsOverride.cursorColorKey) private var terminalCursorColor = ""
     @AppStorage(TerminalSettingsOverride.cursorStyleKey) private var terminalCursorStyle = ""
+    @AppStorage(TerminalSettingsOverride.cursorEffectKey) private var terminalCursorEffect = ""
+    @AppStorage(PaneCursorJumpSettings.styleKey) private var paneCursorJumpStyle = PaneCursorJumpSettings.defaultStyle.rawValue
     @AppStorage(TerminalSettingsOverride.scrollbackLimitKey) private var terminalScrollback: Int = 0
     @AppStorage(TerminalSettingsOverride.unfocusedSplitOpacityKey) private var terminalUnfocusedOpacity: Double = -1
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
@@ -1101,6 +1103,8 @@ struct SettingsView: View {
         let showsDarkTheme = settingsMatch("theme", "dark", "terminal")
         let showsCursorStyle = settingsMatch("cursor", "style", "block", "bar", "underline", "terminal")
         let showsCursorColor = settingsMatch("cursor", "color", "terminal")
+        let showsCursorEffect = settingsMatch("cursor", "effect", "trail", "pulse", "warp", "sweep", "tail", "ripple", "boom", "animation", "shader", "terminal")
+        let showsCursorJump = settingsMatch("cursor", "jump", "pane", "focus", "effect", "animation", "lightning", "light", "beam", "rainbow", "terminal")
         let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
         let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
@@ -1111,7 +1115,7 @@ struct SettingsView: View {
             "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
         )
         let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
-        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsScrollback
+        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback
         let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
         if showsTerminalAppearance {
@@ -1346,7 +1350,7 @@ struct SettingsView: View {
         if showsTerminalBehavior {
         SettingsCard {
             // Background Opacity: requires CAMetalLayer.isOpaque=false in ghostty — deferred
-            if !isSearching && (showsCursorStyle || showsCursorColor) {
+            if !isSearching && (showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump) {
                 SettingsSectionHeader(title: "Cursor")
             }
 
@@ -1399,8 +1403,59 @@ struct SettingsView: View {
                 }
             }
 
-            if showsScrollback {
+            if showsCursorEffect {
                 if showsCursorStyle || showsCursorColor {
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow(
+                    "Cursor Effect",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        appSettingSource(isCustom: !terminalCursorEffect.isEmpty),
+                        detail: terminalCursorEffect.isEmpty ? nil : LanguageSettings.localized("Redraws every frame while focused")
+                    ),
+                    controlWidth: pickerColumnWidth
+                ) {
+                    Picker("", selection: $terminalCursorEffect) {
+                        Text("Off").tag("")
+                        Section("When the cursor moves") {
+                            ForEach(CursorEffect.allCases.filter { !$0.firesOnShapeChange }, id: \.self) { effect in
+                                Text(verbatim: LanguageSettings.localized(effect.title)).tag(effect.rawValue)
+                            }
+                        }
+                        Section("When the cursor changes shape") {
+                            ForEach(CursorEffect.allCases.filter(\.firesOnShapeChange), id: \.self) { effect in
+                                Text(verbatim: LanguageSettings.localized(effect.title)).tag(effect.rawValue)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+            }
+
+            if showsCursorJump {
+                if showsCursorStyle || showsCursorColor || showsCursorEffect {
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow(
+                    "Cursor Jump Between Panes",
+                    subtitle: "How the cursor travels when focus moves to another pane. Pulse, ripple and boom cursor effects also play where it lands.",
+                    controlWidth: pickerColumnWidth
+                ) {
+                    Picker("", selection: $paneCursorJumpStyle) {
+                        ForEach(PaneCursorJumpStyle.allCases, id: \.self) { style in
+                            Text(verbatim: LanguageSettings.localized(style.title)).tag(style.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+            }
+
+            if showsScrollback {
+                if showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump {
                     SettingsCardDivider()
                 }
                 if !isSearching {
@@ -3596,6 +3651,8 @@ struct SettingsView: View {
         terminalBgOpacity = -1
         terminalCursorColor = ""
         terminalCursorStyle = ""
+        terminalCursorEffect = ""
+        paneCursorJumpStyle = PaneCursorJumpSettings.defaultStyle.rawValue
         terminalScrollback = 0
         terminalUnfocusedOpacity = -1
         terminalDividerColor = ""
