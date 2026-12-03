@@ -112,6 +112,24 @@ public final class BonsplitController {
     /// Return `true` when the drop has been handled by the host application.
     @ObservationIgnored public var onExternalTabDrop: ((ExternalTabDropRequest) -> Bool)?
 
+    /// Where a tab-strip drag ended. `wasAccepted` is false when no drop target in
+    /// the app took the tab; other applications are never offered it.
+    public struct TabDragEnd {
+        public let tabId: TabID
+        public let sourcePaneId: PaneID
+        public let screenPoint: NSPoint
+        public let wasAccepted: Bool
+    }
+
+    /// Called on the main thread after every tab-strip drag ends, once the drag
+    /// state is cleared. A host can tear the tab off when no target accepted it.
+    @ObservationIgnored public var onTabDragEnded: ((TabDragEnd) -> Void)?
+
+    /// The image that follows the pointer while a tab-strip tab is dragged; the
+    /// flag is true while the pointer is outside every app window. When nil or
+    /// returning nil, Bonsplit draws a copy of the tab itself.
+    @ObservationIgnored public var tabDragPreviewImage: ((_ tabId: TabID, _ isOutsideAppWindows: Bool) -> NSImage?)?
+
     /// Called when the user explicitly requests to close a tab from the tab strip UI.
     /// Internal host-driven closes should not use this hook.
     @ObservationIgnored public var onTabCloseRequest: ((_ tabId: TabID, _ paneId: PaneID) -> Void)?
@@ -736,39 +754,28 @@ public final class BonsplitController {
         return Tab(from: selected)
     }
 
-    /// Build the same-process drag payload used by Bonsplit's tab strip.
+    /// Build the tab-transfer payload used by Bonsplit's tab strip, for a
+    /// `DragSessionSourceView` the host puts on another representation of an
+    /// existing tab (for example, a remote-pane row in a sidebar), without
+    /// duplicating Bonsplit's private transfer encoding. The destination treats
+    /// the drop as an external controller drop and asks `onExternalTabDrop` to
+    /// materialize it as a copy.
     ///
-    /// Hosts can expose another representation of an existing tab (for
-    /// example, a remote-pane row in a sidebar) without duplicating Bonsplit's
-    /// private transfer encoding. The destination treats this as an external
-    /// controller drop and asks `onExternalTabDrop` to materialize it.
-    ///
-    /// The provider is visible only within the current process. Returns `nil`
-    /// when `tabId` is not present in this controller or its payload cannot be
-    /// encoded.
-    public func externalTabDragItemProvider(for tabId: TabID) -> NSItemProvider? {
+    /// Returns `nil` when `tabId` is not present in this controller or its
+    /// payload cannot be encoded.
+    public func externalTabDragPayload(for tabId: TabID) -> Data? {
         guard let pane = internalController.rootNode.allPanes.first(where: {
             $0.tabs.contains(where: { $0.id == tabId.id })
         }),
-              let tab = pane.tabs.first(where: { $0.id == tabId.id }),
-              let data = try? JSONEncoder().encode(
-                  TabTransferData(
-                      tab: tab,
-                      sourcePaneId: pane.id.id,
-                      copiesSource: true
-                  )
-              )
+              let tab = pane.tabs.first(where: { $0.id == tabId.id })
         else { return nil }
-
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(
-            forTypeIdentifier: UTType.tabTransfer.identifier,
-            visibility: .ownProcess
-        ) { completion in
-            completion(data, nil)
-            return nil
-        }
-        return provider
+        return try? JSONEncoder().encode(
+            TabTransferData(
+                tab: tab,
+                sourcePaneId: pane.id.id,
+                copiesSource: true
+            )
+        )
     }
 
     // MARK: - Geometry Query API

@@ -740,14 +740,20 @@ enum SidebarTabDragPayload {
 
     @MainActor
     static func provider(for tabId: UUID) -> NSItemProvider {
-        SidebarActiveDrag.shared.begin(tabId: tabId)
+        let payload = payload(for: tabId)
         let provider = NSItemProvider()
-        let payload = "\(prefix)\(tabId.uuidString)"
         provider.registerDataRepresentation(forTypeIdentifier: typeIdentifier, visibility: .ownProcess) { completion in
-            completion(payload.data(using: .utf8), nil)
+            completion(payload, nil)
             return nil
         }
         return provider
+    }
+
+    /// Records the drag app-wide and returns the bytes put on the pasteboard.
+    @MainActor
+    static func payload(for tabId: UUID) -> Data {
+        SidebarActiveDrag.shared.begin(tabId: tabId)
+        return Data("\(prefix)\(tabId.uuidString)".utf8)
     }
 }
 

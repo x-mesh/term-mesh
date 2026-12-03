@@ -523,6 +523,46 @@ extension TerminalController {
         return result
     }
 
+    func v2SurfaceTearOff(params: [String: Any]) -> V2CallResult {
+        guard let surfaceId = v2UUID(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing or invalid surface_id", data: nil)
+        }
+        let x = (params["x"] as? NSNumber)?.doubleValue
+        let y = (params["y"] as? NSNumber)?.doubleValue
+        if (x == nil) != (y == nil) {
+            return .err(code: "invalid_params", message: "Specify both x and y, or neither", data: nil)
+        }
+        let dropPoint = x.flatMap { x in y.map { NSPoint(x: x, y: $0) } }
+        let focus = v2FocusAllowed(requested: v2Bool(params, "focus") ?? false)
+
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to tear off surface", data: nil)
+        // Main actor: the tear-off creates an NSWindow and mutates Bonsplit trees in two windows.
+        let completed = v2MainExec(timeout: 5) {
+            guard let app = AppDelegate.shared else {
+                result = .err(code: "unavailable", message: "AppDelegate not available", data: nil)
+                return
+            }
+            let outcome = app.tearOffSurface(panelId: surfaceId, dropPoint: dropPoint, focus: focus)
+            var payload: [String: Any] = [
+                "outcome": outcome.outcome.rawValue,
+                "surface_id": surfaceId.uuidString,
+                "surface_ref": self.v2Ref(kind: .surface, uuid: surfaceId)
+            ]
+            if let reason = outcome.reason { payload["reason"] = reason }
+            if let windowId = outcome.windowId {
+                payload["window_id"] = windowId.uuidString
+                payload["window_ref"] = self.v2Ref(kind: .window, uuid: windowId)
+            }
+            if let workspaceId = outcome.workspaceId {
+                payload["workspace_id"] = workspaceId.uuidString
+                payload["workspace_ref"] = self.v2Ref(kind: .workspace, uuid: workspaceId)
+            }
+            result = .ok(payload)
+        }
+        if !completed { return .err(code: "timeout", message: "Main thread busy", data: nil) }
+        return result
+    }
+
     func v2SurfaceReorder(params: [String: Any]) -> V2CallResult {
         guard let surfaceId = v2UUID(params, "surface_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid surface_id", data: nil)
