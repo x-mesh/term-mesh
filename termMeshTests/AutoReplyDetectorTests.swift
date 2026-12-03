@@ -54,6 +54,27 @@ final class AutoReplyDetectorTests: XCTestCase {
         XCTAssertEqual(ev?.files, "(none — read-only)")
     }
 
+    func test_attempt_is_read_from_the_committing_header_only() {
+        // The capsule echoed above names the current attempt; a stale header
+        // below that dropped its ATTEMPT line must not inherit that number.
+        let capsule = "TASK_ATTEMPT: 3\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nATTEMPT: 3\n"
+        let stale = "STATUS: DONE\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nold turn\n"
+        let t = t0()
+        let d = AutoReplyDetector()
+        d.pushBytes(bytes(capsule + stale), at: t)
+        let ev = drain(d, at: t)
+        XCTAssertEqual(ev?.status, "DONE")
+        XCTAssertNil(ev?.attempt)
+        XCTAssertEqual(ev?.body, "old turn")
+
+        let quoted = "STATUS: DONE\nATTEMPT: 1\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nold turn\n"
+        let d2 = AutoReplyDetector()
+        d2.pushBytes(bytes(capsule + quoted), at: t)
+        let ev2 = drain(d2, at: t)
+        XCTAssertEqual(ev2?.attempt, 1)
+        XCTAssertEqual(ev2?.body, "old turn")
+    }
+
     func test_capsule_echo_is_not_a_result() {
         // The capsule prints the template, and agent panes redraw it. A status
         // that still lists the choices is the instruction coming back.

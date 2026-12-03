@@ -27,6 +27,8 @@ pub struct AutoReplyEvent {
     pub full_report: String,
     pub body: String,
     pub raw: String,
+    /// The capsule's `ATTEMPT:` quoted back in the header, when the agent kept it.
+    pub attempt: Option<u64>,
 }
 
 impl AutoReplyEvent {
@@ -40,6 +42,7 @@ impl AutoReplyEvent {
         self.next.hash(&mut hasher);
         self.full_report.hash(&mut hasher);
         self.body.hash(&mut hasher);
+        self.attempt.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -204,7 +207,14 @@ impl AutoReplyDetector {
         next: String,
         full_report: String,
     ) -> Option<AutoReplyEvent> {
-        let header_prefixes = ["STATUS:", "FILES:", "VERIFY:", "NEXT:", "FULL_REPORT:"];
+        let header_prefixes = [
+            "STATUS:",
+            "ATTEMPT:",
+            "FILES:",
+            "VERIFY:",
+            "NEXT:",
+            "FULL_REPORT:",
+        ];
 
         // Body starts after the LAST header line in the buffer so noise lines
         // interspersed between headers are not mistaken for body content.
@@ -239,6 +249,17 @@ impl AutoReplyDetector {
             String::new()
         };
 
+        // Read only at or below the committing STATUS line: the capsule printed
+        // above it names the current attempt, which a stale header that
+        // dropped the line must not inherit.
+        let attempt = self
+            .line_buffer
+            .iter()
+            .skip(status_pos)
+            .rev()
+            .find_map(|l| l.strip_prefix("ATTEMPT:"))
+            .and_then(|v| v.trim().parse::<u64>().ok());
+
         let raw = self
             .line_buffer
             .iter()
@@ -260,6 +281,7 @@ impl AutoReplyDetector {
             full_report,
             body,
             raw,
+            attempt,
         })
     }
 
@@ -367,6 +389,28 @@ mod tests {
         assert_eq!(ev.next, "NONE");
         assert_eq!(ev.full_report, "n/a");
         assert_eq!(ev.body, "fix landed; tests green");
+    }
+
+    #[test]
+    fn attempt_is_read_from_the_committing_header_only() {
+        // The capsule above names the current attempt; the stale header below
+        // dropped its ATTEMPT line and must not inherit the capsule's number.
+        let capsule = "TASK_ATTEMPT: 3\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nATTEMPT: 3\n";
+        let header =
+            "STATUS: DONE\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nold turn\n";
+        let mut d = AutoReplyDetector::new();
+        let t = t0();
+        d.push_bytes(format!("{capsule}{header}").as_bytes(), t);
+        let ev = drain(&mut d, t).expect("event");
+        assert_eq!(ev.attempt, None);
+        assert_eq!(ev.body, "old turn");
+
+        let quoted = "STATUS: DONE\nATTEMPT: 1\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nold turn\n";
+        let mut d = AutoReplyDetector::new();
+        d.push_bytes(format!("{capsule}{quoted}").as_bytes(), t);
+        let ev = drain(&mut d, t).expect("event");
+        assert_eq!(ev.attempt, Some(1));
+        assert_eq!(ev.body, "old turn");
     }
 
     #[test]

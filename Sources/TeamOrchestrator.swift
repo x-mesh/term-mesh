@@ -1837,6 +1837,13 @@ final class TeamOrchestrator: ObservableObject {
         var parentTaskId: String?
         var childTaskIds: [String]
         var reassignmentCount: Int
+        /// Which delivery of this task is current. Every reassignment — to
+        /// another agent or back to the same one — sends a new capsule naming
+        /// the next number, so a report that quotes an older one is a turn
+        /// that started before the task was sent again. Optional so boards
+        /// saved before the field decode; nil reads as the first attempt.
+        var attempt: Int? = nil
+        var currentAttempt: Int { attempt ?? 1 }
         var supersededBy: String?
         var blockedReason: String?
         var reviewSummary: String?
@@ -7029,6 +7036,7 @@ final class TeamOrchestrator: ObservableObject {
             "TASK_TITLE: \(task.title)",
             "TASK_STATUS: \(task.status)",
             "TASK_PRIORITY: \(task.priority)",
+            "TASK_ATTEMPT: \(task.currentAttempt)",
             "PROTOCOL: TM-PROTOCOL-v1",
             "OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT header plus concise summary",
         ]
@@ -7068,10 +7076,15 @@ final class TeamOrchestrator: ObservableObject {
             "leader waits.",
             "",
             "STATUS: DONE|BLOCKED|NEEDS_REVIEW",
+            "ATTEMPT: \(task.currentAttempt)",
             "FILES: <changed paths, space-separated, or none>",
             "VERIFY: <single shell command to verify the result, or n/a>",
             "NEXT: <one-line action for the leader, or NONE>",
             "FULL_REPORT: <path to a full result file, or n/a>",
+            "",
+            // A report naming an older attempt is not allowed to close this
+            // one, so the number has to travel with the header.
+            "Keep the ATTEMPT line exactly as written.",
             "",
             // Anything written above the header is not captured — the reply is
             // read from STATUS onward — so an answer put before it is lost to
@@ -11388,6 +11401,7 @@ final class TeamOrchestrator: ObservableObject {
         if previousAssignee != tasks[idx].assignee {
             tasks[idx].reassignmentCount += 1
         }
+        tasks[idx].attempt = tasks[idx].currentAttempt + 1
         taskBoards[teamName] = tasks
         objectWillChange.send()
         syncTeamStateToDaemon()
@@ -11604,6 +11618,7 @@ final class TeamOrchestrator: ObservableObject {
             "parent_task_id": task.parentTaskId as Any? ?? NSNull(),
             "child_task_ids": task.childTaskIds,
             "reassignment_count": task.reassignmentCount,
+            "attempt": task.currentAttempt,
             "superseded_by": task.supersededBy as Any? ?? NSNull(),
             "assignee": task.assignee as Any? ?? NSNull(),
             "agent_instance_id": task.assigneeInstanceId as Any? ?? NSNull(),

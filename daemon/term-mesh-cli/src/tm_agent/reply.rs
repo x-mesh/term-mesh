@@ -409,6 +409,27 @@ pub(crate) fn add_worker_task_owner(params: &mut Value, owner: Option<&(String, 
     }
 }
 
+/// The `ATTEMPT:` a reply's header quotes from its capsule, read from the
+/// header block only (up to the first blank line) so body text cannot supply it.
+pub(crate) fn reported_attempt(content: &str) -> Option<u64> {
+    content
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| !line.trim().is_empty())
+        .find_map(|line| line.trim().strip_prefix("ATTEMPT:"))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// Why a reply quoting `reported` must not close this task, if it must not.
+/// Every reassignment sends the task again under the next attempt number, so
+/// an older number is a turn that began before that. A task without the field
+/// predates it and is on its first attempt.
+pub(crate) fn stale_attempt(task: &Value, task_id: &str, reported: u64) -> Option<String> {
+    let current = task["attempt"].as_u64().unwrap_or(1);
+    (current != reported)
+        .then(|| format!("task {task_id} is on attempt {current}, not attempt {reported}"))
+}
+
 /// Why the instance behind a reply could not be resolved.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReplyInstanceError {
