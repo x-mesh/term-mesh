@@ -502,6 +502,30 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertFalse(second.more)
     }
 
+    func testHostChunkSkipsALineLongerThanOneReadAndReachesTheEventsAfterIt() throws {
+        let launch = self.launch
+        let readBytes = launch.count + 16
+        let long = Data(repeating: UInt8(ascii: "x"), count: readBytes * 3 + 5)
+        let path = try transcriptFile(joined([long, launch]))
+
+        let first = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: 0, readBytes: readBytes))
+        XCTAssertEqual(first.lines, [])
+        XCTAssertEqual(first.offset, UInt64(readBytes), "a read with no newline still moves past the long line")
+        XCTAssertTrue(first.more)
+
+        var offset = first.offset
+        var lines: [String] = []
+        for _ in 0..<16 {
+            let chunk = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: offset, readBytes: readBytes))
+            XCTAssertGreaterThan(chunk.offset, offset, "every read moves forward")
+            lines += chunk.lines
+            offset = chunk.offset
+            if !chunk.more { break }
+        }
+        XCTAssertEqual(lines, [String(decoding: launch, as: UTF8.self)])
+        XCTAssertEqual(offset, UInt64(long.count + 1 + launch.count + 1))
+    }
+
     func testHostAnswerIsWhatTheViewersFollowerFolds() throws {
         let path = try transcriptFile(joined([launch, launchResult]))
         let session = ClaudePaneSession(surfaceID: UUID(), pid: 1, sessionID: "s1",
