@@ -42,7 +42,6 @@ struct BackgroundTabState: Equatable {
     func shouldPollLog(panelVisible: Bool, selected: AgentBackgroundTask?,
                        source: BackgroundTaskLogTail.LogSource) -> Bool {
         guard panelVisible, tab == .background, selected?.isRunning == true else { return false }
-        if case .file = source { return true }
-        return false
+        return source.isReadable
     }
 }

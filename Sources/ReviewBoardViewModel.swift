@@ -1623,7 +1623,8 @@ final class ReviewBoardViewModel: ObservableObject {
                     agentName: agent.name, agentInstanceId: agent.agentInstanceId,
                     teamName: teamName, isRemote: session?.isRemoteSession ?? false,
                     tasks: session?.backgroundTasks
-                        ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:))
+                        ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:)),
+                    panelID: agent.panelId
                 )
             }
         }

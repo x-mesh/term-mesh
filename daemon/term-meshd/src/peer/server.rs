@@ -1882,6 +1882,99 @@ mod integration_tests {
         server_task.abort();
     }
 
+    /// `surface.background_log` over the real wire: the attached surface's
+    /// agent log comes back, and a path outside claude's task directory does
+    /// not, even on the attached connection.
+    #[tokio::test]
+    async fn background_log_is_read_for_an_attached_surface_only_inside_claudes_directory() {
+        let tmp = TempDir::new().unwrap();
+        let sock_path = tmp.path().join("peer.sock");
+        let manager = cat_manager();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let sock_path_task = sock_path.clone();
+        let server_task = tokio::spawn(async move {
+            serve_with_manager(sock_path_task, shutdown_rx, manager)
+                .await
+                .unwrap();
+        });
+        for _ in 0..50 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let task_dir = crate::peer::background_log::claude_task_output_root()
+            .join(format!("bg-wire-test-{}", uuid::Uuid::new_v4()))
+            .join("tasks");
+        std::fs::create_dir_all(&task_dir).unwrap();
+        let output = task_dir.join("b1.output");
+        std::fs::write(&output, b"tick 1\ntick 2\n").unwrap();
+
+        let (mut reader, mut writer, surface_id) = attach_one(&sock_path, "bg-log").await;
+        let hex: String = surface_id.iter().map(|b| format!("{b:02x}")).collect();
+
+        async fn call(
+            reader: &mut tokio::net::unix::OwnedReadHalf,
+            writer: &mut tokio::net::unix::OwnedWriteHalf,
+            seq: u64,
+            params_json: String,
+        ) -> peer_proto::v1::TeamCallResponse {
+            write_envelope(
+                writer,
+                &Envelope {
+                    seq,
+                    correlation_id: 0,
+                    payload: Some(Payload::TeamCallRequest(peer_proto::v1::TeamCallRequest {
+                        method: "surface.background_log".into(),
+                        params_json,
+                    })),
+                },
+            )
+            .await
+            .unwrap();
+            // PtyData from the attached cat may arrive first.
+            loop {
+                let env =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), read_envelope(reader))
+                        .await
+                        .expect("no answer")
+                        .unwrap();
+                if let Some(Payload::TeamCallResponse(r)) = env.payload {
+                    assert_eq!(env.correlation_id, seq);
+                    return r;
+                }
+            }
+        }
+
+        let params = serde_json::json!({
+            "surface_id": hex,
+            "output_path": output.to_string_lossy(),
+        });
+        let answered = call(&mut reader, &mut writer, 10, params.to_string()).await;
+        assert!(answered.ok, "read failed: {}", answered.error_message);
+        let value: serde_json::Value = serde_json::from_str(&answered.result_json).unwrap();
+        assert_eq!(value["text"], "tick 1\ntick 2\n");
+        assert_eq!(value["truncated"], false);
+
+        let outside = tmp.path().join("secret.output");
+        std::fs::write(&outside, b"secret\n").unwrap();
+        let params = serde_json::json!({
+            "surface_id": hex,
+            "output_path": outside.to_string_lossy(),
+        });
+        let refused = call(&mut reader, &mut writer, 11, params.to_string()).await;
+        assert!(!refused.ok);
+        assert_eq!(refused.error_code, "log_unavailable");
+        assert!(refused.result_json.is_empty());
+
+        let _ = std::fs::remove_dir_all(task_dir.parent().unwrap());
+        drop(reader);
+        drop(writer);
+        shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server_task).await;
+    }
+
     #[tokio::test]
     async fn pty_surface_round_trips_input() {
         let tmp = TempDir::new().unwrap();

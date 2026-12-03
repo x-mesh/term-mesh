@@ -93,12 +93,26 @@ final class BackgroundTasksBoardTests: XCTestCase {
     func testLogSourceSelection() {
         let bash = task("b", outputPath: "/tmp/b.output")
         XCTAssertEqual(BackgroundTaskLogTail.source(for: bash, isRemote: false), .file("/tmp/b.output"))
+        let pane = UUID()
+        XCTAssertEqual(BackgroundTaskLogTail.source(for: bash, isRemote: true, panelID: pane),
+                       .remote(path: "/tmp/b.output", panelID: pane))
         XCTAssertEqual(BackgroundTaskLogTail.source(for: bash, isRemote: true),
-                       .unavailable("runs on the remote host"))
+                       .unavailable("no pane connects to the remote host"))
         let subagent = task("a", type: "local_agent", outputPath: "/tmp/a.output")
         XCTAssertEqual(BackgroundTaskLogTail.source(for: subagent, isRemote: false), .summaryOnly)
+        XCTAssertEqual(BackgroundTaskLogTail.source(for: subagent, isRemote: true, panelID: pane), .summaryOnly)
+        XCTAssertEqual(BackgroundTaskLogTail.source(for: task("n"), isRemote: true, panelID: pane),
+                       .unavailable("no output path reported yet"))
         XCTAssertEqual(BackgroundTaskLogTail.source(for: task("n"), isRemote: false),
                        .unavailable("no output path reported yet"))
+    }
+
+    func testRemoteAnswerDecoding() {
+        XCTAssertEqual(BackgroundTaskLogTail.decodeRemote(#"{"text":"tick 1\n","truncated":true}"#),
+                       .text("tick 1\n", truncated: true))
+        XCTAssertNil(BackgroundTaskLogTail.decodeRemote(#"{"text":"x"}"#))
+        XCTAssertNil(BackgroundTaskLogTail.decodeRemote(#"{"lines":[]}"#))
+        XCTAssertNil(BackgroundTaskLogTail.decodeRemote("not json"))
     }
 
     private let root = NSTemporaryDirectory()

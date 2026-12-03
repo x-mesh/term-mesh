@@ -1,4 +1,5 @@
 import Foundation
+import PeerProto
 
 /// What the Review Board's Background tab shows: every agent of a project and
 /// the background jobs it reported, laid out so the agents with something to
@@ -12,6 +13,8 @@ struct BackgroundTasksBoard: Equatable {
         var isRemote: Bool
         /// nil when the agent has no native session to report from.
         var tasks: [AgentBackgroundTask]?
+        /// The agent's pane. A remote agent's logs are read through it.
+        var panelID: UUID? = nil
     }
 
     struct Group: Equatable, Identifiable {
@@ -83,18 +86,68 @@ enum BackgroundTaskLogTail {
 
     enum LogSource: Equatable {
         case file(String)
+        /// The file is on the host the agent runs on, read through its pane.
+        case remote(path: String, panelID: UUID)
         /// The job has no log of its own; its summary is all there is.
         case summaryOnly
         case unavailable(String)
+
+        var isReadable: Bool {
+            switch self {
+            case .file, .remote: true
+            case .summaryOnly, .unavailable: false
+            }
+        }
     }
 
-    static func source(for task: AgentBackgroundTask, isRemote: Bool) -> LogSource {
-        if isRemote { return .unavailable("runs on the remote host") }
+    static func source(for task: AgentBackgroundTask, isRemote: Bool, panelID: UUID? = nil) -> LogSource {
         guard task.hasReadableLog else { return .summaryOnly }
         guard let path = task.outputPath, !path.isEmpty else {
             return .unavailable("no output path reported yet")
         }
-        return .file(path)
+        guard isRemote else { return .file(path) }
+        guard let panelID else { return .unavailable("no pane connects to the remote host") }
+        return .remote(path: path, panelID: panelID)
+    }
+
+    /// Read the log on the host the agent runs on, through the pane's own
+    /// relay session: the host serves it only to a connection attached to
+    /// the agent's surface. nil means the read did not happen this time
+    /// (another call held the session), so the view keeps what it shows.
+    @MainActor
+    static func readRemote(path: String, panelID: UUID) async -> Result? {
+        guard let relay = remoteRelay(panelID: panelID) else {
+            return .unavailable(reason: "the pane is no longer connected to the host")
+        }
+        do {
+            guard let json = try await relay.requestBackgroundLog(outputPath: path) else {
+                return .unavailable(reason: "the connection to the host is down")
+            }
+            return decodeRemote(json) ?? .unavailable(reason: "the host answered with something unreadable")
+        } catch let failure as PeerSurfaceTranscriptFailure {
+            if failure.code == "busy" { return nil }
+            return .unavailable(reason: failure.message.isEmpty ? failure.code : failure.message)
+        } catch PeerSessionError.capabilityNotNegotiated {
+            return .unavailable(reason: "the host's term-mesh cannot share this log")
+        } catch {
+            return .unavailable(reason: error.localizedDescription)
+        }
+    }
+
+    /// The host's `{"text", "truncated"}` answer.
+    static func decodeRemote(_ json: String) -> Result? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let text = object["text"] as? String,
+              let truncated = object["truncated"] as? Bool else { return nil }
+        return .text(text, truncated: truncated)
+    }
+
+    @MainActor
+    private static func remoteRelay(panelID: UUID) -> PeerRelaySession? {
+        guard let located = AppDelegate.shared?.locateSurface(surfaceId: panelID),
+              let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId })
+        else { return nil }
+        return workspace.remoteAgentPaneSessions[panelID]?.relaySession
     }
 
     /// claude writes a backgrounded shell's output to

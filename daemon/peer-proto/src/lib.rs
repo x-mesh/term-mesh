@@ -145,6 +145,10 @@ pub mod capability {
     /// with no teams, and reading a pane's transcript has nothing to do with
     /// teams.
     pub const SURFACE_TRANSCRIPT_V1: &str = "surface.transcript.v1";
+    /// The host answers `surface.background_log` over `team.call.v1`'s
+    /// envelope: the tail of a backgrounded shell's output for an agent on a
+    /// surface the asking connection attached.
+    pub const SURFACE_BACKGROUND_LOG_V1: &str = "surface.background_log.v1";
     pub const TEAM_ROUTE_FILE_V1: &str = "team.route-file.v1";
 
     /// Every capability this build supports. Single source of truth for
@@ -173,6 +177,7 @@ pub mod capability {
         PROJECT_PRESENTATION_REPAIR_V1,
         TEAM_ROUTE_FILE_V1,
         SURFACE_TRANSCRIPT_V1,
+        SURFACE_BACKGROUND_LOG_V1,
     ];
 
     /// `Hello.capabilities` value for an outgoing handshake message.
