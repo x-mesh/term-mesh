@@ -118,7 +118,7 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
             if _task_file(team, task_id) is not None:
                 raise termmeshError(f"{name}: alpha wrote {task_id}.md for beta's task")
             rc, out = _tm_agent(client, team, "alpha", None, ["task", "done", task_id, "ALPHA-DONE"])
-            if "task_identity_mismatch" not in out:
+            if rc != 1 or "task_identity_mismatch" not in out:
                 raise termmeshError(f"{name}: alpha's task done was not refused rc={rc}:\n{out}")
             if _task(client, team, task_id).get("status") == "completed":
                 raise termmeshError(f"{name}: alpha's task done closed beta's task")
