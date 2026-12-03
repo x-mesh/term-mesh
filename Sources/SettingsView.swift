@@ -1106,7 +1106,7 @@ struct SettingsView: View {
         let showsCursorStyle = settingsMatch("cursor", "style", "block", "bar", "underline", "terminal")
         let showsCursorColor = settingsMatch("cursor", "color", "terminal")
         let showsCursorEffect = settingsMatch("cursor", "effect", "trail", "pulse", "warp", "sweep", "tail", "ripple", "boom", "animation", "shader", "terminal")
-        let showsCursorJump = settingsMatch("cursor", "jump", "pane", "focus", "effect", "animation", "lightning", "light", "beam", "rainbow", "terminal")
+        let showsCursorJump = settingsMatch("cursor", "jump", "pane", "focus", "effect", "animation", "lightning", "light", "beam", "rainbow", "comet", "elastic", "sparks", "card", "edge", "relay", "terminal")
         let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
         let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
