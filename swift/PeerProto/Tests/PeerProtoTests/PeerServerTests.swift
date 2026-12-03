@@ -1554,6 +1554,51 @@ final class PeerServerTests: XCTestCase {
         await transport.close()
     }
 
+    func testSurfaceBackgroundCallsCarryTheProvidersFailureAndDecline() async throws {
+        let socket = "/tmp/tm-peer-bgfail-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let provider = BackgroundProvider(serves: true)
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        let session = PeerSession(transport: transport)
+        _ = try await session.handshake()
+        let surfaceID = await provider.surfaceID
+        let hex = surfaceID.map { String(format: "%02x", $0) }.joined()
+        _ = try await session.attachSurface(id: surfaceID, mode: .readOnly, cols: 80, rows: 24)
+        let calls = [
+            ("surface.claude_background", "{\"surface_id\":\"\(hex)\"}"),
+            ("surface.background_log", "{\"surface_id\":\"\(hex)\",\"output_path\":\"/etc/hosts\"}"),
+        ]
+
+        await provider.setReply(.failure(PeerTeamCallFailure(code: "log_unavailable", message: "not a task output file")))
+        for (method, params) in calls {
+            let response = try await session.callTeam(
+                method: method, paramsJSON: params, requiring: PeerCapability.surfaceBackgroundV1
+            )
+            XCTAssertFalse(response.ok, method)
+            XCTAssertEqual(response.errorCode, "log_unavailable", method)
+            XCTAssertEqual(response.errorMessage, "not a task output file", method)
+            XCTAssertTrue(response.resultJson.isEmpty, method)
+        }
+
+        await provider.setReply(nil)
+        for (method, params) in calls {
+            let response = try await session.callTeam(
+                method: method, paramsJSON: params, requiring: PeerCapability.surfaceBackgroundV1
+            )
+            XCTAssertFalse(response.ok, method)
+            XCTAssertEqual(response.errorCode, "unsupported", method)
+        }
+        let backgroundReads = await provider.backgroundReads
+        let logReads = await provider.logReads
+        XCTAssertEqual(backgroundReads.count, 2)
+        XCTAssertEqual(logReads.count, 2)
+        try await session.sendGoodbye(reason: "background failure test done")
+        await transport.close()
+    }
+
     /// Full `team.leader.v1` loopback over a real Unix socket.
     ///
     /// The control plane is injected once into the server and therefore
@@ -2368,8 +2413,13 @@ private actor BackgroundProvider: PeerSurfaceProvider {
     let serves: Bool
     private(set) var backgroundReads: [(surfaceID: Data, sessionID: String?, offset: UInt64?)] = []
     private(set) var logReads: [String] = []
+    /// Once set, answered instead of the default success. A set nil declines,
+    /// as a host without the reader does.
+    private var reply: Result<String, PeerTeamCallFailure>?? = .none
 
     init(serves: Bool) { self.serves = serves }
+
+    func setReply(_ reply: Result<String, PeerTeamCallFailure>?) { self.reply = .some(reply) }
 
     func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] {
         var surface = Termmesh_Peer_V1_SurfaceInfo()
@@ -2390,11 +2440,13 @@ private actor BackgroundProvider: PeerSurfaceProvider {
         surfaceID: Data, sessionID: String?, offset: UInt64?
     ) async -> Result<String, PeerTeamCallFailure>? {
         backgroundReads.append((surfaceID, sessionID, offset))
+        if case .some(let reply) = reply { return reply }
         return .success(#"{"session_id":null}"#)
     }
 
     func readBackgroundLog(surfaceID: Data, outputPath: String) async -> Result<String, PeerTeamCallFailure>? {
         logReads.append(outputPath)
+        if case .some(let reply) = reply { return reply }
         return .success(#"{"text":"tick","truncated":false}"#)
     }
 }
