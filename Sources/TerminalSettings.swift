@@ -111,6 +111,7 @@ enum TerminalSettingsOverride {
     static let backgroundOpacityKey = "terminalBackgroundOpacity"
     static let cursorColorKey = "terminalCursorColor"
     static let cursorStyleKey = "terminalCursorStyle"
+    static let cursorEffectKey = "terminalCursorEffect"
     static let scrollbackLimitKey = "terminalScrollbackLimit"
     static let unfocusedSplitOpacityKey = "terminalUnfocusedSplitOpacity"
     static let splitDividerColorKey = "terminalSplitDividerColor"
@@ -138,7 +139,11 @@ enum TerminalSettingsOverride {
     /// The file's contents for a given defaults + appearance mode, or nil when
     /// nothing is overridden. Pure — no filesystem — so the "an unset key must
     /// not produce a line" rule is directly testable.
-    static func configLines(defaults: UserDefaults, mode: AppearanceMode) -> [String]? {
+    static func configLines(
+        defaults: UserDefaults,
+        mode: AppearanceMode,
+        cursorShaderDirectory: URL? = CursorEffect.bundledDirectory
+    ) -> [String]? {
         let fontFamily = defaults.string(forKey: fontFamilyKey) ?? ""
         let fallbackFontFamily = defaults.string(forKey: fallbackFontFamilyKey) ?? ""
         let fontSize = defaults.double(forKey: fontSizeKey)
@@ -148,6 +153,7 @@ enum TerminalSettingsOverride {
         let themeDark = defaults.string(forKey: themeDarkKey) ?? ""
         let cursorColor = defaults.string(forKey: cursorColorKey) ?? ""
         let cursorStyle = defaults.string(forKey: cursorStyleKey) ?? ""
+        let cursorEffect = CursorEffect(rawValue: defaults.string(forKey: cursorEffectKey) ?? "")
         let scrollback = defaults.integer(forKey: scrollbackLimitKey)
         let unfocusedOpacity = storedDouble(defaults, forKey: unfocusedSplitOpacityKey)
         let splitDividerColor = defaults.string(forKey: splitDividerColorKey) ?? ""
@@ -186,6 +192,13 @@ enum TerminalSettingsOverride {
         }
         if scrollback > 0 {
             lines.append("scrollback-limit = \(scrollback)")
+        }
+        if let cursorEffect, let cursorShaderDirectory {
+            let shader = cursorEffect.shaderURL(in: cursorShaderDirectory)
+            lines.append("custom-shader = \"\(shader.path)\"")
+            // The effects fade over time, so frames must keep coming while the
+            // pane is focused; `true` stops animating when it is not.
+            lines.append("custom-shader-animation = true")
         }
         // unfocused-split-opacity is handled by GhosttyConfig (Swift-side).
         // Write to override file so GhosttyConfig.load() can read it.
@@ -261,6 +274,65 @@ enum TerminalSettingsOverride {
         let light = defaults.string(forKey: themeLightKey) ?? ""
         let dark = defaults.string(forKey: themeDarkKey) ?? ""
         return !light.isEmpty || !dark.isEmpty
+    }
+}
+
+/// A cursor animation drawn by a bundled Ghostty custom shader.
+/// The cases from `warp` on are sahaj-b/cursor-shaders, bundled unmodified
+/// (MIT, see THIRD_PARTY_LICENSES.md).
+enum CursorEffect: String, CaseIterable {
+    case trail
+    case pulse
+    case warp
+    case sweep
+    case tail
+    case ripple
+    case rippleRectangle
+    case sonicBoom
+    case rectangleBoom
+
+    static var bundledDirectory: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("cursor-shaders", isDirectory: true)
+    }
+
+    /// Effects that fire when the cursor changes shape (for example block to
+    /// bar in vim), not when it moves.
+    var firesOnShapeChange: Bool {
+        switch self {
+        case .ripple, .rippleRectangle, .sonicBoom, .rectangleBoom: true
+        default: false
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .trail: "Trail"
+        case .pulse: "Pulse"
+        case .warp: "Warp"
+        case .sweep: "Sweep"
+        case .tail: "Tail"
+        case .ripple: "Ripple"
+        case .rippleRectangle: "Ripple Rectangle"
+        case .sonicBoom: "Sonic Boom"
+        case .rectangleBoom: "Rectangle Boom"
+        }
+    }
+
+    private var fileName: String {
+        switch self {
+        case .trail, .pulse: rawValue
+        case .warp: "cursor_warp"
+        case .sweep: "cursor_sweep"
+        case .tail: "cursor_tail"
+        case .ripple: "ripple_cursor"
+        case .rippleRectangle: "ripple_rectangle_cursor"
+        case .sonicBoom: "sonic_boom_cursor"
+        case .rectangleBoom: "rectangle_boom_cursor"
+        }
+    }
+
+    func shaderURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("\(fileName).glsl")
     }
 }
 

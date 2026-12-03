@@ -252,6 +252,49 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         XCTAssertTrue(lines.contains("unfocused-split-opacity = 1.00"), "got \(lines)")
     }
 
+    func test_configLines_cursorEffectWritesShaderAndAnimation() throws {
+        defaults.set(CursorEffect.trail.rawValue, forKey: TerminalSettingsOverride.cursorEffectKey)
+        let directory = URL(fileURLWithPath: "/tmp/term mesh/cursor-shaders", isDirectory: true)
+        let lines = try XCTUnwrap(TerminalSettingsOverride.configLines(
+            defaults: defaults, mode: .dark, cursorShaderDirectory: directory
+        ))
+        XCTAssertTrue(lines.contains("custom-shader = \"/tmp/term mesh/cursor-shaders/trail.glsl\""), "got \(lines)")
+        XCTAssertTrue(lines.contains("custom-shader-animation = true"), "got \(lines)")
+    }
+
+    func test_configLines_cursorEffectOffOrUnknownWritesNoShader() {
+        let directory = URL(fileURLWithPath: "/tmp/cursor-shaders", isDirectory: true)
+        for value in ["", "sparkle"] {
+            defaults.set(value, forKey: TerminalSettingsOverride.cursorEffectKey)
+            let lines = TerminalSettingsOverride.configLines(
+                defaults: defaults, mode: .dark, cursorShaderDirectory: directory
+            )
+            XCTAssertNil(lines, "value \(value.debugDescription) must override nothing; got \(lines ?? [])")
+        }
+    }
+
+    /// The build script copies Resources/cursor-shaders into the app bundle;
+    /// a missing file would make Ghostty draw no effect at all.
+    func test_everyCursorEffectShaderIsBundled() throws {
+        let directory = try XCTUnwrap(CursorEffect.bundledDirectory)
+        for effect in CursorEffect.allCases {
+            let url = effect.shaderURL(in: directory)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "missing \(url.path)")
+        }
+    }
+
+    func test_cursorEffectRawValuesAreStable() {
+        // The raw value is what UserDefaults stores; renaming a case must not
+        // silently turn a saved choice off.
+        XCTAssertEqual(CursorEffect.allCases.map(\.rawValue), [
+            "trail", "pulse", "warp", "sweep", "tail",
+            "ripple", "rippleRectangle", "sonicBoom", "rectangleBoom",
+        ])
+        let directory = URL(fileURLWithPath: "/x", isDirectory: true)
+        XCTAssertEqual(CursorEffect.warp.shaderURL(in: directory).lastPathComponent, "cursor_warp.glsl")
+        XCTAssertEqual(CursorEffect.sonicBoom.shaderURL(in: directory).lastPathComponent, "sonic_boom_cursor.glsl")
+    }
+
     func test_configLines_setSplitDividerColorIsWritten() throws {
         defaults.set("#5A6370", forKey: TerminalSettingsOverride.splitDividerColorKey)
         let lines = try XCTUnwrap(TerminalSettingsOverride.configLines(defaults: defaults, mode: .dark))
