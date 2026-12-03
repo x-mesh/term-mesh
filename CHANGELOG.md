@@ -4,6 +4,16 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.308.0] - 2026-12-04
+
+### Added
+
+- Cursor Jump Between Panes in Settings › Terminal › Cursor has five more styles: Comet, Elastic, Sparks, Card Edge and Card Relay. Card Edge lights up the new pane's card, and Card Relay runs light from the old card across to the new one; when a pane has no card around it they fall back to a style that needs none.
+
+### Fixed
+
+- A remote viewer of a terminal pane hosted by a Mac now sees that pane's Claude background jobs and their logs in the Background tab. Until now only panes on a Linux host showed them. The Mac that hosts the pane needs this version; the viewer does not.
+
 ## [0.307.0] - 2026-12-03
 
 ### Added
