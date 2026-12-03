@@ -4,6 +4,22 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.307.0] - 2026-12-03
+
+### Added
+
+- Settings › Peer › Shared terminal size picks how a terminal open in several windows sizes itself. Most recent viewer, the default and the behaviour so far, gives the terminal the size of the window that was last focused or typed in. Smallest viewer keeps it at the smallest attached window's size, so full-screen programs such as vim fit in every window; larger windows show empty margin. Smallest viewer needs a host on this version or later; older hosts ignore it.
+- The review board's Background tab now lists the Claude background jobs of a Claude started in a remote terminal pane, including a pane of a mirrored workspace, and shows a job's log through that pane's connection.
+
+### Changed
+
+- Cursor Jump Between Panes in Settings › Terminal › Cursor is off by default, like Cursor Effect. A style you already picked stays as it is.
+
+### Fixed
+
+- The Background tab no longer keeps a Claude background job running after it finished while Claude was in the middle of a turn, or when the job's end was reported before its launch.
+- With many remote Background tab requests in flight at once, an answer could be lost and its request waited until it timed out. Every answer now reaches its request.
+
 ## [0.306.0] - 2026-12-03
 
 ### Added
