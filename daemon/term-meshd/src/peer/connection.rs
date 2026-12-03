@@ -943,7 +943,33 @@ async fn reader_loop(
                 // PeerTeamCall). It is checked HERE, before anything touches
                 // the manager: a refusal must not depend on the translation
                 // below being reached.
-                let response = if surface_call_allowed(&request.method) {
+                let response = if request.method == SURFACE_CLAUDE_BACKGROUND {
+                    match plan_claude_background_call(&attached, &request.params_json) {
+                        Err(refusal) => Some(refusal),
+                        Ok(read) => {
+                            spawn_claude_background_read(
+                                read,
+                                env.seq,
+                                outgoing_tx.clone(),
+                                seq_counter.clone(),
+                            );
+                            None
+                        }
+                    }
+                } else if request.method == SURFACE_BACKGROUND_LOG {
+                    match plan_background_log_call(&attached, &request.params_json) {
+                        Err(refusal) => Some(refusal),
+                        Ok(read) => {
+                            spawn_background_log_read(
+                                read,
+                                env.seq,
+                                outgoing_tx.clone(),
+                                seq_counter.clone(),
+                            );
+                            None
+                        }
+                    }
+                } else if surface_call_allowed(&request.method) {
                     match plan_surface_transcript_call(&attached, &request.params_json) {
                         Err(refusal) => Some(refusal),
                         Ok(read) => {
@@ -2273,6 +2299,223 @@ fn spawn_surface_transcript_read(
     });
 }
 
+/// What a validated `surface.background_log` request asks for.
+#[derive(Debug)]
+struct BackgroundLogRead {
+    output_path: String,
+}
+
+/// Validate `surface.background_log` against this connection's attachments.
+///
+/// The same rule as `surface.transcript`: a peer reads only what belongs to a
+/// surface it is already streaming. The path is the one the agent reported in
+/// that stream; `background_log::read` keeps it inside claude's task
+/// directory, because the peer, not this host, names it.
+fn plan_background_log_call(
+    attached: &HashMap<Vec<u8>, AttachEntry>,
+    params_json: &str,
+) -> Result<BackgroundLogRead, TeamCallResponse> {
+    let refuse = |code: &str, message: String| TeamCallResponse {
+        ok: false,
+        result_json: String::new(),
+        error_code: code.to_string(),
+        error_message: message,
+    };
+    let params: serde_json::Value = serde_json::from_str(params_json)
+        .map_err(|e| refuse("invalid_params", format!("params are not JSON: {e}")))?;
+    let surface_id = params
+        .get("surface_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| refuse("invalid_params", "surface_id is required".to_string()))?;
+    let surface_id = decode_hex(surface_id)
+        .ok_or_else(|| refuse("invalid_params", "surface_id is not hex".to_string()))?;
+    if !attached.contains_key(&surface_id) {
+        return Err(refuse(
+            "not_attached",
+            "this connection is not attached to that surface".to_string(),
+        ));
+    }
+    let output_path = params
+        .get("output_path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| refuse("invalid_params", "output_path is required".to_string()))?;
+    Ok(BackgroundLogRead {
+        output_path: output_path.to_string(),
+    })
+}
+
+/// Read the log tail and answer, off the reader task, for the same reason
+/// as `spawn_surface_transcript_read`: the reader task also pumps PTY frames.
+fn spawn_background_log_read(
+    read: BackgroundLogRead,
+    correlation_id: u64,
+    outgoing_tx: mpsc::Sender<Envelope>,
+    seq_counter: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        let outcome = tokio::task::spawn_blocking(move || {
+            super::background_log::read(
+                &read.output_path,
+                &super::background_log::claude_task_output_root(),
+                super::background_log::MAX_BYTES,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("log reader failed: {e}")));
+        let response = match outcome.map(|tail| serde_json::to_string(&tail)) {
+            Ok(Ok(json)) => TeamCallResponse {
+                ok: true,
+                result_json: json,
+                error_code: String::new(),
+                error_message: String::new(),
+            },
+            Ok(Err(e)) => TeamCallResponse {
+                ok: false,
+                result_json: String::new(),
+                error_code: "host_error".to_string(),
+                error_message: e.to_string(),
+            },
+            Err(reason) => TeamCallResponse {
+                ok: false,
+                result_json: String::new(),
+                error_code: "log_unavailable".to_string(),
+                error_message: reason,
+            },
+        };
+        let reply = Envelope {
+            seq: next_seq(&seq_counter),
+            correlation_id,
+            payload: Some(Payload::TeamCallResponse(response)),
+        };
+        let _ = send(&outgoing_tx, reply).await;
+    });
+}
+
+/// What a validated `surface.claude_background` request asks for.
+#[derive(Debug, PartialEq, Eq)]
+struct ClaudeBackgroundRead {
+    surface_id: Vec<u8>,
+    /// The session and offset of the viewer's last answer. A different
+    /// session, or none, starts the read over at the transcript's tail.
+    session_id: Option<String>,
+    offset: Option<u64>,
+}
+
+/// Validate `surface.claude_background`: attachment is the authorization,
+/// as for `surface.transcript`. The transcript path is found here, never
+/// taken from the peer.
+fn plan_claude_background_call(
+    attached: &HashMap<Vec<u8>, AttachEntry>,
+    params_json: &str,
+) -> Result<ClaudeBackgroundRead, TeamCallResponse> {
+    let refuse = |code: &str, message: String| TeamCallResponse {
+        ok: false,
+        result_json: String::new(),
+        error_code: code.to_string(),
+        error_message: message,
+    };
+    let params: serde_json::Value = serde_json::from_str(params_json)
+        .map_err(|e| refuse("invalid_params", format!("params are not JSON: {e}")))?;
+    let surface_id = params
+        .get("surface_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| refuse("invalid_params", "surface_id is required".to_string()))?;
+    let surface_id = decode_hex(surface_id)
+        .ok_or_else(|| refuse("invalid_params", "surface_id is not hex".to_string()))?;
+    if !attached.contains_key(&surface_id) {
+        return Err(refuse(
+            "not_attached",
+            "this connection is not attached to that surface".to_string(),
+        ));
+    }
+    let session_id = params
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    let offset = params.get("offset").and_then(serde_json::Value::as_u64);
+    Ok(ClaudeBackgroundRead {
+        surface_id,
+        session_id,
+        offset,
+    })
+}
+
+/// Find the session and read its transcript, off the reader task.
+fn spawn_claude_background_read(
+    read: ClaudeBackgroundRead,
+    correlation_id: u64,
+    outgoing_tx: mpsc::Sender<Envelope>,
+    seq_counter: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        let refuse = |code: &str, message: String| TeamCallResponse {
+            ok: false,
+            result_json: String::new(),
+            error_code: code.to_string(),
+            error_message: message,
+        };
+        let response = match super::layout::claude_session_provider() {
+            None => refuse(
+                "unsupported",
+                "this host cannot find Claude sessions".to_string(),
+            ),
+            Some(provider) => {
+                let answered =
+                    tokio::task::spawn_blocking(move || claude_background_answer(&read, &provider))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("transcript reader failed: {e}")));
+                match answered {
+                    Ok(value) => TeamCallResponse {
+                        ok: true,
+                        result_json: value.to_string(),
+                        error_code: String::new(),
+                        error_message: String::new(),
+                    },
+                    Err(message) => refuse("session_unavailable", message),
+                }
+            }
+        };
+        let reply = Envelope {
+            seq: next_seq(&seq_counter),
+            correlation_id,
+            payload: Some(Payload::TeamCallResponse(response)),
+        };
+        let _ = send(&outgoing_tx, reply).await;
+    });
+}
+
+/// `{"session_id": null}` when no Claude session is in the surface, else the
+/// session, its start, and the next transcript chunk.
+fn claude_background_answer(
+    read: &ClaudeBackgroundRead,
+    provider: &super::layout::ClaudeSessionProvider,
+) -> Result<serde_json::Value, String> {
+    let Some(session) = provider(&read.surface_id)? else {
+        return Ok(serde_json::json!({ "session_id": null }));
+    };
+    let from = read
+        .offset
+        .filter(|_| read.session_id.as_deref() == Some(session.session_id.as_str()));
+    use super::background_log as log;
+    let chunk = log::read_transcript_events(
+        &session.transcript,
+        from,
+        log::TRANSCRIPT_INITIAL_BYTES,
+        log::TRANSCRIPT_READ_BYTES,
+        log::TRANSCRIPT_ANSWER_BYTES,
+    )
+    .map_err(|e| format!("cannot read the session transcript: {e}"))?;
+    Ok(serde_json::json!({
+        "session_id": session.session_id,
+        "started_at": session.started_at,
+        "offset": chunk.offset,
+        "lines": chunk.lines,
+        "more": chunk.more,
+    }))
+}
+
 /// Hex back to bytes, for ids that cross the wire as text.
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 {
@@ -2291,7 +2534,17 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 /// grant may reach, and a surface read belongs to none of those. The rule
 /// here is attachment, checked in the handler — a peer may read only what it
 /// is already streaming.
-const SURFACE_CALL_ALLOWED_METHODS: &[&str] = &["surface.transcript"];
+const SURFACE_CALL_ALLOWED_METHODS: &[&str] = &[
+    "surface.transcript",
+    SURFACE_BACKGROUND_LOG,
+    SURFACE_CLAUDE_BACKGROUND,
+];
+
+/// The transcript lines that report a surface's Claude background jobs.
+const SURFACE_CLAUDE_BACKGROUND: &str = "surface.claude_background";
+
+/// Reads a backgrounded shell's output for an attached surface's agent.
+const SURFACE_BACKGROUND_LOG: &str = "surface.background_log";
 
 pub(crate) fn surface_call_allowed(method: &str) -> bool {
     SURFACE_CALL_ALLOWED_METHODS.contains(&method)
@@ -4512,8 +4765,13 @@ mod team_leader_capability_tests {
 
 #[cfg(test)]
 mod surface_call_tests {
-    use super::{plan_surface_transcript_call, surface_call_allowed};
+    use super::{
+        claude_background_answer, plan_background_log_call, plan_claude_background_call,
+        plan_surface_transcript_call, surface_call_allowed, ClaudeBackgroundRead,
+    };
+    use crate::peer::layout::{ClaudeSessionProvider, ClaudeSurfaceSession};
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     /// Attachment is the authorization. Naming a surface is not enough, or a
     /// peer that never attached could read a pane's whole conversation.
@@ -4525,6 +4783,59 @@ mod surface_call_tests {
                 .expect_err("a surface this connection never attached must be refused");
         assert!(!response.ok);
         assert_eq!(response.error_code, "not_attached");
+    }
+
+    /// A log read rides on the same attachment rule as a transcript read.
+    #[test]
+    fn a_background_log_is_refused_for_a_surface_this_connection_never_attached() {
+        let attached = HashMap::new();
+        let response = plan_background_log_call(
+            &attached,
+            r#"{"surface_id":"aabb","output_path":"/tmp/claude-0/p/s/tasks/b.output"}"#,
+        )
+        .expect_err("a surface this connection never attached must be refused");
+        assert_eq!(response.error_code, "not_attached");
+        let response = plan_background_log_call(&attached, r#"{"output_path":"/x"}"#)
+            .expect_err("a missing surface id must be refused");
+        assert_eq!(response.error_code, "invalid_params");
+    }
+
+    #[test]
+    fn a_claude_background_read_is_refused_for_a_surface_this_connection_never_attached() {
+        let response = plan_claude_background_call(&HashMap::new(), r#"{"surface_id":"aabb"}"#)
+            .expect_err("a surface this connection never attached must be refused");
+        assert_eq!(response.error_code, "not_attached");
+    }
+
+    fn provider_for(session: Option<ClaudeSurfaceSession>) -> ClaudeSessionProvider {
+        Arc::new(move |_| Ok(session.clone()))
+    }
+
+    #[test]
+    fn a_claude_background_answer_continues_only_the_session_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("s1.jsonl");
+        std::fs::write(&transcript, b"{\"isAsync\":1}\n{\"isAsync\":2}\n").unwrap();
+        let provider = provider_for(Some(ClaudeSurfaceSession {
+            session_id: "s1".into(),
+            transcript,
+            started_at: 1_700_000_000,
+        }));
+        let read = |session_id: Option<&str>, offset: Option<u64>| ClaudeBackgroundRead {
+            surface_id: vec![0xaa],
+            session_id: session_id.map(str::to_string),
+            offset,
+        };
+        let same = claude_background_answer(&read(Some("s1"), Some(14)), &provider).unwrap();
+        assert_eq!(same["lines"], serde_json::json!(["{\"isAsync\":2}"]));
+        assert_eq!(same["offset"], 28);
+        assert_eq!(same["started_at"], 1_700_000_000);
+        // An offset into another session's transcript means nothing here.
+        let other = claude_background_answer(&read(Some("s0"), Some(14)), &provider).unwrap();
+        assert_eq!(other["session_id"], "s1");
+        assert_eq!(other["lines"].as_array().unwrap().len(), 2);
+        let none = claude_background_answer(&read(None, None), &provider_for(None)).unwrap();
+        assert_eq!(none, serde_json::json!({ "session_id": null }));
     }
 
     #[test]
@@ -4539,8 +4850,10 @@ mod surface_call_tests {
     /// The surface boundary stays its own list: the team one is mirrored in
     /// Swift and in the CLI and also gates scoped leader grants.
     #[test]
-    fn the_surface_list_holds_only_the_transcript_read() {
+    fn the_surface_list_holds_only_the_surface_reads() {
         assert!(surface_call_allowed("surface.transcript"));
+        assert!(surface_call_allowed("surface.background_log"));
+        assert!(surface_call_allowed("surface.claude_background"));
         assert!(!surface_call_allowed("surface.send_text"));
         assert!(!surface_call_allowed("team.read"));
     }

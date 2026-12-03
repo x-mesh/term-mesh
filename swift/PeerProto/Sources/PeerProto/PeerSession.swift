@@ -221,7 +221,10 @@ private actor PeerSessionOutboundWriter {
         self.write = write
     }
 
-    func send(_ unsequenced: Termmesh_Peer_V1_Envelope) async throws {
+    /// Returns the seq the envelope went out under: a host answer names it as
+    /// `correlation_id`.
+    @discardableResult
+    func send(_ unsequenced: Termmesh_Peer_V1_Envelope) async throws -> UInt64 {
         var envelope = unsequenced
         seq &+= 1
         envelope.seq = seq
@@ -232,6 +235,7 @@ private actor PeerSessionOutboundWriter {
             throw PeerSessionError.framing(error)
         }
         try await write(frame)
+        return envelope.seq
     }
 }
 
@@ -256,6 +260,15 @@ public actor PeerSession {
     private static let maxBufferedIncomingMessages = 256
     private var incomingWaiters: [UUID: CheckedContinuation<PeerIncomingMessage, Error>] = [:]
     private var inboundTerminalError: Error?
+    /// `surfaceCall`s waiting for their answer, by the seq of the request:
+    /// the host answers with it as `correlation_id`. The inbound pump matches
+    /// them, so a call works on a session that another loop reads (a
+    /// mirror's shared session) as well as on a pane's own.
+    private var surfaceCallWaiters: [UInt64: CheckedContinuation<Termmesh_Peer_V1_TeamCallResponse, Error>] = [:]
+    /// Answers that arrived before their caller registered: the caller learns
+    /// its seq only once the send returns, and the pump can read first.
+    private var unclaimedSurfaceAnswers: [UInt64: Termmesh_Peer_V1_TeamCallResponse] = [:]
+    private static let unclaimedSurfaceAnswerLimit = 32
     private var didCloseTransport = false
     private var directResponseRPCInFlight = false
     private var negotiatedHostCapabilities: PeerCapabilities?
@@ -670,26 +683,6 @@ public actor PeerSession {
         return response
     }
 
-    /// Send a team-call request without reading the reply.
-    ///
-    /// `callTeam` reads the next frame itself, which a session whose inbound
-    /// stream is already pumped cannot do (`concurrentReceiveOperation`). An
-    /// attached relay pane is exactly that case: it sends from here and takes
-    /// the `.teamCallResponse` its pump delivers.
-    public func sendTeamCallRequest(
-        method: String,
-        paramsJSON: String,
-        requiring capability: String
-    ) async throws {
-        try requireHostCapability(capability)
-        try await sendEnvelope { env in
-            var request = Termmesh_Peer_V1_TeamCallRequest()
-            request.method = method
-            request.paramsJson = paramsJSON
-            env.teamCallRequest = request
-        }
-    }
-
     /// Run one allow-listed `team.*` method on the host and get its JSON
     /// result. Same single-reader contract as `listTeams()`.
     ///
@@ -1090,6 +1083,55 @@ public actor PeerSession {
         await terminateInbound(with: PeerSessionError.sessionClosed(reason: "request cancelled"))
     }
 
+    /// Run a `surface.*` method on the host over `team.call.v1`'s envelope
+    /// and wait for its answer, without reading the session directly.
+    /// `callTeam` reads the next frame itself, which a session whose inbound
+    /// stream is already pumped cannot do (`concurrentReceiveOperation`); an
+    /// attached relay pane is exactly that case.
+    ///
+    /// A refusal is a normal response with `ok == false`. Throws
+    /// `rpcTimedOut` when the host does not answer in `timeoutSeconds`.
+    public func surfaceCall(
+        method: String,
+        paramsJSON: String,
+        requiring capability: String,
+        timeoutSeconds: TimeInterval = 10
+    ) async throws -> Termmesh_Peer_V1_TeamCallResponse {
+        try requireHostCapability(capability)
+        if let inboundTerminalError { throw inboundTerminalError }
+        var env = Termmesh_Peer_V1_Envelope()
+        var request = Termmesh_Peer_V1_TeamCallRequest()
+        request.method = method
+        request.paramsJson = paramsJSON
+        env.teamCallRequest = request
+        let seq = try await outbound.send(env)
+        if let early = unclaimedSurfaceAnswers.removeValue(forKey: seq) { return early }
+        if let inboundTerminalError { throw inboundTerminalError }
+        return try await withCheckedThrowingContinuation { continuation in
+            surfaceCallWaiters[seq] = continuation
+            startInboundPumpIfNeeded()
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await self?.failSurfaceCall(seq: seq, error: PeerSessionError.rpcTimedOut(operation: method))
+            }
+        }
+    }
+
+    private func failSurfaceCall(seq: UInt64, error: Error) {
+        surfaceCallWaiters.removeValue(forKey: seq)?.resume(throwing: error)
+    }
+
+    private func deliverSurfaceAnswer(_ response: Termmesh_Peer_V1_TeamCallResponse, correlationID: UInt64) {
+        if let waiter = surfaceCallWaiters.removeValue(forKey: correlationID) {
+            waiter.resume(returning: response)
+            return
+        }
+        if unclaimedSurfaceAnswers.count >= Self.unclaimedSurfaceAnswerLimit {
+            unclaimedSurfaceAnswers.removeAll()
+        }
+        unclaimedSurfaceAnswers[correlationID] = response
+    }
+
     private func startInboundPumpIfNeeded() {
         guard inboundPumpTask == nil, inboundTerminalError == nil else { return }
         inboundPumpTask = Task { [weak self] in
@@ -1102,7 +1144,8 @@ public actor PeerSession {
             guard heartbeatTask != nil
                     || !activeEnsureRequestIDs.isEmpty
                     || !activeTerminateRequestIDs.isEmpty
-                    || !incomingWaiters.isEmpty else {
+                    || !incomingWaiters.isEmpty
+                    || !surfaceCallWaiters.isEmpty else {
                 inboundPumpTask = nil
                 return
             }
@@ -1140,6 +1183,11 @@ public actor PeerSession {
                     activeTerminateRequestIDs.removeAll()
                 }
                 await demux.routeTerminateResponse(response)
+                continue
+            }
+
+            if case .teamCallResponse(let response) = envelope.payload {
+                deliverSurfaceAnswer(response, correlationID: envelope.correlationID)
                 continue
             }
 
@@ -1220,6 +1268,12 @@ public actor PeerSession {
         let waiters = incomingWaiters.values
         incomingWaiters.removeAll()
         for continuation in waiters {
+            continuation.resume(throwing: error)
+        }
+        let surfaceCalls = surfaceCallWaiters.values
+        surfaceCallWaiters.removeAll()
+        unclaimedSurfaceAnswers.removeAll()
+        for continuation in surfaceCalls {
             continuation.resume(throwing: error)
         }
         task?.cancel()

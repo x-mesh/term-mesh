@@ -110,6 +110,12 @@ public enum PeerCapability {
     /// Separate because that capability is withheld from a host with no teams,
     /// and reading a pane's transcript has nothing to do with teams.
     public static let surfaceTranscriptV1 = "surface.transcript.v1"
+    /// The host answers `surface.claude_background` (the transcript lines of
+    /// the Claude session in a surface that report background jobs) and
+    /// `surface.background_log` (the tail of one job's output), for a surface
+    /// the asking connection attached. Only the daemon host serves them, so
+    /// it is not in `supported`.
+    public static let surfaceBackgroundV1 = "surface.background.v1"
     /// Project-bound remote leader bootstrap with scoped, expiring grants.
     /// This is separate from `team.call.v1` so its lifecycle exception cannot
     /// widen that generic allow-list.
