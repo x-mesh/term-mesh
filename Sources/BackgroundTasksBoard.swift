@@ -185,6 +185,22 @@ enum BackgroundTaskLogTail {
         return tail(of: handle, measuredSize: UInt64(info.st_size), maxBytes: maxBytes)
     }
 
+    /// `read` for a path a viewer on another machine names. The root also
+    /// holds every session's scratchpad, so only a file directly in a `tasks`
+    /// directory is served, as the daemon's `background_log::read` does.
+    static func readForPeer(path: String, maxBytes: Int = 65_536,
+                            allowedRoot: String = claudeTaskOutputRoot) -> Result {
+        guard path.hasPrefix("/") else {
+            return .unavailable(reason: "the output path is not absolute")
+        }
+        if let root = canonicalPath(allowedRoot), let resolved = canonicalPath(path),
+           isInside(resolved, root: root),
+           URL(fileURLWithPath: resolved).deletingLastPathComponent().lastPathComponent != "tasks" {
+            return .unavailable(reason: "the output path is not a task output file")
+        }
+        return read(path: path, maxBytes: maxBytes, allowedRoot: allowedRoot)
+    }
+
     /// Reads at most `maxBytes` (plus one byte of look-behind) whatever the
     /// file has grown to since `measuredSize` was taken.
     static func tail(of handle: FileHandle, measuredSize size: UInt64, maxBytes: Int) -> Result {

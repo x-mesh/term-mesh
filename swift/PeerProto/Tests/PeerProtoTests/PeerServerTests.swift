@@ -1480,6 +1480,80 @@ final class PeerServerTests: XCTestCase {
         await transport.close()
     }
 
+    func testSurfaceBackgroundIsAdvertisedOnlyWhenTheProviderServesIt() async throws {
+        for serves in [false, true] {
+            let socket = "/tmp/tm-peer-bgcap-\(UUID().uuidString.prefix(8)).sock"
+            defer { try? FileManager.default.removeItem(atPath: socket) }
+            let provider = BackgroundProvider(serves: serves)
+            let server = PeerServer(socketPath: socket, provider: provider)
+            try await server.start()
+            let transport = try await UnixSocketTransport.connect(socketPath: socket)
+            let session = PeerSession(transport: transport)
+            let info = try await session.handshake()
+            XCTAssertEqual(info.hostCapabilities.has(PeerCapability.surfaceBackgroundV1), serves)
+            try await session.sendGoodbye(reason: "capability test done")
+            await transport.close()
+            await server.stop()
+        }
+        XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.surfaceBackgroundV1))
+    }
+
+    func testSurfaceBackgroundCallsRequireAttachmentAndReachTheProvider() async throws {
+        let socket = "/tmp/tm-peer-bg-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let provider = BackgroundProvider(serves: true)
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        let session = PeerSession(transport: transport)
+        _ = try await session.handshake()
+        let surfaceID = await provider.surfaceID
+        let hex = surfaceID.map { String(format: "%02x", $0) }.joined()
+        let background = "{\"surface_id\":\"\(hex)\",\"session_id\":\"s1\",\"offset\":42}"
+        let log = "{\"surface_id\":\"\(hex)\",\"output_path\":\"/tmp/claude-1/p/s/tasks/b.output\"}"
+
+        let before = try await session.callTeam(
+            method: "surface.claude_background", paramsJSON: background,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        XCTAssertFalse(before.ok)
+        XCTAssertEqual(before.errorCode, "not_attached")
+        let beforeReads = await provider.backgroundReads
+        XCTAssertTrue(beforeReads.isEmpty)
+
+        _ = try await session.attachSurface(id: surfaceID, mode: .readOnly, cols: 80, rows: 24)
+        let jobs = try await session.callTeam(
+            method: "surface.claude_background", paramsJSON: background,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        XCTAssertTrue(jobs.ok)
+        XCTAssertEqual(jobs.resultJson, #"{"session_id":null}"#)
+        let reads = await provider.backgroundReads
+        XCTAssertEqual(reads.count, 1)
+        XCTAssertEqual(reads.first?.surfaceID, surfaceID)
+        XCTAssertEqual(reads.first?.sessionID, "s1")
+        XCTAssertEqual(reads.first?.offset, 42)
+
+        let tail = try await session.callTeam(
+            method: "surface.background_log", paramsJSON: log,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        XCTAssertTrue(tail.ok)
+        XCTAssertEqual(tail.resultJson, #"{"text":"tick","truncated":false}"#)
+        let logReads = await provider.logReads
+        XCTAssertEqual(logReads, ["/tmp/claude-1/p/s/tasks/b.output"])
+
+        let missingPath = try await session.callTeam(
+            method: "surface.background_log", paramsJSON: "{\"surface_id\":\"\(hex)\"}",
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        XCTAssertFalse(missingPath.ok)
+        XCTAssertEqual(missingPath.errorCode, PeerTeamCall.ErrorCode.invalidParams)
+        try await session.sendGoodbye(reason: "background test done")
+        await transport.close()
+    }
+
     /// Full `team.leader.v1` loopback over a real Unix socket.
     ///
     /// The control plane is injected once into the server and therefore
@@ -2286,6 +2360,42 @@ private actor TranscriptProvider: PeerSurfaceProvider {
     func readSurfaceTranscript(surfaceID: Data, limit: Int) async -> Result<String, PeerTeamCallFailure>? {
         reads.append((surfaceID, limit))
         return .success(#"{"entries":[{"id":"answer-1","kind":"answered","text":"pong"}]}"#)
+    }
+}
+
+private actor BackgroundProvider: PeerSurfaceProvider {
+    let surfaceID = Data(repeating: 0xB7, count: 16)
+    let serves: Bool
+    private(set) var backgroundReads: [(surfaceID: Data, sessionID: String?, offset: UInt64?)] = []
+    private(set) var logReads: [String] = []
+
+    init(serves: Bool) { self.serves = serves }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] {
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = surfaceID
+        surface.attachable = true
+        return [surface]
+    }
+
+    func attach(surfaceID: Data, clientCols: UInt32, clientRows: UInt32, resumeFromSeq: UInt64) async -> PeerSurfaceAttachment? {
+        guard surfaceID == self.surfaceID else { return nil }
+        let pair = AsyncStream<PtyTapChunk>.makeStream()
+        return PeerSurfaceAttachment(byteStream: pair.stream, input: { _ in }, detach: { pair.continuation.finish() })
+    }
+
+    func supportsSurfaceBackground() async -> Bool { serves }
+
+    func readClaudeBackground(
+        surfaceID: Data, sessionID: String?, offset: UInt64?
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        backgroundReads.append((surfaceID, sessionID, offset))
+        return .success(#"{"session_id":null}"#)
+    }
+
+    func readBackgroundLog(surfaceID: Data, outputPath: String) async -> Result<String, PeerTeamCallFailure>? {
+        logReads.append(outputPath)
+        return .success(#"{"text":"tick","truncated":false}"#)
     }
 }
 

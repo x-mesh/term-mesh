@@ -87,7 +87,7 @@ struct ClaudeTranscriptBackgroundTracker {
     private static let markers = ["\"Bash\"", "run_in_background", "backgroundTaskId", "isAsync", "task-notification"]
         .map { Data($0.utf8) }
 
-    private static func mayCarryEvent(_ line: Data) -> Bool {
+    static func mayCarryEvent(_ line: Data) -> Bool {
         markers.contains { line.range(of: $0) != nil }
     }
 
@@ -455,6 +455,132 @@ final class ClaudeTranscriptBackgroundWatcher {
 
     private static func file(for session: ClaudePaneSession) -> JSONLineTail {
         JSONLineTail(path: session.transcriptPath, initialReadLimit: initialReadLimit)
+    }
+}
+
+/// What a viewer gets of a Claude transcript: the lines that may report a
+/// background job, and where to continue. Port of the daemon's
+/// `background_log::read_transcript_events`, so a Mac host answers
+/// `surface.claude_background` in the same shape a Linux host does.
+struct ClaudeTranscriptEventChunk: Equatable {
+    /// Byte offset just past the last line looked at. A line still being
+    /// written is not looked at, so the next read starts at it.
+    let offset: UInt64
+    let lines: [String]
+    /// The file holds more past `offset`: ask again without waiting.
+    let more: Bool
+
+    static let initialBytes: UInt64 = ClaudeTranscriptBackgroundWatcher.initialReadLimit
+    static let readBytes = ClaudeTranscriptBackgroundWatcher.maxReadPerTick
+    /// Kept well under the frame limit, since JSON escaping can grow a line.
+    static let answerBytes = 2 << 20
+
+    /// Read from `from`, or from the tail when `from` is nil or past the end
+    /// (claude rewrote the file). Blocking file I/O. nil: unreadable.
+    static func read(
+        path: String,
+        from: UInt64?,
+        initialBytes: UInt64 = initialBytes,
+        readBytes: Int = readBytes,
+        answerBytes: Int = answerBytes
+    ) -> ClaudeTranscriptEventChunk? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return nil }
+        let start: UInt64
+        let dropFirst: Bool
+        switch from {
+        case .some(let offset) where offset <= size: (start, dropFirst) = (offset, false)
+        case .some: (start, dropFirst) = (0, false)
+        case .none where size > initialBytes: (start, dropFirst) = (size - initialBytes, true)
+        case .none: (start, dropFirst) = (0, false)
+        }
+        guard (try? handle.seek(toOffset: start)) != nil else { return nil }
+        let data = (try? handle.read(upToCount: readBytes)) ?? Data()
+
+        var pos = data.startIndex
+        var foundNewline = false
+        if dropFirst, let newline = data.firstIndex(of: 0x0A) {
+            // The read started inside a line.
+            pos = data.index(after: newline)
+            foundNewline = true
+        }
+        var consumed = pos
+        var lines: [String] = []
+        var answered = 0
+        while let newline = data[pos...].firstIndex(of: 0x0A) {
+            foundNewline = true
+            let line = data[pos..<newline]
+            if ClaudeTranscriptBackgroundTracker.mayCarryEvent(line) {
+                if !lines.isEmpty, answered + line.count > answerBytes { break }
+                answered += line.count
+                lines.append(String(decoding: line, as: UTF8.self))
+            }
+            pos = data.index(after: newline)
+            consumed = pos
+        }
+        // A line longer than a whole read would hold every later read at its
+        // start. Its pieces do not parse as JSON, so the viewer drops them.
+        if !foundNewline, data.count == readBytes {
+            consumed = data.endIndex
+        }
+        let offset = start + UInt64(consumed - data.startIndex)
+        return ClaudeTranscriptEventChunk(offset: offset, lines: lines, more: offset < size)
+    }
+}
+
+/// Answers `surface.claude_background` for this app's own panes, which is
+/// what a Linux host's daemon does for its panes. The session is found the
+/// way the local watcher finds it, never from a path the peer sends.
+final class ClaudeBackgroundHostReader: @unchecked Sendable {
+    static let shared = ClaudeBackgroundHostReader(sessions: {
+        let discovery = ClaudePaneSessionDiscovery()
+        return { discovery.liveSessions() }
+    }())
+
+    /// `ClaudePaneSessionDiscovery` keeps caches, so every call runs here.
+    private let queue = DispatchQueue(label: "term-mesh.claude-background-host", qos: .utility)
+    private let sessions: () -> [ClaudePaneSession]
+
+    init(sessions: @escaping () -> [ClaudePaneSession]) {
+        self.sessions = sessions
+    }
+
+    func answer(surfaceID: UUID, sessionID: String?, offset: UInt64?) async -> Result<String, PeerTeamCallFailure> {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let session = sessions().first { $0.surfaceID == surfaceID }
+                continuation.resume(returning: Self.answer(session: session, sessionID: sessionID, offset: offset))
+            }
+        }
+    }
+
+    /// `{"session_id": null}` when no Claude session is in the surface, else
+    /// the session, its start, and the next transcript chunk.
+    static func answer(session: ClaudePaneSession?, sessionID: String?, offset: UInt64?) -> Result<String, PeerTeamCallFailure> {
+        let object: [String: Any]
+        if let session {
+            let from = sessionID == session.sessionID ? offset : nil
+            guard let chunk = ClaudeTranscriptEventChunk.read(path: session.transcriptPath, from: from) else {
+                return .failure(PeerTeamCallFailure(
+                    code: "session_unavailable", message: "cannot read the session transcript"
+                ))
+            }
+            object = [
+                "session_id": session.sessionID,
+                "started_at": session.startedAt.timeIntervalSince1970,
+                "offset": chunk.offset,
+                "lines": chunk.lines,
+                "more": chunk.more,
+            ]
+        } else {
+            object = ["session_id": NSNull()]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let json = String(data: data, encoding: .utf8) else {
+            return .failure(PeerTeamCallFailure(code: "host_error", message: "the answer was not serializable"))
+        }
+        return .success(json)
     }
 }
 
