@@ -213,6 +213,18 @@ public typealias PeerCloseFn = @Sendable () async -> Void
 /// write stream. Sending input directly through the transport would be faster
 /// but unsafe: it could interleave framed bytes or reorder envelope sequence
 /// numbers relative to resize, heartbeat and RPC traffic.
+/// Seqs of surface calls whose send has not returned. The writer adds a seq
+/// before it writes the frame, so an answer the pump reads mid-send can tell
+/// it belongs to a real call.
+private final class SurfaceCallSeqs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seqs: Set<UInt64> = []
+
+    func insert(_ seq: UInt64) { lock.withLock { _ = seqs.insert(seq) } }
+    func remove(_ seq: UInt64) { lock.withLock { _ = seqs.remove(seq) } }
+    func contains(_ seq: UInt64) -> Bool { lock.withLock { seqs.contains(seq) } }
+}
+
 private actor PeerSessionOutboundWriter {
     private let write: PeerWriteFn
     private var seq: UInt64 = 0
@@ -224,7 +236,10 @@ private actor PeerSessionOutboundWriter {
     /// Returns the seq the envelope went out under: a host answer names it as
     /// `correlation_id`.
     @discardableResult
-    func send(_ unsequenced: Termmesh_Peer_V1_Envelope) async throws -> UInt64 {
+    func send(
+        _ unsequenced: Termmesh_Peer_V1_Envelope,
+        registeringIn inFlight: SurfaceCallSeqs? = nil
+    ) async throws -> UInt64 {
         var envelope = unsequenced
         seq &+= 1
         envelope.seq = seq
@@ -234,7 +249,13 @@ private actor PeerSessionOutboundWriter {
         } catch let error as PeerFramingError {
             throw PeerSessionError.framing(error)
         }
-        try await write(frame)
+        inFlight?.insert(envelope.seq)
+        do {
+            try await write(frame)
+        } catch {
+            inFlight?.remove(envelope.seq)
+            throw error
+        }
         return envelope.seq
     }
 }
@@ -266,9 +287,10 @@ public actor PeerSession {
     /// mirror's shared session) as well as on a pane's own.
     private var surfaceCallWaiters: [UInt64: CheckedContinuation<Termmesh_Peer_V1_TeamCallResponse, Error>] = [:]
     /// Answers that arrived before their caller registered: the caller learns
-    /// its seq only once the send returns, and the pump can read first.
+    /// its seq only once the send returns, and the pump can read first. Only
+    /// answers to a send still in flight are kept, at most one per send.
     private var unclaimedSurfaceAnswers: [UInt64: Termmesh_Peer_V1_TeamCallResponse] = [:]
-    private static let unclaimedSurfaceAnswerLimit = 32
+    private nonisolated let surfaceCallSeqsInFlight = SurfaceCallSeqs()
     private var didCloseTransport = false
     private var directResponseRPCInFlight = false
     private var negotiatedHostCapabilities: PeerCapabilities?
@@ -1104,7 +1126,16 @@ public actor PeerSession {
         request.method = method
         request.paramsJson = paramsJSON
         env.teamCallRequest = request
-        let seq = try await outbound.send(env)
+        let seq: UInt64
+        do {
+            seq = try await outbound.send(env, registeringIn: surfaceCallSeqsInFlight)
+        } catch {
+            // The frame may have reached the host before the write failed, so
+            // its answer can already be here with no caller left to take it.
+            unclaimedSurfaceAnswers = unclaimedSurfaceAnswers.filter { surfaceCallSeqsInFlight.contains($0.key) }
+            throw error
+        }
+        surfaceCallSeqsInFlight.remove(seq)
         if let early = unclaimedSurfaceAnswers.removeValue(forKey: seq) { return early }
         if let inboundTerminalError { throw inboundTerminalError }
         return try await withCheckedThrowingContinuation { continuation in
@@ -1117,6 +1148,8 @@ public actor PeerSession {
         }
     }
 
+    var unclaimedSurfaceAnswerCount: Int { unclaimedSurfaceAnswers.count }
+
     private func failSurfaceCall(seq: UInt64, error: Error) {
         surfaceCallWaiters.removeValue(forKey: seq)?.resume(throwing: error)
     }
@@ -1126,9 +1159,10 @@ public actor PeerSession {
             waiter.resume(returning: response)
             return
         }
-        if unclaimedSurfaceAnswers.count >= Self.unclaimedSurfaceAnswerLimit {
-            unclaimedSurfaceAnswers.removeAll()
-        }
+        // An answer can only be early while its send is still in flight. One
+        // to any other seq answers a call never made or one that gave up;
+        // keeping it would let a host grow this without bound.
+        guard surfaceCallSeqsInFlight.contains(correlationID) else { return }
         unclaimedSurfaceAnswers[correlationID] = response
     }
 
