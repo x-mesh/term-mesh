@@ -1998,6 +1998,7 @@ struct ContentView: View {
             let coordinator = reviewBoardCoordinator ?? ReviewBoardCoordinatorService.shared
             coordinator.startIfNeeded()
             ClaudeTranscriptBackgroundWatcher.shared.startIfNeeded()
+            CodexPaneBackgroundWatcher.shared.startIfNeeded()
             reviewBoardViewModel.setPresented(isReviewBoardShowing)
             reviewBoardViewModel.setSnapshotProvider {
                 coordinator.providerSnapshot()
