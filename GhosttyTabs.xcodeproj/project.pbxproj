@@ -49,10 +49,14 @@
 		A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8180000000000000000000C /* TaskUncommittedCheck.swift */; };
 		A17000000000000000000002 /* ReviewBoardViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000006 /* ReviewBoardViewModel.swift */; };
 		BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000001 /* BackgroundTasksBoard.swift */; };
+		BD1C00000000000000000003 /* ClaudeTranscriptBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */; };
+		BD1C00000000000000000007 /* CodexPaneBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */; };
 		BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000017 /* BackgroundTabStateTests.swift */; };
 		BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000015 /* BackgroundTasksTabView.swift */; };
 		BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000011 /* BackgroundTabState.swift */; };
 		BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */; };
+		BD1C00000000000000000004 /* ClaudeTranscriptBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */; };
+		BD1C00000000000000000008 /* CodexPaneBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */; };
 		A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000007 /* ReviewBoardPanelView.swift */; };
 		A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000008 /* ReviewBoardViewModelTests.swift */; };
 		U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = U1A1000000000002 /* ReviewBoardPresentationTests.swift */; };
@@ -120,7 +124,6 @@
 		WBE00002 /* WorkerBuildEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = WBE00001 /* WorkerBuildEnvironment.swift */; };
 		DDG00002 /* DelegateDiskGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDG00001 /* DelegateDiskGate.swift */; };
 			CVB00931 /* PeerTerminalQueryStripper.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00931 /* PeerTerminalQueryStripper.swift */; };
-			CVB01F17 /* PeerRelayGridFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS01F17 /* PeerRelayGridFit.swift */; };
 			CVB00085 /* PeerRelayWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00085 /* PeerRelayWindowController.swift */; };
 			CVB00086 /* PeerRelayWorkspaceWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00086 /* PeerRelayWorkspaceWindowController.swift */; };
 			CVB00087 /* PeerSSHTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00087 /* PeerSSHTunnel.swift */; };
@@ -406,7 +409,6 @@
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */; };
 			FD000010A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */; };
 			FD000020A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */; };
-			FD0000F0A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */; };
 				FE000000A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */; };
 				PHCBDR0000000000000000A1 /* PeerHostCLIBinDirsReadinessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */; };
 		/* End PBXBuildFile section */
@@ -511,6 +513,10 @@
 			A17000000000000000000006 /* ReviewBoardViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardViewModel.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000001 /* BackgroundTasksBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksBoard.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksBoardTests.swift; sourceTree = "<group>"; };
+			BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptBackgroundTasksTests.swift; sourceTree = "<group>"; };
+			BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPaneBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPaneBackgroundTasksTests.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000017 /* BackgroundTabStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabStateTests.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000015 /* BackgroundTasksTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksTabView.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000011 /* BackgroundTabState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabState.swift; sourceTree = "<group>"; };
@@ -578,7 +584,6 @@
 		WBE00001 /* WorkerBuildEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkerBuildEnvironment.swift; sourceTree = "<group>"; };
 		DDG00001 /* DelegateDiskGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDiskGate.swift; sourceTree = "<group>"; };
 			CVS00931 /* PeerTerminalQueryStripper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTerminalQueryStripper.swift; sourceTree = "<group>"; };
-			CVS01F17 /* PeerRelayGridFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayGridFit.swift; sourceTree = "<group>"; };
 			CVS00085 /* PeerRelayWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayWindowController.swift; sourceTree = "<group>"; };
 			CVS00086 /* PeerRelayWorkspaceWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayWorkspaceWindowController.swift; sourceTree = "<group>"; };
 			CVS00087 /* PeerSSHTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerSSHTunnel.swift; sourceTree = "<group>"; };
@@ -865,7 +870,6 @@
 			FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerDaemonVersionTests.swift; sourceTree = "<group>"; };
 			FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOverrideIsolationTests.swift; sourceTree = "<group>"; };
 			FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTerminalQueryStripperTests.swift; sourceTree = "<group>"; };
-			FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayGridFitTests.swift; sourceTree = "<group>"; };
 			FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostProfileDedupeTests.swift; sourceTree = "<group>"; };
 			PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostCLIBinDirsReadinessTests.swift; sourceTree = "<group>"; };
 		/* End PBXFileReference section */
@@ -1019,6 +1023,8 @@ A1740000000000000000000C /* ProcessRun.swift */,
 A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A17000000000000000000006 /* ReviewBoardViewModel.swift */,
 					BD1B00000000000000000001 /* BackgroundTasksBoard.swift */,
+					BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */,
+					BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */,
 					BD1B00000000000000000015 /* BackgroundTasksTabView.swift */,
 					BD1B00000000000000000011 /* BackgroundTabState.swift */,
 					A17000000000000000000007 /* ReviewBoardPanelView.swift */,
@@ -1065,7 +1071,6 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				WBE00001 /* WorkerBuildEnvironment.swift */,
 				DDG00001 /* DelegateDiskGate.swift */,
 				CVS00931 /* PeerTerminalQueryStripper.swift */,
-				CVS01F17 /* PeerRelayGridFit.swift */,
 				CVS00085 /* PeerRelayWindowController.swift */,
 				CVS00086 /* PeerRelayWorkspaceWindowController.swift */,
 				CVS00087 /* PeerSSHTunnel.swift */,
@@ -1386,7 +1391,6 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				FD000001A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift */,
 				FD000011A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift */,
 				FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */,
-				FD0000F1A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift */,
 				FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */,
 				PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */,
 				A14000000000000000000006 /* ProjectSyncViewModelTests.swift */,
@@ -1404,6 +1408,8 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A17000000000000000000008 /* ReviewBoardViewModelTests.swift */,
 				BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */,
 				TT0FF0000000000000000003 /* TabTearOffPolicyTests.swift */,
+				BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */,
+				BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */,
 				BD1B00000000000000000017 /* BackgroundTabStateTests.swift */,
 				U1A1000000000002 /* ReviewBoardPresentationTests.swift */,
 				A17000000000000000000108 /* RemoteExposureStoreTests.swift */,
@@ -1589,6 +1595,8 @@ A1740000000000000000000B /* ProcessRun.swift in Sources */,
 A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A17000000000000000000002 /* ReviewBoardViewModel.swift in Sources */,
 					BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */,
+					BD1C00000000000000000003 /* ClaudeTranscriptBackgroundTasks.swift in Sources */,
+					BD1C00000000000000000007 /* CodexPaneBackgroundTasks.swift in Sources */,
 					BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */,
 					BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */,
 					A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */,
@@ -1635,7 +1643,6 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				WBE00002 /* WorkerBuildEnvironment.swift in Sources */,
 				DDG00002 /* DelegateDiskGate.swift in Sources */,
 				CVB00931 /* PeerTerminalQueryStripper.swift in Sources */,
-				CVB01F17 /* PeerRelayGridFit.swift in Sources */,
 				CVB00085 /* PeerRelayWindowController.swift in Sources */,
 				CVB00086 /* PeerRelayWorkspaceWindowController.swift in Sources */,
 				CVB00087 /* PeerSSHTunnel.swift in Sources */,
@@ -1929,7 +1936,6 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				FD000000A1B2C3D4E5F60718 /* PeerDaemonVersionTests.swift in Sources */,
 				FD000010A1B2C3D4E5F60718 /* TerminalOverrideIsolationTests.swift in Sources */,
 				FD000020A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift in Sources */,
-				FD0000F0A1B2C3D4E5F60718 /* PeerRelayGridFitTests.swift in Sources */,
 				FE000000A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift in Sources */,
 				PHCBDR0000000000000000A1 /* PeerHostCLIBinDirsReadinessTests.swift in Sources */,
 				A14000000000000000000003 /* ProjectSyncViewModelTests.swift in Sources */,
@@ -1947,6 +1953,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */,
 				BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */,
 				TT0FF0000000000000000004 /* TabTearOffPolicyTests.swift in Sources */,
+				BD1C00000000000000000004 /* ClaudeTranscriptBackgroundTasksTests.swift in Sources */,
+				BD1C00000000000000000008 /* CodexPaneBackgroundTasksTests.swift in Sources */,
 				BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */,
 				U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */,
 				A17000000000000000000104 /* RemoteExposureStoreTests.swift in Sources */,

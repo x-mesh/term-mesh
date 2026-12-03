@@ -162,17 +162,20 @@ _termmesh_install_prompt_command() {
 
 # Ensure Resources/bin is at the front of PATH. Shell init (.bashrc/.bash_profile)
 # may prepend other dirs that push our wrapper behind the system claude binary.
+#
+# TERMMESH_APP_BIN is the app's own answer. GHOSTTY_BIN_DIR is exported only
+# when ghostty finds a `ghostty` executable, which this bundle does not ship.
 _termmesh_fix_path() {
-    if [[ -n "${GHOSTTY_BIN_DIR:-}" ]]; then
-        local bin_dir="${GHOSTTY_BIN_DIR%/MacOS}"
-        bin_dir="${bin_dir}/Resources/bin"
-        if [[ -d "$bin_dir" ]]; then
-            local new_path=":${PATH}:"
-            new_path="${new_path//:${bin_dir}:/:}"
-            new_path="${new_path#:}"
-            new_path="${new_path%:}"
-            PATH="${bin_dir}:${new_path}"
-        fi
+    local bin_dir="${TERMMESH_APP_BIN:-}"
+    if [[ -z "$bin_dir" && -n "${GHOSTTY_BIN_DIR:-}" ]]; then
+        bin_dir="${GHOSTTY_BIN_DIR%/MacOS}/Resources/bin"
+    fi
+    if [[ -n "$bin_dir" && -d "$bin_dir" ]]; then
+        local new_path=":${PATH}:"
+        new_path="${new_path//:${bin_dir}:/:}"
+        new_path="${new_path#:}"
+        new_path="${new_path%:}"
+        PATH="${bin_dir}:${new_path}"
     fi
 }
 _termmesh_fix_path

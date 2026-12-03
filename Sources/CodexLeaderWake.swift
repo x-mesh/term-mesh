@@ -498,7 +498,7 @@ enum CodexLeaderThreadLocator {
         return ProcessImage(executable: executable, arguments: arguments, environment: environment)
     }
 
-    private static func codexPids() -> [pid_t] {
+    static func codexPids() -> [pid_t] {
         let capacity = proc_listallpids(nil, 0)
         guard capacity > 0 else { return [] }
         // Headroom for processes started between the two calls.
@@ -525,7 +525,7 @@ enum CodexLeaderThreadLocator {
         return path.isEmpty ? nil : path
     }
 
-    private static func processImage(pid: pid_t) -> ProcessImage? {
+    static func processImage(pid: pid_t) -> ProcessImage? {
         var argmax: Int32 = 0
         var argmaxSize = MemoryLayout<Int32>.size
         var argmaxMib: [Int32] = [CTL_KERN, KERN_ARGMAX]
@@ -537,7 +537,7 @@ enum CodexLeaderThreadLocator {
         return parseProcArgs(Array(buffer.prefix(size)))
     }
 
-    private static func openVnodePaths(pid: pid_t) -> [String] {
+    static func openVnodePaths(pid: pid_t) -> [String] {
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard bytes > 0 else { return [] }
         let stride = MemoryLayout<proc_fdinfo>.stride

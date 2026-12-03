@@ -2422,24 +2422,6 @@ final class PeerRelaySession {
     // Ghostty treats `command` as a shell command rather than argv.
     var relayLaunchCommand: String { Self.shellQuote(relayBinaryPath) }
 
-    /// Hand a changed host PTY grid to this session's pane before the bytes
-    /// drawn for it are delivered, so the pane's font is fitted first.
-    /// `relaySocket` is empty for callback (agent) delivery, which has no pane.
-    fileprivate static func noteHostGrid(
-        cols: UInt32,
-        rows: UInt32,
-        last: inout PeerRelayGridFit.Grid?,
-        relaySocket: String
-    ) async {
-        guard !relaySocket.isEmpty, cols > 0, rows > 0 else { return }
-        let grid = PeerRelayGridFit.Grid(cols: cols, rows: rows)
-        guard grid != last else { return }
-        last = grid
-        await MainActor.run {
-            PeerRelayGridFitRegistry.hostGridChanged(relaySocket: relaySocket, cols: cols, rows: rows)
-        }
-    }
-
     /// Environment for the relay helper. Single source for all three spawn
     /// sites (pane, relay window, workspace-relay window), which previously
     /// each inlined the same two keys — so a third key had to be remembered
@@ -3452,8 +3434,6 @@ final class PeerRelaySession {
         // Callback delivery never allocates a socket path (empty string).
         if !relaySockPath.isEmpty {
             try? FileManager.default.removeItem(atPath: relaySockPath)
-            let path = relaySockPath
-            Task { @MainActor in PeerRelayGridFitRegistry.sessionEnded(relaySocket: path) }
         }
     }
 
@@ -3926,7 +3906,6 @@ final class PeerRelaySession {
         let telemetryStore = self.relayTelemetry
         let hostLabel = self.hostKey?.description ?? self.hostDisplayName
         let surfaceLabel = self.surfaceID.base64EncodedString().prefix(12)
-        let gridRelaySocket = self.relaySockPath
 
         pumpTask = Task.detached(priority: .userInitiated) {
             // Host → relay: deliver PtyData frames to the relay socket.
@@ -3947,13 +3926,8 @@ final class PeerRelaySession {
                     var expectedByteSeq: UInt64?
                     var gapBytesTotal: UInt64 = 0
                     var gapCount = 0
-                    var lastHostGrid: PeerRelayGridFit.Grid?
                     for await chunk in ptyStream {
                         if Task.isCancelled { break }
-                        await Self.noteHostGrid(
-                            cols: chunk.ptyCols, rows: chunk.ptyRows,
-                            last: &lastHostGrid, relaySocket: gridRelaySocket
-                        )
                         // Timestamp before gap bookkeeping and recovery scheduling so
                         // the metric covers this pump's whole receive-to-feed path.
                         let receivedAtNs = PeerFederationSettings.outputPathTelemetryEnabled
@@ -4016,7 +3990,6 @@ final class PeerRelaySession {
                 // transport loss invokes onDisconnect so Workspace can recover
                 // the still-live daemon session in a fresh pane.
                 var notifyDisconnect = true
-                var lastHostGrid: PeerRelayGridFit.Grid?
                 // nil until the first PtyData establishes the baseline — without
                 // this the initial frame (whose byte_seq may be the attach's
                 // non-zero initial_seq) reads as a spurious gap vs 0.
@@ -4139,11 +4112,7 @@ final class PeerRelaySession {
                     // (never expected on a single-attach owned session, but the
                     // guard makes a shared session's stray frame a drop, not a
                     // mis-echo to the wrong pane's relay) falls to `default`.
-                    case .ptyData(let sid, let byteSeq, let data, let ptyCols, let ptyRows) where sid == mySurfaceID:
-                        await Self.noteHostGrid(
-                            cols: ptyCols, rows: ptyRows,
-                            last: &lastHostGrid, relaySocket: gridRelaySocket
-                        )
+                    case .ptyData(let sid, let byteSeq, let data, _, _) where sid == mySurfaceID:
                         // Take the optional timestamp before any gap or resume
                         // bookkeeping. Disabled diagnostics take no timestamp.
                         let receivedAtNs = PeerFederationSettings.outputPathTelemetryEnabled
@@ -4270,13 +4239,7 @@ final class PeerRelaySession {
                         }
                         endReason = "host-error code=\(code) message=\(message)"
                         break pumpLoop
-                    case .gridSnapshot(let sid, let hostByteSeq, _, let ansi, let snapCols, let snapRows) where sid == mySurfaceID:
-                        // The snapshot is drawn for the host grid too, and
-                        // nothing redraws it on its own.
-                        await Self.noteHostGrid(
-                            cols: snapCols, rows: snapRows,
-                            last: &lastHostGrid, relaySocket: gridRelaySocket
-                        )
+                    case .gridSnapshot(let sid, let hostByteSeq, _, let ansi, _, _) where sid == mySurfaceID:
                         guard let writer else {
                             // Callback (agent) delivery: the wire contract says
                             // an agent surface never emits GridSnapshot, and
@@ -4429,11 +4392,6 @@ final class PeerRelaySession {
                     minIntervalNanos: RelayStallLogGate.defaultMinIntervalNanos
                 )
                 var inputSendFailures: UInt64 = 0
-                // The last size sent for this pane. A font shrink that fits
-                // the host grid (PeerRelayGridFit) resizes the helper's PTY
-                // too; it maps back to the same natural grid and is dropped,
-                // so this viewer never asks for a grid it only displays.
-                var lastSubmittedGrid: PeerRelayGridFit.Grid?
                 do {
                     for try await frame in reader.frames() {
                         if frame.type == kTypeKeyInput {
@@ -4538,17 +4496,7 @@ final class PeerRelaySession {
                             let rows = UInt32(UInt16(littleEndian: frame.payload.withUnsafeBytes {
                                 $0.loadUnaligned(fromByteOffset: 2, as: UInt16.self)
                             }))
-                            let natural = gridRelaySocket.isEmpty
-                                ? PeerRelayGridFit.Grid(cols: cols, rows: rows)
-                                : await MainActor.run {
-                                    PeerRelayGridFitRegistry.naturalGrid(
-                                        relaySocket: gridRelaySocket, cols: cols, rows: rows
-                                    )
-                                }
-                            if natural != lastSubmittedGrid {
-                                lastSubmittedGrid = natural
-                                await resizeCoalescer.submit(cols: natural.cols, rows: natural.rows)
-                            }
+                            await resizeCoalescer.submit(cols: cols, rows: rows)
                         case kTypeStall where frame.payload.count >= 16:
                             // The helper rate-limits its reports to one per
                             // 5s, but that throttle runs in a process this
