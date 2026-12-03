@@ -307,7 +307,137 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         defaults.set("sparkle", forKey: PaneCursorJumpSettings.styleKey)
         XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .off)
         // UserDefaults stores the raw value; renaming a case must not reset a choice.
-        XCTAssertEqual(PaneCursorJumpStyle.allCases.map(\.rawValue), ["off", "trail", "lightning", "light", "rainbow"])
+        XCTAssertEqual(
+            PaneCursorJumpStyle.allCases.map(\.rawValue),
+            ["off", "trail", "lightning", "light", "rainbow", "comet", "elastic", "sparks", "cardEdge", "cardRelay"]
+        )
+    }
+
+    func test_paneCursorJumpCometArcsLeftOfTravelAndEndsOnBothCursors() {
+        let start = CGPoint(x: 0, y: 0)
+        let end = CGPoint(x: 400, y: 0)
+        let arc = PaneCursorJumpGeometry.cometArc(from: start, to: end)
+        XCTAssertEqual(arc.first, start)
+        XCTAssertEqual(arc.last, end)
+        // AppKit's y grows upward, so a jump to the right arcs up.
+        let control = PaneCursorJumpGeometry.cometControlPoint(from: start, to: end)
+        XCTAssertEqual(control.y, 400 * PaneCursorJumpGeometry.Comet.bend, accuracy: 0.001)
+        XCTAssertEqual(PaneCursorJumpGeometry.cometControlPoint(from: end, to: start).y, -control.y, accuracy: 0.001)
+        // Long jumps stop bending more.
+        XCTAssertEqual(
+            PaneCursorJumpGeometry.cometControlPoint(from: start, to: CGPoint(x: 4000, y: 0)).y,
+            PaneCursorJumpGeometry.Comet.maxBend,
+            accuracy: 0.001
+        )
+        let mid = PaneCursorJumpGeometry.point(along: [start, end], fraction: 0.25)
+        XCTAssertEqual(mid.x, 100, accuracy: 0.001)
+    }
+
+    func test_paneCursorJumpCometTailFollowsTheHeadThenDrains() {
+        typealias Comet = PaneCursorJumpGeometry.Comet
+        let length: CGFloat = 0.38
+        XCTAssertEqual(PaneCursorJumpGeometry.cometStroke(time: 0, length: length).end, 0, accuracy: 0.0001)
+        let landed = PaneCursorJumpGeometry.cometStroke(time: Comet.duration, length: length)
+        XCTAssertEqual(landed.end, 1, accuracy: 0.0001)
+        XCTAssertEqual(landed.start, 1 - length, accuracy: 0.0001)
+        let drained = PaneCursorJumpGeometry.cometStroke(time: Comet.duration + Comet.tailDrain, length: length)
+        XCTAssertEqual(drained.start, 1, accuracy: 0.0001)
+        for step in 0...40 {
+            let stroke = PaneCursorJumpGeometry.cometStroke(time: Double(step) / 40 * 0.5, length: length)
+            XCTAssertLessThanOrEqual(stroke.start, stroke.end)
+            XCTAssertLessThanOrEqual(stroke.end - stroke.start, length + 0.0001)
+        }
+    }
+
+    func test_paneCursorJumpElasticLeadsWithItsFrontAndSettlesOnTheCell() {
+        let from = CGRect(x: 0, y: 0, width: 8, height: 16)
+        let to = CGRect(x: 400, y: -200, width: 8, height: 16)
+        let begin = PaneCursorJumpGeometry.elasticEnds(from: from, to: to, progress: 0)
+        XCTAssertEqual(begin.head, from)
+        XCTAssertEqual(begin.tail, from)
+        let middle = PaneCursorJumpGeometry.elasticEnds(from: from, to: to, progress: 0.4)
+        XCTAssertGreaterThan(middle.head.minX, middle.tail.minX)
+        let end = PaneCursorJumpGeometry.elasticEnds(from: from, to: to, progress: 1)
+        XCTAssertEqual(end.head, to)
+        XCTAssertEqual(end.tail, to)
+        XCTAssertEqual(PaneCursorJumpGeometry.elasticSettleRect(to, progress: 0), to)
+        XCTAssertEqual(PaneCursorJumpGeometry.elasticSettleRect(to, progress: 1), to)
+        let bulge = PaneCursorJumpGeometry.elasticSettleRect(to, progress: 0.3)
+        XCTAssertGreaterThan(bulge.width, to.width)
+        XCTAssertEqual(bulge.midX, to.midX, accuracy: 0.001)
+        XCTAssertEqual(bulge.width * bulge.height, to.width * to.height * sqrt(bulge.width / to.width), accuracy: 0.01)
+    }
+
+    func test_paneCursorJumpSparksLandingWaitsForTheLastSpark() {
+        let landing = PaneCursorJumpGeometry.landingTime(.sparks)
+        for seed: UInt64 in [0, 3, 4, 99, .max] {
+            for spark in PaneCursorJumpGeometry.sparks(seed: seed) {
+                XCTAssertLessThanOrEqual(spark.delay + spark.duration, landing + 0.000_001)
+            }
+        }
+    }
+
+    func test_paneCursorJumpSparksAreSeededAndLandOnTheCursor() {
+        let sparks = PaneCursorJumpGeometry.sparks(seed: 3)
+        XCTAssertEqual(sparks.count, PaneCursorJumpGeometry.Sparks.count)
+        XCTAssertEqual(sparks, PaneCursorJumpGeometry.sparks(seed: 3))
+        XCTAssertNotEqual(sparks, PaneCursorJumpGeometry.sparks(seed: 4))
+        let start = CGPoint(x: 10, y: 20)
+        let end = CGPoint(x: 300, y: 220)
+        for spark in sparks {
+            let first = PaneCursorJumpGeometry.sparkPosition(spark, from: start, to: end, progress: 0)
+            let last = PaneCursorJumpGeometry.sparkPosition(spark, from: start, to: end, progress: 1)
+            XCTAssertEqual(first.x, start.x, accuracy: 0.001)
+            XCTAssertEqual(first.y, start.y, accuracy: 0.001)
+            XCTAssertEqual(last.x, end.x, accuracy: 0.001)
+            XCTAssertEqual(last.y, end.y, accuracy: 0.001)
+        }
+        XCTAssertTrue(sparks.contains { $0.amplitude > 0 } && sparks.contains { $0.amplitude < 0 })
+    }
+
+    func test_paneCursorJumpCardRelayRunsRoundTheOldCardAndCrossesWhereTheyFace() {
+        let gap: CGFloat = 6
+        let source = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let destination = CGRect(x: 400 + gap, y: 0, width: 300, height: 300)
+        let (first, second) = PaneCursorJumpGeometry.cardRelayRoutes(from: source, to: destination, cornerRadius: 10)
+        // Both start on the old card's far (left) side.
+        XCTAssertEqual(first.first, second.first)
+        XCTAssertEqual(first.first?.x ?? 0, source.minX + 0.5, accuracy: 1)
+        // Both end on the new card's far (right) side, at the same point.
+        XCTAssertEqual(first.last?.x ?? 0, destination.maxX - 0.5, accuracy: 1)
+        XCTAssertEqual(second.last?.x ?? 0, destination.maxX - 0.5, accuracy: 1)
+        for route in [first, second] {
+            // Each crosses the gap once, between the facing edges.
+            let crossings = zip(route, route.dropFirst()).filter { ($0.x < 400) != ($1.x < 400) }
+            XCTAssertEqual(crossings.count, 1, "\(route)")
+            XCTAssertTrue(crossings.allSatisfy { abs($0.0.x - $0.1.x) <= gap + 1 })
+        }
+        // Each keeps its screen direction: the one rising on the old card's
+        // right edge keeps rising on the new card's left edge.
+        for route in [first, second] {
+            guard let cross = route.indices.dropLast().first(where: { (route[$0].x < 400) != (route[$0 + 1].x < 400) }) else { continue }
+            let before = route[cross].y - route[cross - 1].y
+            let after = route[cross + 2].y - route[cross + 1].y
+            XCTAssertGreaterThan(before * after, 0, "\(route[cross - 1]) \(route[cross]) \(route[cross + 1]) \(route[cross + 2])")
+        }
+        XCTAssertEqual(PaneCursorJumpGeometry.playableStyle(.cardRelay, hasSourceCard: false, hasCard: true), .cardEdge)
+        XCTAssertEqual(PaneCursorJumpGeometry.playableStyle(.cardRelay, hasSourceCard: true, hasCard: false), .trail)
+        XCTAssertEqual(PaneCursorJumpGeometry.playableStyle(.cardRelay, hasSourceCard: true, hasCard: true), .cardRelay)
+    }
+
+    func test_paneCursorJumpCardEdgeStartsFacingTheOldCursorAndMeetsOpposite() {
+        let card = CGRect(x: 500, y: 0, width: 400, height: 300)
+        let source = CGPoint(x: 100, y: 150)
+        let (forward, backward) = PaneCursorJumpGeometry.cardEdgeHalves(card: card, cornerRadius: 10, toward: source)
+        XCTAssertEqual(forward.first, backward.first)
+        XCTAssertEqual(forward.last, backward.last)
+        // The light starts on the left edge, the one facing the old cursor,
+        // and the halves meet on the right edge.
+        XCTAssertEqual(forward.first?.x ?? 0, card.minX + 0.5, accuracy: 0.001)
+        XCTAssertEqual(forward.last?.x ?? 0, card.maxX - 0.5, accuracy: 1)
+        let outline = PaneCursorJumpGeometry.cardOutline(card, cornerRadius: 10)
+        XCTAssertEqual(forward.count + backward.count, outline.count + 2)
+        XCTAssertTrue(outline.allSatisfy { card.insetBy(dx: -0.01, dy: -0.01).contains($0) })
     }
 
     func test_paneCursorJumpLightningKeepsItsEndsAndStaysNearTheLine() {

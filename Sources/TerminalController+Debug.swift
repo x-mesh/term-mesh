@@ -3458,6 +3458,7 @@ extension TerminalController {
 	            // Socket-driven shortcut simulation should reuse the exact same matching logic as the
 	            // app-level shortcut monitor (so tests are hermetic), while still falling back to the
 	            // normal responder chain for plain typing.
+	            PaneCursorJumpDebug.lastSimulatedInput = CACurrentMediaTime()
 	            if let delegate = AppDelegate.shared, delegate.debugHandleCustomShortcut(event: keyDownEvent) {
 	                result = "OK"
 	                return

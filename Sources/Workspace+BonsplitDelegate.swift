@@ -171,7 +171,7 @@ extension Workspace: BonsplitDelegate {
         guard style != .off,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let fromPanelId, fromPanelId != toPanelId else { return }
-        guard shouldTreatCurrentEventAsExplicitFocusIntent() else {
+        guard shouldTreatCurrentEventAsExplicitFocusIntent() || Self.isSimulatedPaneJumpInput else {
             #if DEBUG
             dlog("pane.cursorJump skip=notUserInput event=\(String(describing: NSApp.currentEvent?.type.rawValue))")
             #endif
@@ -211,10 +211,27 @@ extension Workspace: BonsplitDelegate {
                 in: window,
                 from: from,
                 to: to,
+                sourceCard: Self.paneCardRectInWindow(source),
+                card: Self.paneCardRectInWindow(target),
                 color: Self.paneCursorJumpColor(),
                 arrival: PaneCursorJumpArrival.current()
             )
         }
+    }
+
+    private static var isSimulatedPaneJumpInput: Bool {
+        #if DEBUG
+        PaneCursorJumpDebug.isSimulatedInputRecent
+        #else
+        false
+        #endif
+    }
+
+    /// The whole card around a terminal, tab bar included. Only surfaces in
+    /// the window portal sit in a card.
+    private static func paneCardRectInWindow(_ surface: GhosttySurfaceScrollView) -> CGRect? {
+        guard let host = surface.superview as? WindowTerminalHostView else { return nil }
+        return host.convert(CardRingGeometry.cardFrame(forSurfaceFrame: surface.frame), to: nil)
     }
 
     /// Ghostty draws the cursor in the cell's foreground color unless one is
