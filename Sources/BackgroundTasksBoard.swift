@@ -112,10 +112,9 @@ enum BackgroundTaskLogTail {
 
     /// Read the log on the host the agent runs on, through the pane's own
     /// relay session: the host serves it only to a connection attached to
-    /// the agent's surface. nil means the read did not happen this time
-    /// (another call held the session), so the view keeps what it shows.
+    /// the agent's surface.
     @MainActor
-    static func readRemote(path: String, panelID: UUID) async -> Result? {
+    static func readRemote(path: String, panelID: UUID) async -> Result {
         guard let relay = remoteRelay(panelID: panelID) else {
             return .unavailable(reason: "the pane is no longer connected to the host")
         }
@@ -125,7 +124,6 @@ enum BackgroundTaskLogTail {
             }
             return decodeRemote(json) ?? .unavailable(reason: "the host answered with something unreadable")
         } catch let failure as PeerSurfaceTranscriptFailure {
-            if failure.code == "busy" { return nil }
             return .unavailable(reason: failure.message.isEmpty ? failure.code : failure.message)
         } catch PeerSessionError.capabilityNotNegotiated {
             return .unavailable(reason: "the host's term-mesh cannot share this log")
@@ -142,12 +140,15 @@ enum BackgroundTaskLogTail {
         return .text(text, truncated: truncated)
     }
 
+    /// An agent pane keeps its relay in the workspace; a terminal pane in
+    /// the panel.
     @MainActor
     private static func remoteRelay(panelID: UUID) -> PeerRelaySession? {
         guard let located = AppDelegate.shared?.locateSurface(surfaceId: panelID),
               let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId })
         else { return nil }
         return workspace.remoteAgentPaneSessions[panelID]?.relaySession
+            ?? (workspace.panels[panelID] as? TerminalPanel)?.peerPaneSession?.relaySession
     }
 
     /// claude writes a backgrounded shell's output to

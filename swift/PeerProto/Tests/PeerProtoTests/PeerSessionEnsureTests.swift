@@ -112,6 +112,74 @@ private actor SilentTerminateHost {
     }
 }
 
+/// Answers `surface.*` calls the way the daemon does: `correlation_id` is
+/// the request's seq. Sends a PtyData first and answers in reverse order.
+private actor SurfaceCallMockHost {
+    private let transport: MockTransport
+    private let answers: Bool
+    private var pendingInbound = Data()
+    private var seq: UInt64 = 0
+
+    init(transport: MockTransport, answers: Bool = true) {
+        self.transport = transport
+        self.answers = answers
+    }
+
+    func run(calls: Int) async throws {
+        _ = try await readFrame()
+        var hello = Termmesh_Peer_V1_Hello()
+        hello.protocolVersion = "1.0.0"
+        hello.peerID = Data(repeating: 0x51, count: 16)
+        hello.capabilities = [PeerCapability.surfaceBackgroundV1]
+        try await send { $0.hello = hello }
+        var challenge = Termmesh_Peer_V1_AuthChallenge()
+        challenge.nonce = Data(repeating: 0x52, count: 32)
+        challenge.supportedMethods = ["ssh-passthrough"]
+        try await send { $0.authChallenge = challenge }
+        _ = try await readFrame()
+        var auth = Termmesh_Peer_V1_AuthResult()
+        auth.accepted = true
+        auth.sessionID = Data(repeating: 0x53, count: 16)
+        try await send { $0.authResult = auth }
+
+        var requests: [Termmesh_Peer_V1_Envelope] = []
+        while requests.count < calls {
+            let envelope = try await readFrame()
+            if case .teamCallRequest = envelope.payload { requests.append(envelope) }
+        }
+        var pty = Termmesh_Peer_V1_PtyData()
+        pty.surfaceID = Data(repeating: 0x54, count: 16)
+        pty.byteSeq = 1
+        pty.payload = Data("x".utf8)
+        try await send { $0.ptyData = pty }
+        guard answers else { return }
+        for request in requests.reversed() {
+            var response = Termmesh_Peer_V1_TeamCallResponse()
+            response.ok = true
+            response.resultJson = request.teamCallRequest.paramsJson
+            try await send {
+                $0.correlationID = request.seq
+                $0.teamCallResponse = response
+            }
+        }
+    }
+
+    private func readFrame() async throws -> Termmesh_Peer_V1_Envelope {
+        while true {
+            if let envelope = try decodeFrame(from: &pendingInbound) { return envelope }
+            pendingInbound.append(await transport.serverRead())
+        }
+    }
+
+    private func send(_ configure: (inout Termmesh_Peer_V1_Envelope) -> Void) async throws {
+        seq &+= 1
+        var envelope = Termmesh_Peer_V1_Envelope()
+        envelope.seq = seq
+        configure(&envelope)
+        await transport.serverWrite(try encodeFrame(envelope))
+    }
+}
+
 private actor CloseCounter {
     private(set) var value = 0
     func increment() { value += 1 }
@@ -550,6 +618,58 @@ final class PeerSessionEnsureTests: XCTestCase {
             return XCTFail("expected the GridSnapshot")
         }
         XCTAssertEqual([snapCols, snapRows], [120, 40])
+    }
+
+    /// A mirror's loop reads the shared session; a pane's surface call on it
+    /// still gets its own answer, matched by seq, and the loop sees no answer.
+    func testSurfaceCallsAreAnsweredBesideAnotherReader() async throws {
+        let transport = MockTransport()
+        let host = SurfaceCallMockHost(transport: transport)
+        let hostTask = Task { try await host.run(calls: 2) }
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) },
+            close: { await transport.closeClientRead() }
+        )
+        _ = try await session.handshake()
+        let mirrorLoop = Task { try await session.receiveNextMessage() }
+
+        async let first = session.surfaceCall(
+            method: "surface.claude_background", paramsJSON: #"{"n":1}"#,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        async let second = session.surfaceCall(
+            method: "surface.claude_background", paramsJSON: #"{"n":2}"#,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        let answers = try await [first.resultJson, second.resultJson]
+        XCTAssertEqual(answers, [#"{"n":1}"#, #"{"n":2}"#])
+        guard case .ptyData = try await mirrorLoop.value else {
+            return XCTFail("the other reader gets the PtyData, not an answer")
+        }
+        try await hostTask.value
+    }
+
+    func testSurfaceCallTimesOutWhenTheHostDoesNotAnswer() async throws {
+        let transport = MockTransport()
+        let host = SurfaceCallMockHost(transport: transport, answers: false)
+        let hostTask = Task { try await host.run(calls: 1) }
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) },
+            close: { await transport.closeClientRead() }
+        )
+        _ = try await session.handshake()
+        do {
+            _ = try await session.surfaceCall(
+                method: "surface.claude_background", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 0.2
+            )
+            XCTFail("an unanswered call must time out")
+        } catch PeerSessionError.rpcTimedOut(let operation) {
+            XCTAssertEqual(operation, "surface.claude_background")
+        }
+        try await hostTask.value
     }
 
     func testDemuxDeliversThePtyGridWithTheChunk() async {

@@ -7,6 +7,10 @@
 //! the path but not the file, which lives here. The path comes from the peer,
 //! so nothing outside claude's task directory is opened. This mirrors the
 //! app's local reader, `BackgroundTaskLogTail.read`.
+//!
+//! The list of jobs comes from the same session's transcript, which also
+//! lives here: `read_transcript_events` sends the lines that report jobs, and
+//! the app folds them as it folds a local transcript.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -66,6 +70,129 @@ pub fn read(path: &str, root: &Path, max_bytes: u64) -> Result<LogTail, String> 
         _ => return Err(OUTSIDE.into()),
     }
     tail(file, meta.len(), max_bytes).map_err(|_| "cannot read the output file".to_string())
+}
+
+/// What a viewer gets of a Claude transcript: the lines that may report a
+/// background job, and where to continue.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TranscriptChunk {
+    /// Byte offset just past the last line looked at. A line still being
+    /// written is not looked at, so the next read starts at it.
+    pub offset: u64,
+    pub lines: Vec<String>,
+    /// The file holds more past `offset`: ask again without waiting.
+    pub more: bool,
+}
+
+/// A resumed session can bring a long transcript; its newest part holds any
+/// job still running. The app's local watcher reads the same amount.
+pub const TRANSCRIPT_INITIAL_BYTES: u64 = 16 << 20;
+pub const TRANSCRIPT_READ_BYTES: u64 = 4 << 20;
+/// Kept well under the frame limit, since JSON escaping can grow a line.
+pub const TRANSCRIPT_ANSWER_BYTES: usize = 2 << 20;
+
+/// The app's `ClaudeTranscriptBackgroundTracker` reads only lines holding one
+/// of these; the rest of a transcript (replies, tool output) stays here.
+const EVENT_MARKERS: [&[u8]; 5] = [
+    b"\"Bash\"",
+    b"run_in_background",
+    b"backgroundTaskId",
+    b"isAsync",
+    b"task-notification",
+];
+
+/// Read the transcript from `from`, or from its tail when `from` is `None`
+/// or past the end (claude rewrote the file). Blocking file I/O.
+pub fn read_transcript_events(
+    path: &Path,
+    from: Option<u64>,
+    initial_bytes: u64,
+    read_bytes: u64,
+    answer_bytes: usize,
+) -> std::io::Result<TranscriptChunk> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let (start, drop_first) = match from {
+        Some(offset) if offset <= size => (offset, false),
+        Some(_) => (0, false),
+        None if size > initial_bytes => (size - initial_bytes, true),
+        None => (0, false),
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    (&mut file).take(read_bytes).read_to_end(&mut data)?;
+
+    let mut pos = 0;
+    let mut found_newline = false;
+    if drop_first {
+        // The read started inside a line.
+        if let Some(newline) = data.iter().position(|b| *b == b'\n') {
+            pos = newline + 1;
+            found_newline = true;
+        }
+    }
+    let mut consumed = pos;
+    let mut lines = Vec::new();
+    let mut answered = 0;
+    while let Some(length) = data[pos..].iter().position(|b| *b == b'\n') {
+        found_newline = true;
+        let line = &data[pos..pos + length];
+        if EVENT_MARKERS.iter().any(|marker| contains(line, marker)) {
+            if !lines.is_empty() && answered + line.len() > answer_bytes {
+                break;
+            }
+            answered += line.len();
+            lines.push(String::from_utf8_lossy(line).into_owned());
+        }
+        pos += length + 1;
+        consumed = pos;
+    }
+    // A line longer than a whole read would hold every later read at its
+    // start. Its pieces do not parse as JSON, so the app drops them.
+    if !found_newline && data.len() as u64 == read_bytes {
+        consumed = data.len();
+    }
+    let offset = start + consumed as u64;
+    Ok(TranscriptChunk {
+        offset,
+        lines,
+        more: offset < size,
+    })
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// Where claude keeps the transcript of `session_id`, started in `cwd`.
+/// claude names the project directory after the cwd with every character
+/// other than a letter or digit turned into `-`; when that guess misses, the
+/// session id alone is unique across project directories. `None` until
+/// claude writes the file.
+pub fn claude_transcript_path(projects: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
+    if session_id.is_empty()
+        || !session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let file_name = format!("{session_id}.jsonl");
+    let encoded: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let guess = projects.join(encoded).join(&file_name);
+    if guess.is_file() {
+        return Some(guess);
+    }
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&file_name))
+        .find(|path| path.is_file())
 }
 
 fn is_inside(path: &Path, root: &Path) -> bool {
@@ -264,6 +391,110 @@ mod tests {
         assert_eq!(
             read(&path, root.path(), MAX_BYTES),
             Err("the output path is not a regular file".into())
+        );
+    }
+
+    fn transcript(contents: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, contents).expect("write");
+        (dir, path)
+    }
+
+    #[test]
+    fn only_lines_that_may_report_a_job_are_sent() {
+        let body = b"{\"type\":\"assistant\",\"text\":\"hi\"}\n\
+{\"name\":\"Bash\",\"input\":{}}\n\
+{\"toolUseResult\":{\"backgroundTaskId\":\"b1\"}}\n\
+{\"partial\":\"Bash";
+        let (_dir, path) = transcript(body);
+        let chunk = read_transcript_events(&path, None, 1 << 20, 1 << 20, 1 << 20).unwrap();
+        assert_eq!(
+            chunk.lines,
+            vec![
+                "{\"name\":\"Bash\",\"input\":{}}".to_string(),
+                "{\"toolUseResult\":{\"backgroundTaskId\":\"b1\"}}".to_string(),
+            ]
+        );
+        // The line still being written is left for the next read.
+        let partial = body.len() - b"{\"partial\":\"Bash".len();
+        assert_eq!(chunk.offset, partial as u64);
+        assert!(chunk.more);
+        let again =
+            read_transcript_events(&path, Some(chunk.offset), 1 << 20, 1 << 20, 1 << 20).unwrap();
+        assert_eq!(again.offset, chunk.offset);
+        assert!(again.lines.is_empty());
+    }
+
+    #[test]
+    fn the_first_read_of_a_long_transcript_starts_at_a_line_inside_its_tail() {
+        let (_dir, path) = transcript(b"{\"isAsync\":1}\n{\"isAsync\":2}\n{\"isAsync\":3}\n");
+        let chunk = read_transcript_events(&path, None, 20, 1 << 20, 1 << 20).unwrap();
+        assert_eq!(chunk.lines, vec!["{\"isAsync\":3}".to_string()]);
+        assert_eq!(chunk.offset, 42);
+        assert!(!chunk.more);
+    }
+
+    #[test]
+    fn an_offset_past_the_end_reads_a_rewritten_file_from_its_start() {
+        let (_dir, path) = transcript(b"{\"isAsync\":1}\n");
+        let chunk = read_transcript_events(&path, Some(999), 1 << 20, 1 << 20, 1 << 20).unwrap();
+        assert_eq!(chunk.lines, vec!["{\"isAsync\":1}".to_string()]);
+        assert_eq!(chunk.offset, 14);
+    }
+
+    #[test]
+    fn a_full_answer_stops_before_the_line_that_does_not_fit() {
+        let (_dir, path) = transcript(b"{\"isAsync\":1}\n{\"isAsync\":2}\n");
+        let chunk = read_transcript_events(&path, Some(0), 1 << 20, 1 << 20, 15).unwrap();
+        assert_eq!(chunk.lines, vec!["{\"isAsync\":1}".to_string()]);
+        assert_eq!(chunk.offset, 14);
+        assert!(chunk.more);
+    }
+
+    #[test]
+    fn a_line_longer_than_a_read_is_stepped_over() {
+        let mut body = vec![b'x'; 64];
+        body.extend_from_slice(b"\n{\"isAsync\":1}\n");
+        let (_dir, path) = transcript(&body);
+        let first = read_transcript_events(&path, Some(0), 1 << 20, 32, 1 << 20).unwrap();
+        assert_eq!(first.offset, 32);
+        assert!(first.lines.is_empty());
+        let mut offset = first.offset;
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            let chunk = read_transcript_events(&path, Some(offset), 1 << 20, 32, 1 << 20).unwrap();
+            offset = chunk.offset;
+            lines.extend(chunk.lines);
+        }
+        assert_eq!(lines, vec!["{\"isAsync\":1}".to_string()]);
+        assert_eq!(offset, body.len() as u64);
+    }
+
+    #[test]
+    fn a_transcript_is_found_by_its_cwd_or_by_its_session_id() {
+        let projects = tempfile::tempdir().expect("tempdir");
+        let by_cwd = projects.path().join("-app-my-repo");
+        std::fs::create_dir_all(&by_cwd).unwrap();
+        std::fs::write(by_cwd.join("s1.jsonl"), b"").unwrap();
+        assert_eq!(
+            claude_transcript_path(projects.path(), "/app/my.repo", "s1"),
+            Some(by_cwd.join("s1.jsonl"))
+        );
+        let elsewhere = projects.path().join("-somewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("s2.jsonl"), b"").unwrap();
+        assert_eq!(
+            claude_transcript_path(projects.path(), "/app", "s2"),
+            Some(elsewhere.join("s2.jsonl"))
+        );
+        assert_eq!(
+            claude_transcript_path(projects.path(), "/app", "none"),
+            None
+        );
+        assert_eq!(
+            claude_transcript_path(projects.path(), "/app", "../s1"),
+            None
         );
     }
 

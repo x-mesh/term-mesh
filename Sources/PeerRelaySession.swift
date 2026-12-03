@@ -2901,34 +2901,6 @@ final class PeerRelaySession {
         return true
     }
 
-    /// The surface call (`surface.transcript`, `surface.background_log`)
-    /// waiting for its answer, under the token of the request that took it.
-    ///
-    /// `TeamCallResponse` carries no correlation id, which is fine here: this
-    /// session allows one surface call at a time, and the pump is the only
-    /// reader of the inbound stream. The token keeps a request's watchdog from
-    /// failing a later request that took the slot after this one was answered.
-    private var pendingSurfaceCall: (
-        token: UInt64,
-        continuation: CheckedContinuation<Termmesh_Peer_V1_TeamCallResponse, Error>
-    )?
-    private var lastSurfaceCallToken: UInt64 = 0
-
-    /// Hand the pump's answer to the waiting caller.
-    fileprivate func deliverSurfaceCall(_ response: Termmesh_Peer_V1_TeamCallResponse) {
-        guard let pending = pendingSurfaceCall else { return }
-        pendingSurfaceCall = nil
-        pending.continuation.resume(returning: response)
-    }
-
-    /// Fail the caller that holds `token`. A no-op once its answer arrived,
-    /// so the watchdog can fire late without consequence.
-    private func failSurfaceCall(_ error: Error, token: UInt64) {
-        guard let pending = pendingSurfaceCall, pending.token == token else { return }
-        pendingSurfaceCall = nil
-        pending.continuation.resume(throwing: error)
-    }
-
     /// Ask the host for this pane's agent transcript.
     ///
     /// It has to go over this session: the host authorizes the read by the
@@ -2952,54 +2924,50 @@ final class PeerRelaySession {
         try await requestSurfaceCall(
             method: "surface.background_log",
             params: ["output_path": outputPath],
-            requiring: PeerCapability.surfaceBackgroundLogV1
+            requiring: PeerCapability.surfaceBackgroundV1
         )
     }
 
+    /// Ask the host for the transcript lines of the Claude session in this
+    /// pane that report background jobs, continuing `sessionID`'s transcript
+    /// at `offset`. Answers `{"session_id", "started_at", "offset", "lines",
+    /// "more"}`, or `{"session_id": null}` with no session; `nil` when the
+    /// transport is down.
+    func requestClaudeBackground(sessionID: String?, offset: UInt64?) async throws -> String? {
+        var params: [String: Any] = [:]
+        params["session_id"] = sessionID
+        params["offset"] = offset
+        return try await requestSurfaceCall(
+            method: "surface.claude_background",
+            params: params,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+    }
+
+    /// `PeerSession` matches the answer to the request itself, so this works
+    /// on a mirror's shared session, which only the mirror's loop reads, as
+    /// well as on this pane's own.
     private func requestSurfaceCall(
         method: String,
         params: [String: Any],
         requiring capability: String
     ) async throws -> String? {
         guard let session else { return nil }
-        guard pendingSurfaceCall == nil else {
-            throw PeerSurfaceTranscriptFailure(
-                code: "busy", message: "A surface call is already in flight"
-            )
-        }
         var params = params
         params["surface_id"] = surfaceID.map { String(format: "%02x", $0) }.joined()
         guard
             let data = try? JSONSerialization.data(withJSONObject: params),
             let paramsJSON = String(data: data, encoding: .utf8)
         else { return nil }
-
-        lastSurfaceCallToken &+= 1
-        let token = lastSurfaceCallToken
-        let response: Termmesh_Peer_V1_TeamCallResponse = try await withCheckedThrowingContinuation {
-            continuation in
-            pendingSurfaceCall = (token, continuation)
-            Task { [weak self] in
-                do {
-                    try await session.sendTeamCallRequest(
-                        method: method,
-                        paramsJSON: paramsJSON,
-                        requiring: capability
-                    )
-                } catch {
-                    self?.failSurfaceCall(error, token: token)
-                    return
-                }
-                // A host that never answers must not hold the caller: the
-                // pump has no deadline of its own for this frame.
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-                self?.failSurfaceCall(
-                    PeerSurfaceTranscriptFailure(
-                        code: "timeout", message: "The host did not answer in time"
-                    ),
-                    token: token
-                )
-            }
+        let response: Termmesh_Peer_V1_TeamCallResponse
+        do {
+            response = try await session.surfaceCall(
+                method: method, paramsJSON: paramsJSON, requiring: capability
+            )
+        } catch PeerSessionError.rpcTimedOut {
+            throw PeerSurfaceTranscriptFailure(
+                code: "timeout", message: "The host did not answer in time"
+            )
         }
         guard response.ok else {
             throw PeerSurfaceTranscriptFailure(
@@ -4381,10 +4349,6 @@ final class PeerRelaySession {
                         await MainActor.run { self.noteRemoteAgentCLI(agentCLI) }
                     case .relayTelemetry(let sample):
                         telemetryStore.record(sample, surfaceID: mySurfaceID)
-                    case .teamCallResponse(let response):
-                        // This pane asked for its own transcript or log; the
-                        // pump is the only reader, so the answer lands here.
-                        await self.deliverSurfaceCall(response)
                     case .goodbye:
                         if let writer {
                             try? await writer.enqueue(type: kTypeGoodbye, payload: Data("host-goodbye".utf8))

@@ -1,5 +1,9 @@
 import Foundation
 import Observation
+import PeerProto
+#if DEBUG
+import Bonsplit
+#endif
 
 /// The background jobs of a Claude session running in a terminal pane, read
 /// from its transcript. A native agent reports the same jobs through its
@@ -416,5 +420,186 @@ final class ClaudeTranscriptBackgroundWatcher {
 
     private static func file(for session: ClaudePaneSession) -> JSONLineTail {
         JSONLineTail(path: session.transcriptPath, initialReadLimit: initialReadLimit)
+    }
+}
+
+/// The host's answer to `surface.claude_background`.
+struct RemoteClaudeBackgroundAnswer: Equatable {
+    struct Session: Equatable {
+        let sessionID: String
+        let startedAt: Date
+        let offset: UInt64
+        let lines: [String]
+        let more: Bool
+    }
+
+    /// nil: no Claude session is running in the pane.
+    let session: Session?
+
+    static func decode(_ json: String) -> RemoteClaudeBackgroundAnswer? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              object.keys.contains("session_id") else { return nil }
+        guard let sessionID = object["session_id"] as? String else { return .init(session: nil) }
+        guard let startedAt = (object["started_at"] as? NSNumber)?.doubleValue,
+              let offset = (object["offset"] as? NSNumber)?.uint64Value,
+              let lines = object["lines"] as? [String] else { return nil }
+        return .init(session: Session(
+            sessionID: sessionID, startedAt: Date(timeIntervalSince1970: startedAt),
+            offset: offset, lines: lines, more: object["more"] as? Bool ?? false
+        ))
+    }
+}
+
+/// One remote pane's Claude transcript, folded as `ClaudeTranscriptBackgroundWatcher`
+/// folds a local one. The host reads the file; this keeps the place.
+struct RemoteClaudeTranscriptFollower {
+    private(set) var sessionID: String?
+    private(set) var offset: UInt64?
+    private(set) var tracker = ClaudeTranscriptBackgroundTracker()
+    private(set) var hasSession = false
+    private var misses = 0
+    private var ended = false
+
+    var tasks: [AgentBackgroundTask] { tracker.tasks }
+
+    mutating func apply(_ answer: RemoteClaudeBackgroundAnswer, now: Date) {
+        guard let session = answer.session else {
+            guard hasSession, !ended else { return }
+            misses += 1
+            if misses >= ClaudeTranscriptBackgroundWatcher.missesBeforeExit {
+                tracker.agentExited(now: now)
+                ended = true
+            }
+            return
+        }
+        misses = 0
+        if session.sessionID != sessionID || ended {
+            if hasSession { tracker.sessionReplaced(now: now) }
+            sessionID = session.sessionID
+            ended = false
+        }
+        hasSession = true
+        offset = session.offset
+        for line in session.lines {
+            tracker.ingest(line: Data(line.utf8), now: now)
+        }
+        tracker.abandonRunning(startedBefore: session.startedAt, now: now)
+    }
+}
+
+/// Folds the Claude sessions in remote terminal panes into
+/// `PaneBackgroundTaskStore`. The session and its transcript are on the host,
+/// so each pane asks through its own relay, which the host answers only for a
+/// surface that relay attached.
+@MainActor
+final class RemoteClaudePaneBackgroundWatcher {
+    static let shared = RemoteClaudePaneBackgroundWatcher()
+
+    /// Reads of a long transcript in one turn before waiting for the next.
+    static let maxReadsPerTick = 8
+
+    private let panes: @MainActor () -> [(panelID: UUID, relay: PeerRelaySession)]
+    private let publish: @MainActor (UUID, [AgentBackgroundTask]) -> Void
+    private var followers: [UUID: RemoteClaudeTranscriptFollower] = [:]
+    private var published: [UUID: [AgentBackgroundTask]] = [:]
+    private var inFlight = Set<UUID>()
+    /// Panes whose host cannot answer; asked again only after the pane goes.
+    private var unsupported = Set<UUID>()
+    private var timer: Timer?
+    #if DEBUG
+    private var lastLoggedPaneCount = -1
+    private var lastLoggedOutcome: [UUID: String] = [:]
+    private func note(_ panelID: UUID, _ outcome: String) {
+        guard lastLoggedOutcome[panelID] != outcome else { return }
+        lastLoggedOutcome[panelID] = outcome
+        dlog("bg.remoteClaude pane=\(panelID.uuidString.prefix(8)) \(outcome)")
+    }
+    #endif
+
+    init(
+        panes: @escaping @MainActor () -> [(panelID: UUID, relay: PeerRelaySession)] = RemoteClaudePaneBackgroundWatcher.remoteTerminalPanes,
+        publish: @escaping @MainActor (UUID, [AgentBackgroundTask]) -> Void = { panelID, tasks in
+            PaneBackgroundTaskStore.shared.update(panelID: panelID, source: .claude, tasks: tasks)
+        }
+    ) {
+        self.panes = panes
+        self.publish = publish
+    }
+
+    func startIfNeeded() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    func tick() {
+        let live = panes()
+        #if DEBUG
+        if live.count != lastLoggedPaneCount {
+            lastLoggedPaneCount = live.count
+            dlog("bg.remoteClaude panes=\(live.count)")
+        }
+        #endif
+        let liveIDs = Set(live.map(\.panelID))
+        for gone in Set(followers.keys).union(unsupported).subtracting(liveIDs) {
+            followers[gone] = nil
+            published[gone] = nil
+            unsupported.remove(gone)
+        }
+        for pane in live where !inFlight.contains(pane.panelID) && !unsupported.contains(pane.panelID) {
+            inFlight.insert(pane.panelID)
+            Task { @MainActor in
+                await self.read(panelID: pane.panelID, relay: pane.relay)
+                self.inFlight.remove(pane.panelID)
+            }
+        }
+    }
+
+    private func read(panelID: UUID, relay: PeerRelaySession) async {
+        for _ in 0..<Self.maxReadsPerTick {
+            let follower = followers[panelID] ?? RemoteClaudeTranscriptFollower()
+            let json: String?
+            do {
+                json = try await relay.requestClaudeBackground(
+                    sessionID: follower.sessionID, offset: follower.offset
+                )
+            } catch PeerSessionError.capabilityNotNegotiated {
+                #if DEBUG
+                note(panelID, "unsupported")
+                #endif
+                unsupported.insert(panelID)
+                return
+            } catch {
+                #if DEBUG
+                note(panelID, "error \(error)")
+                #endif
+                // A timeout, or the host could not read the transcript: the
+                // next tick asks again.
+                return
+            }
+            #if DEBUG
+            note(panelID, json == nil ? "transport down" : "answering")
+            #endif
+            guard let json, let answer = RemoteClaudeBackgroundAnswer.decode(json) else { return }
+            var next = followers[panelID] ?? follower
+            next.apply(answer, now: Date())
+            followers[panelID] = next
+            if next.hasSession, published[panelID] != next.tasks {
+                published[panelID] = next.tasks
+                publish(panelID, next.tasks)
+            }
+            guard answer.session?.more == true else { return }
+        }
+    }
+
+    static func remoteTerminalPanes() -> [(panelID: UUID, relay: PeerRelaySession)] {
+        guard let app = AppDelegate.shared else { return [] }
+        return app.mainWindowContexts.values.flatMap { $0.tabManager.tabs }.flatMap { workspace in
+            workspace.panels.values.compactMap { panel in
+                guard let session = (panel as? TerminalPanel)?.peerPaneSession else { return nil }
+                return (panel.id, session.relaySession)
+            }
+        }
     }
 }

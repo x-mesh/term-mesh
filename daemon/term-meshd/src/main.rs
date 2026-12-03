@@ -699,6 +699,12 @@ async fn async_main() -> anyhow::Result<()> {
         pane_tracker.clone(),
         usage_tracker.clone(),
     ));
+    // The Review Board of a viewer lists the background jobs of a Claude
+    // session in an attached surface from that session's transcript.
+    peer::layout::set_claude_session_provider(peer_claude_session_provider(
+        pane_tracker.clone(),
+        usage_tracker.clone(),
+    ));
     // Lets HostStats tell a viewer which of this host's surfaces run Claude
     // or Codex; the tracker already keys each one by its surface's panel id.
     {
@@ -1010,6 +1016,36 @@ fn peer_transcript_provider(
             session.session_id.as_deref(),
             &surface.info().cwd,
             limit,
+        )
+    })
+}
+
+fn peer_claude_session_provider(
+    pane_tracker: pane_tracker::PaneTracker,
+    usage_tracker: tokens::UsageTracker,
+) -> peer::layout::ClaudeSessionProvider {
+    let resolver = mobile_session_resolver(pane_tracker.clone(), usage_tracker);
+    std::sync::Arc::new(move |surface_id: &[u8]| {
+        let hex = peer::surface::hex_id(surface_id);
+        let Some(info) = pane_tracker.snapshot().remove(&hex) else {
+            return Ok(None);
+        };
+        if info.cli != "claude" {
+            return Ok(None);
+        }
+        let Some(session_id) = resolver(&hex).and_then(|session| session.session_id) else {
+            return Ok(None);
+        };
+        let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
+        let projects = std::path::PathBuf::from(home).join(".claude/projects");
+        Ok(
+            peer::background_log::claude_transcript_path(&projects, &info.cwd, &session_id).map(
+                |transcript| peer::layout::ClaudeSurfaceSession {
+                    session_id,
+                    transcript,
+                    started_at: info.proc_start_unix,
+                },
+            ),
         )
     })
 }
