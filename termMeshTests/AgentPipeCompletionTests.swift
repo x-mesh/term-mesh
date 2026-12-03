@@ -1312,6 +1312,14 @@ final class TaskAttemptFenceTests: XCTestCase {
         XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "completed")
     }
 
+    func testAPipeTurnHeaderCarriesItsAttempt() {
+        XCTAssertEqual(AgentPipeCompletion.headerEvent(
+            from: "STATUS: DONE\nATTEMPT: 2\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a").attempt, 2)
+        XCTAssertEqual(AgentPipeCompletion.headerEvent(
+            from: "STATUS: DONE|ATTEMPT: 4|FILES: none|VERIFY: n/a|NEXT: NONE|FULL_REPORT: n/a").attempt, 4)
+        XCTAssertNil(AgentPipeCompletion.headerEvent(from: "STATUS: DONE\nFILES: none").attempt)
+    }
+
     func testUpdateRefusesAnOlderExpectedAttempt() throws {
         let store = TeamDataStore.shared
         let team = "attempt-update-\(UUID().uuidString)"

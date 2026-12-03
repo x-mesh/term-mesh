@@ -327,7 +327,7 @@ final class AgentPipeCompletion {
     /// the agent stated no verdict, and inventing the good one is the worst
     /// available guess. NEEDS_REVIEW says what is true: it is finished and
     /// nobody has said whether it worked.
-    nonisolated static let headerKeys = ["STATUS", "FILES", "VERIFY", "NEXT", "FULL_REPORT"]
+    nonisolated static let headerKeys = ["STATUS", "ATTEMPT", "FILES", "VERIFY", "NEXT", "FULL_REPORT"]
 
     /// Split a line that packed several fields onto it.
     ///
@@ -379,7 +379,8 @@ final class AgentPipeCompletion {
             next: fields["NEXT"] ?? "NONE",
             fullReport: fields["FULL_REPORT"] ?? "n/a",
             body: text,
-            raw: text
+            raw: text,
+            attempt: fields["ATTEMPT"].flatMap { Int($0) }
         )
     }
 
