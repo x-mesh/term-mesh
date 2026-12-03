@@ -6142,6 +6142,63 @@ mod agent_surface_tests {
         manager.remove(&surface_id);
     }
 
+    /// The rule a viewer sends with its attach applies from that attach: the
+    /// attach registers the viewer's first size request, and a viewer that
+    /// never resizes afterwards must not leave the PTY to the larger typist.
+    #[tokio::test]
+    async fn the_smallest_grid_preference_sent_with_attach_applies_at_once() {
+        let manager = Arc::new(PtyManager::new());
+        let surface_id = manager
+            .ensure("term-grid-smallest-attach", &cat_terminal_spec())
+            .expect("ensure terminal")
+            .surface_id;
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let caps = capability::supported_vec();
+
+        let (mut large_r, mut large_w) =
+            handshake_as(host.clone(), caps.clone(), vec![0x63; 16]).await;
+        let granted = attach(&mut large_r, &mut large_w, 10, surface_id.clone(), 0).await;
+        assert!(granted.accepted, "{}", granted.reason);
+
+        let (mut small_r, mut small_w) = handshake_as(host.clone(), caps, vec![0x64; 16]).await;
+        write_envelope(
+            &mut small_w,
+            &Envelope {
+                seq: 10,
+                correlation_id: 0,
+                payload: Some(Payload::AttachSurface(AttachSurface {
+                    surface_id: surface_id.clone(),
+                    mode: AttachMode::CoWrite as i32,
+                    client_cols: 80,
+                    client_rows: 24,
+                    resume_from_seq: 0,
+                    prefer_smallest_grid: true,
+                })),
+            },
+        )
+        .await
+        .expect("send attach");
+        match recv(&mut small_r).await.payload {
+            Some(Payload::AttachResult(result)) => assert!(result.accepted, "{}", result.reason),
+            other => panic!("expected AttachResult, got {other:?}"),
+        }
+
+        send_keys(
+            &mut large_w,
+            11,
+            surface_id.clone(),
+            b"large-typed\n".to_vec(),
+        )
+        .await;
+        assert_eq!(
+            grid_of_pty_data_with(&mut small_r, &surface_id, b"large-typed").await,
+            (80, 24),
+            "the attach-time preference holds the PTY at the smallest viewer"
+        );
+
+        manager.remove(&surface_id);
+    }
+
     /// Gate (a) + (b), from the client that motivates them: a viewer that
     /// never advertised `surface.agent.v1` sees the agent surface demoted
     /// to attachable=false (while its terminal neighbor stays attachable),
