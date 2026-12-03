@@ -525,7 +525,7 @@ enum CodexLeaderThreadLocator {
         return path.isEmpty ? nil : path
     }
 
-    private static func processImage(pid: pid_t) -> ProcessImage? {
+    static func processImage(pid: pid_t) -> ProcessImage? {
         var argmax: Int32 = 0
         var argmaxSize = MemoryLayout<Int32>.size
         var argmaxMib: [Int32] = [CTL_KERN, KERN_ARGMAX]

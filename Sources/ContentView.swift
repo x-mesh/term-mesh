@@ -734,6 +734,33 @@ struct ContentView: View {
     }
 
     @MainActor
+    static func reviewBoardTerminalPanes(
+        manager: TabManager, scope: ReviewBoardProjectScope
+    ) -> [BoardTerminalPane] {
+        let workspaces: [Workspace]
+        switch scope {
+        case .currentProject:
+            workspaces = manager.selectedWorkspace.map { [$0] } ?? []
+        case .allProjects:
+            workspaces = AppDelegate.shared.map {
+                SessionHostPanes.allTabManagers(app: $0, fallback: manager).flatMap(\.tabs)
+            } ?? manager.tabs
+        }
+        return workspaces.flatMap { workspace in
+            workspace.panels.values
+                .filter { $0.panelType == .terminal }
+                .map { panel in
+                    BoardTerminalPane(
+                        panelID: panel.id,
+                        title: workspace.panelTitle(panelId: panel.id) ?? panel.displayTitle,
+                        workspaceTitle: workspace.title
+                    )
+                }
+                .sorted { ($0.title, $0.panelID.uuidString) < ($1.title, $1.panelID.uuidString) }
+        }
+    }
+
+    @MainActor
     static func reviewBoardRemoteContext(
         forWorkspace workspaceId: UUID?
     ) -> RemoteLiveProject.BoardContext? {
@@ -1970,6 +1997,7 @@ struct ContentView: View {
             reviewBoardWidth = ReviewBoardSettings.loadWidth()
             let coordinator = reviewBoardCoordinator ?? ReviewBoardCoordinatorService.shared
             coordinator.startIfNeeded()
+            ClaudeTranscriptBackgroundWatcher.shared.startIfNeeded()
             reviewBoardViewModel.setPresented(isReviewBoardShowing)
             reviewBoardViewModel.setSnapshotProvider {
                 coordinator.providerSnapshot()
@@ -1989,6 +2017,10 @@ struct ContentView: View {
                 return Self.reviewBoardTeamName(forWorkspace: manager.selectedTabId)
             }
             reviewBoardViewModel.setActiveTeam(Self.reviewBoardTeamName(forWorkspace: manager.selectedTabId))
+            reviewBoardViewModel.setTerminalPaneProvider { [weak manager] scope in
+                guard let manager else { return [] }
+                return Self.reviewBoardTerminalPanes(manager: manager, scope: scope)
+            }
             reviewBoardViewModel.setRemoteContextProvider { [weak manager] in
                 guard let manager else { return nil }
                 return Self.reviewBoardRemoteContext(forWorkspace: manager.selectedTabId)
