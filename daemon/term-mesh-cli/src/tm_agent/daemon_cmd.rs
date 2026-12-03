@@ -828,7 +828,29 @@ mod daemon_replay_capacity_tests {
             task_instance_for_reply(&task, "task-a", "executor", Some("instance-a")).unwrap(),
             Some("instance-a".to_string())
         );
-        assert!(task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")).is_err());
+        assert!(matches!(
+            task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")),
+            Err(ReplyInstanceError::NotOwner(_))
+        ));
+    }
+
+    #[test]
+    fn reply_to_a_task_moved_to_another_agent_is_not_owned() {
+        // After `task reassign` the old assignee's late `reply --task-id` must
+        // not close the task or write its result file, with or without an
+        // instance id: both cases are a refusal, not a failed lookup.
+        let task = json!({
+            "assignee": "beta",
+            "agent_instance_id": "instance-beta",
+        });
+        for explicit in [None, Some("instance-alpha")] {
+            assert_eq!(
+                task_instance_for_reply(&task, "task-a", "alpha", explicit),
+                Err(ReplyInstanceError::NotOwner(
+                    "task task-a is not assigned to alpha".to_string()
+                ))
+            );
+        }
     }
 
     #[test]

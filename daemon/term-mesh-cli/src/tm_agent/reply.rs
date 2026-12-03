@@ -374,6 +374,24 @@ pub(crate) fn instance_id_from_current_pane(
     }
 }
 
+/// Why the instance behind a reply could not be resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplyInstanceError {
+    /// The task names another assignee or instance, as after a reassignment.
+    /// Closing it or writing its result file would overwrite that owner's work.
+    NotOwner(String),
+    /// The lookup itself failed (RPC error, unknown or duplicated name).
+    Lookup(String),
+}
+
+impl std::fmt::Display for ReplyInstanceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotOwner(message) | Self::Lookup(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Resolve the durable instance that owns a reply. A task id is itself an
 /// authoritative attribution key, so it can resolve a duplicated role without
 /// reviving the old name-only "pick a sibling" behavior.
@@ -383,16 +401,18 @@ pub(crate) fn reply_agent_instance_id(
     sender: &str,
     explicit_instance_id: Option<&str>,
     task_id: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ReplyInstanceError> {
     if let Some(task_id) = task_id {
-        let task = rpc_call(
+        let task = successful_rpc_envelope(rpc_call(
             sock,
             "team.task.get",
             json!({ "team_name": team, "task_id": task_id }),
-        )?;
+        ))
+        .map_err(ReplyInstanceError::Lookup)?;
         return task_instance_for_reply(&task["result"], task_id, sender, explicit_instance_id);
     }
-    let status = rpc_call(sock, "team.status", json!({ "team_name": team }))?;
+    let status = rpc_call(sock, "team.status", json!({ "team_name": team }))
+        .map_err(ReplyInstanceError::Lookup)?;
     let matches = status["result"]["agents"]
         .as_array()
         .map(|agents| {
@@ -408,15 +428,19 @@ pub(crate) fn reply_agent_instance_id(
             .any(|agent| agent["agent_instance_id"].as_str() == Some(explicit))
             .then(|| Some(explicit.to_string()))
             .ok_or_else(|| {
-                format!("agent_instance_id {explicit} is not a {sender} in team {team}")
+                ReplyInstanceError::Lookup(format!(
+                    "agent_instance_id {explicit} is not a {sender} in team {team}"
+                ))
             });
     }
     match matches.as_slice() {
-        [] => Err(format!("agent {sender} not found in team {team}")),
+        [] => Err(ReplyInstanceError::Lookup(format!(
+            "agent {sender} not found in team {team}"
+        ))),
         [agent] => Ok(agent["agent_instance_id"].as_str().map(str::to_owned)),
-        _ => Err(format!(
+        _ => Err(ReplyInstanceError::Lookup(format!(
             "multiple agents named {sender}; pass --task-id or --agent-instance-id"
-        )),
+        ))),
     }
 }
 
@@ -515,16 +539,18 @@ pub(crate) fn task_instance_for_reply(
     task_id: &str,
     sender: &str,
     explicit_instance_id: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ReplyInstanceError> {
     if task["assignee"].as_str() != Some(sender) {
-        return Err(format!("task {task_id} is not assigned to {sender}"));
+        return Err(ReplyInstanceError::NotOwner(format!(
+            "task {task_id} is not assigned to {sender}"
+        )));
     }
     let instance = task["agent_instance_id"].as_str().map(str::to_owned);
     if let Some(explicit) = explicit_instance_id {
         if instance.as_deref() != Some(explicit) {
-            return Err(format!(
+            return Err(ReplyInstanceError::NotOwner(format!(
                 "task {task_id} does not belong to agent_instance_id {explicit}"
-            ));
+            )));
         }
     }
     Ok(instance)

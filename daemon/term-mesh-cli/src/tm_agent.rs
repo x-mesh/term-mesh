@@ -6175,14 +6175,14 @@ fn main() {
             // reply. Closing the wrong agent's task is destructive and stays
             // refused; losing the verdict is not a safer outcome, it is the
             // worse one, so the files and the report are written either way.
-            let mut withheld_task: Option<String> = None;
+            let mut withheld_task: Option<(&'static str, String)> = None;
             let mut reply_task_id = if let Some(tid) = explicit_task_id {
                 Some(tid)
             } else if is_stateless_watcher {
                 None
             } else {
                 let (task_id, withheld) = reply_task_decision(selected, &candidates);
-                withheld_task = withheld;
+                withheld_task = withheld.map(|message| ("ambiguous_active_task", message));
                 task_id
             };
             // A task row is authoritative attribution — it names the instance
@@ -6200,17 +6200,26 @@ fn main() {
                     Some(&tid),
                 ) {
                     Ok(instance) => reply_instance_id = instance,
-                    // An explicit selector the task contradicts is a false claim
-                    // about whose work this is, so the transition is withheld
-                    // rather than applied under the wrong instance — the same
-                    // treatment ambiguity gets, and for the same reason.
-                    Err(message) if explicit_agent_instance_id.is_some() => {
-                        withheld_task = Some(message);
+                    // The task names someone else, as after a reassignment: a
+                    // late reply from the old assignee must neither close the
+                    // new owner's task nor overwrite its `<task>.md`. Only the
+                    // sender's own alias and the leader's inbox get the reply.
+                    Err(ReplyInstanceError::NotOwner(message)) => {
+                        withheld_task = Some(("task_not_owned", message));
                         reply_task_id = None;
                     }
-                    // Nothing was claimed and the task is already scoped to this
-                    // sender by assignee, so only the instance label is missing.
-                    // A name-scoped alias plus a closed task beats a lost reply.
+                    // An explicit selector the lookup could not confirm is a
+                    // claim nothing backs, so the transition is withheld rather
+                    // than applied under an unverified instance.
+                    Err(error) if explicit_agent_instance_id.is_some() => {
+                        withheld_task = Some(("ambiguous_active_task", error.to_string()));
+                        reply_task_id = None;
+                    }
+                    // The lookup failed, not the ownership check. A bare reply's
+                    // task is already scoped to this sender by assignee, and
+                    // the update below carries `expected_assignee`, so a stale
+                    // task is still refused there. A name-scoped alias plus a
+                    // closed task beats a lost reply.
                     Err(message) => {
                         eprintln!(
                             "  Warning: could not resolve the instance for {sender} ({message}); \
@@ -6290,6 +6299,7 @@ fn main() {
                     "team_name": &team, "task_id": tid,
                     "status": task_status, "result": &summary,
                     "agent_instance_id": reply_instance_id,
+                    "expected_assignee": &sender,
                 });
                 // P2: use body-only text for detail fields, not the full header+body summary
                 let detail: &str = if body_summary.trim().is_empty() {
@@ -6309,11 +6319,29 @@ fn main() {
                 if let Some(path) = result_path {
                     update["result_path"] = json!(path.to_string_lossy());
                 }
-                // task.update — retry once on failure (task stays in_progress forever if lost)
-                let update_result = rpc_call(&sock, "team.task.update", update.clone());
-                if let Err(ref e) = update_result {
-                    eprintln!("  Warning: task.update failed: {e}, retrying...");
-                    let _ = rpc_call(&sock, "team.task.update", update);
+                // task.update — retry once on failure (task stays in_progress
+                // forever if lost). An ok:false answer is a refusal, not a
+                // transport error, so it is reported instead of retried.
+                let update_result =
+                    successful_rpc_envelope(rpc_call(&sock, "team.task.update", update.clone()));
+                let update_result = match update_result {
+                    Err(e) if !e.starts_with("RPC returned ok:false") => {
+                        eprintln!("  Warning: task.update failed: {e}, retrying...");
+                        successful_rpc_envelope(rpc_call(&sock, "team.task.update", update))
+                    }
+                    other => other,
+                };
+                if let Err(e) = update_result {
+                    let err = json!({
+                        "ok": false,
+                        "error": {
+                            "code": "task_not_closed",
+                            "message": format!("{e}; recorded the reply without closing task {tid}"),
+                            "sender": sender,
+                        }
+                    });
+                    eprintln!("{}", pretty(&err));
+                    process::exit(2);
                 }
                 eprintln!("closed task {tid} for {sender}");
             } else if is_stateless_watcher {
@@ -6322,15 +6350,15 @@ fn main() {
                 // this is success — not the exit-2 path non-watcher roles take when
                 // a task they were expected to own is missing.
                 eprintln!("watcher reply recorded (no task to close)");
-            } else if let Some(message) = withheld_task {
+            } else if let Some((code, message)) = withheld_task {
                 // The reply is on disk and in the leader's inbox by now; only the
-                // transition was withheld, and the flag that resolves it is named
-                // in `message`. Still exit 2 so a leader-side parser and the
-                // agent both see that no task was closed.
+                // transition was withheld, and `message` names why. Still exit 2
+                // so a leader-side parser and the agent both see that no task
+                // was closed.
                 let err = json!({
                     "ok": false,
                     "error": {
-                        "code": "ambiguous_active_task",
+                        "code": code,
                         "message": format!("{message}; recorded the reply without closing a task"),
                         "sender": sender,
                     }
