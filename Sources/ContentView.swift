@@ -753,7 +753,8 @@ struct ContentView: View {
                     BoardTerminalPane(
                         panelID: panel.id,
                         title: workspace.panelTitle(panelId: panel.id) ?? panel.displayTitle,
-                        workspaceTitle: workspace.title
+                        workspaceTitle: workspace.title,
+                        isRemote: (panel as? TerminalPanel)?.peerPaneSession != nil
                     )
                 }
                 .sorted { ($0.title, $0.panelID.uuidString) < ($1.title, $1.panelID.uuidString) }
@@ -1999,6 +2000,7 @@ struct ContentView: View {
             coordinator.startIfNeeded()
             ClaudeTranscriptBackgroundWatcher.shared.startIfNeeded()
             CodexPaneBackgroundWatcher.shared.startIfNeeded()
+            RemoteClaudePaneBackgroundWatcher.shared.startIfNeeded()
             reviewBoardViewModel.setPresented(isReviewBoardShowing)
             reviewBoardViewModel.setSnapshotProvider {
                 coordinator.providerSnapshot()

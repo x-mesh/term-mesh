@@ -2801,6 +2801,36 @@
         }
       }
     },
+    "Most recent viewer": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최근 뷰어 기준"
+          }
+        }
+      }
+    },
+    "Shared terminal size": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 터미널 크기"
+          }
+        }
+      }
+    },
+    "Smallest viewer": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최소 크기"
+          }
+        }
+      }
+    },
     "Keep Mac awake while connected": {
       "localizations": {
         "ko": {

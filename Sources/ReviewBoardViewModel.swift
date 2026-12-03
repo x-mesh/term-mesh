@@ -30,6 +30,8 @@ struct BoardTerminalPane: Equatable {
     let panelID: UUID
     let title: String
     let workspaceTitle: String
+    /// The pane's shell runs on a peer host, read through the pane's relay.
+    var isRemote = false
 }
 
 @MainActor
@@ -1623,7 +1625,8 @@ final class ReviewBoardViewModel: ObservableObject {
                     agentName: agent.name, agentInstanceId: agent.agentInstanceId,
                     teamName: teamName, isRemote: session?.isRemoteSession ?? false,
                     tasks: session?.backgroundTasks
-                        ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:))
+                        ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:)),
+                    panelID: agent.panelId
                 )
             }
         }
@@ -1645,7 +1648,8 @@ final class ReviewBoardViewModel: ObservableObject {
             guard !agentPanels.contains(pane.panelID), let tasks = tasks(pane.panelID) else { return nil }
             return BackgroundTasksBoard.AgentInput(
                 agentName: pane.title, agentInstanceId: "pane:\(pane.panelID.uuidString)",
-                teamName: pane.workspaceTitle, isRemote: false, tasks: tasks
+                teamName: pane.workspaceTitle, isRemote: pane.isRemote, tasks: tasks,
+                panelID: pane.panelID
             )
         }
     }

@@ -112,6 +112,158 @@ private actor SilentTerminateHost {
     }
 }
 
+/// Answers `surface.*` calls the way the daemon does: `correlation_id` is
+/// the request's seq. Sends a PtyData first and answers in reverse order.
+private actor SurfaceCallMockHost {
+    private let transport: MockTransport
+    private let answers: Bool
+    private var pendingInbound = Data()
+    private var seq: UInt64 = 0
+
+    init(transport: MockTransport, answers: Bool = true) {
+        self.transport = transport
+        self.answers = answers
+    }
+
+    func run(calls: Int) async throws {
+        _ = try await readFrame()
+        var hello = Termmesh_Peer_V1_Hello()
+        hello.protocolVersion = "1.0.0"
+        hello.peerID = Data(repeating: 0x51, count: 16)
+        hello.capabilities = [PeerCapability.surfaceBackgroundV1]
+        try await send { $0.hello = hello }
+        var challenge = Termmesh_Peer_V1_AuthChallenge()
+        challenge.nonce = Data(repeating: 0x52, count: 32)
+        challenge.supportedMethods = ["ssh-passthrough"]
+        try await send { $0.authChallenge = challenge }
+        _ = try await readFrame()
+        var auth = Termmesh_Peer_V1_AuthResult()
+        auth.accepted = true
+        auth.sessionID = Data(repeating: 0x53, count: 16)
+        try await send { $0.authResult = auth }
+
+        var requests: [Termmesh_Peer_V1_Envelope] = []
+        while requests.count < calls {
+            let envelope = try await readFrame()
+            if case .teamCallRequest = envelope.payload { requests.append(envelope) }
+        }
+        var pty = Termmesh_Peer_V1_PtyData()
+        pty.surfaceID = Data(repeating: 0x54, count: 16)
+        pty.byteSeq = 1
+        pty.payload = Data("x".utf8)
+        try await send { $0.ptyData = pty }
+        guard answers else { return }
+        for request in requests.reversed() {
+            var response = Termmesh_Peer_V1_TeamCallResponse()
+            response.ok = true
+            response.resultJson = request.teamCallRequest.paramsJson
+            try await send {
+                $0.correlationID = request.seq
+                $0.teamCallResponse = response
+            }
+        }
+    }
+
+    private func readFrame() async throws -> Termmesh_Peer_V1_Envelope {
+        while true {
+            if let envelope = try decodeFrame(from: &pendingInbound) { return envelope }
+            pendingInbound.append(await transport.serverRead())
+        }
+    }
+
+    private func send(_ configure: (inout Termmesh_Peer_V1_Envelope) -> Void) async throws {
+        seq &+= 1
+        var envelope = Termmesh_Peer_V1_Envelope()
+        envelope.seq = seq
+        configure(&envelope)
+        await transport.serverWrite(try encodeFrame(envelope))
+    }
+}
+
+private struct EagerSurfaceHostWriteFailed: Error {}
+
+/// A host that answers inside the client's write, before the write returns:
+/// every answer reaches the session while its caller is still sending.
+private actor EagerSurfaceHost {
+    private var inbound = Data()
+    private var outbound: [Data] = []
+    private var reader: CheckedContinuation<Data, Never>?
+    private var seq: UInt64 = 0
+    private(set) var answered = 0
+    private var holdNanos: UInt64 = 2_000_000
+
+    func clientWrite(_ data: Data) async throws {
+        inbound.append(data)
+        holdNanos = 2_000_000
+        var failAfterAnswer = false
+        while let envelope = try decodeFrame(from: &inbound) {
+            switch envelope.payload {
+            case .hello:
+                var hello = Termmesh_Peer_V1_Hello()
+                hello.protocolVersion = "1.0.0"
+                hello.peerID = Data(repeating: 0x61, count: 16)
+                hello.capabilities = [PeerCapability.surfaceBackgroundV1]
+                try push { $0.hello = hello }
+                var challenge = Termmesh_Peer_V1_AuthChallenge()
+                challenge.nonce = Data(repeating: 0x62, count: 32)
+                challenge.supportedMethods = ["ssh-passthrough"]
+                try push { $0.authChallenge = challenge }
+            case .auth:
+                var auth = Termmesh_Peer_V1_AuthResult()
+                auth.accepted = true
+                auth.sessionID = Data(repeating: 0x63, count: 16)
+                try push { $0.authResult = auth }
+            case .teamCallRequest(let request) where request.method == "surface.hold":
+                break
+            case .teamCallRequest(let request):
+                if request.method == "surface.flood" {
+                    // Answers to calls never made, while this send is held open.
+                    for bogus in 0..<500 {
+                        try push {
+                            $0.correlationID = 1_000_000 + UInt64(bogus)
+                            $0.teamCallResponse = Termmesh_Peer_V1_TeamCallResponse()
+                        }
+                    }
+                    holdNanos = 300_000_000
+                }
+                failAfterAnswer = request.method == "surface.fail_after_answer"
+                var response = Termmesh_Peer_V1_TeamCallResponse()
+                response.ok = true
+                response.resultJson = request.paramsJson
+                try push {
+                    $0.correlationID = envelope.seq
+                    $0.teamCallResponse = response
+                }
+                answered += 1
+            default:
+                break
+            }
+        }
+        // Hold the write open so the pump reads the answer first.
+        try? await Task.sleep(nanoseconds: holdNanos)
+        if failAfterAnswer { throw EagerSurfaceHostWriteFailed() }
+    }
+
+    func clientRead() async -> Data {
+        if !outbound.isEmpty { return outbound.removeFirst() }
+        return await withCheckedContinuation { reader = $0 }
+    }
+
+    private func push(_ configure: (inout Termmesh_Peer_V1_Envelope) -> Void) throws {
+        seq &+= 1
+        var envelope = Termmesh_Peer_V1_Envelope()
+        envelope.seq = seq
+        configure(&envelope)
+        let frame = try encodeFrame(envelope)
+        if let waiting = reader {
+            reader = nil
+            waiting.resume(returning: frame)
+        } else {
+            outbound.append(frame)
+        }
+    }
+}
+
 private actor CloseCounter {
     private(set) var value = 0
     func increment() { value += 1 }
@@ -550,6 +702,172 @@ final class PeerSessionEnsureTests: XCTestCase {
             return XCTFail("expected the GridSnapshot")
         }
         XCTAssertEqual([snapCols, snapRows], [120, 40])
+    }
+
+    /// A mirror's loop reads the shared session; a pane's surface call on it
+    /// still gets its own answer, matched by seq, and the loop sees no answer.
+    func testSurfaceCallsAreAnsweredBesideAnotherReader() async throws {
+        let transport = MockTransport()
+        let host = SurfaceCallMockHost(transport: transport)
+        let hostTask = Task { try await host.run(calls: 2) }
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) },
+            close: { await transport.closeClientRead() }
+        )
+        _ = try await session.handshake()
+        let mirrorLoop = Task { try await session.receiveNextMessage() }
+
+        async let first = session.surfaceCall(
+            method: "surface.claude_background", paramsJSON: #"{"n":1}"#,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        async let second = session.surfaceCall(
+            method: "surface.claude_background", paramsJSON: #"{"n":2}"#,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+        let answers = try await [first.resultJson, second.resultJson]
+        XCTAssertEqual(answers, [#"{"n":1}"#, #"{"n":2}"#])
+        guard case .ptyData = try await mirrorLoop.value else {
+            return XCTFail("the other reader gets the PtyData, not an answer")
+        }
+        try await hostTask.value
+    }
+
+    /// Many calls at once, each answered before its send returns: every
+    /// caller gets its own answer, none waits for the timeout.
+    func testManyConcurrentSurfaceCallsAnsweredDuringTheirSendAllComplete() async throws {
+        let host = EagerSurfaceHost()
+        let session = PeerSession(
+            read: { await host.clientRead() },
+            write: { try await host.clientWrite($0) }
+        )
+        _ = try await session.handshake()
+        // An unanswered call keeps the inbound pump reading, so the answers
+        // below land while their sends are still in flight.
+        let hold = Task {
+            try await session.surfaceCall(
+                method: "surface.hold", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 3
+            )
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let calls = 200
+        let started = Date()
+        let answers = try await withThrowingTaskGroup(of: (Int, String).self) { group in
+            for index in 0..<calls {
+                group.addTask {
+                    let response = try await session.surfaceCall(
+                        method: "surface.claude_background", paramsJSON: "{\"n\":\(index)}",
+                        requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 5
+                    )
+                    return (index, response.resultJson)
+                }
+            }
+            var collected: [Int: String] = [:]
+            for try await (index, json) in group { collected[index] = json }
+            return collected
+        }
+        XCTAssertEqual(answers.count, calls)
+        for index in 0..<calls {
+            XCTAssertEqual(answers[index], "{\"n\":\(index)}")
+        }
+        let answered = await host.answered
+        XCTAssertEqual(answered, calls)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5, "a call waited for its timeout")
+        do {
+            _ = try await hold.value
+            XCTFail("the held call has no answer")
+        } catch PeerSessionError.rpcTimedOut {}
+    }
+
+    /// A host answering calls never made, while a send is stalled, must not
+    /// grow the early-answer buffer past the sends in flight.
+    func testAnswersToCallsNeverMadeDoNotPileUpDuringAStalledSend() async throws {
+        let host = EagerSurfaceHost()
+        let session = PeerSession(
+            read: { await host.clientRead() },
+            write: { try await host.clientWrite($0) }
+        )
+        _ = try await session.handshake()
+        // An unanswered call keeps the inbound pump reading during the send.
+        let hold = Task {
+            try await session.surfaceCall(
+                method: "surface.hold", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let call = Task {
+            try await session.surfaceCall(
+                method: "surface.flood", paramsJSON: "{\"n\":1}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 5
+            )
+        }
+        var peak = 0
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            peak = max(peak, await session.unclaimedSurfaceAnswerCount)
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let response = try await call.value
+        XCTAssertEqual(response.resultJson, "{\"n\":1}")
+        XCTAssertLessThanOrEqual(peak, 1)
+        let left = await session.unclaimedSurfaceAnswerCount
+        XCTAssertEqual(left, 0)
+        hold.cancel()
+        _ = try? await hold.value
+    }
+
+    /// A write that fails after the host already answered leaves no answer
+    /// behind for a caller that is gone.
+    func testAnswerToASendThatFailedIsNotKept() async throws {
+        let host = EagerSurfaceHost()
+        let session = PeerSession(
+            read: { await host.clientRead() },
+            write: { try await host.clientWrite($0) }
+        )
+        _ = try await session.handshake()
+        let hold = Task {
+            try await session.surfaceCall(
+                method: "surface.hold", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        do {
+            _ = try await session.surfaceCall(
+                method: "surface.fail_after_answer", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+            XCTFail("the write failed")
+        } catch is EagerSurfaceHostWriteFailed {}
+        let left = await session.unclaimedSurfaceAnswerCount
+        XCTAssertEqual(left, 0)
+        hold.cancel()
+        _ = try? await hold.value
+    }
+
+    func testSurfaceCallTimesOutWhenTheHostDoesNotAnswer() async throws {
+        let transport = MockTransport()
+        let host = SurfaceCallMockHost(transport: transport, answers: false)
+        let hostTask = Task { try await host.run(calls: 1) }
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) },
+            close: { await transport.closeClientRead() }
+        )
+        _ = try await session.handshake()
+        do {
+            _ = try await session.surfaceCall(
+                method: "surface.claude_background", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 0.2
+            )
+            XCTFail("an unanswered call must time out")
+        } catch PeerSessionError.rpcTimedOut(let operation) {
+            XCTAssertEqual(operation, "surface.claude_background")
+        }
+        try await hostTask.value
     }
 
     func testDemuxDeliversThePtyGridWithTheChunk() async {

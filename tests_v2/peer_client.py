@@ -24,6 +24,7 @@ Regenerate after any `proto/peer/v1/peer.proto` change with:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -49,6 +50,7 @@ WORKSPACE_LIFECYCLE_CAPABILITY = "workspace.lifecycle.v1"
 WORKSPACE_DURABLE_CAPABILITY = "workspace.durable.v1"
 SURFACE_ENSURE_CAPABILITY = "surface.ensure.v1"
 SURFACE_TERMINATE_CAPABILITY = "surface.terminate.v1"
+SURFACE_BACKGROUND_CAPABILITY = "surface.background.v1"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DAEMON_BINARY = REPO_ROOT / "daemon" / "target" / "release" / "term-meshd"
@@ -513,6 +515,23 @@ class PeerClient:
         )
         if not env.attach_result.accepted:
             raise PeerClientError(f"attach refused: {env.attach_result.reason}")
+
+    def send_team_call(self, method: str, params: Dict[str, object]) -> int:
+        """Send a TeamCallRequest (the envelope surface.* calls ride on) and
+        return its seq; the answer carries it as correlation_id."""
+        return self._send(
+            team_call_request=pb.TeamCallRequest(method=method, params_json=json.dumps(params))
+        )
+
+    def team_call(
+        self, method: str, params: Dict[str, object], timeout_s: float = 10.0
+    ) -> "pb.TeamCallResponse":
+        seq = self.send_team_call(method, params)
+        env = self._read_until(
+            lambda e: e.correlation_id == seq and e.WhichOneof("payload") == "team_call_response",
+            timeout_s,
+        )
+        return env.team_call_response
 
     def detach_surface(self, surface_id: bytes) -> None:
         self._send(detach_surface=pb.DetachSurface(surface_id=surface_id))

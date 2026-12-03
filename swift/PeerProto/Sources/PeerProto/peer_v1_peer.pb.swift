@@ -1172,6 +1172,10 @@ public nonisolated struct Termmesh_Peer_V1_AttachSurface: Sendable {
   /// buffered PtyData starting at this byte_seq, or fall back to GridSnapshot.
   public var resumeFromSeq: UInt64 = 0
 
+  /// See Resize.prefer_smallest_grid. Carried here too because the attach
+  /// registers this viewer's first size request.
+  public var preferSmallestGrid: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2053,6 +2057,13 @@ public nonisolated struct Termmesh_Peer_V1_Resize: Sendable {
   /// updates leave this false so passive mirrors cannot steal the PTY grid.
   /// Missing on older clients decodes false and preserves the old policy.
   public var claimAuthority: Bool = false
+
+  /// The viewer's user chose the smallest-grid rule: while any attacher that
+  /// asked for it stays attached, the PTY takes the smallest size among all
+  /// attachers, whoever typed last, so every viewer can draw the whole grid.
+  /// False (and older clients) keeps the most-recent-viewer rule. A host
+  /// that honours it advertises "pty.size_policy.v1".
+  public var preferSmallestGrid: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4470,7 +4481,7 @@ nonisolated extension Termmesh_Peer_V1_SurfaceInfo: SwiftProtobuf.Message, Swift
 
 nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AttachSurface"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}mode\0\u{3}client_cols\0\u{3}client_rows\0\u{3}resume_from_seq\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}mode\0\u{3}client_cols\0\u{3}client_rows\0\u{3}resume_from_seq\0\u{3}prefer_smallest_grid\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4483,6 +4494,7 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.clientCols) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.clientRows) }()
       case 5: try { try decoder.decodeSingularUInt64Field(value: &self.resumeFromSeq) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.preferSmallestGrid) }()
       default: break
       }
     }
@@ -4504,6 +4516,9 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
     if self.resumeFromSeq != 0 {
       try visitor.visitSingularUInt64Field(value: self.resumeFromSeq, fieldNumber: 5)
     }
+    if self.preferSmallestGrid != false {
+      try visitor.visitSingularBoolField(value: self.preferSmallestGrid, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4513,6 +4528,7 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
     if lhs.clientCols != rhs.clientCols {return false}
     if lhs.clientRows != rhs.clientRows {return false}
     if lhs.resumeFromSeq != rhs.resumeFromSeq {return false}
+    if lhs.preferSmallestGrid != rhs.preferSmallestGrid {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6135,7 +6151,7 @@ nonisolated extension Termmesh_Peer_V1_Paste: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Termmesh_Peer_V1_Resize: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Resize"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}cols\0\u{1}rows\0\u{3}pixel_width\0\u{3}pixel_height\0\u{3}claim_authority\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}cols\0\u{1}rows\0\u{3}pixel_width\0\u{3}pixel_height\0\u{3}claim_authority\0\u{3}prefer_smallest_grid\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6149,6 +6165,7 @@ nonisolated extension Termmesh_Peer_V1_Resize: SwiftProtobuf.Message, SwiftProto
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.pixelWidth) }()
       case 5: try { try decoder.decodeSingularUInt32Field(value: &self.pixelHeight) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.claimAuthority) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.preferSmallestGrid) }()
       default: break
       }
     }
@@ -6173,6 +6190,9 @@ nonisolated extension Termmesh_Peer_V1_Resize: SwiftProtobuf.Message, SwiftProto
     if self.claimAuthority != false {
       try visitor.visitSingularBoolField(value: self.claimAuthority, fieldNumber: 6)
     }
+    if self.preferSmallestGrid != false {
+      try visitor.visitSingularBoolField(value: self.preferSmallestGrid, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6183,6 +6203,7 @@ nonisolated extension Termmesh_Peer_V1_Resize: SwiftProtobuf.Message, SwiftProto
     if lhs.pixelWidth != rhs.pixelWidth {return false}
     if lhs.pixelHeight != rhs.pixelHeight {return false}
     if lhs.claimAuthority != rhs.claimAuthority {return false}
+    if lhs.preferSmallestGrid != rhs.preferSmallestGrid {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -95,6 +95,8 @@ final class BackgroundTabStateTests: XCTestCase {
         XCTAssertFalse(state.shouldPollLog(panelVisible: true, selected: nil, source: file))
         XCTAssertFalse(state.shouldPollLog(panelVisible: true, selected: running, source: .summaryOnly))
         XCTAssertFalse(state.shouldPollLog(panelVisible: true, selected: running, source: .unavailable("x")))
+        XCTAssertTrue(state.shouldPollLog(panelVisible: true, selected: running,
+                                          source: .remote(path: "/tmp/x", panelID: UUID())))
         state.goBack()
         XCTAssertFalse(state.shouldPollLog(panelVisible: true, selected: running, source: file))
     }

@@ -47,7 +47,10 @@ struct BackgroundTasksTabView: View {
                 if let selection {
                     BackgroundTaskLogView(
                         task: selection.task,
-                        source: BackgroundTaskLogTail.source(for: selection.task, isRemote: selection.group.agent.isRemote),
+                        source: BackgroundTaskLogTail.source(
+                            for: selection.task, isRemote: selection.group.agent.isRemote,
+                            panelID: selection.group.agent.panelID
+                        ),
                         state: state,
                         panelVisible: panelVisible
                     )
@@ -211,7 +214,7 @@ private struct BackgroundTaskLogView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if case .file = source {
+                if source.isReadable {
                     Toggle("Follow", isOn: $follow)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 10))
@@ -247,7 +250,7 @@ private struct BackgroundTaskLogView: View {
             note(task.summary ?? "This job has no log of its own.")
         case let .unavailable(reason):
             note("Log unavailable: \(reason)")
-        case .file:
+        case .file, .remote:
             switch result {
             case nil:
                 note("Reading log\u{2026}")
@@ -292,11 +295,19 @@ private struct BackgroundTaskLogView: View {
     /// gets its final read when the key changes.
     private func poll() async {
         result = nil
-        guard case let .file(path) = source else { return }
+        guard source.isReadable else { return }
         while !Task.isCancelled {
-            let read = await Task.detached { BackgroundTaskLogTail.read(path: path) }.value
+            let read: BackgroundTaskLogTail.Result?
+            switch source {
+            case let .file(path):
+                read = await Task.detached { BackgroundTaskLogTail.read(path: path) }.value
+            case let .remote(path, panelID):
+                read = await BackgroundTaskLogTail.readRemote(path: path, panelID: panelID)
+            case .summaryOnly, .unavailable:
+                return
+            }
             if Task.isCancelled { return }
-            result = read
+            if let read { result = read }
             guard pollKey.shouldPoll else { return }
             try? await Task.sleep(for: .seconds(1))
         }

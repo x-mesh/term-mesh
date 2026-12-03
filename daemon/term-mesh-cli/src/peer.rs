@@ -1877,6 +1877,7 @@ pub fn attach_cmd(
                 client_cols: cols,
                 client_rows: rows,
                 resume_from_seq: 0,
+                prefer_smallest_grid: false,
             })),
         },
     )?;
@@ -1993,6 +1994,7 @@ pub fn attach_cmd(
                             // This CLI is the foreground interactive viewer;
                             // SIGWINCH is an explicit resize of its terminal.
                             claim_authority: true,
+                            prefer_smallest_grid: false,
                         })),
                     };
                     if tx.send(env).is_err() {
@@ -2257,6 +2259,7 @@ pub fn send_key_cmd(
                 client_cols: cols,
                 client_rows: rows,
                 resume_from_seq: 0,
+                prefer_smallest_grid: false,
             })),
         },
     )?;
@@ -2360,6 +2363,7 @@ pub fn snapshot_cmd(
                 client_cols: cols,
                 client_rows: rows,
                 resume_from_seq: 0,
+                prefer_smallest_grid: false,
             })),
         },
     )?;
@@ -2640,6 +2644,7 @@ fn perform_attach(
                 client_cols: cols,
                 client_rows: rows,
                 resume_from_seq: 0,
+                prefer_smallest_grid: false,
             })),
         },
     )?;

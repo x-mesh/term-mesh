@@ -1281,7 +1281,12 @@ fn cleanup_process_group(process_group: libc::pid_t) -> ProcessGroupCleanup {
 
 /// Winsize arbitration state for one PTY (behind `size_requests`).
 ///
-/// Two policies, picked by whether anyone has typed:
+/// An attacher whose user chose the smallest-grid rule
+/// (`prefer_smallest_grid`) overrides both policies below while it stays
+/// attached: per-axis min across all requests, whoever typed, so every viewer
+/// can draw the whole grid (tmux `window-size smallest`).
+///
+/// Otherwise two policies, picked by whether anyone has typed:
 ///
 /// - Someone attached has sent input → the most recent typist's requested
 ///   size rules (tmux `window-size latest`). The pane a person is working
@@ -1301,17 +1306,24 @@ struct SizeArbiter {
     /// departed typist cannot rule from the grave.
     activity_stamps: HashMap<u64, u64>,
     next_stamp: u64,
+    /// Attachers that asked for the smallest-grid rule. Leave with their
+    /// attacher, like `activity_stamps`.
+    prefer_smallest: BTreeSet<u64>,
 }
 
 impl SizeArbiter {
     fn effective(&self) -> Option<(u16, u16)> {
+        let smallest_rule = self
+            .prefer_smallest
+            .iter()
+            .any(|id| self.requests.contains_key(id));
         let latest_typist = self
             .activity_stamps
             .iter()
             .filter(|(id, _)| self.requests.contains_key(*id))
             .max_by_key(|&(_, stamp)| *stamp)
             .map(|(id, _)| *id);
-        if let Some(id) = latest_typist {
+        if let Some(id) = latest_typist.filter(|_| !smallest_rule) {
             return self.requests.get(&id).copied();
         }
         let cols = self.requests.values().map(|&(c, _)| c).min()?;
@@ -2694,6 +2706,7 @@ impl PtySurface {
         cols: u16,
         rows: u16,
         claim_authority: bool,
+        prefer_smallest: bool,
     ) -> std::io::Result<()> {
         // No grid, no arbitration: an agent surface accepts and ignores.
         let Some(pty) = self.pty_io() else {
@@ -2702,6 +2715,11 @@ impl PtySurface {
         let effective = {
             let mut arbiter = pty.size_requests.lock().unwrap();
             arbiter.requests.insert(requester, (cols, rows));
+            if prefer_smallest {
+                arbiter.prefer_smallest.insert(requester);
+            } else {
+                arbiter.prefer_smallest.remove(&requester);
+            }
             if claim_authority {
                 arbiter.next_stamp += 1;
                 let stamp = arbiter.next_stamp;
@@ -2757,6 +2775,7 @@ impl PtySurface {
         let effective = {
             let mut arbiter = pty.size_requests.lock().unwrap();
             arbiter.activity_stamps.remove(&requester);
+            arbiter.prefer_smallest.remove(&requester);
             if arbiter.requests.remove(&requester).is_none() {
                 return;
             }
@@ -5268,12 +5287,12 @@ mod tests {
         };
 
         surface
-            .request_size(1, 120, 30, false)
+            .request_size(1, 120, 30, false, false)
             .expect("first request");
         assert_eq!(size(&surface), (120, 30), "sole attacher gets its size");
 
         surface
-            .request_size(2, 80, 40, false)
+            .request_size(2, 80, 40, false, false)
             .expect("second request");
         assert_eq!(size(&surface), (80, 30), "per-axis min of both requests");
 
@@ -5303,10 +5322,10 @@ mod tests {
         };
 
         surface
-            .request_size(1, 120, 30, false)
+            .request_size(1, 120, 30, false, false)
             .expect("first request");
         surface
-            .request_size(2, 80, 40, false)
+            .request_size(2, 80, 40, false, false)
             .expect("second request");
         assert_eq!(size(&surface), (80, 30), "nobody typed yet → min");
 
@@ -5318,7 +5337,7 @@ mod tests {
 
         // A silent third viewer attaching smaller cannot steal the grid…
         surface
-            .request_size(3, 60, 20, false)
+            .request_size(3, 60, 20, false, false)
             .expect("third request");
         assert_eq!(size(&surface), (80, 40), "watcher can't shrink the typist");
 
@@ -5329,7 +5348,7 @@ mod tests {
 
         // A typist updating its request keeps ruling at the new size.
         surface
-            .request_size(1, 100, 50, false)
+            .request_size(1, 100, 50, false, false)
             .expect("typist resize");
         assert_eq!(size(&surface), (100, 50), "ruling typist may resize freely");
 
@@ -5349,28 +5368,89 @@ mod tests {
         };
 
         surface
-            .request_size(1, 120, 30, false)
+            .request_size(1, 120, 30, false, false)
             .expect("first request");
         surface
-            .request_size(2, 80, 24, false)
+            .request_size(2, 80, 24, false, false)
             .expect("second request");
         surface.note_input(1);
         assert_eq!(size(&surface), (120, 30), "typist initially owns the grid");
 
         surface
-            .request_size(2, 100, 40, false)
+            .request_size(2, 100, 40, false, false)
             .expect("background resize");
         assert_eq!(size(&surface), (120, 30), "background resize cannot steal");
 
         surface
-            .request_size(2, 100, 40, true)
+            .request_size(2, 100, 40, true, false)
             .expect("focused resize");
         assert_eq!(size(&surface), (100, 40), "focused resize takes authority");
 
         surface
-            .request_size(1, 140, 50, false)
+            .request_size(1, 140, 50, false, false)
             .expect("old owner background resize");
         assert_eq!(size(&surface), (100, 40), "new owner remains authoritative");
+    }
+
+    #[tokio::test]
+    async fn smallest_grid_preference_overrides_the_latest_typist_while_attached() {
+        let surface = cat_surface();
+        let size = |s: &PtySurface| {
+            (
+                s.cols.load(Ordering::Relaxed) as u16,
+                s.rows.load(Ordering::Relaxed) as u16,
+            )
+        };
+
+        surface.request_size(1, 120, 40, false, false).unwrap();
+        surface.request_size(2, 80, 24, false, false).unwrap();
+        surface.note_input(1);
+        assert_eq!(size(&surface), (120, 40), "latest typist rules by default");
+
+        surface.request_size(2, 80, 24, false, true).unwrap();
+        assert_eq!(
+            size(&surface),
+            (80, 24),
+            "a same-size resend that only turns the preference on re-arbitrates"
+        );
+
+        surface.note_input(1);
+        surface.request_size(1, 120, 40, true, false).unwrap();
+        assert_eq!(
+            size(&surface),
+            (80, 24),
+            "typing and focus cannot leave the min"
+        );
+
+        surface.request_size(2, 80, 24, false, false).unwrap();
+        assert_eq!(
+            size(&surface),
+            (120, 40),
+            "turning it off restores the typist"
+        );
+
+        surface.request_size(2, 80, 24, false, true).unwrap();
+        assert_eq!(size(&surface), (80, 24));
+        surface.drop_size_request(2);
+        assert_eq!(
+            size(&surface),
+            (120, 40),
+            "the preference leaves with its attacher"
+        );
+    }
+
+    #[tokio::test]
+    async fn smallest_grid_preference_takes_the_per_axis_min() {
+        let surface = cat_surface();
+        let size = |s: &PtySurface| {
+            (
+                s.cols.load(Ordering::Relaxed) as u16,
+                s.rows.load(Ordering::Relaxed) as u16,
+            )
+        };
+        surface.request_size(1, 80, 50, true, false).unwrap();
+        surface.request_size(2, 120, 30, false, true).unwrap();
+        assert_eq!(size(&surface), (80, 30));
     }
 
     #[tokio::test]

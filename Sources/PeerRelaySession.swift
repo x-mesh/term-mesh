@@ -847,6 +847,7 @@ actor RelayResizeCoalescer {
         case helper(pastInitialResize: Bool)
         case focusReassert
         case sessionAdopted
+        case sizeRuleChanged
     }
 
     private struct PendingResize {
@@ -904,6 +905,7 @@ actor RelayResizeCoalescer {
     /// lull for the trailing debounce to ever fire) still gets periodic
     /// redraws, and backs both paths off while one flood keeps re-lagging.
     private var pacing: RelayGapHealPacing
+    private var sizeRuleObserver: RelaySizeRuleObserver?
 
     init(
         session: PeerSession,
@@ -934,6 +936,20 @@ actor RelayResizeCoalescer {
         if initialCols > 0 && initialRows > 0 {
             self.lastSize = (initialCols, initialRows)
         }
+        self.sizeRuleObserver = RelaySizeRuleObserver { [weak self] in
+            Task { await self?.resendForSizeRuleChange() }
+        }
+    }
+
+    /// Tell the host about a changed shared-size rule at the size this pane
+    /// already has. The host keeps each viewer's rule with its size request,
+    /// so nothing reaches it until a Resize does, and the helper only reports
+    /// geometry changes. Passive: changing a setting is not the person moving
+    /// to this window, so it must not take size authority.
+    func resendForSizeRuleChange() {
+        guard !isCancelled, pending == nil, let size = lastHelperObservedSize else { return }
+        pending = PendingResize(cols: size.cols, rows: size.rows, reason: .sizeRuleChanged)
+        scheduleFlushIfNeeded()
     }
 
     /// R3: re-target this actor's normal (non-heal) resize forwarding at a
@@ -1016,6 +1032,8 @@ actor RelayResizeCoalescer {
             return pastInitialResize
         case .focusReassert, .sessionAdopted:
             return true
+        case .sizeRuleChanged:
+            return false
         }
     }
 
@@ -1057,6 +1075,7 @@ actor RelayResizeCoalescer {
     func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
+        sizeRuleObserver = nil
         flushTask?.cancel()
         flushTask = nil
         healTask?.cancel()
@@ -1083,7 +1102,8 @@ actor RelayResizeCoalescer {
                 surfaceID: surfaceID,
                 cols: size.cols,
                 rows: size.rows,
-                claimAuthority: claimAuthorityNow(size)
+                claimAuthority: claimAuthorityNow(size),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {
@@ -1118,7 +1138,8 @@ actor RelayResizeCoalescer {
                 surfaceID: surfaceID,
                 cols: size.cols,
                 rows: size.rows,
-                claimAuthority: claimAuthorityNow(size)
+                claimAuthority: claimAuthorityNow(size),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {
@@ -1230,6 +1251,19 @@ actor RelayResizeCoalescer {
         #endif
         await onHeal(reason, gapGeneration)
     }
+}
+
+/// Holds one `sharedSizeRuleDidChange` observer and removes it with itself.
+final class RelaySizeRuleObserver {
+    private let token: NSObjectProtocol
+
+    init(_ onChange: @escaping @Sendable () -> Void) {
+        token = NotificationCenter.default.addObserver(
+            forName: PeerFederationSettings.sharedSizeRuleDidChange, object: nil, queue: nil
+        ) { _ in onChange() }
+    }
+
+    deinit { NotificationCenter.default.removeObserver(token) }
 }
 
 /// Heal spacing for one pane's gap episodes.
@@ -2266,9 +2300,10 @@ actor RelayLeaderSessionGate {
     #endif
 }
 
-/// The host refused or could not produce a surface transcript. Carries the
-/// host's own wording: only it knows whether the session was unreadable, the
-/// connection was never attached, or the build cannot read transcripts.
+/// The host refused or could not answer a surface call (a transcript or a
+/// background log). Carries the host's own wording: only it knows whether the
+/// session or file was unreadable, the connection was never attached, or the
+/// build cannot serve the call.
 struct PeerSurfaceTranscriptFailure: Error {
     let code: String
     let message: String
@@ -2900,29 +2935,6 @@ final class PeerRelaySession {
         return true
     }
 
-    /// The `surface.transcript` call waiting for its answer.
-    ///
-    /// `TeamCallResponse` carries no correlation id, which is fine here: this
-    /// session allows one such call at a time, and the pump is the only reader
-    /// of the inbound stream.
-    private var pendingSurfaceTranscript:
-        CheckedContinuation<Termmesh_Peer_V1_TeamCallResponse, Error>?
-
-    /// Hand the pump's answer to the waiting caller.
-    fileprivate func deliverSurfaceTranscript(_ response: Termmesh_Peer_V1_TeamCallResponse) {
-        guard let pending = pendingSurfaceTranscript else { return }
-        pendingSurfaceTranscript = nil
-        pending.resume(returning: response)
-    }
-
-    /// Fail the waiting caller. A no-op once the answer arrived, so the
-    /// watchdog can fire late without consequence.
-    fileprivate func failSurfaceTranscript(_ error: Error) {
-        guard let pending = pendingSurfaceTranscript else { return }
-        pendingSurfaceTranscript = nil
-        pending.resume(throwing: error)
-    }
-
     /// Ask the host for this pane's agent transcript.
     ///
     /// It has to go over this session: the host authorizes the read by the
@@ -2930,43 +2942,66 @@ final class PeerRelaySession {
     /// refused even with the same credentials. `nil` when the transport is
     /// down.
     func requestSurfaceTranscript(limit: Int) async throws -> String? {
+        try await requestSurfaceCall(
+            method: "surface.transcript",
+            params: ["limit": limit],
+            requiring: PeerCapability.surfaceTranscriptV1
+        )
+    }
+
+    /// Ask the host for the tail of a backgrounded shell's output that this
+    /// pane's agent reported at `outputPath`. The file is on the host, and
+    /// the host reads it only for a surface this session attached, which is
+    /// why it goes over this session. Answers `{"text", "truncated"}`;
+    /// `nil` when the transport is down.
+    func requestBackgroundLog(outputPath: String) async throws -> String? {
+        try await requestSurfaceCall(
+            method: "surface.background_log",
+            params: ["output_path": outputPath],
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+    }
+
+    /// Ask the host for the transcript lines of the Claude session in this
+    /// pane that report background jobs, continuing `sessionID`'s transcript
+    /// at `offset`. Answers `{"session_id", "started_at", "offset", "lines",
+    /// "more"}`, or `{"session_id": null}` with no session; `nil` when the
+    /// transport is down.
+    func requestClaudeBackground(sessionID: String?, offset: UInt64?) async throws -> String? {
+        var params: [String: Any] = [:]
+        params["session_id"] = sessionID
+        params["offset"] = offset
+        return try await requestSurfaceCall(
+            method: "surface.claude_background",
+            params: params,
+            requiring: PeerCapability.surfaceBackgroundV1
+        )
+    }
+
+    /// `PeerSession` matches the answer to the request itself, so this works
+    /// on a mirror's shared session, which only the mirror's loop reads, as
+    /// well as on this pane's own.
+    private func requestSurfaceCall(
+        method: String,
+        params: [String: Any],
+        requiring capability: String
+    ) async throws -> String? {
         guard let session else { return nil }
-        guard pendingSurfaceTranscript == nil else {
-            throw PeerSurfaceTranscriptFailure(
-                code: "busy", message: "A transcript call is already in flight"
-            )
-        }
-        let hex = surfaceID.map { String(format: "%02x", $0) }.joined()
+        var params = params
+        params["surface_id"] = surfaceID.map { String(format: "%02x", $0) }.joined()
         guard
-            let data = try? JSONSerialization.data(
-                withJSONObject: ["surface_id": hex, "limit": limit]
-            ),
+            let data = try? JSONSerialization.data(withJSONObject: params),
             let paramsJSON = String(data: data, encoding: .utf8)
         else { return nil }
-
-        let response: Termmesh_Peer_V1_TeamCallResponse = try await withCheckedThrowingContinuation {
-            continuation in
-            pendingSurfaceTranscript = continuation
-            Task { [weak self] in
-                do {
-                    try await session.sendTeamCallRequest(
-                        method: "surface.transcript",
-                        paramsJSON: paramsJSON,
-                        requiring: PeerCapability.surfaceTranscriptV1
-                    )
-                } catch {
-                    await self?.failSurfaceTranscript(error)
-                    return
-                }
-                // A host that never answers must not hold the caller: the
-                // pump has no deadline of its own for this frame.
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-                await self?.failSurfaceTranscript(
-                    PeerSurfaceTranscriptFailure(
-                        code: "timeout", message: "The host did not answer in time"
-                    )
-                )
-            }
+        let response: Termmesh_Peer_V1_TeamCallResponse
+        do {
+            response = try await session.surfaceCall(
+                method: method, paramsJSON: paramsJSON, requiring: capability
+            )
+        } catch PeerSessionError.rpcTimedOut {
+            throw PeerSurfaceTranscriptFailure(
+                code: "timeout", message: "The host did not answer in time"
+            )
         }
         guard response.ok else {
             throw PeerSurfaceTranscriptFailure(
@@ -3111,7 +3146,8 @@ final class PeerRelaySession {
                 id: surface.surfaceID,
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
-                rows: UInt32(surface.rows)
+                rows: UInt32(surface.rows),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             await connection.transport.setReadTimeoutSeconds(nil)
@@ -3297,7 +3333,8 @@ final class PeerRelaySession {
                 id: surfaceID,
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
-                rows: UInt32(surface.rows)
+                rows: UInt32(surface.rows),
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             await demux.deregister(surfaceID: surfaceID)
@@ -4348,10 +4385,6 @@ final class PeerRelaySession {
                         await MainActor.run { self.noteRemoteAgentCLI(agentCLI) }
                     case .relayTelemetry(let sample):
                         telemetryStore.record(sample, surfaceID: mySurfaceID)
-                    case .teamCallResponse(let response):
-                        // This pane asked for its own transcript; the pump is
-                        // the only reader, so the answer lands here.
-                        await self.deliverSurfaceTranscript(response)
                     case .goodbye:
                         if let writer {
                             try? await writer.enqueue(type: kTypeGoodbye, payload: Data("host-goodbye".utf8))
@@ -4624,8 +4657,15 @@ final class PeerRelaySession {
             #if DEBUG
             dlog("peer.relay.gap.heal.sharedFallback nudge redraw reason=\(reason) cols=\(size.cols) rows=\(size.rows)")
             #endif
-            try? await oldSession.sendResize(surfaceID: surfaceID, cols: size.cols - 1, rows: size.rows)
-            try? await oldSession.sendResize(surfaceID: surfaceID, cols: size.cols, rows: size.rows)
+            let preferSmallest = PeerFederationSettings.prefersSmallestGrid
+            try? await oldSession.sendResize(
+                surfaceID: surfaceID, cols: size.cols - 1, rows: size.rows,
+                preferSmallestGrid: preferSmallest
+            )
+            try? await oldSession.sendResize(
+                surfaceID: surfaceID, cols: size.cols, rows: size.rows,
+                preferSmallestGrid: preferSmallest
+            )
             return
         }
         guard let oldTransport = transport else { return }
@@ -4706,7 +4746,8 @@ final class PeerRelaySession {
                 mode: .coWrite,
                 cols: size.cols,
                 rows: size.rows,
-                resumeFromSeq: resumeFromSeq
+                resumeFromSeq: resumeFromSeq,
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             #if DEBUG
@@ -5131,7 +5172,8 @@ final class PeerRelaySession {
         do {
             outcome = try await connection.session.attachSurface(
                 id: surfaceID, mode: .coWrite, cols: size.cols, rows: size.rows,
-                resumeFromSeq: resumeFromSeq
+                resumeFromSeq: resumeFromSeq,
+                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
             #if DEBUG

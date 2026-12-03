@@ -81,6 +81,25 @@ enum PeerKeepAwakeMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// How a PTY shared by several windows picks its one size.
+enum PeerSharedSizeRule: String, CaseIterable, Identifiable {
+    /// The window that most recently gained focus or typed owns the size
+    /// (tmux `window-size latest`).
+    case latestViewer
+    /// The smallest attached window's size, whoever typed (tmux
+    /// `window-size smallest`), so every window can draw the whole grid.
+    case smallest
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .latestViewer: return "Most recent viewer"
+        case .smallest: return "Smallest viewer"
+        }
+    }
+}
+
 enum PeerFederationSettings {
     static let autoStartKey      = "peerFederationAutoStart"
     static let socketPathKey     = "peerFederationSocketPath"
@@ -93,6 +112,18 @@ enum PeerFederationSettings {
     static let remoteDashboardPortKey = "peerFederationRemoteDashboardPort"
     static let keepAwakeKey = "peerFederationKeepAwakeWhileConnected"
     static let defaultKeepAwakeMode = PeerKeepAwakeMode.onPowerAdapter
+    static let sharedSizeRuleKey = "peerFederationSharedSizeRule"
+    static let defaultSharedSizeRule = PeerSharedSizeRule.latestViewer
+    /// Posted after the shared-size rule changes, so open relays and hosted
+    /// panes re-arbitrate without waiting for the next resize or keystroke.
+    static let sharedSizeRuleDidChange = Notification.Name("PeerFederationSharedSizeRuleDidChange")
+
+    static func sharedSizeRule(defaults: UserDefaults = .standard) -> PeerSharedSizeRule {
+        defaults.string(forKey: sharedSizeRuleKey).flatMap(PeerSharedSizeRule.init(rawValue:))
+            ?? defaultSharedSizeRule
+    }
+
+    static var prefersSmallestGrid: Bool { sharedSizeRule() == .smallest }
 
     /// The bundle whose peer socket keeps the unsuffixed path.
     ///

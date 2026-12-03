@@ -357,6 +357,8 @@ struct SettingsView: View {
     @AppStorage(PeerFederationSettings.socketPathKey) private var peerFederationSocketPath = PeerFederationSettings.defaultSocketPath
     @AppStorage(PeerFederationSettings.displayNameKey) private var peerFederationDisplayName = ""
     @AppStorage(PeerFederationSettings.forceRedrawKey) private var peerFederationForceRedraw = false
+    @AppStorage(PeerFederationSettings.sharedSizeRuleKey)
+    private var peerFederationSharedSizeRule = PeerFederationSettings.defaultSharedSizeRule.rawValue
     @AppStorage(PeerFederationSettings.keepAwakeKey) private var peerFederationKeepAwake = PeerFederationSettings.defaultKeepAwakeMode.rawValue
     @AppStorage(PeerFederationSettings.inputPathTelemetryKey) private var peerFederationInputPathTelemetry = false
     /// Mirrors `PeerHostCoordinator.shared.isRunning`. Refreshed on
@@ -3115,6 +3117,29 @@ struct SettingsView: View {
                 Toggle("", isOn: $peerFederationForceRedraw)
                     .labelsHidden()
                     .controlSize(.small)
+            }
+
+            SettingsCardDivider()
+
+            SettingsCardRow(
+                "Shared terminal size",
+                subtitle: peerFederationSharedSizeRule == PeerSharedSizeRule.smallest.rawValue
+                    ? "A terminal open in several windows takes the smallest window's size, so full-screen programs such as vim fit in every window. Larger windows show empty margin. Applies while this Mac is attached, and needs a host running a term-mesh version that supports it."
+                    : "A terminal open in several windows takes the size of the window that was most recently focused or typed in. Other windows may show it cut off or wrapped until you use them.",
+                controlWidth: pickerColumnWidth
+            ) {
+                Picker("", selection: $peerFederationSharedSizeRule) {
+                    ForEach(PeerSharedSizeRule.allCases) { rule in
+                        Text(LocalizedStringKey(rule.displayName)).tag(rule.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .onChange(of: peerFederationSharedSizeRule) { _ in
+                    NotificationCenter.default.post(
+                        name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil
+                    )
+                }
             }
 
             SettingsCardDivider()

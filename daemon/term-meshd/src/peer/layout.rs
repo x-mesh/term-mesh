@@ -1436,6 +1436,34 @@ pub fn set_transcript_provider(provider: TranscriptProvider) {
     let _ = TRANSCRIPT_PROVIDER.set(provider);
 }
 
+/// The Claude session running in a surface, as the daemon's pane tracker
+/// and session logs know it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeSurfaceSession {
+    pub session_id: String,
+    pub transcript: std::path::PathBuf,
+    /// When the claude process started, in Unix seconds.
+    pub started_at: i64,
+}
+
+/// Finds the Claude session in a surface. `Ok(None)`: no claude runs there,
+/// or it has not written its transcript yet. Installed at boot for the same
+/// reason as [`TranscriptProvider`].
+pub type ClaudeSessionProvider =
+    Arc<dyn Fn(&[u8]) -> Result<Option<ClaudeSurfaceSession>, String> + Send + Sync>;
+
+static CLAUDE_SESSION_PROVIDER: std::sync::OnceLock<ClaudeSessionProvider> =
+    std::sync::OnceLock::new();
+
+pub fn set_claude_session_provider(provider: ClaudeSessionProvider) {
+    let _ = CLAUDE_SESSION_PROVIDER.set(provider);
+}
+
+/// `None` when this build has no provider installed.
+pub fn claude_session_provider() -> Option<ClaudeSessionProvider> {
+    CLAUDE_SESSION_PROVIDER.get().cloned()
+}
+
 /// `TERMMESH_PANEL_ID` → agent CLI for every pane process the daemon's pane
 /// tracker has found. A surface's panel id is its `hex_id`.
 pub type SurfaceAgentProvider = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;

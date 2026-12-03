@@ -8,7 +8,8 @@ import XCTest
 
 /// Line shapes follow a claude 2.x interactive transcript of a background
 /// `sleep 60`: the assistant tool_use, the tool_result carrying
-/// `toolUseResult.backgroundTaskId`, and the task-notification user turn.
+/// `toolUseResult.backgroundTaskId`, and the task-notification user turn, or
+/// the queued_command attachment that replaces it when the job ends mid-turn.
 @MainActor
 final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_000)
@@ -70,6 +71,72 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(tracker.tasks[0].endedAt, t0.addingTimeInterval(60))
         XCTAssertEqual(tracker.tasks[0].summary,
                        "Background command \"Sleep 60 seconds in background\" completed (exit code 0)")
+    }
+
+    private func midTurnNotification(type: String = "queued_command", originKind: String? = "task-notification") -> Data {
+        var attachment: [String: Any] = [
+            "type": type, "commandMode": "task-notification",
+            "prompt": """
+                <task-notification>
+                <task-id>\(taskID)</task-id>
+                <tool-use-id>\(toolUseID)</tool-use-id>
+                <output-file>\(output)</output-file>
+                <status>completed</status>
+                <summary>Background command "Sleep 60 seconds in background" completed (exit code 0)</summary>
+                </task-notification>
+                """,
+        ]
+        if let originKind { attachment["origin"] = ["kind": originKind, "producer": "session-task"] }
+        return line(["type": "attachment", "isSidechain": false, "attachment": attachment,
+                     "timestamp": "1970-01-01T00:17:40.000Z"])
+    }
+
+    func testMidTurnAttachmentNotificationCompletesTheTask() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: launch, now: t0)
+        tracker.ingest(line: launchResult, now: t0)
+        tracker.ingest(line: midTurnNotification(), now: t0.addingTimeInterval(1))
+
+        XCTAssertEqual(tracker.tasks.first?.status, .completed)
+        XCTAssertEqual(tracker.tasks.first?.endedAt, t0.addingTimeInterval(60))
+        XCTAssertEqual(tracker.tasks.first?.summary,
+                       "Background command \"Sleep 60 seconds in background\" completed (exit code 0)")
+    }
+
+    func testAttachmentsThatAreNotTaskNotificationsChangeNothing() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: launchResult, now: t0)
+        for other in [midTurnNotification(type: "prompt_snapshot"), midTurnNotification(originKind: nil),
+                      midTurnNotification(originKind: "user")] {
+            tracker.ingest(line: other, now: t0)
+        }
+        XCTAssertEqual(tracker.tasks.map(\.status), [.running])
+    }
+
+    func testNotificationWrittenBeforeItsLaunchCompletesTheTaskOnceLaunched() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: midTurnNotification(), now: t0)
+        XCTAssertTrue(tracker.tasks.isEmpty)
+
+        tracker.ingest(line: launch, now: t0)
+        tracker.ingest(line: launchResult, now: t0.addingTimeInterval(20))
+        XCTAssertEqual(tracker.tasks.map(\.status), [.completed])
+        XCTAssertEqual(tracker.tasks.first?.endedAt, t0.addingTimeInterval(20))
+        XCTAssertEqual(tracker.tasks.first?.description, "Sleep 60 seconds in background")
+    }
+
+    func testEarlyNotificationDoesNotOutliveItsSession() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: notification(), now: t0)
+        tracker.sessionReplaced(now: t0)
+        tracker.ingest(line: launchResult, now: t0)
+        XCTAssertEqual(tracker.tasks.map(\.status), [.running])
+    }
+
+    func testAttachmentNotificationAdmitsNoUnknownTask() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: midTurnNotification(), now: t0)
+        XCTAssertTrue(tracker.tasks.isEmpty)
     }
 
     func testKilledNotificationEndsAsStopped() {
@@ -348,6 +415,80 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(agents.first?.agentName, "claude")
         XCTAssertEqual(agents.first?.teamName, "term-mesh")
         XCTAssertEqual(agents.first?.tasks, [])
+        XCTAssertEqual(agents.first?.isRemote, false)
+    }
+
+    /// A remote pane's jobs are read through that pane, so its row carries it.
+    func testRemoteTerminalPaneRowCarriesThePane() {
+        let pane = UUID()
+        let agents = ReviewBoardViewModel.terminalPaneAgents(
+            [BoardTerminalPane(panelID: pane, title: "claude", workspaceTitle: "jwserver69", isRemote: true)],
+            excluding: [], tasks: { _ in [] }
+        )
+        XCTAssertEqual(agents.first?.isRemote, true)
+        XCTAssertEqual(agents.first?.panelID, pane)
+    }
+
+    private func remoteAnswer(_ session: String, offset: UInt64, _ lines: [Data], more: Bool = false)
+        -> RemoteClaudeBackgroundAnswer {
+        .init(session: .init(sessionID: session, startedAt: t0.addingTimeInterval(-10), offset: offset,
+                             lines: lines.map { String(decoding: $0, as: UTF8.self) }, more: more))
+    }
+
+    func testRemoteAnswerDecoding() {
+        XCTAssertEqual(RemoteClaudeBackgroundAnswer.decode(#"{"session_id":null}"#), .init(session: nil))
+        XCTAssertEqual(
+            RemoteClaudeBackgroundAnswer.decode(
+                #"{"session_id":"s1","started_at":990,"offset":42,"lines":["{}"],"more":true}"#
+            ),
+            .init(session: .init(sessionID: "s1", startedAt: Date(timeIntervalSince1970: 990),
+                                 offset: 42, lines: ["{}"], more: true))
+        )
+        XCTAssertNil(RemoteClaudeBackgroundAnswer.decode(#"{"session_id":"s1","lines":[]}"#))
+        XCTAssertNil(RemoteClaudeBackgroundAnswer.decode(#"{"lines":[]}"#))
+        XCTAssertNil(RemoteClaudeBackgroundAnswer.decode("not json"))
+    }
+
+    func testRemoteFollowerFoldsTheHostsLinesAndKeepsItsPlace() {
+        var follower = RemoteClaudeTranscriptFollower()
+        follower.apply(.init(session: nil), now: t0)
+        XCTAssertFalse(follower.hasSession, "a pane with no claude is not listed")
+
+        follower.apply(remoteAnswer("s1", offset: 100, [launch, launchResult]), now: t0)
+        XCTAssertEqual(follower.sessionID, "s1")
+        XCTAssertEqual(follower.offset, 100)
+        XCTAssertEqual(follower.tasks.map(\.id), [taskID])
+        XCTAssertEqual(follower.tasks.first?.status, .running)
+        XCTAssertEqual(follower.tasks.first?.description, "Sleep 60 seconds in background")
+
+        follower.apply(remoteAnswer("s1", offset: 160, [notification()]), now: t0.addingTimeInterval(60))
+        XCTAssertEqual(follower.offset, 160)
+        XCTAssertEqual(follower.tasks.first?.status, .completed)
+    }
+
+    func testRemoteFollowerCompletesAJobWhoseNotificationCameInAnEarlierAnswer() {
+        var follower = RemoteClaudeTranscriptFollower()
+        follower.apply(remoteAnswer("s1", offset: 40, [midTurnNotification()]), now: t0)
+        XCTAssertTrue(follower.tasks.isEmpty)
+
+        follower.apply(remoteAnswer("s1", offset: 100, [launch, launchResult]), now: t0.addingTimeInterval(20))
+        XCTAssertEqual(follower.tasks.map(\.status), [.completed])
+    }
+
+    func testRemoteFollowerEndsAfterRepeatedMissesAndReplacesAnotherSession() {
+        var exited = RemoteClaudeTranscriptFollower()
+        exited.apply(remoteAnswer("s1", offset: 1, [launchResult]), now: t0)
+        exited.apply(.init(session: nil), now: t0)
+        XCTAssertEqual(exited.tasks.first?.status, .running, "one miss is not an exit")
+        exited.apply(.init(session: nil), now: t0)
+        XCTAssertEqual(exited.tasks.first?.status, .stopped)
+
+        var replaced = RemoteClaudeTranscriptFollower()
+        replaced.apply(remoteAnswer("s1", offset: 1, [launchResult]), now: t0)
+        replaced.apply(remoteAnswer("s2", offset: 5, []), now: t0)
+        XCTAssertEqual(replaced.sessionID, "s2")
+        XCTAssertEqual(replaced.offset, 5)
+        XCTAssertEqual(replaced.tasks.first?.status, .lost)
     }
 }
 
