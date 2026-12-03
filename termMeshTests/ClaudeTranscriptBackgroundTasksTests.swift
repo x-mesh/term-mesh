@@ -466,6 +466,15 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(follower.tasks.first?.status, .completed)
     }
 
+    func testRemoteFollowerCompletesAJobWhoseNotificationCameInAnEarlierAnswer() {
+        var follower = RemoteClaudeTranscriptFollower()
+        follower.apply(remoteAnswer("s1", offset: 40, [midTurnNotification()]), now: t0)
+        XCTAssertTrue(follower.tasks.isEmpty)
+
+        follower.apply(remoteAnswer("s1", offset: 100, [launch, launchResult]), now: t0.addingTimeInterval(20))
+        XCTAssertEqual(follower.tasks.map(\.status), [.completed])
+    }
+
     func testRemoteFollowerEndsAfterRepeatedMissesAndReplacesAnotherSession() {
         var exited = RemoteClaudeTranscriptFollower()
         exited.apply(remoteAnswer("s1", offset: 1, [launchResult]), now: t0)

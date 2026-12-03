@@ -427,6 +427,15 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_recorded_as_a_queued_command_attachment_is_sent() {
+        let attachment = "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\
+\"origin\":{\"kind\":\"task-notification\"},\"prompt\":\"<task-id>b1</task-id>\"}}";
+        let (_dir, path) = transcript(format!("{attachment}\n").as_bytes());
+        let chunk = read_transcript_events(&path, None, 1 << 20, 1 << 20, 1 << 20).unwrap();
+        assert_eq!(chunk.lines, vec![attachment.to_string()]);
+    }
+
+    #[test]
     fn the_first_read_of_a_long_transcript_starts_at_a_line_inside_its_tail() {
         let (_dir, path) = transcript(b"{\"isAsync\":1}\n{\"isAsync\":2}\n{\"isAsync\":3}\n");
         let chunk = read_transcript_events(&path, None, 20, 1 << 20, 1 << 20).unwrap();
