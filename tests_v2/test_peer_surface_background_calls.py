@@ -249,11 +249,11 @@ def main() -> int:
                     answered_bytes += len(env.team_call_response.result_json)
                     latencies[method].append(time.time() - at)
             burst_seconds = time.time() - min(at for _, at in sent.values())
-            max_gap = max(max_gap, time.time() - last_stream)
             client._read_until(
                 lambda e: e.WhichOneof("payload") == "pty_data" and e.pty_data.surface_id == stream.surface_id,
                 STREAM_RESUME_S,
             )
+            max_gap = max(max_gap, time.time() - last_stream)
 
             def stats(values: list[float]) -> dict:
                 ordered = sorted(values)
