@@ -1333,6 +1333,45 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         return .success(transcript)
     }
 
+    func supportsSurfaceBackground() async -> Bool { true }
+
+    func readClaudeBackground(
+        surfaceID: Data,
+        sessionID: String?,
+        offset: UInt64?
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        guard let surface = uuidFromSurfaceID(surfaceID) else {
+            return .failure(PeerTeamCallFailure(
+                code: PeerTeamCall.ErrorCode.invalidParams,
+                message: "surface_id must be a UUID"
+            ))
+        }
+        return await ClaudeBackgroundHostReader.shared.answer(
+            surfaceID: surface, sessionID: sessionID, offset: offset
+        )
+    }
+
+    func readBackgroundLog(
+        surfaceID: Data,
+        outputPath: String
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        let tail = await Task.detached(priority: .utility) {
+            BackgroundTaskLogTail.readForPeer(path: outputPath)
+        }.value
+        switch tail {
+        case .text(let text, let truncated):
+            guard let data = try? JSONSerialization.data(withJSONObject: ["text": text, "truncated": truncated]),
+                  let json = String(data: data, encoding: .utf8) else {
+                return .failure(PeerTeamCallFailure(
+                    code: PeerTeamCall.ErrorCode.hostError, message: "the log tail was not serializable"
+                ))
+            }
+            return .success(json)
+        case .unavailable(let reason):
+            return .failure(PeerTeamCallFailure(code: "log_unavailable", message: reason))
+        }
+    }
+
     /// Resolve only teams already owned by this app. `name:<team>` is the
     /// project identifier emitted by New Project; accepting the stable team
     /// UUID as well makes reconnect restore independent of a display-name

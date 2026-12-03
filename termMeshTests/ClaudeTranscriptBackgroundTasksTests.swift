@@ -449,6 +449,80 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertNil(RemoteClaudeBackgroundAnswer.decode("not json"))
     }
 
+    private func transcriptFile(_ data: Data) throws -> String {
+        let path = NSTemporaryDirectory() + "host-transcript-\(UUID().uuidString).jsonl"
+        try data.write(to: URL(fileURLWithPath: path))
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
+        return path
+    }
+
+    private func joined(_ lines: [Data]) -> Data {
+        lines.reduce(into: Data()) { $0.append($1); $0.append(0x0A) }
+    }
+
+    func testHostChunkSendsOnlyEventLinesAndLeavesAPartialLineForTheNextRead() throws {
+        let (launch, launchResult) = (self.launch, self.launchResult)
+        let reply = line(["type": "assistant", "message": ["content": [["type": "text", "text": "hi"]]]])
+        let whole = joined([launch, reply, launchResult])
+        let path = try transcriptFile(whole + Data(#"{"type":"user","backgroundTask"#.utf8))
+        let chunk = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: nil))
+        XCTAssertEqual(chunk.lines, [launch, launchResult].map { String(decoding: $0, as: UTF8.self) })
+        XCTAssertEqual(chunk.offset, UInt64(whole.count))
+        XCTAssertTrue(chunk.more, "the partial line is still past the offset")
+
+        let again = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: chunk.offset))
+        XCTAssertEqual(again.lines, [])
+        XCTAssertEqual(again.offset, chunk.offset)
+    }
+
+    func testHostChunkStartsAtALineInsideTheTailOfALongTranscript() throws {
+        let notification = self.notification()
+        let path = try transcriptFile(joined([launch, launchResult, notification]))
+        let tailBytes = UInt64(notification.count + 1 + 10)
+        let chunk = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: nil, initialBytes: tailBytes))
+        XCTAssertEqual(chunk.lines, [String(decoding: notification, as: UTF8.self)])
+        XCTAssertFalse(chunk.more)
+    }
+
+    func testHostChunkRestartsWhenTheOffsetIsPastTheEnd() throws {
+        let path = try transcriptFile(joined([launch]))
+        let chunk = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: 1_000_000))
+        XCTAssertEqual(chunk.lines.count, 1)
+    }
+
+    func testHostChunkStopsAtTheAnswerBudgetAndContinuesFromThere() throws {
+        let (launch, launchResult) = (self.launch, self.launchResult)
+        let path = try transcriptFile(joined([launch, launchResult]))
+        let first = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: nil, answerBytes: launch.count))
+        XCTAssertEqual(first.lines.count, 1)
+        XCTAssertEqual(first.offset, UInt64(launch.count + 1))
+        XCTAssertTrue(first.more)
+        let second = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: first.offset, answerBytes: launch.count))
+        XCTAssertEqual(second.lines, [String(decoding: launchResult, as: UTF8.self)])
+        XCTAssertFalse(second.more)
+    }
+
+    func testHostAnswerIsWhatTheViewersFollowerFolds() throws {
+        let path = try transcriptFile(joined([launch, launchResult]))
+        let session = ClaudePaneSession(surfaceID: UUID(), pid: 1, sessionID: "s1",
+                                        startedAt: t0.addingTimeInterval(-10), transcriptPath: path)
+        let json = try ClaudeBackgroundHostReader.answer(session: session, sessionID: nil, offset: nil).get()
+        let answer = try XCTUnwrap(RemoteClaudeBackgroundAnswer.decode(json))
+        XCTAssertEqual(answer.session?.sessionID, "s1")
+        XCTAssertEqual(answer.session?.startedAt, session.startedAt)
+        var follower = RemoteClaudeTranscriptFollower()
+        follower.apply(answer, now: t0)
+        XCTAssertEqual(follower.tasks.map(\.id), [taskID])
+        XCTAssertEqual(follower.tasks.first?.status, .running)
+
+        let stale = try ClaudeBackgroundHostReader.answer(session: session, sessionID: "s0", offset: 999).get()
+        XCTAssertEqual(RemoteClaudeBackgroundAnswer.decode(stale)?.session?.lines.count, 2,
+                       "another session's offset is not applied to this one")
+
+        let none = try ClaudeBackgroundHostReader.answer(session: nil, sessionID: "s1", offset: 5).get()
+        XCTAssertEqual(RemoteClaudeBackgroundAnswer.decode(none), .init(session: nil))
+    }
+
     func testRemoteFollowerFoldsTheHostsLinesAndKeepsItsPlace() {
         var follower = RemoteClaudeTranscriptFollower()
         follower.apply(.init(session: nil), now: t0)

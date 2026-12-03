@@ -164,6 +164,27 @@ final class BackgroundTasksBoardTests: XCTestCase {
         XCTAssertEqual(BackgroundTaskLogTail.read(path: path), .text("tick 1\n", truncated: false))
     }
 
+    func testPeerReadServesOnlyFilesDirectlyInATasksDirectory() throws {
+        let rootDir = NSTemporaryDirectory() + "bg-root-\(UUID().uuidString)"
+        for sub in ["/p/s/tasks", "/p/s/scratchpad"] {
+            try FileManager.default.createDirectory(atPath: rootDir + sub, withIntermediateDirectories: true)
+        }
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: rootDir) }
+        let task = rootDir + "/p/s/tasks/b1.output"
+        let notes = rootDir + "/p/s/scratchpad/notes.txt"
+        try Data("tick\n".utf8).write(to: URL(fileURLWithPath: task))
+        try Data("private\n".utf8).write(to: URL(fileURLWithPath: notes))
+        XCTAssertEqual(BackgroundTaskLogTail.readForPeer(path: task, allowedRoot: rootDir),
+                       .text("tick\n", truncated: false))
+        XCTAssertEqual(BackgroundTaskLogTail.readForPeer(path: notes, allowedRoot: rootDir),
+                       .unavailable(reason: "the output path is not a task output file"))
+        XCTAssertEqual(BackgroundTaskLogTail.readForPeer(path: rootDir + "/p/s/tasks/../scratchpad/notes.txt",
+                                                         allowedRoot: rootDir),
+                       .unavailable(reason: "the output path is not a task output file"))
+        XCTAssertEqual(BackgroundTaskLogTail.readForPeer(path: "p/s/tasks/b1.output", allowedRoot: rootDir),
+                       .unavailable(reason: "the output path is not absolute"))
+    }
+
     func testPathOutsideTheAllowedRootIsNotRead() throws {
         let path = try tempFile(Data("secret\n".utf8))
         let otherRoot = NSTemporaryDirectory() + "bg-root-\(UUID().uuidString)"
