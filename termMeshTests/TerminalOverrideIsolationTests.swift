@@ -300,12 +300,12 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         XCTAssertEqual(CursorEffect.sonicBoom.shaderURL(in: directory).lastPathComponent, "sonic_boom_cursor.glsl")
     }
 
-    func test_paneCursorJumpStyleDefaultsToTrail() {
-        XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .trail)
-        defaults.set("off", forKey: PaneCursorJumpSettings.styleKey)
+    func test_paneCursorJumpStyleDefaultsToOff() {
         XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .off)
-        defaults.set("sparkle", forKey: PaneCursorJumpSettings.styleKey)
+        defaults.set("trail", forKey: PaneCursorJumpSettings.styleKey)
         XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .trail)
+        defaults.set("sparkle", forKey: PaneCursorJumpSettings.styleKey)
+        XCTAssertEqual(PaneCursorJumpSettings.style(defaults: defaults), .off)
         // UserDefaults stores the raw value; renaming a case must not reset a choice.
         XCTAssertEqual(PaneCursorJumpStyle.allCases.map(\.rawValue), ["off", "trail", "lightning", "light", "rainbow"])
     }
