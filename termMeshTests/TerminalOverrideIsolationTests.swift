@@ -368,6 +368,15 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         XCTAssertEqual(bulge.width * bulge.height, to.width * to.height * sqrt(bulge.width / to.width), accuracy: 0.01)
     }
 
+    func test_paneCursorJumpSparksLandingWaitsForTheLastSpark() {
+        let landing = PaneCursorJumpGeometry.landingTime(.sparks)
+        for seed: UInt64 in [0, 3, 4, 99, .max] {
+            for spark in PaneCursorJumpGeometry.sparks(seed: seed) {
+                XCTAssertLessThanOrEqual(spark.delay + spark.duration, landing + 0.000_001)
+            }
+        }
+    }
+
     func test_paneCursorJumpSparksAreSeededAndLandOnTheCursor() {
         let sparks = PaneCursorJumpGeometry.sparks(seed: 3)
         XCTAssertEqual(sparks.count, PaneCursorJumpGeometry.Sparks.count)

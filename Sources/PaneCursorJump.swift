@@ -296,7 +296,11 @@ extension PaneCursorJumpGeometry {
     enum Sparks {
         static let count = 18
         static let stagger: CFTimeInterval = 0.011
-        static let landing: CFTimeInterval = 0.26
+        static let minDuration: CFTimeInterval = 0.23
+        static let durationSpread: CFTimeInterval = 0.08
+        /// The last spark's start plus the longest a spark can run: every
+        /// spark has gathered on the new cursor by then.
+        static let landing: CFTimeInterval = stagger * CFTimeInterval(count - 1) + minDuration + durationSpread
         static let streak: CGFloat = 0.09
         static let wobble: CGFloat = 2
     }
@@ -484,7 +488,7 @@ extension PaneCursorJumpGeometry {
         return (0..<Sparks.count).map { index in
             Spark(
                 delay: Sparks.stagger * CFTimeInterval(index),
-                duration: 0.23 + CFTimeInterval(unit()) * 0.08,
+                duration: Sparks.minDuration + CFTimeInterval(unit()) * Sparks.durationSpread,
                 amplitude: (unit() * 2 - 1) * (28 + unit() * 26),
                 phase: unit() * 2 * .pi,
                 width: 1.2 + unit() * 1.6,
