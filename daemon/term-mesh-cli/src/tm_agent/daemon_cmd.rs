@@ -828,7 +828,44 @@ mod daemon_replay_capacity_tests {
             task_instance_for_reply(&task, "task-a", "executor", Some("instance-a")).unwrap(),
             Some("instance-a".to_string())
         );
-        assert!(task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")).is_err());
+        assert!(matches!(
+            task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")),
+            Err(ReplyInstanceError::NotOwner(_))
+        ));
+    }
+
+    #[test]
+    fn task_done_names_a_worker_owner_but_not_the_leader() {
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("instance-a")),
+            Some(("alpha".to_string(), Some("instance-a".to_string())))
+        );
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("  ")),
+            Some(("alpha".to_string(), None))
+        );
+        assert_eq!(worker_task_owner(Some("leader"), Some("instance-l")), None);
+        assert_eq!(worker_task_owner(Some(""), None), None);
+        assert_eq!(worker_task_owner(None, Some("instance-a")), None);
+    }
+
+    #[test]
+    fn reply_to_a_task_moved_to_another_agent_is_not_owned() {
+        // After `task reassign` the old assignee's late `reply --task-id` must
+        // not close the task or write its result file, with or without an
+        // instance id: both cases are a refusal, not a failed lookup.
+        let task = json!({
+            "assignee": "beta",
+            "agent_instance_id": "instance-beta",
+        });
+        for explicit in [None, Some("instance-alpha")] {
+            assert_eq!(
+                task_instance_for_reply(&task, "task-a", "alpha", explicit),
+                Err(ReplyInstanceError::NotOwner(
+                    "task task-a is not assigned to alpha".to_string()
+                ))
+            );
+        }
     }
 
     #[test]

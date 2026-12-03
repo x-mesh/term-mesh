@@ -179,11 +179,14 @@ pub async fn emit(
         .map_err(|e| EmitError::AfterWrite(format!("team.report failed: {e}")))?;
 
     let summary: String = reply_text.chars().take(RESULT_TRUNC_CHARS).collect();
+    // The task was picked by assignee a moment ago; if it moved since, the app
+    // refuses the transition instead of closing the new owner's task.
     let mut update_params = json!({
         "team_name": team_name,
         "task_id": task_id,
         "status": task_status,
         "result": summary,
+        "expected_assignee": agent_name,
     });
     if event.status == "BLOCKED" && !event.body.is_empty() {
         update_params["blocked_reason"] = json!(event.body.clone());

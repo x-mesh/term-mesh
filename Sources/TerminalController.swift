@@ -4542,12 +4542,33 @@ class TerminalController {
         }
         let taskResult = params["result"] as? String
         let resultPath = params["result_path"] as? String
+        // A worker's `tm-agent task done` names itself, so a task that already
+        // moved to another agent is refused instead of closed. The leader sends
+        // neither and may close any task.
+        let expectedAssignee = (params["expected_assignee"] as? String)?.nilIfBlankTC
+        let expectedInstanceId = (params["agent_instance_id"] as? String)?.nilIfBlankTC
         let store = TeamDataStore.shared
 
+        func ownerMismatch(_ task: TeamOrchestrator.TeamTask) -> Bool {
+            (expectedAssignee.map { task.assignee != $0 } ?? false)
+                || (expectedInstanceId.map { task.assigneeInstanceId != $0 } ?? false)
+        }
+        if let current = store.getTask(teamName: teamName, taskId: taskId), ownerMismatch(current) {
+            return v2Error(id: id, code: "task_identity_mismatch",
+                           message: "Task is assigned to \(current.assignee ?? "nobody"), not this agent")
+        }
         guard let task = store.updateTask(
             teamName: teamName, taskId: taskId,
-            status: "completed", result: taskResult, resultPath: resultPath
+            status: "completed", result: taskResult, resultPath: resultPath,
+            expectedAssignee: expectedAssignee,
+            expectedAssigneeInstanceId: expectedInstanceId.map { .some($0) }
         ) else {
+            // The store re-checks ownership under its lock; a reassignment that
+            // landed after the check above is a mismatch, not a missing task.
+            if let current = store.getTask(teamName: teamName, taskId: taskId), ownerMismatch(current) {
+                return v2Error(id: id, code: "task_identity_mismatch",
+                               message: "Task is assigned to \(current.assignee ?? "nobody"), not this agent")
+            }
             return v2Error(id: id, code: "not_found", message: "Task not found")
         }
 
@@ -6338,6 +6359,9 @@ class TerminalController {
         let worktreeFinishMode = params["worktree_finish_mode"] as? String
         let worktreeRemoved = params["worktree_removed"] as? Bool
         let agentInstanceId = params["agent_instance_id"] as? String
+        // A worker's own report names itself here, so a report that arrives
+        // after the task moved to another agent cannot close or overwrite it.
+        let expectedAssignee = (params["expected_assignee"] as? String)?.nilIfBlankTC
 
         // A caller that names an instance is asserting which one holds this
         // task, and being told "Task not found" when the assertion fails says
@@ -6349,6 +6373,12 @@ class TerminalController {
            task.assigneeInstanceId != agentInstanceId {
             return v2Error(id: id, code: "task_identity_mismatch",
                            message: "Task assignment does not match agent_instance_id")
+        }
+        if let expectedAssignee,
+           let task = store.getTask(teamName: teamName, taskId: taskId),
+           task.assignee != expectedAssignee {
+            return v2Error(id: id, code: "task_identity_mismatch",
+                           message: "Task is assigned to \(task.assignee ?? "nobody"), not \(expectedAssignee)")
         }
 
         // Snapshot prev status before update so events.publish can include it.
@@ -6374,7 +6404,8 @@ class TerminalController {
             worktreeInit: worktreeInit,
             worktreeFinishedAt: worktreeFinishedAt,
             worktreeFinishMode: worktreeFinishMode,
-            worktreeRemoved: worktreeRemoved
+            worktreeRemoved: worktreeRemoved,
+            expectedAssignee: expectedAssignee
         ) {
             // Publish task_status event to daemon broadcast channel best-effort
             // so tm-agent wait push subscribers receive a real-time signal.
@@ -6397,6 +6428,12 @@ class TerminalController {
                 }
             }
             return v2Ok(id: id, result: store.taskDictionary(task))
+        }
+        // The store re-checks `expectedAssignee` under its lock; a reassignment
+        // that landed after the check above is a mismatch, not a missing task.
+        if let expectedAssignee, let task = store.getTask(teamName: teamName, taskId: taskId) {
+            return v2Error(id: id, code: "task_identity_mismatch",
+                           message: "Task is assigned to \(task.assignee ?? "nobody"), not \(expectedAssignee)")
         }
         return v2Error(id: id, code: "not_found", message: "Task not found")
     }
