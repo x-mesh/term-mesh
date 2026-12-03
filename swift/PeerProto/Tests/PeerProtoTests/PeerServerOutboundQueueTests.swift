@@ -399,6 +399,7 @@ final class PeerServerOutboundQueueTests: XCTestCase {
     func testCancellingAfterProducerFinishAbortsAndJoinsBlockedWriter() async {
         let queue = PeerServerOutboundQueue()
         let gate = OutboundQueueGate()
+        let writerBlocked = XCTestExpectation(description: "producer finished, writer blocked")
         _ = await queue.enqueue(Data([1]), startSeq: 0)
 
         let pump = Task { () -> Bool in
@@ -412,6 +413,7 @@ final class PeerServerOutboundQueueTests: XCTestCase {
                 }()
                 await queue.finish()
                 await gate.waitUntilStarted()
+                writerBlocked.fulfill()
                 return await writer
             }, onCancel: {
                 Task {
@@ -421,7 +423,9 @@ final class PeerServerOutboundQueueTests: XCTestCase {
             })
         }
 
-        for _ in 0..<10 { await Task.yield() }
+        // Cancel only once the writer waits at the gate: a cancel before it
+        // got there would leave the pump waiting for it forever.
+        await fulfillment(of: [writerBlocked], timeout: 5)
         pump.cancel()
         let completed = await pump.value
         XCTAssertFalse(completed)
