@@ -1256,12 +1256,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 #if DEBUG
         dlog("[app.shouldTerminate] waiting on remote agent shutdown")
 #endif
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + TeamOrchestrator.quitGrace
-        ) {
+        Self.scheduleTerminateReply(after: TeamOrchestrator.quitGrace) {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// Runs `reply` after `delay` from a run-loop timer, never from the main
+    /// dispatch queue.
+    ///
+    /// `terminate(_:)` waits for the reply inside a nested run loop. When
+    /// `terminate(_:)` itself runs in a main-queue block, as the brew updater's
+    /// `asyncAfter` does, the main queue cannot start another block until that
+    /// one returns. A reply sent through `DispatchQueue.main` then never ran:
+    /// the app stayed up, and the update helper relaunched the old process
+    /// instead of the new build. A timer in the common modes fires in the
+    /// nested loop either way.
+    @discardableResult
+    static func scheduleTerminateReply(after delay: TimeInterval, _ reply: @escaping () -> Void) -> Timer {
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in reply() }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 
     /// Reclaim clean, unreferenced worktrees on the way out, if the user asked
