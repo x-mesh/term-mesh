@@ -106,6 +106,14 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
         if ALPHA_RESULT not in _alias_texts(team, "alpha"):
             raise termmeshError(f"{name}: alpha's reply was not kept in its alias file")
 
+        # `tm-agent task done` from alpha is refused before it writes <task>.md.
+        file_before = _task_file(team, task_id)
+        rc, out = _tm_agent(client, team, "alpha", None, ["task", "done", task_id, "ALPHA-DONE"])
+        if rc != 1 or "task_identity_mismatch" not in out:
+            raise termmeshError(f"{name}: alpha's task done was not refused rc={rc}:\n{out}")
+        if _task_file(team, task_id) != file_before:
+            raise termmeshError(f"{name}: alpha's refused task done rewrote {task_id}.md")
+
         after = _task(client, team, task_id)
         if beta_finishes_first:
             if (after.get("status"), after.get("result")) != ("completed", BETA_RESULT):
@@ -117,11 +125,6 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
                 raise termmeshError(f"{name}: alpha closed beta's task: {after!r}")
             if _task_file(team, task_id) is not None:
                 raise termmeshError(f"{name}: alpha wrote {task_id}.md for beta's task")
-            rc, out = _tm_agent(client, team, "alpha", None, ["task", "done", task_id, "ALPHA-DONE"])
-            if rc != 1 or "task_identity_mismatch" not in out:
-                raise termmeshError(f"{name}: alpha's task done was not refused rc={rc}:\n{out}")
-            if _task(client, team, task_id).get("status") == "completed":
-                raise termmeshError(f"{name}: alpha's task done closed beta's task")
             rc, out = _reply(client, team, "beta", beta_instance, task_id, BETA_RESULT)
             if rc != 0 or _task(client, team, task_id).get("status") != "completed":
                 raise termmeshError(f"{name}: beta could not close its task afterwards rc={rc}:\n{out}")

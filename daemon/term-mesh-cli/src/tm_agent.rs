@@ -4575,6 +4575,28 @@ fn main() {
                 ),
                 TaskCommands::Done { task_id, result } => {
                     let result_text = result.as_deref().unwrap_or("done");
+                    let owner = worker_task_owner_from_env();
+                    // The app refuses a worker's done for a task it no longer owns,
+                    // but <task>.md is written before that answer, so check first.
+                    if let Some((name, instance)) = &owner {
+                        if let Err(error) = reply_agent_instance_id(
+                            &sock,
+                            &team,
+                            name,
+                            instance.as_deref(),
+                            Some(&task_id),
+                        ) {
+                            let code = match error {
+                                ReplyInstanceError::NotOwner(_) => "task_identity_mismatch",
+                                ReplyInstanceError::Lookup(_) => "task_lookup_failed",
+                            };
+                            eprintln!(
+                                "{}",
+                                json!({"ok": false, "error": {"code": code, "message": error.to_string()}})
+                            );
+                            process::exit(1);
+                        }
+                    }
                     // Write full result to file, send truncated summary via socket
                     let result_path =
                         write_result_file(&team, &format!("{task_id}.md"), result_text).ok();
@@ -4586,7 +4608,7 @@ fn main() {
                     if let Some(ref path) = result_path {
                         params["result_path"] = json!(path.to_string_lossy());
                     }
-                    add_worker_task_owner(&mut params);
+                    add_worker_task_owner(&mut params, owner.as_ref());
                     rpc_call(&sock, "team.task.done", params)
                 }
                 TaskCommands::Block { task_id, reason } => rpc_call(
@@ -4868,7 +4890,7 @@ fn main() {
                 "team_name": team, "task_id": task_id,
                 "result": result.as_deref().unwrap_or("done"),
             });
-            add_worker_task_owner(&mut params);
+            add_worker_task_owner(&mut params, worker_task_owner_from_env().as_ref());
             rpc_call(&sock, "team.task.done", params)
         }
         Commands::TaskBlock { task_id, reason } => rpc_call(

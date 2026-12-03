@@ -391,12 +391,17 @@ pub(crate) fn worker_task_owner(
     Some((name.to_owned(), instance))
 }
 
-/// Adds the caller's ownership to a `team.task.done` request from a worker pane,
-/// so a task already moved to another agent is refused instead of closed.
-pub(crate) fn add_worker_task_owner(params: &mut Value) {
+/// The calling worker pane's owner, read from its environment.
+pub(crate) fn worker_task_owner_from_env() -> Option<(String, Option<String>)> {
     let name = env::var("TERMMESH_AGENT_NAME").ok();
     let instance = env::var("TERMMESH_AGENT_INSTANCE_ID").ok();
-    if let Some((name, instance)) = worker_task_owner(name.as_deref(), instance.as_deref()) {
+    worker_task_owner(name.as_deref(), instance.as_deref())
+}
+
+/// Adds the caller's ownership to a `team.task.done` request from a worker pane,
+/// so a task already moved to another agent is refused instead of closed.
+pub(crate) fn add_worker_task_owner(params: &mut Value, owner: Option<&(String, Option<String>)>) {
+    if let Some((name, instance)) = owner {
         params["expected_assignee"] = json!(name);
         if let Some(instance) = instance {
             params["agent_instance_id"] = json!(instance);
