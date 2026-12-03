@@ -316,11 +316,14 @@ struct TabBarView: View {
         // tab wider than its pane scrolled its icon out of view. Truncate the
         // title instead.
         .frame(maxWidth: tabMaxWidth)
-        .onDrag {
-            createItemProvider(for: tab)
-        } preview: {
-            TabDragPreview(tab: tab, appearance: appearance)
-        }
+        .background(
+            DragSessionSourceView(
+                onBegin: { beginTabDrag(for: tab) },
+                dragImage: { tabDragImage(for: tab) },
+                outsideDragImage: { controller.tabDragPreviewImage?(TabID(id: tab.id), true) },
+                onEnd: { point, operation in endTabDrag(for: tab, screenPoint: point, operation: operation) }
+            )
+        )
         .onDrop(of: [.tabTransfer], delegate: TabDropDelegate(
             targetIndex: index,
             pane: pane,
@@ -368,13 +371,15 @@ struct TabBarView: View {
 
     // MARK: - Item Provider
 
-    private func createItemProvider(for tab: TabItem) -> NSItemProvider {
-        #if DEBUG
-        NSLog("[Bonsplit Drag] createItemProvider for tab: \(tab.title)")
-        #endif
+    /// Records the drag in both observable and non-observable state, and returns
+    /// the payload the AppKit dragging session puts on the pasteboard.
+    private func beginTabDrag(for tab: TabItem) -> Data? {
 #if DEBUG
         dlog("tab.dragStart pane=\(pane.id.id.uuidString.prefix(5)) tab=\(tab.id.uuidString.prefix(5)) title=\"\(tab.title)\"")
 #endif
+        guard let data = try? JSONEncoder().encode(TabTransferData(tab: tab, sourcePaneId: pane.id.id)) else {
+            return nil
+        }
         // Clear any stale drop indicator from previous incomplete drag
         dropTargetIndex = nil
         dropLifecycle = .idle
@@ -385,55 +390,45 @@ struct TabBarView: View {
         splitViewController.dragSourcePaneId = pane.id
         splitViewController.activeDragTab = tab
         splitViewController.activeDragSourcePaneId = pane.id
+        return data
+    }
 
-        // Install a one-shot mouse-up monitor to clear stale drag state if the drag is
-        // cancelled (dropped outside any valid target). SwiftUI's onDrag doesn't provide
-        // a drag-cancelled callback, so performDrop never fires and draggingTab stays set,
-        // which disables hit testing on all content views.
+    /// The session ended: AppKit has already delivered any in-app drop, so the
+    /// drag state can be cleared, and the host learns where the tab was let go.
+    private func endTabDrag(for tab: TabItem, screenPoint: NSPoint, operation: NSDragOperation) {
         let controller = splitViewController
         let dragGen = controller.dragGeneration
-        var monitorRef: Any?
-        monitorRef = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { event in
-            // One-shot: remove ourselves, then clean up stale drag state.
-            if let m = monitorRef {
-                NSEvent.removeMonitor(m)
-                monitorRef = nil
-            }
-            // Use async to avoid mutating @Observable state during event dispatch.
-            DispatchQueue.main.async {
-                guard controller.dragGeneration == dragGen else { return }
-                if controller.draggingTab != nil || controller.activeDragTab != nil {
+        let end = BonsplitController.TabDragEnd(
+            tabId: TabID(id: tab.id),
+            sourcePaneId: pane.id,
+            screenPoint: screenPoint,
+            wasAccepted: !operation.isEmpty
+        )
+        let host = self.controller
+        // Use async to avoid mutating @Observable state during the drag callback.
+        DispatchQueue.main.async {
+            if controller.dragGeneration == dragGen,
+               controller.draggingTab != nil || controller.activeDragTab != nil {
 #if DEBUG
-                    dlog("tab.dragCancel (stale draggingTab cleared)")
+                dlog("tab.dragEnd cleared accepted=\(end.wasAccepted) point=\(Int(screenPoint.x)),\(Int(screenPoint.y))")
 #endif
-                    controller.draggingTab = nil
-                    controller.dragSourcePaneId = nil
-                    controller.activeDragTab = nil
-                    controller.activeDragSourcePaneId = nil
-                }
+                controller.draggingTab = nil
+                controller.dragSourcePaneId = nil
+                controller.activeDragTab = nil
+                controller.activeDragSourcePaneId = nil
             }
-            return event
+            host.onTabDragEnded?(end)
         }
+    }
 
-        let transfer = TabTransferData(tab: tab, sourcePaneId: pane.id.id)
-        if let data = try? JSONEncoder().encode(transfer) {
-            let provider = NSItemProvider()
-            provider.registerDataRepresentation(
-                forTypeIdentifier: UTType.tabTransfer.identifier,
-                visibility: .ownProcess
-            ) { completion in
-                completion(data, nil)
-                return nil
-            }
-#if DEBUG
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                let types = NSPasteboard(name: .drag).types?.map(\.rawValue).joined(separator: ",") ?? "-"
-                dlog("tab.dragPasteboard types=\(types)")
-            }
-#endif
-            return provider
+    @MainActor
+    private func tabDragImage(for tab: TabItem) -> NSImage? {
+        if let image = controller.tabDragPreviewImage?(TabID(id: tab.id), false) {
+            return image
         }
-        return NSItemProvider()
+        let renderer = ImageRenderer(content: TabDragPreview(tab: tab, appearance: appearance))
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        return renderer.nsImage
     }
 
     private func tabControlShortcutDigit(for index: Int, tabCount: Int) -> Int? {

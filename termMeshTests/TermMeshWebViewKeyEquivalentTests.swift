@@ -1240,22 +1240,49 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         XCTAssertEqual(located.windowId, windowId)
         XCTAssertTrue(located.workspace === workspace)
         XCTAssertEqual(located.panelId, panelId)
-        let provider = try XCTUnwrap(
-            workspace.bonsplitController.externalTabDragItemProvider(for: tabId)
-        )
-        XCTAssertTrue(
-            provider.hasItemConformingToTypeIdentifier("com.splittabbar.tabtransfer"),
+        XCTAssertNotNil(
+            workspace.bonsplitController.externalTabDragPayload(for: tabId),
             "A sidebar relay-pane drag must use Bonsplit's external-tab payload"
         )
         XCTAssertNil(
-            workspace.bonsplitController.externalTabDragItemProvider(
+            workspace.bonsplitController.externalTabDragPayload(
                 for: TabID(uuid: UUID())
             ),
-            "An unknown tab must not produce a same-process drag payload"
+            "An unknown tab must not produce a drag payload"
         )
         XCTAssertNil(
             app.locateBonsplitTab(tabId: tabId, sourcePaneId: PaneID(id: UUID())),
             "A stale drag payload must not resolve after its source pane changed"
+        )
+    }
+
+    func testSidebarTearOffKeepsTheOnlyWorkspaceAndRefusesUnknownIds() throws {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let windowId = UUID()
+        let window = makeMainWindow(id: windowId)
+        defer { window.orderOut(nil) }
+
+        let manager = TabManager()
+        app.registerMainWindow(
+            window,
+            windowId: windowId,
+            tabManager: manager,
+            sidebarState: SidebarState(),
+            sidebarSelectionState: SidebarSelectionState()
+        )
+        let workspace = try XCTUnwrap(manager.tabs.first)
+        XCTAssertEqual(manager.tabs.count, 1)
+
+        XCTAssertEqual(
+            app.tearOffWorkspace(workspaceId: workspace.id, dropPoint: nil).outcome,
+            .noop,
+            "Every window keeps at least one workspace"
+        )
+        XCTAssertEqual(manager.tabs.map(\.id), [workspace.id])
+        XCTAssertEqual(
+            app.tearOffWorkspace(workspaceId: UUID(), dropPoint: nil).outcome,
+            .refused
         )
     }
 

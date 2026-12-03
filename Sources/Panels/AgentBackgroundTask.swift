@@ -27,6 +27,7 @@ struct AgentBackgroundTask: Identifiable, Equatable, Sendable {
         switch taskType {
         case "local_bash": return "BASH"
         case "local_agent": return "AGENT"
+        case "codex_exec": return "CODEX"
         default: return taskType.uppercased()
         }
     }
@@ -93,6 +94,14 @@ struct AgentBackgroundTaskLedger: Equatable, Sendable {
     mutating func agentExited(now: Date) {
         for index in tasks.indices where tasks[index].isRunning {
             tasks[index].status = .stopped
+            tasks[index].endedAt = now
+        }
+        settle()
+    }
+
+    mutating func abandonRunning(startedBefore cutoff: Date = .distantFuture, now: Date) {
+        for index in tasks.indices where tasks[index].isRunning && tasks[index].startedAt < cutoff {
+            tasks[index].status = .lost
             tasks[index].endedAt = now
         }
         settle()

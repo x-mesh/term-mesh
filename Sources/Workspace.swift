@@ -646,6 +646,12 @@ final class Workspace: Identifiable {
         bonsplitController.onExternalTabDrop = { [weak self] request in
             self?.handleExternalTabDrop(request) ?? false
         }
+        bonsplitController.onTabDragEnded = { [weak self] end in
+            self?.tearOffTabIfDroppedOutside(end)
+        }
+        bonsplitController.tabDragPreviewImage = { [weak self] tabId, isOutsideAppWindows in
+            self?.dragPreviewImage(forTab: tabId, showsTearOffBadge: isOutsideAppWindows)
+        }
         bonsplitController.onZoomSlideSettled = { [weak self] in
             self?.zoomSlideDidSettle()
         }
@@ -2851,6 +2857,74 @@ final class Workspace: Identifiable {
         return true
     }
 
+    /// The card a dragged sidebar row shows: the workspace's title over its
+    /// focused pane's content.
+    @MainActor
+    func dragPreviewImage(badge: TabTearOffBadge? = nil) -> NSImage? {
+        guard let panelId = focusedPanelId ?? panels.keys.first else { return nil }
+        return dragPreviewImage(forPanel: panelId, title: title, trailing: nil, badge: badge)
+    }
+
+    /// The pane card a dragged tab-strip tab will become, with the terminal's
+    /// latest screen lines, or the page address or folder for other panels.
+    @MainActor
+    private func dragPreviewImage(forTab tabId: TabID, showsTearOffBadge: Bool) -> NSImage? {
+        guard let panelId = panelIdFromSurfaceId(tabId) else { return nil }
+        let badge = showsTearOffBadge
+            ? AppDelegate.shared?.tearOffDecision(panelId: panelId).map(TabTearOffPolicy.dragBadge(for:))
+            : nil
+        return dragPreviewImage(
+            forPanel: panelId,
+            title: bonsplitController.tab(tabId)?.title ?? "",
+            trailing: nil,
+            badge: badge
+        )
+    }
+
+    @MainActor
+    private func dragPreviewImage(forPanel panelId: UUID, title: String, trailing: String?, badge: TabTearOffBadge?) -> NSImage? {
+        guard let panel = panels[panelId] else { return nil }
+        var icon = "rectangle"
+        var lines: [String] = []
+        var details: [String] = []
+        if let terminal = panel as? TerminalPanel {
+            icon = "terminal"
+            if let surface = terminal.surface.surface, let text = remotePaneViewportText(surface) {
+                lines = RemotePaneDragPreviewText.lines(from: text)
+            }
+        } else if let browser = panel as? BrowserPanel {
+            icon = "globe"
+            if let url = browser.currentURL?.absoluteString { details.append(url) }
+        }
+        if details.isEmpty, let directory = panelDirectories[panelId] {
+            details.append(directory)
+        }
+        return PaneDragPreviewCard(
+            icon: icon,
+            title: title,
+            trailing: trailing,
+            lines: lines,
+            details: details,
+            appearance: bonsplitController.configuration.appearance,
+            badge: badge
+        ).image()
+    }
+
+    /// A tab that no drop target took and that was let go outside every app
+    /// window leaves for a new window. A drop inside a window frame that no
+    /// target accepted is a cancelled drag, not a tear-off.
+    private func tearOffTabIfDroppedOutside(_ end: BonsplitController.TabDragEnd) {
+        guard !end.wasAccepted,
+              let panelId = panelIdFromSurfaceId(end.tabId) else { return }
+        guard let app = AppDelegate.shared, app.isOutsideAllAppWindows(end.screenPoint) else { return }
+        let result = app.tearOffSurface(panelId: panelId, dropPoint: end.screenPoint, focus: true)
+#if DEBUG
+        dlog("tearOff.drag panel=\(panelId.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
+#else
+        _ = result
+#endif
+    }
+
     func detachSurface(panelId: UUID) -> DetachedSurfaceTransfer? {
         // Live mirror: panes cannot leave the mirrored workspace — their
         // sessions are bound to this workspace's host lease.
@@ -3489,7 +3563,7 @@ final class Workspace: Identifiable {
     /// Materialize an already-attached remote session at the exact Bonsplit
     /// drop destination. Layout mutation completes before session binding on
     /// the main actor after the network attach completes.
-    private func placeExternalRemotePane(
+    func placeExternalRemotePane(
         session: PeerPaneSession,
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> Bool {

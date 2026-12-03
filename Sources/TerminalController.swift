@@ -1042,6 +1042,8 @@ class TerminalController {
             return v2Result(id: id, self.v2SurfaceClose(params: params))
         case "surface.move":
             return v2Result(id: id, self.v2SurfaceMove(params: params))
+        case "surface.tear_off":
+            return v2Result(id: id, self.v2SurfaceTearOff(params: params))
         case "surface.reorder":
             return v2Result(id: id, self.v2SurfaceReorder(params: params))
         case "surface.action":
@@ -1679,6 +1681,7 @@ class TerminalController {
             "surface.close",
             "surface.drag_to_split",
             "surface.move",
+            "surface.tear_off",
             "surface.reorder",
             "surface.action",
             "tab.action",

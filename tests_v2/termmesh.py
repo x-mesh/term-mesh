@@ -702,6 +702,22 @@ class termmesh:
             params["surface_id"] = sid
         self._call("surface.close", params)
 
+    def tear_off_surface(
+        self,
+        surface: Union[str, int],
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        focus: bool = False,
+    ) -> dict:
+        sid = self._resolve_surface_id(surface)
+        if not sid:
+            raise termmeshError(f"Invalid surface: {surface!r}")
+        params: Dict[str, Any] = {"surface_id": sid, "focus": bool(focus)}
+        if x is not None or y is not None:
+            params["x"] = x
+            params["y"] = y
+        return dict(self._call("surface.tear_off", params) or {})
+
     def move_surface(
         self,
         surface: Union[str, int],

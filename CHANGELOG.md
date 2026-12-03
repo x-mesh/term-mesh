@@ -4,6 +4,11 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Clicking Update for a Homebrew install now quits term-mesh and installs the new version. Before, if term-mesh had to clean up worktrees or stop agents on other machines before quitting, it never quit: the click seemed to do nothing, and the updater opened the old version again.
+- A relay viewer keeps your font size when the host's terminal is larger than its pane. In 0.303.0 the viewer shrank its font, down to 6 pt, until the host's terminal fit. Full-screen programs such as vim can again look scrambled on a viewer that did not type last.
+
 ## [0.304.0] - 2026-12-02
 
 ### Added
