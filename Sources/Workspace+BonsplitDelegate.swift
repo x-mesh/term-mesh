@@ -122,6 +122,9 @@ extension Workspace: BonsplitDelegate {
         if let terminalPanel = panel as? TerminalPanel {
             rememberTerminalConfigInheritanceSource(terminalPanel)
         }
+        let cursorJumpSource = cursorJumpLastFocusedPanelId
+        cursorJumpLastFocusedPanelId = panelId
+        playPaneCursorJump(fromPanelId: cursorJumpSource, toPanelId: panelId, inPane: focusedPane)
         let isManuallyUnread = manualUnreadPanelIds.contains(panelId)
         let markedAt = manualUnreadMarkedAt[panelId]
         if Self.shouldClearManualUnread(
@@ -157,6 +160,71 @@ extension Workspace: BonsplitDelegate {
                 GhosttyNotificationKey.surfaceId: panelId
             ]
         )
+    }
+
+    /// Moves a copy of the cursor from the pane that had focus to the one that
+    /// has it now. A tab switch inside one pane does not play it.
+    private func playPaneCursorJump(fromPanelId: UUID?, toPanelId: UUID, inPane pane: PaneID) {
+        // Session restore and focus repair move focus too; only a key press or
+        // click the user made should animate.
+        let style = PaneCursorJumpSettings.style()
+        guard style != .off,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let fromPanelId, fromPanelId != toPanelId else { return }
+        guard shouldTreatCurrentEventAsExplicitFocusIntent() else {
+            #if DEBUG
+            dlog("pane.cursorJump skip=notUserInput event=\(String(describing: NSApp.currentEvent?.type.rawValue))")
+            #endif
+            return
+        }
+        guard paneId(forPanelId: fromPanelId) != pane else {
+            #if DEBUG
+            dlog("pane.cursorJump skip=samePane")
+            #endif
+            return
+        }
+        guard let source = (panels[fromPanelId] as? TerminalPanel)?.hostedView,
+              let window = source.window,
+              let from = source.cursorRectInWindow() else {
+            #if DEBUG
+            dlog("pane.cursorJump skip=noSource from=\(fromPanelId.uuidString.prefix(5))")
+            #endif
+            return
+        }
+        // The destination may still be attaching (a new split), so read its
+        // cursor after this turn's layout.
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let target = (self.panels[toPanelId] as? TerminalPanel)?.hostedView,
+                  target.window === window,
+                  let to = target.cursorRectInWindow() else {
+                #if DEBUG
+                dlog("pane.cursorJump skip=noTarget to=\(toPanelId.uuidString.prefix(5))")
+                #endif
+                return
+            }
+            #if DEBUG
+            dlog("pane.cursorJump from=\(from) to=\(to)")
+            #endif
+            PaneCursorJumpOverlay.play(
+                style,
+                in: window,
+                from: from,
+                to: to,
+                color: Self.paneCursorJumpColor(),
+                arrival: PaneCursorJumpArrival.current()
+            )
+        }
+    }
+
+    /// Ghostty draws the cursor in the cell's foreground color unless one is
+    /// configured; Settings › Cursor Color is the configured one term-mesh knows.
+    private static func paneCursorJumpColor() -> NSColor {
+        if let hex = UserDefaults.standard.string(forKey: TerminalSettingsOverride.cursorColorKey),
+           let color = NSColor(hex: hex) {
+            return color
+        }
+        return GhosttyApp.shared.defaultForegroundColor
     }
 
     func beginNonFocusSplitFocusReassert(
