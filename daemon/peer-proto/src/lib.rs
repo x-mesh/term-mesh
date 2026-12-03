@@ -152,6 +152,10 @@ pub mod capability {
     /// attached.
     pub const SURFACE_BACKGROUND_V1: &str = "surface.background.v1";
     pub const TEAM_ROUTE_FILE_V1: &str = "team.route-file.v1";
+    /// The host honours `prefer_smallest_grid` on `AttachSurface` and
+    /// `Resize`: while an attacher that set it stays attached, the PTY takes
+    /// the smallest size among all attachers.
+    pub const PTY_SIZE_POLICY_V1: &str = "pty.size_policy.v1";
 
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — callers should use
@@ -180,6 +184,7 @@ pub mod capability {
         TEAM_ROUTE_FILE_V1,
         SURFACE_TRANSCRIPT_V1,
         SURFACE_BACKGROUND_V1,
+        PTY_SIZE_POLICY_V1,
     ];
 
     /// `Hello.capabilities` value for an outgoing handshake message.

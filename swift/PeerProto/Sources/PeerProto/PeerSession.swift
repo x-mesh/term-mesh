@@ -1520,7 +1520,8 @@ public actor PeerSession {
         mode: Termmesh_Peer_V1_AttachMode = .coWrite,
         cols: UInt32 = 80,
         rows: UInt32 = 24,
-        resumeFromSeq: UInt64 = 0
+        resumeFromSeq: UInt64 = 0,
+        preferSmallestGrid: Bool = false
     ) async throws -> PeerAttachOutcome {
         try beginDirectResponseRPC()
         defer { directResponseRPCInFlight = false }
@@ -1531,6 +1532,7 @@ public actor PeerSession {
             req.clientCols = cols
             req.clientRows = rows
             req.resumeFromSeq = resumeFromSeq
+            req.preferSmallestGrid = preferSmallestGrid
             env.attachSurface = req
         }
         let reply = try await readFrame()
@@ -1721,7 +1723,8 @@ public actor PeerSession {
         surfaceID: Data,
         cols: UInt32,
         rows: UInt32,
-        claimAuthority: Bool = false
+        claimAuthority: Bool = false,
+        preferSmallestGrid: Bool = false
     ) async throws {
         try await sendEnvelope { env in
             var r = Termmesh_Peer_V1_Resize()
@@ -1729,6 +1732,7 @@ public actor PeerSession {
             r.cols = cols
             r.rows = rows
             r.claimAuthority = claimAuthority
+            r.preferSmallestGrid = preferSmallestGrid
             env.resize = r
         }
     }

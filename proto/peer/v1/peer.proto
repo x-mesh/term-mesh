@@ -254,6 +254,9 @@ message AttachSurface {
   // If present, the client is resuming a prior attach; host should replay
   // buffered PtyData starting at this byte_seq, or fall back to GridSnapshot.
   uint64 resume_from_seq = 5;
+  // See Resize.prefer_smallest_grid. Carried here too because the attach
+  // registers this viewer's first size request.
+  bool prefer_smallest_grid = 6;
 }
 
 message AttachResult {
@@ -748,6 +751,12 @@ message Resize {
   // updates leave this false so passive mirrors cannot steal the PTY grid.
   // Missing on older clients decodes false and preserves the old policy.
   bool claim_authority = 6;
+  // The viewer's user chose the smallest-grid rule: while any attacher that
+  // asked for it stays attached, the PTY takes the smallest size among all
+  // attachers, whoever typed last, so every viewer can draw the whole grid.
+  // False (and older clients) keeps the most-recent-viewer rule. A host
+  // that honours it advertises "pty.size_policy.v1".
+  bool prefer_smallest_grid = 7;
 }
 
 // Visible-screen keyframe for a fresh attach (capability
