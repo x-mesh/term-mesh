@@ -152,7 +152,7 @@ final class AgentPipeCompletion {
     }
 
     /// The `TASK_ATTEMPT:` a capsule names, read when this side sends it.
-    static func taskAttempt(in text: String) -> Int? {
+    nonisolated static func taskAttempt(in text: String) -> Int? {
         for raw in text.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard line.hasPrefix("TASK_ATTEMPT:") else { continue }
