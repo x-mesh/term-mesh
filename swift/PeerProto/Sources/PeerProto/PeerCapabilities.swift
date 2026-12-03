@@ -113,8 +113,9 @@ public enum PeerCapability {
     /// The host answers `surface.claude_background` (the transcript lines of
     /// the Claude session in a surface that report background jobs) and
     /// `surface.background_log` (the tail of one job's output), for a surface
-    /// the asking connection attached. Only the daemon host serves them, so
-    /// it is not in `supported`.
+    /// the asking connection attached. Not in `supported`, which the client
+    /// Hello also sends: a Swift host adds it to its own Hello only when its
+    /// provider's `supportsSurfaceBackground()` says so.
     public static let surfaceBackgroundV1 = "surface.background.v1"
     /// The host honours `prefer_smallest_grid` on `AttachSurface` and
     /// `Resize`: while a viewer that set it stays attached, the PTY takes the

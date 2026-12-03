@@ -362,6 +362,31 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
         limit: Int
     ) async -> Result<String, PeerTeamCallFailure>?
 
+    /// Whether this host answers `surface.claude_background` and
+    /// `surface.background_log`. True adds `surface.background.v1` to the
+    /// host Hello only: it is not in `PeerCapability.supported`, which the
+    /// client Hello also sends.
+    func supportsSurfaceBackground() async -> Bool
+
+    /// The transcript lines of the Claude session in `surfaceID` that report
+    /// background jobs, continuing `sessionID`'s transcript at `offset`.
+    /// Answers the daemon's JSON shape: `{"session_id", "started_at",
+    /// "offset", "lines", "more"}`, or `{"session_id": null}`. The server has
+    /// already checked that the asking connection attached the surface.
+    func readClaudeBackground(
+        surfaceID: Data,
+        sessionID: String?,
+        offset: UInt64?
+    ) async -> Result<String, PeerTeamCallFailure>?
+
+    /// The tail of one backgrounded shell's output as `{"text",
+    /// "truncated"}`. `outputPath` comes from the peer, so the provider must
+    /// keep the read inside claude's task directory.
+    func readBackgroundLog(
+        surfaceID: Data,
+        outputPath: String
+    ) async -> Result<String, PeerTeamCallFailure>?
+
     /// Resolve a project identifier to an already-created authoritative
     /// team UUID. This lookup must not create panes, activate the app or
     /// accept any executable configuration from the peer.
@@ -422,6 +447,16 @@ public extension PeerSurfaceProvider {
     func readSurfaceTranscript(
         surfaceID: Data,
         limit: Int
+    ) async -> Result<String, PeerTeamCallFailure>? { nil }
+    func supportsSurfaceBackground() async -> Bool { false }
+    func readClaudeBackground(
+        surfaceID: Data,
+        sessionID: String?,
+        offset: UInt64?
+    ) async -> Result<String, PeerTeamCallFailure>? { nil }
+    func readBackgroundLog(
+        surfaceID: Data,
+        outputPath: String
     ) async -> Result<String, PeerTeamCallFailure>? { nil }
     func resolveTeamLeaderProject(_ projectID: String) async -> String? { nil }
     func callScopedTeamLeaderMethod(
@@ -2557,6 +2592,9 @@ actor PeerServerSession {
                     $0 == PeerCapability.gridSnapshotV1 || $0 == PeerCapability.overflowResyncV1
                 }
             }
+            if await provider.supportsSurfaceBackground() {
+                advertisedCapabilities.append(PeerCapability.surfaceBackgroundV1)
+            }
             if config.hostStatsProvider == nil {
                 advertisedCapabilities.removeAll { $0 == PeerCapability.hostStatsV1 }
             }
@@ -2702,6 +2740,13 @@ actor PeerServerSession {
         case (.ready, .teamCallRequest(let request)):
             if request.method == "surface.transcript" {
                 let response = await surfaceTranscriptResponse(request)
+                try await sendEnvelopeWithCorrelation(env.seq) { inner in
+                    inner.teamCallResponse = response
+                }
+                return
+            }
+            if request.method == "surface.claude_background" || request.method == "surface.background_log" {
+                let response = await surfaceBackgroundResponse(request)
                 try await sendEnvelopeWithCorrelation(env.seq) { inner in
                     inner.teamCallResponse = response
                 }
@@ -2976,6 +3021,56 @@ actor PeerServerSession {
         let limit = min(max(object["limit"] as? Int ?? 200, 1), 2_000)
         guard let outcome = await provider.readSurfaceTranscript(surfaceID: surfaceID, limit: limit) else {
             return failure("unsupported", "this host cannot read transcripts")
+        }
+        var response = Termmesh_Peer_V1_TeamCallResponse()
+        switch outcome {
+        case .success(let json):
+            response.ok = true
+            response.resultJson = json
+        case .failure(let error):
+            response.ok = false
+            response.errorCode = error.code
+            response.errorMessage = error.message
+        }
+        return response
+    }
+
+    /// Attachment is the authorization, as for `surface.transcript`: a peer
+    /// reads only what belongs to a surface it is already streaming.
+    private func surfaceBackgroundResponse(
+        _ request: Termmesh_Peer_V1_TeamCallRequest
+    ) async -> Termmesh_Peer_V1_TeamCallResponse {
+        func failure(_ code: String, _ message: String) -> Termmesh_Peer_V1_TeamCallResponse {
+            var response = Termmesh_Peer_V1_TeamCallResponse()
+            response.ok = false
+            response.errorCode = code
+            response.errorMessage = message
+            return response
+        }
+        guard let data = request.paramsJson.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hex = object["surface_id"] as? String,
+              let surfaceID = Self.dataFromHex(hex) else {
+            return failure(PeerTeamCall.ErrorCode.invalidParams, "surface_id must be hex")
+        }
+        guard attachments[surfaceID] != nil else {
+            return failure("not_attached", "this connection is not attached to that surface")
+        }
+        let outcome: Result<String, PeerTeamCallFailure>?
+        if request.method == "surface.background_log" {
+            guard let path = object["output_path"] as? String, !path.isEmpty else {
+                return failure(PeerTeamCall.ErrorCode.invalidParams, "output_path is required")
+            }
+            outcome = await provider.readBackgroundLog(surfaceID: surfaceID, outputPath: path)
+        } else {
+            let sessionID = (object["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let offset = (object["offset"] as? NSNumber).flatMap { $0.int64Value >= 0 ? $0.uint64Value : nil }
+            outcome = await provider.readClaudeBackground(
+                surfaceID: surfaceID, sessionID: sessionID, offset: offset
+            )
+        }
+        guard let outcome else {
+            return failure("unsupported", "this host cannot read background jobs")
         }
         var response = Termmesh_Peer_V1_TeamCallResponse()
         switch outcome {
