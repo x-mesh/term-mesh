@@ -56,6 +56,11 @@ final class TerminalOverrideIsolationTests: XCTestCase {
         XCTAssertEqual(paneTransitionSpeed(for: 0.6), .slow)
     }
 
+    func test_paneTransitionDurationDefaultsTo150ms() {
+        XCTAssertEqual(PaneTransitionAnimationSettings.defaultDuration, 0.15)
+        XCTAssertEqual(paneTransitionSpeedDetail(for: PaneTransitionAnimationSettings.defaultDuration), "\(LanguageSettings.localized("Fast")) · 150 ms")
+    }
+
     func test_fontFamilySearch_matchesCaseInsensitively() {
         let fonts = ["JetBrains Mono", "Menlo", "SF Mono"]
 
