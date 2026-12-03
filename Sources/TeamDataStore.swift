@@ -1871,13 +1871,15 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         expectedStatus: String? = nil,
         expectedAssignee: String? = nil,
         // `.some(nil)` expects the task to be unpinned; omitted skips the check.
-        expectedAssigneeInstanceId: String?? = nil
+        expectedAssigneeInstanceId: String?? = nil,
+        expectedAttempt: Int? = nil
     ) -> TeamOrchestrator.TeamTask? {
         lock.lock()
         defer { lock.unlock() }
         guard var tasks = taskBoards[teamName],
               let idx = tasks.firstIndex(where: { $0.id == taskId }) else { return nil }
         if let expectedStatus, tasks[idx].status != expectedStatus { return nil }
+        if let expectedAttempt, tasks[idx].currentAttempt != expectedAttempt { return nil }
         if let expectedAssignee, tasks[idx].assignee != expectedAssignee { return nil }
         if let expectedAssigneeInstanceId,
            tasks[idx].assigneeInstanceId != expectedAssigneeInstanceId { return nil }
@@ -2110,6 +2112,10 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
             || previousAssigneeInstanceId != tasks[idx].assigneeInstanceId {
             tasks[idx].reassignmentCount += 1
         }
+        // Counted even when the assignee is unchanged: every caller sends a
+        // fresh capsule after a reassignment, and an earlier turn of the same
+        // agent must not be able to close it.
+        tasks[idx].attempt = tasks[idx].currentAttempt + 1
         commitTaskBoardLocked(tasks, teamName: teamName)
         noteTasksChanged()
         notifyChanged()
@@ -2948,6 +2954,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
             "parent_task_id": task.parentTaskId as Any? ?? NSNull(),
             "child_task_ids": task.childTaskIds,
             "reassignment_count": task.reassignmentCount,
+            "attempt": task.currentAttempt,
             "superseded_by": task.supersededBy as Any? ?? NSNull(),
             "assignee": task.assignee as Any? ?? NSNull(),
             "agent_instance_id": task.assigneeInstanceId as Any? ?? NSNull(),

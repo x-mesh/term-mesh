@@ -163,6 +163,22 @@ pub async fn emit(
     let Some(task_id) = task.get("id").and_then(|i| i.as_str()) else {
         return Ok(false);
     };
+    // A header quoting an older ATTEMPT is a turn that began before the task
+    // was sent again: its words reach the leader, but it closes nothing.
+    if is_stale_attempt(event.attempt, task) {
+        let mut report_params = json!({
+            "team_name": team_name,
+            "agent_name": agent_name,
+            "content": reply_text,
+        });
+        if let Some(rp) = normalize_full_report_path(&event.full_report) {
+            report_params["result_path"] = json!(rp);
+        }
+        rpc_call(socket_path, "team.report", report_params)
+            .await
+            .map_err(|e| EmitError::AfterWrite(format!("team.report failed: {e}")))?;
+        return Ok(false);
+    }
 
     // task_id makes the app enforce assignee identity when writing the result.
     let mut report_params = json!({
@@ -188,6 +204,9 @@ pub async fn emit(
         "result": summary,
         "expected_assignee": agent_name,
     });
+    if let Some(attempt) = event.attempt {
+        update_params["expected_attempt"] = json!(attempt);
+    }
     if event.status == "BLOCKED" && !event.body.is_empty() {
         update_params["blocked_reason"] = json!(event.body.clone());
     } else if event.status == "NEEDS_REVIEW" && !event.body.is_empty() {
@@ -201,6 +220,12 @@ pub async fn emit(
         .map_err(|e| EmitError::AfterWrite(format!("team.task.update failed: {e}")))?;
 
     Ok(true)
+}
+
+/// A task without an `attempt` predates the field and is on its first one.
+pub fn is_stale_attempt(reported: Option<u64>, task: &Value) -> bool {
+    let current = task.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+    reported.is_some_and(|attempt| attempt != current)
 }
 
 fn format_reply_text(event: &AutoReplyEvent) -> String {
@@ -294,7 +319,18 @@ pub(crate) mod tests {
             raw: format!(
                 "STATUS: {status}\nFILES: src/foo.rs\nVERIFY: cargo test\nNEXT: NONE\nFULL_REPORT: n/a\n\n{body}"
             ),
+            attempt: None,
         }
+    }
+
+    #[test]
+    fn only_a_reported_older_attempt_is_stale() {
+        let task = json!({"id": "t1", "attempt": 3});
+        assert!(is_stale_attempt(Some(1), &task));
+        assert!(!is_stale_attempt(Some(3), &task));
+        assert!(!is_stale_attempt(None, &task));
+        assert!(!is_stale_attempt(Some(1), &json!({"id": "t1"})));
+        assert!(is_stale_attempt(Some(2), &json!({"id": "t1"})));
     }
 
     #[test]

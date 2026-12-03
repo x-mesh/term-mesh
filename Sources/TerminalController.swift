@@ -6362,6 +6362,10 @@ class TerminalController {
         // A worker's own report names itself here, so a report that arrives
         // after the task moved to another agent cannot close or overwrite it.
         let expectedAssignee = (params["expected_assignee"] as? String)?.nilIfBlankTC
+        // The ATTEMPT a report quoted. A report from a turn that began before
+        // the task was sent again names an older one and must not close it.
+        let expectedAttempt = (params["expected_attempt"] as? Int)
+            ?? (params["expected_attempt"] as? String).flatMap { Int($0) }
 
         // A caller that names an instance is asserting which one holds this
         // task, and being told "Task not found" when the assertion fails says
@@ -6379,6 +6383,12 @@ class TerminalController {
            task.assignee != expectedAssignee {
             return v2Error(id: id, code: "task_identity_mismatch",
                            message: "Task is assigned to \(task.assignee ?? "nobody"), not \(expectedAssignee)")
+        }
+        if let expectedAttempt,
+           let task = store.getTask(teamName: teamName, taskId: taskId),
+           task.currentAttempt != expectedAttempt {
+            return v2Error(id: id, code: "task_attempt_mismatch",
+                           message: "Task is on attempt \(task.currentAttempt), not \(expectedAttempt)")
         }
 
         // Snapshot prev status before update so events.publish can include it.
@@ -6405,7 +6415,8 @@ class TerminalController {
             worktreeFinishedAt: worktreeFinishedAt,
             worktreeFinishMode: worktreeFinishMode,
             worktreeRemoved: worktreeRemoved,
-            expectedAssignee: expectedAssignee
+            expectedAssignee: expectedAssignee,
+            expectedAttempt: expectedAttempt
         ) {
             // Publish task_status event to daemon broadcast channel best-effort
             // so tm-agent wait push subscribers receive a real-time signal.
@@ -6431,9 +6442,15 @@ class TerminalController {
         }
         // The store re-checks `expectedAssignee` under its lock; a reassignment
         // that landed after the check above is a mismatch, not a missing task.
-        if let expectedAssignee, let task = store.getTask(teamName: teamName, taskId: taskId) {
-            return v2Error(id: id, code: "task_identity_mismatch",
-                           message: "Task is assigned to \(task.assignee ?? "nobody"), not \(expectedAssignee)")
+        if let task = store.getTask(teamName: teamName, taskId: taskId) {
+            if let expectedAssignee, task.assignee != expectedAssignee {
+                return v2Error(id: id, code: "task_identity_mismatch",
+                               message: "Task is assigned to \(task.assignee ?? "nobody"), not \(expectedAssignee)")
+            }
+            if let expectedAttempt, task.currentAttempt != expectedAttempt {
+                return v2Error(id: id, code: "task_attempt_mismatch",
+                               message: "Task is on attempt \(task.currentAttempt), not \(expectedAttempt)")
+            }
         }
         return v2Error(id: id, code: "not_found", message: "Task not found")
     }

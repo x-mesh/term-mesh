@@ -835,6 +835,32 @@ mod daemon_replay_capacity_tests {
     }
 
     #[test]
+    fn reply_attempt_comes_from_the_header_block_only() {
+        assert_eq!(
+            reported_attempt("STATUS: DONE\nATTEMPT: 2\nFILES: none\n\nbody"),
+            Some(2)
+        );
+        assert_eq!(
+            reported_attempt("\nSTATUS: DONE\n  ATTEMPT:3 \nFILES: none"),
+            Some(3)
+        );
+        assert_eq!(
+            reported_attempt("STATUS: DONE\nFILES: none\n\nATTEMPT: 1"),
+            None
+        );
+        assert_eq!(reported_attempt("STATUS: DONE\nATTEMPT: two"), None);
+    }
+
+    #[test]
+    fn an_older_attempt_is_stale_and_a_missing_field_is_the_first() {
+        let task = json!({"attempt": 3});
+        assert!(stale_attempt(&task, "t", 1).is_some());
+        assert!(stale_attempt(&task, "t", 3).is_none());
+        assert!(stale_attempt(&json!({}), "t", 1).is_none());
+        assert!(stale_attempt(&json!({}), "t", 2).is_some());
+    }
+
+    #[test]
     fn task_done_names_a_worker_owner_but_not_the_leader() {
         assert_eq!(
             worker_task_owner(Some("alpha"), Some("instance-a")),

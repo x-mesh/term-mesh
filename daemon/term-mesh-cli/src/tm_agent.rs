@@ -6222,7 +6222,33 @@ fn main() {
                     explicit_agent_instance_id.as_deref(),
                     Some(&tid),
                 ) {
-                    Ok(instance) => reply_instance_id = instance,
+                    Ok(instance) => {
+                        reply_instance_id = instance;
+                        // The same agent can hold a task twice — sent away and
+                        // back. A reply quoting the earlier attempt is a turn
+                        // that started before the task came back.
+                        if let Some(reported) = reported_attempt(&content) {
+                            match successful_rpc_envelope(rpc_call(
+                                &sock,
+                                "team.task.get",
+                                json!({ "team_name": &team, "task_id": &tid }),
+                            )) {
+                                Ok(task) => {
+                                    if let Some(message) =
+                                        stale_attempt(&task["result"], &tid, reported)
+                                    {
+                                        withheld_task = Some(("task_attempt_stale", message));
+                                        reply_task_id = None;
+                                    }
+                                }
+                                // The update carries `expected_attempt`, so the
+                                // app still refuses a stale one.
+                                Err(message) => eprintln!(
+                                    "  Warning: could not check attempt {reported} of task {tid} ({message})"
+                                ),
+                            }
+                        }
+                    }
                     // The task names someone else, as after a reassignment: a
                     // late reply from the old assignee must neither close the
                     // new owner's task nor overwrite its `<task>.md`. Only the
@@ -6324,6 +6350,9 @@ fn main() {
                     "agent_instance_id": reply_instance_id,
                     "expected_assignee": &sender,
                 });
+                if let Some(attempt) = reported_attempt(&content) {
+                    update["expected_attempt"] = json!(attempt);
+                }
                 // P2: use body-only text for detail fields, not the full header+body summary
                 let detail: &str = if body_summary.trim().is_empty() {
                     match task_status {

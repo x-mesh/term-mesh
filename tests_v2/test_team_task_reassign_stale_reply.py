@@ -7,6 +7,12 @@ or overwrite `<task>.md` (with or without an agent instance id), while printing
 "closed task". Now the reply is kept in alpha's own alias file and the leader's
 inbox only, and the CLI exits 2 with `task_not_owned`. Alpha's
 `tm-agent task done <id>` is refused too; the leader's still closes any task.
+
+Names cannot tell two deliveries to the same agent apart: after
+alpha -> beta -> alpha, the reply of alpha's first turn closed the third
+attempt. Each reassignment now raises the task's `attempt`, the capsule asks
+for `ATTEMPT: <n>` in the header, and a reply quoting an older attempt exits 2
+with `task_attempt_stale` while one quoting the current attempt still closes.
 """
 
 import json
@@ -156,6 +162,60 @@ def _case(client, name, alpha_has_instance, beta_finishes_first):
             pass
 
 
+def _same_agent_case(client):
+    team = f"test-stale-attempt-{uuid.uuid4().hex[:6]}"
+    client.team_create(team, [
+        {"name": "alpha", "cli": "claude", "model": "sonnet", "agent_type": "worker", "color": "green"},
+        {"name": "beta", "cli": "claude", "model": "sonnet", "agent_type": "worker", "color": "blue"},
+    ])
+    try:
+        task_id = client._call("team.task.create", {
+            "team_name": team, "title": "stale attempt", "description": "stale attempt",
+            "assignee": "alpha",
+        })["id"]
+        first = _task(client, team, task_id)
+        if first.get("attempt") != 1:
+            raise termmeshError(f"same-agent: a new task is not on attempt 1: {first!r}")
+        client._call("team.task.reassign", {"team_name": team, "task_id": task_id, "assignee": "beta"})
+        client._call("team.task.reassign", {"team_name": team, "task_id": task_id, "assignee": "alpha"})
+        back = _task(client, team, task_id)
+        if (back.get("assignee"), back.get("attempt")) != ("alpha", 3):
+            raise termmeshError(f"same-agent: expected alpha on attempt 3: {back!r}")
+        instance = back.get("agent_instance_id")
+
+        stale = "STATUS: DONE\nATTEMPT: 1\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nFIRST-ATTEMPT"
+        rc, out = _reply(client, team, "alpha", instance, task_id, stale)
+        if rc != 2 or "task_attempt_stale" not in out or "closed task" in out:
+            raise termmeshError(f"same-agent: the first attempt's reply was not refused rc={rc}:\n{out}")
+        after = _task(client, team, task_id)
+        if after.get("status") == "completed" or after.get("result") or _task_file(team, task_id) is not None:
+            raise termmeshError(f"same-agent: the first attempt's reply closed or wrote attempt 3: {after!r}")
+        if not any("FIRST-ATTEMPT" in text for text in _alias_texts(team, "alpha")):
+            raise termmeshError("same-agent: the first attempt's reply was not kept in alpha's alias file")
+
+        try:
+            client._call("team.task.update", {
+                "team_name": team, "task_id": task_id, "status": "blocked", "expected_attempt": 1,
+            })
+        except termmeshError as exc:
+            if "task_attempt_mismatch" not in str(exc):
+                raise
+        else:
+            raise termmeshError("same-agent: team.task.update accepted expected_attempt=1")
+
+        current = stale.replace("ATTEMPT: 1", "ATTEMPT: 3").replace("FIRST-ATTEMPT", "THIRD-ATTEMPT")
+        rc, out = _reply(client, team, "alpha", instance, task_id, current)
+        done = _task(client, team, task_id)
+        if rc != 0 or done.get("status") != "completed" or "THIRD-ATTEMPT" not in (done.get("result") or ""):
+            raise termmeshError(f"same-agent: the current attempt could not close rc={rc} {done!r}:\n{out}")
+        print(json.dumps({"case": "same-agent", "status": done.get("status"), "attempt": done.get("attempt")}))
+    finally:
+        try:
+            client.team_destroy(team)
+        except termmeshError:
+            pass
+
+
 def main() -> int:
     if not TM_AGENT.is_file():
         raise termmeshError(f"tm-agent binary not found: {TM_AGENT}")
@@ -163,6 +223,7 @@ def main() -> int:
         _case(client, "instance-after-done", True, True)
         _case(client, "noinstance-after-done", False, True)
         _case(client, "noinstance-inflight", False, False)
+        _same_agent_case(client)
     print("PASS: a reassigned task's old assignee cannot close or overwrite it")
     return 0
 
