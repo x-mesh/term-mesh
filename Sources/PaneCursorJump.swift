@@ -23,7 +23,7 @@ enum PaneCursorJumpStyle: String, CaseIterable {
 
 enum PaneCursorJumpSettings {
     static let styleKey = "paneCursorJumpStyle"
-    static let defaultStyle = PaneCursorJumpStyle.trail
+    static let defaultStyle = PaneCursorJumpStyle.off
 
     static func style(defaults: UserDefaults = .standard) -> PaneCursorJumpStyle {
         defaults.string(forKey: styleKey).flatMap(PaneCursorJumpStyle.init(rawValue:)) ?? defaultStyle
