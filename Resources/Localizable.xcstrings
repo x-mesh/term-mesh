@@ -4036,6 +4036,56 @@
         }
       }
     },
+    "Cursor Jump Between Panes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 이동 시 커서 이동"
+          }
+        }
+      }
+    },
+    "How the cursor travels when focus moves to another pane. Pulse, ripple and boom cursor effects also play where it lands.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 pane으로 포커스를 옮길 때 커서가 이동하는 모습입니다. 파동, 잔물결, 음파 커서 효과를 고르면 도착한 자리에서도 재생됩니다."
+          }
+        }
+      }
+    },
+    "Lightning": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "번개"
+          }
+        }
+      }
+    },
+    "Light Beam": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빛줄기"
+          }
+        }
+      }
+    },
+    "Rainbow": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "무지개"
+          }
+        }
+      }
+    },
     "Cursor Effect": {
       "localizations": {
         "ko": {
