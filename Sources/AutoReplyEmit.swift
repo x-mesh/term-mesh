@@ -116,6 +116,19 @@ enum AutoReplyEmit {
             return false
         }
 
+        // A header quoting an older ATTEMPT is a turn that began before the task
+        // was sent again. Its words still reach the leader; the task it would
+        // close is someone else's turn now.
+        if let attempt = event.attempt, attempt != task.currentAttempt {
+            _ = store.writeResult(teamName: teamName, agentName: agentName,
+                                  agentInstanceId: agentInstanceId, taskId: nil,
+                                  content: replyText, resultPath: resultPath)
+            store.postMessage(teamName: teamName, from: agentName, content: replyText, type: "report")
+            NSLog("[auto-reply] stale attempt team=%@ agent=%@ task=%@ reported=%d current=%d",
+                  teamName, agentName, task.id, attempt, task.currentAttempt)
+            return false
+        }
+
         guard store.writeResult(teamName: teamName, agentName: agentName,
                                 agentInstanceId: agentInstanceId, taskId: task.id,
                                 content: replyText, resultPath: resultPath)
@@ -138,7 +151,8 @@ enum AutoReplyEmit {
             blockedReason: blockedReason,
             reviewSummary: reviewSummary,
             progressNote: nil,
-            toolFailures: toolFailures
+            toolFailures: toolFailures,
+            expectedAttempt: event.attempt
         ) else {
             return true
         }
@@ -189,14 +203,20 @@ enum AutoReplyEmit {
         agentInstanceId: String?,
         final: String,
         taskId: String?,
+        // The TASK_ATTEMPT of the capsule this turn answered, recorded when the
+        // session wrote it. It outranks the header: the session knows which
+        // delivery started the turn, the agent only copies a line.
+        dispatchedAttempt: Int? = nil,
         toolFailures: TaskToolFailures? = nil,
         store: TeamDataStore = .shared
     ) {
         guard let taskId else { return }
         if AgentPipeCompletion.explicitStatus(in: final) != nil {
+            var event = AgentPipeCompletion.headerEvent(from: final)
+            if let dispatchedAttempt { event.attempt = dispatchedAttempt }
             emit(
                 teamName: teamName, agentName: agentName,
-                event: AgentPipeCompletion.headerEvent(from: final),
+                event: event,
                 preferredTaskId: taskId, agentInstanceId: agentInstanceId,
                 toolFailures: toolFailures,
                 store: store

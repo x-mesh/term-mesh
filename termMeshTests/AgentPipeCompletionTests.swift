@@ -1247,3 +1247,114 @@ final class TaskUncommittedCheckTests: XCTestCase {
         XCTAssertEqual(decoded.id, task.id)
     }
 }
+
+final class TaskAttemptFenceTests: XCTestCase {
+    private func event(_ attempt: Int?) -> AutoReplyEvent {
+        AutoReplyEvent(status: "DONE", files: "none", verify: "n/a", next: "NONE",
+                       fullReport: "n/a", body: "turn \(attempt.map(String.init) ?? "-")",
+                       raw: "STATUS: DONE", attempt: attempt)
+    }
+
+    func testEveryReassignmentStartsANewAttemptEvenToTheSameAgent() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-count-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil), .init(name: "beta", instanceId: nil)])
+        defer { store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        XCTAssertEqual(task.currentAttempt, 1)
+        XCTAssertEqual(store.reassignTask(teamName: team, taskId: task.id, assignee: "beta")?.currentAttempt, 2)
+        XCTAssertEqual(store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")?.currentAttempt, 3)
+        XCTAssertEqual(store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")?.currentAttempt, 4)
+        XCTAssertEqual(store.taskDictionary(try XCTUnwrap(store.getTask(teamName: team, taskId: task.id)))["attempt"] as? Int, 4)
+
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as? [String: Any])
+        object.removeValue(forKey: "attempt")
+        let decoded = try JSONDecoder().decode(
+            TeamOrchestrator.TeamTask.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(decoded.currentAttempt, 1, "a board saved before the field is on its first attempt")
+    }
+
+    /// The bug this pins: after alpha → beta → alpha, the report of alpha's
+    /// first turn closed the third attempt with the first attempt's result.
+    func testAHeaderQuotingAnOlderAttemptClosesNothing() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-fence-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil), .init(name: "beta", instanceId: nil)])
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "beta")
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")
+
+        XCTAssertFalse(AutoReplyEmit.emit(teamName: team, agentName: "alpha", event: event(1),
+                                          preferredTaskId: task.id, store: store))
+        let afterStale = try XCTUnwrap(store.getTask(teamName: team, taskId: task.id))
+        XCTAssertEqual(afterStale.status, "assigned")
+        XCTAssertNil(afterStale.result)
+
+        XCTAssertTrue(AutoReplyEmit.emit(teamName: team, agentName: "alpha", event: event(3),
+                                         preferredTaskId: task.id, store: store))
+        let closed = try XCTUnwrap(store.getTask(teamName: team, taskId: task.id))
+        XCTAssertEqual(closed.status, "completed")
+        XCTAssertTrue(closed.result?.contains("turn 3") == true)
+    }
+
+    func testAHeaderWithoutAnAttemptStillCloses() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-absent-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil)])
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")
+
+        XCTAssertTrue(AutoReplyEmit.emit(teamName: team, agentName: "alpha", event: event(nil),
+                                         preferredTaskId: task.id, store: store))
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "completed")
+    }
+
+    func testAPipeTurnHeaderCarriesItsAttempt() {
+        XCTAssertEqual(AgentPipeCompletion.headerEvent(
+            from: "STATUS: DONE\nATTEMPT: 2\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a").attempt, 2)
+        XCTAssertEqual(AgentPipeCompletion.headerEvent(
+            from: "STATUS: DONE|ATTEMPT: 4|FILES: none|VERIFY: n/a|NEXT: NONE|FULL_REPORT: n/a").attempt, 4)
+        XCTAssertNil(AgentPipeCompletion.headerEvent(from: "STATUS: DONE\nFILES: none").attempt)
+    }
+
+    func testACapsuleNamesItsAttempt() {
+        XCTAssertEqual(AgentPipeCompletion.taskAttempt(in: "TASK_ID: t\nTASK_ATTEMPT: 3\n[GOAL]"), 3)
+        XCTAssertNil(AgentPipeCompletion.taskAttempt(in: "TASK_ID: t\n[GOAL]"))
+    }
+
+    /// The session recorded which delivery started the turn, so a header that
+    /// copied the newer number cannot pass an older turn off as current.
+    func testANativeTurnIsSettledAgainstTheAttemptItWasDispatchedUnder() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-native-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil), .init(name: "beta", instanceId: nil)])
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "beta")
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")
+        let header = "STATUS: DONE\nATTEMPT: 3\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nfirst turn"
+
+        AutoReplyEmit.settleNativeTurn(teamName: team, agentName: "alpha", agentInstanceId: nil,
+                                       final: header, taskId: task.id, dispatchedAttempt: 1, store: store)
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "assigned")
+
+        AutoReplyEmit.settleNativeTurn(teamName: team, agentName: "alpha", agentInstanceId: nil,
+                                       final: header, taskId: task.id, dispatchedAttempt: 3, store: store)
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "completed")
+    }
+
+    func testUpdateRefusesAnOlderExpectedAttempt() throws {
+        let store = TeamDataStore.shared
+        let team = "attempt-update-\(UUID().uuidString)"
+        store.registerTeam(team, agents: [.init(name: "alpha", instanceId: nil)])
+        defer { store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "t", assignee: "alpha"))
+        _ = store.reassignTask(teamName: team, taskId: task.id, assignee: "alpha")
+        XCTAssertNil(store.updateTask(teamName: team, taskId: task.id, status: "completed", expectedAttempt: 1))
+        XCTAssertEqual(store.updateTask(teamName: team, taskId: task.id, status: "completed", expectedAttempt: 2)?.status,
+                       "completed")
+    }
+}

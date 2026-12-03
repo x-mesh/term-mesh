@@ -5143,6 +5143,7 @@ mod tests {
             full_report: "n/a".to_string(),
             body: body.to_string(),
             raw: format!("STATUS: {status}\\n\\n{body}"),
+            attempt: None,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let missing_sock = dir.path().join("absent.sock");
@@ -5188,6 +5189,7 @@ mod tests {
             full_report: "n/a".to_string(),
             body: body.to_string(),
             raw: format!("STATUS: DONE\\n\\n{body}"),
+            attempt: None,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([
@@ -5257,6 +5259,7 @@ mod tests {
             full_report: "n/a".to_string(),
             body: status.to_string(),
             raw: format!("STATUS: {status}"),
+            attempt: None,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([
@@ -5332,6 +5335,7 @@ mod tests {
             full_report: "n/a".to_string(),
             body: body.to_string(),
             raw: format!("STATUS: DONE\\n\\n{body}"),
+            attempt: None,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([task("t-1", "in_progress", "2026-10-16T00:00:01Z")]);

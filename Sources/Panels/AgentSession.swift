@@ -2525,6 +2525,9 @@ final class AgentSession {
         let taskId: String
         let turnWasInFlight: Bool
         var replayBoundarySeq: UInt64?
+        /// The `TASK_ATTEMPT` of the delivery being carried, so the rebuilt
+        /// pane's turn is still checked against the attempt it answers.
+        var attempt: Int? = nil
     }
 
     nonisolated static func paneRebuildLossReason(cause: String, acrossGap: Bool = false) -> String {
@@ -2547,7 +2550,8 @@ final class AgentSession {
             if let task = pendingTask {
                 carried = CarriedTaskCorrelation(
                     taskId: task.taskId,
-                    turnWasInFlight: turnInFlight && correlatedTask != nil
+                    turnWasInFlight: turnInFlight && correlatedTask != nil,
+                    attempt: task.attempt
                 )
                 pendingTask = nil
             } else if let waiting = uninstalledCarry {
@@ -2648,7 +2652,8 @@ final class AgentSession {
         if let carry = uninstalledCarry?.carry {
             uninstalledCarry = nil
             taskCorrelationGeneration &+= 1
-            pendingTask = PendingTask(taskId: carry.taskId, generation: taskCorrelationGeneration)
+            pendingTask = PendingTask(
+                taskId: carry.taskId, generation: taskCorrelationGeneration, attempt: carry.attempt)
             noteTaskActivity()
             if carry.turnWasInFlight {
                 if turnInFlight {
@@ -2912,6 +2917,7 @@ final class AgentSession {
             turnInFlight = false
             turnOrigin = nil
             turnStartedAt = nil
+            lastTurnAttempt = answered == parkedTask ? nil : answered?.attempt
             if !replayingHistory {
                 onTurnEnd?(stopped ? "the session was stopped before this turn finished"
                                    : "the agent exited before finishing this turn",
@@ -3039,16 +3045,16 @@ final class AgentSession {
         // Shown from the receipt (`isReplay`) rather than from here, so what is
         // drawn is what the agent confirmed receiving — not what was hoped for.
         pendingSpeaker = speaker
-        beginWrittenTurn(from: speaker, taskId: taskId)
+        beginWrittenTurn(from: speaker, taskId: taskId, attempt: Self.taskAttempt(in: text))
         return payload.count
     }
 
     /// Any write opens a turn or joins the running one. Only a leader's
     /// TASK_ID moves the task correlation.
-    private func beginWrittenTurn(from speaker: Speaker, taskId: String?) {
+    private func beginWrittenTurn(from speaker: Speaker, taskId: String?, attempt: Int? = nil) {
         noteTaskActivity()
         if speaker == .leader, let taskId {
-            correlate(taskId)
+            correlate(taskId, attempt: attempt)
         } else {
             parkedTask = nil
         }
@@ -3076,7 +3082,7 @@ final class AgentSession {
         armExtendedSilenceWatchdog()
     }
 
-    private func correlate(_ taskId: String) {
+    private func correlate(_ taskId: String, attempt: Int?) {
         if let previous = pendingTask, previous.taskId != taskId {
             pendingTask = nil
             loseTaskCorrelation(previous, .superseded(by: taskId))
@@ -3092,7 +3098,7 @@ final class AgentSession {
         }
         parkedTask = nil
         taskCorrelationGeneration &+= 1
-        pendingTask = PendingTask(taskId: taskId, generation: taskCorrelationGeneration)
+        pendingTask = PendingTask(taskId: taskId, generation: taskCorrelationGeneration, attempt: attempt)
         uncorrelatedStatusGeneration = nil
     }
 
@@ -3171,7 +3177,15 @@ final class AgentSession {
     private struct PendingTask: Equatable {
         let taskId: String
         let generation: UInt64
+        /// The `TASK_ATTEMPT` the delivering capsule named. Recorded here, at
+        /// dispatch, because this side wrote it: a turn that began before the
+        /// task was sent again answers the older number whatever its header says.
+        var attempt: Int? = nil
     }
+
+    /// The attempt the turn just reported to `onTurnEnd` was answering, when
+    /// its capsule named one. Read from inside `onTurnEnd`.
+    @ObservationIgnored private(set) var lastTurnAttempt: Int?
 
     @ObservationIgnored private var pendingTask: PendingTask?
     /// A task the worker itself parked with an explicit BLOCKED or
@@ -3345,6 +3359,10 @@ final class AgentSession {
             return id.isEmpty ? nil : id
         }
         return nil
+    }
+
+    static func taskAttempt(in text: String) -> Int? {
+        AgentPipeCompletion.taskAttempt(in: text)
     }
 
     @ObservationIgnored private var pendingSpeaker: Speaker = .leader
@@ -3913,6 +3931,7 @@ final class AgentSession {
             // in several long background steps.
             taskStatusWaitStart = nil
         }
+        lastTurnAttempt = reportedTaskId == nil ? nil : answered?.attempt
         if !replayingHistory {
             onTurnEnd?(final, end, reportedTaskId)
         }
@@ -4348,8 +4367,9 @@ final class AgentSession {
     func noteSenderForTesting(_ speaker: Speaker) { pendingSpeaker = speaker }
 
     /// A leader turn in flight, without a process to write it to.
-    func beginTurnForTesting(taskId: String?) {
-        openTurnForTesting(from: .leader, taskId: taskId)
+    func beginTurnForTesting(taskId: String?, attempt: Int? = nil) {
+        pendingSpeaker = .leader
+        beginWrittenTurn(from: .leader, taskId: taskId, attempt: attempt)
     }
 
     /// A turn opened by either speaker, without a process.

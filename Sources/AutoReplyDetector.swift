@@ -20,6 +20,8 @@ struct AutoReplyEvent: Equatable {
     let fullReport: String
     let body: String
     let raw: String
+    /// The capsule's `ATTEMPT:` quoted back in the header, when the agent kept it.
+    var attempt: Int? = nil
 
     func contentHash() -> UInt64 {
         var hasher = Hasher()
@@ -29,6 +31,7 @@ struct AutoReplyEvent: Equatable {
         hasher.combine(next)
         hasher.combine(fullReport)
         hasher.combine(body)
+        hasher.combine(attempt)
         return UInt64(bitPattern: Int64(hasher.finalize()))
     }
 }
@@ -46,7 +49,7 @@ final class AutoReplyDetector {
     // back out by everything rendered below them, and the detector went looking
     // for a STATUS line it had just been handed.
     private static let bufferCap = 300
-    private static let headerPrefixes = ["STATUS:", "FILES:", "VERIFY:", "NEXT:", "FULL_REPORT:"]
+    private static let headerPrefixes = ["STATUS:", "ATTEMPT:", "FILES:", "VERIFY:", "NEXT:", "FULL_REPORT:"]
     /// Glyphs agent CLIs use to bullet a reply. Claude uses ●; the rest are
     /// here because the next CLI will pick a different one.
     private static let listMarkers: Set<Character> = [
@@ -201,6 +204,12 @@ final class AutoReplyDetector {
     }
 
     private func emit(status: String, files: String, verify: String, next: String, fullReport: String) -> AutoReplyEvent? {
+        // Read only at or below the STATUS line that is committing: the capsule
+        // printed above it names the current attempt, and taking that number
+        // would let a stale header that dropped the line pass as current.
+        let attemptAnchor = lineBuffer.indices.last { Self.validatedStatusValue(in: lineBuffer[$0]) != nil } ?? 0
+        let attempt = scanField("ATTEMPT", from: attemptAnchor)
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         // Body starts after the LAST header line so noise between headers is excluded.
         let lastHeaderIdx = lineBuffer.indices.last { i in
             Self.headerPrefixes.contains { lineBuffer[i].hasPrefix($0) }
@@ -226,7 +235,8 @@ final class AutoReplyDetector {
         lastInputAt = nil
 
         return AutoReplyEvent(status: status, files: files, verify: verify, next: next,
-                              fullReport: fullReport, body: body, raw: raw)
+                              fullReport: fullReport, body: body, raw: raw,
+                              attempt: attempt)
     }
 
     /// Returns the buffer index from which field scans should start.

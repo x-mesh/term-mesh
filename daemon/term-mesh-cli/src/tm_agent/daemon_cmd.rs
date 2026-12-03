@@ -828,7 +828,70 @@ mod daemon_replay_capacity_tests {
             task_instance_for_reply(&task, "task-a", "executor", Some("instance-a")).unwrap(),
             Some("instance-a".to_string())
         );
-        assert!(task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")).is_err());
+        assert!(matches!(
+            task_instance_for_reply(&task, "task-a", "executor", Some("instance-b")),
+            Err(ReplyInstanceError::NotOwner(_))
+        ));
+    }
+
+    #[test]
+    fn reply_attempt_comes_from_the_header_block_only() {
+        assert_eq!(
+            reported_attempt("STATUS: DONE\nATTEMPT: 2\nFILES: none\n\nbody"),
+            Some(2)
+        );
+        assert_eq!(
+            reported_attempt("\nSTATUS: DONE\n  ATTEMPT:3 \nFILES: none"),
+            Some(3)
+        );
+        assert_eq!(
+            reported_attempt("STATUS: DONE\nFILES: none\n\nATTEMPT: 1"),
+            None
+        );
+        assert_eq!(reported_attempt("STATUS: DONE\nATTEMPT: two"), None);
+    }
+
+    #[test]
+    fn an_older_attempt_is_stale_and_a_missing_field_is_the_first() {
+        let task = json!({"attempt": 3});
+        assert!(stale_attempt(&task, "t", 1).is_some());
+        assert!(stale_attempt(&task, "t", 3).is_none());
+        assert!(stale_attempt(&json!({}), "t", 1).is_none());
+        assert!(stale_attempt(&json!({}), "t", 2).is_some());
+    }
+
+    #[test]
+    fn task_done_names_a_worker_owner_but_not_the_leader() {
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("instance-a")),
+            Some(("alpha".to_string(), Some("instance-a".to_string())))
+        );
+        assert_eq!(
+            worker_task_owner(Some("alpha"), Some("  ")),
+            Some(("alpha".to_string(), None))
+        );
+        assert_eq!(worker_task_owner(Some("leader"), Some("instance-l")), None);
+        assert_eq!(worker_task_owner(Some(""), None), None);
+        assert_eq!(worker_task_owner(None, Some("instance-a")), None);
+    }
+
+    #[test]
+    fn reply_to_a_task_moved_to_another_agent_is_not_owned() {
+        // After `task reassign` the old assignee's late `reply --task-id` must
+        // not close the task or write its result file, with or without an
+        // instance id: both cases are a refusal, not a failed lookup.
+        let task = json!({
+            "assignee": "beta",
+            "agent_instance_id": "instance-beta",
+        });
+        for explicit in [None, Some("instance-alpha")] {
+            assert_eq!(
+                task_instance_for_reply(&task, "task-a", "alpha", explicit),
+                Err(ReplyInstanceError::NotOwner(
+                    "task task-a is not assigned to alpha".to_string()
+                ))
+            );
+        }
     }
 
     #[test]

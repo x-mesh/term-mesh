@@ -46,9 +46,7 @@ enum PaneTransitionAnimationSettings {
 
     /// Length of one split or zoom slide, in seconds.
     static let durationKey = "paneTransitionAnimationDuration"
-    /// Rex Natural-style landing: fast enough for terminal work while leaving
-    /// room for source, destination, and divider to settle as one motion.
-    static let defaultDuration: Double = 0.32
+    static let defaultDuration: Double = 0.15
     static let durationRange: ClosedRange<Double> = 0.1...0.6
 
     static var isEnabled: Bool {
