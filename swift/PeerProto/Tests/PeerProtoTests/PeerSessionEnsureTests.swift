@@ -188,9 +188,11 @@ private actor EagerSurfaceHost {
     private var reader: CheckedContinuation<Data, Never>?
     private var seq: UInt64 = 0
     private(set) var answered = 0
+    private var holdNanos: UInt64 = 2_000_000
 
     func clientWrite(_ data: Data) async throws {
         inbound.append(data)
+        holdNanos = 2_000_000
         while let envelope = try decodeFrame(from: &inbound) {
             switch envelope.payload {
             case .hello:
@@ -211,6 +213,16 @@ private actor EagerSurfaceHost {
             case .teamCallRequest(let request) where request.method == "surface.hold":
                 break
             case .teamCallRequest(let request):
+                if request.method == "surface.flood" {
+                    // Answers to calls never made, while this send is held open.
+                    for bogus in 0..<500 {
+                        try push {
+                            $0.correlationID = 1_000_000 + UInt64(bogus)
+                            $0.teamCallResponse = Termmesh_Peer_V1_TeamCallResponse()
+                        }
+                    }
+                    holdNanos = 300_000_000
+                }
                 var response = Termmesh_Peer_V1_TeamCallResponse()
                 response.ok = true
                 response.resultJson = request.paramsJson
@@ -224,7 +236,7 @@ private actor EagerSurfaceHost {
             }
         }
         // Hold the write open so the pump reads the answer first.
-        try? await Task.sleep(nanoseconds: 2_000_000)
+        try? await Task.sleep(nanoseconds: holdNanos)
     }
 
     func clientRead() async -> Data {
@@ -762,6 +774,44 @@ final class PeerSessionEnsureTests: XCTestCase {
             _ = try await hold.value
             XCTFail("the held call has no answer")
         } catch PeerSessionError.rpcTimedOut {}
+    }
+
+    /// A host answering calls never made, while a send is stalled, must not
+    /// grow the early-answer buffer past the sends in flight.
+    func testAnswersToCallsNeverMadeDoNotPileUpDuringAStalledSend() async throws {
+        let host = EagerSurfaceHost()
+        let session = PeerSession(
+            read: { await host.clientRead() },
+            write: { try await host.clientWrite($0) }
+        )
+        _ = try await session.handshake()
+        // An unanswered call keeps the inbound pump reading during the send.
+        let hold = Task {
+            try await session.surfaceCall(
+                method: "surface.hold", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let call = Task {
+            try await session.surfaceCall(
+                method: "surface.flood", paramsJSON: "{\"n\":1}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 5
+            )
+        }
+        var peak = 0
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            peak = max(peak, await session.unclaimedSurfaceAnswerCount)
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let response = try await call.value
+        XCTAssertEqual(response.resultJson, "{\"n\":1}")
+        XCTAssertLessThanOrEqual(peak, 1)
+        let left = await session.unclaimedSurfaceAnswerCount
+        XCTAssertEqual(left, 0)
+        hold.cancel()
+        _ = try? await hold.value
     }
 
     func testSurfaceCallTimesOutWhenTheHostDoesNotAnswer() async throws {
