@@ -407,6 +407,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// actually working in it can do — enlarging just re-loses the min. Whoever
     /// is typing is the one reading, so they get the grid.
     private var remoteViewerTypedLast: Bool?
+    /// The attached viewer's user chose the smallest-grid rule.
+    private var remoteViewerPrefersSmallest = false
+    /// Re-arbitrates when this Mac's own shared-size rule changes; held only
+    /// while a remote viewer is attached.
+    private var sizeRuleObserver: NSObjectProtocol?
     /// The attached viewer's own name, for saying whose size this pane is
     /// following when it has been shrunk to fit it.
     private var remoteViewerName: String?
@@ -1290,10 +1295,13 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// two views drift apart silently.
     @discardableResult
     func applyRemoteViewerPixelSize(
-        width: UInt32, height: UInt32, claimsAttention: Bool, viewerName: String
+        width: UInt32, height: UInt32, claimsAttention: Bool, viewerName: String,
+        prefersSmallestGrid: Bool = false
     ) -> Bool {
         guard let surface = surface, width > 0, height > 0 else { return false }
         remoteViewerPixelSize = (width, height)
+        remoteViewerPrefersSmallest = prefersSmallestGrid
+        observeSizeRuleChanges()
         remoteViewerName = viewerName.isEmpty ? nil : viewerName
         // The viewer claims when its pane gains focus. That is the person
         // moving to that machine, which counts as much as a keystroke there.
@@ -1376,11 +1384,35 @@ final class TerminalSurface: Identifiable, ObservableObject {
         applyResolvedSize(resolved, to: surface)
     }
 
+    private func observeSizeRuleChanges() {
+        guard sizeRuleObserver == nil else { return }
+        sizeRuleObserver = NotificationCenter.default.addObserver(
+            forName: PeerFederationSettings.sharedSizeRuleDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.sizeRuleDidChange()
+        }
+    }
+
+    private func sizeRuleDidChange() {
+        guard let surface, remoteViewerPixelSize != nil else { return }
+        let resolved = resolvedPixelSize()
+        guard resolved.w != lastPixelWidth || resolved.h != lastPixelHeight else {
+            refreshRemoteSizeIndicator()
+            return
+        }
+        applyResolvedSize(resolved, to: surface)
+    }
+
     /// The viewer is gone; the local pane gets its own size back.
     func clearRemoteViewerPixelSize() {
         guard remoteViewerPixelSize != nil else { return }
         remoteViewerPixelSize = nil
         remoteViewerName = nil
+        remoteViewerPrefersSmallest = false
+        if let sizeRuleObserver {
+            NotificationCenter.default.removeObserver(sizeRuleObserver)
+            self.sizeRuleObserver = nil
+        }
         defer { refreshRemoteSizeIndicator() }
         // The arbitration this recorded is over with the viewer that caused it.
         remoteViewerTypedLast = nil
@@ -1455,8 +1487,15 @@ final class TerminalSurface: Identifiable, ObservableObject {
             remote: remoteViewerPixelSize,
             localOnScreen: isLocallyOnScreen,
             remoteTypedLast: remoteViewerTypedLast,
+            smallestRule: smallestRuleInEffect,
             fallback: (lastPixelWidth, lastPixelHeight)
         )
+    }
+
+    /// Either side asked for the smallest-grid rule: this Mac's setting, or
+    /// the attached viewer's.
+    private var smallestRuleInEffect: Bool {
+        remoteViewerPrefersSmallest || PeerFederationSettings.prefersSmallestGrid
     }
 
     /// The rule itself, separated from the surface so it can be tested
@@ -1466,10 +1505,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
         remote: (w: UInt32, h: UInt32)?,
         localOnScreen: Bool,
         remoteTypedLast: Bool?,
+        smallestRule: Bool = false,
         fallback: (w: UInt32, h: UInt32)
     ) -> (w: UInt32, h: UInt32) {
         guard let remote else { return local ?? fallback }
         guard let local, localOnScreen else { return remote }
+        if smallestRule { return (min(local.w, remote.w), min(local.h, remote.h)) }
         switch remoteTypedLast {
         case .some(true): return remote
         case .some(false): return local
@@ -1484,7 +1525,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
             hasLocalSize: localPixelSize != nil,
             hasRemoteSize: remoteViewerPixelSize != nil,
             localOnScreen: isLocallyOnScreen,
-            remoteTypedLast: remoteViewerTypedLast
+            remoteTypedLast: remoteViewerTypedLast,
+            smallestRule: smallestRuleInEffect
         )
     }
 
@@ -1493,10 +1535,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
         hasLocalSize: Bool,
         hasRemoteSize: Bool,
         localOnScreen: Bool,
-        remoteTypedLast: Bool?
+        remoteTypedLast: Bool?,
+        smallestRule: Bool = false
     ) -> SharedPTYSizeOwner? {
         guard hasRemoteSize else { return nil }
         guard hasLocalSize, localOnScreen else { return .remote }
+        if smallestRule { return .smallest }
         switch remoteTypedLast {
         case .some(true): return .remote
         case .some(false): return .local
@@ -2758,6 +2802,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         #if DEBUG
         dlog("deinit \(Self.self)")
         #endif
+        if let sizeRuleObserver { NotificationCenter.default.removeObserver(sizeRuleObserver) }
         // TerminalSurface is always owned by @MainActor types (TerminalPanel, Workspace),
         // so deinit effectively runs on the main actor. Swift cannot verify this statically,
         // so we cannot call @MainActor-isolated releaseGhosttySurfaceAsync directly.

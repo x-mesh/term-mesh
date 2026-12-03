@@ -720,12 +720,19 @@ public struct PeerResizeRequest: Sendable, Equatable {
     /// What the viewer called itself in its Hello, so the host can say whose
     /// size a shrunken pane is following.
     public let viewerName: String
+    /// The viewer's user chose the smallest-grid rule: while this viewer is
+    /// attached, the PTY takes the smaller of the two sizes whoever typed.
+    public let prefersSmallestGrid: Bool
 
-    public init(cols: UInt32, rows: UInt32, claimsAuthority: Bool, viewerName: String) {
+    public init(
+        cols: UInt32, rows: UInt32, claimsAuthority: Bool, viewerName: String,
+        prefersSmallestGrid: Bool = false
+    ) {
         self.cols = cols
         self.rows = rows
         self.claimsAuthority = claimsAuthority
         self.viewerName = viewerName
+        self.prefersSmallestGrid = prefersSmallestGrid
     }
 }
 
@@ -2924,7 +2931,8 @@ actor PeerServerSession {
                 if previous != current { config.onInboundSessionsChange?() }
                 await attachment.resize(PeerResizeRequest(
                     cols: r.cols, rows: r.rows, claimsAuthority: r.claimAuthority,
-                    viewerName: clientDisplayName
+                    viewerName: clientDisplayName,
+                    prefersSmallestGrid: r.preferSmallestGrid
                 ))
             }
 

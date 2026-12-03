@@ -2068,6 +2068,7 @@ mod integration_tests {
                     client_cols: 80,
                     client_rows: 24,
                     resume_from_seq: 0,
+                    prefer_smallest_grid: false,
                 })),
             },
         )
@@ -2942,6 +2943,7 @@ mod integration_tests {
                     client_cols: 80,
                     client_rows: 24,
                     resume_from_seq,
+                    prefer_smallest_grid: false,
                 })),
             },
         )
@@ -3305,6 +3307,7 @@ mod integration_tests {
                     client_cols: 80,
                     client_rows: 24,
                     resume_from_seq: 0,
+                    prefer_smallest_grid: false,
                 })),
             },
         )
@@ -3499,6 +3502,7 @@ mod integration_tests {
                     client_cols: 80,
                     client_rows: 24,
                     resume_from_seq: 0,
+                    prefer_smallest_grid: false,
                 })),
             },
         )
@@ -4328,6 +4332,7 @@ mod integration_tests {
                     client_cols: 80,
                     client_rows: 24,
                     resume_from_seq: 0,
+                    prefer_smallest_grid: false,
                 })),
             },
         )
