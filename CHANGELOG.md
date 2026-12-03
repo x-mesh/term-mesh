@@ -4,10 +4,22 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.305.0] - 2026-12-03
+
+### Added
+
+- Dragging a pane tab outside every term-mesh window and letting go opens it in a new window. A tab with other tabs beside it moves alone and keeps its scrollback. The only tab of a workspace takes the workspace with it. The only tab of a window's only workspace stays where it is. A relay viewer tab stays, and the new window gets one more viewer of the same remote pane. A tab of a remote (mirror) workspace is refused. Before, letting go on the desktop or in Finder created a "Bonsplit Tab Transfer" file.
+- Sidebar rows can be dragged out the same way. A workspace row dropped outside every window moves that workspace into a new window, unless it is the window's only workspace. A remote pane row opens one more viewer in a new window.
+- While you drag a tab or a sidebar row, the drag image is a card with the pane's title and its latest screen lines. Outside every window the card says what the drop will do: Open in New Window, Can't Move a Window's Last Workspace, or Can't Open in a New Window.
+- The Review Board's Background tab also lists the background jobs of Claude and codex sessions started by hand in ordinary terminal panes, not only those of team agents. A job ends as done or failed when the session reports it, stopped when the session exits with it, and lost when it can no longer be accounted for.
+
 ### Fixed
 
 - Clicking Update for a Homebrew install now quits term-mesh and installs the new version. Before, if term-mesh had to clean up worktrees or stop agents on other machines before quitting, it never quit: the click seemed to do nothing, and the updater opened the old version again.
 - A relay viewer keeps your font size when the host's terminal is larger than its pane. In 0.303.0 the viewer shrank its font, down to 6 pt, until the host's terminal fit. Full-screen programs such as vim can again look scrambled on a viewer that did not type last.
+- A `claude` or `codex` typed into a pane runs term-mesh's own wrapper again, because the app's `bin` directory now comes first on `PATH`. Before, a copy in `~/.local/bin` or Homebrew ran instead: Claude ran without term-mesh's status and notifications, and codex ran on the shared app-server daemon.
+
+Thanks to @JINWOO-J for these changes.
 
 ## [0.304.0] - 2026-12-02
 
