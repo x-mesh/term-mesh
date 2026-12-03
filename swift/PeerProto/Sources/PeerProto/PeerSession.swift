@@ -1126,7 +1126,15 @@ public actor PeerSession {
         request.method = method
         request.paramsJson = paramsJSON
         env.teamCallRequest = request
-        let seq = try await outbound.send(env, registeringIn: surfaceCallSeqsInFlight)
+        let seq: UInt64
+        do {
+            seq = try await outbound.send(env, registeringIn: surfaceCallSeqsInFlight)
+        } catch {
+            // The frame may have reached the host before the write failed, so
+            // its answer can already be here with no caller left to take it.
+            unclaimedSurfaceAnswers = unclaimedSurfaceAnswers.filter { surfaceCallSeqsInFlight.contains($0.key) }
+            throw error
+        }
         surfaceCallSeqsInFlight.remove(seq)
         if let early = unclaimedSurfaceAnswers.removeValue(forKey: seq) { return early }
         if let inboundTerminalError { throw inboundTerminalError }

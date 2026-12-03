@@ -180,6 +180,8 @@ private actor SurfaceCallMockHost {
     }
 }
 
+private struct EagerSurfaceHostWriteFailed: Error {}
+
 /// A host that answers inside the client's write, before the write returns:
 /// every answer reaches the session while its caller is still sending.
 private actor EagerSurfaceHost {
@@ -193,6 +195,7 @@ private actor EagerSurfaceHost {
     func clientWrite(_ data: Data) async throws {
         inbound.append(data)
         holdNanos = 2_000_000
+        var failAfterAnswer = false
         while let envelope = try decodeFrame(from: &inbound) {
             switch envelope.payload {
             case .hello:
@@ -223,6 +226,7 @@ private actor EagerSurfaceHost {
                     }
                     holdNanos = 300_000_000
                 }
+                failAfterAnswer = request.method == "surface.fail_after_answer"
                 var response = Termmesh_Peer_V1_TeamCallResponse()
                 response.ok = true
                 response.resultJson = request.paramsJson
@@ -237,6 +241,7 @@ private actor EagerSurfaceHost {
         }
         // Hold the write open so the pump reads the answer first.
         try? await Task.sleep(nanoseconds: holdNanos)
+        if failAfterAnswer { throw EagerSurfaceHostWriteFailed() }
     }
 
     func clientRead() async -> Data {
@@ -808,6 +813,35 @@ final class PeerSessionEnsureTests: XCTestCase {
         let response = try await call.value
         XCTAssertEqual(response.resultJson, "{\"n\":1}")
         XCTAssertLessThanOrEqual(peak, 1)
+        let left = await session.unclaimedSurfaceAnswerCount
+        XCTAssertEqual(left, 0)
+        hold.cancel()
+        _ = try? await hold.value
+    }
+
+    /// A write that fails after the host already answered leaves no answer
+    /// behind for a caller that is gone.
+    func testAnswerToASendThatFailedIsNotKept() async throws {
+        let host = EagerSurfaceHost()
+        let session = PeerSession(
+            read: { await host.clientRead() },
+            write: { try await host.clientWrite($0) }
+        )
+        _ = try await session.handshake()
+        let hold = Task {
+            try await session.surfaceCall(
+                method: "surface.hold", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        do {
+            _ = try await session.surfaceCall(
+                method: "surface.fail_after_answer", paramsJSON: "{}",
+                requiring: PeerCapability.surfaceBackgroundV1, timeoutSeconds: 2
+            )
+            XCTFail("the write failed")
+        } catch is EagerSurfaceHostWriteFailed {}
         let left = await session.unclaimedSurfaceAnswerCount
         XCTAssertEqual(left, 0)
         hold.cancel()
