@@ -4,6 +4,10 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Pane Transition Duration in Settings › Terminal defaults to 150 ms, so a split or zoom slide finishes sooner. Before, it was 320 ms. A duration you already chose stays as it is.
+
 ## [0.305.0] - 2026-12-03
 
 ### Added
