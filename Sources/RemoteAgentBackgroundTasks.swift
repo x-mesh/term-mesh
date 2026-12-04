@@ -183,8 +183,14 @@ final class RemoteAgentPaneBackgroundWatcher {
     private var followers: [UUID: RemoteCodexRolloutFollower] = [:]
     private var published: [UUID: [PaneBackgroundTaskStore.Source: [AgentBackgroundTask]]] = [:]
     private var inFlight = Set<UUID>()
-    /// Panes whose host cannot answer; asked again only after the pane goes.
+    /// Panes whose host did not offer the capability at the last ask. The
+    /// check is local to the session, so it is asked again every tick: a pane
+    /// that reconnects to an upgraded host picks the jobs up.
     private var unsupported = Set<UUID>()
+    /// Failed asks in a row; one timeout keeps the rows, a host that keeps
+    /// failing loses them.
+    private var failures: [UUID: Int] = [:]
+    static let failuresBeforeClearing = 3
     private var timer: Timer?
     #if DEBUG
     private var lastLoggedOutcome: [UUID: String] = [:]
@@ -217,10 +223,12 @@ final class RemoteAgentPaneBackgroundWatcher {
     func tick() {
         let live = panes()
         let liveIDs = Set(live.map(\.panelID))
-        for gone in Set(followers.keys).union(published.keys).union(unsupported).subtracting(liveIDs) {
+        for gone in Set(followers.keys).union(published.keys).union(unsupported).union(failures.keys)
+            .subtracting(liveIDs) {
             followers[gone] = nil
             published[gone] = nil
             unsupported.remove(gone)
+            failures[gone] = nil
         }
         for pane in live where !inFlight.contains(pane.panelID) {
             inFlight.insert(pane.panelID)
@@ -235,7 +243,6 @@ final class RemoteAgentPaneBackgroundWatcher {
     }
 
     func read(panelID: UUID, ask: (String?, UInt64?) async throws -> String?) async {
-        guard !unsupported.contains(panelID) else { return }
         for _ in 0..<Self.maxReadsPerTick {
             let follower = followers[panelID]
             let json: String?
@@ -246,17 +253,26 @@ final class RemoteAgentPaneBackgroundWatcher {
                 note(panelID, "unsupported")
                 #endif
                 unsupported.insert(panelID)
+                clear(panelID)
                 return
             } catch {
                 #if DEBUG
                 note(panelID, "error \(error)")
                 #endif
+                failed(panelID)
                 return
             }
             #if DEBUG
             note(panelID, json == nil ? "transport down" : "answering")
             #endif
-            guard let json, let answer = RemoteAgentBackgroundWire.decode(json) else { return }
+            unsupported.remove(panelID)
+            // No session yet while the relay reconnects: not the host's failure.
+            guard let json else { return }
+            guard let answer = RemoteAgentBackgroundWire.decode(json) else {
+                failed(panelID)
+                return
+            }
+            failures[panelID] = nil
             switch answer {
             case .tasks(let bySource):
                 followers[panelID] = nil
@@ -270,6 +286,18 @@ final class RemoteAgentPaneBackgroundWatcher {
                 guard session?.more == true else { return }
             }
         }
+    }
+
+    private func failed(_ panelID: UUID) {
+        let count = (failures[panelID] ?? 0) + 1
+        failures[panelID] = count
+        if count >= Self.failuresBeforeClearing { clear(panelID) }
+    }
+
+    /// Rows the host can no longer vouch for are not left showing as running.
+    private func clear(_ panelID: UUID) {
+        followers[panelID] = nil
+        deliver(panelID, [:])
     }
 
     /// A source the host stopped reporting is cleared, not left showing its

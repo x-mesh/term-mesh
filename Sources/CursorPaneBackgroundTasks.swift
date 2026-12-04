@@ -188,8 +188,18 @@ struct CursorBackgroundTracker {
 /// run is a one-shot some other agent started, and its shells run under
 /// cursor's shared worker, not under the pane.
 enum CursorPaneSessionDiscovery {
+    /// Every `node` on the system is a candidate by name, and reading a
+    /// process's arguments takes a buffer of `kern.argmax` (1 MiB), so the
+    /// kernel's executable path picks cursor's own first.
     static func liveSessions() -> [CursorPaneSession] {
-        CodexLeaderThreadLocator.pids(named: ["cursor-agent", "node"]).compactMap(session(pid:))
+        CodexLeaderThreadLocator.pids(named: ["cursor-agent", "node"])
+            .filter { CodexLeaderThreadLocator.executablePath(pid: $0).map(isCursorAgentExecutable) == true }
+            .compactMap(session(pid:))
+    }
+
+    /// cursor-agent runs the `node` it ships under `cursor-agent/versions/`.
+    static func isCursorAgentExecutable(_ path: String) -> Bool {
+        path.contains("/cursor-agent/")
     }
 
     static func session(pid: pid_t) -> CursorPaneSession? {

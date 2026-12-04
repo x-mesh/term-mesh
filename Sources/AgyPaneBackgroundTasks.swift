@@ -144,11 +144,23 @@ final class AgyConversationLogScanner {
     static let maxConversations = 8
     private struct Scan { var offset: UInt64 = 0; var ids: [String] = []; var pending = "" }
     private var scans: [String: Scan] = [:]
+    private var seenThisRound = Set<String>()
+
+    var trackedLogs: Set<String> { Set(scans.keys) }
+
+    /// One look at every agy process: each keeps its own log, so a log is
+    /// forgotten only when no process in the round has it open.
+    func round<T>(_ body: () -> T) -> T {
+        seenThisRound = []
+        let result = body()
+        scans = scans.filter { seenThisRound.contains($0.key) }
+        return result
+    }
 
     /// Transcript paths of the conversations the open logs named last.
     func transcriptPaths(inOpenPaths paths: [String]) -> [String] {
         let logs = paths.filter { $0.contains("/antigravity-cli/log/cli-") && $0.hasSuffix(".log") }
-        scans = scans.filter { logs.contains($0.key) }
+        seenThisRound.formUnion(logs)
         return logs.flatMap { log -> [String] in
             var scan = scans[log] ?? Scan()
             if let handle = FileHandle(forReadingAtPath: log) {
@@ -195,7 +207,7 @@ enum AgyPaneSessionDiscovery {
     private static let logScanner = AgyConversationLogScanner()
 
     static func liveSessions() -> [AgyPaneSession] {
-        CodexLeaderThreadLocator.pids(named: ["agy"]).compactMap(session(pid:))
+        logScanner.round { CodexLeaderThreadLocator.pids(named: ["agy"]).compactMap(session(pid:)) }
     }
 
     static func session(pid: pid_t) -> AgyPaneSession? {
