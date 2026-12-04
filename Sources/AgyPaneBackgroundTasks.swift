@@ -14,7 +14,7 @@ enum AgyTranscriptEvent: Equatable {
     case finished(taskID: String, status: AgentBackgroundTask.Status, exitCode: Int?, at: Date)
 
     static func parse(line: Data, fallback: Date) -> [AgyTranscriptEvent] {
-        guard line.range(of: Data("task".utf8)) != nil,
+        guard line.range(of: Data("task".utf8)) != nil || line.range(of: Data("Task".utf8)) != nil,
               let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let content = object["content"] as? String else { return [] }
         let at = (object["created_at"] as? String).flatMap(CursorTerminalRecord.parseDate) ?? fallback
@@ -327,10 +327,14 @@ final class AgyPaneBackgroundWatcher {
     }
 
     /// A conversation the process has since left keeps being read while the
-    /// log scanner still names it: its tasks can still be running.
+    /// log scanner still names it or one of its tasks is still running.
     private func read(_ pane: inout Pane, now: Date) {
-        let paths = Set(pane.session.transcriptPaths)
-        pane.files = pane.files.filter { paths.contains($0.key) }
+        let running = Set(pane.tracker.tasks.filter(\.isRunning).compactMap { Self.conversationID(ofTaskID: $0.id) })
+        let current = Set(pane.session.transcriptPaths)
+        pane.files = pane.files.filter { path, _ in
+            current.contains(path) || Self.conversationID(ofTranscript: path).map(running.contains) == true
+        }
+        let paths = current.union(pane.files.keys)
         for path in paths.sorted() {
             var file = pane.files[path] ?? JSONLineTail(path: path, initialReadLimit: Self.initialReadLimit)
             for line in file.readLines(maxBytes: Self.maxReadPerTick) {
@@ -338,5 +342,18 @@ final class AgyPaneBackgroundWatcher {
             }
             pane.files[path] = file
         }
+    }
+
+    /// `agy-<conversation>/task-<n>`.
+    static func conversationID(ofTaskID id: String) -> String? {
+        guard id.hasPrefix("agy-"), let slash = id.firstIndex(of: "/") else { return nil }
+        return String(id[id.index(id.startIndex, offsetBy: 4)..<slash])
+    }
+
+    /// `<home>/brain/<conversation>/.system_generated/logs/transcript.jsonl`.
+    static func conversationID(ofTranscript path: String) -> String? {
+        let parts = URL(fileURLWithPath: path).pathComponents
+        guard let brain = parts.lastIndex(of: "brain"), brain + 1 < parts.count else { return nil }
+        return parts[brain + 1]
     }
 }

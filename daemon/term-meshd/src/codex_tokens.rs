@@ -827,10 +827,12 @@ mod tests {
             None
         );
         // Even one a few seconds older, still open on the server.
-        assert_eq!(
-            shared_rollout_for("/w", 1_203, &[("/w".to_string(), 1_203)], &rollouts),
-            None
-        );
+        for pane in [1_202, 1_203] {
+            assert_eq!(
+                shared_rollout_for("/w", pane, &[("/w".to_string(), pane)], &rollouts),
+                None
+            );
+        }
         // One second earlier is the clock's rounding.
         assert_eq!(
             shared_rollout_for("/w", 1_201, &[("/w".to_string(), 1_201)], &rollouts),

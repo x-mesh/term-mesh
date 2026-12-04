@@ -203,6 +203,15 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(tracker.tasks.first?.endedAt, date("2026-12-04T02:43:19Z"))
     }
 
+    func testAgyNoticeWithOnlyACapitalTaskIsStillRead() {
+        let notice = agyLine([
+            "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+            "content": "[Message] Task id \"42\" finished with result:\nCommand exited with code 0",
+        ])
+        XCTAssertEqual(AgyTranscriptEvent.parse(line: notice, fallback: date("2026-12-04T02:43:19Z")),
+                       [.finished(taskID: "42", status: .completed, exitCode: 0, at: date("2026-12-04T02:43:19Z"))])
+    }
+
     func testAgyIgnoresTheSamePhrasesInAUserPrompt() {
         let prompt = agyLine([
             "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
@@ -285,12 +294,18 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(scanner.transcriptPaths(inOpenPaths: [path]).count, 2, "ids are not counted twice")
     }
 
-    func testAgyWatcherStopsReadingATranscriptTheSessionNoLongerNames() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agy-watch-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let left = dir.appendingPathComponent("left.jsonl")
+    func testAgyWatcherReadsADroppedTranscriptOnlyWhileItsTasksRun() throws {
+        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agy-watch-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let left = URL(fileURLWithPath: AgyPaneSessionDiscovery.transcriptPath(home: home, conversationID: conversation))
+        try FileManager.default.createDirectory(at: left.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (agyStarted + Data("\n".utf8)).write(to: left)
+        let append = { (line: Data) in
+            let handle = try XCTUnwrap(FileHandle(forWritingAtPath: left.path))
+            try handle.seekToEnd()
+            try handle.write(contentsOf: line + Data("\n".utf8))
+            try handle.close()
+        }
 
         final class Published: @unchecked Sendable { var tasks: [AgentBackgroundTask] = [] }
         let published = Published()
@@ -304,13 +319,15 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         watcher.tick(now: Date())
         XCTAssertEqual(published.tasks.first?.status, .running)
 
-        paths = [dir.appendingPathComponent("current.jsonl").path]
-        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: left.path))
-        try handle.seekToEnd()
-        try handle.write(contentsOf: agyFinished + Data("\n".utf8))
-        try handle.close()
+        paths = [AgyPaneSessionDiscovery.transcriptPath(home: home, conversationID: UUID().uuidString.lowercased())]
+        try append(agyFinished)
         watcher.tick(now: Date())
-        XCTAssertEqual(published.tasks.first?.status, .running, "a transcript the session dropped is not read again")
+        XCTAssertEqual(published.tasks.first?.status, .failed, "a dropped transcript is read until its task ends")
+
+        try append(agyStarted.replacingTaskNumber(2, with: 3))
+        watcher.tick(now: Date())
+        XCTAssertEqual(published.tasks.map(\.id), ["agy-\(conversation)/task-2"],
+                       "with nothing running there, a dropped transcript is not read again")
     }
 
     func testAgyLogScannerFollowsOnlyTheConversationsNamedLast() throws {
@@ -327,11 +344,10 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         try Data(lines.utf8).write(to: URL(fileURLWithPath: path))
 
         let paths = AgyConversationLogScanner().transcriptPaths(inOpenPaths: [path])
-        let expected = ([ids[0]] + ids.dropFirst(2)).map {
+        let expected = (ids.dropFirst(2) + [ids[0]]).map {
             AgyPaneSessionDiscovery.transcriptPath(home: home, conversationID: $0)
         }
-        XCTAssertEqual(Set(paths), Set(expected), "a conversation named again stays; the oldest other one drops")
-        XCTAssertEqual(paths.count, limit)
+        XCTAssertEqual(paths, expected, "a conversation named again moves last; the oldest other one drops")
     }
 
     // MARK: remote
@@ -488,5 +504,11 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(store.tasks(forPanel: pane)?.map(\.id), ["a", "c"])
         XCTAssertEqual(store.cli(forPanel: pane), .agy)
         XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.cursor: []]), .cursor)
+    }
+}
+
+private extension Data {
+    func replacingTaskNumber(_ old: Int, with new: Int) -> Data {
+        Data(String(decoding: self, as: UTF8.self).replacingOccurrences(of: "task-\(old)", with: "task-\(new)").utf8)
     }
 }
