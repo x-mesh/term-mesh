@@ -4,6 +4,12 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.310.0] - 2026-12-04
+
+### Fixed
+
+- After a split with a shortcut, keyboard input goes to the new pane. Before, the new pane sometimes showed as selected while no pane took the keys.
+
 ## [0.309.0] - 2026-12-04
 
 ### Added
