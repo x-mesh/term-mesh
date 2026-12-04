@@ -1464,6 +1464,44 @@ pub fn claude_session_provider() -> Option<ClaudeSessionProvider> {
     CLAUDE_SESSION_PROVIDER.get().cloned()
 }
 
+/// A command a codex session runs in the background: a child it started as
+/// the leader of a session of its own.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CodexExecChild {
+    pub pid: u32,
+    /// Unix seconds, with the kernel's tick resolution.
+    pub started_at: f64,
+    pub argv: Vec<String>,
+}
+
+/// The codex session running in a surface: the rollout its process holds
+/// open and the commands it is running.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodexSurfaceSession {
+    pub session_id: String,
+    pub rollout: std::path::PathBuf,
+    /// When the codex process started, in Unix seconds.
+    pub started_at: i64,
+    pub execs: Vec<CodexExecChild>,
+}
+
+/// Finds the codex session in a surface. `Ok(None)`: no codex runs there, or
+/// it holds no single rollout open.
+pub type CodexSessionProvider =
+    Arc<dyn Fn(&[u8]) -> Result<Option<CodexSurfaceSession>, String> + Send + Sync>;
+
+static CODEX_SESSION_PROVIDER: std::sync::OnceLock<CodexSessionProvider> =
+    std::sync::OnceLock::new();
+
+pub fn set_codex_session_provider(provider: CodexSessionProvider) {
+    let _ = CODEX_SESSION_PROVIDER.set(provider);
+}
+
+/// `None` when this build has no provider installed.
+pub fn codex_session_provider() -> Option<CodexSessionProvider> {
+    CODEX_SESSION_PROVIDER.get().cloned()
+}
+
 /// `TERMMESH_PANEL_ID` → agent CLI for every pane process the daemon's pane
 /// tracker has found. A surface's panel id is its `hex_id`.
 pub type SurfaceAgentProvider = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;

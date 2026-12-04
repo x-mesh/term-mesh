@@ -1626,14 +1626,16 @@ final class ReviewBoardViewModel: ObservableObject {
                     teamName: teamName, isRemote: session?.isRemoteSession ?? false,
                     tasks: session?.backgroundTasks
                         ?? agent.panelId.flatMap(PaneBackgroundTaskStore.shared.tasks(forPanel:)),
-                    panelID: agent.panelId
+                    panelID: agent.panelId,
+                    cli: TerminalAgentCLI(rawValue: agent.cli.isEmpty ? "claude" : agent.cli.lowercased())
                 )
             }
         }
         let agentPanels = Set(orchestrator.teams.values.flatMap { $0.agents.compactMap(\.panelId) })
         let paneAgents = Self.terminalPaneAgents(
             terminalPaneProvider(projectScope), excluding: agentPanels,
-            tasks: PaneBackgroundTaskStore.shared.tasks(forPanel:)
+            tasks: PaneBackgroundTaskStore.shared.tasks(forPanel:),
+            cli: PaneBackgroundTaskStore.shared.cli(forPanel:)
         )
         return BackgroundTasksBoard(agents: teamAgents + paneAgents)
     }
@@ -1642,14 +1644,15 @@ final class ReviewBoardViewModel: ObservableObject {
     /// team agent's pane is already listed under its team.
     static func terminalPaneAgents(
         _ panes: [BoardTerminalPane], excluding agentPanels: Set<UUID>,
-        tasks: (UUID) -> [AgentBackgroundTask]?
+        tasks: (UUID) -> [AgentBackgroundTask]?,
+        cli: (UUID) -> TerminalAgentCLI? = { _ in nil }
     ) -> [BackgroundTasksBoard.AgentInput] {
         panes.compactMap { pane in
             guard !agentPanels.contains(pane.panelID), let tasks = tasks(pane.panelID) else { return nil }
             return BackgroundTasksBoard.AgentInput(
                 agentName: pane.title, agentInstanceId: "pane:\(pane.panelID.uuidString)",
                 teamName: pane.workspaceTitle, isRemote: pane.isRemote, tasks: tasks,
-                panelID: pane.panelID
+                panelID: pane.panelID, cli: cli(pane.panelID)
             )
         }
     }

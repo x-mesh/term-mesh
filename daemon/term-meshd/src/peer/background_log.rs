@@ -101,6 +101,10 @@ const EVENT_MARKERS: [&[u8]; 5] = [
     b"task-notification",
 ];
 
+/// The app's `CodexRolloutEvent.parse` looks only at rollout lines holding
+/// one of these.
+pub const CODEX_EVENT_MARKERS: [&[u8]; 3] = [b"exec_command", b"session_id", b"CommandExecution"];
+
 /// Read the transcript from `from`, or from its tail when `from` is `None`
 /// or past the end (claude rewrote the file). Blocking file I/O.
 pub fn read_transcript_events(
@@ -109,6 +113,26 @@ pub fn read_transcript_events(
     initial_bytes: u64,
     read_bytes: u64,
     answer_bytes: usize,
+) -> std::io::Result<TranscriptChunk> {
+    read_marked_lines(
+        path,
+        from,
+        initial_bytes,
+        read_bytes,
+        answer_bytes,
+        &EVENT_MARKERS,
+    )
+}
+
+/// The lines of an append-only JSONL file that hold one of `markers`, read
+/// as `read_transcript_events` reads a Claude transcript.
+pub fn read_marked_lines(
+    path: &Path,
+    from: Option<u64>,
+    initial_bytes: u64,
+    read_bytes: u64,
+    answer_bytes: usize,
+    markers: &[&[u8]],
 ) -> std::io::Result<TranscriptChunk> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
@@ -137,7 +161,7 @@ pub fn read_transcript_events(
     while let Some(length) = data[pos..].iter().position(|b| *b == b'\n') {
         found_newline = true;
         let line = &data[pos..pos + length];
-        if EVENT_MARKERS.iter().any(|marker| contains(line, marker)) {
+        if markers.iter().any(|marker| contains(line, marker)) {
             if !lines.is_empty() && answered + line.len() > answer_bytes {
                 break;
             }

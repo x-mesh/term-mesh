@@ -63,3 +63,6 @@ daemon/.xm/
 
 # Machine-local Claude Code scheduler state
 .claude/scheduled_tasks.lock
+
+# jstyle design scratch (local only)
+.jstyle/

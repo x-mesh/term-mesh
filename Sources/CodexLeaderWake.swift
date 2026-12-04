@@ -499,6 +499,11 @@ enum CodexLeaderThreadLocator {
     }
 
     static func codexPids() -> [pid_t] {
+        pids(named: ["codex"])
+    }
+
+    /// Every process whose short name is one of `names`.
+    static func pids(named names: Set<String>) -> [pid_t] {
         let capacity = proc_listallpids(nil, 0)
         guard capacity > 0 else { return [] }
         // Headroom for processes started between the two calls.
@@ -511,13 +516,13 @@ enum CodexLeaderThreadLocator {
             guard pid > 0 else { return false }
             var name = [CChar](repeating: 0, count: 256)
             guard proc_name(pid, &name, UInt32(name.count)) > 0 else { return false }
-            return String(cString: name) == "codex"
+            return names.contains(String(cString: name))
         }
     }
 
     /// The kernel's record of the executable. argv[0] and the exec path in
     /// `KERN_PROCARGS2` live in memory the process itself can rewrite.
-    private static func executablePath(pid: pid_t) -> String? {
+    static func executablePath(pid: pid_t) -> String? {
         // PROC_PIDPATHINFO_MAXSIZE is a macro Swift does not import.
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }

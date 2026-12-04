@@ -51,12 +51,16 @@
 		BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000001 /* BackgroundTasksBoard.swift */; };
 		BD1C00000000000000000003 /* ClaudeTranscriptBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */; };
 		BD1C00000000000000000007 /* CodexPaneBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */; };
+		BD1C0000000000000000000C /* CursorPaneBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000009 /* CursorPaneBackgroundTasks.swift */; };
+		BD1C0000000000000000000D /* AgyPaneBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C0000000000000000000A /* AgyPaneBackgroundTasks.swift */; };
+		BD1C00000000000000000010 /* RemoteAgentBackgroundTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C0000000000000000000F /* RemoteAgentBackgroundTasks.swift */; };
 		BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000017 /* BackgroundTabStateTests.swift */; };
 		BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000015 /* BackgroundTasksTabView.swift */; };
 		BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000011 /* BackgroundTabState.swift */; };
 		BD1B00000000000000000004 /* BackgroundTasksBoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B00000000000000000002 /* BackgroundTasksBoardTests.swift */; };
 		BD1C00000000000000000004 /* ClaudeTranscriptBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */; };
 		BD1C00000000000000000008 /* CodexPaneBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */; };
+		BD1C0000000000000000000E /* CursorAgyPaneBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C0000000000000000000B /* CursorAgyPaneBackgroundTasksTests.swift */; };
 		A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000007 /* ReviewBoardPanelView.swift */; };
 		A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000008 /* ReviewBoardViewModelTests.swift */; };
 		U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = U1A1000000000002 /* ReviewBoardPresentationTests.swift */; };
@@ -518,6 +522,10 @@
 			BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptBackgroundTasks.swift; sourceTree = "<group>"; };
 			BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptBackgroundTasksTests.swift; sourceTree = "<group>"; };
 			BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPaneBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C00000000000000000009 /* CursorPaneBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorPaneBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C0000000000000000000A /* AgyPaneBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgyPaneBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C0000000000000000000F /* RemoteAgentBackgroundTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentBackgroundTasks.swift; sourceTree = "<group>"; };
+			BD1C0000000000000000000B /* CursorAgyPaneBackgroundTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorAgyPaneBackgroundTasksTests.swift; sourceTree = "<group>"; };
 			BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPaneBackgroundTasksTests.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000017 /* BackgroundTabStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabStateTests.swift; sourceTree = "<group>"; };
 			BD1B00000000000000000015 /* BackgroundTasksTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTasksTabView.swift; sourceTree = "<group>"; };
@@ -1029,6 +1037,9 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					BD1B00000000000000000001 /* BackgroundTasksBoard.swift */,
 					BD1C00000000000000000001 /* ClaudeTranscriptBackgroundTasks.swift */,
 					BD1C00000000000000000005 /* CodexPaneBackgroundTasks.swift */,
+					BD1C00000000000000000009 /* CursorPaneBackgroundTasks.swift */,
+					BD1C0000000000000000000A /* AgyPaneBackgroundTasks.swift */,
+					BD1C0000000000000000000F /* RemoteAgentBackgroundTasks.swift */,
 					BD1B00000000000000000015 /* BackgroundTasksTabView.swift */,
 					BD1B00000000000000000011 /* BackgroundTabState.swift */,
 					A17000000000000000000007 /* ReviewBoardPanelView.swift */,
@@ -1416,6 +1427,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				TT0FF0000000000000000003 /* TabTearOffPolicyTests.swift */,
 				BD1C00000000000000000002 /* ClaudeTranscriptBackgroundTasksTests.swift */,
 				BD1C00000000000000000006 /* CodexPaneBackgroundTasksTests.swift */,
+				BD1C0000000000000000000B /* CursorAgyPaneBackgroundTasksTests.swift */,
 				BD1B00000000000000000017 /* BackgroundTabStateTests.swift */,
 				U1A1000000000002 /* ReviewBoardPresentationTests.swift */,
 				A17000000000000000000108 /* RemoteExposureStoreTests.swift */,
@@ -1603,6 +1615,9 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					BD1B00000000000000000003 /* BackgroundTasksBoard.swift in Sources */,
 					BD1C00000000000000000003 /* ClaudeTranscriptBackgroundTasks.swift in Sources */,
 					BD1C00000000000000000007 /* CodexPaneBackgroundTasks.swift in Sources */,
+					BD1C0000000000000000000C /* CursorPaneBackgroundTasks.swift in Sources */,
+					BD1C0000000000000000000D /* AgyPaneBackgroundTasks.swift in Sources */,
+					BD1C00000000000000000010 /* RemoteAgentBackgroundTasks.swift in Sources */,
 					BD1B00000000000000000016 /* BackgroundTasksTabView.swift in Sources */,
 					BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */,
 					A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */,
@@ -1963,6 +1978,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				TT0FF0000000000000000004 /* TabTearOffPolicyTests.swift in Sources */,
 				BD1C00000000000000000004 /* ClaudeTranscriptBackgroundTasksTests.swift in Sources */,
 				BD1C00000000000000000008 /* CodexPaneBackgroundTasksTests.swift in Sources */,
+				BD1C0000000000000000000E /* CursorAgyPaneBackgroundTasksTests.swift in Sources */,
 				BD1B00000000000000000018 /* BackgroundTabStateTests.swift in Sources */,
 				U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */,
 				A17000000000000000000104 /* RemoteExposureStoreTests.swift in Sources */,

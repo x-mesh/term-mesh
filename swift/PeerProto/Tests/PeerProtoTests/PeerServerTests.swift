@@ -1491,6 +1491,7 @@ final class PeerServerTests: XCTestCase {
             let session = PeerSession(transport: transport)
             let info = try await session.handshake()
             XCTAssertEqual(info.hostCapabilities.has(PeerCapability.surfaceBackgroundV1), serves)
+            XCTAssertEqual(info.hostCapabilities.has(PeerCapability.surfaceAgentBackgroundV1), serves)
             try await session.sendGoodbye(reason: "capability test done")
             await transport.close()
             await server.stop()
@@ -1550,7 +1551,61 @@ final class PeerServerTests: XCTestCase {
         )
         XCTAssertFalse(missingPath.ok)
         XCTAssertEqual(missingPath.errorCode, PeerTeamCall.ErrorCode.invalidParams)
+
+        let agents = try await session.callTeam(
+            method: "surface.agent_background", paramsJSON: "{\"surface_id\":\"\(hex)\"}",
+            requiring: PeerCapability.surfaceAgentBackgroundV1
+        )
+        XCTAssertTrue(agents.ok)
+        XCTAssertEqual(agents.resultJson, #"{"tasks":[]}"#)
+        let agentReads = await provider.agentReads
+        XCTAssertEqual(agentReads, [surfaceID])
         try await session.sendGoodbye(reason: "background test done")
+        await transport.close()
+    }
+
+    func testSurfaceBackgroundCallsCarryTheProvidersFailureAndDecline() async throws {
+        let socket = "/tmp/tm-peer-bgfail-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let provider = BackgroundProvider(serves: true)
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        let session = PeerSession(transport: transport)
+        _ = try await session.handshake()
+        let surfaceID = await provider.surfaceID
+        let hex = surfaceID.map { String(format: "%02x", $0) }.joined()
+        _ = try await session.attachSurface(id: surfaceID, mode: .readOnly, cols: 80, rows: 24)
+        let calls = [
+            ("surface.claude_background", "{\"surface_id\":\"\(hex)\"}"),
+            ("surface.background_log", "{\"surface_id\":\"\(hex)\",\"output_path\":\"/etc/hosts\"}"),
+        ]
+
+        await provider.setReply(.failure(PeerTeamCallFailure(code: "log_unavailable", message: "not a task output file")))
+        for (method, params) in calls {
+            let response = try await session.callTeam(
+                method: method, paramsJSON: params, requiring: PeerCapability.surfaceBackgroundV1
+            )
+            XCTAssertFalse(response.ok, method)
+            XCTAssertEqual(response.errorCode, "log_unavailable", method)
+            XCTAssertEqual(response.errorMessage, "not a task output file", method)
+            XCTAssertTrue(response.resultJson.isEmpty, method)
+        }
+
+        await provider.setReply(nil)
+        for (method, params) in calls {
+            let response = try await session.callTeam(
+                method: method, paramsJSON: params, requiring: PeerCapability.surfaceBackgroundV1
+            )
+            XCTAssertFalse(response.ok, method)
+            XCTAssertEqual(response.errorCode, "unsupported", method)
+        }
+        let backgroundReads = await provider.backgroundReads
+        let logReads = await provider.logReads
+        XCTAssertEqual(backgroundReads.count, 2)
+        XCTAssertEqual(logReads.count, 2)
+        try await session.sendGoodbye(reason: "background failure test done")
         await transport.close()
     }
 
@@ -2368,8 +2423,14 @@ private actor BackgroundProvider: PeerSurfaceProvider {
     let serves: Bool
     private(set) var backgroundReads: [(surfaceID: Data, sessionID: String?, offset: UInt64?)] = []
     private(set) var logReads: [String] = []
+    private(set) var agentReads: [Data] = []
+    /// Once set, answered instead of the default success. A set nil declines,
+    /// as a host without the reader does.
+    private var reply: Result<String, PeerTeamCallFailure>?? = .none
 
     init(serves: Bool) { self.serves = serves }
+
+    func setReply(_ reply: Result<String, PeerTeamCallFailure>?) { self.reply = .some(reply) }
 
     func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] {
         var surface = Termmesh_Peer_V1_SurfaceInfo()
@@ -2390,11 +2451,20 @@ private actor BackgroundProvider: PeerSurfaceProvider {
         surfaceID: Data, sessionID: String?, offset: UInt64?
     ) async -> Result<String, PeerTeamCallFailure>? {
         backgroundReads.append((surfaceID, sessionID, offset))
+        if case .some(let reply) = reply { return reply }
         return .success(#"{"session_id":null}"#)
+    }
+
+    func supportsAgentBackground() async -> Bool { serves }
+
+    func readAgentBackground(surfaceID: Data) async -> Result<String, PeerTeamCallFailure>? {
+        agentReads.append(surfaceID)
+        return .success(#"{"tasks":[]}"#)
     }
 
     func readBackgroundLog(surfaceID: Data, outputPath: String) async -> Result<String, PeerTeamCallFailure>? {
         logReads.append(outputPath)
+        if case .some(let reply) = reply { return reply }
         return .success(#"{"text":"tick","truncated":false}"#)
     }
 }

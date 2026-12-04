@@ -179,7 +179,18 @@ struct ClaudeTranscriptBackgroundTracker {
 /// What the Review Board shows for panes outside any team, keyed by pane.
 @Observable @MainActor
 final class PaneBackgroundTaskStore {
-    enum Source: Hashable, Sendable { case claude, codex }
+    enum Source: Hashable, Sendable, CaseIterable {
+        case claude, codex, cursor, agy
+
+        var cli: TerminalAgentCLI {
+            switch self {
+            case .claude: .claude
+            case .codex: .codex
+            case .cursor: .cursor
+            case .agy: .agy
+            }
+        }
+    }
 
     static let shared = PaneBackgroundTaskStore()
 
@@ -193,9 +204,25 @@ final class PaneBackgroundTaskStore {
         tasksByPanel[panelID, default: [:]][source] = tasks
     }
 
+    func cli(forPanel panelID: UUID) -> TerminalAgentCLI? {
+        tasksByPanel[panelID].flatMap(Self.cli(of:))
+    }
+
+    /// A pane that ran several shows the one that started a job last; on a
+    /// tie, the first in `Source.allCases`.
+    static func cli(of bySource: [Source: [AgentBackgroundTask]]) -> TerminalAgentCLI? {
+        let rank = { (source: Source) in Source.allCases.firstIndex(of: source) ?? Source.allCases.count }
+        let latest = bySource.max { a, b in
+            let startA = a.value.map(\.startedAt).max() ?? .distantPast
+            let startB = b.value.map(\.startedAt).max() ?? .distantPast
+            return startA != startB ? startA < startB : rank(a.key) > rank(b.key)
+        }
+        return latest?.key.cli
+    }
+
     func tasks(forPanel panelID: UUID) -> [AgentBackgroundTask]? {
         guard let bySource = tasksByPanel[panelID] else { return nil }
-        return [Source.claude, .codex].flatMap { bySource[$0] ?? [] }
+        return Source.allCases.flatMap { bySource[$0] ?? [] }
             .enumerated()
             .sorted { a, b in
                 if a.element.isRunning != b.element.isRunning { return a.element.isRunning }
@@ -538,21 +565,43 @@ final class ClaudeBackgroundHostReader: @unchecked Sendable {
         return { discovery.liveSessions() }
     }())
 
+    /// A viewer asks every 2 s for each pane it shows, and up to 8 times in a
+    /// row while `more` is true. One scan reads every session file and checks
+    /// each pid, so requests inside this window share the last scan.
+    static let sessionsTTL: TimeInterval = 1
+
     /// `ClaudePaneSessionDiscovery` keeps caches, so every call runs here.
     private let queue = DispatchQueue(label: "term-mesh.claude-background-host", qos: .utility)
     private let sessions: () -> [ClaudePaneSession]
+    private let now: () -> TimeInterval
+    private var scanned: (at: TimeInterval, sessions: [ClaudePaneSession])?
 
-    init(sessions: @escaping () -> [ClaudePaneSession]) {
+    init(
+        sessions: @escaping () -> [ClaudePaneSession],
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.sessions = sessions
+        self.now = now
     }
 
     func answer(surfaceID: UUID, sessionID: String?, offset: UInt64?) async -> Result<String, PeerTeamCallFailure> {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                let session = sessions().first { $0.surfaceID == surfaceID }
+                let session = currentSessions().first { $0.surfaceID == surfaceID }
                 continuation.resume(returning: Self.answer(session: session, sessionID: sessionID, offset: offset))
             }
         }
+    }
+
+    /// Runs on `queue`.
+    private func currentSessions() -> [ClaudePaneSession] {
+        let time = now()
+        if let scanned, time >= scanned.at, time - scanned.at < Self.sessionsTTL {
+            return scanned.sessions
+        }
+        let found = sessions()
+        scanned = (time, found)
+        return found
     }
 
     /// `{"session_id": null}` when no Claude session is in the surface, else

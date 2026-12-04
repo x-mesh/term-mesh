@@ -418,6 +418,29 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(agents.first?.isRemote, false)
     }
 
+    func testTerminalPaneRowCarriesItsCLI() {
+        let pane = UUID()
+        let agents = ReviewBoardViewModel.terminalPaneAgents(
+            [BoardTerminalPane(panelID: pane, title: "codex", workspaceTitle: "term-mesh")],
+            excluding: [], tasks: { _ in [] }, cli: { $0 == pane ? .codex : nil }
+        )
+        XCTAssertEqual(agents.first?.cli, .codex)
+    }
+
+    func testPaneCLIIsTheSourceThatStartedAJobLast() {
+        func job(_ id: String, at start: TimeInterval) -> AgentBackgroundTask {
+            AgentBackgroundTask(id: id, runID: nil, taskType: "local_bash", subagentType: nil,
+                                description: "", status: .running,
+                                startedAt: Date(timeIntervalSince1970: start), endedAt: nil,
+                                outputPath: nil, summary: nil)
+        }
+        XCTAssertNil(PaneBackgroundTaskStore.cli(of: [:]))
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: []]), .claude)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.codex: [job("c", at: 1)]]), .codex)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: [job("a", at: 5)], .codex: [job("c", at: 9)]]), .codex)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: [job("a", at: 9)], .codex: [job("c", at: 5)]]), .claude)
+    }
+
     /// A remote pane's jobs are read through that pane, so its row carries it.
     func testRemoteTerminalPaneRowCarriesThePane() {
         let pane = UUID()
@@ -502,6 +525,58 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertFalse(second.more)
     }
 
+    func testHostChunkSkipsALineLongerThanOneReadAndReachesTheEventsAfterIt() throws {
+        let launch = self.launch
+        let readBytes = launch.count + 16
+        let long = Data(repeating: UInt8(ascii: "x"), count: readBytes * 3 + 5)
+        let path = try transcriptFile(joined([long, launch]))
+
+        let first = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: 0, readBytes: readBytes))
+        XCTAssertEqual(first.lines, [])
+        XCTAssertEqual(first.offset, UInt64(readBytes), "a read with no newline still moves past the long line")
+        XCTAssertTrue(first.more)
+
+        var offset = first.offset
+        var lines: [String] = []
+        for _ in 0..<16 {
+            let chunk = try XCTUnwrap(ClaudeTranscriptEventChunk.read(path: path, from: offset, readBytes: readBytes))
+            XCTAssertGreaterThan(chunk.offset, offset, "every read moves forward")
+            lines += chunk.lines
+            offset = chunk.offset
+            if !chunk.more { break }
+        }
+        XCTAssertEqual(lines, [String(decoding: launch, as: UTF8.self)])
+        XCTAssertEqual(offset, UInt64(long.count + 1 + launch.count + 1))
+    }
+
+    func testHostReaderSharesOneSessionScanInsideTheWindow() async throws {
+        let path = try transcriptFile(joined([launch, launchResult]))
+        let surfaceID = UUID()
+        let session = ClaudePaneSession(surfaceID: surfaceID, pid: 1, sessionID: "s1",
+                                        startedAt: t0, transcriptPath: path)
+        let scans = LockedCounter()
+        let clock = LockedClock(1_000)
+        let reader = ClaudeBackgroundHostReader(sessions: { scans.increment(); return [session] }, now: clock.read)
+
+        for _ in 0..<3 {
+            let json = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+            XCTAssertEqual(RemoteClaudeBackgroundAnswer.decode(json)?.session?.sessionID, "s1")
+        }
+        XCTAssertEqual(scans.value, 1)
+
+        clock.advance(ClaudeBackgroundHostReader.sessionsTTL / 2)
+        _ = try await reader.answer(surfaceID: UUID(), sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 1, "another pane inside the window shares the scan")
+
+        clock.advance(ClaudeBackgroundHostReader.sessionsTTL / 2)
+        _ = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 2, "the window has passed")
+
+        clock.advance(-5)
+        _ = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 3, "a clock that went back does not keep an old scan")
+    }
+
     func testHostAnswerIsWhatTheViewersFollowerFolds() throws {
         let path = try transcriptFile(joined([launch, launchResult]))
         let session = ClaudePaneSession(surfaceID: UUID(), pid: 1, sessionID: "s1",
@@ -579,4 +654,19 @@ private final class PublishedTasks: @unchecked Sendable {
 
     var latest: [UUID: [AgentBackgroundTask]] { lock.lock(); defer { lock.unlock() }; return values }
     var count: Int { lock.lock(); defer { lock.unlock() }; return publishes }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}
+
+private final class LockedClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: TimeInterval
+    init(_ time: TimeInterval) { self.time = time }
+    func read() -> TimeInterval { lock.withLock { time } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
 }

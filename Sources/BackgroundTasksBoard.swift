@@ -15,6 +15,8 @@ struct BackgroundTasksBoard: Equatable {
         var tasks: [AgentBackgroundTask]?
         /// The agent's pane. A remote agent's logs are read through it.
         var panelID: UUID? = nil
+        /// Which agent CLI the session runs, for its logo. nil when unknown.
+        var cli: TerminalAgentCLI? = nil
     }
 
     struct Group: Equatable, Identifiable {
@@ -26,6 +28,21 @@ struct BackgroundTasksBoard: Equatable {
         var isReported: Bool { agent.tasks != nil }
         var tasks: [AgentBackgroundTask] { agent.tasks ?? [] }
         var counts: (running: Int, failed: Int) { BackgroundTasksBoard.counts(of: tasks) }
+        var runningTasks: [AgentBackgroundTask] { tasks.filter(\.isRunning) }
+        var endedCount: Int { tasks.count - runningTasks.count }
+
+        /// Failures first, since they are what someone opens the fold for;
+        /// then the most recently ended.
+        var endedTasks: [AgentBackgroundTask] {
+            tasks.filter { !$0.isRunning }.enumerated().sorted { a, b in
+                let (failedA, failedB) = (a.element.status == .failed, b.element.status == .failed)
+                if failedA != failedB { return failedA }
+                let endA = a.element.endedAt ?? a.element.startedAt
+                let endB = b.element.endedAt ?? b.element.startedAt
+                if endA != endB { return endA > endB }
+                return a.offset < b.offset
+            }.map(\.element)
+        }
 
         var summaryLine: String {
             guard isReported else { return "not reported" }
@@ -55,6 +72,7 @@ struct BackgroundTasksBoard: Equatable {
     var isEmpty: Bool { groups.isEmpty }
     var totalRunning: Int { groups.reduce(0) { $0 + $1.counts.running } }
     var totalFailed: Int { groups.reduce(0) { $0 + $1.counts.failed } }
+    var totalEnded: Int { groups.reduce(0) { $0 + $1.endedCount } }
 
     /// nil when the agent is unknown or has not reported.
     func counts(forAgentInstanceId id: String) -> (running: Int, failed: Int)? {
@@ -155,18 +173,30 @@ enum BackgroundTaskLogTail {
     /// `/tmp/claude-<uid>/<project>/<session>/tasks/<id>.output`. The path
     /// arrives in the agent's stream, so nothing outside this root is opened.
     static let claudeTaskOutputRoot = "/tmp/claude-\(getuid())"
+    /// cursor-agent writes each background shell to
+    /// `~/.cursor/projects/<project>/terminals/<shell>.txt`.
+    static let cursorTerminalRoot = NSHomeDirectory() + "/.cursor/projects"
+    /// agy writes each background task to
+    /// `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/tasks/task-<n>.log`.
+    static let agyTaskLogRoot = NSHomeDirectory() + "/.gemini/antigravity-cli/brain"
+
+    /// The root a local log path is checked against: the agent directory it
+    /// names, else claude's, which `read` then refuses it from.
+    static func localRoot(forPath path: String) -> String {
+        [cursorTerminalRoot, agyTaskLogRoot].first { path.hasPrefix($0 + "/") } ?? claudeTaskOutputRoot
+    }
 
     /// Blocking file I/O: call it off the main thread.
     static func read(path: String, maxBytes: Int = 65_536,
                      allowedRoot: String = claudeTaskOutputRoot) -> Result {
         guard let root = canonicalPath(allowedRoot) else {
-            return .unavailable(reason: "claude's task directory does not exist")
+            return .unavailable(reason: "the agent's job log directory does not exist")
         }
         guard let resolved = canonicalPath(path) else {
             return .unavailable(reason: "cannot open the output file")
         }
         guard isInside(resolved, root: root) else {
-            return .unavailable(reason: "the output path is outside claude's task directory")
+            return .unavailable(reason: "the output path is outside the agent's job log directory")
         }
         // O_NONBLOCK: opening a FIFO for reading would otherwise wait for a
         // writer, and this runs on every poll.
@@ -180,25 +210,55 @@ enum BackgroundTaskLogTail {
         // The file opened may not be the one checked if a path component was
         // swapped in between; ask the descriptor where it points.
         guard let opened = openedPath(fd), isInside(opened, root: root) else {
-            return .unavailable(reason: "the output path is outside claude's task directory")
+            return .unavailable(reason: "the output path is outside the agent's job log directory")
         }
         return tail(of: handle, measuredSize: UInt64(info.st_size), maxBytes: maxBytes)
     }
 
-    /// `read` for a path a viewer on another machine names. The root also
-    /// holds every session's scratchpad, so only a file directly in a `tasks`
-    /// directory is served, as the daemon's `background_log::read` does.
+    /// `read` for a path a viewer on another machine names. Each root also
+    /// holds transcripts and scratch files, so only a job's own log is
+    /// served: a file directly in a `tasks` directory under claude's root, as
+    /// the daemon's `background_log::read` does, a `terminals/*.txt` under
+    /// cursor's, and a `.system_generated/tasks/*.log` under agy's.
     static func readForPeer(path: String, maxBytes: Int = 65_536,
-                            allowedRoot: String = claudeTaskOutputRoot) -> Result {
+                            allowedRoot: String = claudeTaskOutputRoot,
+                            shape: JobLogShape? = nil) -> Result {
         guard path.hasPrefix("/") else {
             return .unavailable(reason: "the output path is not absolute")
         }
+        let shape = shape ?? JobLogShape(root: allowedRoot)
         if let root = canonicalPath(allowedRoot), let resolved = canonicalPath(path),
            isInside(resolved, root: root),
-           URL(fileURLWithPath: resolved).deletingLastPathComponent().lastPathComponent != "tasks" {
+           !shape.matches(URL(fileURLWithPath: resolved)) {
             return .unavailable(reason: "the output path is not a task output file")
         }
         return read(path: path, maxBytes: maxBytes, allowedRoot: allowedRoot)
+    }
+
+    /// Where each agent keeps a job's log inside its root.
+    enum JobLogShape: Equatable {
+        case claude, cursor, agy
+
+        init(root: String) {
+            switch root {
+            case BackgroundTaskLogTail.cursorTerminalRoot: self = .cursor
+            case BackgroundTaskLogTail.agyTaskLogRoot: self = .agy
+            default: self = .claude
+            }
+        }
+
+        func matches(_ url: URL) -> Bool {
+            let parent = url.deletingLastPathComponent()
+            switch self {
+            case .claude:
+                return parent.lastPathComponent == "tasks"
+            case .cursor:
+                return parent.lastPathComponent == "terminals" && url.pathExtension == "txt"
+            case .agy:
+                return parent.lastPathComponent == "tasks" && url.pathExtension == "log"
+                    && parent.deletingLastPathComponent().lastPathComponent == ".system_generated"
+            }
+        }
     }
 
     /// Reads at most `maxBytes` (plus one byte of look-behind) whatever the
