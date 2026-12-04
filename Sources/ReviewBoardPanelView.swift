@@ -134,7 +134,9 @@ struct ReviewBoardPanelView: View {
     private func tabStrip(board: BackgroundTasksBoard) -> some View {
         HStack(spacing: 14) {
             tabButton("Review Board", tab: .review, identifier: "reviewBoard.tab.review")
-            tabButton(backgroundTabTitle(board), tab: .background, identifier: "reviewBoard.tab.background")
+            tabButton("Background", tab: .background, identifier: "reviewBoard.tab.background",
+                      counts: (board.totalRunning, board.totalFailed))
+                .accessibilityLabel(backgroundTabTitle(board))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
@@ -148,22 +150,39 @@ struct ReviewBoardPanelView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func tabButton(_ title: String, tab: BackgroundTabState.Tab, identifier: String) -> some View {
+    private func tabButton(_ title: String, tab: BackgroundTabState.Tab, identifier: String,
+                           counts: (running: Int, failed: Int)? = nil) -> some View {
         let isSelected = tabState.tab == tab
         return Button { tabState.tab = tab } label: {
-            Text(title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .foregroundColor(isSelected ? .primary : .secondary)
-                .lineLimit(1)
-                .padding(.vertical, 4)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(isSelected ? Color.accentColor : Color.clear)
-                        .frame(height: 2)
-                }
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .foregroundColor(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                if let counts, counts.running > 0 { tabCount(counts.running, color: .green) }
+                if let counts, counts.failed > 0 { tabCount(counts.failed, color: .red) }
+            }
+            .fixedSize()
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(isSelected ? Color.accentColor : Color.clear)
+                    .frame(height: 2)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+    }
+
+    private func tabCount(_ count: Int, color: Color) -> some View {
+        Text("\(count)")
+            .font(.system(size: 9, weight: .semibold))
+            .monospacedDigit()
+            .foregroundColor(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.16))
+            .clipShape(Capsule())
     }
 
     private func backgroundChip(for task: ReviewBoardTask, board: BackgroundTasksBoard) -> ReviewBoardTaskRow.BackgroundChip? {

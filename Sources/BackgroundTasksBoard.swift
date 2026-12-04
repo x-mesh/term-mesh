@@ -15,6 +15,8 @@ struct BackgroundTasksBoard: Equatable {
         var tasks: [AgentBackgroundTask]?
         /// The agent's pane. A remote agent's logs are read through it.
         var panelID: UUID? = nil
+        /// Which agent CLI the session runs, for its logo. nil when unknown.
+        var cli: TerminalAgentCLI? = nil
     }
 
     struct Group: Equatable, Identifiable {
@@ -26,6 +28,21 @@ struct BackgroundTasksBoard: Equatable {
         var isReported: Bool { agent.tasks != nil }
         var tasks: [AgentBackgroundTask] { agent.tasks ?? [] }
         var counts: (running: Int, failed: Int) { BackgroundTasksBoard.counts(of: tasks) }
+        var runningTasks: [AgentBackgroundTask] { tasks.filter(\.isRunning) }
+        var endedCount: Int { tasks.count - runningTasks.count }
+
+        /// Failures first, since they are what someone opens the fold for;
+        /// then the most recently ended.
+        var endedTasks: [AgentBackgroundTask] {
+            tasks.filter { !$0.isRunning }.enumerated().sorted { a, b in
+                let (failedA, failedB) = (a.element.status == .failed, b.element.status == .failed)
+                if failedA != failedB { return failedA }
+                let endA = a.element.endedAt ?? a.element.startedAt
+                let endB = b.element.endedAt ?? b.element.startedAt
+                if endA != endB { return endA > endB }
+                return a.offset < b.offset
+            }.map(\.element)
+        }
 
         var summaryLine: String {
             guard isReported else { return "not reported" }
@@ -55,6 +72,7 @@ struct BackgroundTasksBoard: Equatable {
     var isEmpty: Bool { groups.isEmpty }
     var totalRunning: Int { groups.reduce(0) { $0 + $1.counts.running } }
     var totalFailed: Int { groups.reduce(0) { $0 + $1.counts.failed } }
+    var totalEnded: Int { groups.reduce(0) { $0 + $1.endedCount } }
 
     /// nil when the agent is unknown or has not reported.
     func counts(forAgentInstanceId id: String) -> (running: Int, failed: Int)? {

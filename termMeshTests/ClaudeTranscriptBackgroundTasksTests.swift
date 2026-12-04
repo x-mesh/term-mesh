@@ -418,6 +418,29 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(agents.first?.isRemote, false)
     }
 
+    func testTerminalPaneRowCarriesItsCLI() {
+        let pane = UUID()
+        let agents = ReviewBoardViewModel.terminalPaneAgents(
+            [BoardTerminalPane(panelID: pane, title: "codex", workspaceTitle: "term-mesh")],
+            excluding: [], tasks: { _ in [] }, cli: { $0 == pane ? .codex : nil }
+        )
+        XCTAssertEqual(agents.first?.cli, .codex)
+    }
+
+    func testPaneCLIIsTheSourceThatStartedAJobLast() {
+        func job(_ id: String, at start: TimeInterval) -> AgentBackgroundTask {
+            AgentBackgroundTask(id: id, runID: nil, taskType: "local_bash", subagentType: nil,
+                                description: "", status: .running,
+                                startedAt: Date(timeIntervalSince1970: start), endedAt: nil,
+                                outputPath: nil, summary: nil)
+        }
+        XCTAssertNil(PaneBackgroundTaskStore.cli(of: [:]))
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: []]), .claude)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.codex: [job("c", at: 1)]]), .codex)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: [job("a", at: 5)], .codex: [job("c", at: 9)]]), .codex)
+        XCTAssertEqual(PaneBackgroundTaskStore.cli(of: [.claude: [job("a", at: 9)], .codex: [job("c", at: 5)]]), .claude)
+    }
+
     /// A remote pane's jobs are read through that pane, so its row carries it.
     func testRemoteTerminalPaneRowCarriesThePane() {
         let pane = UUID()

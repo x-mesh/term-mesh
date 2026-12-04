@@ -193,6 +193,24 @@ final class PaneBackgroundTaskStore {
         tasksByPanel[panelID, default: [:]][source] = tasks
     }
 
+    func cli(forPanel panelID: UUID) -> TerminalAgentCLI? {
+        tasksByPanel[panelID].flatMap(Self.cli(of:))
+    }
+
+    /// A pane that ran both shows the one that started a job last.
+    static func cli(of bySource: [Source: [AgentBackgroundTask]]) -> TerminalAgentCLI? {
+        let latest = bySource.max { a, b in
+            let startA = a.value.map(\.startedAt).max() ?? .distantPast
+            let startB = b.value.map(\.startedAt).max() ?? .distantPast
+            return startA != startB ? startA < startB : a.key == .codex
+        }
+        switch latest?.key {
+        case .claude: return .claude
+        case .codex: return .codex
+        case nil: return nil
+        }
+    }
+
     func tasks(forPanel panelID: UUID) -> [AgentBackgroundTask]? {
         guard let bySource = tasksByPanel[panelID] else { return nil }
         return [Source.claude, .codex].flatMap { bySource[$0] ?? [] }

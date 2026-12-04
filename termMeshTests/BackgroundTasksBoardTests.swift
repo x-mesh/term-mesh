@@ -82,6 +82,26 @@ final class BackgroundTasksBoardTests: XCTestCase {
         XCTAssertEqual(board.filtered(toAgentInstanceId: "missing"), board)
     }
 
+    func testEndedTasksPutFailuresFirstThenMostRecentlyEnded() {
+        func ended(_ id: String, _ status: AgentBackgroundTask.Status, at end: TimeInterval) -> AgentBackgroundTask {
+            var item = task(id, status: status)
+            item.endedAt = Date(timeIntervalSince1970: end)
+            return item
+        }
+        let board = BackgroundTasksBoard(agents: [agent("a", tasks: [
+            task("run"),
+            ended("old-done", .completed, at: 2_000),
+            ended("new-done", .completed, at: 3_000),
+            ended("old-fail", .failed, at: 1_500),
+            ended("lost", .lost, at: 2_500),
+        ])])
+        let group = board.groups[0]
+        XCTAssertEqual(group.runningTasks.map(\.id), ["run"])
+        XCTAssertEqual(group.endedTasks.map(\.id), ["old-fail", "new-done", "lost", "old-done"])
+        XCTAssertEqual(group.endedCount, 4)
+        XCTAssertEqual(board.totalEnded, 4)
+    }
+
     func testEmptyBoard() {
         let board = BackgroundTasksBoard(agents: [])
         XCTAssertTrue(board.isEmpty)
