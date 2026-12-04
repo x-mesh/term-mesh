@@ -63,6 +63,7 @@ struct RolloutPayload {
     // session_meta fields
     cwd: Option<String>,
     timestamp: Option<String>,
+    originator: Option<String>,
     // event_msg fields
     #[serde(rename = "type")]
     event_type: Option<String>,
@@ -273,6 +274,207 @@ impl CodexUsageTracker {
         }
         Ok(by_panel)
     }
+}
+
+/// The rollout a codex process holds open under `~/.codex/sessions`, and
+/// the session id its name carries.
+pub fn open_rollout_of(pid: u32) -> Option<(PathBuf, String)> {
+    let sessions_dir = canonical_sessions_dir()?;
+    let rollout = open_rollout(&sessions_dir, crate::proc_files::open_file_paths(pid))?;
+    let session_id = rollout_session_id(&rollout)?;
+    Some((rollout, session_id))
+}
+
+/// A value rebuilt at most once per `ttl`: callers inside the window share
+/// the last one, and one rebuilding holds the others until it is done, so a
+/// burst of requests costs one build.
+pub struct Recent<T> {
+    ttl: std::time::Duration,
+    slot: Mutex<Option<(std::time::Instant, Arc<T>)>>,
+}
+
+impl<T> Recent<T> {
+    pub fn new(ttl: std::time::Duration) -> Self {
+        Self {
+            ttl,
+            slot: Mutex::new(None),
+        }
+    }
+
+    /// `build` gets the value it replaces, to carry over what does not change.
+    pub fn get(&self, now: std::time::Instant, build: impl FnOnce(Option<&T>) -> T) -> Arc<T> {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, value)) = slot.as_ref() {
+            if now >= *at && now.duration_since(*at) < self.ttl {
+                return Arc::clone(value);
+            }
+        }
+        let value = Arc::new(build(slot.as_ref().map(|(_, value)| value.as_ref())));
+        *slot = Some((now, Arc::clone(&value)));
+        value
+    }
+}
+
+/// What a codex pane's background answer reads about the host: the process
+/// table, the rollouts codex processes hold open, and their first lines.
+/// Every pane asks every 2 s, so this is built once for all of them.
+pub struct CodexHostView {
+    pub table: crate::proc_children::ProcessTable,
+    /// Each rollout a `codex` process holds open, with that process.
+    pub held: Vec<(u32, PathBuf)>,
+    /// `rollout_meta` of each held rollout. A rollout's first line never
+    /// changes, so it is read once while the file stays open.
+    pub meta: HashMap<PathBuf, Option<(String, i64)>>,
+}
+
+impl CodexHostView {
+    pub fn build(previous: Option<&CodexHostView>) -> Self {
+        let table = crate::proc_children::ProcessTable::scan();
+        let held = open_rollouts_of(&table.named("codex"));
+        Self::with(table, held, previous, rollout_meta)
+    }
+
+    fn with(
+        table: crate::proc_children::ProcessTable,
+        held: Vec<(u32, PathBuf)>,
+        previous: Option<&CodexHostView>,
+        read_meta: impl Fn(&Path) -> Option<(String, i64)>,
+    ) -> Self {
+        let meta = held
+            .iter()
+            .map(|(_, path)| {
+                let known = previous.and_then(|view| view.meta.get(path)).cloned();
+                (path.clone(), known.unwrap_or_else(|| read_meta(path)))
+            })
+            .collect();
+        Self { table, held, meta }
+    }
+
+    /// The one rollout `pid` holds open, as `open_rollout_of` reads it; for
+    /// a process not named `codex` that is a read of its open files now.
+    pub fn sole_rollout_of(&self, pid: u32) -> Option<(PathBuf, String)> {
+        if !self.table.named("codex").contains(&pid) {
+            return open_rollout_of(pid);
+        }
+        let mut paths = self
+            .held
+            .iter()
+            .filter(|(holder, _)| *holder == pid)
+            .map(|(_, path)| path);
+        let first = paths.next()?;
+        if !paths.all(|other| other == first) {
+            return None;
+        }
+        Some((first.clone(), rollout_session_id(first)?))
+    }
+
+    /// (path, cwd, start) of every held interactive rollout.
+    pub fn interactive_rollouts(&self) -> Vec<(PathBuf, String, i64)> {
+        let mut seen: Vec<(PathBuf, String, i64)> = Vec::new();
+        for (path, meta) in &self.meta {
+            if let Some((cwd, started)) = meta {
+                seen.push((path.clone(), cwd.clone(), *started));
+            }
+        }
+        seen.sort();
+        seen
+    }
+}
+
+/// `~/.codex/sessions` as the kernel names the files open under it: macOS
+/// reports `/private/var/...` for a home under the `/var` link.
+fn canonical_sessions_dir() -> Option<PathBuf> {
+    let dir = dirs::home_dir()?.join(".codex").join("sessions");
+    Some(dir.canonicalize().unwrap_or(dir))
+}
+
+/// The cwd and start (Unix seconds) a rollout's first line records, for a
+/// thread an interactive codex runs. A `codex exec` started by some other
+/// agent writes another `originator`; a rollout with none predates the field.
+pub fn rollout_meta(path: &Path) -> Option<(String, i64)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = String::new();
+    BufReader::new(file.take(1 << 20))
+        .read_line(&mut line)
+        .ok()?;
+    let parsed: RolloutLine = serde_json::from_str(line.trim()).ok()?;
+    if parsed.line_type != "session_meta" {
+        return None;
+    }
+    let payload = parsed.payload?;
+    if payload
+        .originator
+        .as_deref()
+        .is_some_and(|origin| origin != "codex-tui")
+    {
+        return None;
+    }
+    let started = iso8601_to_unix(payload.timestamp.as_deref()?)?;
+    Some((payload.cwd?, started))
+}
+
+/// Every rollout under `~/.codex/sessions` that one of `pids` holds open,
+/// with the process holding it.
+pub fn open_rollouts_of(pids: &[u32]) -> Vec<(u32, PathBuf)> {
+    let Some(sessions_dir) = canonical_sessions_dir() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, PathBuf)> = pids
+        .iter()
+        .flat_map(|pid| {
+            crate::proc_files::open_file_paths(*pid)
+                .into_iter()
+                .filter(|path| is_rollout_under(&sessions_dir, path))
+                .map(move |path| (*pid, path))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// A codex pane that is a client of a shared app-server: of the rollouts
+/// that server holds open in the pane's directory, the newest that started
+/// after the pane did and before any later codex pane there did. The server
+/// keeps a thread's rollout open after `/new` leaves it, and a TUI shows one
+/// thread at a time, the newest.
+/// `panes`: (cwd, process start) of every codex pane, this one included.
+pub fn shared_rollout_for(
+    cwd: &str,
+    started: i64,
+    panes: &[(String, i64)],
+    rollouts: &[(PathBuf, String, i64)],
+) -> Option<PathBuf> {
+    const SLACK: i64 = 5;
+    rollouts
+        .iter()
+        .filter(|(_, rollout_cwd, rollout_start)| {
+            rollout_cwd == cwd
+                && *rollout_start >= started - SLACK
+                && !panes.iter().any(|(pane_cwd, pane_start)| {
+                    pane_cwd == cwd && *pane_start > started && *pane_start <= rollout_start + SLACK
+                })
+        })
+        .max_by_key(|(_, _, rollout_start)| *rollout_start)
+        .map(|(path, _, _)| path.clone())
+}
+
+fn is_rollout_under(sessions_dir: &Path, path: &Path) -> bool {
+    path.starts_with(sessions_dir)
+        && path.extension().is_some_and(|ext| ext == "jsonl")
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("rollout-"))
+}
+
+/// The session id a rollout's file name carries.
+pub fn session_id_of(path: &Path) -> Option<String> {
+    rollout_session_id(path)
 }
 
 /// The one rollout under `sessions_dir` among a process's open files. None
@@ -599,6 +801,160 @@ mod tests {
     /// The id Chat needs out of a rollout path. The timestamp in the name is
     /// dash-separated too, so counting dashes finds the wrong boundary; the
     /// UUID's fixed width is what makes the split unambiguous.
+    #[test]
+    fn a_shared_server_rollout_goes_to_the_latest_pane_that_started_before_it() {
+        let a = PathBuf::from("/s/rollout-a.jsonl");
+        let b = PathBuf::from("/s/rollout-b.jsonl");
+        let other = PathBuf::from("/s/rollout-other.jsonl");
+        let rollouts = vec![
+            (a.clone(), "/w".to_string(), 1_000),
+            (b.clone(), "/w".to_string(), 1_200),
+            (other, "/elsewhere".to_string(), 1_210),
+        ];
+        let panes = vec![("/w".to_string(), 990), ("/w".to_string(), 1_190)];
+        assert_eq!(shared_rollout_for("/w", 990, &panes, &rollouts), Some(a));
+        assert_eq!(
+            shared_rollout_for("/w", 1_190, &panes, &rollouts),
+            Some(b.clone())
+        );
+        // A rollout older than the pane is a run that is over.
+        assert_eq!(
+            shared_rollout_for("/w", 1_300, &[("/w".to_string(), 1_300)], &rollouts),
+            None
+        );
+        // Alone in its directory with two open threads, as after `/new`:
+        // the newest is the one on screen.
+        assert_eq!(
+            shared_rollout_for("/w", 990, &[("/w".to_string(), 990)], &rollouts),
+            Some(b)
+        );
+    }
+
+    #[test]
+    fn recent_reuses_a_value_inside_its_window_and_hands_the_old_one_to_the_rebuild() {
+        use std::time::{Duration, Instant};
+        let recent = Recent::new(Duration::from_secs(1));
+        let start = Instant::now();
+        let builds = std::cell::Cell::new(0);
+        let build = |previous: Option<&u32>| {
+            builds.set(builds.get() + 1);
+            previous.map_or(1, |value| value + 1)
+        };
+        assert_eq!(*recent.get(start, build), 1);
+        assert_eq!(*recent.get(start + Duration::from_millis(900), build), 1);
+        assert_eq!(builds.get(), 1, "inside the window the scan is shared");
+        assert_eq!(*recent.get(start + Duration::from_millis(1_000), build), 2);
+        assert_eq!(builds.get(), 2);
+    }
+
+    #[test]
+    fn a_host_view_reads_a_rollouts_first_line_once_while_it_stays_open() {
+        use crate::proc_children::{ProcEntry, ProcessTable};
+        let codex = |pid| ProcEntry {
+            pid,
+            ppid: 1,
+            session: pid,
+            started_at: 0.0,
+            comm: "codex".into(),
+        };
+        let a = PathBuf::from(
+            "/s/rollout-2026-01-01T00-00-00-00000000-0000-0000-0000-00000000000a.jsonl",
+        );
+        let b = PathBuf::from(
+            "/s/rollout-2026-01-01T00-00-00-00000000-0000-0000-0000-00000000000b.jsonl",
+        );
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &Path| {
+            reads.set(reads.get() + 1);
+            Some(("/w".to_string(), 1))
+        };
+        let first = CodexHostView::with(
+            ProcessTable::from_entries(vec![codex(7)]),
+            vec![(7, a.clone())],
+            None,
+            read,
+        );
+        assert_eq!(reads.get(), 1);
+        let second = CodexHostView::with(
+            ProcessTable::from_entries(vec![codex(7)]),
+            vec![(7, a.clone()), (7, b.clone())],
+            Some(&first),
+            read,
+        );
+        assert_eq!(reads.get(), 2, "only the newly opened rollout is read");
+        assert_eq!(second.interactive_rollouts().len(), 2);
+        assert_eq!(
+            first.sole_rollout_of(7).map(|found| found.1),
+            Some("00000000-0000-0000-0000-00000000000a".to_string())
+        );
+        assert_eq!(
+            second.sole_rollout_of(7),
+            None,
+            "a process holding two threads names neither"
+        );
+    }
+
+    /// `cargo test --release -- --ignored host_view_cost --nocapture`: what
+    /// a background answer paid per request before the shared view (three
+    /// process-table walks, the open files of every codex process, every
+    /// held rollout's first line) against one shared build and a cached read.
+    #[test]
+    #[ignore]
+    fn host_view_cost() {
+        use std::time::{Duration, Instant};
+        const ROUNDS: u32 = 50;
+        let per = |run: &dyn Fn()| {
+            let start = Instant::now();
+            for _ in 0..ROUNDS {
+                run();
+            }
+            start.elapsed() / ROUNDS
+        };
+        let uncached = per(&|| {
+            let table = crate::proc_children::ProcessTable::scan();
+            let _ = table.children(1);
+            let held = open_rollouts_of(&crate::proc_children::ProcessTable::scan().named("codex"));
+            for (_, path) in &held {
+                let _ = rollout_meta(path);
+            }
+            let _ = crate::proc_children::ProcessTable::scan().session_leader_children(1);
+        });
+        let build = per(&|| {
+            let _ = CodexHostView::build(None);
+        });
+        let recent = Recent::new(Duration::from_secs(1));
+        let now = Instant::now();
+        recent.get(now, CodexHostView::build);
+        let cached = per(&|| {
+            let _ = recent.get(now, CodexHostView::build);
+        });
+        let processes = crate::proc_children::ProcessTable::scan()
+            .named("codex")
+            .len();
+        println!("host_view_cost: uncached request {uncached:?}, one build {build:?}, cached read {cached:?}, codex processes {processes}");
+    }
+
+    #[test]
+    fn rollout_meta_reads_the_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-x.jsonl");
+        std::fs::write(&path, format!("{META}\n{{}}\n")).unwrap();
+        assert_eq!(rollout_meta(&path), Some(("/c".to_string(), 1_767_225_600)));
+        let tui = META.replace(r#""cwd":"/c""#, r#""cwd":"/c","originator":"codex-tui""#);
+        std::fs::write(&path, format!("{tui}\n")).unwrap();
+        assert_eq!(
+            rollout_meta(&path).map(|meta| meta.0),
+            Some("/c".to_string())
+        );
+        let exec = META.replace(r#""cwd":"/c""#, r#""cwd":"/c","originator":"codex_exec""#);
+        std::fs::write(&path, format!("{exec}\n")).unwrap();
+        assert_eq!(
+            rollout_meta(&path),
+            None,
+            "another agent's codex exec is not a pane's"
+        );
+    }
+
     #[test]
     fn rollout_session_id_takes_the_trailing_uuid() {
         assert_eq!(

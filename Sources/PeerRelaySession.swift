@@ -2978,6 +2978,22 @@ final class PeerRelaySession {
         )
     }
 
+    /// Ask the host for the background jobs of the codex, cursor or agy
+    /// session in this pane. `sessionID` and `offset` continue a daemon
+    /// host's codex rollout; a Mac host ignores them. See
+    /// `RemoteAgentBackgroundWire` for the answer. `nil` when the transport
+    /// is down.
+    func requestAgentBackground(sessionID: String?, offset: UInt64?) async throws -> String? {
+        var params: [String: Any] = [:]
+        params["session_id"] = sessionID
+        params["offset"] = offset
+        return try await requestSurfaceCall(
+            method: "surface.agent_background",
+            params: params,
+            requiring: PeerCapability.surfaceAgentBackgroundV1
+        )
+    }
+
     /// `PeerSession` matches the answer to the request itself, so this works
     /// on a mirror's shared session, which only the mirror's loop reads, as
     /// well as on this pane's own.

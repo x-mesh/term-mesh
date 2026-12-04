@@ -943,7 +943,20 @@ async fn reader_loop(
                 // PeerTeamCall). It is checked HERE, before anything touches
                 // the manager: a refusal must not depend on the translation
                 // below being reached.
-                let response = if request.method == SURFACE_CLAUDE_BACKGROUND {
+                let response = if request.method == SURFACE_AGENT_BACKGROUND {
+                    match plan_claude_background_call(&attached, &request.params_json) {
+                        Err(refusal) => Some(refusal),
+                        Ok(read) => {
+                            spawn_agent_background_read(
+                                read,
+                                env.seq,
+                                outgoing_tx.clone(),
+                                seq_counter.clone(),
+                            );
+                            None
+                        }
+                    }
+                } else if request.method == SURFACE_CLAUDE_BACKGROUND {
                     match plan_claude_background_call(&attached, &request.params_json) {
                         Err(refusal) => Some(refusal),
                         Ok(read) => {
@@ -2524,6 +2537,88 @@ fn claude_background_answer(
     }))
 }
 
+/// Find the codex session and read its rollout, off the reader task. The
+/// params are `surface.claude_background`'s, so the same validation serves.
+fn spawn_agent_background_read(
+    read: ClaudeBackgroundRead,
+    correlation_id: u64,
+    outgoing_tx: mpsc::Sender<Envelope>,
+    seq_counter: Arc<AtomicU64>,
+) {
+    tokio::spawn(async move {
+        let refuse = |code: &str, message: String| TeamCallResponse {
+            ok: false,
+            result_json: String::new(),
+            error_code: code.to_string(),
+            error_message: message,
+        };
+        let response = match super::layout::codex_session_provider() {
+            None => refuse(
+                "unsupported",
+                "this host cannot find codex sessions".to_string(),
+            ),
+            Some(provider) => {
+                let answered = tokio::task::spawn_blocking(move || {
+                    let session = provider(&read.surface_id)?;
+                    codex_background_answer(&read, session)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("rollout reader failed: {e}")));
+                match answered {
+                    Ok(value) => TeamCallResponse {
+                        ok: true,
+                        result_json: value.to_string(),
+                        error_code: String::new(),
+                        error_message: String::new(),
+                    },
+                    Err(message) => refuse("session_unavailable", message),
+                }
+            }
+        };
+        let reply = Envelope {
+            seq: next_seq(&seq_counter),
+            correlation_id,
+            payload: Some(Payload::TeamCallResponse(response)),
+        };
+        let _ = send(&outgoing_tx, reply).await;
+    });
+}
+
+/// `{"codex": null}` when no codex session is in the surface, else the
+/// session, its start, its background commands and the next rollout chunk.
+/// The viewer folds the lines as it folds a local rollout.
+fn codex_background_answer(
+    read: &ClaudeBackgroundRead,
+    session: Option<super::layout::CodexSurfaceSession>,
+) -> Result<serde_json::Value, String> {
+    let Some(session) = session else {
+        return Ok(serde_json::json!({ "codex": null }));
+    };
+    let from = read
+        .offset
+        .filter(|_| read.session_id.as_deref() == Some(session.session_id.as_str()));
+    use super::background_log as log;
+    let chunk = log::read_marked_lines(
+        &session.rollout,
+        from,
+        log::TRANSCRIPT_INITIAL_BYTES,
+        log::TRANSCRIPT_READ_BYTES,
+        log::TRANSCRIPT_ANSWER_BYTES,
+        &log::CODEX_EVENT_MARKERS,
+    )
+    .map_err(|e| format!("cannot read the session rollout: {e}"))?;
+    Ok(serde_json::json!({
+        "codex": {
+            "session_id": session.session_id,
+            "started_at": session.started_at,
+            "offset": chunk.offset,
+            "lines": chunk.lines,
+            "more": chunk.more,
+            "execs": session.execs,
+        }
+    }))
+}
+
 /// Hex back to bytes, for ids that cross the wire as text.
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 {
@@ -2546,10 +2641,14 @@ const SURFACE_CALL_ALLOWED_METHODS: &[&str] = &[
     "surface.transcript",
     SURFACE_BACKGROUND_LOG,
     SURFACE_CLAUDE_BACKGROUND,
+    SURFACE_AGENT_BACKGROUND,
 ];
 
 /// The transcript lines that report a surface's Claude background jobs.
 const SURFACE_CLAUDE_BACKGROUND: &str = "surface.claude_background";
+
+/// The background jobs of a surface's codex session.
+const SURFACE_AGENT_BACKGROUND: &str = "surface.agent_background";
 
 /// Reads a backgrounded shell's output for an attached surface's agent.
 const SURFACE_BACKGROUND_LOG: &str = "surface.background_log";
@@ -4774,8 +4873,9 @@ mod team_leader_capability_tests {
 #[cfg(test)]
 mod surface_call_tests {
     use super::{
-        claude_background_answer, plan_background_log_call, plan_claude_background_call,
-        plan_surface_transcript_call, surface_call_allowed, ClaudeBackgroundRead,
+        claude_background_answer, codex_background_answer, plan_background_log_call,
+        plan_claude_background_call, plan_surface_transcript_call, surface_call_allowed,
+        ClaudeBackgroundRead,
     };
     use crate::peer::layout::{ClaudeSessionProvider, ClaudeSurfaceSession};
     use std::collections::HashMap;
@@ -4847,6 +4947,46 @@ mod surface_call_tests {
     }
 
     #[test]
+    fn a_codex_background_answer_sends_only_exec_lines_and_the_running_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout-2026-12-04T11-00-00-019a.jsonl");
+        let call = r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1"}}"#;
+        let reply = r#"{"type":"response_item","payload":{"type":"message","content":"hi"}}"#;
+        std::fs::write(&rollout, format!("{call}\n{reply}\n")).unwrap();
+        let session = || {
+            Some(super::super::layout::CodexSurfaceSession {
+                session_id: "019a".into(),
+                rollout: rollout.clone(),
+                started_at: 1_700_000_000,
+                execs: vec![super::super::layout::CodexExecChild {
+                    pid: 77,
+                    started_at: 1_700_000_005.5,
+                    argv: vec!["sleep".into(), "300".into()],
+                }],
+            })
+        };
+        let read = |session_id: Option<&str>, offset: Option<u64>| ClaudeBackgroundRead {
+            surface_id: vec![0xaa],
+            session_id: session_id.map(str::to_string),
+            offset,
+        };
+        let first = codex_background_answer(&read(None, None), session()).unwrap();
+        let codex = &first["codex"];
+        assert_eq!(codex["lines"], serde_json::json!([call]));
+        assert_eq!(codex["session_id"], "019a");
+        assert_eq!(codex["execs"][0]["pid"], 77);
+        assert_eq!(
+            codex["execs"][0]["argv"],
+            serde_json::json!(["sleep", "300"])
+        );
+        let offset = codex["offset"].as_u64().unwrap();
+        let again = codex_background_answer(&read(Some("019a"), Some(offset)), session()).unwrap();
+        assert_eq!(again["codex"]["lines"], serde_json::json!([]));
+        let none = codex_background_answer(&read(None, None), None).unwrap();
+        assert_eq!(none, serde_json::json!({ "codex": null }));
+    }
+
+    #[test]
     fn a_surface_id_that_is_not_hex_is_invalid_params() {
         let attached = HashMap::new();
         let response = plan_surface_transcript_call(&attached, r#"{"surface_id":"zz"}"#)
@@ -4862,6 +5002,7 @@ mod surface_call_tests {
         assert!(surface_call_allowed("surface.transcript"));
         assert!(surface_call_allowed("surface.background_log"));
         assert!(surface_call_allowed("surface.claude_background"));
+        assert!(surface_call_allowed("surface.agent_background"));
         assert!(!surface_call_allowed("surface.send_text"));
         assert!(!surface_call_allowed("team.read"));
     }

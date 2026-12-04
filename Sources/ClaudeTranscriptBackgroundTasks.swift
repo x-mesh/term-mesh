@@ -179,7 +179,18 @@ struct ClaudeTranscriptBackgroundTracker {
 /// What the Review Board shows for panes outside any team, keyed by pane.
 @Observable @MainActor
 final class PaneBackgroundTaskStore {
-    enum Source: Hashable, Sendable { case claude, codex }
+    enum Source: Hashable, Sendable, CaseIterable {
+        case claude, codex, cursor, agy
+
+        var cli: TerminalAgentCLI {
+            switch self {
+            case .claude: .claude
+            case .codex: .codex
+            case .cursor: .cursor
+            case .agy: .agy
+            }
+        }
+    }
 
     static let shared = PaneBackgroundTaskStore()
 
@@ -197,23 +208,21 @@ final class PaneBackgroundTaskStore {
         tasksByPanel[panelID].flatMap(Self.cli(of:))
     }
 
-    /// A pane that ran both shows the one that started a job last.
+    /// A pane that ran several shows the one that started a job last; on a
+    /// tie, the first in `Source.allCases`.
     static func cli(of bySource: [Source: [AgentBackgroundTask]]) -> TerminalAgentCLI? {
+        let rank = { (source: Source) in Source.allCases.firstIndex(of: source) ?? Source.allCases.count }
         let latest = bySource.max { a, b in
             let startA = a.value.map(\.startedAt).max() ?? .distantPast
             let startB = b.value.map(\.startedAt).max() ?? .distantPast
-            return startA != startB ? startA < startB : a.key == .codex
+            return startA != startB ? startA < startB : rank(a.key) > rank(b.key)
         }
-        switch latest?.key {
-        case .claude: return .claude
-        case .codex: return .codex
-        case nil: return nil
-        }
+        return latest?.key.cli
     }
 
     func tasks(forPanel panelID: UUID) -> [AgentBackgroundTask]? {
         guard let bySource = tasksByPanel[panelID] else { return nil }
-        return [Source.claude, .codex].flatMap { bySource[$0] ?? [] }
+        return Source.allCases.flatMap { bySource[$0] ?? [] }
             .enumerated()
             .sorted { a, b in
                 if a.element.isRunning != b.element.isRunning { return a.element.isRunning }

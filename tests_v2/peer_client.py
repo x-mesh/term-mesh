@@ -51,6 +51,7 @@ WORKSPACE_DURABLE_CAPABILITY = "workspace.durable.v1"
 SURFACE_ENSURE_CAPABILITY = "surface.ensure.v1"
 SURFACE_TERMINATE_CAPABILITY = "surface.terminate.v1"
 SURFACE_BACKGROUND_CAPABILITY = "surface.background.v1"
+SURFACE_AGENT_BACKGROUND_CAPABILITY = "surface.agent_background.v1"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DAEMON_BINARY = REPO_ROOT / "daemon" / "target" / "release" / "term-meshd"

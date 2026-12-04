@@ -18,6 +18,7 @@ mod monitor;
 mod pane_tracker;
 mod paste_cleanup;
 mod peer;
+mod proc_children;
 mod proc_files;
 mod remote;
 mod shutdown;
@@ -705,6 +706,8 @@ async fn async_main() -> anyhow::Result<()> {
         pane_tracker.clone(),
         usage_tracker.clone(),
     ));
+    // ...and of a codex session from the rollout its process holds open.
+    peer::layout::set_codex_session_provider(peer_codex_session_provider(pane_tracker.clone()));
     // Lets HostStats tell a viewer which of this host's surfaces run Claude
     // or Codex; the tracker already keys each one by its surface's panel id.
     {
@@ -1047,6 +1050,81 @@ fn peer_claude_session_provider(
                 },
             ),
         )
+    })
+}
+
+/// How long codex panes' background answers share one look at the host.
+/// A viewer asks for each pane every 2 s, and up to 8 times in a row while
+/// the rollout has more to send.
+const CODEX_HOST_VIEW_TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn peer_codex_session_provider(
+    pane_tracker: pane_tracker::PaneTracker,
+) -> peer::layout::CodexSessionProvider {
+    let host_view = codex_tokens::Recent::new(CODEX_HOST_VIEW_TTL);
+    std::sync::Arc::new(move |surface_id: &[u8]| {
+        let hex = peer::surface::hex_id(surface_id);
+        let panes = pane_tracker.snapshot();
+        let Some(info) = panes.get(&hex).cloned() else {
+            return Ok(None);
+        };
+        if info.cli != "codex" {
+            return Ok(None);
+        }
+        // A codex TUI runs its thread itself, or in an app-server of its own
+        // that it started as its child; either holds the rollout open and
+        // runs the commands as its children.
+        let view = host_view.get(
+            std::time::Instant::now(),
+            codex_tokens::CodexHostView::build,
+        );
+        let owner = std::iter::once(info.pid)
+            .chain(view.table.children(info.pid))
+            .find_map(|pid| view.sole_rollout_of(pid).map(|found| (pid, found)));
+        if let Some((owner, (rollout, session_id))) = owner {
+            return Ok(Some(peer::layout::CodexSurfaceSession {
+                session_id,
+                rollout,
+                started_at: info.proc_start_unix,
+                execs: view.table.session_leader_children(owner),
+            }));
+        }
+        // Otherwise the TUI is a client of a shared app-server that outlived
+        // the codex which started it, and which holds open the rollout of
+        // every thread it serves. Its children run every client's commands:
+        // those started since this pane did go along, and the viewer pairs
+        // each with the rollout's report by start time and command.
+        let codex_panes: Vec<(String, i64)> = panes
+            .values()
+            .filter(|pane| pane.cli == "codex")
+            .map(|pane| (pane.cwd.clone(), pane.proc_start_unix))
+            .collect();
+        let rollouts = view.interactive_rollouts();
+        let Some(rollout) = codex_tokens::shared_rollout_for(
+            &info.cwd,
+            info.proc_start_unix,
+            &codex_panes,
+            &rollouts,
+        ) else {
+            return Ok(None);
+        };
+        let Some(session_id) = codex_tokens::session_id_of(&rollout) else {
+            return Ok(None);
+        };
+        let pane_started = info.proc_start_unix as f64;
+        let execs = view
+            .held
+            .iter()
+            .filter(|(_, path)| *path == rollout)
+            .flat_map(|(server, _)| view.table.session_leader_children(*server))
+            .filter(|exec| exec.started_at >= pane_started)
+            .collect();
+        Ok(Some(peer::layout::CodexSurfaceSession {
+            session_id,
+            rollout,
+            started_at: info.proc_start_unix,
+            execs,
+        }))
     })
 }
 

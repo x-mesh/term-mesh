@@ -211,7 +211,7 @@ final class BackgroundTasksBoardTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: otherRoot, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: otherRoot) }
         XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: otherRoot),
-                       .unavailable(reason: "the output path is outside claude's task directory"))
+                       .unavailable(reason: "the output path is outside the agent's job log directory"))
     }
 
     func testSymlinkInsideTheRootPointingOutIsNotRead() throws {
@@ -222,7 +222,7 @@ final class BackgroundTasksBoardTests: XCTestCase {
         let link = rootDir + "/task.output"
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
         XCTAssertEqual(BackgroundTaskLogTail.read(path: link, allowedRoot: rootDir),
-                       .unavailable(reason: "the output path is outside claude's task directory"))
+                       .unavailable(reason: "the output path is outside the agent's job log directory"))
     }
 
     func testFifoIsRejectedWithoutBlocking() throws {
@@ -261,7 +261,7 @@ final class BackgroundTasksBoardTests: XCTestCase {
         let path = try tempFile(Data("one\n".utf8))
         let missingRoot = NSTemporaryDirectory() + "bg-missing-\(UUID().uuidString)"
         XCTAssertEqual(BackgroundTaskLogTail.read(path: path, allowedRoot: missingRoot),
-                       .unavailable(reason: "claude's task directory does not exist"))
+                       .unavailable(reason: "the agent's job log directory does not exist"))
     }
 
     func testMeasuredLargeFileThatGrowsStillReadsOnlyTheCap() throws {

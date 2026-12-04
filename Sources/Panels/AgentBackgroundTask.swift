@@ -33,7 +33,7 @@ struct AgentBackgroundTask: Identifiable, Equatable, Sendable {
     }
 
     /// An agent's output file holds its transcript, not a log to tail.
-    var hasReadableLog: Bool { taskType == "local_bash" }
+    var hasReadableLog: Bool { ["local_bash", "cursor_shell", "agy_task"].contains(taskType) }
 }
 
 /// The background jobs of one agent session, folded from its stream.
