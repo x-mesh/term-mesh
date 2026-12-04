@@ -4,6 +4,23 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.309.0] - 2026-12-04
+
+### Added
+
+- The Background tab lists the background jobs of cursor-agent and agy sessions in a pane. Each job shows its own logo and opens its log.
+- The Background tab lists the background jobs of codex, cursor-agent and agy sessions in remote panes.
+  - A Mac host sends the jobs of all three. A Linux host sends codex jobs.
+  - The host needs this version. On an older host the tab shows no jobs for its panes, and it shows them once the host is upgraded and the pane reconnects.
+
+### Changed
+
+- The Background tab groups jobs by session. A session with something running opens, an idle one folds to its header, and ended jobs fold below the running ones. Opening the tab from a task card selects that agent's first running job once.
+
+### Fixed
+
+- With a cursor effect on, a pane that is not focused no longer keeps the effect's trail on screen after its cursor moves.
+
 ## [0.308.0] - 2026-12-04
 
 ### Added
