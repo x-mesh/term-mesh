@@ -148,6 +148,13 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(orphan.tasks.first?.status, .lost)
     }
 
+    func testCursorDiscoveryReadsArgumentsOnlyOfCursorsOwnNode() {
+        XCTAssertTrue(CursorPaneSessionDiscovery.isCursorAgentExecutable(
+            "/Users/me/.local/share/cursor-agent/versions/2026.12.02-8b70b6c/node"))
+        XCTAssertFalse(CursorPaneSessionDiscovery.isCursorAgentExecutable("/opt/homebrew/Cellar/node/24.1.0/bin/node"))
+        XCTAssertFalse(CursorPaneSessionDiscovery.isCursorAgentExecutable("/Users/me/.nvm/versions/node/v22.0.0/bin/node"))
+    }
+
     func testCursorDiscoveryKeepsOnlyInteractiveAgentsAndTerminalFiles() {
         let script = "/Users/me/.local/share/cursor-agent/versions/2026.12.02-8b70b6c/index.js"
         XCTAssertTrue(CursorPaneSessionDiscovery.isInteractiveAgent(
@@ -330,6 +337,25 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
                        "with nothing running there, a dropped transcript is not read again")
     }
 
+    func testAgyLogScannerKeepsEachProcessesLogAcrossARound() throws {
+        let logDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("agy-home-\(UUID().uuidString)/antigravity-cli/log")
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: logDir.deletingLastPathComponent().deletingLastPathComponent()) }
+        let a = logDir.appendingPathComponent("cli-20261204_100000.log").path
+        let b = logDir.appendingPathComponent("cli-20261204_110000.log").path
+        for log in [a, b] { try Data("I1204 server.go] Created conversation \(conversation) (x)\n".utf8).write(to: URL(fileURLWithPath: log)) }
+
+        let scanner = AgyConversationLogScanner()
+        scanner.round {
+            _ = scanner.transcriptPaths(inOpenPaths: [a])
+            _ = scanner.transcriptPaths(inOpenPaths: [b])
+        }
+        XCTAssertEqual(scanner.trackedLogs, [a, b], "one process's log does not forget another's read position")
+        scanner.round { _ = scanner.transcriptPaths(inOpenPaths: [b]) }
+        XCTAssertEqual(scanner.trackedLogs, [b], "a log no process has open is forgotten")
+    }
+
     func testAgyLogScannerFollowsOnlyTheConversationsNamedLast() throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agy-home-\(UUID().uuidString)")
         let home = root.appendingPathComponent("antigravity-cli")
@@ -438,20 +464,44 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
     }
 
     @MainActor
-    func testRemoteWatcherStopsAskingAHostWithoutTheCapability() async {
+    func testRemoteWatcherClearsRowsWhenTheHostLosesTheCapabilityAndAsksAgain() async {
         let pane = UUID()
-        var asked = 0
-        var published = 0
-        let watcher = RemoteAgentPaneBackgroundWatcher(panes: { [] }, publish: { _, _, _ in published += 1 })
-        for _ in 0..<2 {
-            await watcher.read(panelID: pane) { _, _ in
-                asked += 1
-                throw PeerSessionError.capabilityNotNegotiated(PeerCapability.surfaceAgentBackgroundV1)
-            }
+        var published: [(PaneBackgroundTaskStore.Source, [String])] = []
+        let watcher = RemoteAgentPaneBackgroundWatcher(
+            panes: { [] },
+            publish: { _, source, tasks in published.append((source, tasks.map(\.id))) }
+        )
+        let rows = RemoteAgentBackgroundWire.encode([.cursor: [task("s", "cursor_shell", .running)]])!
+        await watcher.read(panelID: pane) { _, _ in rows }
+        await watcher.read(panelID: pane) { _, _ in
+            throw PeerSessionError.capabilityNotNegotiated(PeerCapability.surfaceAgentBackgroundV1)
         }
-        XCTAssertEqual(asked, 1)
         XCTAssertTrue(watcher.isUnsupported(pane))
-        XCTAssertEqual(published, 0)
+        XCTAssertEqual(published.last?.1, [], "rows from before are not left running")
+
+        await watcher.read(panelID: pane) { _, _ in rows }
+        XCTAssertFalse(watcher.isUnsupported(pane), "a pane that reconnects to an upgraded host is asked again")
+        XCTAssertEqual(published.last?.1, ["s"])
+    }
+
+    @MainActor
+    func testRemoteWatcherKeepsRowsThroughOneFailureAndClearsThemWhenFailuresContinue() async {
+        let pane = UUID()
+        var published: [(PaneBackgroundTaskStore.Source, [String])] = []
+        let watcher = RemoteAgentPaneBackgroundWatcher(
+            panes: { [] },
+            publish: { _, source, tasks in published.append((source, tasks.map(\.id))) }
+        )
+        let rows = RemoteAgentBackgroundWire.encode([.agy: [task("a", "agy_task", .running)]])!
+        await watcher.read(panelID: pane) { _, _ in rows }
+        let failure = PeerSurfaceTranscriptFailure(code: "timeout", message: "late")
+        for _ in 1..<RemoteAgentPaneBackgroundWatcher.failuresBeforeClearing {
+            await watcher.read(panelID: pane) { _, _ in throw failure }
+        }
+        await watcher.read(panelID: pane) { _, _ in nil }
+        XCTAssertEqual(published.map(\.1), [["a"]], "a few failures and a reconnect keep the rows")
+        await watcher.read(panelID: pane) { _, _ in "not json" }
+        XCTAssertEqual(published.last?.1, [], "a host that keeps failing loses them")
     }
 
     func testPeerLogReadsOnlyAJobLogUnderCursorAndAgy() throws {
