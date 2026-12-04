@@ -526,6 +526,34 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(offset, UInt64(long.count + 1 + launch.count + 1))
     }
 
+    func testHostReaderSharesOneSessionScanInsideTheWindow() async throws {
+        let path = try transcriptFile(joined([launch, launchResult]))
+        let surfaceID = UUID()
+        let session = ClaudePaneSession(surfaceID: surfaceID, pid: 1, sessionID: "s1",
+                                        startedAt: t0, transcriptPath: path)
+        let scans = LockedCounter()
+        let clock = LockedClock(1_000)
+        let reader = ClaudeBackgroundHostReader(sessions: { scans.increment(); return [session] }, now: clock.read)
+
+        for _ in 0..<3 {
+            let json = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+            XCTAssertEqual(RemoteClaudeBackgroundAnswer.decode(json)?.session?.sessionID, "s1")
+        }
+        XCTAssertEqual(scans.value, 1)
+
+        clock.advance(ClaudeBackgroundHostReader.sessionsTTL / 2)
+        _ = try await reader.answer(surfaceID: UUID(), sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 1, "another pane inside the window shares the scan")
+
+        clock.advance(ClaudeBackgroundHostReader.sessionsTTL / 2)
+        _ = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 2, "the window has passed")
+
+        clock.advance(-5)
+        _ = try await reader.answer(surfaceID: surfaceID, sessionID: nil, offset: nil).get()
+        XCTAssertEqual(scans.value, 3, "a clock that went back does not keep an old scan")
+    }
+
     func testHostAnswerIsWhatTheViewersFollowerFolds() throws {
         let path = try transcriptFile(joined([launch, launchResult]))
         let session = ClaudePaneSession(surfaceID: UUID(), pid: 1, sessionID: "s1",
@@ -603,4 +631,19 @@ private final class PublishedTasks: @unchecked Sendable {
 
     var latest: [UUID: [AgentBackgroundTask]] { lock.lock(); defer { lock.unlock() }; return values }
     var count: Int { lock.lock(); defer { lock.unlock() }; return publishes }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}
+
+private final class LockedClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: TimeInterval
+    init(_ time: TimeInterval) { self.time = time }
+    func read() -> TimeInterval { lock.withLock { time } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
 }
