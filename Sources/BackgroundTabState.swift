@@ -18,8 +18,8 @@ struct BackgroundTabState: Equatable {
     /// Only what someone toggled; the rest follows the defaults below.
     private(set) var sessionExpansion: [String: Bool] = [:]
     private(set) var endedExpansion: [String: Bool] = [:]
-    /// Set by opening from a card, so the agent's first running job is shown
-    /// once without reopening a log someone closed.
+    /// Set by opening from a card, so the board shown on opening selects the
+    /// agent's first running job; a job that starts later opens nothing.
     private var pendingAutoSelect = false
 
     mutating func openFromCard(taskID: String, agentInstanceId: String) {
@@ -94,10 +94,8 @@ struct BackgroundTabState: Equatable {
         if let selectedTaskID, visible.contains(where: { $0.id == selectedTaskID }) { return }
         selectedTaskID = nil
         guard pendingAutoSelect else { return }
-        if let first = visible.first(where: \.isRunning) {
-            selectedTaskID = first.id
-            pendingAutoSelect = false
-        }
+        pendingAutoSelect = false
+        selectedTaskID = visible.first(where: \.isRunning)?.id
     }
 
     func shouldPollLog(panelVisible: Bool, selected: AgentBackgroundTask?,

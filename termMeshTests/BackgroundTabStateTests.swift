@@ -85,6 +85,18 @@ final class BackgroundTabStateTests: XCTestCase {
         XCTAssertNil(state.selectedTaskID, "a closed log is not reopened by the next refresh")
     }
 
+    func testOpeningFromCardWithNothingRunningDoesNotOpenALaterJob() {
+        var state = BackgroundTabState()
+        state.openFromCard(taskID: "card", agentInstanceId: "inst-a")
+        state.keepSelectionValid(in: board([("a", [task("a0", status: .completed)])])
+            .filtered(toAgentInstanceId: "inst-a"))
+        XCTAssertNil(state.selectedTaskID)
+
+        state.keepSelectionValid(in: board([("a", [task("a0", status: .completed), task("a1")])])
+            .filtered(toAgentInstanceId: "inst-a"))
+        XCTAssertNil(state.selectedTaskID, "a job that starts after opening does not open its log")
+    }
+
     func testKeepSelectionValidClearsWhenNothingRunning() {
         var state = BackgroundTabState()
         state.select(taskID: "gone")
