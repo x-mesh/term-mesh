@@ -449,7 +449,11 @@ pub fn shared_rollout_for(
     panes: &[(String, i64)],
     rollouts: &[(PathBuf, String, i64)],
 ) -> Option<PathBuf> {
-    const SLACK: i64 = 5;
+    // Pane starts are whole seconds, and on Linux they count from the
+    // whole-second `btime`, so a rollout written right after its pane can
+    // read up to a second earlier. A wider slack hands a new pane the open
+    // rollout of a run that started just before it.
+    const SLACK: i64 = 1;
     rollouts
         .iter()
         .filter(|(_, rollout_cwd, rollout_start)| {
@@ -821,6 +825,16 @@ mod tests {
         assert_eq!(
             shared_rollout_for("/w", 1_300, &[("/w".to_string(), 1_300)], &rollouts),
             None
+        );
+        // Even one a few seconds older, still open on the server.
+        assert_eq!(
+            shared_rollout_for("/w", 1_203, &[("/w".to_string(), 1_203)], &rollouts),
+            None
+        );
+        // One second earlier is the clock's rounding.
+        assert_eq!(
+            shared_rollout_for("/w", 1_201, &[("/w".to_string(), 1_201)], &rollouts),
+            Some(b.clone())
         );
         // Alone in its directory with two open threads, as after `/new`:
         // the newest is the one on screen.

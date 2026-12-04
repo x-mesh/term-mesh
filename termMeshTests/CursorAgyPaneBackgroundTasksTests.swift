@@ -285,6 +285,55 @@ final class CursorAgyPaneBackgroundTasksTests: XCTestCase {
         XCTAssertEqual(scanner.transcriptPaths(inOpenPaths: [path]).count, 2, "ids are not counted twice")
     }
 
+    func testAgyWatcherStopsReadingATranscriptTheSessionNoLongerNames() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agy-watch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let left = dir.appendingPathComponent("left.jsonl")
+        try (agyStarted + Data("\n".utf8)).write(to: left)
+
+        final class Published: @unchecked Sendable { var tasks: [AgentBackgroundTask] = [] }
+        let published = Published()
+        let surface = UUID()
+        var paths = [left.path]
+        let watcher = AgyPaneBackgroundWatcher(
+            sessions: { [AgyPaneSession(surfaceID: surface, pid: 7, startedAt: self.date("2026-12-04T02:42:00Z"),
+                                        transcriptPaths: paths)] },
+            publish: { _, tasks in published.tasks = tasks }
+        )
+        watcher.tick(now: Date())
+        XCTAssertEqual(published.tasks.first?.status, .running)
+
+        paths = [dir.appendingPathComponent("current.jsonl").path]
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: left.path))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: agyFinished + Data("\n".utf8))
+        try handle.close()
+        watcher.tick(now: Date())
+        XCTAssertEqual(published.tasks.first?.status, .running, "a transcript the session dropped is not read again")
+    }
+
+    func testAgyLogScannerFollowsOnlyTheConversationsNamedLast() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("agy-home-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("antigravity-cli")
+        let logDir = home.appendingPathComponent("log")
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let path = logDir.appendingPathComponent("cli-20261204_115235.log").path
+        let limit = AgyConversationLogScanner.maxConversations
+        let ids = (0...limit).map { String(format: "00000000-0000-0000-0000-%012d", $0) }
+        let lines = ids.map { "I1204 server.go] Created conversation \($0) (x)\n" }.joined()
+            + "I1204 conversation_manager.go] Streaming conversation \(ids[0])\n"
+        try Data(lines.utf8).write(to: URL(fileURLWithPath: path))
+
+        let paths = AgyConversationLogScanner().transcriptPaths(inOpenPaths: [path])
+        let expected = ([ids[0]] + ids.dropFirst(2)).map {
+            AgyPaneSessionDiscovery.transcriptPath(home: home, conversationID: $0)
+        }
+        XCTAssertEqual(Set(paths), Set(expected), "a conversation named again stays; the oldest other one drops")
+        XCTAssertEqual(paths.count, limit)
+    }
+
     // MARK: remote
 
     private func task(_ id: String, _ type: String, _ status: AgentBackgroundTask.Status,

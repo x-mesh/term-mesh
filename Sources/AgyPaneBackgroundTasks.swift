@@ -139,10 +139,13 @@ struct AgyBackgroundTracker {
 /// for its whole life. The conversation database is open only while a turn
 /// writes to it, so it alone loses a session between turns.
 final class AgyConversationLogScanner {
+    /// The log lives as long as the process, so only the conversations named
+    /// most recently are followed; an older one ends up read by nobody.
+    static let maxConversations = 8
     private struct Scan { var offset: UInt64 = 0; var ids: [String] = []; var pending = "" }
     private var scans: [String: Scan] = [:]
 
-    /// Transcript paths of every conversation the open logs name.
+    /// Transcript paths of the conversations the open logs named last.
     func transcriptPaths(inOpenPaths paths: [String]) -> [String] {
         let logs = paths.filter { $0.contains("/antigravity-cli/log/cli-") && $0.hasSuffix(".log") }
         scans = scans.filter { logs.contains($0.key) }
@@ -156,9 +159,11 @@ final class AgyConversationLogScanner {
                     let text = scan.pending + String(decoding: data, as: UTF8.self)
                     let complete = text.lastIndex(of: "\n").map { text[...$0] } ?? ""
                     scan.pending = String(text[complete.endIndex...])
-                    for id in Self.conversationIDs(inLog: String(complete)) where !scan.ids.contains(id) {
+                    for id in Self.conversationIDs(inLog: String(complete)) {
+                        scan.ids.removeAll { $0 == id }
                         scan.ids.append(id)
                     }
+                    scan.ids.removeFirst(max(0, scan.ids.count - Self.maxConversations))
                 }
             }
             scans[log] = scan
@@ -167,6 +172,7 @@ final class AgyConversationLogScanner {
         }
     }
 
+    /// In the order each was last named.
     static func conversationIDs(inLog text: String) -> [String] {
         guard let regex = try? NSRegularExpression(
             pattern: #"\b(?:Created|Streaming) conversation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"#
@@ -175,7 +181,8 @@ final class AgyConversationLogScanner {
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range(at: 1), in: text) else { continue }
             let id = String(text[range])
-            if !ids.contains(id) { ids.append(id) }
+            ids.removeAll { $0 == id }
+            ids.append(id)
         }
         return ids
     }
@@ -319,10 +326,11 @@ final class AgyPaneBackgroundWatcher {
         }
     }
 
-    /// A conversation the process has since left keeps being read: its
-    /// tasks can still be running.
+    /// A conversation the process has since left keeps being read while the
+    /// log scanner still names it: its tasks can still be running.
     private func read(_ pane: inout Pane, now: Date) {
-        let paths = Set(pane.session.transcriptPaths).union(pane.files.keys)
+        let paths = Set(pane.session.transcriptPaths)
+        pane.files = pane.files.filter { paths.contains($0.key) }
         for path in paths.sorted() {
             var file = pane.files[path] ?? JSONLineTail(path: path, initialReadLimit: Self.initialReadLimit)
             for line in file.readLines(maxBytes: Self.maxReadPerTick) {
