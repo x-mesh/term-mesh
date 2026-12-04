@@ -26,6 +26,7 @@ final class BackgroundTabStateTests: XCTestCase {
         state.selectedTaskID = "old"
         state.openFromCard(taskID: "card-1", agentInstanceId: "inst-a")
         XCTAssertEqual(state.tab, .background)
+        XCTAssertEqual(state.filter, .all)
         XCTAssertEqual(state.filterAgentInstanceId, "inst-a")
         XCTAssertEqual(state.originTaskID, "card-1")
         XCTAssertNil(state.selectedTaskID)
@@ -56,16 +57,44 @@ final class BackgroundTabStateTests: XCTestCase {
 
     func testKeepSelectionValidKeepsExistingSelection() {
         var state = BackgroundTabState()
+        let shown = board([("a", [task("t1"), task("t2", status: .completed)])])
+        state.toggleEnded(shown.groups[0])
         state.select(taskID: "t2")
-        state.keepSelectionValid(in: board([("a", [task("t1"), task("t2", status: .completed)])]))
+        state.keepSelectionValid(in: shown)
         XCTAssertEqual(state.selectedTaskID, "t2")
     }
 
-    func testKeepSelectionValidPicksFirstRunningWhenSelectionDisappears() {
+    func testKeepSelectionValidClearsAVanishedSelectionWithoutOpeningAnotherLog() {
         var state = BackgroundTabState()
         state.select(taskID: "gone")
         state.keepSelectionValid(in: board([("a", [task("t1", status: .failed), task("t2"), task("t3")])]))
-        XCTAssertEqual(state.selectedTaskID, "t2")
+        XCTAssertNil(state.selectedTaskID)
+    }
+
+    func testOpeningFromCardSelectsTheAgentsFirstRunningJobOnce() {
+        var state = BackgroundTabState()
+        state.openFromCard(taskID: "card", agentInstanceId: "inst-a")
+        let shown = board([("a", [task("a0", status: .failed), task("a1")]), ("b", [task("b1")])])
+            .filtered(toAgentInstanceId: "inst-a")
+        state.keepSelectionValid(in: shown)
+        XCTAssertEqual(state.selectedTaskID, "a1")
+
+        state.toggleSelection(taskID: "a1")
+        XCTAssertNil(state.selectedTaskID, "clicking the open row closes its log")
+        state.keepSelectionValid(in: shown)
+        XCTAssertNil(state.selectedTaskID, "a closed log is not reopened by the next refresh")
+    }
+
+    func testOpeningFromCardWithNothingRunningDoesNotOpenALaterJob() {
+        var state = BackgroundTabState()
+        state.openFromCard(taskID: "card", agentInstanceId: "inst-a")
+        state.keepSelectionValid(in: board([("a", [task("a0", status: .completed)])])
+            .filtered(toAgentInstanceId: "inst-a"))
+        XCTAssertNil(state.selectedTaskID)
+
+        state.keepSelectionValid(in: board([("a", [task("a0", status: .completed), task("a1")])])
+            .filtered(toAgentInstanceId: "inst-a"))
+        XCTAssertNil(state.selectedTaskID, "a job that starts after opening does not open its log")
     }
 
     func testKeepSelectionValidClearsWhenNothingRunning() {
@@ -81,7 +110,63 @@ final class BackgroundTabStateTests: XCTestCase {
         let filtered = board([("a", [task("a1")]), ("b", [task("b1")])])
             .filtered(toAgentInstanceId: "inst-a")
         state.keepSelectionValid(in: filtered)
-        XCTAssertEqual(state.selectedTaskID, "a1")
+        XCTAssertNil(state.selectedTaskID)
+    }
+
+    func testRunningFilterHidesIdleSessionsButKeepsTheFilteredAgent() {
+        var state = BackgroundTabState()
+        let shown = board([("busy", [task("1")]), ("idle", [task("2", status: .completed)]), ("none", nil)])
+        XCTAssertEqual(state.filter, .running)
+        XCTAssertEqual(state.visibleGroups(in: shown).map(\.agent.agentName), ["busy"])
+        state.filterAgentInstanceId = "inst-idle"
+        XCTAssertEqual(state.visibleGroups(in: shown).map(\.agent.agentName), ["busy", "idle"])
+        state.filter = .all
+        XCTAssertEqual(state.visibleGroups(in: shown).count, 3)
+    }
+
+    func testSessionsOpenWhenBusyAndFoldWhenIdleUntilToggled() {
+        var state = BackgroundTabState()
+        let shown = board([("busy", [task("1"), task("2", status: .completed)]),
+                           ("idle", [task("3", status: .completed)])])
+        let (busy, idle) = (shown.groups[0], shown.groups[1])
+        XCTAssertTrue(state.isSessionExpanded(busy))
+        XCTAssertFalse(state.isSessionExpanded(idle))
+        XCTAssertFalse(state.isEndedExpanded(busy), "ended jobs fold behind running ones")
+        XCTAssertTrue(state.isEndedExpanded(idle), "an opened idle session shows its ended jobs")
+
+        state.toggleSession(busy)
+        state.toggleSession(idle)
+        state.toggleEnded(busy)
+        XCTAssertFalse(state.isSessionExpanded(busy))
+        XCTAssertTrue(state.isSessionExpanded(idle))
+        XCTAssertTrue(state.isEndedExpanded(busy))
+    }
+
+    func testSummarizedSessionNeverExpands() {
+        var state = BackgroundTabState()
+        let shown = board([("a", [task("a1")]), ("b", [task("b1")])]).filtered(toAgentInstanceId: "inst-a")
+        state.toggleSession(shown.groups[1])
+        XCTAssertFalse(state.isSessionExpanded(shown.groups[1]))
+    }
+
+    func testSelectionInsideAFoldedEndedSectionIsDropped() {
+        var state = BackgroundTabState()
+        let shown = board([("a", [task("run"), task("done", status: .completed)])])
+        state.toggleEnded(shown.groups[0])
+        state.select(taskID: "done")
+        state.keepSelectionValid(in: shown)
+        XCTAssertEqual(state.selectedTaskID, "done")
+        state.toggleEnded(shown.groups[0])
+        state.keepSelectionValid(in: shown)
+        XCTAssertNil(state.selectedTaskID)
+    }
+
+    func testTogglesOfSessionsThatLeftTheBoardAreForgotten() {
+        var state = BackgroundTabState()
+        let before = board([("a", [task("1")]), ("b", [task("2")])])
+        state.toggleSession(before.groups[1])
+        state.keepSelectionValid(in: board([("a", [task("1")])]))
+        XCTAssertNil(state.sessionExpansion["inst-b"])
     }
 
     func testPollsOnlyForVisibleBackgroundTabRunningFileLog() {
