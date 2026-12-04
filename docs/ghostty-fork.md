@@ -295,7 +295,8 @@ over this summary.
 
 ### 10) Let a cursor effect finish on an unfocused surface
 
-- Commit: `0db9f40ea` (fix(renderer): let a cursor effect finish on an unfocused surface)
+- Commits: `0db9f40ea` (fix(renderer): let a cursor effect finish on an unfocused surface),
+  `1a0b1e714` (refactor(renderer): pull out and test the cursor shader timer decisions)
 - Files: `src/renderer/Thread.zig`, `src/renderer/generic.zig`
 - With `custom-shader-animation = true`, only the focused surface animates.
   A cursor shader fades on the frame clock, so an unfocused surface whose
@@ -316,6 +317,14 @@ over this summary.
   so the fork's `syncDrawTimer` check for `hasAnimations` was always false
   and never started the timer. `wantsDrawTimer` replaces that check and keeps
   the timer off for focused surfaces.
+- Tests: `shaderAnimationDelay` (generic.zig) and `wantsShaderDrawTimer`
+  (Thread.zig) are the two decisions; the tests named `shader settle`,
+  `shader animation delay` and `shader draw timer` cover them, including the
+  timer stopping at the deadline.
+- Cost: a background pane that prints every 0.3 s keeps the timer running.
+  With three such panes the tagged Debug app used 4.7-5.1% CPU against
+  4.3-4.5% before the change; at one line every 0.05 s the two were the same.
+  GPU time was not measured.
 - Known limit: the fork thread does not arm `animationWake`, so Kitty
   graphics animation does not get its own timer. This change does not
   address it.
