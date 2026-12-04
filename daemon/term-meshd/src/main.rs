@@ -1099,7 +1099,12 @@ fn peer_codex_session_provider(
             .filter(|pane| pane.cli == "codex")
             .map(|pane| (pane.cwd.clone(), pane.proc_start_unix))
             .collect();
-        let rollouts = view.interactive_rollouts();
+        let other_pane_pids: Vec<u32> = panes
+            .values()
+            .filter(|pane| pane.cli == "codex" && pane.pid != info.pid)
+            .map(|pane| pane.pid)
+            .collect();
+        let rollouts = view.interactive_rollouts(&other_pane_pids);
         let Some(rollout) = codex_tokens::shared_rollout_for(
             &info.cwd,
             info.proc_start_unix,

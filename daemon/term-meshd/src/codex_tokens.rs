@@ -308,7 +308,9 @@ impl<T> Recent<T> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((at, value)) = slot.as_ref() {
-            if now >= *at && now.duration_since(*at) < self.ttl {
+            // `now` is read before the lock, so a request that waited on a
+            // build can carry an instant earlier than the one it stored.
+            if now < *at || now.duration_since(*at) < self.ttl {
                 return Arc::clone(value);
             }
         }
@@ -371,11 +373,17 @@ impl CodexHostView {
         Some((first.clone(), rollout_session_id(first)?))
     }
 
-    /// (path, cwd, start) of every held interactive rollout.
-    pub fn interactive_rollouts(&self) -> Vec<(PathBuf, String, i64)> {
+    /// (path, cwd, start) of every held interactive rollout that no process
+    /// in `pane_pids` holds itself. A TUI that runs its thread in-process is
+    /// that thread's pane, so its rollout is not another pane's to take.
+    pub fn interactive_rollouts(&self, pane_pids: &[u32]) -> Vec<(PathBuf, String, i64)> {
         let mut seen: Vec<(PathBuf, String, i64)> = Vec::new();
         for (path, meta) in &self.meta {
-            if let Some((cwd, started)) = meta {
+            let held_by_pane = self
+                .held
+                .iter()
+                .any(|(holder, held)| held == path && pane_pids.contains(holder));
+            if let (Some((cwd, started)), false) = (meta, held_by_pane) {
                 seen.push((path.clone(), cwd.clone(), *started));
             }
         }
@@ -864,6 +872,51 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_waited_on_a_build_shares_it() {
+        use std::time::{Duration, Instant};
+        let recent = Recent::new(Duration::from_secs(1));
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_millis(10);
+        assert_eq!(*recent.get(later, |_| 1), 1);
+        assert_eq!(*recent.get(earlier, |_| 2), 1);
+    }
+
+    #[test]
+    fn a_rollout_a_pane_holds_itself_is_not_a_shared_candidate() {
+        use crate::proc_children::{ProcEntry, ProcessTable};
+        let codex = |pid| ProcEntry {
+            pid,
+            ppid: 1,
+            session: pid,
+            started_at: 0.0,
+            comm: "codex".into(),
+        };
+        let own = PathBuf::from("/s/rollout-own.jsonl");
+        let served = PathBuf::from("/s/rollout-served.jsonl");
+        let view = CodexHostView::with(
+            ProcessTable::from_entries(vec![codex(7), codex(9)]),
+            vec![(7, own), (9, served.clone())],
+            None,
+            |_| Some(("/w".to_string(), 1_050)),
+        );
+        let candidates = view.interactive_rollouts(&[7]);
+        assert_eq!(
+            candidates.iter().map(|c| c.0.clone()).collect::<Vec<_>>(),
+            vec![served.clone()],
+            "pane 7 runs its own thread; only the server's rollout is shared"
+        );
+        assert_eq!(
+            shared_rollout_for(
+                "/w",
+                1_000,
+                &[("/w".to_string(), 900), ("/w".to_string(), 1_000)],
+                &candidates
+            ),
+            Some(served)
+        );
+    }
+
+    #[test]
     fn a_host_view_reads_a_rollouts_first_line_once_while_it_stays_open() {
         use crate::proc_children::{ProcEntry, ProcessTable};
         let codex = |pid| ProcEntry {
@@ -898,7 +951,7 @@ mod tests {
             read,
         );
         assert_eq!(reads.get(), 2, "only the newly opened rollout is read");
-        assert_eq!(second.interactive_rollouts().len(), 2);
+        assert_eq!(second.interactive_rollouts(&[]).len(), 2);
         assert_eq!(
             first.sole_rollout_of(7).map(|found| found.1),
             Some("00000000-0000-0000-0000-00000000000a".to_string())
