@@ -2000,7 +2000,10 @@ struct ContentView: View {
             coordinator.startIfNeeded()
             ClaudeTranscriptBackgroundWatcher.shared.startIfNeeded()
             CodexPaneBackgroundWatcher.shared.startIfNeeded()
+            CursorPaneBackgroundWatcher.shared.startIfNeeded()
+            AgyPaneBackgroundWatcher.shared.startIfNeeded()
             RemoteClaudePaneBackgroundWatcher.shared.startIfNeeded()
+            RemoteAgentPaneBackgroundWatcher.shared.startIfNeeded()
             reviewBoardViewModel.setPresented(isReviewBoardShowing)
             reviewBoardViewModel.setSnapshotProvider {
                 coordinator.providerSnapshot()

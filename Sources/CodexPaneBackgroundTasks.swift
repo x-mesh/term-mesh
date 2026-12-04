@@ -307,7 +307,7 @@ enum CodexPaneSessionDiscovery {
         }
     }
 
-    private static func childPids(of parent: pid_t) -> [pid_t] {
+    static func childPids(of parent: pid_t) -> [pid_t] {
         let bytes = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(parent), nil, 0)
         guard bytes > 0 else { return [] }
         // Headroom for children started between the two calls.

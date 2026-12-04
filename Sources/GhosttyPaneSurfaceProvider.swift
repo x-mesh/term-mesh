@@ -1351,12 +1351,31 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         )
     }
 
+    func supportsAgentBackground() async -> Bool { true }
+
+    func readAgentBackground(surfaceID: Data) async -> Result<String, PeerTeamCallFailure>? {
+        guard let surface = uuidFromSurfaceID(surfaceID) else {
+            return .failure(PeerTeamCallFailure(
+                code: PeerTeamCall.ErrorCode.invalidParams,
+                message: "surface_id must be a UUID"
+            ))
+        }
+        guard let json = await AgentBackgroundHostAnswer.answer(panelID: surface) else {
+            return .failure(PeerTeamCallFailure(
+                code: PeerTeamCall.ErrorCode.hostError, message: "the background jobs were not serializable"
+            ))
+        }
+        return .success(json)
+    }
+
     func readBackgroundLog(
         surfaceID: Data,
         outputPath: String
     ) async -> Result<String, PeerTeamCallFailure>? {
         let tail = await Task.detached(priority: .utility) {
-            BackgroundTaskLogTail.readForPeer(path: outputPath)
+            BackgroundTaskLogTail.readForPeer(
+                path: outputPath, allowedRoot: BackgroundTaskLogTail.localRoot(forPath: outputPath)
+            )
         }.value
         switch tail {
         case .text(let text, let truncated):

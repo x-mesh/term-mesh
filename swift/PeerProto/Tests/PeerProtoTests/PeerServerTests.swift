@@ -1491,6 +1491,7 @@ final class PeerServerTests: XCTestCase {
             let session = PeerSession(transport: transport)
             let info = try await session.handshake()
             XCTAssertEqual(info.hostCapabilities.has(PeerCapability.surfaceBackgroundV1), serves)
+            XCTAssertEqual(info.hostCapabilities.has(PeerCapability.surfaceAgentBackgroundV1), serves)
             try await session.sendGoodbye(reason: "capability test done")
             await transport.close()
             await server.stop()
@@ -1550,6 +1551,15 @@ final class PeerServerTests: XCTestCase {
         )
         XCTAssertFalse(missingPath.ok)
         XCTAssertEqual(missingPath.errorCode, PeerTeamCall.ErrorCode.invalidParams)
+
+        let agents = try await session.callTeam(
+            method: "surface.agent_background", paramsJSON: "{\"surface_id\":\"\(hex)\"}",
+            requiring: PeerCapability.surfaceAgentBackgroundV1
+        )
+        XCTAssertTrue(agents.ok)
+        XCTAssertEqual(agents.resultJson, #"{"tasks":[]}"#)
+        let agentReads = await provider.agentReads
+        XCTAssertEqual(agentReads, [surfaceID])
         try await session.sendGoodbye(reason: "background test done")
         await transport.close()
     }
@@ -2413,6 +2423,7 @@ private actor BackgroundProvider: PeerSurfaceProvider {
     let serves: Bool
     private(set) var backgroundReads: [(surfaceID: Data, sessionID: String?, offset: UInt64?)] = []
     private(set) var logReads: [String] = []
+    private(set) var agentReads: [Data] = []
     /// Once set, answered instead of the default success. A set nil declines,
     /// as a host without the reader does.
     private var reply: Result<String, PeerTeamCallFailure>?? = .none
@@ -2442,6 +2453,13 @@ private actor BackgroundProvider: PeerSurfaceProvider {
         backgroundReads.append((surfaceID, sessionID, offset))
         if case .some(let reply) = reply { return reply }
         return .success(#"{"session_id":null}"#)
+    }
+
+    func supportsAgentBackground() async -> Bool { serves }
+
+    func readAgentBackground(surfaceID: Data) async -> Result<String, PeerTeamCallFailure>? {
+        agentReads.append(surfaceID)
+        return .success(#"{"tasks":[]}"#)
     }
 
     func readBackgroundLog(surfaceID: Data, outputPath: String) async -> Result<String, PeerTeamCallFailure>? {

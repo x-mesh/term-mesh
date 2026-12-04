@@ -379,6 +379,15 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
         offset: UInt64?
     ) async -> Result<String, PeerTeamCallFailure>?
 
+    /// Whether this host answers `surface.agent_background`. True adds
+    /// `surface.agent_background.v1` to the host Hello.
+    func supportsAgentBackground() async -> Bool
+
+    /// The background jobs of the codex, cursor or agy session in
+    /// `surfaceID`, as `{"tasks": [...]}`. The server has already checked
+    /// that the asking connection attached the surface.
+    func readAgentBackground(surfaceID: Data) async -> Result<String, PeerTeamCallFailure>?
+
     /// The tail of one backgrounded shell's output as `{"text",
     /// "truncated"}`. `outputPath` comes from the peer, so the provider must
     /// keep the read inside claude's task directory.
@@ -454,6 +463,8 @@ public extension PeerSurfaceProvider {
         sessionID: String?,
         offset: UInt64?
     ) async -> Result<String, PeerTeamCallFailure>? { nil }
+    func supportsAgentBackground() async -> Bool { false }
+    func readAgentBackground(surfaceID: Data) async -> Result<String, PeerTeamCallFailure>? { nil }
     func readBackgroundLog(
         surfaceID: Data,
         outputPath: String
@@ -2595,6 +2606,9 @@ actor PeerServerSession {
             if await provider.supportsSurfaceBackground() {
                 advertisedCapabilities.append(PeerCapability.surfaceBackgroundV1)
             }
+            if await provider.supportsAgentBackground() {
+                advertisedCapabilities.append(PeerCapability.surfaceAgentBackgroundV1)
+            }
             if config.hostStatsProvider == nil {
                 advertisedCapabilities.removeAll { $0 == PeerCapability.hostStatsV1 }
             }
@@ -2745,7 +2759,8 @@ actor PeerServerSession {
                 }
                 return
             }
-            if request.method == "surface.claude_background" || request.method == "surface.background_log" {
+            if request.method == "surface.claude_background" || request.method == "surface.background_log"
+                || request.method == "surface.agent_background" {
                 let response = await surfaceBackgroundResponse(request)
                 try await sendEnvelopeWithCorrelation(env.seq) { inner in
                     inner.teamCallResponse = response
@@ -3062,6 +3077,8 @@ actor PeerServerSession {
                 return failure(PeerTeamCall.ErrorCode.invalidParams, "output_path is required")
             }
             outcome = await provider.readBackgroundLog(surfaceID: surfaceID, outputPath: path)
+        } else if request.method == "surface.agent_background" {
+            outcome = await provider.readAgentBackground(surfaceID: surfaceID)
         } else {
             let sessionID = (object["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let offset = (object["offset"] as? NSNumber).flatMap { $0.int64Value >= 0 ? $0.uint64Value : nil }

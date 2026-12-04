@@ -117,6 +117,12 @@ public enum PeerCapability {
     /// Hello also sends: a Swift host adds it to its own Hello only when its
     /// provider's `supportsSurfaceBackground()` says so.
     public static let surfaceBackgroundV1 = "surface.background.v1"
+    /// The host answers `surface.agent_background`: the background jobs of
+    /// the codex, cursor or agy session in a surface the asking connection
+    /// attached, either already folded (`{"tasks"}`, a Mac host) or as the
+    /// codex rollout lines that report them (`{"codex"}`, a daemon host).
+    /// Host-advertised only, like `surfaceBackgroundV1`.
+    public static let surfaceAgentBackgroundV1 = "surface.agent_background.v1"
     /// The host honours `prefer_smallest_grid` on `AttachSurface` and
     /// `Resize`: while a viewer that set it stays attached, the PTY takes the
     /// smallest size among everyone attached. Advertised by the HOST.

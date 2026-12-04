@@ -4,6 +4,8 @@ import AppKit
 enum TerminalAgentCLI: String, CaseIterable {
     case claude
     case codex
+    case cursor
+    case agy
     case kiro
     case gemini
     case opencode
@@ -19,6 +21,8 @@ enum TerminalAgentCLI: String, CaseIterable {
     var symbolName: String? {
         switch self {
         case .claude, .codex: return nil
+        case .cursor: return "cursorarrow.rays"
+        case .agy: return "sparkle"
         case .kiro: return "wand.and.stars"
         case .gemini: return "sparkles"
         case .opencode: return "chevron.left.forwardslash.chevron.right"

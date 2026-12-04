@@ -403,7 +403,7 @@ fn process_panel_id(_pid: Pid, environment: &[OsString]) -> Option<String> {
 /// versions, so candidate CLI processes need this narrow syscall fallback.
 /// The returned buffer is kept local and is never logged.
 #[cfg(target_os = "macos")]
-fn macos_process_arguments(pid: u32) -> Option<Vec<u8>> {
+pub(crate) fn macos_process_arguments(pid: u32) -> Option<Vec<u8>> {
     let mut mib = [
         libc::CTL_KERN,
         libc::KERN_PROCARGS2,

@@ -519,7 +519,9 @@ private struct BackgroundTaskLogView: View {
             let read: BackgroundTaskLogTail.Result?
             switch source {
             case let .file(path):
-                read = await Task.detached { BackgroundTaskLogTail.read(path: path) }.value
+                read = await Task.detached {
+                    BackgroundTaskLogTail.read(path: path, allowedRoot: BackgroundTaskLogTail.localRoot(forPath: path))
+                }.value
             case let .remote(path, panelID):
                 read = await BackgroundTaskLogTail.readRemote(path: path, panelID: panelID)
             case .summaryOnly, .unavailable:
