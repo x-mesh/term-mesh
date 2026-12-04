@@ -293,6 +293,37 @@ over this summary.
   `reflowClippedRow` in step with them.
 - Upstreamable: maybe, as a config option.
 
+### 10) Let a cursor effect finish on an unfocused surface
+
+- Commit: `0db9f40ea` (fix(renderer): let a cursor effect finish on an unfocused surface)
+- Files: `src/renderer/Thread.zig`, `src/renderer/generic.zig`
+- With `custom-shader-animation = true`, only the focused surface animates.
+  A cursor shader fades on the frame clock, so an unfocused surface whose
+  cursor moved kept the first frame of the effect, a full trail, until its
+  next output. A TUI such as Claude Code moves the cursor when it redraws
+  its status line, so the trail stayed in background panes.
+- The renderer keeps a `ShaderSettle` deadline, `shader_settle_ms` (500 ms)
+  after the cursor moves on an unfocused surface or the surface loses focus.
+  The longest bundled cursor effect is 0.35 s. Until the deadline,
+  `animationWake` asks for frames, so `drawFrame` redraws instead of
+  presenting the last target.
+- The thread runs its draw timer only for that deadline, every
+  `UNFOCUSED_RENDER_INTERVAL_MS`, the pace of the other unfocused frames.
+  After each draw, `noteShaderFrame` starts the timer when the renderer is
+  settling.
+- Focused surfaces are unchanged. They animate on the display link. Upstream
+  `aee7bf3475` replaced the renderer's `hasAnimations` with `animationWake`,
+  so the fork's `syncDrawTimer` check for `hasAnimations` was always false
+  and never started the timer. `wantsDrawTimer` replaces that check and keeps
+  the timer off for focused surfaces.
+- Known limit: the fork thread does not arm `animationWake`, so Kitty
+  graphics animation does not get its own timer. This change does not
+  address it.
+- Merge note: if upstream changes `Thread.zig` timers again, keep
+  `wantsDrawTimer` and `noteShaderFrame`, or move them onto the upstream
+  animation timer. Keep the `shaderSettling()` term in `animationWake`.
+- Upstreamable: maybe.
+
 ## ghostty-org sync
 
 manaflow-ai stopped full syncs after 2026-07-22. The fork keeps the cmux
