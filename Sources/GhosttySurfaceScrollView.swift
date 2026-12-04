@@ -323,6 +323,11 @@ final class GhosttySurfaceScrollView: NSView {
 	    private var isLiveScrolling = false
     private var lastSentRow: Int?
     private var isActive = true
+    /// A focus request made before the view had a window or a usable frame.
+    /// A split slides its new pane open from zero width, so `ensureFocus`
+    /// runs before the pane can take first responder; it runs again once the
+    /// view is in a window, sized and visible.
+    private var focusAwaitingGeometry: (tabId: UUID, surfaceId: UUID)?
     private var activeDropZone: DropZone?
     private var pendingDropZone: DropZone?
     private var dropZoneOverlayAnimationGeneration: UInt64 = 0
@@ -651,6 +656,7 @@ final class GhosttySurfaceScrollView: NSView {
     override func layout() {
         super.layout()
         synchronizeGeometryAndContent()
+        resumeFocusAwaitingGeometry()
     }
 
     /// Reconcile AppKit geometry with ghostty surface geometry synchronously.
@@ -823,6 +829,7 @@ final class GhosttySurfaceScrollView: NSView {
             }
         })
         if window.isKeyWindow { applyFirstResponderIfNeeded(isTransition: false) }
+        resumeFocusAwaitingGeometry()
     }
 
     func attachSurface(_ terminalSurface: TerminalSurface) {
@@ -991,6 +998,7 @@ final class GhosttySurfaceScrollView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         syncCardRing()
+        resumeFocusAwaitingGeometry()
     }
 
     override func viewDidMoveToSuperview() {
@@ -1613,6 +1621,11 @@ final class GhosttySurfaceScrollView: NSView {
         dismissPasteShelfOverlay()
     }
 
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        resumeFocusAwaitingGeometry()
+    }
+
     private func togglePasteShelfOverlay() {
         if pasteShelfContainerView != nil {
             dismissPasteShelfOverlay()
@@ -2061,6 +2074,7 @@ final class GhosttySurfaceScrollView: NSView {
             )
         }
 #endif
+        if !active { focusAwaitingGeometry = nil }
         if active {
             applyFirstResponderIfNeeded(isTransition: !wasActive)
         } else if let window,
@@ -2233,7 +2247,10 @@ final class GhosttySurfaceScrollView: NSView {
             if let window { window.makeFirstResponder(imeTextView) }
             return
         }
-        guard let window else { return }
+        guard let window else {
+            focusAwaitingGeometry = (tabId, surfaceId)
+            return
+        }
         guard surfaceView.isVisibleInUI else {
             retry()
             return
@@ -2246,9 +2263,10 @@ final class GhosttySurfaceScrollView: NSView {
                 "frame=\(String(format: "%.1fx%.1f", bounds.width, bounds.height)) attempts=\(attemptsRemaining)"
             )
 #endif
-            retry()
+            focusAwaitingGeometry = (tabId, surfaceId)
             return
         }
+        focusAwaitingGeometry = nil
 
         guard let delegate = AppDelegate.shared,
               let tabManager = delegate.tabManagerFor(tabId: tabId) ?? delegate.tabManager,
@@ -2292,6 +2310,24 @@ final class GhosttySurfaceScrollView: NSView {
 
         if !isSurfaceViewFirstResponder() {
             retry()
+        }
+    }
+
+    /// Runs on the next main-loop turn: layout and frame changes must not move
+    /// first responder from inside the pass that reported them.
+    private func resumeFocusAwaitingGeometry() {
+        guard focusAwaitingGeometry != nil, window != nil,
+              bounds.width > 1, bounds.height > 1,
+              !isHiddenOrHasHiddenAncestor else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let request = self.focusAwaitingGeometry else { return }
+#if DEBUG
+            dlog(
+                "focus.ensure.resume surface=\(self.surfaceView.terminalSurface?.id.uuidString.prefix(5) ?? "nil") " +
+                "frame=\(String(format: "%.1fx%.1f", self.bounds.width, self.bounds.height))"
+            )
+#endif
+            self.ensureFocus(for: request.tabId, surfaceId: request.surfaceId)
         }
     }
 
