@@ -191,6 +191,7 @@ SOFTWARE.
 - **Copyright:** Copyright (c) 2026 Sahaj Bhatt
 - **Source:** https://github.com/sahaj-b/cursor-shaders
 - **Files:** Resources/cursor-shaders/cursor_warp.glsl, cursor_sweep.glsl, cursor_tail.glsl, ripple_cursor.glsl, ripple_rectangle_cursor.glsl, sonic_boom_cursor.glsl, rectangle_boom_cursor.glsl
+- **Modifications:** cursor_sweep.glsl and cursor_tail.glsl draw the trail only while the animation runs (`progress < 1.0`).
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

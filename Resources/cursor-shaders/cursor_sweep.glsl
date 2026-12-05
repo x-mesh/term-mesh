@@ -164,7 +164,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 	
      float minDist = currentCursor.w * 1.5;
      float progress = clamp((iTime - iTimeCursorChange) / DURATION, 0.0, 1.0);
-     if (lineLength > minDist) {
+     if (lineLength > minDist && progress < 1.0) {
          // --- Animation Logic ---
          float shrinkFactor = ease(progress);
 

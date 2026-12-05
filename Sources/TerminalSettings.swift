@@ -278,8 +278,10 @@ enum TerminalSettingsOverride {
 }
 
 /// A cursor animation drawn by a bundled Ghostty custom shader.
-/// The cases from `warp` on are sahaj-b/cursor-shaders, bundled unmodified
-/// (MIT, see THIRD_PARTY_LICENSES.md).
+/// The cases from `warp` on are sahaj-b/cursor-shaders (MIT, see
+/// THIRD_PARTY_LICENSES.md). Sweep and tail are changed to stop drawing once
+/// their animation ends: upstream they keep a 1px halo around the cursor that
+/// a cell's edge clips on the last row.
 enum CursorEffect: String, CaseIterable {
     case trail
     case pulse
