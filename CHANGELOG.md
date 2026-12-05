@@ -4,6 +4,15 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.311.0] - 2026-12-05
+
+### Fixed
+
+- Attaching to a named workspace on a peer daemon no longer fails with "Attach Failed: surface not found" after the workspace sat unattended for a minute. The daemon now keeps the last pane of a workspace, including when several abandoned panes are reclaimed at once.
+- A remote pane whose host daemon restarted now notices it. The pane reattaches to the restarted shell from the start, or ends at once with a "restarted — the shell ended" banner when that shell is gone, instead of retrying.
+- Reconnect reattaches a remote pane only to its own surface. Before, it could attach to a different shell that had the same title.
+- The sweep and tail cursor effects no longer leave a hollow box around the cursor after the animation ends, and the prompt line on the last row is no longer clipped.
+
 ## [0.310.0] - 2026-12-04
 
 ### Fixed
