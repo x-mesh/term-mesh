@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from peer_client import PeerClient, pb
 from termmesh import termmesh, termmeshError
-from test_remote_project_restart_reattach import _assert_session_owner_route
+from test_remote_project_restart_reattach import _assert_session_owner_route, _connect, _wait
 
 
 HOST_ENV = "TERMMESH_E2E_REMOTE_LEADER_HOST"
@@ -146,10 +146,7 @@ def main() -> int:
     manifest_created = False
     try:
         with termmesh() as app:
-            row = next((item for item in app.peer_host_list()
-                        if item.get("id") == host), None)
-            if row is None or row.get("state") != "connected":
-                raise termmeshError(f"staged GUI peer is not connected: {row!r}")
+            row = _connect(app, host)
             route = _assert_session_owner_route(row)
             gui_socket = str(route["serving_socket"])
             owner_socket = str(route["session_owner_socket"])
@@ -168,10 +165,7 @@ def main() -> int:
                              capabilities=interest)
             owner_client = PeerClient(
                 str(owner_local), display_name="ports-project-owner-proof",
-                capabilities=[
-                    "project.presentation.v1", "surface.ensure.v1",
-                    "surface.terminate.v1", "surface.foreground.v1",
-                ],
+                capabilities=interest,
             )
             clients.extend((gui, owner_client))
             gui.connect(timeout_s=5)
@@ -217,10 +211,11 @@ def main() -> int:
             _upsert_project(owner_client, project)
             manifest_created = True
 
-            presentations = app.debug_project_remote_presentations(host)
-            exact = [item for item in presentations
-                     if item.get("project_id") == project_id]
-            if len(exact) != 1 or exact[0].get("leader_surface_id") != str(uuid.UUID(bytes=surface_id)):
+            exact = _wait(lambda: [
+                item for item in app.debug_project_remote_presentations(host)
+                if item.get("project_id") == project_id
+            ] or None, timeout_s=10)
+            if not exact or len(exact) != 1 or exact[0].get("leader_surface_id") != str(uuid.UUID(bytes=surface_id)):
                 raise termmeshError(
                     "GUI did not route the exact daemon Project presentation: "
                     f"expected={project_id!r}/{str(uuid.UUID(bytes=surface_id))!r} "
