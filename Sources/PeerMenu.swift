@@ -2474,35 +2474,40 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     private var reconnectingPanelIds: Set<UUID> = []
 
     /// Which surface a terminal pane's reconnect banner should re-attach:
-    /// same id first, then same title. Agent surfaces are never candidates —
-    /// reconnect replaces a TERMINAL pane, and an agent surface attached
-    /// here would pick callback delivery only for `openRemotePane` to
-    /// refuse it, tearing the fresh session down behind a "Reconnect
-    /// Failed" alert. The realistic collision is the title fallback
-    /// matching an agent named like the dead terminal. Pure so the match
-    /// is testable without a live session.
+    /// the same id, or none. A title says nothing about which shell it is:
+    /// after a host restart every fresh shell is called `shell`, and a match
+    /// by title put the pane on one of them as if it were the one it lost.
+    /// Agent surfaces are never candidates — reconnect replaces a TERMINAL
+    /// pane, and an agent surface attached here would pick callback delivery
+    /// only for `openRemotePane` to refuse it, tearing the fresh session down
+    /// behind a "Reconnect Failed" alert. Pure so the match is testable
+    /// without a live session.
     static func reconnectSurfaceMatch(
         surfaces: [Termmesh_Peer_V1_SurfaceInfo],
         wanted: Termmesh_Peer_V1_SurfaceInfo
     ) -> Termmesh_Peer_V1_SurfaceInfo? {
-        let candidates = surfaces.filter {
-            !SessionHostPanes.isAgentSurfaceType($0.surfaceType)
+        surfaces.first {
+            $0.surfaceID == wanted.surfaceID && $0.attachable
+                && !SessionHostPanes.isAgentSurfaceType($0.surfaceType)
         }
-        return candidates.first { $0.surfaceID == wanted.surfaceID && $0.attachable }
-            ?? candidates.first { $0.title == wanted.title && $0.attachable }
     }
 
     /// Reconnect action for a remote pane's disconnect banner: re-lease
-    /// the host, find the original surface again (by id, then by title),
+    /// the host, find the original surface again by its id,
     /// attach a fresh session, and swap the dead pane IN PLACE — the new
     /// pane splits off the dead one (so it lands adjacent, not wherever
     /// focus happens to be) and only then is the dead pane closed. Any
     /// failure before that leaves the old pane and its banner (with
     /// Retry) untouched.
+    ///
+    /// `alertsWhenSurfaceGone` is false for the rebuild nobody asked for
+    /// after a host reconnect: several panes can lose their surfaces at
+    /// once, and each would stack its own sheet. Their banners stay.
     func reconnectRemotePane(
         oldSession: PeerPaneSession,
         panelId: UUID,
-        workspace: Workspace
+        workspace: Workspace,
+        alertsWhenSurfaceGone: Bool = true
     ) async {
         guard !reconnectingPanelIds.contains(panelId) else { return }
         reconnectingPanelIds.insert(panelId)
@@ -2539,6 +2544,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         let match = Self.reconnectSurfaceMatch(surfaces: surfaces, wanted: wanted)
         guard let match else {
             registry.release(lease)
+            guard alertsWhenSurfaceGone else { return }
             if PeerHostInstanceContinuity.compare(
                 remembered: attachedHostInstance, observed: hostInstance
             ) == .restarted {

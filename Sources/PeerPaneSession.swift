@@ -1336,8 +1336,8 @@ final class PeerPaneSession {
 
     /// What a host reconnect does for a pane that Disconnect Host preserved.
     /// A pane whose surface the host already refused stays on its banner: a
-    /// rebuild nobody watches would pick a surface by title, and several such
-    /// panes could land on one unrelated shell.
+    /// rebuild nobody watches would only find the surface gone again and
+    /// raise one alert per such pane.
     nonisolated static func hostReconnectReattach(
         retargeted: Bool,
         surfaceWasRejected: Bool

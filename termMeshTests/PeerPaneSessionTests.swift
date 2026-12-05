@@ -3879,30 +3879,30 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertEqual(match?.surfaceID, wanted.surfaceID)
     }
 
-    /// The realistic collision: the dead terminal's title also names an agent
-    /// surface. Reconnect replaces a TERMINAL pane — attaching the agent would
-    /// pick callback delivery only for `openRemotePane` to refuse it, tearing
-    /// the fresh session down behind a "Reconnect Failed" alert.
+    /// After a host restart every fresh shell is titled `shell`. A pane whose
+    /// shell is gone must report it gone, not take over another one.
     @MainActor
-    func testReconnectTitleFallbackSkipsAgentSurfaces() {
-        let wanted = surface(id: 1, title: "reviewer")
-        let agent = surface(id: 2, title: "reviewer", type: "agent")
-        let terminal = surface(id: 3, title: "reviewer")
-        let match = PeerClientCoordinator.reconnectSurfaceMatch(
-            surfaces: [agent, terminal], wanted: wanted
-        )
-        XCTAssertEqual(match?.surfaceID, terminal.surfaceID)
-    }
-
-    /// When the only candidates are agent surfaces the reconnect must say
-    /// "Surface Gone" rather than attach-and-refuse.
-    @MainActor
-    func testReconnectMatchReturnsNilWhenOnlyAgentSurfacesRemain() {
-        let wanted = surface(id: 1, title: "reviewer")
-        let agentSameTitle = surface(id: 2, title: "reviewer", type: "agent")
+    func testReconnectMatchDoesNotFallBackToASurfaceWithTheSameTitle() {
+        let wanted = surface(id: 1, title: "shell")
+        let freshShell = surface(id: 2, title: "shell")
         XCTAssertNil(
             PeerClientCoordinator.reconnectSurfaceMatch(
-                surfaces: [agentSameTitle], wanted: wanted
+                surfaces: [freshShell], wanted: wanted
+            )
+        )
+    }
+
+    /// Reconnect replaces a TERMINAL pane — attaching an agent would pick
+    /// callback delivery only for `openRemotePane` to refuse it, tearing the
+    /// fresh session down behind a "Reconnect Failed" alert. The reconnect
+    /// must say "Surface Gone" instead.
+    @MainActor
+    func testReconnectMatchSkipsAgentSurfaces() {
+        let wanted = surface(id: 1, title: "reviewer")
+        let agentSameID = surface(id: 1, title: "reviewer", type: "agent")
+        XCTAssertNil(
+            PeerClientCoordinator.reconnectSurfaceMatch(
+                surfaces: [agentSameID], wanted: wanted
             )
         )
     }

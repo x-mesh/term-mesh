@@ -3921,7 +3921,8 @@ final class Workspace: Identifiable {
             ) == .rebuild else { return }
             Task { @MainActor in
                 await PeerClientCoordinator.shared.reconnectRemotePane(
-                    oldSession: session, panelId: panel.id, workspace: self
+                    oldSession: session, panelId: panel.id, workspace: self,
+                    alertsWhenSurfaceGone: false
                 )
             }
         }
@@ -3976,9 +3977,8 @@ final class Workspace: Identifiable {
         }
         session.relaySession.onDisconnect = { [weak session] in
             if recoverRemoteLeader("Remote leader relay disconnected") { return }
-            // Rebuilding on its own would pick a surface by title with nobody
-            // watching, and several panes could land on one unrelated shell.
-            // The banner's Reconnect does the same search when someone asks.
+            // A pane the host refused stays on its banner; the banner's
+            // Reconnect searches for its surface again when someone asks.
             if session?.relaySession.hostRestartEndedSurface == true {
                 showBanner("\(hostLabel) restarted — the shell ended")
                 return
