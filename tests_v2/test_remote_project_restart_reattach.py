@@ -623,9 +623,10 @@ def _assert_session_owner_capability_route(
 
         gui_caps = set(gui.host_capabilities)
         owner_caps = set(owner.host_capabilities)
-        if not port_capabilities.issubset(gui_caps):
+        required_gui_ports = port_capabilities - {"ports.serve.v1"}
+        if not required_gui_ports.issubset(gui_caps):
             raise termmeshError(
-                f"GUI endpoint omitted Ports capabilities: expected={sorted(port_capabilities)!r} "
+                f"GUI endpoint omitted Ports capabilities: expected={sorted(required_gui_ports)!r} "
                 f"actual={sorted(gui_caps)!r}"
             )
         if port_capabilities.intersection(owner_caps):
