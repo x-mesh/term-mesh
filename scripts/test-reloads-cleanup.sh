@@ -20,8 +20,14 @@ ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check(){ if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (want '$3', got '$2')"; fi; }
 
+# HOME is sandboxed too: the staging daemon's peer state lives under
+# Application Support, and --cleanup removes it.
+SB_HOME="$SANDBOX/home"
+SB_SUPPORT="$SB_HOME/Library/Application Support/term-mesh"
+mkdir -p "$SB_SUPPORT"
+
 run_cleanup() {
-  TERMMESH_RELOAD_TMP_ROOT="$SANDBOX" bash "$SCRIPT" "$@" 2>&1
+  HOME="$SB_HOME" TERMMESH_RELOAD_TMP_ROOT="$SANDBOX" bash "$SCRIPT" "$@" 2>&1
 }
 
 echo "== syntax =="
@@ -32,9 +38,35 @@ DD="$SANDBOX/term-mesh-staging-testtag"
 mkdir -p "$DD/Build/Products/Release"
 echo x > "$DD/Build/Products/Release/marker"
 : > "$SANDBOX/term-mesh-staging-testtag.sock"
+mkdir -p "$SB_SUPPORT/term-meshd-testtag-state" "$SB_SUPPORT/term-meshd-othertag-state"
+: > "$SB_SUPPORT/term-meshd-testtag-state/peer-workspaces.json"
+: > "$SB_SUPPORT/term-meshd-othertag-state/peer-workspaces.json"
 OUT="$(run_cleanup --tag testtag --cleanup)"
 check "derived data removed" "$([[ -e "$DD" ]] && echo present || echo gone)" "gone"
 check "socket removed" "$([[ -e "$SANDBOX/term-mesh-staging-testtag.sock" ]] && echo present || echo gone)" "gone"
+check "peer state removed" "$([[ -e "$SB_SUPPORT/term-meshd-testtag-state" ]] && echo present || echo gone)" "gone"
+check "another tag's peer state kept" "$([[ -f "$SB_SUPPORT/term-meshd-othertag-state/peer-workspaces.json" ]] && echo present || echo gone)" "present"
+
+echo "== a symlinked peer state is unlinked, not followed =="
+mkdir -p "$SANDBOX/state-outside"; : > "$SANDBOX/state-outside/keep"
+ln -s "$SANDBOX/state-outside" "$SB_SUPPORT/term-meshd-linktag-state"
+run_cleanup --tag linktag --cleanup >/dev/null
+check "link target kept" "$([[ -e "$SANDBOX/state-outside/keep" ]] && echo present || echo gone)" "present"
+check "link removed" "$([[ -L "$SB_SUPPORT/term-meshd-linktag-state" ]] && echo present || echo gone)" "gone"
+
+echo "== staging daemon gets its own peer state directory =="
+probe_state() {
+  HOME="$SB_HOME" TERMMESH_RELOAD_TMP_ROOT="$SANDBOX" bash -c '
+    set -euo pipefail
+    APP_SUPPORT_DIR="'"$SB_SUPPORT"'"
+    '"$(sed -n '/^staging_peer_state_dir()/,/^}/p' "$SCRIPT")"'
+    staging_peer_state_dir "$1"
+  ' _ "$1"
+}
+check "tagged"       "$(probe_state leakrel)" "$SB_SUPPORT/term-meshd-leakrel-state"
+check "bare staging" "$(probe_state staging)" "$SB_SUPPORT/term-meshd-staging-state"
+grep -q 'LSEnvironment:TERMMESH_PEER_STATE_DIR' "$SCRIPT" && r=present || r=missing
+check "passed to the app through LSEnvironment" "$r" "present"
 case "$OUT" in *"reclaimed staging build testtag"*) ok "reports reclaim" ;; *) bad "reports reclaim: $OUT" ;; esac
 
 echo "== refuses a caller-owned --derived-data =="
