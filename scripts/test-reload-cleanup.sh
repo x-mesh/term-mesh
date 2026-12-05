@@ -35,6 +35,8 @@ seed_tag() {
   : > "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.log"
   : > "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.sock"
   : > "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock"
+  mkdir -p "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state"
+  : > "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state/peer-workspaces.json"
 }
 
 echo "safe_managed_tag_path"
@@ -66,8 +68,22 @@ echo "remove_tag_artifacts"
   check "removes the tag's cargo target" "$r" "no"
   [[ -e "$HOME/Library/Application Support/term-mesh/term-meshd-dev-alpha.sock" ]] && r=yes || r=no
   check "removes the tag's daemon socket" "$r" "no"
+  [[ -e "$HOME/Library/Application Support/term-mesh/term-meshd-dev-alpha-state" ]] && r=yes || r=no
+  check "removes the tag's peer state directory" "$r" "no"
   [[ -d "${TAG_TMP_ROOT}/term-mesh-beta" && -d "${CARGO_TARGET_ROOT}/beta" ]] && r=yes || r=no
   check "leaves another tag untouched" "$r" "yes"
+  [[ -f "$HOME/Library/Application Support/term-mesh/term-meshd-dev-beta-state/peer-workspaces.json" ]] && r=yes || r=no
+  check "leaves another tag's peer state untouched" "$r" "yes"
+
+  # A tag's peer state directory sits under Application Support, so a link
+  # planted there must not lead the removal into another directory.
+  mkdir -p "$SB/state-outside"; : > "$SB/state-outside/keep"
+  seed_tag stlinked
+  rm -rf "$HOME/Library/Application Support/term-mesh/term-meshd-dev-stlinked-state"
+  ln -s "$SB/state-outside" "$HOME/Library/Application Support/term-mesh/term-meshd-dev-stlinked-state"
+  remove_tag_artifacts stlinked
+  [[ -e "$SB/state-outside/keep" ]] && r=yes || r=no
+  check "does not follow a symlinked peer state directory" "$r" "yes"
 
   # The cargo target lives under a different root than the guarded path, so it
   # gets its own component check rather than inheriting the first one.
@@ -321,6 +337,17 @@ echo "cleanup_failed_build"
   check "a finished run keeps status 0" "$rc" "0"
   [[ -d "${TAG_TMP_ROOT}/term-mesh-finished" ]] && r=yes || r=no
   check "a finished run keeps its build" "$r" "yes"
+  exit $FAIL
+) || FAIL=$((FAIL + $?))
+
+echo "tag_peer_state_dir"
+(
+  sandbox
+  check "names a per-tag directory beside the tag's daemon socket" "$(tag_peer_state_dir alpha)" \
+    "$HOME/Library/Application Support/term-mesh/term-meshd-dev-alpha-state"
+  mkdir -p "$(tag_peer_state_dir onlystate)"
+  tag_artifacts_exist onlystate && r=yes || r=no
+  check "a leftover peer state directory counts as a tag artifact" "$r" "yes"
   exit $FAIL
 ) || FAIL=$((FAIL + $?))
 
