@@ -153,7 +153,11 @@ remove_tag_artifacts() {
   rm -f "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock"
   local peer_state
   peer_state="$(tag_peer_state_dir "$tag")"
-  [[ -L "$peer_state" ]] || rm -rf "$peer_state"
+  if [[ -L "$peer_state" ]]; then
+    rm -f "$peer_state"
+  else
+    rm -rf "$peer_state"
+  fi
   # `safe_managed_tag_path` already proved the tag is one path component, but
   # this root is a different one, so it is checked against this root too rather
   # than inherited.
@@ -171,7 +175,7 @@ tag_artifacts_exist() {
      || -e "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.sock" \
      || -e "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.log" \
      || -e "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock" \
-     || -e "$(tag_peer_state_dir "$tag")" ]] && return 0
+     || -e "$(tag_peer_state_dir "$tag")" || -L "$(tag_peer_state_dir "$tag")" ]] && return 0
   [[ -n "${CARGO_TARGET_ROOT:-}" && "$tag" =~ ^[a-z0-9][a-z0-9-]*$ \
      && -e "${CARGO_TARGET_ROOT}/${tag}" ]]
 }

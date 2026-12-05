@@ -84,6 +84,10 @@ echo "remove_tag_artifacts"
   remove_tag_artifacts stlinked
   [[ -e "$SB/state-outside/keep" ]] && r=yes || r=no
   check "does not follow a symlinked peer state directory" "$r" "yes"
+  [[ -L "$HOME/Library/Application Support/term-mesh/term-meshd-dev-stlinked-state" ]] && r=yes || r=no
+  check "removes the symlinked peer state directory's link itself" "$r" "no"
+  tag_artifacts_exist stlinked && r=yes || r=no
+  check "a cleaned tag with a linked peer state is no longer an artifact" "$r" "no"
 
   # The cargo target lives under a different root than the guarded path, so it
   # gets its own component check rather than inheriting the first one.
@@ -348,6 +352,9 @@ echo "tag_peer_state_dir"
   mkdir -p "$(tag_peer_state_dir onlystate)"
   tag_artifacts_exist onlystate && r=yes || r=no
   check "a leftover peer state directory counts as a tag artifact" "$r" "yes"
+  ln -s "$SB/nowhere" "$(tag_peer_state_dir danglingstate)"
+  tag_artifacts_exist danglingstate && r=yes || r=no
+  check "a dangling peer state link counts as a tag artifact" "$r" "yes"
   exit $FAIL
 ) || FAIL=$((FAIL + $?))
 
