@@ -107,6 +107,7 @@ mod tests {
                 cli_bin_dirs: vec![],
                 session_host_socket: String::new(),
                 project_owner_aliases: vec![],
+                host_instance_id: vec![],
             })),
         };
         let mut encoded = env.encode_to_vec();

@@ -3917,7 +3917,7 @@ final class Workspace: Identifiable {
                 .map { session.retarget(to: $0) } ?? false
             guard PeerPaneSession.hostReconnectReattach(
                 retargeted: retargeted,
-                surfaceWasRejected: session.relaySession.retargetedSurfaceWasRejected
+                surfaceWasRejected: session.relaySession.hostNoLongerOffersSurface
             ) == .rebuild else { return }
             Task { @MainActor in
                 await PeerClientCoordinator.shared.reconnectRemotePane(
@@ -3979,6 +3979,10 @@ final class Workspace: Identifiable {
             // Rebuilding on its own would pick a surface by title with nobody
             // watching, and several panes could land on one unrelated shell.
             // The banner's Reconnect does the same search when someone asks.
+            if session?.relaySession.hostRestartEndedSurface == true {
+                showBanner("\(hostLabel) restarted — the shell ended")
+                return
+            }
             if session?.relaySession.retargetedSurfaceWasRejected == true {
                 showBanner("\(hostLabel) no longer offers this surface")
                 return

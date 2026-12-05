@@ -154,6 +154,13 @@ message Hello {
   // project presentation; they do not grant leader-command routing or any
   // other peer_id-scoped authority. Bounded to 8 entries by both peers.
   repeated bytes project_owner_aliases = 8;
+  // Opaque random bytes (16 from current hosts) fixed for the lifetime of the
+  // process that owns this host's PTYs, and new each time it starts. A client
+  // compares the value across reconnects: a change means every shell it was
+  // attached to ended, even when a surface with the same id exists again.
+  // Empty from a host that predates the field: treat that as unknown and keep
+  // the old behavior. Carries no identity or authority.
+  bytes host_instance_id = 9;
 }
 
 message AuthChallenge {

@@ -2651,6 +2651,7 @@ actor PeerServerSession {
                 // how a client reaches one without being told it may reattach
                 // later and then finding nothing there.
                 h.sessionHostSocket = self.config.resolveSessionHostSocket()
+                h.hostInstanceID = peerHostInstanceID
                 env.hello = h
             }
             try await sendEnvelope { env in
@@ -3702,6 +3703,10 @@ actor PeerServerSession {
 private func majorPart(of semver: String) -> Substring {
     semver.split(separator: ".").first ?? Substring(semver)
 }
+
+/// `Hello.host_instance_id` for every server in this process. A GUI host's
+/// surfaces live in the app process itself, so they all end together.
+let peerHostInstanceID = randomPeerBytes(count: 16)
 
 private func randomPeerBytes(count: Int) -> Data {
     #if canImport(Darwin)

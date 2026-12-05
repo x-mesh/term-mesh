@@ -627,7 +627,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // A pane whose surface the host refused stays on its banner and will
         // not reattach (`PeerPaneSession.hostReconnectReattach`); counting it
         // would promise a reattach that never happens.
-        return sessions.filter { !$0.relaySession.retargetedSurfaceWasRejected }.count
+        return sessions.filter { !$0.relaySession.hostNoLongerOffersSurface }.count
     }
 
     /// A pane preserved by a deliberate disconnect is reattached when its host
@@ -2510,10 +2510,11 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         let spec = oldSession.originSpec
         let wanted = oldSession.originSurface
-        // A surface refused right after a retarget proves the transport is
-        // up — it answered. Refreshing would restart a tunnel that sibling
-        // panes have just moved onto.
-        if !oldSession.relaySession.retargetedSurfaceWasRejected {
+        let attachedHostInstance = oldSession.relaySession.hostInstanceID
+        // A surface refused after a retarget or a host restart proves the
+        // transport is up — it answered. Refreshing would restart a tunnel
+        // that sibling panes have just moved onto.
+        if !oldSession.relaySession.hostNoLongerOffersSurface {
             await oldSession.refreshHostTransportForReconnect()
         }
         oldSession.teardown()
@@ -2527,8 +2528,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             return
         }
         let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
+        let hostInstance: Data
         do {
-            surfaces = try await PeerPaneSession.listSurfaces(on: lease)
+            (surfaces, hostInstance) = try await PeerPaneSession.listSurfacesAndHostInstance(on: lease)
         } catch {
             registry.release(lease)
             self.showAlert(title: LanguageSettings.localized("Reconnect Failed"), body: String(describing: error))
@@ -2537,10 +2539,21 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         let match = Self.reconnectSurfaceMatch(surfaces: surfaces, wanted: wanted)
         guard let match else {
             registry.release(lease)
-            self.showAlert(
-                title: LanguageSettings.localized("Surface Gone"),
-                body: LanguageSettings.localized("The remote surface no longer exists on the host.")
-            )
+            if PeerHostInstanceContinuity.compare(
+                remembered: attachedHostInstance, observed: hostInstance
+            ) == .restarted {
+                self.showAlert(
+                    title: LanguageSettings.localized("Host Restarted"),
+                    body: LanguageSettings.localized(
+                        "The host restarted, and the shell this pane was attached to has ended."
+                    )
+                )
+            } else {
+                self.showAlert(
+                    title: LanguageSettings.localized("Surface Gone"),
+                    body: LanguageSettings.localized("The remote surface no longer exists on the host.")
+                )
+            }
             return
         }
         let session: PeerPaneSession

@@ -100,6 +100,8 @@ struct PeerRelayConnection: Sendable {
     /// which advertises its term-meshd here instead. A path, not a promise:
     /// it is only advertised while something is listening on it.
     let sessionHostSockPath: String
+    /// `PeerSessionInfo.hostInstanceID`; empty from a host that predates it.
+    let hostInstanceID: Data
     let session: PeerSession
     let transport: UnixSocketTransport
     let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
@@ -2321,6 +2323,8 @@ final class PeerRelaySession {
         case refreshTransport
         /// The host refused this surface or attached a different one.
         case surfaceRejected
+        /// The host restarted and has no surface under this id any more.
+        case hostRestartedSurfaceGone
     }
 
     /// How host→viewer PtyData leaves this session.
@@ -2696,6 +2700,17 @@ final class PeerRelaySession {
     /// surface. The pane's banner names the cause, and its Reconnect skips
     /// the transport refresh: the refusal already proved the tunnel is up.
     private(set) var retargetedSurfaceWasRejected = false
+    /// Which life of the host's PTY owner this pane's shell belongs to
+    /// (`Hello.host_instance_id`). Empty when the host did not say.
+    private(set) var hostInstanceID: Data
+    /// The owned reconnect found a restarted host with no surface under this
+    /// pane's id: the shell ended with the old host process.
+    private(set) var hostRestartEndedSurface = false
+    /// The transport answered and the host refused this pane's surface:
+    /// another attempt or a fresh transport cannot bring it back.
+    var hostNoLongerOffersSurface: Bool {
+        retargetedSurfaceWasRejected || hostRestartEndedSurface
+    }
 
     func configureOwnedTransportRecovery(
         generation: UInt64,
@@ -3106,6 +3121,7 @@ final class PeerRelaySession {
             hostCapabilities: connection.hostCapabilities,
             hostCLIBinDirs: connection.hostCLIBinDirs,
             sessionHostSockPath: connection.sessionHostSockPath,
+            hostInstanceID: connection.hostInstanceID,
             session: connection.session,
             transport: connection.transport,
             surfaces: surfaces
@@ -3144,6 +3160,7 @@ final class PeerRelaySession {
             hostCapabilities: info.hostCapabilities,
             hostCLIBinDirs: info.hostCLIBinDirs,
             sessionHostSockPath: info.sessionHostSocketPath,
+            hostInstanceID: info.hostInstanceID,
             session: session,
             transport: transport,
             surfaces: []
@@ -3210,6 +3227,7 @@ final class PeerRelaySession {
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
+            hostInstanceID: connection.hostInstanceID,
             ptyDelivery: ptyDelivery
         )
     }
@@ -3416,6 +3434,7 @@ final class PeerRelaySession {
         attachInitialSeq: UInt64,
         hostSupportsReplayRing: Bool,
         hostResyncsOnOverflow: Bool = false,
+        hostInstanceID: Data = Data(),
         ptyDelivery: PtyDelivery = .relaySocket
     ) {
         self.hostSockPath = hostSockPath
@@ -3435,6 +3454,7 @@ final class PeerRelaySession {
         self.hostSupportsReplayRing = hostSupportsReplayRing
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
+        self.hostInstanceID = hostInstanceID
         self.ptyDelivery = ptyDelivery
         switch ptyDelivery {
         case .relaySocket:
@@ -4714,6 +4734,21 @@ final class PeerRelaySession {
             await newConnection.cancel()
             return
         }
+        // A different host process answered: the session this heal would
+        // resume is gone with the old one. Leave the pane to the owned
+        // reconnect, which handles a restart, the same way a failed connect
+        // does.
+        guard PeerHostInstanceContinuity.compare(
+            remembered: hostInstanceID, observed: newConnection.hostInstanceID
+        ) != .restarted else {
+            await newConnection.cancel()
+            if let capture = resumeTransitionGate.activeGapCapture(
+                generation: oldGeneration
+            ) {
+                await abortResumeTransition(capture)
+            }
+            return
+        }
 
         // Take an exact hand-off boundary after the connection round trip.
         // From here until commit/abort, the old pump advances sequence
@@ -4983,6 +5018,15 @@ final class PeerRelaySession {
                 )
                 return true
             }
+            if case .hostRestartedSurfaceGone = result {
+                // Retrying cannot bring back a shell that ended with the old
+                // host process; end now so the banner says so at once.
+                hostRestartEndedSurface = true
+                RemoteWorkLog.warningOffMain(
+                    "Peer reconnect ended host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12)) — the host restarted and this surface is gone"
+                )
+                break
+            }
             if case .surfaceRejected = result, firstAttachAfterRetargetPending {
                 // Across a replaced transport a refusal usually means the host
                 // restarted and the surface is gone. Retrying the same id would
@@ -5180,7 +5224,15 @@ final class PeerRelaySession {
         // attach only its newest 64 KiB, so only a surface that produced
         // more than that while this pane saw none of it loses older bytes;
         // telling the two apart needs a wire field, not a client rewrite.
-        let resumeFromSeq = hostSupportsReplayRing
+        //
+        // A restarted host may still offer this id (a declared or ensured
+        // surface is named, not random), but its seqs count a new process's
+        // output. Resuming from an old position there is meaningless, so the
+        // pane takes the new shell from its start.
+        let hostRestarted = PeerHostInstanceContinuity.compare(
+            remembered: hostInstanceID, observed: connection.hostInstanceID
+        ) == .restarted
+        let resumeFromSeq = hostSupportsReplayRing && !hostRestarted
             ? (attachInitialSeq &+ (resumeTransitionGate.activeGapCapture()?.resumeWireSeq
                                         ?? resumeTransitionGate.currentWireSeq()))
             : 0
@@ -5197,7 +5249,7 @@ final class PeerRelaySession {
             #endif
             await connection.cancel()
             if case PeerSessionError.attachRejected = error {
-                return .surfaceRejected
+                return hostRestarted ? .hostRestartedSurfaceGone : .surfaceRejected
             }
             return .refreshTransport
         }
@@ -5207,7 +5259,7 @@ final class PeerRelaySession {
         }
         guard outcome.surfaceID == surfaceID else {
             await connection.cancel()
-            return .surfaceRejected
+            return hostRestarted ? .hostRestartedSurfaceGone : .surfaceRejected
         }
 
         guard let newGeneration = resumeTransitionGate.replaceSession(
@@ -5242,12 +5294,15 @@ final class PeerRelaySession {
         transport = connection.transport
         attachInitialSeq = outcome.initialByteSeq
         hostSupportsReplayRing = connection.hostCapabilities.has(PeerCapability.replayRingV1)
+        hostInstanceID = connection.hostInstanceID
         await resizeCoalescer?.adopt(session: connection.session)
         await startHeartbeatMonitoring(session: connection.session, transport: connection.transport)
         // Same restart contract as `performResumeHeal`: the pump adopts the
         // replacement session only after `reconnectOwnedSession` returns,
-        // so this hook always fires before the first restarted byte.
-        if outcome.initialByteSeq != resumeFromSeq {
+        // so this hook always fires before the first restarted byte. A new
+        // host process can start its seqs where the request did (both 0), so
+        // the position match alone does not prove the stream continued.
+        if hostRestarted || outcome.initialByteSeq != resumeFromSeq {
             onPtyDeliveryRestart?()
         }
         #if DEBUG

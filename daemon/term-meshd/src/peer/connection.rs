@@ -490,7 +490,11 @@ async fn reader_loop(
 
                 send(
                     &outgoing_tx,
-                    host_hello(&seq_counter, host.team_manager().is_some()),
+                    host_hello(
+                        &seq_counter,
+                        host.team_manager().is_some(),
+                        host.pty.instance_id(),
+                    ),
                 )
                 .await?;
                 let challenge = Envelope {
@@ -2819,7 +2823,7 @@ async fn run_headless_team_call(
     }
 }
 
-fn host_hello(seq_counter: &AtomicU64, has_teams: bool) -> Envelope {
+fn host_hello(seq_counter: &AtomicU64, has_teams: bool, host_instance_id: &[u8]) -> Envelope {
     let display = std::env::var(HOST_DISPLAY_NAME_ENV)
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "term-mesh-host".into());
@@ -2848,6 +2852,7 @@ fn host_hello(seq_counter: &AtomicU64, has_teams: bool) -> Envelope {
             // guessing a path from a socket layout it does not control.
             session_host_socket: std::env::var("TERMMESH_PEER_SOCKET").unwrap_or_default(),
             project_owner_aliases: vec![],
+            host_instance_id: host_instance_id.to_vec(),
         })),
     }
 }
@@ -4830,7 +4835,7 @@ mod team_leader_capability_tests {
 
     #[test]
     fn no_team_host_still_advertises_reverse_remote_leader_route() {
-        let hello = host_hello(&AtomicU64::new(0), false);
+        let hello = host_hello(&AtomicU64::new(0), false, &[]);
         let Some(Payload::Hello(hello)) = hello.payload else {
             panic!("host hello must contain Hello payload");
         };
@@ -4851,7 +4856,7 @@ mod team_leader_capability_tests {
 
     #[test]
     fn host_hello_advertises_its_authenticated_cli_bin_directory() {
-        let envelope = host_hello(&AtomicU64::new(0), false);
+        let envelope = host_hello(&AtomicU64::new(0), false, &[]);
         let Some(Payload::Hello(hello)) = envelope.payload else {
             panic!("host hello must contain Hello payload");
         };
@@ -4867,6 +4872,27 @@ mod team_leader_capability_tests {
             .cli_bin_dirs
             .iter()
             .all(|path| !path.is_empty() && Path::new(path).is_absolute()));
+    }
+
+    #[test]
+    fn host_hello_carries_the_pty_owner_instance_id() {
+        let manager = crate::peer::surface::PtyManager::new();
+        let ids: Vec<Vec<u8>> = (0..2)
+            .map(|_| {
+                let envelope = host_hello(&AtomicU64::new(0), false, manager.instance_id());
+                let Some(Payload::Hello(hello)) = envelope.payload else {
+                    panic!("host hello must contain Hello payload");
+                };
+                hello.host_instance_id
+            })
+            .collect();
+        assert_eq!(ids[0].len(), 16);
+        assert_eq!(ids[0], ids[1], "one PTY owner answers every Hello alike");
+        assert_ne!(
+            ids[0],
+            crate::peer::surface::PtyManager::new().instance_id(),
+            "a restarted owner must not repeat the id its shells were known by"
+        );
     }
 }
 
@@ -5535,6 +5561,7 @@ mod agent_surface_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases,
+                    host_instance_id: vec![],
                 })),
             },
         )

@@ -1007,6 +1007,14 @@ public nonisolated struct Termmesh_Peer_V1_Hello: Sendable {
   /// other peer_id-scoped authority. Bounded to 8 entries by both peers.
   public var projectOwnerAliases: [Data] = []
 
+  /// Opaque random bytes (16 from current hosts) fixed for the lifetime of the
+  /// process that owns this host's PTYs, and new each time it starts. A client
+  /// compares the value across reconnects: a change means every shell it was
+  /// attached to ended, even when a surface with the same id exists again.
+  /// Empty from a host that predates the field: treat that as unknown and keep
+  /// the old behavior. Carries no identity or authority.
+  public var hostInstanceID: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4167,7 +4175,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Termmesh_Peer_V1_Hello: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Hello"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}protocol_version\0\u{3}peer_id\0\u{3}display_name\0\u{1}capabilities\0\u{3}app_version\0\u{3}cli_bin_dirs\0\u{3}session_host_socket\0\u{3}project_owner_aliases\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}protocol_version\0\u{3}peer_id\0\u{3}display_name\0\u{1}capabilities\0\u{3}app_version\0\u{3}cli_bin_dirs\0\u{3}session_host_socket\0\u{3}project_owner_aliases\0\u{3}host_instance_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4183,6 +4191,7 @@ nonisolated extension Termmesh_Peer_V1_Hello: SwiftProtobuf.Message, SwiftProtob
       case 6: try { try decoder.decodeRepeatedStringField(value: &self.cliBinDirs) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.sessionHostSocket) }()
       case 8: try { try decoder.decodeRepeatedBytesField(value: &self.projectOwnerAliases) }()
+      case 9: try { try decoder.decodeSingularBytesField(value: &self.hostInstanceID) }()
       default: break
       }
     }
@@ -4213,6 +4222,9 @@ nonisolated extension Termmesh_Peer_V1_Hello: SwiftProtobuf.Message, SwiftProtob
     if !self.projectOwnerAliases.isEmpty {
       try visitor.visitRepeatedBytesField(value: self.projectOwnerAliases, fieldNumber: 8)
     }
+    if !self.hostInstanceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.hostInstanceID, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4225,6 +4237,7 @@ nonisolated extension Termmesh_Peer_V1_Hello: SwiftProtobuf.Message, SwiftProtob
     if lhs.cliBinDirs != rhs.cliBinDirs {return false}
     if lhs.sessionHostSocket != rhs.sessionHostSocket {return false}
     if lhs.projectOwnerAliases != rhs.projectOwnerAliases {return false}
+    if lhs.hostInstanceID != rhs.hostInstanceID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

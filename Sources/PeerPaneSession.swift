@@ -945,13 +945,20 @@ final class PeerPaneSession {
     static func listSurfaces(
         on lease: PeerPaneHostLease
     ) async throws -> [Termmesh_Peer_V1_SurfaceInfo] {
+        try await listSurfacesAndHostInstance(on: lease).surfaces
+    }
+
+    /// `listSurfaces`, plus which life of the host's PTY owner answered.
+    static func listSurfacesAndHostInstance(
+        on lease: PeerPaneHostLease
+    ) async throws -> (surfaces: [Termmesh_Peer_V1_SurfaceInfo], hostInstanceID: Data) {
         let conn = try await PeerRelaySession.connectAndList(hostSockPath: lease.hostSockPath)
         if lease.hostDisplayName.isEmpty {
             lease.hostDisplayName = conn.hostDisplayName
         }
         let surfaces = conn.surfaces
         await conn.cancel()
-        return surfaces
+        return (surfaces, conn.hostInstanceID)
     }
 
     /// Read the daemon's live surface roster and its project manifests on one
