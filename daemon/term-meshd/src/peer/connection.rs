@@ -1227,6 +1227,11 @@ async fn reader_loop(
                     .with_open_surface_admission(|| manager.get_or_respawn(&req.surface_id))
                     .flatten()
                 else {
+                    tracing::warn!(
+                        connection_id,
+                        surface = %hex::encode(&req.surface_id[..req.surface_id.len().min(4)]),
+                        "attach refused: surface not found"
+                    );
                     let reply = Envelope {
                         seq: next_seq(&seq_counter),
                         correlation_id: env.seq,
@@ -2131,35 +2136,44 @@ fn abandoned_surface_grace() -> std::time::Duration {
 /// someone whose network hiccuped. The count is checked again at the end of
 /// it, so a reconnect inside the grace cancels the whole thing.
 pub(crate) fn reap_if_abandoned(host: &Arc<PeerHost>, surface_id: &[u8]) {
-    if host.pty.attacher_count(surface_id) > 0 {
-        return;
-    }
-    if !host.pty.is_temporary(surface_id) {
-        return;
-    }
-    // A published project manifest refers to this surface for as long as it
-    // exists, which is the whole point of project.presentation.v1: the Mac
-    // that created the project is disposable, and the next viewer must find
-    // the same live panes. Reclaiming one because its publisher went away
-    // would delete the project out from under everyone else.
-    if host.presentation_references_surface(surface_id) {
+    reap_if_abandoned_after(host, surface_id, abandoned_surface_grace());
+}
+
+fn reap_is_blocked(host: &PeerHost, surface_id: &[u8]) -> bool {
+    host.pty.attacher_count(surface_id) > 0
+        || !host.pty.is_temporary(surface_id)
+        // A published project manifest refers to this surface for as long as it
+        // exists, which is the whole point of project.presentation.v1: the Mac
+        // that created the project is disposable, and the next viewer must find
+        // the same live panes. Reclaiming one because its publisher went away
+        // would delete the project out from under everyone else.
+        || host.presentation_references_surface(surface_id)
+        // The ephemeral watcher cannot take a workspace's last pane out of its
+        // tree, so reaping it would leave a leaf naming a surface that no
+        // longer exists and has no spec to respawn from: every later attach to
+        // that workspace answers "surface not found". The workspace still
+        // needs a shell, and this is it.
+        || host.surface_is_last_pane(surface_id)
+}
+
+pub(crate) fn reap_if_abandoned_after(
+    host: &Arc<PeerHost>,
+    surface_id: &[u8],
+    grace: std::time::Duration,
+) {
+    if reap_is_blocked(host, surface_id) {
         return;
     }
     let host = Arc::downgrade(host);
     let sid = surface_id.to_vec();
-    let grace = abandoned_surface_grace();
     tokio::spawn(async move {
         tokio::time::sleep(grace).await;
         let Some(host) = host.upgrade() else { return };
-        if host.pty.attacher_count(&sid) > 0 {
-            return;
-        }
-        if !host.pty.is_temporary(&sid) {
-            return;
-        }
-        // Re-checked with the count: a manifest published during the grace
-        // claims the surface just as much as one published before it.
-        if host.presentation_references_surface(&sid) {
+        let _reaping = host.reap_lock.lock().unwrap();
+        // Re-checked after the wait: a reconnect, a manifest, or a sibling pane
+        // closing during the grace changes the answer. Under the lock through
+        // the removal, so a sibling's reap sees this one's result.
+        if reap_is_blocked(&host, &sid) {
             return;
         }
         tracing::info!(

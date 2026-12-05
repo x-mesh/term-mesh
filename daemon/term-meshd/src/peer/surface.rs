@@ -4004,6 +4004,14 @@ impl PtyManager {
             .and_then(|map| map.get(surface_id).copied())
     }
 
+    /// Whether the manager still holds `surface_id`; false once `remove` ran.
+    pub fn contains(&self, surface_id: &[u8]) -> bool {
+        self.surfaces
+            .read()
+            .map(|surfaces| surfaces.contains_key(surface_id))
+            .unwrap_or(false)
+    }
+
     pub fn is_temporary(&self, surface_id: &[u8]) -> bool {
         self.lifetime(surface_id) == Some(SurfaceLifetime::Temporary)
     }
