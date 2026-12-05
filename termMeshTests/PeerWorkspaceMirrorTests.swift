@@ -374,6 +374,65 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         XCTAssertTrue(PeerWorkspaceMirrorController.activationNeedsRequest(selected: a, hostActive: x, pending: a))
     }
 
+    // MARK: - Focus after a split this viewer requested
+
+    func test_splitAddedSurface_findsNewSiblingOfSource() {
+        let layout = split("horizontal", 0.5, id: 9, leaf(1), leaf(2))
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1])], in: layout),
+            Data([2])
+        )
+    }
+
+    func test_splitAddedSurface_findsNewPaneInsertedBeforeSource() {
+        let layout = split("vertical", 0.5, id: 9, leaf(2), leaf(1))
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1])], in: layout),
+            Data([2])
+        )
+    }
+
+    func test_splitAddedSurface_findsNestedSplitOfSource() {
+        let layout = split("horizontal", 0.5, id: 9,
+                           leaf(3),
+                           split("vertical", 0.5, id: 8, leaf(1), leaf(4)))
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1]), Data([3])], in: layout),
+            Data([4])
+        )
+    }
+
+    func test_splitAddedSurface_matchesSourceHeldAsInactiveTab() {
+        let layout = split("horizontal", 0.5, id: 9, tabbedLeaf(active: 5, tabs: [1, 5]), leaf(2))
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1]), Data([5])], in: layout),
+            Data([2])
+        )
+    }
+
+    func test_splitAddedSurface_ignoresKnownSibling() {
+        let layout = split("horizontal", 0.5, id: 9, leaf(1), leaf(2))
+        XCTAssertNil(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1]), Data([2])], in: layout)
+        )
+    }
+
+    func test_splitAddedSurface_ignoresNewPaneAwayFromSource() {
+        // Another viewer split pane 3; this viewer's split of pane 1 has not arrived.
+        let layout = split("horizontal", 0.5, id: 9,
+                           leaf(1),
+                           split("vertical", 0.5, id: 8, leaf(3), leaf(4)))
+        XCTAssertNil(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1]), Data([3])], in: layout)
+        )
+    }
+
+    func test_splitAddedSurface_singlePaneHasNoAddition() {
+        XCTAssertNil(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [], in: leaf(1))
+        )
+    }
+
     func test_unsettledActivations_dropOnlyPanesWhoseActiveMoved() {
         let pending: [Data: Data] = [Data([1]): Data([2]), Data([3]): Data([4])]
         XCTAssertEqual(

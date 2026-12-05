@@ -1818,7 +1818,7 @@ final class Workspace: Identifiable {
         // the new pane). Gated at ENTRY, before any panel exists, so no
         // surface can leak on the forwarded path.
         if mirrorForwardsLocalActions {
-            peerMirror?.forwardSplit(panelId: panelId, orientation: orientation)
+            peerMirror?.forwardSplit(panelId: panelId, orientation: orientation, focus: focus)
             return nil
         }
         // Find the pane containing the source panel
