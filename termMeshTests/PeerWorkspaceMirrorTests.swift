@@ -482,6 +482,29 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         XCTAssertTrue(resolved.remaining.isEmpty)
     }
 
+    func test_resolveSplitFocus_olderUnmappedPaneDoesNotBlockNewerPane() {
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: [pendingSplit(1, known: [1], at: 100), pendingSplit(1, known: [1], at: 100.1)],
+            layout: split("horizontal", 0.5, id: 9, split("horizontal", 0.5, id: 8, leaf(1), leaf(3)), leaf(2)),
+            now: Date(timeIntervalSince1970: 101),
+            isMapped: { $0 != Data([2]) }
+        )
+        XCTAssertEqual(resolved.focus, Data([3]))
+        XCTAssertTrue(resolved.remaining.isEmpty)
+    }
+
+    func test_resolveSplitFocus_newerUnmappedPaneStaysPendingPastOlderClaim() {
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: [pendingSplit(1, known: [1], at: 100), pendingSplit(1, known: [1], at: 100.1)],
+            layout: split("horizontal", 0.5, id: 9, split("horizontal", 0.5, id: 8, leaf(1), leaf(3)), leaf(2)),
+            now: Date(timeIntervalSince1970: 101),
+            isMapped: { $0 != Data([3]) }
+        )
+        XCTAssertEqual(resolved.focus, Data([2]))
+        XCTAssertEqual(resolved.remaining.count, 1)
+        XCTAssertEqual(resolved.remaining.first?.known, [Data([1]), Data([2])])
+    }
+
     func test_resolveSplitFocus_unmappedPaneStaysPending() {
         let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
             pending: [pendingSplit(1, known: [1], at: 100)],

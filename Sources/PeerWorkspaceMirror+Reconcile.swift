@@ -555,9 +555,12 @@ extension PeerWorkspaceMirrorController {
     /// first. A request settles when the pane it added is in `layout` and
     /// mapped; that pane joins every other request's `known`, so two splits
     /// of one source sent before either push arrives each settle on their
-    /// own pane. The newest settled request wins focus. A request stays
-    /// while its pane is missing or unmapped (attach failed, a retry pass
-    /// will spawn it) and lapses after `splitFocusLifetime`.
+    /// own pane. A pane found but unmapped is still withheld from newer
+    /// requests in this pass, so it cannot hide the newer request's pane.
+    /// The newest settled request wins focus and drops the older requests
+    /// still pending, so their panes never take focus back from it. A
+    /// request stays while its pane is missing or unmapped (attach failed, a
+    /// retry pass will spawn it) and lapses after `splitFocusLifetime`.
     nonisolated static func resolveSplitFocus(
         pending: [PendingSplitFocus],
         layout: Termmesh_Peer_V1_WorkspaceLayout,
@@ -566,14 +569,17 @@ extension PeerWorkspaceMirrorController {
     ) -> (focus: Data?, remaining: [PendingSplitFocus]) {
         var focus: Data?
         var claimed = Set<Data>()
+        var found = Set<Data>()
         var remaining: [PendingSplitFocus] = []
         for request in pending where now.timeIntervalSince(request.requestedAt) < splitFocusLifetime {
-            if let added = splitAddedSurface(
-                   source: request.source, known: request.known.union(claimed), in: layout
-               ),
-               isMapped(added) {
+            let added = splitAddedSurface(
+                source: request.source, known: request.known.union(found), in: layout
+            )
+            if let added { found.insert(added) }
+            if let added, isMapped(added) {
                 claimed.insert(added)
                 focus = added
+                remaining.removeAll()
             } else {
                 remaining.append(request)
             }
