@@ -53,6 +53,15 @@ struct ClaudeTranscriptBackgroundTracker {
                   let prompt = attachment["prompt"] as? String,
                   let event = Self.notificationEvent(from: ["content": prompt]) else { return }
             applyNotification(event, now: now)
+        case "queue-operation":
+            // A notification is enqueued when the job ends and recorded again
+            // only once it is delivered. A session that exits or a job killed
+            // before delivery leaves this line as the only record of the end.
+            guard object["operation"] as? String == "enqueue",
+                  let content = object["content"] as? String,
+                  content.drop(while: \.isWhitespace).hasPrefix("<task-notification>"),
+                  let event = Self.notificationEvent(from: ["content": content]) else { return }
+            applyNotification(event, now: now)
         default:
             return
         }

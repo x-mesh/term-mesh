@@ -151,24 +151,74 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         let quotingReply = line(["type": "assistant", "message": ["role": "assistant", "content": [
             ["type": "text", "text": "backgroundTaskId \(taskID) <task-notification><task-id>\(taskID)</task-id>"],
         ]]])
-        let queued = line(["type": "queue-operation", "operation": "enqueue",
-                           "content": "<task-notification>\n<task-id>\(taskID)</task-id>\n</task-notification>"])
+        let queuedPromptQuotingIt = line(["type": "queue-operation", "operation": "enqueue",
+                           "content": "why did <task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification> end?"])
+        let dequeued = line(["type": "queue-operation", "operation": "dequeue",
+                             "content": "<task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification>"])
         let blob = line(["type": "api-request-blob", "message": ["role": "user", "content": [
             ["type": "text", "text": "<task-notification><task-id>\(taskID)</task-id><status>completed</status>"],
         ]]])
         let notificationWithoutOrigin = line(["type": "user", "message": ["role": "user",
             "content": "<task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification>"]])
 
-        for quoted in [quotingReply, queued, blob, notificationWithoutOrigin] {
+        let quotes = [quotingReply, queuedPromptQuotingIt, dequeued, blob, notificationWithoutOrigin]
+        for quoted in quotes {
             tracker.ingest(line: quoted, now: t0)
         }
         XCTAssertTrue(tracker.tasks.isEmpty)
 
         tracker.ingest(line: launchResult, now: t0)
-        for quoted in [quotingReply, queued, blob, notificationWithoutOrigin] {
+        for quoted in quotes {
             tracker.ingest(line: quoted, now: t0)
         }
         XCTAssertEqual(tracker.tasks.map(\.status), [.running], "a quoted notification must not end a running task")
+    }
+
+    private func enqueuedNotification(status: String) -> Data {
+        line(["type": "queue-operation", "operation": "enqueue", "timestamp": "1970-01-01T00:20:00.000Z",
+              "sessionId": "session",
+              "content": """
+                <task-notification>
+                <task-id>\(taskID)</task-id>
+                <tool-use-id>\(toolUseID)</tool-use-id>
+                <output-file>\(output)</output-file>
+                <status>\(status)</status>
+                <summary>Background command "Sleep 60 seconds in background" was stopped</summary>
+                </task-notification>
+                """])
+    }
+
+    /// Seen in real transcripts: a job killed, or a session that exits, before
+    /// the notification is delivered leaves only the enqueue line.
+    func testNotificationOnlyEnqueuedStillEndsTheTask() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: launch, now: t0)
+        tracker.ingest(line: launchResult, now: t0)
+        tracker.ingest(line: enqueuedNotification(status: "killed"), now: t0.addingTimeInterval(60))
+
+        XCTAssertEqual(tracker.tasks.count, 1)
+        XCTAssertEqual(tracker.tasks.first?.status, .stopped)
+        XCTAssertEqual(tracker.tasks.first?.description, "Sleep 60 seconds in background")
+    }
+
+    func testEnqueuedThenDeliveredNotificationEndsTheTaskOnce() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: launchResult, now: t0)
+        tracker.ingest(line: enqueuedNotification(status: "completed"), now: t0.addingTimeInterval(60))
+        tracker.ingest(line: notification(), now: t0.addingTimeInterval(61))
+
+        XCTAssertEqual(tracker.tasks.map(\.status), [.completed])
+    }
+
+    /// Code Mode writes a script's launches when the script settles, so the
+    /// enqueue can come first.
+    func testEnqueuedNotificationBeforeItsLaunchEndsTheTaskOnceLaunched() {
+        var tracker = ClaudeTranscriptBackgroundTracker()
+        tracker.ingest(line: enqueuedNotification(status: "completed"), now: t0)
+        XCTAssertTrue(tracker.tasks.isEmpty)
+
+        tracker.ingest(line: launchResult, now: t0)
+        XCTAssertEqual(tracker.tasks.map(\.status), [.completed])
     }
 
     func testNotificationForAnUnknownTaskAdmitsNothing() {
