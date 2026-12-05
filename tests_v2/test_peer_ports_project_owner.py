@@ -2,6 +2,7 @@
 """Prove GUI Project discovery routes to its daemon owner without provider workers."""
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -159,7 +160,7 @@ def main() -> int:
 
             interest = sorted(PORT_CAPABILITIES | {
                 "project.presentation.v1", "surface.ensure.v1",
-                "surface.terminate.v1", "surface.foreground.v1",
+                "surface.terminate.v1", "surface.foreground.v1", "team.roster.v1",
             })
             gui = PeerClient(str(gui_local), display_name="ports-project-owner-proof",
                              capabilities=interest)
@@ -211,14 +212,28 @@ def main() -> int:
             _upsert_project(owner_client, project)
             manifest_created = True
 
+            roster_request = owner_client._send(list_teams=pb.ListTeams())
+            roster = owner_client._read_until(
+                lambda reply: reply.correlation_id == roster_request
+                and reply.WhichOneof("payload") == "team_list",
+                timeout_s=10,
+            ).team_list
+            if not any(
+                team.project_id == project_id and bytes(team.leader_surface_id) == surface_id
+                for team in roster.teams
+            ):
+                raise termmeshError("daemon roster did not retain the published Project and leader")
+            app.peer_host_disconnect(host)
+            _connect(app, host)
             exact = _wait(lambda: [
                 item for item in app.debug_project_remote_presentations(host)
                 if item.get("project_id") == project_id
-            ] or None, timeout_s=10)
-            if not exact or len(exact) != 1 or exact[0].get("leader_surface_id") != str(uuid.UUID(bytes=surface_id)):
+            ] or None, timeout_s=25)
+            encoded_leader = base64.b64encode(surface_id).decode("ascii")
+            if not exact or len(exact) != 1 or exact[0].get("leader_surface_id") != encoded_leader:
                 raise termmeshError(
                     "GUI did not route the exact daemon Project presentation: "
-                    f"expected={project_id!r}/{str(uuid.UUID(bytes=surface_id))!r} "
+                    f"expected={project_id!r}/{encoded_leader!r} "
                     f"actual={exact!r}"
                 )
 
