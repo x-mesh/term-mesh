@@ -3879,30 +3879,30 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertEqual(match?.surfaceID, wanted.surfaceID)
     }
 
-    /// The realistic collision: the dead terminal's title also names an agent
-    /// surface. Reconnect replaces a TERMINAL pane — attaching the agent would
-    /// pick callback delivery only for `openRemotePane` to refuse it, tearing
-    /// the fresh session down behind a "Reconnect Failed" alert.
+    /// After a host restart every fresh shell is titled `shell`. A pane whose
+    /// shell is gone must report it gone, not take over another one.
     @MainActor
-    func testReconnectTitleFallbackSkipsAgentSurfaces() {
-        let wanted = surface(id: 1, title: "reviewer")
-        let agent = surface(id: 2, title: "reviewer", type: "agent")
-        let terminal = surface(id: 3, title: "reviewer")
-        let match = PeerClientCoordinator.reconnectSurfaceMatch(
-            surfaces: [agent, terminal], wanted: wanted
-        )
-        XCTAssertEqual(match?.surfaceID, terminal.surfaceID)
-    }
-
-    /// When the only candidates are agent surfaces the reconnect must say
-    /// "Surface Gone" rather than attach-and-refuse.
-    @MainActor
-    func testReconnectMatchReturnsNilWhenOnlyAgentSurfacesRemain() {
-        let wanted = surface(id: 1, title: "reviewer")
-        let agentSameTitle = surface(id: 2, title: "reviewer", type: "agent")
+    func testReconnectMatchDoesNotFallBackToASurfaceWithTheSameTitle() {
+        let wanted = surface(id: 1, title: "shell")
+        let freshShell = surface(id: 2, title: "shell")
         XCTAssertNil(
             PeerClientCoordinator.reconnectSurfaceMatch(
-                surfaces: [agentSameTitle], wanted: wanted
+                surfaces: [freshShell], wanted: wanted
+            )
+        )
+    }
+
+    /// Reconnect replaces a TERMINAL pane — attaching an agent would pick
+    /// callback delivery only for `openRemotePane` to refuse it, tearing the
+    /// fresh session down behind a "Reconnect Failed" alert. The reconnect
+    /// must say "Surface Gone" instead.
+    @MainActor
+    func testReconnectMatchSkipsAgentSurfaces() {
+        let wanted = surface(id: 1, title: "reviewer")
+        let agentSameID = surface(id: 1, title: "reviewer", type: "agent")
+        XCTAssertNil(
+            PeerClientCoordinator.reconnectSurfaceMatch(
+                surfaces: [agentSameID], wanted: wanted
             )
         )
     }
@@ -11236,6 +11236,120 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
         _ = replacementTask
     }
 
+    /// A pane whose host restarted while it was away must not resume into the
+    /// new process's stream as if it were the old one. The surface id is
+    /// back (declared and ensured surfaces are named), so the pane attaches
+    /// once from the start, and a callback owner is told the stream restarted
+    /// even though the requested and granted positions are both 0.
+    @MainActor
+    func test_ownedReconnectToARestartedHostAttachesFromTheStart() async throws {
+        let socketPath = "/tmp/peer-host-restart-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(
+            socketPath: socketPath, capabilities: [PeerCapability.replayRingV1]
+        )
+        host.hostInstanceID = Data(repeating: 0xA1, count: 16)
+        let hostTask = try host.start()
+        defer { host.stop() }
+
+        let connection = try await PeerRelaySession.connect(hostSockPath: socketPath)
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        let relay = try await PeerRelaySession.attach(
+            connection, surface: surface, ptyDelivery: .callback
+        )
+        XCTAssertEqual(relay.hostInstanceID, Data(repeating: 0xA1, count: 16))
+        let reconnected = expectation(description: "reconnected")
+        var deliveryRestarts = 0
+        relay.onReconnected = { reconnected.fulfill() }
+        relay.onPtyDeliveryRestart = { deliveryRestarts += 1 }
+        try await relay.start()
+
+        host.hostInstanceID = Data(repeating: 0xB2, count: 16)
+        XCTAssertTrue(relay.debugDropOwnedTransport())
+        await fulfillment(of: [reconnected], timeout: 15)
+
+        XCTAssertEqual(host.attachResumeSeqs().last, 0)
+        XCTAssertEqual(deliveryRestarts, 1)
+        XCTAssertEqual(relay.hostInstanceID, Data(repeating: 0xB2, count: 16))
+        XCTAssertFalse(relay.hostRestartEndedSurface)
+        await relay.stop()
+        _ = hostTask
+    }
+
+    /// The control for the test above: the same host process answering again
+    /// is an ordinary reconnect, and equal positions mean nothing restarted.
+    @MainActor
+    func test_ownedReconnectToTheSameHostLifeDoesNotRestartDelivery() async throws {
+        let socketPath = "/tmp/peer-host-same-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(
+            socketPath: socketPath, capabilities: [PeerCapability.replayRingV1]
+        )
+        host.hostInstanceID = Data(repeating: 0xA1, count: 16)
+        let hostTask = try host.start()
+        defer { host.stop() }
+
+        let connection = try await PeerRelaySession.connect(hostSockPath: socketPath)
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        let relay = try await PeerRelaySession.attach(
+            connection, surface: surface, ptyDelivery: .callback
+        )
+        let reconnected = expectation(description: "reconnected")
+        var deliveryRestarts = 0
+        relay.onReconnected = { reconnected.fulfill() }
+        relay.onPtyDeliveryRestart = { deliveryRestarts += 1 }
+        try await relay.start()
+
+        XCTAssertTrue(relay.debugDropOwnedTransport())
+        await fulfillment(of: [reconnected], timeout: 15)
+
+        XCTAssertEqual(deliveryRestarts, 0)
+        await relay.stop()
+        _ = hostTask
+    }
+
+    /// A restarted host that no longer has the surface ends the pane on the
+    /// first attempt with the restart named, instead of spending the retry
+    /// circuit on a shell that ended with the old process.
+    @MainActor
+    func test_ownedReconnectToARestartedHostWithoutTheSurfaceEndsAtOnce() async throws {
+        let socketPath = "/tmp/peer-host-restart-gone-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        host.hostInstanceID = Data(repeating: 0xA1, count: 16)
+        let hostTask = try host.start()
+        defer { host.stop() }
+
+        let connection = try await PeerRelaySession.connect(hostSockPath: socketPath)
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        let relay = try await PeerRelaySession.attach(
+            connection, surface: surface, ptyDelivery: .callback
+        )
+        let ended = expectation(description: "relay ended")
+        var attempts = 0
+        relay.onReconnecting = { _ in attempts += 1 }
+        relay.onDisconnect = { ended.fulfill() }
+        try await relay.start()
+
+        host.hostInstanceID = Data(repeating: 0xB2, count: 16)
+        host.rejectsAttach = true
+        let droppedAt = Date()
+        XCTAssertTrue(relay.debugDropOwnedTransport())
+        await fulfillment(of: [ended], timeout: 15)
+
+        XCTAssertTrue(relay.hostRestartEndedSurface)
+        XCTAssertTrue(relay.hostNoLongerOffersSurface)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(droppedAt), 5)
+        _ = hostTask
+    }
+
     /// Only the first attach after a retarget may treat a refusal as final.
     /// Once the retargeted pane is live, a later drop whose reconnect is
     /// refused must go through the ordinary retry circuit again.
@@ -12782,6 +12896,9 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
     /// then fails.
     var redirectsAttach = false
     var rejectsAttach = false
+    /// `Hello.host_instance_id`. Changing it between connections is how a
+    /// test stands in for a host process that restarted.
+    var hostInstanceID = Data()
     /// Hold the reply to the next `attachSurface` until `releaseHeldAttach()`,
     /// so a caller can tear down while an attach is genuinely in flight. Off
     /// unless armed, so every other test here is unaffected.
@@ -12807,6 +12924,7 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
     private var clientFDs: Set<Int32> = []
     private var ensures: [Termmesh_Peer_V1_EnsureSurfaceRequest] = []
     private var terminated: [Data] = []
+    private var attachResumes: [UInt64] = []
     private var deadline: Date = .distantFuture
     private static let listenerBudget: TimeInterval = 60
 
@@ -12823,6 +12941,12 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
     func terminatedIDs() -> [Data] {
         lock.lock(); defer { lock.unlock() }
         return terminated
+    }
+
+    /// `resumeFromSeq` of every attach this host answered, in order.
+    func attachResumeSeqs() -> [UInt64] {
+        lock.lock(); defer { lock.unlock() }
+        return attachResumes
     }
 
     func holdNextAttach(onHeld: @escaping @Sendable () -> Void) {
@@ -12958,6 +13082,7 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
         hello.displayName = "agent-mock"
         hello.appVersion = "test"
         hello.capabilities = capabilities
+        hello.hostInstanceID = hostInstanceID
         try send(client) { $0.hello = hello }
 
         var challenge = Termmesh_Peer_V1_AuthChallenge()
@@ -12994,6 +13119,7 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
                 lock.lock()
                 let holding = holdsNextAttach
                 holdsNextAttach = false
+                attachResumes.append(attach.resumeFromSeq)
                 lock.unlock()
                 if holding {
                     // Announce first, then park: the caller needs to know the

@@ -1566,6 +1566,10 @@ pub struct PeerHost {
     /// mutations and `watch_ephemeral` removals to the right tree without
     /// scanning every workspace.
     surface_workspace: Mutex<HashMap<SurfaceId, Vec<u8>>>,
+    /// Held across an abandoned-surface reap's last-pane check and its
+    /// `pty.remove`, so two reaps of sibling panes cannot both pass the check
+    /// before either has removed anything.
+    pub(crate) reap_lock: Mutex<()>,
     /// Names split/new-tab surfaces (`split-1`, `split-2`, …). Host-wide
     /// (not per-workspace) so ephemeral ids never collide across
     /// workspaces.
@@ -1772,6 +1776,7 @@ impl PeerHost {
             clients: Arc::new(Broadcaster::new()),
             workspace_id: Mutex::new(workspace_id),
             surface_workspace: Mutex::new(surface_workspace),
+            reap_lock: Mutex::new(()),
             ephemeral_counter: AtomicU64::new(1),
             ephemeral_nonce: uuid::Uuid::new_v4().simple().to_string(),
             pending_pushes: Mutex::new(HashSet::new()),
@@ -3291,6 +3296,25 @@ impl PeerHost {
         out
     }
 
+    /// Whether `surface_id` is the last leaf of its workspace whose surface the
+    /// manager still holds. `remove_surface` refuses to empty a tree, so once
+    /// the last live surface is gone the tree keeps naming it.
+    ///
+    /// Leaves are counted by their surfaces, not by the tree: a reaped sibling
+    /// stays in the tree until the ephemeral watcher sees its process exit,
+    /// and counting it would let a second reap take the last live shell.
+    pub(crate) fn surface_is_last_pane(&self, surface_id: &[u8]) -> bool {
+        self.workspace_id_for_surface(surface_id)
+            .and_then(|workspace_id| {
+                self.with_store(&workspace_id, |store| {
+                    let leaves = store.surface_ids();
+                    leaves.iter().any(|leaf| leaf == surface_id)
+                        && leaves.iter().filter(|leaf| self.pty.contains(leaf)).count() <= 1
+                })
+            })
+            .unwrap_or(false)
+    }
+
     /// Workspace id currently hosting `surface_id`, if any.
     fn workspace_id_for_surface(&self, surface_id: &[u8]) -> Option<Vec<u8>> {
         self.surface_workspace
@@ -4806,6 +4830,167 @@ mod tests {
         }
         // Roster pruned too.
         assert!(host.pty.list().iter().all(|s| s.surface_id == sid("base")));
+    }
+
+    fn temporary_surface_ids(host: &PeerHost) -> Vec<SurfaceId> {
+        host.pty
+            .list()
+            .into_iter()
+            .map(|surface| surface.surface_id.clone())
+            .filter(|id| host.pty.is_temporary(id))
+            .collect()
+    }
+
+    /// A named workspace boots with one temporary shell as its only pane.
+    /// Reaping it once its viewer left used to leave the tree naming a surface
+    /// with no process and no respawn spec, so every later attach to that
+    /// workspace was refused with "surface not found".
+    #[tokio::test]
+    async fn abandoned_last_pane_of_a_workspace_is_not_reaped() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::with_workspaces(
+            Arc::clone(&manager),
+            vec![persisted("term-meshd", true), persisted("dev", false)],
+        ));
+        host.seed_empty_workspaces();
+        let seeded = temporary_surface_ids(&host);
+        assert_eq!(
+            seeded.len(),
+            2,
+            "both empty workspaces get a temporary shell"
+        );
+        let dev_shell = host
+            .workspaces
+            .lock()
+            .unwrap()
+            .get(&sid("dev"))
+            .unwrap()
+            .store
+            .surface_ids();
+        assert_eq!(dev_shell.len(), 1);
+        assert!(host.surface_is_last_pane(&dev_shell[0]));
+
+        crate::peer::connection::reap_if_abandoned_after(
+            &host,
+            &dev_shell[0],
+            Duration::from_millis(20),
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let surface = host
+            .pty
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == dev_shell[0])
+            .expect("the workspace's only pane must keep its surface");
+        assert!(surface.info().attachable);
+    }
+
+    /// The guard is narrow: a temporary pane with a sibling is still
+    /// reclaimed, and its pane leaves the tree.
+    #[tokio::test]
+    async fn abandoned_pane_with_a_sibling_is_still_reaped() {
+        let manager = Arc::new(PtyManager::new());
+        let base = PtySurface::spawn(sid("base"), "cat".into(), "/bin/cat", &[], 80, 24, None)
+            .expect("spawn /bin/cat");
+        manager.insert_surface(base);
+        let host = Arc::new(PeerHost::new(manager));
+        host.apply_control(WorkspaceControl {
+            kind: Some(workspace_control::Kind::SplitPane(
+                peer_proto::v1::SplitPaneRequest {
+                    pane_id: sid("base"),
+                    orientation: "horizontal".into(),
+                },
+            )),
+        });
+        let ephemeral = temporary_surface_ids(&host);
+        assert_eq!(ephemeral.len(), 1, "split landed");
+        assert!(!host.surface_is_last_pane(&ephemeral[0]));
+
+        crate::peer::connection::reap_if_abandoned_after(
+            &host,
+            &ephemeral[0],
+            Duration::from_millis(20),
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while default_surface_ids(&host) != vec![sid("base")] {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "abandoned sibling pane was never reaped; tree = {:?}",
+                default_surface_ids(&host)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(host.pty.get_or_respawn(&ephemeral[0]).is_none());
+    }
+
+    fn dev_surface_ids(host: &PeerHost) -> Vec<SurfaceId> {
+        host.workspaces
+            .lock()
+            .unwrap()
+            .get(&sid("dev"))
+            .unwrap()
+            .store
+            .surface_ids()
+    }
+
+    /// Every pane of a workspace is temporary and its viewer leaves, so all
+    /// their reaps fire together. Killing a process does not take its leaf
+    /// out of the tree; the watcher does that later. A second reap that ran
+    /// in between saw a sibling that was already dying, removed the last
+    /// live shell, and left the workspace naming a surface that is gone.
+    #[tokio::test]
+    async fn sibling_panes_reaped_together_keep_one_live_pane() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::with_workspaces(
+            Arc::clone(&manager),
+            vec![persisted("term-meshd", true), persisted("dev", false)],
+        ));
+        host.seed_empty_workspaces();
+        let first = dev_surface_ids(&host);
+        assert_eq!(first.len(), 1);
+        host.apply_control(WorkspaceControl {
+            kind: Some(workspace_control::Kind::SplitPane(
+                peer_proto::v1::SplitPaneRequest {
+                    pane_id: first[0].clone(),
+                    orientation: "horizontal".into(),
+                },
+            )),
+        });
+        let panes = dev_surface_ids(&host);
+        assert_eq!(panes.len(), 2, "split landed in dev");
+        assert!(panes.iter().all(|id| host.pty.is_temporary(id)));
+
+        for pane in &panes {
+            crate::peer::connection::reap_if_abandoned_after(
+                &host,
+                pane,
+                Duration::from_millis(20),
+            );
+        }
+
+        // Wait for the tree to settle: every leaf left must name a surface
+        // the manager still has.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let leaves = dev_surface_ids(&host);
+            let live: Vec<_> = leaves
+                .iter()
+                .filter(|id| host.pty.contains(id))
+                .cloned()
+                .collect();
+            if leaves.len() == 1 && live.len() == 1 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "dev never settled on one live pane; leaves = {leaves:?}, live = {live:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let survivor = dev_surface_ids(&host);
+        assert!(host.pty.get_or_respawn(&survivor[0]).is_some());
     }
 
     #[test]

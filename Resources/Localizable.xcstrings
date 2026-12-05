@@ -5736,6 +5736,26 @@
         }
       }
     },
+    "Host Restarted": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트 재시작됨"
+          }
+        }
+      }
+    },
+    "The host restarted, and the shell this pane was attached to has ended.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트가 재시작되어 이 pane이 연결되어 있던 셸이 종료되었습니다."
+          }
+        }
+      }
+    },
     "Surface List Failed": {
       "localizations": {
         "ko": {

@@ -1278,6 +1278,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -1487,6 +1488,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -1612,6 +1614,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -1822,6 +1825,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -2015,6 +2019,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -2885,6 +2890,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -3250,6 +3256,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -3468,6 +3475,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -3549,6 +3557,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )
@@ -3946,6 +3955,7 @@ mod integration_tests {
                     cli_bin_dirs: vec![],
                     session_host_socket: String::new(),
                     project_owner_aliases: vec![],
+                    host_instance_id: vec![],
                 })),
             },
         )

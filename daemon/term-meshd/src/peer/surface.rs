@@ -3462,6 +3462,9 @@ pub struct PtyManager {
     /// Set before `remove` waits for a reservation. An ensure that reaches the
     /// boundary after close intent is visible must never return a dying PID.
     closing: Mutex<HashMap<Vec<u8>, usize>>,
+    /// `Hello.host_instance_id`. Every PTY this manager spawns is its child
+    /// and ends with it, so a new manager is exactly "your shells are gone".
+    instance_id: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3646,7 +3649,12 @@ impl PtyManager {
             ensured_persist_lock: Mutex::new(()),
             surface_reservations: Mutex::new(HashMap::new()),
             closing: Mutex::new(HashMap::new()),
+            instance_id: uuid::Uuid::new_v4().as_bytes().to_vec(),
         }
+    }
+
+    pub fn instance_id(&self) -> &[u8] {
+        &self.instance_id
     }
 
     fn surface_reservation(&self, surface_id: &[u8]) -> Result<Arc<Mutex<()>>, EnsureError> {
@@ -4002,6 +4010,14 @@ impl PtyManager {
             .read()
             .ok()
             .and_then(|map| map.get(surface_id).copied())
+    }
+
+    /// Whether the manager still holds `surface_id`; false once `remove` ran.
+    pub fn contains(&self, surface_id: &[u8]) -> bool {
+        self.surfaces
+            .read()
+            .map(|surfaces| surfaces.contains_key(surface_id))
+            .unwrap_or(false)
     }
 
     pub fn is_temporary(&self, surface_id: &[u8]) -> bool {

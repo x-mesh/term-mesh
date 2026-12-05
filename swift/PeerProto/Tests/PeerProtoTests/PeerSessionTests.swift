@@ -1302,6 +1302,16 @@ final class PeerSessionTests: XCTestCase {
         pongTask.cancel()
     }
 
+    func testHostInstanceContinuityTreatsAMissingIDAsUnknown() {
+        let a = Data(repeating: 0xA1, count: 16)
+        let b = Data(repeating: 0xB2, count: 16)
+        XCTAssertEqual(PeerHostInstanceContinuity.compare(remembered: a, observed: a), .same)
+        XCTAssertEqual(PeerHostInstanceContinuity.compare(remembered: a, observed: b), .restarted)
+        XCTAssertEqual(PeerHostInstanceContinuity.compare(remembered: Data(), observed: b), .unknown)
+        XCTAssertEqual(PeerHostInstanceContinuity.compare(remembered: a, observed: Data()), .unknown)
+        XCTAssertEqual(PeerHostInstanceContinuity.compare(remembered: Data(), observed: Data()), .unknown)
+    }
+
     func testHandshakeRejectsMismatchedProtocol() async throws {
         let transport = MockTransport()
 

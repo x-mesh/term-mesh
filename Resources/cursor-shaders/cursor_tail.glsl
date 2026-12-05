@@ -167,7 +167,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 	
      float minDist = currentCursor.w * THRESHOLD_MIN_DISTANCE;
      float progress = clamp((iTime - iTimeCursorChange) / DURATION, 0.0, 1.0);
-     if (lineLength > minDist) {
+     if (lineLength > minDist && progress < 1.0) {
          // ANIMATION logic
         
         float head_eased = 0.0;

@@ -835,6 +835,9 @@ final class PeerServerTests: XCTestCase {
         XCTAssertEqual(info.hostDisplayName, "swift-itest-server")
         XCTAssertEqual(info.hostAppVersion, "c3c3.1")
         XCTAssertEqual(info.hostProtocolVersion, "1.0.0")
+        // The GUI host's shells live in this process: one id for its life.
+        XCTAssertEqual(info.hostInstanceID.count, 16)
+        XCTAssertEqual(info.hostInstanceID, peerHostInstanceID)
 
         // P3 capability plumbing: the host's real Hello.capabilities
         // (PeerCapability.supported) must reach the client intact, and

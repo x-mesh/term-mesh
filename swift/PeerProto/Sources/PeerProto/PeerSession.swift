@@ -194,10 +194,30 @@ public struct PeerSessionInfo: Sendable, Equatable {
     /// something that will still be there; a host that names nothing is saying
     /// there is nowhere to come back to.
     public let sessionHostSocketPath: String
+    /// `Hello.host_instance_id`: which life of the host's PTY owner answered.
+    /// Empty from a host that predates the field.
+    public let hostInstanceID: Data
 
     /// Whether the host advertised `capability` in its Hello.
     public func hasHostCapability(_ capability: String) -> Bool {
         hostCapabilities.has(capability)
+    }
+}
+
+/// Whether the host a pane reconnected to is the same life of the process
+/// that owned the shell it was attached to.
+public enum PeerHostInstanceContinuity: Equatable, Sendable {
+    case same
+    /// The host restarted: every shell the pane knew is gone, even when a
+    /// surface with the same id exists again.
+    case restarted
+    /// One side has no id (a pane attached before this was recorded, or a host
+    /// that predates the field). Keep the behavior from before the id existed.
+    case unknown
+
+    public static func compare(remembered: Data, observed: Data) -> Self {
+        guard !remembered.isEmpty, !observed.isEmpty else { return .unknown }
+        return remembered == observed ? .same : .restarted
     }
 }
 
@@ -537,7 +557,8 @@ public actor PeerSession {
             // is not the one that sent it.
             sessionHostSocketPath: host.sessionHostSocket.hasPrefix("/")
                 ? host.sessionHostSocket
-                : ""
+                : "",
+            hostInstanceID: host.hostInstanceID
         )
     }
 
