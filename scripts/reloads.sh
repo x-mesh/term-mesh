@@ -154,6 +154,19 @@ staging_peer_state_dir() {
   echo "${APP_SUPPORT_DIR}/term-meshd-$1-state"
 }
 
+# Writes the isolated socket and state paths into the copied app's
+# LSEnvironment. A function so the cleanup test can run it on a scratch plist.
+write_staging_launch_env() {
+  local plist="$1"
+  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH \"${TERMMESH_DAEMON_SOCKET}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH string \"${TERMMESH_DAEMON_SOCKET}\"" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_SOCKET_PATH \"${TERMMESH_SOCKET}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$plist"
+}
+
 STAGING_SLUG="${TAG_SLUG:-staging}"
 APP_SUPPORT_DIR="$HOME/Library/Application Support/term-mesh"
 TERMMESH_DAEMON_SOCKET="${APP_SUPPORT_DIR}/term-meshd-${STAGING_SLUG}.sock"
@@ -301,13 +314,7 @@ if [[ -f "$INFO_PLIST" ]]; then
   # The paths themselves are resolved before the build, so --cleanup can find
   # them without rebuilding.
   echo "$TERMMESH_SOCKET" > "${STAGING_TMP_ROOT}/term-mesh-last-socket-path" || true
-  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$INFO_PLIST" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH \"${TERMMESH_DAEMON_SOCKET}\"" "$INFO_PLIST" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH string \"${TERMMESH_DAEMON_SOCKET}\"" "$INFO_PLIST"
-  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_SOCKET_PATH \"${TERMMESH_SOCKET}\"" "$INFO_PLIST" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$INFO_PLIST"
-  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST"
+  write_staging_launch_env "$INFO_PLIST"
   if [[ -S "$TERMMESH_DAEMON_SOCKET" ]]; then
     for PID in $(lsof -t "$TERMMESH_DAEMON_SOCKET" 2>/dev/null); do
       kill "$PID" 2>/dev/null || true
