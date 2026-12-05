@@ -521,53 +521,89 @@ extension PeerWorkspaceMirrorController {
         }
     }
 
-    /// The panel a pending focused split added, once `target` shows it.
-    /// The request stays pending while the new pane has no panel yet (its
-    /// attach failed and a retry pass will spawn it) and lapses after
-    /// `splitFocusLifetime`, so a late push cannot steal focus.
+    /// The panel the newest settled focused split added, once `target`
+    /// shows it. See `resolveSplitFocus` for which requests settle.
     private func takeSplitFocusPanel(
         target: Termmesh_Peer_V1_WorkspaceLayout,
         workspace: Workspace
     ) -> UUID? {
-        guard let pending = pendingSplitFocus else { return nil }
-        guard Date().timeIntervalSince(pending.requestedAt) < Self.splitFocusLifetime else {
-            pendingSplitFocus = nil
-            return nil
-        }
-        guard let added = Self.splitAddedSurface(source: pending.source, known: pending.known, in: target),
-              let panelId = panelBySurfaceID[added],
-              workspace.panels[panelId] != nil
-        else { return nil }
-        pendingSplitFocus = nil
-        return panelId
+        guard !pendingSplitFocus.isEmpty else { return nil }
+        let resolved = Self.resolveSplitFocus(
+            pending: pendingSplitFocus,
+            layout: target,
+            now: Date(),
+            isMapped: { surfaceID in
+                self.panelBySurfaceID[surfaceID].map { workspace.panels[$0] != nil } ?? false
+            }
+        )
+        pendingSplitFocus = resolved.remaining
+        return resolved.focus.flatMap { panelBySurfaceID[$0] }
     }
 
     // MARK: - Pure helpers (unit-tested)
 
     nonisolated static let splitFocusLifetime: TimeInterval = 10
 
-    /// The pane a split of `source` added: the leaf beside the pane holding
-    /// `source` whose active surface `known` did not hold. The host replaces
-    /// the split pane with a split of that pane and the new one, so the two
-    /// are siblings in the first layout that carries the result.
+    /// A split this viewer asked the host for with focus.
+    struct PendingSplitFocus: Equatable {
+        let source: Data
+        var known: Set<Data>
+        let requestedAt: Date
+    }
+
+    /// Settles pending focused splits against one applied layout, oldest
+    /// first. A request settles when the pane it added is in `layout` and
+    /// mapped; that pane joins every other request's `known`, so two splits
+    /// of one source sent before either push arrives each settle on their
+    /// own pane. The newest settled request wins focus. A request stays
+    /// while its pane is missing or unmapped (attach failed, a retry pass
+    /// will spawn it) and lapses after `splitFocusLifetime`.
+    nonisolated static func resolveSplitFocus(
+        pending: [PendingSplitFocus],
+        layout: Termmesh_Peer_V1_WorkspaceLayout,
+        now: Date,
+        isMapped: (Data) -> Bool
+    ) -> (focus: Data?, remaining: [PendingSplitFocus]) {
+        var focus: Data?
+        var claimed = Set<Data>()
+        var remaining: [PendingSplitFocus] = []
+        for request in pending where now.timeIntervalSince(request.requestedAt) < splitFocusLifetime {
+            if let added = splitAddedSurface(
+                   source: request.source, known: request.known.union(claimed), in: layout
+               ),
+               isMapped(added) {
+                claimed.insert(added)
+                focus = added
+            } else {
+                remaining.append(request)
+            }
+        }
+        for index in remaining.indices { remaining[index].known.formUnion(claimed) }
+        return (focus, remaining)
+    }
+
+    /// The pane a split of `source` added. The host puts a split's new pane
+    /// beside the pane it split, so every pane a split of `source` added is
+    /// a leaf hanging off the path from the root to `source`, the newest
+    /// deepest. Returns the shallowest such leaf `known` did not hold, which
+    /// is the oldest unclaimed split's pane.
     nonisolated static func splitAddedSurface(
         source: Data,
         known: Set<Data>,
         in layout: Termmesh_Peer_V1_WorkspaceLayout
     ) -> Data? {
         guard case .split(let split) = layout.node else { return nil }
-        if case .pane(let first) = split.first.node, case .pane(let second) = split.second.node {
-            func holdsSource(_ pane: Termmesh_Peer_V1_WorkspacePane) -> Bool {
-                mirroredTabs(of: pane).contains { $0.surfaceID == source }
+        for (onPath, offPath) in [(split.first, split.second), (split.second, split.first)] {
+            guard preorderLeaves(onPath).contains(where: { leaf in
+                mirroredTabs(of: leaf).contains { $0.surfaceID == source }
+            }) else { continue }
+            if case .pane(let pane) = offPath.node,
+               !pane.surfaceID.isEmpty, !known.contains(pane.surfaceID) {
+                return pane.surfaceID
             }
-            func isNew(_ pane: Termmesh_Peer_V1_WorkspacePane) -> Bool {
-                !pane.surfaceID.isEmpty && !known.contains(pane.surfaceID)
-            }
-            if holdsSource(first), isNew(second) { return second.surfaceID }
-            if holdsSource(second), isNew(first) { return first.surfaceID }
+            return splitAddedSurface(source: source, known: known, in: onPath)
         }
-        return splitAddedSurface(source: source, known: known, in: split.first)
-            ?? splitAddedSurface(source: source, known: known, in: split.second)
+        return nil
     }
 
     nonisolated static func preorderLeaves(

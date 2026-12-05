@@ -427,6 +427,83 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         )
     }
 
+    func test_splitAddedSurface_twoSplitsOfOneSourceInOnePush_oldestTakesOuterPane() {
+        // Pane 1 split twice: the first split's pane 2 now hangs one level up.
+        let layout = split("horizontal", 0.5, id: 9, split("horizontal", 0.5, id: 8, leaf(1), leaf(3)), leaf(2))
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1])], in: layout),
+            Data([2])
+        )
+        XCTAssertEqual(
+            PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [Data([1]), Data([2])], in: layout),
+            Data([3])
+        )
+    }
+
+    private func pendingSplit(_ source: UInt8, known: [UInt8], at time: TimeInterval) -> PeerWorkspaceMirrorController.PendingSplitFocus {
+        PeerWorkspaceMirrorController.PendingSplitFocus(
+            source: Data([source]),
+            known: Set(known.map { Data([$0]) }),
+            requestedAt: Date(timeIntervalSince1970: time)
+        )
+    }
+
+    func test_resolveSplitFocus_burstAcrossTwoPushesFocusesEachNewPane() {
+        let pending = [pendingSplit(1, known: [1], at: 100), pendingSplit(1, known: [1], at: 100.1)]
+        let now = Date(timeIntervalSince1970: 101)
+        let first = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: pending,
+            layout: split("horizontal", 0.5, id: 9, leaf(1), leaf(2)),
+            now: now,
+            isMapped: { _ in true }
+        )
+        XCTAssertEqual(first.focus, Data([2]))
+        XCTAssertEqual(first.remaining.count, 1)
+        XCTAssertTrue(first.remaining[0].known.contains(Data([2])))
+
+        let second = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: first.remaining,
+            layout: split("horizontal", 0.5, id: 9, split("horizontal", 0.5, id: 8, leaf(1), leaf(3)), leaf(2)),
+            now: now,
+            isMapped: { _ in true }
+        )
+        XCTAssertEqual(second.focus, Data([3]))
+        XCTAssertTrue(second.remaining.isEmpty)
+    }
+
+    func test_resolveSplitFocus_burstInOnePushFocusesNewestPane() {
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: [pendingSplit(1, known: [1], at: 100), pendingSplit(1, known: [1], at: 100.1)],
+            layout: split("horizontal", 0.5, id: 9, split("horizontal", 0.5, id: 8, leaf(1), leaf(3)), leaf(2)),
+            now: Date(timeIntervalSince1970: 101),
+            isMapped: { _ in true }
+        )
+        XCTAssertEqual(resolved.focus, Data([3]))
+        XCTAssertTrue(resolved.remaining.isEmpty)
+    }
+
+    func test_resolveSplitFocus_unmappedPaneStaysPending() {
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: [pendingSplit(1, known: [1], at: 100)],
+            layout: split("horizontal", 0.5, id: 9, leaf(1), leaf(2)),
+            now: Date(timeIntervalSince1970: 101),
+            isMapped: { _ in false }
+        )
+        XCTAssertNil(resolved.focus)
+        XCTAssertEqual(resolved.remaining.count, 1)
+    }
+
+    func test_resolveSplitFocus_expiredRequestIsDropped() {
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: [pendingSplit(1, known: [1], at: 100)],
+            layout: split("horizontal", 0.5, id: 9, leaf(1), leaf(2)),
+            now: Date(timeIntervalSince1970: 100 + PeerWorkspaceMirrorController.splitFocusLifetime),
+            isMapped: { _ in true }
+        )
+        XCTAssertNil(resolved.focus)
+        XCTAssertTrue(resolved.remaining.isEmpty)
+    }
+
     func test_splitAddedSurface_singlePaneHasNoAddition() {
         XCTAssertNil(
             PeerWorkspaceMirrorController.splitAddedSurface(source: Data([1]), known: [], in: leaf(1))

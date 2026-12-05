@@ -441,7 +441,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     /// A split this window asked the host for. The host does not report
     /// focus, so the next layout would otherwise refocus the split pane
     /// instead of the new one.
-    private var pendingSplitFocus: (source: Data, known: Set<Data>, requestedAt: Date)?
+    private var pendingSplitFocus: [PeerWorkspaceMirrorController.PendingSplitFocus] = []
     /// Non-nil when the user has zoomed one pane to fill the window
     /// (Cmd+Shift+Enter). Mirrors Bonsplit's local zoom: the split tree
     /// stays unchanged in `currentLayout`; only the relay's render swaps
@@ -1185,21 +1185,18 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    /// The pane a pending split added, once `layout` shows it and its slot
-    /// exists; lapses like the mirror's request.
+    /// The pane the newest settled split added, once `layout` shows it and
+    /// its slot exists; settles like the mirror's requests.
     private func takeSplitFocusTarget(in layout: Termmesh_Peer_V1_WorkspaceLayout) -> Data? {
-        guard let pending = pendingSplitFocus else { return nil }
-        guard Date().timeIntervalSince(pending.requestedAt) < PeerWorkspaceMirrorController.splitFocusLifetime else {
-            pendingSplitFocus = nil
-            return nil
-        }
-        guard let added = PeerWorkspaceMirrorController.splitAddedSurface(
-                  source: pending.source, known: pending.known, in: layout
-              ),
-              panesBySurfaceID[added] != nil
-        else { return nil }
-        pendingSplitFocus = nil
-        return added
+        guard !pendingSplitFocus.isEmpty else { return nil }
+        let resolved = PeerWorkspaceMirrorController.resolveSplitFocus(
+            pending: pendingSplitFocus,
+            layout: layout,
+            now: Date(),
+            isMapped: { self.panesBySurfaceID[$0] != nil }
+        )
+        pendingSplitFocus = resolved.remaining
+        return resolved.focus
     }
 
     @MainActor
@@ -1245,7 +1242,9 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             #endif
             return
         }
-        pendingSplitFocus = (surfaceID, collectSurfaceIDs(currentLayout), Date())
+        pendingSplitFocus.append(PeerWorkspaceMirrorController.PendingSplitFocus(
+            source: surfaceID, known: collectSurfaceIDs(currentLayout), requestedAt: Date()
+        ))
         Task {
             try? await session.requestSplitPane(paneID: surfaceID, orientation: orientation)
         }

@@ -1652,6 +1652,9 @@ final class WindowTerminalPortal: NSObject {
                 "host=\(portalDebugFrame(hostBounds))"
             )
 #endif
+            if tinyFrame, entry.visibleInUI, !anchorHidden {
+                hostedView.holdFocusAcrossCollapse()
+            }
             hostedView.isHidden = true
         }
 
