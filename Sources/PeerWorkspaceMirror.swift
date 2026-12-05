@@ -149,7 +149,7 @@ final class PeerWorkspaceMirrorController {
     /// A split this viewer asked for with focus. The host does not report
     /// focus, so without this the reconcile puts focus back on `source`
     /// instead of the pane the user just opened. Read by `reconcile`.
-    var pendingSplitFocus: (source: Data, known: Set<Data>, requestedAt: Date)?
+    var pendingSplitFocus: [PendingSplitFocus] = []
 
     private var subscriptionTransport: UnixSocketTransport?
     private var subscriptionSession: PeerSession?
@@ -576,7 +576,7 @@ final class PeerWorkspaceMirrorController {
         if focus {
             let known = (lastAppliedLayout.map(Self.mirroredSurfaceIDs) ?? [])
                 .union(panelBySurfaceID.keys)
-            pendingSplitFocus = (sid, known, Date())
+            pendingSplitFocus.append(PendingSplitFocus(source: sid, known: known, requestedAt: Date()))
         }
         #if DEBUG
         dlog("peer.mirror.forward split panel=\(panelId.uuidString.prefix(5)) orient=\(orientation.rawValue)")

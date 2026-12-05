@@ -2313,6 +2313,16 @@ final class GhosttySurfaceScrollView: NSView {
         }
     }
 
+    /// The portal is about to hide this view because its frame collapsed, as
+    /// the inner pane of a nested split does while it slides open. Hiding
+    /// takes first responder away and nothing gives it back once the frame
+    /// grows, so focus resumes then, while this pane is still the focused one.
+    func holdFocusAcrossCollapse() {
+        guard isSurfaceViewFirstResponder(),
+              let surface = surfaceView.terminalSurface else { return }
+        focusAwaitingGeometry = (surface.tabId, surface.id)
+    }
+
     /// Runs on the next main-loop turn: layout and frame changes must not move
     /// first responder from inside the pass that reported them.
     private func resumeFocusAwaitingGeometry() {
