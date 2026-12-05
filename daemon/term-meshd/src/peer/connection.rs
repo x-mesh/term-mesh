@@ -2169,8 +2169,10 @@ pub(crate) fn reap_if_abandoned_after(
     tokio::spawn(async move {
         tokio::time::sleep(grace).await;
         let Some(host) = host.upgrade() else { return };
+        let _reaping = host.reap_lock.lock().unwrap();
         // Re-checked after the wait: a reconnect, a manifest, or a sibling pane
-        // closing during the grace changes the answer.
+        // closing during the grace changes the answer. Under the lock through
+        // the removal, so a sibling's reap sees this one's result.
         if reap_is_blocked(&host, &sid) {
             return;
         }
