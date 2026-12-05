@@ -135,6 +135,14 @@ safe_managed_tag_path() {
   esac
 }
 
+# The daemon writes its peer state (workspaces, ensured surfaces, project
+# presentations) under `TERMMESH_PEER_STATE_DIR`, and without it under the
+# production daemon's directory: every save is a full snapshot, so a tag daemon
+# and the production daemon each dropped what the other had recorded.
+tag_peer_state_dir() {
+  echo "$HOME/Library/Application Support/term-mesh/term-meshd-dev-$1-state"
+}
+
 remove_tag_artifacts() {
   local tag="$1"
   local path="${TAG_TMP_ROOT}/term-mesh-${tag}"
@@ -143,6 +151,13 @@ remove_tag_artifacts() {
   rm -f "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.sock"
   rm -f "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.log"
   rm -f "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock"
+  local peer_state
+  peer_state="$(tag_peer_state_dir "$tag")"
+  if [[ -L "$peer_state" ]]; then
+    rm -f "$peer_state"
+  else
+    rm -rf "$peer_state"
+  fi
   # `safe_managed_tag_path` already proved the tag is one path component, but
   # this root is a different one, so it is checked against this root too rather
   # than inherited.
@@ -159,7 +174,8 @@ tag_artifacts_exist() {
   [[ -e "${TAG_TMP_ROOT}/term-mesh-${tag}" \
      || -e "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.sock" \
      || -e "${TAG_TMP_ROOT}/term-mesh-debug-${tag}.log" \
-     || -e "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock" ]] && return 0
+     || -e "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock" \
+     || -e "$(tag_peer_state_dir "$tag")" || -L "$(tag_peer_state_dir "$tag")" ]] && return 0
   [[ -n "${CARGO_TARGET_ROOT:-}" && "$tag" =~ ^[a-z0-9][a-z0-9-]*$ \
      && -e "${CARGO_TARGET_ROOT}/${tag}" ]]
 }
@@ -698,6 +714,9 @@ if [[ -n "$TAG" && "$APP_NAME" != "$SEARCH_APP_NAME" ]]; then
         || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$INFO_PLIST"
       /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_DEBUG_LOG \"${TERMMESH_DEBUG_LOG}\"" "$INFO_PLIST" 2>/dev/null \
         || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_DEBUG_LOG string \"${TERMMESH_DEBUG_LOG}\"" "$INFO_PLIST"
+      TERMMESH_PEER_STATE_DIR="$(tag_peer_state_dir "$TAG_SLUG")"
+      /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST"
       /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERM_MESH_MOBILE_ADDR \"${TERM_MESH_MOBILE_ADDR}\"" "$INFO_PLIST" 2>/dev/null \
         || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERM_MESH_MOBILE_ADDR string \"${TERM_MESH_MOBILE_ADDR}\"" "$INFO_PLIST"
     fi
