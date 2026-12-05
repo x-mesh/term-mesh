@@ -97,8 +97,35 @@ A connection may send one `Ping` every 15 s by default; if no `Pong` arrives wit
 9. `project.presentation.repair.v1` gates removal of a manifest that the requesting peer does not own. The owner-authorized delete in `project.presentation.v1` answers `not_owner`. A record from an installation that no longer exists therefore holds its name permanently. A host advertises this capability when it can re-check a record itself. The client sends `RepairStaleProjectPresentationRequest` with an exact `project_id`. A name is never accepted. If `apply` is false, the host answers with the current `StaleProjectObservation` and keeps that observation. If `apply` is true, the host removes the record. The host must refuse the removal in three cases: a surface that the manifest names is alive, the host's own observation is younger than `min_recheck_secs`, or the manifest is not the instance that was observed. The host must identify the instance by its own per-project mutation counter. It must not use `revision`. A revision restarts at 1 for a project id with no record, so a deleted and republished manifest repeats the revision of the record it replaced. The host must verify the instance under the lock that removes the record. The host copies the manifest file before it writes, and reports the copy in `backup_path`. The host must not change workspaces, other manifests, or files. An observation belongs to the connection that made it. The host must not persist it.
 10. `relay.telemetry.v1` is client-opt-in. A capable GUI host sends at most one numeric-only `RelayTelemetry` sample per configured cadence to an interested ready session. The sample contains only monotonic/cumulative counters and 16-byte surface IDs: it must not include PTY payload, path, title, or user metadata. A viewer correlates only an exact attached surface ID. `host_aggregate_dropped_*` aggregates every host attachment for that surface and is not causal evidence for one viewer; use that viewer's `receiver_gap_*` counters for viewer-specific loss. A daemon must not advertise this capability until it can send samples. Live comparison requires both viewer and GUI host to run a release containing this capability; do not update or restart an incident host merely to enable development observation.
 11. `workspace.durable.v1` is bilateral. A daemon applies it only to workspace operations received from a client that advertised it, and a client uses empty-session UX only when the host advertised it. Panes created by negotiated split/new-tab operations survive the last viewer detach while the daemon remains alive, and closing the final pane leaves the workspace present with an empty layout. Without bilateral support, panes keep the legacy abandoned grace period and the final pane close is refused.
+12. `ports.observe.v1`, `ports.forward.v1`, and `ports.serve.v1` gate the port inventory and actions. A GUI host binds each opaque endpoint to an authenticated connection, exact attachment owner, workspace/surface generation, and current inventory revision. Docker endpoints use a separate host scope and are never attributed to a pane. Viewers send endpoint IDs only; destination addresses, ports, shell fragments, and executable names are not accepted as routing inputs. The capabilities remain unadvertised until the receiving host implements the corresponding authorization and cleanup paths.
 
 ## Live GUI Project presentation
+
+### Relay port messages
+
+`PortsObserveRequest` asks for a complete, bounded snapshot of one exact
+workspace/surface and optionally the host Docker scope. The response carries
+the host instance, owner generation, monotonic revision and per-endpoint
+freshness. A missing, stale, ambiguous, or incomplete inventory is not an
+empty successful snapshot. Forward and Serve requests carry only the opaque
+endpoint ID, owner generation and observed revision; the host revalidates all
+three before acting. Forward returns an expiring lease. Serve requires a
+separate confirmation and idempotency key. A client must discard prior
+endpoints immediately when the host instance or owner generation changes.
+
+`ports.control.v1` lets the viewer redeem an attach-issued, one-use nonce on a
+second authenticated connection. The nonce is scoped to the same peer and
+exact attachment generation. The resulting connection carries only Ports
+operations. Detaching the original pane invalidates that connection and its
+forward leases. A viewer checks local SSH ownership before opening a probe
+connection, sends no application data on the probe, and waits for readiness
+from the host's exact forward lease before offering the local endpoint.
+
+Port data is untrusted display metadata. The receiver must bound counts and
+encoded size, escape labels, and use fixed argument arrays for any local helper.
+No port request may change the selected pane, create an attachment, or feed
+data into the PTY. Unsupported daemon-owned Project panes must not inherit the
+GUI host's port capabilities.
 
 `project.presentation.live.v1` exposes GUI-owned Projects through `ListTeams`.
 `Team.live_workspace_id` identifies the owning GUI workspace; leader/member IDs
@@ -437,6 +464,22 @@ Clients MUST treat unknown error codes as fatal-for-this-surface, not fatal-for-
 2. On a new `AttachSurface`, the client includes the previously seen `byte_seq` in a field `resume_from_seq` (added in `AttachSurface`, omitted above for brevity; will be `uint64 resume_from_seq = 5` in the actual `.proto`).
 3. If `resume_from_seq` is within the host ring buffer, host replays `PtyData` starting from that seq. If outside, host responds with `GridSnapshot` and begins streaming fresh `PtyData` from its current seq.
 4. The client's `byte_seq` is cumulative per attach instance; a fresh attach restarts counting from 0 and relies on `initial_seq` from `AttachResult`.
+
+## Tailnet Port Sharing
+
+`PortsServeRequest` / `PortsServeResponse` are gated by the host-advertised
+`ports.serve.v1` capability. The GUI host offers it when sharing is opted in
+and macsys LocalAPI credentials are available. Each share request validates
+the node identity, foreground session lease, and current ETag before
+mutation. The authenticated request must have a live exact pane attachment.
+The host resolves the destination and mapping from the endpoint ID.
+
+Serve configuration changes use ETag compare-and-swap and preserve unrelated
+Serve entries. A managed mapping is removed only when its share identity,
+fingerprint, node identity, and foreground session still match. The host writes
+a durable 0600 pending journal record before a backend mutation. Missing or
+incompatible LocalAPI support means unavailable; invoking a CLI or restoring a
+whole prior Serve snapshot is not a fallback.
 
 ## Schema Evolution Rules
 

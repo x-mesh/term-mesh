@@ -2703,6 +2703,8 @@ final class PeerRelaySession {
     /// Which life of the host's PTY owner this pane's shell belongs to
     /// (`Hello.host_instance_id`). Empty when the host did not say.
     private(set) var hostInstanceID: Data
+    private(set) var portsControlNonce: Data?
+    var onPortsControlNonceChanged: (@MainActor (Data?) -> Void)?
     /// The owned reconnect found a restarted host with no surface under this
     /// pane's id: the shell ended with the old host process.
     private(set) var hostRestartEndedSurface = false
@@ -3228,6 +3230,7 @@ final class PeerRelaySession {
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
+            portsControlNonce: outcome.portsControlNonce,
             ptyDelivery: ptyDelivery
         )
     }
@@ -3374,6 +3377,10 @@ final class PeerRelaySession {
             await demux.deregister(surfaceID: surfaceID)
             throw error
         }
+        guard outcome.surfaceID == surfaceID else {
+            await demux.deregister(surfaceID: surfaceID)
+            throw RelayError.surfaceIDMismatch
+        }
 
         let relaySockPath = try Self.makeRelaySocketPath()
 
@@ -3393,7 +3400,8 @@ final class PeerRelaySession {
                 await demux?.deregister(surfaceID: surfaceID)
             },
             attachInitialSeq: outcome.initialByteSeq,
-            hostSupportsReplayRing: hostCapabilities.has(PeerCapability.replayRingV1)
+            hostSupportsReplayRing: hostCapabilities.has(PeerCapability.replayRingV1),
+            portsControlNonce: outcome.portsControlNonce
         )
     }
 
@@ -3435,6 +3443,7 @@ final class PeerRelaySession {
         hostSupportsReplayRing: Bool,
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
+        portsControlNonce: Data? = nil,
         ptyDelivery: PtyDelivery = .relaySocket
     ) {
         self.hostSockPath = hostSockPath
@@ -3455,6 +3464,7 @@ final class PeerRelaySession {
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
+        self.portsControlNonce = portsControlNonce
         self.ptyDelivery = ptyDelivery
         switch ptyDelivery {
         case .relaySocket:
@@ -4868,7 +4878,10 @@ final class PeerRelaySession {
         firstAttachAfterRetargetPending = false
         transport = newConnection.transport
         attachInitialSeq = outcome.initialByteSeq
+        portsControlNonce = outcome.portsControlNonce
         hostSupportsReplayRing = newConnection.hostCapabilities.has(PeerCapability.replayRingV1)
+        hostInstanceID = newConnection.hostInstanceID
+        onPortsControlNonceChanged?(portsControlNonce)
         await resizeCoalescer?.adopt(session: newConnection.session)
         await startHeartbeatMonitoring(session: newConnection.session, transport: newConnection.transport)
 
@@ -5293,8 +5306,10 @@ final class PeerRelaySession {
         sessionAdoptedAtUptime = ProcessInfo.processInfo.systemUptime
         transport = connection.transport
         attachInitialSeq = outcome.initialByteSeq
+        portsControlNonce = outcome.portsControlNonce
         hostSupportsReplayRing = connection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = connection.hostInstanceID
+        onPortsControlNonceChanged?(portsControlNonce)
         await resizeCoalescer?.adopt(session: connection.session)
         await startHeartbeatMonitoring(session: connection.session, transport: connection.transport)
         // Same restart contract as `performResumeHeal`: the pump adopts the

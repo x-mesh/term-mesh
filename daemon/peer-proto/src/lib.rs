@@ -33,6 +33,9 @@ pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// and later wire changes have a real, already-round-tripped negotiation
 /// channel to gate on instead of inventing one from scratch.
 pub mod capability {
+    pub const PORTS_OBSERVE_V1: &str = "ports.observe.v1";
+    pub const PORTS_FORWARD_V1: &str = "ports.forward.v1";
+    pub const PORTS_SERVE_V1: &str = "ports.serve.v1";
     /// PtyData broadcast coalescing (P7). Purely a sender-side batching
     /// change with no new wire shape, but advertised so a future receiver
     /// that cares about batch boundaries (e.g. a compressor, P8) can detect

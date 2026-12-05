@@ -16,6 +16,10 @@
 /// Namespace for the capability string constants this build advertises.
 /// Not instantiable — use the static members directly (`PeerCapability.supported`).
 public enum PeerCapability {
+    public static let portsControlV1 = "ports.control.v1"
+    public static let portsObserveV1 = "ports.observe.v1"
+    public static let portsForwardV1 = "ports.forward.v1"
+    public static let portsServeV1 = "ports.serve.v1"
     /// PtyData broadcast coalescing (P7). Purely a sender-side batching
     /// change with no new wire shape, but advertised so a future receiver
     /// that cares about batch boundaries (e.g. a compressor, P8) can
@@ -148,7 +152,7 @@ public enum PeerCapability {
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list
     /// at each call site.
-    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1]
+    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1]
 }
 
 /// Strict validation for host-controlled Hello.cli_bin_dirs. Invalid input

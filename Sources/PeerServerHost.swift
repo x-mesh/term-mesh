@@ -127,12 +127,17 @@ final class PeerHostCoordinator: NSObject {
     private var server: PeerServer?
     private var socketPath: String?
     private var provider: GhosttyPaneSurfaceProvider?
+    private var portInventories: [UUID: PeerPortScanResult] = [:]
     private var layoutObserver: NSObjectProtocol?
     private var workspaceClosedObserver: NSObjectProtocol?
     private var bonjour: PeerBonjourPublisher?
     private var lifecycle: Lifecycle = .stopped
     private var startDialogOpen = false
     private var infoAlertOpen = false
+
+    func disablePortSharing() async {
+        await provider?.stopPortSharing(permanently: false)
+    }
     /// Per-workspace debounce of `WorkspaceLayoutChanged` broadcasts.
     /// `bonsplit.didChangeGeometry` fires on every intermediate
     /// position during a divider drag (~60Hz); coalescing here keeps
@@ -347,6 +352,15 @@ final class PeerHostCoordinator: NSObject {
         provider?.invalidateTapHub(forSurfaceId: surfaceId)
     }
 
+    func revokePortShare(shareID: Data) async -> Bool {
+        guard shareID.count == 16,
+              let provider,
+              let uuid = UUID(uuidString: shareID.map { String(format: "%02x", $0) }.joined()) else {
+            return false
+        }
+        return await provider.revokePortShare(shareID: uuid.uuidString.lowercased())
+    }
+
     @objc func stopServer(_ sender: Any?) {
         switch lifecycle {
         case .starting(let path):
@@ -386,13 +400,16 @@ final class PeerHostCoordinator: NSObject {
         // and a poller that outlived the server would keep opening panes for
         // one.
         SessionHostPanes.stopPolling()
+        let provider = self.provider
         self.server = nil
         self.provider = nil
+        portInventories.removeAll()
         let oldPath = socketPath
         socketPath = nil
         uninstallPeerBridges()
         bonjour?.stop()
         bonjour = nil
+        await provider?.stopPortSharing()
         await server.stop()
         lifecycle = .stopped
         postStateChange()
@@ -429,6 +446,7 @@ final class PeerHostCoordinator: NSObject {
     private func markStartFailed() {
         server = nil
         provider = nil
+        portInventories.removeAll()
         socketPath = nil
         uninstallPeerBridges()
         bonjour?.stop()
@@ -444,6 +462,9 @@ final class PeerHostCoordinator: NSObject {
         self.server = server
         self.socketPath = path
         self.provider = provider
+        provider.onPortInventoryUpdated = { [weak self] _, surfaceID, result in
+            self?.portInventories[surfaceID] = result
+        }
         if persistPath {
             UserDefaults.standard.set(path, forKey: PeerFederationSettings.socketPathKey)
         }
@@ -499,7 +520,6 @@ final class PeerHostCoordinator: NSObject {
             return
         }
         let provider = GhosttyPaneSurfaceProvider()
-
         var config = PeerServerConfig()
         config.hostDisplayName = PeerFederationSettings.displayName
         config.hostAppVersion = Self.advertisedAppVersion()

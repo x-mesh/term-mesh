@@ -1,6 +1,11 @@
 import XCTest
 @testable import PeerProto
 
+private actor PeerPortControlInvalidationFlag {
+    private(set) var wasInvalidated = false
+    func invalidate() { wasInvalidated = true }
+}
+
 private actor RecordingTerminateProvider: PeerSurfaceProvider {
     private(set) var calls = 0
     private let result: Termmesh_Peer_V1_TerminateSurfaceResult
@@ -513,6 +518,94 @@ final class PeerServerTests: XCTestCase {
         )
         try await session.sendGoodbye(reason: "stats gate test done")
         await transport.close()
+    }
+
+    func testPortCapabilitiesTrackProviderSupport() async throws {
+        final class PortProvider: PeerSurfaceProvider {
+            let enabled: Bool
+
+            init(enabled: Bool) { self.enabled = enabled }
+
+            func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
+            func attach(
+                surfaceID: Data,
+                clientCols: UInt32,
+                clientRows: UInt32,
+                resumeFromSeq: UInt64
+            ) async -> PeerSurfaceAttachment? { nil }
+            func supportsPortObservation() async -> Bool { enabled }
+            func supportsPortForwarding() async -> Bool { enabled }
+        }
+
+        for enabled in [false, true] {
+            let path = "/tmp/tm-ports-cap-\(UUID().uuidString.prefix(8)).sock"
+            let server = PeerServer(socketPath: path, provider: PortProvider(enabled: enabled))
+            try await server.start()
+            defer { Task { await server.stop() } }
+            let transport = try await UnixSocketTransport.connect(socketPath: path)
+            let info = try await PeerSession(transport: transport).handshake()
+            XCTAssertEqual(info.hasHostCapability(PeerCapability.portsObserveV1), enabled)
+            XCTAssertEqual(info.hasHostCapability(PeerCapability.portsForwardV1), enabled)
+            XCTAssertFalse(info.hasHostCapability(PeerCapability.portsServeV1))
+            XCTAssertTrue(info.hasHostCapability(PeerCapability.portsControlV1))
+            await transport.close()
+        }
+    }
+
+    func testPortsControlNonceBindsPeerAttachmentAndRedeemsOnce() async throws {
+        let registry = PeerPortControlRegistry()
+        let peerID = Data(repeating: 0x11, count: 16)
+        let otherPeerID = Data(repeating: 0x22, count: 16)
+        let surfaceID = Data(repeating: 0x33, count: 16)
+        let generation = Data(repeating: 0x44, count: 16)
+        let originalSessionID = UUID()
+        let firstLaneID = UUID()
+        let reusedLaneID = UUID()
+        let invalidationFlag = PeerPortControlInvalidationFlag()
+
+        let issuedNonce = await registry.issue(
+            peerID: peerID,
+            sessionID: originalSessionID,
+            surfaceID: surfaceID,
+            generation: generation
+        )
+        let nonce = try XCTUnwrap(issuedNonce)
+        XCTAssertEqual(nonce.count, 32)
+        let sameSessionRedemption = await registry.redeem(
+            nonce: nonce, peerID: peerID, sessionID: originalSessionID
+        )
+        XCTAssertNil(sameSessionRedemption)
+        let crossPeerRedemption = await registry.redeem(
+            nonce: nonce, peerID: otherPeerID, sessionID: firstLaneID
+        )
+        XCTAssertNil(crossPeerRedemption)
+
+        let redeemedScope = await registry.redeem(
+            nonce: nonce, peerID: peerID, sessionID: firstLaneID
+        )
+        let scope = try XCTUnwrap(redeemedScope)
+        XCTAssertEqual(scope.surfaceID, surfaceID)
+        XCTAssertEqual(scope.attachmentGeneration, generation)
+        let authorizedScope = await registry.authorize(sessionID: firstLaneID, peerID: peerID)
+        XCTAssertEqual(authorizedScope, scope)
+        let handlerRegistered = await registry.registerInvalidationHandler(
+            sessionID: firstLaneID, scopeID: scope.id
+        ) { await invalidationFlag.invalidate() }
+        XCTAssertTrue(handlerRegistered)
+        let reusedScope = await registry.redeem(
+            nonce: nonce, peerID: peerID, sessionID: reusedLaneID
+        )
+        XCTAssertNil(reusedScope)
+
+        await registry.invalidateAttachment(
+            sessionID: originalSessionID,
+            surfaceID: surfaceID,
+            generation: generation
+        )
+        let invalidatedScope = await registry.authorize(sessionID: firstLaneID, peerID: peerID)
+        XCTAssertNil(invalidatedScope)
+        let invalidated = await invalidationFlag.wasInvalidated
+        XCTAssertTrue(invalidated)
     }
 
     func testHostStatsReachClientThatAdvertisedCapability() async throws {

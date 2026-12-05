@@ -13,6 +13,7 @@ import AppKit
 import SwiftUI
 import Bonsplit
 import PeerProto
+import Darwin
 
 enum PeerRelayWorkspaceShortcutAction: Equatable {
     case toggleZoom
@@ -343,12 +344,77 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         let session: PeerRelaySession
         let surface: TerminalSurface
         let view: NSView
-        init(surfaceID: Data, session: PeerRelaySession, surface: TerminalSurface, view: NSView) {
+        let portButton: PortMenuButton
+        var portObservationTask: Task<Void, Never>?
+        var portsControlTransport: UnixSocketTransport?
+        var portsControlSession: PeerSession?
+        var portsControlAttachmentGeneration: Data?
+        var portsControlUnavailableReason: String?
+        var supportsPortsControlObservation = false
+        var supportsPortsControlForward = false
+        var supportsPortsControlServe = false
+        init(surfaceID: Data, session: PeerRelaySession, surface: TerminalSurface, view: NSView, portButton: PortMenuButton) {
             self.surfaceID = surfaceID
             self.session = session
             self.surface = surface
             self.view = view
+            self.portButton = portButton
         }
+
+        deinit {
+            portObservationTask?.cancel()
+        }
+    }
+
+    fileprivate struct PortMenuEntry: Sendable {
+        let title: String
+        let buttonTitle: String
+        let remoteInfo: String
+        let surfaceID: Data
+        let endpointID: Data
+        let ownerGeneration: Data
+        let revision: UInt64
+        let endpointPort: UInt16
+        let isHostDocker: Bool
+        let isForwardable: Bool
+        let forwardingUnavailableReason: String?
+        let isShareable: Bool
+        let sharingUnavailableReason: String?
+    }
+
+    private enum PortForwardStatus {
+        case starting
+        case ready
+    }
+
+    private final class PortForwardState {
+        let id = UUID()
+        let surfaceID: Data
+        let endpointID: Data
+        let localPort: UInt16
+        let process: Process
+        var status: PortForwardStatus = .starting
+        var isStopping = false
+        var expiryTask: Task<Void, Never>?
+
+        init(surfaceID: Data, endpointID: Data, localPort: UInt16, process: Process) {
+            self.surfaceID = surfaceID
+            self.endpointID = endpointID
+            self.localPort = localPort
+            self.process = process
+        }
+    }
+
+    private struct PortShareState {
+        enum Status: Equatable {
+            case active
+            case revokeFailed
+        }
+
+        let shareID: Data
+        let address: String
+        let ownerGeneration: Data
+        var status: Status
     }
 
     private let hostSockPath: String
@@ -417,6 +483,13 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     /// send fire-and-forget `WorkspaceControl` requests (Cmd+D split,
     /// Cmd+W close, …) back to the host.
     private var subscriptionSession: PeerSession?
+    private var supportsPortObservation = false
+    private var supportsPortForward = false
+    private var supportsPortServe = false
+    private var portForwardsByEndpointID: [Data: PortForwardState] = [:]
+    private var portForwardRequestsInFlight: Set<Data> = []
+    private var portSharesByEndpointID: [Data: PortShareState] = [:]
+    private var hostDockerPortsBySurfaceID: [Data: [PeerRelayHostPortSummary]] = [:]
     /// P1 narrow session sharing: fans this workspace's single receive
     /// loop (the subscription loop below) out to the panes by surface_id.
     /// Non-nil once `startSubscription` succeeds; panes attach on
@@ -708,6 +781,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         statusOverlay?.hide()
     }
 
+    @MainActor
     private func tearDownPeerSessions(keepWindow: Bool) {
         startTask?.cancel()
         startTask = nil
@@ -718,8 +792,20 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         incompleteLayoutRetryTask = nil
         subscriptionTask?.cancel()
         subscriptionTask = nil
+        let portTasks = panesBySurfaceID.values.compactMap(\.portObservationTask)
+        for task in portTasks { task.cancel() }
         let session = subscriptionSession
         subscriptionSession = nil
+        supportsPortObservation = false
+        supportsPortForward = false
+        supportsPortServe = false
+        hostDockerPortsBySurfaceID.removeAll()
+        sidebarModel?.hostPorts = []
+        portForwardRequestsInFlight.removeAll()
+        stopAllPortForwards()
+        for slot in panesBySurfaceID.values {
+            updatePortButton(slot.portButton, entries: [])
+        }
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
@@ -741,7 +827,10 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         subscriptionDemux = nil
         let toStop = Array(panesBySurfaceID.values)
         panesBySurfaceID.removeAll()
-        for slot in toStop { Self.relaySurfacesByID.removeValue(forKey: slot.surfaceID) }
+        for slot in toStop {
+            Self.relaySurfacesByID.removeValue(forKey: slot.surfaceID)
+            stopPortObservation(for: slot)
+        }
         Task {
             // Finish the demux streams first so each shared pane's pump
             // loop exits, then stop the slots and close the transport.
@@ -796,6 +885,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     func windowWillClose(_ notification: Notification) {
         guard !isClosing else { return }
         isClosing = true
+        stopAllPortForwards()
         // Detach from the tunnel before kicking off async drains so a
         // concurrent ssh exit doesn't fire `.down` into a half-torn
         // controller. Stop the tunnel synchronously here too — the
@@ -841,7 +931,10 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         subscriptionDemux = nil
         let toStop = Array(panesBySurfaceID.values)
         panesBySurfaceID.removeAll()
-        for slot in toStop { Self.relaySurfacesByID.removeValue(forKey: slot.surfaceID) }
+        for slot in toStop {
+            Self.relaySurfacesByID.removeValue(forKey: slot.surfaceID)
+            stopPortObservation(for: slot)
+        }
         Task {
             await demux?.finishAll()
             await session?.stopHeartbeat()
@@ -865,7 +958,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                 read: { try await transport.read() },
                 write: { try await transport.write($0) }
             )
-            _ = try await session.handshake()
+            let sessionInfo = try await session.handshake()
             subscriptionTransport = transport
             subscriptionSession = session
             // P1: this authenticated session is now shared by every pane.
@@ -881,6 +974,22 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             }
             #endif
             subscriptionDemux = demux
+            supportsPortObservation = sessionInfo.hasHostCapability(PeerCapability.portsObserveV1)
+            supportsPortForward = sessionInfo.hasHostCapability(PeerCapability.portsForwardV1)
+            supportsPortServe = sessionInfo.hasHostCapability(PeerCapability.portsServeV1)
+            if supportsPortObservation {
+                for slot in panesBySurfaceID.values {
+                    startPortObservation(for: slot)
+                }
+            } else {
+                for slot in panesBySurfaceID.values {
+                    slot.portsControlUnavailableReason = "Host does not support authenticated Ports control"
+                    updatePortButton(
+                        slot.portButton, entries: [],
+                        unavailableReason: slot.portsControlUnavailableReason
+                    )
+                }
+            }
             // App-level heartbeat. SSH ServerAliveInterval (15s × 3)
             // catches a dead tunnel within ~45s, but it can't catch a
             // remote daemon that's paused while its kernel still
@@ -1087,6 +1196,10 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             for (sid, slot) in self.panesBySurfaceID
                 where hitView === slot.view || hitView.isDescendant(of: slot.view)
             {
+                if let header = slot.portButton.superview,
+                   hitView === header || hitView.isDescendant(of: header) {
+                    break
+                }
                 self.focusRelayPane(surfaceID: sid, forwardToHost: false)
                 break
             }
@@ -1471,11 +1584,15 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         let liveSurfaceIDs = collectAllLiveSurfaceIDs(layout)
         let toRemove = Set(panesBySurfaceID.keys).subtracting(liveSurfaceIDs)
         for sid in toRemove {
+            stopPortForwards(for: sid)
+            hostDockerPortsBySurfaceID.removeValue(forKey: sid)
             if let slot = panesBySurfaceID.removeValue(forKey: sid) {
                 Self.relaySurfacesByID.removeValue(forKey: sid)
+                stopPortObservation(for: slot)
                 Task { await slot.session.stop() }
             }
         }
+        refreshHostDockerPorts()
     }
 
     @MainActor
@@ -1903,6 +2020,8 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         if let slot = await spawnPaneSlotTolerant(pane, surfaceInfo: surfaceInfo) {
             panesBySurfaceID[surfaceID] = slot
             Self.relaySurfacesByID[surfaceID] = slot.surface
+            configurePortControlLifecycle(for: slot)
+            if supportsPortObservation { startPortObservation(for: slot) }
         }
     }
 
@@ -1970,7 +2089,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         }
 
         let paneCopy = pane
-        let wrapper = await MainActor.run { () -> NSView in
+        let (wrapper, portButton) = await MainActor.run { () -> (NSView, PortMenuButton) in
             let host = surface.hostedView
             host.translatesAutoresizingMaskIntoConstraints = false
             let wrap = NSView()
@@ -1981,26 +2100,18 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             // has 2+ tabs. Click → requestActivateTab → host swaps the
             // active tab → relay receives a layout-changed push and
             // respawns the slot for the new active surface.
-            if let tabBar = self.buildTabBar(for: paneCopy) {
-                wrap.addSubview(tabBar)
-                NSLayoutConstraint.activate([
-                    tabBar.topAnchor.constraint(equalTo: wrap.topAnchor),
-                    tabBar.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
-                    tabBar.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
-                    host.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
-                    host.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-                    host.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
-                    host.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
-                ])
-            } else {
-                NSLayoutConstraint.activate([
-                    host.topAnchor.constraint(equalTo: wrap.topAnchor),
-                    host.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-                    host.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
-                    host.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
-                ])
-            }
-            return wrap
+            let (tabBar, portButton) = self.buildTabBar(for: paneCopy)
+            wrap.addSubview(tabBar)
+            NSLayoutConstraint.activate([
+                tabBar.topAnchor.constraint(equalTo: wrap.topAnchor),
+                tabBar.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+                tabBar.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+                host.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+                host.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+                host.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            ])
+            return (wrap, portButton)
         }
 
         Task {
@@ -2008,7 +2119,37 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             catch { NSLog("[peer-relay] workspace pane start failed: %@", String(describing: error)) }
         }
 
-        return PaneSlot(surfaceID: pane.surfaceID, session: session, surface: surface, view: wrapper)
+        let slot = PaneSlot(surfaceID: pane.surfaceID, session: session, surface: surface, view: wrapper, portButton: portButton)
+        return slot
+    }
+
+    @MainActor
+    private func configurePortControlLifecycle(for slot: PaneSlot) {
+        if subscriptionSession != nil, !supportsPortObservation {
+            slot.portsControlUnavailableReason = "Host does not support authenticated Ports control"
+            updatePortButton(
+                slot.portButton, entries: [],
+                unavailableReason: slot.portsControlUnavailableReason
+            )
+        }
+        slot.session.onPortsControlNonceChanged = { [weak self, weak slot] nonce in
+            guard let self, let slot else { return }
+            self.stopPortObservation(for: slot)
+            self.stopPortForwards(for: slot.surfaceID)
+            self.hostDockerPortsBySurfaceID.removeValue(forKey: slot.surfaceID)
+            self.refreshHostDockerPorts()
+            slot.portsControlUnavailableReason = nonce == nil
+                ? "Pane attachment did not provide a Ports control nonce"
+                : "Refreshing authenticated Ports control"
+            self.updatePortButton(
+                slot.portButton, entries: [],
+                unavailableReason: slot.portsControlUnavailableReason
+            )
+            if nonce != nil, self.panesBySurfaceID[slot.surfaceID] === slot,
+               self.supportsPortObservation {
+                self.startPortObservation(for: slot)
+            }
+        }
     }
 
     // MARK: - Tab strip (Phase E-4)
@@ -2045,12 +2186,9 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         required init?(coder: NSCoder) { fatalError("not used") }
     }
 
-    /// Build a tab strip for a pane, or nil if there's nothing useful
-    /// to show (0 or 1 tab). Each tab becomes an NSButton wired to
-    /// `tabButtonClicked(_:)` so a click sends ActivateTab to the host.
+    /// Build the pane header with its tabs and port inventory control.
     @MainActor
-    fileprivate func buildTabBar(for pane: Termmesh_Peer_V1_WorkspacePane) -> NSView? {
-        guard pane.tabs.count >= 2 else { return nil }
+    fileprivate func buildTabBar(for pane: Termmesh_Peer_V1_WorkspacePane) -> (NSView, PortMenuButton) {
         let strip = NSStackView()
         strip.orientation = .horizontal
         strip.alignment = .centerY
@@ -2072,17 +2210,1114 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             btn.action = #selector(tabButtonClicked(_:))
             strip.addArrangedSubview(btn)
         }
-        // Trailing flexible spacer so tabs left-align even when the
-        // pane is wide.
+        // Trailing spacer keeps tabs left-aligned and the port control at
+        // the pane's trailing edge.
         let spacer = NSView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         strip.addArrangedSubview(spacer)
 
-        NSLayoutConstraint.activate([
-            strip.heightAnchor.constraint(equalToConstant: 24),
-        ])
-        return strip
+        let portButton = PortMenuButton(surfaceID: pane.surfaceID, hasTabs: pane.tabs.count >= 2)
+        portButton.target = self
+        portButton.action = #selector(portButtonClicked(_:))
+        portButton.isHidden = true
+        strip.addArrangedSubview(portButton)
+        let optionsButton = PortOptionsButton(surfaceID: pane.surfaceID)
+        optionsButton.target = self
+        optionsButton.action = #selector(portOptionsClicked(_:))
+        optionsButton.isHidden = true
+        portButton.optionsButton = optionsButton
+        strip.addArrangedSubview(optionsButton)
+        let moreButton = PaneMoreButton(surfaceID: pane.surfaceID)
+        moreButton.target = self
+        moreButton.action = #selector(paneMoreButtonClicked(_:))
+        strip.addArrangedSubview(moreButton)
+
+        let headerHeight = strip.heightAnchor.constraint(equalToConstant: 24)
+        NSLayoutConstraint.activate([headerHeight])
+        portButton.headerHeightConstraint = headerHeight
+        return (strip, portButton)
+    }
+
+    @MainActor
+    final class PortMenuButton: NSButton {
+        let surfaceID: Data
+        let hasTabs: Bool
+        var headerHeightConstraint: NSLayoutConstraint?
+        var inventoryMenu: NSMenu?
+        fileprivate var portEntries: [PortMenuEntry] = []
+        fileprivate var optionsButton: PortOptionsButton?
+
+        init(surfaceID: Data, hasTabs: Bool) {
+            self.surfaceID = surfaceID
+            self.hasTabs = hasTabs
+            super.init(frame: .zero)
+            title = "Ports"
+            bezelStyle = .recessed
+            controlSize = .small
+            font = NSFont.systemFont(ofSize: 11)
+            translatesAutoresizingMaskIntoConstraints = false
+            setButtonType(.momentaryPushIn)
+            setContentHuggingPriority(.required, for: .horizontal)
+            setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+
+        override var acceptsFirstResponder: Bool { false }
+        required init?(coder: NSCoder) { fatalError("not used") }
+    }
+
+    @MainActor
+    final class PortOptionsButton: NSButton {
+        let surfaceID: Data
+
+        init(surfaceID: Data) {
+            self.surfaceID = surfaceID
+            super.init(frame: .zero)
+            image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Port options")
+            bezelStyle = .recessed
+            controlSize = .small
+            translatesAutoresizingMaskIntoConstraints = false
+            setButtonType(.momentaryPushIn)
+            setContentHuggingPriority(.required, for: .horizontal)
+            setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+
+        override var acceptsFirstResponder: Bool { false }
+        required init?(coder: NSCoder) { fatalError("not used") }
+    }
+
+    @MainActor
+    final class PaneMoreButton: NSButton {
+        let surfaceID: Data
+
+        init(surfaceID: Data) {
+            self.surfaceID = surfaceID
+            super.init(frame: .zero)
+            title = "More"
+            bezelStyle = .recessed
+            controlSize = .small
+            font = NSFont.systemFont(ofSize: 11)
+            translatesAutoresizingMaskIntoConstraints = false
+            setButtonType(.momentaryPushIn)
+            setContentHuggingPriority(.required, for: .horizontal)
+            setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+
+        override var acceptsFirstResponder: Bool { false }
+        required init?(coder: NSCoder) { fatalError("not used") }
+    }
+
+    private func startPortObservation(for slot: PaneSlot) {
+        let activeObservations = panesBySurfaceID.values.filter { $0.portObservationTask != nil }.count
+        guard slot.portObservationTask == nil,
+              activeObservations < 32,
+              supportsPortObservation else { return }
+        let workspaceID = workspaceID
+        let surfaceID = slot.surfaceID
+        guard let nonce = slot.session.portsControlNonce else {
+            slot.portsControlUnavailableReason = "Pane attachment did not provide a Ports control nonce"
+            updatePortButton(slot.portButton, entries: [], unavailableReason: slot.portsControlUnavailableReason)
+            return
+        }
+        let hostSockPath = slot.session.hostSockPath
+        let forwardingRouteAvailable = sshTunnel != nil && sshTunnel?.remoteSockPath.isEmpty == false
+        let remoteHostDisplayName = hostDisplayName ?? hostSockPath
+        slot.portObservationTask = Task { [weak self, weak slot] in
+            do {
+                guard let lane = try await self?.connectPortsControl(
+                    hostSockPath: hostSockPath, nonce: nonce,
+                    surfaceID: surfaceID, slot: slot
+                ) else { throw CancellationError() }
+                let controlSession = lane.session
+                let supportsForward = lane.supportsForward
+                let supportsServe = lane.supportsServe
+                let updates = try await controlSession.observePorts(
+                    workspaceID: workspaceID,
+                    surfaceID: surfaceID,
+                    includeHostDocker: true
+                )
+                for await response in updates {
+                    guard !Task.isCancelled else { break }
+                    let entries = response.endpoints.map { endpoint in
+                        let isHostDocker = endpoint.source == .dockerPublished
+                        let label = endpoint.label.isEmpty ? "" : " · \(endpoint.label)"
+                        let title = isHostDocker
+                            ? "Host · Docker · :\(endpoint.hostPort)\(label)"
+                            : ":\(endpoint.hostPort)\(label)"
+                        let endpointPort = UInt16(exactly: endpoint.hostPort)
+                        let scopeMatchesPane = endpoint.scope == "surface"
+                            && endpoint.workspaceID == workspaceID
+                            && endpoint.surfaceID == surfaceID
+                        let isForwardable = supportsForward
+                            && scopeMatchesPane
+                            && forwardingRouteAvailable
+                            && endpoint.source == .ttyListener
+                            && endpoint.addressFamily == .ipv4
+                            && endpoint.bindAddress == "127.0.0.1"
+                            && endpoint.availability == .available
+                            && endpointPort != nil
+                            && !endpoint.endpointID.isEmpty
+                            && !response.ownerGeneration.isEmpty
+                        let isShareable = supportsServe
+                            && scopeMatchesPane
+                            && endpoint.source == .ttyListener
+                            && endpoint.addressFamily == .ipv4
+                            && endpoint.bindAddress == "127.0.0.1"
+                            && endpoint.availability == .available
+                            && endpointPort != nil
+                            && !endpoint.endpointID.isEmpty
+                            && !response.ownerGeneration.isEmpty
+                        let unavailableReason: String?
+                        if !supportsForward {
+                            unavailableReason = "Host does not support port forwarding"
+                        } else if !forwardingRouteAvailable {
+                            unavailableReason = "Local forwarding requires an SSH relay"
+                        } else if !scopeMatchesPane {
+                            unavailableReason = "Endpoint is outside this pane's scope"
+                        } else if isHostDocker {
+                            unavailableReason = "Host Docker ports cannot be forwarded by this lease"
+                        } else if endpoint.addressFamily != .ipv4 || endpoint.bindAddress != "127.0.0.1" {
+                            unavailableReason = "Only verified IPv4 loopback listeners can be forwarded"
+                        } else if endpoint.availability != .available || endpointPort == nil {
+                            unavailableReason = "Endpoint is not ready"
+                        } else if response.ownerGeneration.isEmpty {
+                            unavailableReason = "Host lease generation is unavailable"
+                        } else if !isForwardable {
+                            unavailableReason = "Endpoint cannot be forwarded safely"
+                        } else {
+                            unavailableReason = nil
+                        }
+                        return PortMenuEntry(
+                            title: title,
+                            buttonTitle: ":\(endpoint.hostPort)",
+                            remoteInfo: "\(remoteHostDisplayName) · \(endpoint.bindAddress):\(endpoint.hostPort)",
+                            surfaceID: surfaceID,
+                            endpointID: endpoint.endpointID,
+                            ownerGeneration: response.ownerGeneration,
+                            revision: response.revision,
+                            endpointPort: endpointPort ?? 0,
+                            isHostDocker: isHostDocker,
+                            isForwardable: isForwardable,
+                            forwardingUnavailableReason: unavailableReason,
+                            isShareable: isShareable,
+                            sharingUnavailableReason: !supportsServe
+                                ? "Host sharing is unavailable; enable it on the host and reconnect"
+                                : !scopeMatchesPane
+                                    ? "Only a live pane listener can be shared"
+                                    : endpoint.source != .ttyListener
+                                        ? "Docker published ports cannot be shared from this pane"
+                                        : endpoint.addressFamily != .ipv4 || endpoint.bindAddress != "127.0.0.1"
+                                            ? "Only IPv4 loopback listeners can be shared"
+                                            : endpoint.availability != .available
+                                                ? "Endpoint is not ready"
+                                                : response.ownerGeneration.isEmpty || endpoint.endpointID.isEmpty
+                                                    ? "Host endpoint identity is unavailable"
+                                                    : nil
+                        )
+                    }
+                    await MainActor.run { [weak self, weak slot] in
+                        guard let self, let slot, !Task.isCancelled,
+                              self.panesBySurfaceID[surfaceID] === slot,
+                              slot.session.portsControlNonce == nonce,
+                              slot.portsControlSession === controlSession else { return }
+                        self.hostDockerPortsBySurfaceID[surfaceID] = entries
+                            .filter { $0.isHostDocker && !$0.endpointID.isEmpty }
+                            .map {
+                                PeerRelayHostPortSummary(
+                                    id: $0.endpointID,
+                                    title: $0.title,
+                                    remoteInfo: $0.remoteInfo
+                                )
+                            }
+                        self.refreshHostDockerPorts()
+                        self.stopPortForwards(
+                            for: surfaceID,
+                            keeping: Set(entries.filter(\.isForwardable).map(\.endpointID))
+                        )
+                        self.updatePortButton(slot.portButton, entries: entries.filter { !$0.isHostDocker })
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self, weak slot] in
+                    guard !Task.isCancelled,
+                          let self, let slot,
+                          self.panesBySurfaceID[surfaceID] === slot,
+                          slot.session.portsControlNonce == nonce else { return }
+                    slot.portsControlUnavailableReason = "Authenticated Ports control is unavailable: \(error)"
+                    self.stopPortControlTransport(for: slot)
+                    self.stopPortForwards(for: slot.surfaceID)
+                    self.updatePortButton(slot.portButton, entries: [], unavailableReason: slot.portsControlUnavailableReason)
+                    self.hostDockerPortsBySurfaceID.removeValue(forKey: slot.surfaceID)
+                    self.refreshHostDockerPorts()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func connectPortsControl(
+        hostSockPath: String,
+        nonce: Data,
+        surfaceID: Data,
+        slot: PaneSlot?
+    ) async throws -> (session: PeerSession, supportsForward: Bool, supportsServe: Bool)? {
+        guard let slot,
+              panesBySurfaceID[surfaceID] === slot,
+              slot.surfaceID == surfaceID,
+              slot.session.portsControlNonce == nonce else { throw CancellationError() }
+        let connection = try await PeerRelaySession.connect(hostSockPath: hostSockPath)
+        do {
+            guard !Task.isCancelled,
+                  panesBySurfaceID[surfaceID] === slot,
+                  slot.session.portsControlNonce == nonce else { throw CancellationError() }
+            guard connection.hostInstanceID == slot.session.hostInstanceID else {
+                throw RelayError.ioError("Ports control connected to a different host instance")
+            }
+            guard connection.hostCapabilities.has(PeerCapability.portsControlV1) else {
+                throw RelayError.capabilityUnavailable(PeerCapability.portsControlV1)
+            }
+            guard connection.hostCapabilities.has(PeerCapability.portsObserveV1) else {
+                throw RelayError.capabilityUnavailable(PeerCapability.portsObserveV1)
+            }
+            let scope = try await connection.session.redeemPortsControl(nonce: nonce)
+            guard scope.surfaceID == surfaceID,
+                  scope.attachmentGeneration.count == 16,
+                  !Task.isCancelled,
+                  panesBySurfaceID[surfaceID] === slot,
+                  slot.session.portsControlNonce == nonce else {
+                throw RelayError.surfaceIDMismatch
+            }
+            slot.portsControlTransport = connection.transport
+            slot.portsControlSession = connection.session
+            slot.portsControlAttachmentGeneration = scope.attachmentGeneration
+            slot.portsControlUnavailableReason = nil
+            slot.supportsPortsControlObservation = true
+            slot.supportsPortsControlForward = connection.hostCapabilities.has(PeerCapability.portsForwardV1)
+            slot.supportsPortsControlServe = connection.hostCapabilities.has(PeerCapability.portsServeV1)
+            return (
+                connection.session,
+                slot.supportsPortsControlForward,
+                slot.supportsPortsControlServe
+            )
+        } catch {
+            await connection.cancel()
+            throw error
+        }
+    }
+
+    @MainActor
+    private func stopPortControlTransport(for slot: PaneSlot) {
+        let transport = slot.portsControlTransport
+        slot.portsControlTransport = nil
+        slot.portsControlSession = nil
+        slot.portsControlAttachmentGeneration = nil
+        slot.supportsPortsControlObservation = false
+        slot.supportsPortsControlForward = false
+        slot.supportsPortsControlServe = false
+        if let transport { Task { await transport.close() } }
+    }
+
+    @MainActor
+    private func stopPortObservation(for slot: PaneSlot) {
+        slot.portObservationTask?.cancel()
+        slot.portObservationTask = nil
+        stopPortControlTransport(for: slot)
+    }
+
+    @MainActor
+    private func updatePortButton(
+        _ button: PortMenuButton,
+        entries: [PortMenuEntry],
+        unavailableReason: String? = nil
+    ) {
+        button.portEntries = entries
+        button.title = unavailableReason != nil
+            ? "Ports unavailable"
+            : entries.count == 1 ? entries[0].buttonTitle : "Ports \(entries.count)"
+        button.optionsButton?.isHidden = entries.isEmpty
+        button.inventoryMenu = nil
+        let menu = NSMenu()
+        if entries.isEmpty {
+            let item = NSMenuItem(
+                title: unavailableReason ?? "No listening ports",
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.isEnabled = false
+            menu.addItem(item)
+        } else {
+            for entry in entries {
+                let heading = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                heading.isEnabled = false
+                menu.addItem(heading)
+                let copy = NSMenuItem(title: "Copy remote port info", action: #selector(copyRemotePortInfo(_:)), keyEquivalent: "")
+                copy.target = self
+                copy.representedObject = entry.remoteInfo
+                menu.addItem(copy)
+
+                if portForwardRequestsInFlight.contains(entry.endpointID) {
+                    let starting = NSMenuItem(title: "Starting local forward…", action: nil, keyEquivalent: "")
+                    starting.isEnabled = false
+                    menu.addItem(starting)
+                } else if let state = portForwardsByEndpointID[entry.endpointID] {
+                    switch state.status {
+                    case .starting:
+                        let starting = NSMenuItem(title: "Starting local forward…", action: nil, keyEquivalent: "")
+                        starting.isEnabled = false
+                        menu.addItem(starting)
+                    case .ready:
+                        let http = NSMenuItem(title: "Open HTTP on 127.0.0.1:\(state.localPort)…", action: #selector(openPortForwardHTTP(_:)), keyEquivalent: "")
+                        http.target = self
+                        http.representedObject = entry.endpointID
+                        menu.addItem(http)
+                        let https = NSMenuItem(title: "Open HTTPS on 127.0.0.1:\(state.localPort)…", action: #selector(openPortForwardHTTPS(_:)), keyEquivalent: "")
+                        https.target = self
+                        https.representedObject = entry.endpointID
+                        menu.addItem(https)
+                    }
+                    let stop = NSMenuItem(title: "Stop local forward", action: #selector(stopPortForward(_:)), keyEquivalent: "")
+                    stop.target = self
+                    stop.representedObject = entry.endpointID
+                    menu.addItem(stop)
+                } else if entry.isForwardable {
+                    let forward = NSMenuItem(title: "Forward locally…", action: #selector(startPortForward(_:)), keyEquivalent: "")
+                    forward.target = self
+                    forward.representedObject = entry
+                    menu.addItem(forward)
+                } else {
+                    let unavailable = NSMenuItem(
+                        title: entry.forwardingUnavailableReason ?? "Forward locally unavailable",
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    unavailable.isEnabled = false
+                    menu.addItem(unavailable)
+                }
+
+                if let share = portSharesByEndpointID[entry.endpointID] {
+                    if share.ownerGeneration != entry.ownerGeneration {
+                        let stale = NSMenuItem(
+                            title: "Tailnet share belongs to an older host instance",
+                            action: nil,
+                            keyEquivalent: ""
+                        )
+                        stale.isEnabled = false
+                        menu.addItem(stale)
+                    } else if share.status == .active {
+                        let address = NSMenuItem(title: "Tailnet: \(share.address)", action: nil, keyEquivalent: "")
+                        address.isEnabled = false
+                        menu.addItem(address)
+                        let copyAddress = NSMenuItem(title: "Copy Tailnet address", action: #selector(copyRemotePortInfo(_:)), keyEquivalent: "")
+                        copyAddress.target = self
+                        copyAddress.representedObject = share.address
+                        menu.addItem(copyAddress)
+                        let revoke = NSMenuItem(title: "Revoke Tailnet share…", action: #selector(revokePortShareFromMenu(_:)), keyEquivalent: "")
+                        revoke.target = self
+                        revoke.representedObject = entry
+                        menu.addItem(revoke)
+                    } else {
+                        let unknown = NSMenuItem(
+                            title: "Tailnet revoke state unknown; revoke unavailable",
+                            action: nil,
+                            keyEquivalent: ""
+                        )
+                        unknown.isEnabled = false
+                        menu.addItem(unknown)
+                    }
+                } else if entry.isShareable {
+                    let share = NSMenuItem(title: "Share via Tailnet…", action: #selector(startPortShare(_:)), keyEquivalent: "")
+                    share.target = self
+                    share.representedObject = entry
+                    menu.addItem(share)
+                } else {
+                    let unavailable = NSMenuItem(
+                        title: entry.sharingUnavailableReason ?? "Tailnet sharing unavailable",
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    unavailable.isEnabled = false
+                    menu.addItem(unavailable)
+                }
+            }
+        }
+        menu.addItem(.separator())
+        let forward = NSMenuItem(title: "Forward only verified pane loopback endpoints", action: nil, keyEquivalent: "")
+        forward.isEnabled = false
+        menu.addItem(forward)
+        let serve = NSMenuItem(title: "Tailnet shares last only while the pane listener is live", action: nil, keyEquivalent: "")
+        serve.isEnabled = false
+        menu.addItem(serve)
+        button.inventoryMenu = menu
+        button.isHidden = entries.isEmpty && unavailableReason == nil
+        button.superview?.isHidden = false
+        button.headerHeightConstraint?.constant = 24
+    }
+
+    @MainActor
+    private func refreshHostDockerPorts() {
+        var byEndpoint: [Data: PeerRelayHostPortSummary] = [:]
+        for port in hostDockerPortsBySurfaceID.values.flatMap({ $0 }) {
+            byEndpoint[port.id] = port
+        }
+        sidebarModel?.hostPorts = byEndpoint.values.sorted { $0.title < $1.title }
+    }
+
+    @MainActor
+    @objc private func startPortShare(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? PortMenuEntry,
+              entry.isShareable,
+              let slot = panesBySurfaceID[entry.surfaceID],
+              slot.portButton.portEntries.contains(where: {
+                  $0.endpointID == entry.endpointID
+                      && $0.ownerGeneration == entry.ownerGeneration
+                      && $0.revision == entry.revision
+                      && $0.isShareable
+              }),
+              let session = slot.portsControlSession,
+              slot.supportsPortsControlServe else {
+            showPortShareError("Sharing requires a current verified pane listener and a host that enabled Tailnet sharing before this connection.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Share this pane listener via Tailnet?"
+        alert.informativeText = "\(entry.title) will be reachable at the host's Tailnet address while this listener remains live. The host removes the share when the endpoint changes or closes."
+        alert.addButton(withTitle: "Share")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        Task { [weak self] in
+            do {
+                let key = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+                let response = try await session.servePort(
+                    endpointID: entry.endpointID,
+                    ownerGeneration: entry.ownerGeneration,
+                    revision: entry.revision,
+                    idempotencyKey: key,
+                    confirm: true
+                )
+                guard let self,
+                      !self.isClosing,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) else { return }
+                guard response.ok,
+                      response.shareID.count == 16,
+                      !response.tailnetTcpAddress.isEmpty else {
+                    self.showPortShareError(response.errorMessage.isEmpty
+                        ? "The host refused the Tailnet share (\(response.errorCode))."
+                        : response.errorMessage)
+                    return
+                }
+                self.portSharesByEndpointID[entry.endpointID] = PortShareState(
+                    shareID: response.shareID,
+                    address: response.tailnetTcpAddress,
+                    ownerGeneration: entry.ownerGeneration,
+                    status: .active
+                )
+                self.refreshPortButton(for: entry.surfaceID)
+                let result = NSAlert()
+                result.messageText = "Tailnet share active"
+                result.informativeText = "\(response.tailnetTcpAddress)\nAvailable while the pane listener remains live; the host revokes it when the endpoint changes or closes."
+                result.addButton(withTitle: "Copy Address")
+                result.addButton(withTitle: "Done")
+                if result.runModal() == .alertFirstButtonReturn {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(response.tailnetTcpAddress, forType: .string)
+                }
+            } catch {
+                guard let self,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) else { return }
+                self.showPortShareError("Could not request a Tailnet share: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    @objc private func revokePortShareFromMenu(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? PortMenuEntry,
+              let share = portSharesByEndpointID[entry.endpointID],
+              share.status == .active,
+              share.ownerGeneration == entry.ownerGeneration,
+              let slot = panesBySurfaceID[entry.surfaceID],
+              slot.portButton.portEntries.contains(where: {
+                  $0.endpointID == entry.endpointID
+                      && $0.ownerGeneration == entry.ownerGeneration
+                      && $0.revision == entry.revision
+              }),
+              let session = slot.portsControlSession,
+              slot.supportsPortsControlServe else {
+            showPortShareError("This share cannot be revoked on the current host connection. Reconnect and verify the pane endpoint first.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Revoke Tailnet share?"
+        alert.informativeText = "\(share.address) will stop accepting new connections."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Revoke Share")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { [weak self] in
+            do {
+                let response = try await session.revokePortShare(
+                    endpointID: entry.endpointID,
+                    ownerGeneration: entry.ownerGeneration,
+                    revision: entry.revision,
+                    shareID: share.shareID
+                )
+                guard let self,
+                      !self.isClosing,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) else { return }
+                if response.ok {
+                    self.portSharesByEndpointID.removeValue(forKey: entry.endpointID)
+                    self.refreshPortButton(for: entry.surfaceID)
+                } else {
+                    self.portSharesByEndpointID[entry.endpointID]?.status = .revokeFailed
+                    self.refreshPortButton(for: entry.surfaceID)
+                    self.showPortShareError(response.errorMessage.isEmpty
+                        ? "The host could not verify a safe revoke (\(response.errorCode)); revoke is no longer offered for this connection."
+                        : response.errorMessage)
+                }
+            } catch {
+                guard let self,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) else { return }
+                self.portSharesByEndpointID[entry.endpointID]?.status = .revokeFailed
+                self.refreshPortButton(for: entry.surfaceID)
+                self.showPortShareError("Could not verify the Tailnet revoke result: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    private func showPortShareError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Tailnet share unavailable"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    @MainActor
+    @objc private func portButtonClicked(_ sender: PortMenuButton) {
+        if sender.portEntries.count == 1, let entry = sender.portEntries.first {
+            guard entry.isForwardable else {
+                showPortForwardError(entry.forwardingUnavailableReason ?? "Forward locally unavailable")
+                return
+            }
+            guard portForwardsByEndpointID[entry.endpointID] == nil,
+                  !portForwardRequestsInFlight.contains(entry.endpointID) else {
+                showPortOptions(for: sender.surfaceID, relativeTo: sender)
+                return
+            }
+            let item = NSMenuItem(title: "Forward locally…", action: #selector(startPortForward(_:)), keyEquivalent: "")
+            item.representedObject = entry
+            startPortForward(item)
+            return
+        }
+        showPortOptions(for: sender.surfaceID, relativeTo: sender)
+    }
+
+    @MainActor
+    @objc private func portOptionsClicked(_ sender: PortOptionsButton) {
+        guard let button = panesBySurfaceID[sender.surfaceID]?.portButton else { return }
+        let anchor: NSView = button.optionsButton.map { $0 as NSView } ?? button
+        showPortOptions(for: sender.surfaceID, relativeTo: anchor)
+    }
+
+    @MainActor
+    private func showPortOptions(for surfaceID: Data, relativeTo view: NSView) {
+        guard let menu = panesBySurfaceID[surfaceID]?.portButton.inventoryMenu else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.maxX, y: 0), in: view)
+    }
+
+    @MainActor
+    @objc private func paneMoreButtonClicked(_ sender: PaneMoreButton) {
+        let menu = NSMenu()
+        if let slot = panesBySurfaceID[sender.surfaceID], slot.session.usesRelayHelper {
+            let interrupt = NSMenuItem(title: "Send Ctrl-C to pane", action: #selector(sendPaneInterrupt(_:)), keyEquivalent: "")
+            interrupt.target = self
+            interrupt.representedObject = sender.surfaceID
+            menu.addItem(interrupt)
+        } else {
+            let unavailable = NSMenuItem(title: "Ctrl-C unavailable for this pane owner", action: nil, keyEquivalent: "")
+            unavailable.isEnabled = false
+            menu.addItem(unavailable)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.maxX, y: 0), in: sender)
+    }
+
+    @MainActor
+    @objc private func sendPaneInterrupt(_ sender: NSMenuItem) {
+        guard let surfaceID = sender.representedObject as? Data,
+              let slot = panesBySurfaceID[surfaceID],
+              slot.session.usesRelayHelper else {
+            showRelayOverlay(title: "Input unavailable", detail: "Ctrl-C is unavailable for this pane owner.")
+            return
+        }
+        let session = slot.session
+        Task { [weak self] in
+            do {
+                guard try await session.sendRemoteKeys(Data([0x03])) else {
+                    await MainActor.run {
+                        self?.showRelayOverlay(title: "Input unavailable", detail: "The pane owner is no longer connected.")
+                    }
+                    return
+                }
+            } catch {
+                await MainActor.run {
+                    self?.showRelayOverlay(title: "Input unavailable", detail: "Could not send Ctrl-C: \(error)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @objc private func copyRemotePortInfo(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+
+    @MainActor
+    @objc private func startPortForward(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? PortMenuEntry,
+              entry.isForwardable,
+              let slot = panesBySurfaceID[entry.surfaceID],
+              slot.portButton.portEntries.contains(where: {
+                  $0.endpointID == entry.endpointID
+                      && $0.ownerGeneration == entry.ownerGeneration
+                      && $0.revision == entry.revision
+                      && $0.isForwardable
+              }),
+              let session = slot.portsControlSession,
+              slot.supportsPortsControlForward,
+              let tunnel = sshTunnel,
+              !tunnel.remoteSockPath.isEmpty else {
+            showPortForwardError("Local forwarding requires an active SSH relay and a current pane-scoped endpoint.")
+            return
+        }
+        guard portForwardsByEndpointID[entry.endpointID] == nil,
+              !portForwardRequestsInFlight.contains(entry.endpointID) else { return }
+        let localPort: UInt16
+        if entry.endpointPort > 0, Self.isLoopbackPortAvailable(entry.endpointPort) {
+            localPort = entry.endpointPort
+        } else {
+            guard let fallbackPort = requestFallbackPort(preferredPort: entry.endpointPort) else { return }
+            localPort = fallbackPort
+        }
+        portForwardRequestsInFlight.insert(entry.endpointID)
+        refreshPortButton(for: entry.surfaceID)
+        Task { [weak self] in
+            defer {
+                if let self {
+                    self.portForwardRequestsInFlight.remove(entry.endpointID)
+                    if self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) {
+                        self.refreshPortButton(for: entry.surfaceID)
+                    }
+                }
+            }
+            do {
+                let response = try await session.requestPortsForward(
+                    endpointID: entry.endpointID,
+                    ownerGeneration: entry.ownerGeneration,
+                    revision: entry.revision,
+                    surfaceID: entry.surfaceID
+                )
+                guard let self,
+                      !self.isClosing,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+                      self.sshTunnel === tunnel,
+                      self.isCurrentPortEntry(entry) else { return }
+                guard response.ok else {
+                    self.showPortForwardError(response.errorMessage.isEmpty
+                        ? "The host refused the port lease (\(response.errorCode))."
+                        : response.errorMessage)
+                    return
+                }
+                let plan = try PeerPortForwardPlan.make(
+                    localPort: localPort,
+                    sshTarget: tunnel.sshTarget,
+                    remoteLeaseSocket: response.unixSocketPath
+                )
+                var arguments = plan.sshArguments
+                var routeArguments: [String] = []
+                if let port = tunnel.port { routeArguments += ["-p", String(port)] }
+                if let identityFile = tunnel.identityFile { routeArguments += ["-i", identityFile] }
+                arguments.insert(contentsOf: routeArguments, at: arguments.count - 2)
+                self.launchPortForward(
+                    PeerPortForwardPlan(localPort: plan.localPort, sshArguments: arguments),
+                    entry: entry,
+                    session: session,
+                    tunnel: tunnel,
+                    readinessLeaseID: response.readinessLeaseID,
+                    expiresAt: Date(timeIntervalSince1970: Double(response.expiresAtUnixMillis) / 1_000)
+                )
+            } catch {
+                guard let self,
+                      self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) else { return }
+                self.showPortForwardError("Could not request a host port lease: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    private func launchPortForward(
+        _ plan: PeerPortForwardPlan,
+        entry: PortMenuEntry,
+        session: PeerSession,
+        tunnel: PeerSSHTunnel,
+        readinessLeaseID: Data,
+        expiresAt: Date,
+        allowsCollisionFallback: Bool = true
+    ) {
+        guard !isClosing,
+              isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+              sshTunnel === tunnel,
+              isCurrentPortEntry(entry),
+              let slot = panesBySurfaceID[entry.surfaceID],
+              slot.portButton.portEntries.contains(where: {
+                  $0.endpointID == entry.endpointID
+                      && $0.ownerGeneration == entry.ownerGeneration
+                      && $0.revision == entry.revision
+                      && $0.isForwardable
+              }),
+              portForwardsByEndpointID[entry.endpointID] == nil else { return }
+        let remainingLifetime = min(expiresAt.timeIntervalSinceNow, PeerPortForwardLease.lifetime)
+        guard remainingLifetime > 0 else {
+            showPortForwardError("The host port lease expired before forwarding could start.")
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = plan.sshArguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let state = PortForwardState(
+            surfaceID: entry.surfaceID,
+            endpointID: entry.endpointID,
+            localPort: plan.localPort,
+            process: process
+        )
+        portForwardsByEndpointID[entry.endpointID] = state
+        let endpointID = entry.endpointID
+        let instanceID = state.id
+        process.terminationHandler = { [weak self] process in
+            let status = process.terminationStatus
+            Task { @MainActor [weak self] in
+                self?.portForwardDidExit(
+                    endpointID: endpointID,
+                    instanceID: instanceID,
+                    status: status
+                )
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            portForwardsByEndpointID.removeValue(forKey: entry.endpointID)
+            process.terminationHandler = nil
+            refreshPortButton(for: entry.surfaceID)
+            showPortForwardError("Could not start SSH port forwarding: \(error)")
+            return
+        }
+        state.expiryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(remainingLifetime))
+            } catch {
+                return
+            }
+            guard let self,
+                  self.portForwardsByEndpointID[endpointID]?.id == instanceID else { return }
+            self.stopPortForward(endpointID: endpointID)
+        }
+        refreshPortButton(for: entry.surfaceID)
+        let processIdentifier = process.processIdentifier
+        Task { [weak self] in
+            let listenerState = await Task.detached {
+                PeerPortForwardPlan.waitForLocalListener(
+                    processIdentifier: processIdentifier,
+                    port: plan.localPort
+                )
+            }.value
+            guard let self,
+                  let current = self.portForwardsByEndpointID[entry.endpointID],
+                  current.id == state.id else { return }
+            guard self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+                  self.sshTunnel === tunnel,
+                  self.isCurrentPortEntry(entry) else {
+                self.stopPortForward(endpointID: entry.endpointID)
+                return
+            }
+            switch listenerState {
+            case .ready:
+                let stream = await Task.detached {
+                    Self.openReadinessStream(port: plan.localPort)
+                }.value
+                guard let current = self.portForwardsByEndpointID[entry.endpointID],
+                      current.id == state.id else {
+                    if let stream { Darwin.close(stream) }
+                    return
+                }
+                guard self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+                      self.sshTunnel === tunnel,
+                      self.isCurrentPortEntry(entry) else {
+                    if let stream { Darwin.close(stream) }
+                    self.stopPortForward(endpointID: entry.endpointID)
+                    return
+                }
+                guard let stream else {
+                    self.stopPortForward(endpointID: entry.endpointID)
+                    self.showPortForwardError("SSH owns the local listener, but a payload-free loopback connection could not be opened.")
+                    return
+                }
+                let readiness: Bool
+                do {
+                    let deadline = ContinuousClock.now + .seconds(8)
+                    var reached = false
+                    while ContinuousClock.now < deadline,
+                          self.portForwardsByEndpointID[entry.endpointID]?.id == state.id,
+                          self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID) {
+                        try Task.checkCancellation()
+                        if try await session.requestPortForwardReadiness(
+                            leaseID: readinessLeaseID,
+                            surfaceID: entry.surfaceID,
+                            timeoutSeconds: 1
+                        ) {
+                            reached = true
+                            break
+                        }
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    readiness = reached
+                } catch {
+                    Darwin.close(stream)
+                    guard let current = self.portForwardsByEndpointID[entry.endpointID],
+                          current.id == state.id,
+                          self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+                          self.sshTunnel === tunnel,
+                          self.isCurrentPortEntry(entry) else {
+                        if self.portForwardsByEndpointID[entry.endpointID]?.id == state.id {
+                            self.stopPortForward(endpointID: entry.endpointID)
+                        }
+                        return
+                    }
+                    self.stopPortForward(endpointID: entry.endpointID)
+                    self.showPortForwardError("The host could not confirm viewer readiness: \(error)")
+                    return
+                }
+                Darwin.close(stream)
+                guard let current = self.portForwardsByEndpointID[entry.endpointID],
+                      current.id == state.id else { return }
+                guard self.isCurrentPortControlSession(session, surfaceID: entry.surfaceID),
+                      self.sshTunnel === tunnel,
+                      self.isCurrentPortEntry(entry) else {
+                    self.stopPortForward(endpointID: entry.endpointID)
+                    return
+                }
+                guard readiness else {
+                    self.stopPortForward(endpointID: entry.endpointID)
+                    self.showPortForwardError("The host did not confirm viewer readiness before the deadline.")
+                    return
+                }
+                current.status = .ready
+                self.refreshPortButton(for: entry.surfaceID)
+            case .collision:
+                self.stopPortForward(endpointID: entry.endpointID)
+                guard allowsCollisionFallback else {
+                    self.showPortForwardError("The alternate local port is also owned by another process. The SSH forward was stopped.")
+                    return
+                }
+                guard let fallbackPort = self.requestFallbackPort(preferredPort: plan.localPort),
+                      let leaseArgumentIndex = plan.sshArguments.firstIndex(of: "-L"),
+                      plan.sshArguments.indices.contains(leaseArgumentIndex + 1) else { return }
+                var fallbackArguments = plan.sshArguments
+                let forward = fallbackArguments[leaseArgumentIndex + 1]
+                guard let firstColon = forward.firstIndex(of: ":"),
+                      let secondColon = forward[forward.index(after: firstColon)...].firstIndex(of: ":") else {
+                    self.showPortForwardError("Could not retry the SSH forward on an alternate local port.")
+                    return
+                }
+                fallbackArguments[leaseArgumentIndex + 1] = "127.0.0.1:\(fallbackPort)\(forward[secondColon...])"
+                self.launchPortForward(
+                    PeerPortForwardPlan(localPort: fallbackPort, sshArguments: fallbackArguments),
+                    entry: entry,
+                    session: session,
+                    tunnel: tunnel,
+                    readinessLeaseID: readinessLeaseID,
+                    expiresAt: expiresAt,
+                    allowsCollisionFallback: false
+                )
+            case .timeout:
+                self.stopPortForward(endpointID: entry.endpointID)
+                self.showPortForwardError("SSH did not make the local forward ready. Check the host connection and try again.")
+            }
+        }
+    }
+
+    @MainActor
+    private func portForwardDidExit(endpointID: Data, instanceID: UUID, status: Int32) {
+        guard let state = portForwardsByEndpointID[endpointID], state.id == instanceID else { return }
+        state.expiryTask?.cancel()
+        portForwardsByEndpointID.removeValue(forKey: endpointID)
+        refreshPortButton(for: state.surfaceID)
+        guard !state.isStopping, !isClosing else { return }
+        showPortForwardError("SSH port forwarding exited (status \(status)).")
+    }
+
+    @MainActor
+    @objc private func stopPortForward(_ sender: NSMenuItem) {
+        guard let endpointID = sender.representedObject as? Data else { return }
+        stopPortForward(endpointID: endpointID)
+    }
+
+    @MainActor
+    private func stopPortForward(endpointID: Data) {
+        guard let state = portForwardsByEndpointID.removeValue(forKey: endpointID) else { return }
+        state.expiryTask?.cancel()
+        state.isStopping = true
+        state.process.terminationHandler = nil
+        if state.process.isRunning { state.process.terminate() }
+        refreshPortButton(for: state.surfaceID)
+    }
+
+    @MainActor
+    @objc private func openPortForwardHTTP(_ sender: NSMenuItem) {
+        openPortForward(sender, scheme: "http")
+    }
+
+    @MainActor
+    @objc private func openPortForwardHTTPS(_ sender: NSMenuItem) {
+        openPortForward(sender, scheme: "https")
+    }
+
+    @MainActor
+    private func openPortForward(_ sender: NSMenuItem, scheme: String) {
+        guard let endpointID = sender.representedObject as? Data,
+              let state = portForwardsByEndpointID[endpointID],
+              case .ready = state.status,
+              let url = try? PeerPortForwardPlan.browserURL(port: state.localPort, scheme: scheme) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @MainActor
+    private func refreshPortButton(for surfaceID: Data) {
+        guard let button = panesBySurfaceID[surfaceID]?.portButton else { return }
+        updatePortButton(button, entries: button.portEntries)
+    }
+
+    @MainActor
+    private func isCurrentPortControlSession(_ session: PeerSession, surfaceID: Data) -> Bool {
+        guard let slot = panesBySurfaceID[surfaceID],
+              slot.surfaceID == surfaceID,
+              slot.portsControlSession === session,
+              slot.portsControlAttachmentGeneration?.count == 16,
+              slot.session.portsControlNonce != nil else { return false }
+        return true
+    }
+
+    @MainActor
+    private func stopPortForwards(for surfaceID: Data, keeping endpointIDs: Set<Data> = []) {
+        let stale = portForwardsByEndpointID.values
+            .filter { $0.surfaceID == surfaceID && !endpointIDs.contains($0.endpointID) }
+            .map(\.endpointID)
+        for endpointID in stale { stopPortForward(endpointID: endpointID) }
+    }
+
+    @MainActor
+    private func stopAllPortForwards() {
+        for endpointID in Array(portForwardsByEndpointID.keys) { stopPortForward(endpointID: endpointID) }
+    }
+
+    @MainActor
+    private func showPortForwardError(_ message: String) {
+        guard let window, !isClosing else { return }
+        let alert = NSAlert()
+        alert.messageText = "Port forwarding unavailable"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window)
+    }
+
+    @MainActor
+    private func requestFallbackPort(preferredPort: UInt16) -> UInt16? {
+        let alert = NSAlert()
+        alert.messageText = preferredPort > 0 ? "Local port \(preferredPort) is occupied" : "Preferred local port is unavailable"
+        alert.informativeText = "Use an available local port instead?"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Use Another Port")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard let port = PeerPortForwardPlan.availableLocalPort() else {
+            showPortForwardError("Could not find an available local loopback port.")
+            return nil
+        }
+        return port
+    }
+
+    private func isCurrentPortEntry(_ entry: PortMenuEntry) -> Bool {
+        guard let slot = panesBySurfaceID[entry.surfaceID] else { return false }
+        return slot.portButton.portEntries.contains {
+            $0.endpointID == entry.endpointID
+                && $0.ownerGeneration == entry.ownerGeneration
+                && $0.revision == entry.revision
+                && $0.endpointPort == entry.endpointPort
+                && $0.isForwardable
+        }
+    }
+
+    private static func isLoopbackPortAvailable(_ port: UInt16) -> Bool {
+        guard port > 0 else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: in_addr_t(0x7f000001).bigEndian)
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+
+    private static func openReadinessStream(port: UInt16, timeout: TimeInterval = 2) -> Int32? {
+        guard port > 0 else { return nil }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        let flags = fcntl(fd, F_GETFL, 0)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: in_addr_t(0x7f000001).bigEndian)
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if result == 0 { return fd }
+        guard errno == EINPROGRESS else {
+            Darwin.close(fd)
+            return nil
+        }
+        var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard poll(&descriptor, 1, Int32(timeout * 1_000)) > 0,
+              descriptor.revents & Int16(POLLOUT) != 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        var socketError: Int32 = 0
+        var socketErrorLength = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &socketErrorLength) == 0,
+              socketError == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        return fd
     }
 
     @MainActor

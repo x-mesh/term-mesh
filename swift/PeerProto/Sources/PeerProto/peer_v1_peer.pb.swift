@@ -366,6 +366,124 @@ public nonisolated enum Termmesh_Peer_V1_TerminateSurfaceErrorCode: SwiftProtobu
 
 }
 
+public nonisolated enum Termmesh_Peer_V1_PortSource: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case ttyListener // = 1
+  case dockerPublished // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .ttyListener
+    case 2: self = .dockerPublished
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .ttyListener: return 1
+    case .dockerPublished: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Termmesh_Peer_V1_PortSource] = [
+    .unspecified,
+    .ttyListener,
+    .dockerPublished,
+  ]
+
+}
+
+public nonisolated enum Termmesh_Peer_V1_PortAddressFamily: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case ipv4 // = 1
+  case ipv6 // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .ipv4
+    case 2: self = .ipv6
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .ipv4: return 1
+    case .ipv6: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Termmesh_Peer_V1_PortAddressFamily] = [
+    .unspecified,
+    .ipv4,
+    .ipv6,
+  ]
+
+}
+
+public nonisolated enum Termmesh_Peer_V1_PortAvailability: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case available // = 1
+  case stale // = 2
+  case unavailable // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .available
+    case 2: self = .stale
+    case 3: self = .unavailable
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .available: return 1
+    case .stale: return 2
+    case .unavailable: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Termmesh_Peer_V1_PortAvailability] = [
+    .unspecified,
+    .available,
+    .stale,
+    .unavailable,
+  ]
+
+}
+
 public nonisolated enum Termmesh_Peer_V1_TeamLeaderPlacement: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -867,6 +985,73 @@ public nonisolated struct Termmesh_Peer_V1_Envelope: Sendable {
     set {payload = .relayTelemetry(newValue)}
   }
 
+  /// Authenticated port inventory and scoped port actions. These payloads
+  /// are rejected by hosts that do not advertise ports.observe.v1.
+  public var portsObserveRequest: Termmesh_Peer_V1_PortsObserveRequest {
+    get {
+      if case .portsObserveRequest(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsObserveRequest()
+    }
+    set {payload = .portsObserveRequest(newValue)}
+  }
+
+  public var portsObserveResponse: Termmesh_Peer_V1_PortsObserveResponse {
+    get {
+      if case .portsObserveResponse(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsObserveResponse()
+    }
+    set {payload = .portsObserveResponse(newValue)}
+  }
+
+  public var portsForwardRequest: Termmesh_Peer_V1_PortsForwardRequest {
+    get {
+      if case .portsForwardRequest(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsForwardRequest()
+    }
+    set {payload = .portsForwardRequest(newValue)}
+  }
+
+  public var portsForwardResponse: Termmesh_Peer_V1_PortsForwardResponse {
+    get {
+      if case .portsForwardResponse(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsForwardResponse()
+    }
+    set {payload = .portsForwardResponse(newValue)}
+  }
+
+  public var portsServeRequest: Termmesh_Peer_V1_PortsServeRequest {
+    get {
+      if case .portsServeRequest(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsServeRequest()
+    }
+    set {payload = .portsServeRequest(newValue)}
+  }
+
+  public var portsServeResponse: Termmesh_Peer_V1_PortsServeResponse {
+    get {
+      if case .portsServeResponse(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsServeResponse()
+    }
+    set {payload = .portsServeResponse(newValue)}
+  }
+
+  /// Redeem a one-shot token minted by an exact live PTY attachment.
+  public var portsControlPairRequest: Termmesh_Peer_V1_PortsControlPairRequest {
+    get {
+      if case .portsControlPairRequest(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsControlPairRequest()
+    }
+    set {payload = .portsControlPairRequest(newValue)}
+  }
+
+  public var portsControlPairResponse: Termmesh_Peer_V1_PortsControlPairResponse {
+    get {
+      if case .portsControlPairResponse(let v)? = payload {return v}
+      return Termmesh_Peer_V1_PortsControlPairResponse()
+    }
+    set {payload = .portsControlPairResponse(newValue)}
+  }
+
   public var error: Termmesh_Peer_V1_Error {
     get {
       if case .error(let v)? = payload {return v}
@@ -952,6 +1137,17 @@ public nonisolated struct Termmesh_Peer_V1_Envelope: Sendable {
     /// Host-pushed, client-opt-in relay diagnostics. Gated behind
     /// capability "relay.telemetry.v1" (Hello.capabilities).
     case relayTelemetry(Termmesh_Peer_V1_RelayTelemetry)
+    /// Authenticated port inventory and scoped port actions. These payloads
+    /// are rejected by hosts that do not advertise ports.observe.v1.
+    case portsObserveRequest(Termmesh_Peer_V1_PortsObserveRequest)
+    case portsObserveResponse(Termmesh_Peer_V1_PortsObserveResponse)
+    case portsForwardRequest(Termmesh_Peer_V1_PortsForwardRequest)
+    case portsForwardResponse(Termmesh_Peer_V1_PortsForwardResponse)
+    case portsServeRequest(Termmesh_Peer_V1_PortsServeRequest)
+    case portsServeResponse(Termmesh_Peer_V1_PortsServeResponse)
+    /// Redeem a one-shot token minted by an exact live PTY attachment.
+    case portsControlPairRequest(Termmesh_Peer_V1_PortsControlPairRequest)
+    case portsControlPairResponse(Termmesh_Peer_V1_PortsControlPairResponse)
     case error(Termmesh_Peer_V1_Error)
 
   }
@@ -1206,6 +1402,40 @@ public nonisolated struct Termmesh_Peer_V1_AttachResult: Sendable {
   /// May differ from the requested mode if the host downgraded (e.g. co-write
   /// requested but host granted read-only due to policy).
   public var grantedMode: Termmesh_Peer_V1_AttachMode = .unspecified
+
+  /// Short-lived, one-use token for a second authenticated ports-only session.
+  /// Present only when both peers negotiated "ports.control.v1".
+  public var portsControlNonce: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsControlPairRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var nonce: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsControlPairResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var accepted: Bool = false
+
+  public var reason: String = String()
+
+  public var surfaceID: Data = Data()
+
+  public var attachmentGeneration: Data = Data()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2715,6 +2945,233 @@ public nonisolated struct Termmesh_Peer_V1_RelayTelemetry: Sendable {
   public init() {}
 }
 
+public nonisolated struct Termmesh_Peer_V1_PortEndpoint: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Opaque host-issued endpoint identity. A viewer never supplies a target
+  /// address, port, executable, or command to the host.
+  public var endpointID: Data = Data()
+
+  public var source: Termmesh_Peer_V1_PortSource = .unspecified
+
+  public var workspaceID: Data = Data()
+
+  public var surfaceID: Data = Data()
+
+  public var hostInstanceID: String = String()
+
+  public var owner: String = String()
+
+  public var scope: String = String()
+
+  public var revision: UInt64 = 0
+
+  public var addressFamily: Termmesh_Peer_V1_PortAddressFamily = .unspecified
+
+  public var bindAddress: String = String()
+
+  public var hostPort: UInt32 = 0
+
+  public var listenerIncarnation: Data = Data()
+
+  public var availability: Termmesh_Peer_V1_PortAvailability = .unspecified
+
+  public var loopbackVerified: Bool = false
+
+  public var label: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsObserveRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var workspaceID: Data = Data()
+
+  public var surfaceID: Data = Data()
+
+  public var includeHostDocker: Bool = false
+
+  public var afterRevision: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsObserveResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var hostInstanceID: Data = Data()
+
+  public var ownerGeneration: Data = Data()
+
+  public var revision: UInt64 = 0
+
+  public var availability: Termmesh_Peer_V1_PortAvailability = .unspecified
+
+  public var endpoints: [Termmesh_Peer_V1_PortEndpoint] = []
+
+  public var errorCode: String = String()
+
+  public var errorMessage: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsForwardRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var endpointID: Data = Data()
+
+  public var ownerGeneration: Data = Data()
+
+  public var revision: UInt64 = 0
+
+  /// When set, query the readiness of this host-issued forward lease. Empty
+  /// keeps the original lease-issuance behavior unchanged.
+  public var readinessLeaseID: Data {
+    get {_readinessLeaseID ?? Data()}
+    set {_readinessLeaseID = newValue}
+  }
+  /// Returns true if `readinessLeaseID` has been explicitly set.
+  public var hasReadinessLeaseID: Bool {self._readinessLeaseID != nil}
+  /// Clears the value of `readinessLeaseID`. Subsequent reads from it will return its default value.
+  public mutating func clearReadinessLeaseID() {self._readinessLeaseID = nil}
+
+  /// Exact attached surface scope for readiness tracking. Older clients may
+  /// omit it; those clients retain the original forward behavior.
+  public var surfaceID: Data {
+    get {_surfaceID ?? Data()}
+    set {_surfaceID = newValue}
+  }
+  /// Returns true if `surfaceID` has been explicitly set.
+  public var hasSurfaceID: Bool {self._surfaceID != nil}
+  /// Clears the value of `surfaceID`. Subsequent reads from it will return its default value.
+  public mutating func clearSurfaceID() {self._surfaceID = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _readinessLeaseID: Data? = nil
+  fileprivate var _surfaceID: Data? = nil
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsForwardResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var ok: Bool = false
+
+  public var leaseID: Data = Data()
+
+  public var unixSocketPath: String = String()
+
+  public var expiresAtUnixMillis: UInt64 = 0
+
+  public var errorCode: String = String()
+
+  public var errorMessage: String = String()
+
+  /// Opaque host-issued status handle. Older clients ignore this field.
+  public var readinessLeaseID: Data {
+    get {_readinessLeaseID ?? Data()}
+    set {_readinessLeaseID = newValue}
+  }
+  /// Returns true if `readinessLeaseID` has been explicitly set.
+  public var hasReadinessLeaseID: Bool {self._readinessLeaseID != nil}
+  /// Clears the value of `readinessLeaseID`. Subsequent reads from it will return its default value.
+  public mutating func clearReadinessLeaseID() {self._readinessLeaseID = nil}
+
+  /// Present on a successful readiness query; false means the host connection
+  /// has not yet reached the endpoint, true means a real stream reached it.
+  public var readinessReached: Bool {
+    get {_readinessReached ?? false}
+    set {_readinessReached = newValue}
+  }
+  /// Returns true if `readinessReached` has been explicitly set.
+  public var hasReadinessReached: Bool {self._readinessReached != nil}
+  /// Clears the value of `readinessReached`. Subsequent reads from it will return its default value.
+  public mutating func clearReadinessReached() {self._readinessReached = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _readinessLeaseID: Data? = nil
+  fileprivate var _readinessReached: Bool? = nil
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsServeRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var endpointID: Data = Data()
+
+  public var ownerGeneration: Data = Data()
+
+  public var revision: UInt64 = 0
+
+  public var idempotencyKey: Data = Data()
+
+  public var confirm: Bool = false
+
+  /// Non-empty only for an explicit revoke of this peer's exact share. This
+  /// does not change the meaning of `confirm` or the serve idempotency key.
+  public var revokeShareID: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_PortsServeResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var ok: Bool = false
+
+  public var shareID: Data = Data()
+
+  public var tailnetTcpAddress: String = String()
+
+  public var errorCode: String = String()
+
+  public var errorMessage: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Termmesh_Peer_V1_ListTeams: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -3289,6 +3746,18 @@ nonisolated extension Termmesh_Peer_V1_TerminateSurfaceErrorCode: SwiftProtobuf.
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TERMINATE_SURFACE_ERROR_CODE_UNSPECIFIED\0\u{1}TERMINATE_SURFACE_ERROR_CODE_INVALID_REQUEST\0\u{1}TERMINATE_SURFACE_ERROR_CODE_DUPLICATE_REQUEST_ID\0\u{1}TERMINATE_SURFACE_ERROR_CODE_INTERNAL\0")
 }
 
+nonisolated extension Termmesh_Peer_V1_PortSource: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PORT_SOURCE_UNSPECIFIED\0\u{1}PORT_SOURCE_TTY_LISTENER\0\u{1}PORT_SOURCE_DOCKER_PUBLISHED\0")
+}
+
+nonisolated extension Termmesh_Peer_V1_PortAddressFamily: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PORT_ADDRESS_FAMILY_UNSPECIFIED\0\u{1}PORT_ADDRESS_FAMILY_IPV4\0\u{1}PORT_ADDRESS_FAMILY_IPV6\0")
+}
+
+nonisolated extension Termmesh_Peer_V1_PortAvailability: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PORT_AVAILABILITY_UNSPECIFIED\0\u{1}PORT_AVAILABILITY_AVAILABLE\0\u{1}PORT_AVAILABILITY_STALE\0\u{1}PORT_AVAILABILITY_UNAVAILABLE\0")
+}
+
 nonisolated extension Termmesh_Peer_V1_TeamLeaderPlacement: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TEAM_LEADER_PLACEMENT_UNSPECIFIED\0\u{1}TEAM_LEADER_PLACEMENT_LOCAL\0\u{1}TEAM_LEADER_PLACEMENT_PEER\0")
 }
@@ -3299,7 +3768,7 @@ nonisolated extension Termmesh_Peer_V1_TeamLeaderRole: SwiftProtobuf._ProtoNameP
 
 nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}correlation_id\0\u{2}\u{8}hello\0\u{3}auth_challenge\0\u{1}auth\0\u{3}auth_result\0\u{4}\u{7}list_surfaces\0\u{3}surface_list\0\u{3}attach_surface\0\u{3}attach_result\0\u{3}detach_surface\0\u{3}list_workspaces\0\u{3}workspace_list\0\u{3}workspace_control\0\u{3}create_workspace_request\0\u{3}create_workspace_response\0\u{3}pty_data\0\u{1}input\0\u{1}resize\0\u{3}grid_snapshot\0\u{3}data_ack\0\u{3}scrollback_request\0\u{3}scrollback_chunk\0\u{4}\u{4}workspace_update\0\u{3}rename_workspace_request\0\u{3}delete_workspace_request\0\u{3}ensure_surface_request\0\u{3}ensure_surface_response\0\u{3}terminate_surface_request\0\u{3}terminate_surface_response\0\u{3}host_stats\0\u{3}list_teams\0\u{3}team_list\0\u{1}ping\0\u{1}pong\0\u{3}team_call_request\0\u{3}team_call_response\0\u{3}team_leader_bootstrap_request\0\u{3}team_leader_bootstrap_response\0\u{3}subscribe_workspace_list\0\u{3}workspace_list_changed\0\u{3}team_leader_command_request\0\u{3}team_leader_command_response\0\u{1}goodbye\0\u{3}surface_exited\0\u{3}upsert_project_presentation_request\0\u{3}upsert_project_presentation_response\0\u{3}repair_stale_project_presentation_request\0\u{3}repair_stale_project_presentation_response\0\u{3}relay_telemetry\0\u{2}!error\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}correlation_id\0\u{2}\u{8}hello\0\u{3}auth_challenge\0\u{1}auth\0\u{3}auth_result\0\u{4}\u{7}list_surfaces\0\u{3}surface_list\0\u{3}attach_surface\0\u{3}attach_result\0\u{3}detach_surface\0\u{3}list_workspaces\0\u{3}workspace_list\0\u{3}workspace_control\0\u{3}create_workspace_request\0\u{3}create_workspace_response\0\u{3}pty_data\0\u{1}input\0\u{1}resize\0\u{3}grid_snapshot\0\u{3}data_ack\0\u{3}scrollback_request\0\u{3}scrollback_chunk\0\u{4}\u{4}workspace_update\0\u{3}rename_workspace_request\0\u{3}delete_workspace_request\0\u{3}ensure_surface_request\0\u{3}ensure_surface_response\0\u{3}terminate_surface_request\0\u{3}terminate_surface_response\0\u{3}host_stats\0\u{3}list_teams\0\u{3}team_list\0\u{1}ping\0\u{1}pong\0\u{3}team_call_request\0\u{3}team_call_response\0\u{3}team_leader_bootstrap_request\0\u{3}team_leader_bootstrap_response\0\u{3}subscribe_workspace_list\0\u{3}workspace_list_changed\0\u{3}team_leader_command_request\0\u{3}team_leader_command_response\0\u{1}goodbye\0\u{3}surface_exited\0\u{3}upsert_project_presentation_request\0\u{3}upsert_project_presentation_response\0\u{3}repair_stale_project_presentation_request\0\u{3}repair_stale_project_presentation_response\0\u{3}relay_telemetry\0\u{3}ports_observe_request\0\u{3}ports_observe_response\0\u{3}ports_forward_request\0\u{3}ports_forward_response\0\u{3}ports_serve_request\0\u{3}ports_serve_response\0\u{3}ports_control_pair_request\0\u{3}ports_control_pair_response\0\u{2}\u{19}error\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3314,7 +3783,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .hello(let m) = current {v = m}
+          if case .hello(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3327,7 +3796,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .authChallenge(let m) = current {v = m}
+          if case .authChallenge(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3340,7 +3809,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .auth(let m) = current {v = m}
+          if case .auth(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3353,7 +3822,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .authResult(let m) = current {v = m}
+          if case .authResult(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3366,7 +3835,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .listSurfaces(let m) = current {v = m}
+          if case .listSurfaces(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3379,7 +3848,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .surfaceList(let m) = current {v = m}
+          if case .surfaceList(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3392,7 +3861,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .attachSurface(let m) = current {v = m}
+          if case .attachSurface(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3405,7 +3874,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .attachResult(let m) = current {v = m}
+          if case .attachResult(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3418,7 +3887,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .detachSurface(let m) = current {v = m}
+          if case .detachSurface(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3431,7 +3900,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .listWorkspaces(let m) = current {v = m}
+          if case .listWorkspaces(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3444,7 +3913,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .workspaceList(let m) = current {v = m}
+          if case .workspaceList(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3457,7 +3926,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .workspaceControl(let m) = current {v = m}
+          if case .workspaceControl(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3470,7 +3939,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .createWorkspaceRequest(let m) = current {v = m}
+          if case .createWorkspaceRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3483,7 +3952,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .createWorkspaceResponse(let m) = current {v = m}
+          if case .createWorkspaceResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3496,7 +3965,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .ptyData(let m) = current {v = m}
+          if case .ptyData(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3509,7 +3978,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .input(let m) = current {v = m}
+          if case .input(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3522,7 +3991,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .resize(let m) = current {v = m}
+          if case .resize(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3535,7 +4004,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .gridSnapshot(let m) = current {v = m}
+          if case .gridSnapshot(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3548,7 +4017,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .dataAck(let m) = current {v = m}
+          if case .dataAck(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3561,7 +4030,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .scrollbackRequest(let m) = current {v = m}
+          if case .scrollbackRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3574,7 +4043,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .scrollbackChunk(let m) = current {v = m}
+          if case .scrollbackChunk(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3587,7 +4056,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .workspaceUpdate(let m) = current {v = m}
+          if case .workspaceUpdate(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3600,7 +4069,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .renameWorkspaceRequest(let m) = current {v = m}
+          if case .renameWorkspaceRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3613,7 +4082,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .deleteWorkspaceRequest(let m) = current {v = m}
+          if case .deleteWorkspaceRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3626,7 +4095,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .ensureSurfaceRequest(let m) = current {v = m}
+          if case .ensureSurfaceRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3639,7 +4108,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .ensureSurfaceResponse(let m) = current {v = m}
+          if case .ensureSurfaceResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3652,7 +4121,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .terminateSurfaceRequest(let m) = current {v = m}
+          if case .terminateSurfaceRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3665,7 +4134,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .terminateSurfaceResponse(let m) = current {v = m}
+          if case .terminateSurfaceResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3678,7 +4147,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .hostStats(let m) = current {v = m}
+          if case .hostStats(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3691,7 +4160,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .listTeams(let m) = current {v = m}
+          if case .listTeams(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3704,7 +4173,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamList(let m) = current {v = m}
+          if case .teamList(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3717,7 +4186,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .ping(let m) = current {v = m}
+          if case .ping(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3730,7 +4199,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .pong(let m) = current {v = m}
+          if case .pong(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3743,7 +4212,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamCallRequest(let m) = current {v = m}
+          if case .teamCallRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3756,7 +4225,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamCallResponse(let m) = current {v = m}
+          if case .teamCallResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3769,7 +4238,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamLeaderBootstrapRequest(let m) = current {v = m}
+          if case .teamLeaderBootstrapRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3782,7 +4251,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamLeaderBootstrapResponse(let m) = current {v = m}
+          if case .teamLeaderBootstrapResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3795,7 +4264,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .subscribeWorkspaceList(let m) = current {v = m}
+          if case .subscribeWorkspaceList(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3808,7 +4277,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .workspaceListChanged(let m) = current {v = m}
+          if case .workspaceListChanged(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3821,7 +4290,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamLeaderCommandRequest(let m) = current {v = m}
+          if case .teamLeaderCommandRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3834,7 +4303,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .teamLeaderCommandResponse(let m) = current {v = m}
+          if case .teamLeaderCommandResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3847,7 +4316,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .goodbye(let m) = current {v = m}
+          if case .goodbye(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3860,7 +4329,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .surfaceExited(let m) = current {v = m}
+          if case .surfaceExited(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3873,7 +4342,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .upsertProjectPresentationRequest(let m) = current {v = m}
+          if case .upsertProjectPresentationRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3886,7 +4355,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .upsertProjectPresentationResponse(let m) = current {v = m}
+          if case .upsertProjectPresentationResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3899,7 +4368,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .repairStaleProjectPresentationRequest(let m) = current {v = m}
+          if case .repairStaleProjectPresentationRequest(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3912,7 +4381,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .repairStaleProjectPresentationResponse(let m) = current {v = m}
+          if case .repairStaleProjectPresentationResponse(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3925,7 +4394,7 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .relayTelemetry(let m) = current {v = m}
+          if case .relayTelemetry(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3933,12 +4402,116 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
           self.payload = .relayTelemetry(v)
         }
       }()
+      case 67: try {
+        var v: Termmesh_Peer_V1_PortsObserveRequest?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsObserveRequest(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsObserveRequest(v)
+        }
+      }()
+      case 68: try {
+        var v: Termmesh_Peer_V1_PortsObserveResponse?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsObserveResponse(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsObserveResponse(v)
+        }
+      }()
+      case 69: try {
+        var v: Termmesh_Peer_V1_PortsForwardRequest?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsForwardRequest(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsForwardRequest(v)
+        }
+      }()
+      case 70: try {
+        var v: Termmesh_Peer_V1_PortsForwardResponse?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsForwardResponse(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsForwardResponse(v)
+        }
+      }()
+      case 71: try {
+        var v: Termmesh_Peer_V1_PortsServeRequest?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsServeRequest(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsServeRequest(v)
+        }
+      }()
+      case 72: try {
+        var v: Termmesh_Peer_V1_PortsServeResponse?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsServeResponse(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsServeResponse(v)
+        }
+      }()
+      case 73: try {
+        var v: Termmesh_Peer_V1_PortsControlPairRequest?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsControlPairRequest(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsControlPairRequest(v)
+        }
+      }()
+      case 74: try {
+        var v: Termmesh_Peer_V1_PortsControlPairResponse?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .portsControlPairResponse(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .portsControlPairResponse(v)
+        }
+      }()
       case 99: try {
         var v: Termmesh_Peer_V1_Error?
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .error(let m) = current {v = m}
+          if case .error(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -4154,6 +4727,38 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
     case .relayTelemetry?: try {
       guard case .relayTelemetry(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 66)
+    }()
+    case .portsObserveRequest?: try {
+      guard case .portsObserveRequest(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 67)
+    }()
+    case .portsObserveResponse?: try {
+      guard case .portsObserveResponse(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 68)
+    }()
+    case .portsForwardRequest?: try {
+      guard case .portsForwardRequest(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 69)
+    }()
+    case .portsForwardResponse?: try {
+      guard case .portsForwardResponse(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 70)
+    }()
+    case .portsServeRequest?: try {
+      guard case .portsServeRequest(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 71)
+    }()
+    case .portsServeResponse?: try {
+      guard case .portsServeResponse(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 72)
+    }()
+    case .portsControlPairRequest?: try {
+      guard case .portsControlPairRequest(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 73)
+    }()
+    case .portsControlPairResponse?: try {
+      guard case .portsControlPairResponse(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 74)
     }()
     case .error?: try {
       guard case .error(let v)? = self.payload else { preconditionFailure() }
@@ -4549,7 +5154,7 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
 
 nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AttachResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0\u{3}ports_control_nonce\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4562,6 +5167,7 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
       case 3: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.initialSeq) }()
       case 5: try { try decoder.decodeSingularEnumField(value: &self.grantedMode) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.portsControlNonce) }()
       default: break
       }
     }
@@ -4583,6 +5189,9 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if self.grantedMode != .unspecified {
       try visitor.visitSingularEnumField(value: self.grantedMode, fieldNumber: 5)
     }
+    if !self.portsControlNonce.isEmpty {
+      try visitor.visitSingularBytesField(value: self.portsControlNonce, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4592,6 +5201,82 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if lhs.surfaceID != rhs.surfaceID {return false}
     if lhs.initialSeq != rhs.initialSeq {return false}
     if lhs.grantedMode != rhs.grantedMode {return false}
+    if lhs.portsControlNonce != rhs.portsControlNonce {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsControlPairRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsControlPairRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}nonce\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.nonce) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.nonce.isEmpty {
+      try visitor.visitSingularBytesField(value: self.nonce, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsControlPairRequest, rhs: Termmesh_Peer_V1_PortsControlPairRequest) -> Bool {
+    if lhs.nonce != rhs.nonce {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsControlPairResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsControlPairResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}attachment_generation\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.accepted) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.reason) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
+      case 4: try { try decoder.decodeSingularBytesField(value: &self.attachmentGeneration) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.accepted != false {
+      try visitor.visitSingularBoolField(value: self.accepted, fieldNumber: 1)
+    }
+    if !self.reason.isEmpty {
+      try visitor.visitSingularStringField(value: self.reason, fieldNumber: 2)
+    }
+    if !self.surfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.surfaceID, fieldNumber: 3)
+    }
+    if !self.attachmentGeneration.isEmpty {
+      try visitor.visitSingularBytesField(value: self.attachmentGeneration, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsControlPairResponse, rhs: Termmesh_Peer_V1_PortsControlPairResponse) -> Bool {
+    if lhs.accepted != rhs.accepted {return false}
+    if lhs.reason != rhs.reason {return false}
+    if lhs.surfaceID != rhs.surfaceID {return false}
+    if lhs.attachmentGeneration != rhs.attachmentGeneration {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -5182,7 +5867,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceLayout: SwiftProtobuf.Message, S
           var hadOneofValue = false
           if let current = _storage._node {
             hadOneofValue = true
-            if case .split(let m) = current {v = m}
+            if case .split(let m) = current {v = m; _storage._node = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -5195,7 +5880,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceLayout: SwiftProtobuf.Message, S
           var hadOneofValue = false
           if let current = _storage._node {
             hadOneofValue = true
-            if case .pane(let m) = current {v = m}
+            if case .pane(let m) = current {v = m; _storage._node = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -5623,7 +6308,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .splitPane(let m) = current {v = m}
+          if case .splitPane(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -5636,7 +6321,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .closePane(let m) = current {v = m}
+          if case .closePane(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -5649,7 +6334,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .focusPane(let m) = current {v = m}
+          if case .focusPane(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -5662,7 +6347,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .setDivider(let m) = current {v = m}
+          if case .setDivider(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -5675,7 +6360,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .newTab(let m) = current {v = m}
+          if case .newTab(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -5688,7 +6373,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .activateTab(let m) = current {v = m}
+          if case .activateTab(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6022,7 +6707,7 @@ nonisolated extension Termmesh_Peer_V1_Input: SwiftProtobuf.Message, SwiftProtob
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .mouse(let m) = current {v = m}
+          if case .mouse(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6035,7 +6720,7 @@ nonisolated extension Termmesh_Peer_V1_Input: SwiftProtobuf.Message, SwiftProtob
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .paste(let m) = current {v = m}
+          if case .paste(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6466,7 +7151,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .added(let m) = current {v = m}
+          if case .added(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6479,7 +7164,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .removed(let m) = current {v = m}
+          if case .removed(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6492,7 +7177,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .retitled(let m) = current {v = m}
+          if case .retitled(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6505,7 +7190,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .meta(let m) = current {v = m}
+          if case .meta(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6518,7 +7203,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .split(let m) = current {v = m}
+          if case .split(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6531,7 +7216,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .workspaceLayout(let m) = current {v = m}
+          if case .workspaceLayout(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -6544,7 +7229,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceUpdate: SwiftProtobuf.Message, S
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .workspaceRemoved(let m) = current {v = m}
+          if case .workspaceRemoved(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -7306,6 +7991,469 @@ nonisolated extension Termmesh_Peer_V1_RelayTelemetry: SwiftProtobuf.Message, Sw
     if lhs.transportWaitNsMax != rhs.transportWaitNsMax {return false}
     if lhs.transportTimeoutCount != rhs.transportTimeoutCount {return false}
     if lhs.surfaces != rhs.surfaces {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortEndpoint: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortEndpoint"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}endpoint_id\0\u{1}source\0\u{3}workspace_id\0\u{3}surface_id\0\u{3}host_instance_id\0\u{1}owner\0\u{1}scope\0\u{1}revision\0\u{3}address_family\0\u{3}bind_address\0\u{3}host_port\0\u{3}listener_incarnation\0\u{1}availability\0\u{3}loopback_verified\0\u{1}label\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.endpointID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.source) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.workspaceID) }()
+      case 4: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.hostInstanceID) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.owner) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.scope) }()
+      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.revision) }()
+      case 9: try { try decoder.decodeSingularEnumField(value: &self.addressFamily) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.bindAddress) }()
+      case 11: try { try decoder.decodeSingularUInt32Field(value: &self.hostPort) }()
+      case 12: try { try decoder.decodeSingularBytesField(value: &self.listenerIncarnation) }()
+      case 13: try { try decoder.decodeSingularEnumField(value: &self.availability) }()
+      case 14: try { try decoder.decodeSingularBoolField(value: &self.loopbackVerified) }()
+      case 15: try { try decoder.decodeSingularStringField(value: &self.label) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.endpointID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.endpointID, fieldNumber: 1)
+    }
+    if self.source != .unspecified {
+      try visitor.visitSingularEnumField(value: self.source, fieldNumber: 2)
+    }
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.workspaceID, fieldNumber: 3)
+    }
+    if !self.surfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.surfaceID, fieldNumber: 4)
+    }
+    if !self.hostInstanceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.hostInstanceID, fieldNumber: 5)
+    }
+    if !self.owner.isEmpty {
+      try visitor.visitSingularStringField(value: self.owner, fieldNumber: 6)
+    }
+    if !self.scope.isEmpty {
+      try visitor.visitSingularStringField(value: self.scope, fieldNumber: 7)
+    }
+    if self.revision != 0 {
+      try visitor.visitSingularUInt64Field(value: self.revision, fieldNumber: 8)
+    }
+    if self.addressFamily != .unspecified {
+      try visitor.visitSingularEnumField(value: self.addressFamily, fieldNumber: 9)
+    }
+    if !self.bindAddress.isEmpty {
+      try visitor.visitSingularStringField(value: self.bindAddress, fieldNumber: 10)
+    }
+    if self.hostPort != 0 {
+      try visitor.visitSingularUInt32Field(value: self.hostPort, fieldNumber: 11)
+    }
+    if !self.listenerIncarnation.isEmpty {
+      try visitor.visitSingularBytesField(value: self.listenerIncarnation, fieldNumber: 12)
+    }
+    if self.availability != .unspecified {
+      try visitor.visitSingularEnumField(value: self.availability, fieldNumber: 13)
+    }
+    if self.loopbackVerified != false {
+      try visitor.visitSingularBoolField(value: self.loopbackVerified, fieldNumber: 14)
+    }
+    if !self.label.isEmpty {
+      try visitor.visitSingularStringField(value: self.label, fieldNumber: 15)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortEndpoint, rhs: Termmesh_Peer_V1_PortEndpoint) -> Bool {
+    if lhs.endpointID != rhs.endpointID {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.surfaceID != rhs.surfaceID {return false}
+    if lhs.hostInstanceID != rhs.hostInstanceID {return false}
+    if lhs.owner != rhs.owner {return false}
+    if lhs.scope != rhs.scope {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs.addressFamily != rhs.addressFamily {return false}
+    if lhs.bindAddress != rhs.bindAddress {return false}
+    if lhs.hostPort != rhs.hostPort {return false}
+    if lhs.listenerIncarnation != rhs.listenerIncarnation {return false}
+    if lhs.availability != rhs.availability {return false}
+    if lhs.loopbackVerified != rhs.loopbackVerified {return false}
+    if lhs.label != rhs.label {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsObserveRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsObserveRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}workspace_id\0\u{3}surface_id\0\u{3}include_host_docker\0\u{3}after_revision\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.workspaceID) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.includeHostDocker) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.afterRevision) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.workspaceID, fieldNumber: 2)
+    }
+    if !self.surfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.surfaceID, fieldNumber: 3)
+    }
+    if self.includeHostDocker != false {
+      try visitor.visitSingularBoolField(value: self.includeHostDocker, fieldNumber: 4)
+    }
+    if self.afterRevision != 0 {
+      try visitor.visitSingularUInt64Field(value: self.afterRevision, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsObserveRequest, rhs: Termmesh_Peer_V1_PortsObserveRequest) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.surfaceID != rhs.surfaceID {return false}
+    if lhs.includeHostDocker != rhs.includeHostDocker {return false}
+    if lhs.afterRevision != rhs.afterRevision {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsObserveResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsObserveResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}host_instance_id\0\u{3}owner_generation\0\u{1}revision\0\u{1}availability\0\u{1}endpoints\0\u{3}error_code\0\u{3}error_message\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.hostInstanceID) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.ownerGeneration) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.revision) }()
+      case 5: try { try decoder.decodeSingularEnumField(value: &self.availability) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.endpoints) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.errorCode) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.hostInstanceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.hostInstanceID, fieldNumber: 2)
+    }
+    if !self.ownerGeneration.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ownerGeneration, fieldNumber: 3)
+    }
+    if self.revision != 0 {
+      try visitor.visitSingularUInt64Field(value: self.revision, fieldNumber: 4)
+    }
+    if self.availability != .unspecified {
+      try visitor.visitSingularEnumField(value: self.availability, fieldNumber: 5)
+    }
+    if !self.endpoints.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.endpoints, fieldNumber: 6)
+    }
+    if !self.errorCode.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorCode, fieldNumber: 7)
+    }
+    if !self.errorMessage.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorMessage, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsObserveResponse, rhs: Termmesh_Peer_V1_PortsObserveResponse) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.hostInstanceID != rhs.hostInstanceID {return false}
+    if lhs.ownerGeneration != rhs.ownerGeneration {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs.availability != rhs.availability {return false}
+    if lhs.endpoints != rhs.endpoints {return false}
+    if lhs.errorCode != rhs.errorCode {return false}
+    if lhs.errorMessage != rhs.errorMessage {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsForwardRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsForwardRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}endpoint_id\0\u{3}owner_generation\0\u{1}revision\0\u{3}readiness_lease_id\0\u{3}surface_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.endpointID) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.ownerGeneration) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.revision) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self._readinessLeaseID) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self._surfaceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.endpointID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.endpointID, fieldNumber: 2)
+    }
+    if !self.ownerGeneration.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ownerGeneration, fieldNumber: 3)
+    }
+    if self.revision != 0 {
+      try visitor.visitSingularUInt64Field(value: self.revision, fieldNumber: 4)
+    }
+    try { if let v = self._readinessLeaseID {
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._surfaceID {
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 6)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsForwardRequest, rhs: Termmesh_Peer_V1_PortsForwardRequest) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.endpointID != rhs.endpointID {return false}
+    if lhs.ownerGeneration != rhs.ownerGeneration {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs._readinessLeaseID != rhs._readinessLeaseID {return false}
+    if lhs._surfaceID != rhs._surfaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsForwardResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsForwardResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}ok\0\u{3}lease_id\0\u{3}unix_socket_path\0\u{3}expires_at_unix_millis\0\u{3}error_code\0\u{3}error_message\0\u{3}readiness_lease_id\0\u{3}readiness_reached\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.ok) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.leaseID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.unixSocketPath) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.expiresAtUnixMillis) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.errorCode) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
+      case 8: try { try decoder.decodeSingularBytesField(value: &self._readinessLeaseID) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self._readinessReached) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if self.ok != false {
+      try visitor.visitSingularBoolField(value: self.ok, fieldNumber: 2)
+    }
+    if !self.leaseID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.leaseID, fieldNumber: 3)
+    }
+    if !self.unixSocketPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.unixSocketPath, fieldNumber: 4)
+    }
+    if self.expiresAtUnixMillis != 0 {
+      try visitor.visitSingularUInt64Field(value: self.expiresAtUnixMillis, fieldNumber: 5)
+    }
+    if !self.errorCode.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorCode, fieldNumber: 6)
+    }
+    if !self.errorMessage.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorMessage, fieldNumber: 7)
+    }
+    try { if let v = self._readinessLeaseID {
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 8)
+    } }()
+    try { if let v = self._readinessReached {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 9)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsForwardResponse, rhs: Termmesh_Peer_V1_PortsForwardResponse) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.ok != rhs.ok {return false}
+    if lhs.leaseID != rhs.leaseID {return false}
+    if lhs.unixSocketPath != rhs.unixSocketPath {return false}
+    if lhs.expiresAtUnixMillis != rhs.expiresAtUnixMillis {return false}
+    if lhs.errorCode != rhs.errorCode {return false}
+    if lhs.errorMessage != rhs.errorMessage {return false}
+    if lhs._readinessLeaseID != rhs._readinessLeaseID {return false}
+    if lhs._readinessReached != rhs._readinessReached {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsServeRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsServeRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}endpoint_id\0\u{3}owner_generation\0\u{1}revision\0\u{3}idempotency_key\0\u{1}confirm\0\u{3}revoke_share_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.endpointID) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.ownerGeneration) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.revision) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.idempotencyKey) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.confirm) }()
+      case 7: try { try decoder.decodeSingularBytesField(value: &self.revokeShareID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.endpointID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.endpointID, fieldNumber: 2)
+    }
+    if !self.ownerGeneration.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ownerGeneration, fieldNumber: 3)
+    }
+    if self.revision != 0 {
+      try visitor.visitSingularUInt64Field(value: self.revision, fieldNumber: 4)
+    }
+    if !self.idempotencyKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.idempotencyKey, fieldNumber: 5)
+    }
+    if self.confirm != false {
+      try visitor.visitSingularBoolField(value: self.confirm, fieldNumber: 6)
+    }
+    if !self.revokeShareID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.revokeShareID, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsServeRequest, rhs: Termmesh_Peer_V1_PortsServeRequest) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.endpointID != rhs.endpointID {return false}
+    if lhs.ownerGeneration != rhs.ownerGeneration {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs.idempotencyKey != rhs.idempotencyKey {return false}
+    if lhs.confirm != rhs.confirm {return false}
+    if lhs.revokeShareID != rhs.revokeShareID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_PortsServeResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PortsServeResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}ok\0\u{3}share_id\0\u{3}tailnet_tcp_address\0\u{3}error_code\0\u{3}error_message\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.ok) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.shareID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.tailnetTcpAddress) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.errorCode) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if self.ok != false {
+      try visitor.visitSingularBoolField(value: self.ok, fieldNumber: 2)
+    }
+    if !self.shareID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.shareID, fieldNumber: 3)
+    }
+    if !self.tailnetTcpAddress.isEmpty {
+      try visitor.visitSingularStringField(value: self.tailnetTcpAddress, fieldNumber: 4)
+    }
+    if !self.errorCode.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorCode, fieldNumber: 5)
+    }
+    if !self.errorMessage.isEmpty {
+      try visitor.visitSingularStringField(value: self.errorMessage, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_PortsServeResponse, rhs: Termmesh_Peer_V1_PortsServeResponse) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.ok != rhs.ok {return false}
+    if lhs.shareID != rhs.shareID {return false}
+    if lhs.tailnetTcpAddress != rhs.tailnetTcpAddress {return false}
+    if lhs.errorCode != rhs.errorCode {return false}
+    if lhs.errorMessage != rhs.errorMessage {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

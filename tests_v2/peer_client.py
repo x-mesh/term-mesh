@@ -138,6 +138,7 @@ class PeerClient:
         self._seq = 0
         self.host_capabilities: List[str] = []
         self.host_instance_id = b""
+        self.host_session_host_socket = ""
         self.session_id: bytes = b""
         # Envelopes observed while waiting for something else -- pushes
         # (WorkspaceUpdate) mostly. Recorded so a fire-and-forget RPC's side
@@ -250,12 +251,12 @@ class PeerClient:
 
     # ---- handshake --------------------------------------------------------------
 
-    def handshake(self, timeout_s: float = 10.0) -> None:
+    def handshake(self, timeout_s: float = 10.0, *, peer_id: Optional[bytes] = None) -> None:
         """Hello -> host Hello -> AuthChallenge -> Auth -> AuthResult -> Ready."""
         self._send(
             hello=pb.Hello(
                 protocol_version=PROTOCOL_VERSION,
-                peer_id=uuid.uuid4().bytes,
+                peer_id=peer_id if peer_id is not None else uuid.uuid4().bytes,
                 display_name=self.display_name,
                 capabilities=self.capabilities,
                 app_version="peer-e2e-test",
@@ -265,6 +266,9 @@ class PeerClient:
         host_hello_env = self._read_until(lambda e: e.WhichOneof("payload") == "hello", timeout_s)
         self.host_capabilities = list(host_hello_env.hello.capabilities)
         self.host_instance_id = bytes(host_hello_env.hello.host_instance_id)
+        self.host_session_host_socket = str(
+            getattr(host_hello_env.hello, "session_host_socket", "") or ""
+        )
 
         self._read_until(lambda e: e.WhichOneof("payload") == "auth_challenge", timeout_s)
 
@@ -502,7 +506,7 @@ class PeerClient:
         )
         return list(env.surface_list.surfaces)
 
-    def attach_surface(self, surface_id: bytes, timeout_s: float = 10.0) -> None:
+    def attach_surface(self, surface_id: bytes, timeout_s: float = 10.0) -> "pb.AttachResult":
         seq = self._send(
             attach_surface=pb.AttachSurface(
                 surface_id=surface_id,
@@ -518,6 +522,15 @@ class PeerClient:
         )
         if not env.attach_result.accepted:
             raise PeerClientError(f"attach refused: {env.attach_result.reason}")
+        return env.attach_result
+
+    def pair_ports_control(self, nonce: bytes, timeout_s: float = 5.0) -> "pb.PortsControlPairResponse":
+        seq = self._send(ports_control_pair_request=pb.PortsControlPairRequest(nonce=nonce))
+        env = self._read_until(
+            lambda e: e.correlation_id == seq and e.WhichOneof("payload") == "ports_control_pair_response",
+            timeout_s,
+        )
+        return env.ports_control_pair_response
 
     def send_team_call(self, method: str, params: Dict[str, object]) -> int:
         """Send a TeamCallRequest (the envelope surface.* calls ride on) and

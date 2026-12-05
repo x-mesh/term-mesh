@@ -1146,11 +1146,41 @@ private final class PtyTapTelemetryRegistry: @unchecked Sendable {
 @MainActor
 final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     private var tapHubs: [UUID: PtyTapHub] = [:]
+    private let portOwnerGeneration = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+    private struct PortSnapshot {
+        var availability: PeerPortAvailability
+        var endpoints: [PeerPortEndpoint]
+        var revision: UInt64
+    }
+    private static let portSnapshotLimit = PeerPortInventory.sourceLimit
+    private var portSnapshots: [String: PortSnapshot] = [:]
+    private var portForwardLeases: [UUID: PeerPortForwardLease] = [:]
+    private struct PortForwardLeaseOwner {
+        let peerID: Data
+        let surfaceID: Data
+        let attachmentGeneration: Data
+    }
+    private var portForwardLeaseOwners: [UUID: PortForwardLeaseOwner] = [:]
+    private struct OwnedPortShare {
+        let mapping: PeerPortShareMapping
+        let lease: PeerPortForwardLease
+    }
+    private var ownedPortShares: [String: OwnedPortShare] = [:]
+    private var ownedShareRefreshTask: Task<Void, Never>?
+    private var portShareClient: (any PeerPortShareLocalAPIClient)?
+    private let portShareSerialiser = PeerPortSharePortSerialiser()
+    private var portShareStopping = false
+    private var portShareHostStopped = false
+    private var inFlightPortShareRequests = 0
+    private var portShareStopWaiters: [CheckedContinuation<Void, Never>] = []
+    private let portShareJournal = FilePeerPortShareJournal.forBundle(Bundle.main.bundleIdentifier)
     nonisolated private let telemetryRegistry = PtyTapTelemetryRegistry()
+    var onPortInventoryUpdated: (@MainActor @Sendable (_ workspaceID: UUID, _ surfaceID: UUID, _ result: PeerPortScanResult) -> Void)?
 
     /// Called when a terminal panel closes. Shuts down the hub (finishes all
     /// peer streams + drops TerminalSurface ref) without waiting for peer detach.
     func invalidateTapHub(forSurfaceId surfaceId: UUID) {
+        Task { await revokePortShares(forSurfaceID: surfaceIDBytes(surfaceId)) }
         guard let hub = tapHubs.removeValue(forKey: surfaceId) else { return }
         telemetryRegistry.remove(surfaceId)
         hub.shutdown()
@@ -1163,6 +1193,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
     func supportsLivePresentation() async -> Bool { true }
     func supportsAtomicResync() async -> Bool { true }
+    func supportsPortObservation() async -> Bool { true }
+    func supportsPortForwarding() async -> Bool { true }
+    func supportsPortSharing() async -> Bool {
+        !portShareStopping
+            && UserDefaults.standard.bool(forKey: "peerFederationTailnetPortSharing")
+            && localPortShareClient() != nil
+    }
 
     nonisolated func relayTelemetrySnapshot() async -> Termmesh_Peer_V1_RelayTelemetry? {
         telemetryRegistry.wireSnapshot()
@@ -1179,7 +1216,9 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             if await MainActor.run(body: { allSurfacesReady() }) { break }
             try? await Task.sleep(nanoseconds: 30_000_000) // 30 ms × 10 = ≤300 ms
         }
-        return await MainActor.run { collectSurfaces() }
+        return await MainActor.run {
+            collectSurfaces()
+        }
     }
 
     func listWorkspaces() async -> [Termmesh_Peer_V1_Workspace] {
@@ -1189,6 +1228,795 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
         return await MainActor.run { collectWorkspaces() }
+    }
+
+    private func refreshPortInventory(
+        workspaceID: UUID,
+        surfaceID: UUID,
+        ttyName: String,
+        includeDocker: Bool
+    ) async -> PeerPortScanResult? {
+        await withCheckedContinuation { continuation in
+            PeerPortInventoryScanner.shared.scan(
+                workspaceID: workspaceID,
+                surfaceID: surfaceID,
+                ttyName: ttyName,
+                includeDocker: includeDocker
+            ) { [weak self] result in
+                guard let self else { continuation.resume(returning: nil); return }
+                let merged = self.recordPortScan(result, workspaceID: workspaceID, surfaceID: surfaceID)
+                self.onPortInventoryUpdated?(workspaceID, surfaceID, merged)
+                continuation.resume(returning: merged)
+            }
+        }
+    }
+
+    private func recordPortScan(
+        _ result: PeerPortScanResult,
+        workspaceID: UUID,
+        surfaceID: UUID
+    ) -> PeerPortScanResult {
+        let key = "\(workspaceID.uuidString):\(surfaceID.uuidString)"
+        guard portSnapshots[key] != nil || portSnapshots.count < Self.portSnapshotLimit else {
+            return result
+        }
+        let previous = portSnapshots[key]
+        var endpoints = previous?.endpoints.filter { !result.scannedSources.contains($0.source) } ?? []
+        endpoints.append(contentsOf: result.endpoints)
+        if let previous {
+            endpoints.append(contentsOf: previous.endpoints.compactMap { endpoint in
+                guard result.failedSources.contains(endpoint.source) else { return nil }
+                return PeerPortEndpoint(
+                    id: endpoint.id,
+                    source: endpoint.source,
+                    scope: endpoint.scope,
+                    addressFamily: endpoint.addressFamily,
+                    bindAddress: endpoint.bindAddress,
+                    hostPort: endpoint.hostPort,
+                    incarnation: endpoint.incarnation,
+                    availability: .stale,
+                    loopbackVerified: endpoint.loopbackVerified
+                )
+            })
+        }
+        endpoints.sort { $0.id < $1.id }
+        let changed = previous?.availability != result.availability || previous?.endpoints != endpoints
+        let snapshot = PortSnapshot(
+            availability: result.availability,
+            endpoints: endpoints,
+            revision: (previous?.revision ?? 0) &+ (changed ? 1 : 0)
+        )
+        portSnapshots[key] = snapshot
+        let lostShares = ownedPortShares.values.filter { share in
+            share.mapping.workspaceID == workspaceID.uuidString
+                && share.mapping.surfaceID == surfaceID.uuidString
+                && endpoints.contains(where: {
+                    $0.id == share.mapping.endpointID && $0.availability == .available
+                }) != true
+        }
+        for share in lostShares {
+            Task { await revokePortShare(shareID: share.mapping.shareID) }
+        }
+        return PeerPortScanResult(
+            availability: snapshot.availability,
+            endpoints: snapshot.endpoints,
+            scannedSources: result.scannedSources,
+            failedSources: result.failedSources
+        )
+    }
+
+    func observePorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        attachedSurfaceIDs: Set<Data>
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse {
+        var response = Termmesh_Peer_V1_PortsObserveResponse()
+        response.requestID = request.requestID
+        guard let workspaceID = peerUUID(request.workspaceID),
+              let surfaceID = peerUUID(request.surfaceID),
+              attachedSurfaceIDs.contains(request.surfaceID),
+              let workspace = AppDelegate.shared?.tabManagerFor(tabId: workspaceID)?.tabs.first(where: { $0.id == workspaceID }),
+              let terminal = workspace.panels.values.compactMap({ $0 as? TerminalPanel }).first(where: {
+                  $0.surface.id == surfaceID && !$0.isRemoteOrigin && $0.surface.surface != nil
+              }), terminal.surface.controllingTTYName != nil else {
+            response.availability = .unavailable
+            response.errorCode = "not_owned"
+            response.errorMessage = "surface is not an active GUI-owned terminal attachment"
+            return response
+        }
+        response.ownerGeneration = portOwnerGeneration
+        let key = "\(workspaceID.uuidString):\(surfaceID.uuidString)"
+        guard let ttyName = terminal.surface.controllingTTYName,
+              let scan = await refreshPortInventory(
+                  workspaceID: workspaceID,
+                  surfaceID: surfaceID,
+                  ttyName: ttyName,
+                  includeDocker: request.includeHostDocker
+              ), let snapshot = portSnapshots[key] else {
+            response.availability = .unavailable
+            return response
+        }
+        response.revision = snapshot.revision
+        response.availability = wireAvailability(snapshot.availability)
+        let selected = scan.endpoints.filter { endpoint in
+            switch endpoint.scope {
+            case .surface(let ownerWorkspace, let ownerSurface):
+                return ownerWorkspace == workspaceID && ownerSurface == surfaceID
+            case .hostDocker:
+                return request.includeHostDocker
+            }
+        }
+        response.endpoints = selected.map { endpoint in
+            var wire = Termmesh_Peer_V1_PortEndpoint()
+            wire.endpointID = peerDataFromHex(endpoint.id) ?? Data()
+            wire.source = endpoint.source == .ttyListener ? .ttyListener : .dockerPublished
+            wire.workspaceID = endpoint.scope.workspaceBytes
+            wire.surfaceID = endpoint.scope.surfaceBytes
+            wire.owner = "gui"
+            wire.scope = endpoint.scope.isHostDocker ? "host-docker" : "surface"
+            wire.revision = snapshot.revision
+            wire.addressFamily = wireAddressFamily(endpoint.addressFamily)
+            wire.bindAddress = endpoint.bindAddress
+            wire.hostPort = UInt32(endpoint.hostPort)
+            wire.listenerIncarnation = Data(endpoint.incarnation.utf8)
+            wire.availability = wireAvailability(endpoint.availability)
+            wire.loopbackVerified = endpoint.loopbackVerified
+            wire.label = endpoint.source == .dockerPublished ? "Docker" : "TCP listener"
+            return wire
+        }
+        return response
+    }
+
+    func forwardPort(
+        endpointID: Data,
+        ownerGeneration: Data,
+        revision: UInt64,
+        attachedSurfaceIDs: Set<Data>,
+        authenticatedPeerID: Data = Data(),
+        surfaceID requestedSurfaceID: Data = Data(),
+        attachmentGeneration: Data = Data(),
+        readinessLeaseID: Data? = nil
+    ) async -> Termmesh_Peer_V1_PortsForwardResponse {
+        func refusal(_ code: String, _ message: String) -> Termmesh_Peer_V1_PortsForwardResponse {
+            var response = Termmesh_Peer_V1_PortsForwardResponse()
+            response.ok = false
+            response.errorCode = code
+            response.errorMessage = message
+            return response
+        }
+
+        if let readinessLeaseID {
+            guard readinessLeaseID.count == 16,
+                  authenticatedPeerID.count == 16,
+                  requestedSurfaceID.count == 16,
+                  attachmentGeneration.count == 16,
+                  let uuid = peerUUID(readinessLeaseID),
+                  let lease = portForwardLeases[uuid],
+                  let owner = portForwardLeaseOwners[uuid],
+                  owner.peerID == authenticatedPeerID,
+                  owner.surfaceID == requestedSurfaceID,
+                  owner.attachmentGeneration == attachmentGeneration,
+                  attachedSurfaceIDs.contains(requestedSurfaceID) else {
+                return refusal("invalid_lease", "the readiness lease is not valid for this peer attachment")
+            }
+            var response = Termmesh_Peer_V1_PortsForwardResponse()
+            response.ok = true
+            response.readinessLeaseID = readinessLeaseID
+            response.readinessReached = lease.readinessReached
+            return response
+        }
+
+        let endpointHex = endpointID.map { String(format: "%02x", $0) }.joined()
+        guard ownerGeneration == portOwnerGeneration, endpointID.count == 16 else {
+            return refusal("stale_owner", "the port inventory belongs to a different host generation")
+        }
+        guard let scope = findOwnedPortTarget(endpointID: endpointHex, revision: revision),
+              case let .surface(workspaceID, surfaceID) = scope else {
+            return refusal("stale_endpoint", "the exact port endpoint is no longer present at this revision")
+        }
+        guard requestedSurfaceID.isEmpty || requestedSurfaceID == surfaceIDBytes(surfaceID) else {
+            return refusal("stale_endpoint", "the endpoint is outside the requested attachment scope")
+        }
+        guard attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
+              let target = portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
+              let ttyName = target.terminal.surface.controllingTTYName,
+              let snapshot = portSnapshots["\(workspaceID.uuidString):\(surfaceID.uuidString)"],
+              snapshot.revision == revision,
+              let endpoint = snapshot.endpoints.first(where: { $0.id == endpointHex }),
+              endpoint.source == .ttyListener,
+              endpoint.scope == .surface(workspaceID: workspaceID, surfaceID: surfaceID),
+              endpoint.availability == .available,
+              endpoint.addressFamily == .ipv4,
+              endpoint.bindAddress == "127.0.0.1",
+              endpoint.hostPort > 0 else {
+            return refusal("unsupported_endpoint", "only a live GUI pane IPv4 loopback TCP listener can be forwarded")
+        }
+
+        let verified = await Task.detached(priority: .utility) {
+            PeerPortForwardLease.listenerMatches(endpoint, ttyName: ttyName)
+        }.value
+        guard !Task.isCancelled else {
+            return refusal("cancelled", "the port forwarding request was cancelled")
+        }
+        guard verified else {
+            return refusal("stale_listener", "the exact TTY listener identity could not be revalidated")
+        }
+
+        let validAttachment: @Sendable () async -> Bool = { [weak self] in
+            await MainActor.run {
+                guard let self,
+                      attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
+                      let current = self.portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
+                      current.terminal.surface.controllingTTYName == ttyName,
+                      let currentSnapshot = self.portSnapshots["\(workspaceID.uuidString):\(surfaceID.uuidString)"],
+                      currentSnapshot.endpoints.contains(where: {
+                          $0.id == endpoint.id && $0.incarnation == endpoint.incarnation
+                      }) else { return false }
+                return true
+            }
+        }
+        let lease: PeerPortForwardLease
+        do {
+            lease = try PeerPortForwardLease(
+                endpoint: endpoint,
+                ttyName: ttyName,
+                revalidateAttachment: validAttachment,
+                onStop: { [weak self] id in
+                    Task { @MainActor in
+                        self?.portForwardLeases.removeValue(forKey: id)
+                        self?.portForwardLeaseOwners.removeValue(forKey: id)
+                    }
+                }
+            )
+        } catch {
+            return refusal("lease_unavailable", "a private Unix socket lease could not be created")
+        }
+        guard !Task.isCancelled else {
+            lease.stop()
+            return refusal("cancelled", "the port forwarding request was cancelled")
+        }
+        portForwardLeases[lease.id] = lease
+        if authenticatedPeerID.count == 16, requestedSurfaceID.count == 16, attachmentGeneration.count == 16 {
+            portForwardLeaseOwners[lease.id] = PortForwardLeaseOwner(
+                peerID: authenticatedPeerID,
+                surfaceID: requestedSurfaceID,
+                attachmentGeneration: attachmentGeneration
+            )
+        }
+        var response = Termmesh_Peer_V1_PortsForwardResponse()
+        response.ok = true
+        response.leaseID = surfaceIDBytes(lease.id)
+        if portForwardLeaseOwners[lease.id] != nil { response.readinessLeaseID = surfaceIDBytes(lease.id) }
+        response.unixSocketPath = lease.socketPath
+        response.expiresAtUnixMillis = UInt64(max(0, lease.expiresAt.timeIntervalSince1970 * 1_000))
+        return response
+    }
+
+    func cancelPortForward(leaseID: Data) {
+        guard leaseID.count == 16,
+              let uuid = peerUUID(leaseID) else { return }
+        portForwardLeaseOwners.removeValue(forKey: uuid)
+        portForwardLeases.removeValue(forKey: uuid)?.stop()
+    }
+
+    func servePort(
+        _ request: Termmesh_Peer_V1_PortsServeRequest,
+        context: PeerPortShareAuthorizationContext
+    ) async -> Termmesh_Peer_V1_PortsServeResponse {
+        func refusal(_ error: PeerPortShareTransactionError) -> Termmesh_Peer_V1_PortsServeResponse {
+            var response = Termmesh_Peer_V1_PortsServeResponse()
+            response.requestID = request.requestID
+            response.ok = false
+            switch error {
+            case .hostOptInRequired:
+                response.errorCode = "host_opt_in_required"
+                response.errorMessage = "Tailnet port sharing is disabled in host settings"
+            case .backendUnavailable:
+                response.errorCode = "backend_unavailable"
+                response.errorMessage = "Tailscale Serve is unavailable or has no foreground lease"
+            case .attachmentRequired:
+                response.errorCode = "not_attached"
+                response.errorMessage = "The exact endpoint must belong to an attached GUI surface"
+            case .invalidRequest:
+                response.errorCode = "invalid_request"
+                response.errorMessage = "A confirmed request with valid identities is required"
+            case .staleEndpoint:
+                response.errorCode = "stale_endpoint"
+                response.errorMessage = "The exact port endpoint is no longer present at this revision"
+            case .etagConflict:
+                response.errorCode = "etag_conflict"
+                response.errorMessage = "Tailscale Serve config changed concurrently"
+            case .tailnetPortConflict:
+                response.errorCode = "port_conflict"
+                response.errorMessage = "The requested tailnet TCP port is already configured"
+            case .mappingIdentityMismatch, .unsafeRemoval:
+                response.errorCode = "mapping_conflict"
+                response.errorMessage = "The owned Serve mapping could not be verified"
+            case .idempotencyConflict:
+                response.errorCode = "idempotency_conflict"
+                response.errorMessage = "The idempotency key belongs to a different request"
+            }
+            return response
+        }
+
+        if !request.revokeShareID.isEmpty {
+            guard request.revokeShareID.count == 16,
+                  request.confirm,
+                  request.ownerGeneration == portOwnerGeneration,
+                  let shareID = peerUUID(request.revokeShareID)?.uuidString.lowercased(),
+                  let share = ownedPortShares.values.first(where: {
+                      $0.mapping.shareID == shareID
+                          && $0.mapping.requesterPeerID == peerDataHex(context.authenticatedPeerID)
+                          && $0.mapping.endpointID == peerDataHex(request.endpointID)
+                          && $0.mapping.ownerGeneration == peerDataHex(request.ownerGeneration)
+                  }),
+                  let scope = findOwnedPortTarget(
+                      endpointID: share.mapping.endpointID,
+                      revision: request.revision
+                  ),
+                  case let .surface(workspaceID, surfaceID) = scope,
+                  context.attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
+                  let snapshot = portSnapshots["\(workspaceID.uuidString):\(surfaceID.uuidString)"],
+                  snapshot.revision == request.revision,
+                  snapshot.endpoints.contains(where: {
+                      $0.id == share.mapping.endpointID
+                          && $0.availability == .available
+                          && $0.source == .ttyListener
+                          && $0.scope == .surface(workspaceID: workspaceID, surfaceID: surfaceID)
+                  }) else { return refusal(.staleEndpoint) }
+            var response = Termmesh_Peer_V1_PortsServeResponse()
+            response.requestID = request.requestID
+            guard await revokePortShare(shareID: shareID) else {
+                response.errorCode = "revoke_failed"
+                response.errorMessage = "The owned Tailnet share could not be safely revoked"
+                return response
+            }
+            response.ok = true
+            response.shareID = request.revokeShareID
+            return response
+        }
+
+        guard await supportsPortSharing() else { return refusal(.hostOptInRequired) }
+        guard !portShareStopping else { return refusal(.backendUnavailable) }
+        inFlightPortShareRequests += 1
+        defer {
+            inFlightPortShareRequests -= 1
+            if inFlightPortShareRequests == 0 {
+                let waiters = portShareStopWaiters
+                portShareStopWaiters.removeAll()
+                waiters.forEach { $0.resume() }
+            }
+        }
+        guard let client = localPortShareClient() else { return refusal(.backendUnavailable) }
+        guard context.authenticatedPeerID.count == 16,
+              request.endpointID.count == 16,
+              let endpointID = peerDataHex(request.endpointID),
+              request.ownerGeneration == portOwnerGeneration,
+              let scope = findOwnedPortTarget(endpointID: endpointID, revision: request.revision),
+              case let .surface(workspaceID, surfaceID) = scope,
+              context.attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
+              let target = portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
+              let ttyName = target.terminal.surface.controllingTTYName,
+              let snapshot = portSnapshots["\(workspaceID.uuidString):\(surfaceID.uuidString)"],
+              snapshot.revision == request.revision,
+              let endpoint = snapshot.endpoints.first(where: { $0.id == endpointID }),
+              endpoint.source == .ttyListener,
+              endpoint.scope == .surface(workspaceID: workspaceID, surfaceID: surfaceID),
+              endpoint.availability == .available,
+              endpoint.addressFamily == .ipv4,
+              endpoint.bindAddress == "127.0.0.1",
+              endpoint.hostPort > 0 else {
+            return refusal(.staleEndpoint)
+        }
+
+        let endpointIdentity = PeerPortShareEndpointIdentity(
+            endpointID: request.endpointID,
+            ownerGeneration: request.ownerGeneration,
+            revision: request.revision,
+            surfaceID: surfaceIDBytes(surfaceID)
+        )
+        guard PeerPortShareTransactionPolicy.validateEndpoint(
+            request: request, endpoint: endpointIdentity, context: context
+        ) == nil else { return refusal(.attachmentRequired) }
+        guard PeerPortShareTransactionPolicy.validate(
+            request: request,
+            context: context,
+            hostOptedIn: true,
+            runtime: PeerPortShareRuntime(
+                nodeIdentity: "pending", foregroundSessionID: "pending",
+                tailnetAddress: "pending", etag: "pending",
+                runtimeDiscovered: true, backendCompatible: true, authorized: true
+            )
+        ) == nil else { return refusal(.invalidRequest) }
+        guard ownedPortShares.count < PeerPortInventory.sourceLimit else {
+            return refusal(.backendUnavailable)
+        }
+
+        let listenerVerified = await Task.detached(priority: .utility) {
+            PeerPortForwardLease.listenerMatches(endpoint, ttyName: ttyName)
+        }.value
+        guard listenerVerified else { return refusal(.staleEndpoint) }
+
+        let validAttachment: @Sendable () async -> Bool = { [weak self] in
+            await MainActor.run {
+                guard let self,
+                      !self.portShareStopping,
+                      UserDefaults.standard.bool(forKey: "peerFederationTailnetPortSharing"),
+                      context.attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
+                      let current = self.portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
+                      current.terminal.surface.controllingTTYName == ttyName,
+                      let currentSnapshot = self.portSnapshots["\(workspaceID.uuidString):\(surfaceID.uuidString)"],
+                      currentSnapshot.endpoints.contains(where: {
+                          $0.id == endpoint.id && $0.incarnation == endpoint.incarnation
+                              && $0.availability == .available
+                      }) else { return false }
+                return true
+            }
+        }
+
+        do {
+            let foreground = try await client.acquireForegroundLease()
+            guard await client.isForegroundLeaseLive(foreground), await validAttachment() else {
+                return refusal(.staleEndpoint)
+            }
+            await recoverJournaledPortShares(client: client, foreground: foreground)
+            guard await client.isForegroundLeaseLive(foreground) else { return refusal(.backendUnavailable) }
+            let config = try await client.readServeConfig()
+            let runtime = PeerPortShareRuntime(
+                nodeIdentity: foreground.nodeIdentity,
+                foregroundSessionID: foreground.sessionID,
+                tailnetAddress: "tcp://\(foreground.tailnetDNSName):\(endpoint.hostPort)",
+                etag: config.etag,
+                runtimeDiscovered: true,
+                backendCompatible: !foreground.tailnetDNSName.isEmpty && !foreground.tailnetAddresses.isEmpty,
+                authorized: true
+            )
+            guard runtime.isUsable else { return refusal(.backendUnavailable) }
+
+            let initialShareID = UUID().uuidString.lowercased()
+            let idempotency = peerDataHex(request.idempotencyKey)!
+            let requester = peerDataHex(context.authenticatedPeerID)!
+            let shareKey = "\(requester):\(idempotency)"
+
+            return await portShareSerialiser.withLock(port: endpoint.hostPort) {
+                if let existing = self.ownedPortShares[shareKey] {
+                    let mapping = existing.mapping
+                    guard mapping.endpointID == endpoint.id,
+                          mapping.ownerGeneration == peerDataHex(request.ownerGeneration),
+                          mapping.revision == request.revision,
+                          mapping.nodeIdentity == foreground.nodeIdentity,
+                          mapping.foregroundSessionID == foreground.sessionID,
+                          let shareID = UUID(uuidString: mapping.shareID) else {
+                        return refusal(.idempotencyConflict)
+                    }
+                    guard await client.isForegroundLeaseLive(foreground),
+                          await validAttachment(),
+                          let current = try? await client.readServeConfig(),
+                          (try? PeerPortShareServeConfigMutation.removing(
+                              from: current.body,
+                              sessionID: mapping.foregroundSessionID,
+                              listenerPort: mapping.hostPort,
+                              proxyPort: mapping.proxyPort,
+                              expectedFingerprint: mapping.fingerprint
+                          )) != nil else {
+                        return refusal(.mappingIdentityMismatch)
+                    }
+                    var response = Termmesh_Peer_V1_PortsServeResponse()
+                    response.requestID = request.requestID
+                    response.ok = true
+                    response.shareID = surfaceIDBytes(shareID)
+                    response.tailnetTcpAddress = runtime.tailnetAddress
+                    return response
+                }
+                do {
+                    let lease = try PeerPortForwardLease(
+                        endpoint: endpoint,
+                        ttyName: ttyName,
+                        mode: .ipv4LoopbackTCP,
+                        revalidateAttachment: validAttachment,
+                        onStop: { [weak self] id in
+                            Task { @MainActor in self?.portForwardLeases.removeValue(forKey: id) }
+                            Task { @MainActor in await self?.portForwardLeaseStopped(id) }
+                        }
+                    )
+                    guard let proxyPort = lease.localPort else {
+                        lease.stop()
+                        return refusal(.backendUnavailable)
+                    }
+                    let pending = PeerPortShareMapping(
+                        shareID: initialShareID,
+                        idempotencyKey: idempotency,
+                        requesterPeerID: requester,
+                        workspaceID: workspaceID.uuidString,
+                        surfaceID: surfaceID.uuidString,
+                        nodeIdentity: foreground.nodeIdentity,
+                        foregroundSessionID: foreground.sessionID,
+                        endpointID: endpoint.id,
+                        ownerGeneration: peerDataHex(endpointIdentity.ownerGeneration)!,
+                        revision: request.revision,
+                        hostPort: endpoint.hostPort,
+                        proxyPort: proxyPort,
+                        fingerprint: PeerPortShareServeConfigMutation.fingerprint(
+                            sessionID: foreground.sessionID,
+                            port: endpoint.hostPort,
+                            proxyPort: proxyPort
+                        )
+                    )
+                    do {
+                        _ = try PeerPortShareTransactionPolicy.journalPending(pending, store: self.portShareJournal)
+                    } catch {
+                        lease.stop()
+                        return refusal(.backendUnavailable)
+                    }
+                    do {
+                        let fingerprint = try await PeerPortShareLocalAPITransaction.add(
+                            client: client,
+                            lease: foreground,
+                            mapping: pending,
+                            listenerPort: endpoint.hostPort,
+                            proxyPort: proxyPort
+                        )
+                        guard fingerprint == pending.fingerprint else {
+                            throw PeerPortShareTransactionError.mappingIdentityMismatch
+                        }
+                        guard await client.isForegroundLeaseLive(foreground),
+                              await validAttachment(), await self.supportsPortSharing() else {
+                            await self.cleanupPendingShare(pending, client: client, foreground: foreground)
+                            lease.stop()
+                            return refusal(.staleEndpoint)
+                        }
+                        try PeerPortShareTransactionPolicy.persistTransition(.active, for: pending, store: self.portShareJournal)
+                        self.ownedPortShares[shareKey] = OwnedPortShare(mapping: pending, lease: lease)
+                        self.portForwardLeases[lease.id] = lease
+                        self.updateOwnedShareRefreshTask()
+                        var response = Termmesh_Peer_V1_PortsServeResponse()
+                        response.requestID = request.requestID
+                        response.ok = true
+                        response.shareID = UUID(uuidString: initialShareID).map { surfaceIDBytes($0) } ?? Data()
+                        response.tailnetTcpAddress = runtime.tailnetAddress
+                        return response
+                    } catch let error as PeerPortShareTransactionError {
+                        await cleanupPendingShare(pending, client: client, foreground: foreground)
+                        lease.stop()
+                        return refusal(error)
+                    } catch PeerPortShareLocalAPIError.etagConflict {
+                        await cleanupPendingShare(pending, client: client, foreground: foreground)
+                        lease.stop()
+                        return refusal(.etagConflict)
+                    } catch PeerPortShareLocalAPIError.rejected(_) {
+                        await cleanupPendingShare(pending, client: client, foreground: foreground)
+                        lease.stop()
+                        return refusal(.backendUnavailable)
+                    } catch {
+                        await cleanupPendingShare(pending, client: client, foreground: foreground)
+                        lease.stop()
+                        return refusal(.backendUnavailable)
+                    }
+                } catch {
+                    return refusal(.backendUnavailable)
+                }
+            }
+        } catch {
+            return refusal(.backendUnavailable)
+        }
+    }
+
+    func revokePortShare(shareID: String) async -> Bool {
+        guard let key = ownedPortShares.first(where: { $0.value.mapping.shareID == shareID })?.key,
+              let share = ownedPortShares[key],
+              let client = portShareClient else { return false }
+        return await portShareSerialiser.withLock(port: share.mapping.hostPort) {
+            guard self.ownedPortShares[key]?.mapping == share.mapping else { return false }
+            self.ownedPortShares.removeValue(forKey: key)
+            self.updateOwnedShareRefreshTask()
+            share.lease.stop()
+            do {
+                try PeerPortShareTransactionPolicy.persistTransition(
+                    .revoking, for: share.mapping, store: self.portShareJournal
+                )
+                let lease = PeerPortShareForegroundLease(
+                    sessionID: share.mapping.foregroundSessionID,
+                    nodeIdentity: share.mapping.nodeIdentity,
+                    tailnetDNSName: "",
+                    tailnetAddresses: []
+                )
+                guard await client.isForegroundLeaseLive(lease) else {
+                    throw PeerPortShareTransactionError.backendUnavailable
+                }
+                try await PeerPortShareLocalAPITransaction.remove(
+                    client: client,
+                    lease: lease,
+                    mapping: share.mapping,
+                    listenerPort: share.mapping.hostPort,
+                    proxyPort: share.mapping.proxyPort
+                )
+                try self.removeJournalEntry(for: share.mapping)
+                return true
+            } catch {
+                try? PeerPortShareTransactionPolicy.persistTransition(
+                    .cleanupPending, for: share.mapping, store: self.portShareJournal
+                )
+                return false
+            }
+        }
+    }
+
+    func revokePortShares(forSurfaceID surfaceID: Data) async {
+        let ids = ownedPortShares.values.filter { share in
+            guard let uuid = UUID(uuidString: share.mapping.surfaceID) else { return false }
+            return surfaceIDBytes(uuid) == surfaceID
+        }.map { $0.mapping.shareID }
+        for id in ids { _ = await revokePortShare(shareID: id) }
+    }
+
+    private func updateOwnedShareRefreshTask() {
+        guard !ownedPortShares.isEmpty else {
+            ownedShareRefreshTask?.cancel()
+            ownedShareRefreshTask = nil
+            return
+        }
+        guard ownedShareRefreshTask == nil else { return }
+        ownedShareRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, !self.ownedPortShares.isEmpty else { break }
+                var uniqueTargets: [String: (UUID, UUID, String)] = [:]
+                for share in self.ownedPortShares.values {
+                    guard let workspaceID = UUID(uuidString: share.mapping.workspaceID),
+                          let surfaceID = UUID(uuidString: share.mapping.surfaceID),
+                          let target = self.portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
+                          let ttyName = target.terminal.surface.controllingTTYName else { continue }
+                    uniqueTargets["\(workspaceID.uuidString):\(surfaceID.uuidString)"] = (workspaceID, surfaceID, ttyName)
+                    if uniqueTargets.count == PeerPortInventory.sourceLimit { break }
+                }
+                let targets = Array(uniqueTargets.values)
+                for (workspaceID, surfaceID, ttyName) in targets {
+                    guard !Task.isCancelled else { break }
+                    _ = await self.refreshPortInventory(
+                        workspaceID: workspaceID,
+                        surfaceID: surfaceID,
+                        ttyName: ttyName,
+                        includeDocker: false
+                    )
+                }
+                do { try await Task.sleep(nanoseconds: 5_000_000_000) }
+                catch { break }
+            }
+            if let self, self.ownedPortShares.isEmpty { self.ownedShareRefreshTask = nil }
+        }
+    }
+
+    func stopPortSharing(permanently: Bool = true) async {
+        if permanently { portShareHostStopped = true }
+        guard !portShareStopping else { return }
+        portShareStopping = true
+        defer { portShareStopping = portShareHostStopped }
+        if inFlightPortShareRequests > 0 {
+            await withCheckedContinuation { portShareStopWaiters.append($0) }
+        }
+        for id in ownedPortShares.values.map({ $0.mapping.shareID }) {
+            _ = await revokePortShare(shareID: id)
+        }
+        await portShareClient?.closeForegroundLease()
+    }
+
+    private func localPortShareClient() -> (any PeerPortShareLocalAPIClient)? {
+        if let portShareClient { return portShareClient }
+        guard let client = try? MacSysPeerPortShareLocalAPIClient(onForegroundLoss: { [weak self] lease in
+            Task { @MainActor in self?.losePortShareForegroundLease(lease) }
+        }) else { return nil }
+        portShareClient = client
+        return client
+    }
+
+    private func losePortShareForegroundLease(_ lease: PeerPortShareForegroundLease) {
+        let lostShares = ownedPortShares.filter {
+            $0.value.mapping.nodeIdentity == lease.nodeIdentity
+                && $0.value.mapping.foregroundSessionID == lease.sessionID
+        }
+        for (key, share) in lostShares {
+            ownedPortShares.removeValue(forKey: key)
+            share.lease.stop()
+            try? PeerPortShareTransactionPolicy.persistTransition(
+                .cleanupPending, for: share.mapping, store: portShareJournal
+            )
+        }
+        updateOwnedShareRefreshTask()
+    }
+
+    private func removeJournalEntry(for mapping: PeerPortShareMapping) throws {
+        var entries = try portShareJournal.load()
+        entries.removeAll { $0.mapping == mapping }
+        try portShareJournal.save(entries)
+    }
+
+    private func cleanupPendingShare(
+        _ mapping: PeerPortShareMapping,
+        client: any PeerPortShareLocalAPIClient,
+        foreground: PeerPortShareForegroundLease
+    ) async {
+        try? PeerPortShareTransactionPolicy.persistTransition(
+            .cleanupPending, for: mapping, store: portShareJournal
+        )
+        guard await client.isForegroundLeaseLive(foreground) else { return }
+        do {
+            try await PeerPortShareLocalAPITransaction.remove(
+                client: client,
+                lease: foreground,
+                mapping: mapping,
+                listenerPort: mapping.hostPort,
+                proxyPort: mapping.proxyPort
+            )
+            try removeJournalEntry(for: mapping)
+        } catch {}
+    }
+
+    private func recoverJournaledPortShares(
+        client: any PeerPortShareLocalAPIClient,
+        foreground: PeerPortShareForegroundLease
+    ) async {
+        guard let entries = try? portShareJournal.load() else { return }
+        for entry in entries where !ownedPortShares.values.contains(where: { $0.mapping == entry.mapping }) {
+            let mapping = entry.mapping
+            guard mapping.nodeIdentity == foreground.nodeIdentity,
+                  mapping.foregroundSessionID == foreground.sessionID,
+                  await client.isForegroundLeaseLive(foreground) else { continue }
+            do {
+                if entry.state == .active {
+                    try PeerPortShareTransactionPolicy.persistTransition(
+                        .revoking, for: mapping, store: portShareJournal
+                    )
+                }
+                try await PeerPortShareLocalAPITransaction.remove(
+                    client: client,
+                    lease: foreground,
+                    mapping: mapping,
+                    listenerPort: mapping.hostPort,
+                    proxyPort: mapping.proxyPort
+                )
+                try removeJournalEntry(for: mapping)
+            } catch {
+                if entry.state == .pending || entry.state == .revoking {
+                    try? PeerPortShareTransactionPolicy.persistTransition(
+                        .cleanupPending, for: mapping, store: portShareJournal
+                    )
+                }
+            }
+        }
+    }
+
+    private func portForwardLeaseStopped(_ id: UUID) async {
+        guard let shareID = ownedPortShares.values.first(where: { $0.lease.id == id })?.mapping.shareID else { return }
+        _ = await revokePortShare(shareID: shareID)
+    }
+
+    private func peerDataHex(_ data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        return data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func findOwnedPortTarget(
+        endpointID: String,
+        revision: UInt64
+    ) -> PeerPortScope? {
+        for snapshot in portSnapshots.values where snapshot.revision == revision {
+            guard let endpoint = snapshot.endpoints.first(where: { $0.id == endpointID }) else { continue }
+            return endpoint.scope
+        }
+        return nil
+    }
+
+    private func portTarget(
+        workspaceID: UUID,
+        surfaceID: UUID
+    ) -> (terminal: TerminalPanel, workspace: Workspace)? {
+        for context in allWindowContexts() {
+            guard let workspace = context.tabManager.tabs.first(where: { $0.id == workspaceID }) else { continue }
+            if let terminal = workspace.panels.values.compactMap({ $0 as? TerminalPanel }).first(where: {
+                $0.surface.id == surfaceID && !$0.isRemoteOrigin && $0.surface.surface != nil
+            }) {
+                return (terminal, workspace)
+            }
+        }
+        return nil
     }
 
     /// The GUI teams this Mac is running, as a peer client would see them.
@@ -4247,6 +5075,62 @@ func peerTerminalPalettePrefix(foreground: NSColor, background: NSColor) -> Data
 
 private func surfaceIDBytes(_ id: UUID) -> Data {
     withUnsafeBytes(of: id.uuid) { Data($0) }
+}
+
+private func peerUUID(_ bytes: Data) -> UUID? {
+    guard bytes.count == 16 else { return nil }
+    let tuple = bytes.withUnsafeBytes { raw -> uuid_t in
+        let b = raw.bindMemory(to: UInt8.self)
+        return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
+    }
+    return UUID(uuid: tuple)
+}
+
+private func peerDataFromHex(_ value: String) -> Data? {
+    guard !value.isEmpty, value.count.isMultiple(of: 2) else { return nil }
+    var data = Data()
+    var index = value.startIndex
+    while index < value.endIndex {
+        let next = value.index(index, offsetBy: 2)
+        guard let byte = UInt8(value[index..<next], radix: 16) else { return nil }
+        data.append(byte)
+        index = next
+    }
+    return data
+}
+
+private func wireAvailability(_ value: PeerPortAvailability) -> Termmesh_Peer_V1_PortAvailability {
+    switch value {
+    case .available: return .available
+    case .stale: return .stale
+    case .unavailable: return .unavailable
+    }
+}
+
+private func wireAddressFamily(_ value: PeerPortAddressFamily) -> Termmesh_Peer_V1_PortAddressFamily {
+    switch value {
+    case .ipv4: return .ipv4
+    case .ipv6: return .ipv6
+    case .unknown: return .unspecified
+    }
+}
+
+private extension PeerPortScope {
+    var workspaceBytes: Data {
+        if case .surface(let workspaceID, _) = self { return surfaceIDBytes(workspaceID) }
+        return Data()
+    }
+
+    var surfaceBytes: Data {
+        if case .surface(_, let surfaceID) = self { return surfaceIDBytes(surfaceID) }
+        return Data()
+    }
+
+    var isHostDocker: Bool {
+        if case .hostDocker = self { return true }
+        return false
+    }
 }
 
 private final class WeakRef<T: AnyObject>: @unchecked Sendable {
