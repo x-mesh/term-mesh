@@ -65,8 +65,30 @@ probe_state() {
 }
 check "tagged"       "$(probe_state leakrel)" "$SB_SUPPORT/term-meshd-leakrel-state"
 check "bare staging" "$(probe_state staging)" "$SB_SUPPORT/term-meshd-staging-state"
-grep -q 'LSEnvironment:TERMMESH_PEER_STATE_DIR' "$SCRIPT" && r=present || r=missing
-check "passed to the app through LSEnvironment" "$r" "present"
+echo "== staging launch environment lands in the app's Info.plist =="
+# Runs the function reloads.sh uses on the copied app's plist, then reads the
+# values back, so a dropped or misspelled key fails here instead of only after
+# a Release build.
+PLIST="$SANDBOX/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.termmesh.app.staging.envtag" "$PLIST" >/dev/null
+write_env() {
+  bash -c '
+    set -euo pipefail
+    TERMMESH_DAEMON_SOCKET="$2" TERMMESH_SOCKET="$3" TERMMESH_PEER_STATE_DIR="$4"
+    '"$(sed -n '/^write_staging_launch_env()/,/^}/p' "$SCRIPT")"'
+    write_staging_launch_env "$1"
+  ' _ "$PLIST" "$@"
+}
+read_env() { /usr/libexec/PlistBuddy -c "Print :LSEnvironment:$1" "$PLIST" 2>/dev/null; }
+write_env "$SB_SUPPORT/term-meshd-envtag.sock" "$SANDBOX/term-mesh-staging-envtag.sock" "$SB_SUPPORT/term-meshd-envtag-state"
+check "daemon socket"    "$(read_env TERMMESH_DAEMON_UNIX_PATH)" "$SB_SUPPORT/term-meshd-envtag.sock"
+check "app socket"       "$(read_env TERMMESH_SOCKET_PATH)"      "$SANDBOX/term-mesh-staging-envtag.sock"
+check "peer state dir"   "$(read_env TERMMESH_PEER_STATE_DIR)"   "$SB_SUPPORT/term-meshd-envtag-state"
+# A rebuilt staging app keeps the plist it was copied from, so a second run
+# must overwrite the values rather than fail on the existing keys.
+write_env "$SB_SUPPORT/term-meshd-envtag2.sock" "$SANDBOX/term-mesh-staging-envtag2.sock" "$SB_SUPPORT/term-meshd-envtag2-state"
+check "rewrite replaces the peer state dir" "$(read_env TERMMESH_PEER_STATE_DIR)" "$SB_SUPPORT/term-meshd-envtag2-state"
+check "rewrite replaces the daemon socket"  "$(read_env TERMMESH_DAEMON_UNIX_PATH)" "$SB_SUPPORT/term-meshd-envtag2.sock"
 case "$OUT" in *"reclaimed staging build testtag"*) ok "reports reclaim" ;; *) bad "reports reclaim: $OUT" ;; esac
 
 echo "== refuses a caller-owned --derived-data =="
