@@ -137,6 +137,7 @@ class PeerClient:
         self._recv_buf = b""
         self._seq = 0
         self.host_capabilities: List[str] = []
+        self.host_instance_id = b""
         self.session_id: bytes = b""
         # Envelopes observed while waiting for something else -- pushes
         # (WorkspaceUpdate) mostly. Recorded so a fire-and-forget RPC's side
@@ -263,6 +264,7 @@ class PeerClient:
 
         host_hello_env = self._read_until(lambda e: e.WhichOneof("payload") == "hello", timeout_s)
         self.host_capabilities = list(host_hello_env.hello.capabilities)
+        self.host_instance_id = bytes(host_hello_env.hello.host_instance_id)
 
         self._read_until(lambda e: e.WhichOneof("payload") == "auth_challenge", timeout_s)
 

@@ -946,6 +946,7 @@ fn connect_and_authenticate_with_owner(
                 // A client owns no sessions, so it names no owner.
                 session_host_socket: String::new(),
                 project_owner_aliases: vec![],
+                host_instance_id: vec![],
             })),
         },
     )?;

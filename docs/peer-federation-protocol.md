@@ -138,8 +138,22 @@ message Hello {
   string display_name     = 3;       // "MacBook Pro" or user-set alias
   repeated string capabilities = 4;  // feature flags
   string app_version      = 5;       // term-mesh marketing version, for diagnostics
+  repeated string cli_bin_dirs = 6;  // host CLI directories (host.cli-bin-dirs.v1)
+  string session_host_socket = 7;    // owner of sessions that outlive this host
+  repeated bytes project_owner_aliases = 8;  // retired install IDs, at most 8
+  bytes  host_instance_id = 9;       // random, one value per life of the PTY owner
 }
 ```
+
+`host_instance_id` identifies one life of the process that owns the host PTYs. The daemon sends 16 random bytes and makes a new value each time it starts. The Swift GUI host sends one value for each app process. The value carries no identity or authority.
+
+A client keeps the value from the Hello of its first attach. It compares that value with the value from each reconnect:
+
+- If the two values are equal, the client resumes the stream from its last position.
+- If the two values are different, the host restarted and every shell of the old process ended. The client attaches from the start (`resume_from_seq = 0`). If the host has no surface with that ID, the client ends the pane and shows that the host restarted.
+- If one value is empty, the host or the pane predates the field. The client keeps the old behavior.
+
+A surface ID can exist again after a restart, because declared and ensured surfaces get IDs from their names. A match of the surface ID does not show that the shell is the same.
 
 ### AuthChallenge / Auth / AuthResult
 

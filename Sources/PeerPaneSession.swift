@@ -945,13 +945,20 @@ final class PeerPaneSession {
     static func listSurfaces(
         on lease: PeerPaneHostLease
     ) async throws -> [Termmesh_Peer_V1_SurfaceInfo] {
+        try await listSurfacesAndHostInstance(on: lease).surfaces
+    }
+
+    /// `listSurfaces`, plus which life of the host's PTY owner answered.
+    static func listSurfacesAndHostInstance(
+        on lease: PeerPaneHostLease
+    ) async throws -> (surfaces: [Termmesh_Peer_V1_SurfaceInfo], hostInstanceID: Data) {
         let conn = try await PeerRelaySession.connectAndList(hostSockPath: lease.hostSockPath)
         if lease.hostDisplayName.isEmpty {
             lease.hostDisplayName = conn.hostDisplayName
         }
         let surfaces = conn.surfaces
         await conn.cancel()
-        return surfaces
+        return (surfaces, conn.hostInstanceID)
     }
 
     /// Read the daemon's live surface roster and its project manifests on one
@@ -1329,8 +1336,8 @@ final class PeerPaneSession {
 
     /// What a host reconnect does for a pane that Disconnect Host preserved.
     /// A pane whose surface the host already refused stays on its banner: a
-    /// rebuild nobody watches would pick a surface by title, and several such
-    /// panes could land on one unrelated shell.
+    /// rebuild nobody watches would only find the surface gone again and
+    /// raise one alert per such pane.
     nonisolated static func hostReconnectReattach(
         retargeted: Bool,
         surfaceWasRejected: Bool
