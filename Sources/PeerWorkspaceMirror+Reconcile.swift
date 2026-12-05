@@ -338,8 +338,13 @@ extension PeerWorkspaceMirrorController {
             workspace2.terminalPanel(for: panelId)?.requestViewReattach()
         }
         // Focusing selects a tab; under the flag that selection stays local.
+        let splitFocusPanel = takeSplitFocusPanel(target: target, workspace: workspace2)
         withRemoteApplication {
-            restoreFocus(focusedBefore, targetLeaves: targetLeaves, workspace: workspace2)
+            if let splitFocusPanel {
+                workspace2.focusPanel(splitFocusPanel)
+            } else {
+                restoreFocus(focusedBefore, targetLeaves: targetLeaves, workspace: workspace2)
+            }
         }
 
         // The rebuild split every pane again, and the delegate skips the
@@ -516,7 +521,54 @@ extension PeerWorkspaceMirrorController {
         }
     }
 
+    /// The panel a pending focused split added, once `target` shows it.
+    /// The request stays pending while the new pane has no panel yet (its
+    /// attach failed and a retry pass will spawn it) and lapses after
+    /// `splitFocusLifetime`, so a late push cannot steal focus.
+    private func takeSplitFocusPanel(
+        target: Termmesh_Peer_V1_WorkspaceLayout,
+        workspace: Workspace
+    ) -> UUID? {
+        guard let pending = pendingSplitFocus else { return nil }
+        guard Date().timeIntervalSince(pending.requestedAt) < Self.splitFocusLifetime else {
+            pendingSplitFocus = nil
+            return nil
+        }
+        guard let added = Self.splitAddedSurface(source: pending.source, known: pending.known, in: target),
+              let panelId = panelBySurfaceID[added],
+              workspace.panels[panelId] != nil
+        else { return nil }
+        pendingSplitFocus = nil
+        return panelId
+    }
+
     // MARK: - Pure helpers (unit-tested)
+
+    nonisolated static let splitFocusLifetime: TimeInterval = 10
+
+    /// The pane a split of `source` added: the leaf beside the pane holding
+    /// `source` whose active surface `known` did not hold. The host replaces
+    /// the split pane with a split of that pane and the new one, so the two
+    /// are siblings in the first layout that carries the result.
+    nonisolated static func splitAddedSurface(
+        source: Data,
+        known: Set<Data>,
+        in layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> Data? {
+        guard case .split(let split) = layout.node else { return nil }
+        if case .pane(let first) = split.first.node, case .pane(let second) = split.second.node {
+            func holdsSource(_ pane: Termmesh_Peer_V1_WorkspacePane) -> Bool {
+                mirroredTabs(of: pane).contains { $0.surfaceID == source }
+            }
+            func isNew(_ pane: Termmesh_Peer_V1_WorkspacePane) -> Bool {
+                !pane.surfaceID.isEmpty && !known.contains(pane.surfaceID)
+            }
+            if holdsSource(first), isNew(second) { return second.surfaceID }
+            if holdsSource(second), isNew(first) { return first.surfaceID }
+        }
+        return splitAddedSurface(source: source, known: known, in: split.first)
+            ?? splitAddedSurface(source: source, known: known, in: split.second)
+    }
 
     nonisolated static func preorderLeaves(
         _ node: Termmesh_Peer_V1_WorkspaceLayout
