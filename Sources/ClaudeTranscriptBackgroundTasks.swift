@@ -57,9 +57,14 @@ struct ClaudeTranscriptBackgroundTracker {
             // A notification is enqueued when the job ends and recorded again
             // only once it is delivered. A session that exits or a job killed
             // before delivery leaves this line as the only record of the end.
+            // A prompt typed while claude is busy is enqueued the same way and
+            // the line has no field that tells them apart; the notification is
+            // always the whole content, so a prompt that only opens with one
+            // is left alone.
             guard object["operation"] as? String == "enqueue",
-                  let content = object["content"] as? String,
-                  content.drop(while: \.isWhitespace).hasPrefix("<task-notification>"),
+                  let content = (object["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  content.hasPrefix("<task-notification>"),
+                  content.hasSuffix("</task-notification>"),
                   let event = Self.notificationEvent(from: ["content": content]) else { return }
             applyNotification(event, now: now)
         default:

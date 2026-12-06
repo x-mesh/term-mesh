@@ -153,6 +153,10 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         ]]])
         let queuedPromptQuotingIt = line(["type": "queue-operation", "operation": "enqueue",
                            "content": "why did <task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification> end?"])
+        // A prompt typed while claude is busy is enqueued the same way; one
+        // that opens with a pasted notification must not end the task either.
+        let queuedPromptOpeningWithIt = line(["type": "queue-operation", "operation": "enqueue",
+                           "content": "<task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification>\nwhy did this end?"])
         let dequeued = line(["type": "queue-operation", "operation": "dequeue",
                              "content": "<task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification>"])
         let blob = line(["type": "api-request-blob", "message": ["role": "user", "content": [
@@ -161,7 +165,7 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
         let notificationWithoutOrigin = line(["type": "user", "message": ["role": "user",
             "content": "<task-notification><task-id>\(taskID)</task-id><status>completed</status></task-notification>"]])
 
-        let quotes = [quotingReply, queuedPromptQuotingIt, dequeued, blob, notificationWithoutOrigin]
+        let quotes = [quotingReply, queuedPromptQuotingIt, queuedPromptOpeningWithIt, dequeued, blob, notificationWithoutOrigin]
         for quoted in quotes {
             tracker.ingest(line: quoted, now: t0)
         }
