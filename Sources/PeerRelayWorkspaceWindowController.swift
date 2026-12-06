@@ -488,6 +488,10 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     private var supportsPortServe = false
     private var portForwardsByEndpointID: [Data: PortForwardState] = [:]
     private var portForwardRequestsInFlight: Set<Data> = []
+#if DEBUG
+    private var debugNativeBrowserOpenResult: (url: URL, opened: Bool)?
+    private var debugNativePortsApprovedFallback: UInt16?
+#endif
     private var portSharesByEndpointID: [Data: PortShareState] = [:]
     private var hostDockerPortsBySurfaceID: [Data: [PeerRelayHostPortSummary]] = [:]
     /// P1 narrow session sharing: fans this workspace's single receive
@@ -842,8 +846,22 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     }
 
     func show() {
+        show(activate: true)
+    }
+
+#if DEBUG
+    func debugShowWithoutActivation() {
+        show(activate: false)
+    }
+#endif
+
+    private func show(activate: Bool) {
         window?.installPeerTitlebarGradientAccent()
-        window?.makeKeyAndOrderFront(nil)
+        if activate {
+            window?.makeKeyAndOrderFront(nil)
+        } else {
+            window?.orderFront(nil)
+        }
         // Force the body stack (and thus the banner) to exist before
         // the first layout pass, so initial-attach errors can land in
         // the banner instead of an immediate window close.
@@ -3194,8 +3212,85 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
               let state = portForwardsByEndpointID[endpointID],
               case .ready = state.status,
               let url = try? PeerPortForwardPlan.browserURL(port: state.localPort, scheme: scheme) else { return }
-        NSWorkspace.shared.open(url)
+        let opened = NSWorkspace.shared.open(url)
+#if DEBUG
+        debugNativeBrowserOpenResult = (url, opened)
+#endif
     }
+
+#if DEBUG
+    func debugNativePortsState(surfaceID rawSurfaceID: String) -> [String: Any]? {
+        guard let uuid = UUID(uuidString: rawSurfaceID),
+              let slot = panesBySurfaceID[withUnsafeBytes(of: uuid.uuid) { Data($0) }],
+              let window else { return nil }
+        let responder = window.firstResponder.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        let responderInPane = (window.firstResponder as? NSView)?.isDescendant(of: slot.view) == true
+        let entry = slot.portButton.portEntries.first
+        let forward = entry.flatMap { portForwardsByEndpointID[$0.endpointID] }
+        let requestInFlight = entry.map { portForwardRequestsInFlight.contains($0.endpointID) } ?? false
+        return [
+            "surface_id": rawSurfaceID,
+            "port_button_title": slot.portButton.title,
+            "inventory_count": slot.portButton.portEntries.count,
+            "endpoint_port": entry.map { Int($0.endpointPort) as Any } ?? NSNull(),
+            "forward_status": forward.map { state -> String in
+                switch state.status {
+                case .starting: return "starting"
+                case .ready: return "ready"
+                }
+            } ?? (requestInFlight ? "requested" : "none"),
+            "local_port": forward.map { Int($0.localPort) as Any } ?? NSNull(),
+            "first_responder": responder,
+            "first_responder_in_pane": responderInPane,
+            "relay_window_is_key": window.isKeyWindow,
+        ]
+    }
+
+    @MainActor
+    func debugNativePortsFocus(surfaceID rawSurfaceID: String) -> Bool {
+        guard let uuid = UUID(uuidString: rawSurfaceID) else { return false }
+        let surfaceID = withUnsafeBytes(of: uuid.uuid) { Data($0) }
+        guard panesBySurfaceID[surfaceID] != nil else { return false }
+        focusRelayPane(surfaceID: surfaceID, forwardToHost: false)
+        return true
+    }
+
+    @MainActor
+    func debugNativePortsClick(surfaceID rawSurfaceID: String) -> Bool {
+        guard let uuid = UUID(uuidString: rawSurfaceID),
+              let slot = panesBySurfaceID[withUnsafeBytes(of: uuid.uuid) { Data($0) }],
+              !slot.portButton.isHidden,
+              slot.portButton.portEntries.count == 1,
+              let entry = slot.portButton.portEntries.first,
+              entry.isForwardable else { return false }
+        debugNativePortsApprovedFallback = entry.endpointPort
+        slot.portButton.performClick(nil)
+        return true
+    }
+
+    @MainActor
+    func debugNativePortsOpenHTTP(surfaceID rawSurfaceID: String) -> [String: Any]? {
+        guard let uuid = UUID(uuidString: rawSurfaceID),
+              let slot = panesBySurfaceID[withUnsafeBytes(of: uuid.uuid) { Data($0) }],
+              let endpointID = slot.portButton.portEntries.first?.endpointID,
+              let item = slot.portButton.inventoryMenu?.items.first(where: {
+                  $0.action == #selector(openPortForwardHTTP(_:))
+                      && ($0.representedObject as? Data) == endpointID
+              }),
+              let action = item.action,
+              let target = item.target else { return nil }
+        debugNativeBrowserOpenResult = nil
+        let dispatched = NSApp.sendAction(action, to: target, from: item)
+        guard let result = debugNativeBrowserOpenResult else {
+            return ["action_dispatched": dispatched, "opened": false]
+        }
+        return [
+            "action_dispatched": dispatched,
+            "opened": result.opened,
+            "url": result.url.absoluteString,
+        ]
+    }
+#endif
 
     @MainActor
     private func refreshPortButton(for surfaceID: Data) {
@@ -3244,6 +3339,17 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Use Another Port")
         alert.addButton(withTitle: "Cancel")
+#if DEBUG
+        if debugNativePortsApprovedFallback == preferredPort {
+            debugNativePortsApprovedFallback = nil
+            RunLoop.main.perform(inModes: [.modalPanel]) {
+                MainActor.assumeIsolated {
+                    guard NSApp.modalWindow === alert.window else { return }
+                    alert.buttons.first?.performClick(nil)
+                }
+            }
+        }
+#endif
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         guard let port = PeerPortForwardPlan.availableLocalPort() else {
             showPortForwardError("Could not find an available local loopback port.")

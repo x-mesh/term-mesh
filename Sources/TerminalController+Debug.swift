@@ -4549,4 +4549,124 @@ extension TerminalController {
         }
         return .ok(["started": true])
     }
+
+#if DEBUG
+    @MainActor
+    func v2DebugPeerNativePorts(params: [String: Any]) -> V2CallResult {
+        guard ProcessInfo.processInfo.environment["TERMMESH_UI_TEST_MODE"] == "1" else {
+            return .err(code: "forbidden", message: "UI test mode is not enabled", data: nil)
+        }
+        guard let action = v2String(params, "action") else {
+            return .err(code: "invalid_params", message: "Missing action", data: nil)
+        }
+
+        switch action {
+        case "open":
+            guard debugNativePortsRelayController == nil,
+                  let peerPath = v2String(params, "host_sock_path"),
+                  peerPath == ProcessInfo.processInfo.environment["TERMMESH_PEER_SERVER_PATH"],
+                  peerPath != socketPath,
+                  let target = v2String(params, "ssh_target"),
+                  target == "localhost" || target == "127.0.0.1",
+                  let workspaceID = v2UUID(params, "workspace_id") else {
+                return .err(
+                    code: "invalid_params",
+                    message: "Expected the staged GUI peer socket, localhost SSH, and workspace_id",
+                    data: nil
+                )
+            }
+            debugNativePortsRelayStatus = ["state": "opening"]
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let tunnel = PeerSSHTunnel(sshTarget: target, remoteSockPath: peerPath)
+                do {
+                    try await tunnel.start()
+                    let probe = try await PeerRelaySession.connect(hostSockPath: tunnel.localSockPath)
+                    let workspaces: [Termmesh_Peer_V1_Workspace]
+                    do {
+                        workspaces = try await probe.session.listWorkspaces()
+                    } catch {
+                        await probe.cancel()
+                        throw error
+                    }
+                    await probe.cancel()
+                    let workspaceIDData = withUnsafeBytes(of: workspaceID.uuid) { Data($0) }
+                    guard let workspace = workspaces.first(where: { $0.workspaceID == workspaceIDData }) else {
+                        await tunnel.stop().value
+                        self.debugNativePortsRelayStatus = ["state": "error", "message": "Fixture workspace was not listed by the GUI peer"]
+                        return
+                    }
+                    let controller = PeerRelayWorkspaceWindowController(
+                        hostSockPath: tunnel.localSockPath,
+                        workspace: workspace,
+                        hostDisplayName: "mac-sub native Ports fixture"
+                    )
+                    controller.attachTunnel(tunnel)
+                    self.debugNativePortsRelayController = controller
+                    controller.onClose = { [weak self, weak controller] in
+                        guard let self, self.debugNativePortsRelayController === controller else { return }
+                        self.debugNativePortsRelayController = nil
+                        self.debugNativePortsRelayStatus = ["state": "closed"]
+                    }
+                    controller.debugShowWithoutActivation()
+                    self.debugNativePortsRelayStatus = [
+                        "state": "open",
+                        "workspace_id": workspaceID.uuidString,
+                        "host_sock_path": peerPath,
+                        "ssh_target": target,
+                    ]
+                } catch {
+                    await tunnel.stop().value
+                    self.debugNativePortsRelayStatus = ["state": "error", "message": String(describing: error)]
+                }
+            }
+            return .ok(["started": true])
+
+        case "status":
+            var result = debugNativePortsRelayStatus
+            if let surfaceID = v2String(params, "surface_id"),
+               let controller = debugNativePortsRelayController,
+               let state = controller.debugNativePortsState(surfaceID: surfaceID) {
+                result["pane"] = state
+            }
+            return .ok(result)
+
+        case "focus":
+            guard let surfaceID = v2String(params, "surface_id"),
+                  let controller = debugNativePortsRelayController,
+                  controller.debugNativePortsFocus(surfaceID: surfaceID) else {
+                return .err(code: "unavailable", message: "Exact relay pane is unavailable", data: nil)
+            }
+            return .ok(["focused": true])
+
+        case "click":
+            guard let surfaceID = v2String(params, "surface_id"),
+                  let controller = debugNativePortsRelayController,
+                  controller.debugNativePortsClick(surfaceID: surfaceID) else {
+                return .err(code: "unavailable", message: "Single-port relay button is unavailable", data: nil)
+            }
+            return .ok(["clicked": true])
+
+        case "open_http":
+            guard let surfaceID = v2String(params, "surface_id"),
+                  let controller = debugNativePortsRelayController,
+                  let result = controller.debugNativePortsOpenHTTP(surfaceID: surfaceID) else {
+                return .err(code: "unavailable", message: "Ready HTTP menu item is unavailable", data: nil)
+            }
+            return .ok(result)
+
+        case "close":
+            guard let controller = debugNativePortsRelayController else {
+                return .ok(["closed": true])
+            }
+            controller.window?.performClose(nil)
+            debugNativePortsRelayController = nil
+            debugNativePortsRelayStatus = ["state": "closed"]
+            return .ok(["closed": true])
+
+        default:
+            return .err(code: "invalid_params", message: "action must be open, status, click, open_http, or close", data: nil)
+        }
+    }
+#endif
 }
