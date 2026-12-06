@@ -92,6 +92,24 @@ class ReleaseDistributionTests(unittest.TestCase):
             "make install-commands installs a different set than the app bundles",
         )
 
+    def test_retired_commands_are_neither_bundled_nor_managed(self):
+        retired = set(swift_string_set(self.installer, "retiredCommandNames"))
+        self.assertTrue(retired, "retiredCommandNames is empty")
+        self.assertFalse(retired & set(shell_array(self.copy_script, "COMMANDS")))
+        self.assertFalse(retired & set(swift_string_set(self.installer, "managedCommandNames")))
+
+    def test_make_install_commands_removes_the_retired_commands(self):
+        match = re.search(r"@for cmd in ([\w\s-]+); do\s*\\\s*DST=", self.makefile)
+        self.assertIsNotNone(match, "retired-command loop not found in the Makefile")
+        self.assertEqual(
+            sorted(match.group(1).split()),
+            sorted(name.removesuffix(".md") for name in swift_string_set(self.installer, "retiredCommandNames")),
+        )
+
+    def test_release_stays_project_local(self):
+        self.assertTrue((ROOT / ".claude/commands/release.md").exists())
+        self.assertIn("release.md", swift_string_set(self.installer, "retiredCommandNames"))
+
     def test_wrappers_delegate_to_the_state_machine(self):
         for relative in (".claude/commands/release.md", "Resources/CodexPrompts/release.md"):
             body = (ROOT / relative).read_text()
