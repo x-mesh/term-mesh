@@ -385,6 +385,13 @@ final class PeerPortShareTests: XCTestCase {
             fingerprint: "managed-entry-fingerprint"
         )
     }
+
+    func testShareIDRoundTripsThroughTheWireIntoTheMintedForm() {
+        let minted = UUID().uuidString.lowercased()
+        let wire = withUnsafeBytes(of: UUID(uuidString: minted)!.uuid) { Data($0) }
+        XCTAssertEqual(PeerPortShareWireID.shareID(fromWire: wire), minted)
+        XCTAssertNil(PeerPortShareWireID.shareID(fromWire: Data(count: 15)))
+    }
 }
 
 private actor MockPeerPortShareLocalAPIClient: PeerPortShareLocalAPIClient {

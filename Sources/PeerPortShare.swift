@@ -15,6 +15,21 @@ struct PeerPortShareForegroundLease: Sendable, Equatable {
     let tailnetAddresses: [String]
 }
 
+enum PeerPortShareWireID {
+    /// Shares are minted as lowercase hyphenated UUID strings, and lookups
+    /// compare those strings exactly, so the wire's 16 raw bytes must be
+    /// rebuilt into the same form rather than hex-joined.
+    static func shareID(fromWire bytes: Data) -> String? {
+        guard bytes.count == 16 else { return nil }
+        let uuid = bytes.withUnsafeBytes { raw -> uuid_t in
+            let b = raw.bindMemory(to: UInt8.self)
+            return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                    b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
+        }
+        return UUID(uuid: uuid).uuidString.lowercased()
+    }
+}
+
 enum PeerPortShareServeConfigMutation {
     static func fingerprint(sessionID: String, port: UInt16, proxyPort: UInt16) -> String {
         let entry: [String: Any] = ["TCPForward": "127.0.0.1:\(proxyPort)"]
