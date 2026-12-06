@@ -303,6 +303,7 @@ public actor PeerSession {
     private var activePortsRequestIDs: Set<Data> = []
     private var activePortsForwardRequestIDs: Set<Data> = []
     private var activePortsServeRequestIDs: Set<Data> = []
+    private var portsObservationTokens: [Data: UUID] = [:]
     private var inboundPumpTask: Task<Void, Never>?
     private var bufferedIncomingMessages: [PeerIncomingMessage] = []
     /// Keep the transport reader independent from a slow downstream consumer.
@@ -642,7 +643,11 @@ public actor PeerSession {
               activePortsRequestIDs.insert(id).inserted else {
             throw PeerSessionError.duplicateEnsureRequestID
         }
-        let updates = await demux.registerPorts(requestID: id)
+        let token = UUID()
+        portsObservationTokens[id] = token
+        let updates = await demux.registerPorts(requestID: id) { [weak self] in
+            Task { await self?.portsConsumerGone(requestID: id, token: token) }
+        }
         do {
             try await sendEnvelope { env in
                 var request = Termmesh_Peer_V1_PortsObserveRequest()
@@ -654,12 +659,22 @@ public actor PeerSession {
                 env.portsObserveRequest = request
             }
         } catch {
-            activePortsRequestIDs.remove(id)
+            endPortsObservation(requestID: id)
             await demux.removePorts(requestID: id)
             throw error
         }
         startInboundPumpIfNeeded()
         return updates
+    }
+
+    private func portsConsumerGone(requestID: Data, token: UUID) {
+        guard portsObservationTokens[requestID] == token else { return }
+        endPortsObservation(requestID: requestID)
+    }
+
+    private func endPortsObservation(requestID: Data) {
+        portsObservationTokens.removeValue(forKey: requestID)
+        activePortsRequestIDs.remove(requestID)
     }
 
     public func requestPortsForward(
@@ -1020,8 +1035,17 @@ public actor PeerSession {
             )
         }
         let requestID = Self.makeEnsureRequestID()
-        let stream = try await demux.registerPortsServe(requestID: requestID)
+        guard !directResponseRPCInFlight else {
+            throw PeerSessionError.concurrentReceiveOperation
+        }
         activePortsServeRequestIDs.insert(requestID)
+        let stream: AsyncThrowingStream<Termmesh_Peer_V1_PortsServeResponse, Error>
+        do {
+            stream = try await demux.registerPortsServe(requestID: requestID)
+        } catch {
+            activePortsServeRequestIDs.remove(requestID)
+            throw error
+        }
         do {
             try await sendEnvelope { env in
                 var request = Termmesh_Peer_V1_PortsServeRequest()
@@ -1492,7 +1516,7 @@ public actor PeerSession {
             if case .portsObserveResponse(let response) = envelope.payload {
                 await demux.routePorts(response)
                 if response.errorCode == "detached" {
-                    activePortsRequestIDs.remove(response.requestID)
+                    endPortsObservation(requestID: response.requestID)
                 }
                 continue
             }
@@ -1580,6 +1604,7 @@ public actor PeerSession {
         activeEnsureRequestIDs.removeAll()
         activeTerminateRequestIDs.removeAll()
         activePortsRequestIDs.removeAll()
+        portsObservationTokens.removeAll()
         activePortsForwardRequestIDs.removeAll()
         activePortsServeRequestIDs.removeAll()
         await demux.failAllEnsures(error: error)
@@ -1900,7 +1925,8 @@ public actor PeerSession {
         continuation?.resume(throwing: CancellationError())
         if continuation != nil, incomingWaiters.isEmpty,
            activeEnsureRequestIDs.isEmpty, activeTerminateRequestIDs.isEmpty,
-           activePortsRequestIDs.isEmpty, activePortsForwardRequestIDs.isEmpty {
+           activePortsRequestIDs.isEmpty, activePortsForwardRequestIDs.isEmpty,
+           activePortsServeRequestIDs.isEmpty {
             await terminateInbound(with: PeerSessionError.sessionClosed(reason: "receive cancelled"))
         }
     }
@@ -2085,6 +2111,8 @@ public actor PeerSession {
               activeTerminateRequestIDs.isEmpty,
               incomingWaiters.isEmpty,
               activePortsRequestIDs.isEmpty,
+              activePortsForwardRequestIDs.isEmpty,
+              activePortsServeRequestIDs.isEmpty,
               !inboundReadInProgress else {
             throw PeerSessionError.concurrentReceiveOperation
         }
