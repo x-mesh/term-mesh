@@ -125,6 +125,10 @@ Canonical details: [team lifecycle](.claude/commands/team.md),
 - Release only through `/release`. `CHANGELOG.md` is the sole changelog; cover
   every commit since the last tag in user-facing language and upload the dSYM.
   The complete workflow is [`.claude/commands/release.md`](.claude/commands/release.md).
+  `/release` is project-local: the app does not install it into
+  `~/.claude/commands` (a global copy hid other repositories' `/release`) and
+  removes copies earlier versions installed. The Codex prompt stays global
+  because Codex has no project-local prompts.
 - Build `-configuration Release` once before you release. A Debug build compiles
   code the Release build cannot: `dlog` and anything else behind `#if DEBUG` does
   not exist there. v0.247.0 published its tag and its Linux assets before the
