@@ -423,12 +423,17 @@ final class PeerPortShareTests: XCTestCase {
 
     @MainActor
     func testCancelledCleanupRetryNeverAttemptsAfterItsBackoff() async throws {
-        let probe = CleanupAttemptProbe(results: [true])
-        let retrier = PeerPortShareCleanupRetrier(delays: [.milliseconds(50)]) { await probe.attempt() }
+        let probe = CleanupAttemptProbe(results: [false, true])
+        let retrier = PeerPortShareCleanupRetrier(
+            delays: [.zero, .milliseconds(150)]
+        ) { await probe.attempt() }
         retrier.schedule()
+        await fulfillment(of: [probe.firstStarted], timeout: 2)
+        probe.releaseFirst()
+        try await Task.sleep(for: .milliseconds(50))
         retrier.cancel()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(probe.attempts, 0)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(probe.attempts, 1)
     }
 
     func testShareIDRoundTripsThroughTheWireIntoTheMintedForm() {
