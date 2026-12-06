@@ -353,12 +353,11 @@ final class PeerHostCoordinator: NSObject {
     }
 
     func revokePortShare(shareID: Data) async -> Bool {
-        guard shareID.count == 16,
-              let provider,
-              let uuid = UUID(uuidString: shareID.map { String(format: "%02x", $0) }.joined()) else {
+        guard let provider,
+              let wireShareID = PeerPortShareWireID.shareID(fromWire: shareID) else {
             return false
         }
-        return await provider.revokePortShare(shareID: uuid.uuidString.lowercased())
+        return await provider.revokePortShare(shareID: wireShareID)
     }
 
     @objc func stopServer(_ sender: Any?) {

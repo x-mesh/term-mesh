@@ -1173,6 +1173,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     private var portShareHostStopped = false
     private var inFlightPortShareRequests = 0
     private var portShareStopWaiters: [CheckedContinuation<Void, Never>] = []
+    private lazy var pendingShareCleanup = PeerPortShareCleanupRetrier(
+        delays: [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+    ) { [weak self] in
+        guard let self, !self.portShareHostStopped else { return true }
+        return await self.retryPendingPortShareCleanup()
+    }
     private let portShareJournal = FilePeerPortShareJournal.forBundle(Bundle.main.bundleIdentifier)
     nonisolated private let telemetryRegistry = PtyTapTelemetryRegistry()
     var onPortInventoryUpdated: (@MainActor @Sendable (_ workspaceID: UUID, _ surfaceID: UUID, _ result: PeerPortScanResult) -> Void)?
@@ -1542,7 +1548,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             guard request.revokeShareID.count == 16,
                   request.confirm,
                   request.ownerGeneration == portOwnerGeneration,
-                  let shareID = peerUUID(request.revokeShareID)?.uuidString.lowercased(),
+                  let shareID = PeerPortShareWireID.shareID(fromWire: request.revokeShareID),
                   let share = ownedPortShares.values.first(where: {
                       $0.mapping.shareID == shareID
                           && $0.mapping.requesterPeerID == peerDataHex(context.authenticatedPeerID)
@@ -1835,9 +1841,52 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 try? PeerPortShareTransactionPolicy.persistTransition(
                     .cleanupPending, for: share.mapping, store: self.portShareJournal
                 )
+                self.schedulePendingPortShareCleanup()
                 return false
             }
         }
+    }
+
+    private func schedulePendingPortShareCleanup() {
+        guard !portShareHostStopped else { return }
+        pendingShareCleanup.schedule()
+    }
+
+    private func retryPendingPortShareCleanup() async -> Bool {
+        guard let client = portShareClient,
+              let entries = try? portShareJournal.load() else { return false }
+        let pending = entries.filter { entry in
+            entry.state == .cleanupPending
+                && !ownedPortShares.values.contains(where: { $0.mapping == entry.mapping })
+        }
+        var allRemoved = true
+        for entry in pending {
+            let mapping = entry.mapping
+            let removed = await portShareSerialiser.withLock(port: mapping.hostPort) {
+                let lease = PeerPortShareForegroundLease(
+                    sessionID: mapping.foregroundSessionID,
+                    nodeIdentity: mapping.nodeIdentity,
+                    tailnetDNSName: "",
+                    tailnetAddresses: []
+                )
+                guard await client.isForegroundLeaseLive(lease) else { return false }
+                do {
+                    try await PeerPortShareLocalAPITransaction.remove(
+                        client: client,
+                        lease: lease,
+                        mapping: mapping,
+                        listenerPort: mapping.hostPort,
+                        proxyPort: mapping.proxyPort
+                    )
+                    try self.removeJournalEntry(for: mapping)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            if !removed { allRemoved = false }
+        }
+        return allRemoved
     }
 
     func revokePortShares(forSurfaceID surfaceID: Data) async {
@@ -1885,7 +1934,10 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     }
 
     func stopPortSharing(permanently: Bool = true) async {
-        if permanently { portShareHostStopped = true }
+        if permanently {
+            portShareHostStopped = true
+            pendingShareCleanup.cancel()
+        }
         guard !portShareStopping else { return }
         portShareStopping = true
         defer { portShareStopping = portShareHostStopped }

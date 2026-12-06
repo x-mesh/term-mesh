@@ -385,6 +385,63 @@ final class PeerPortShareTests: XCTestCase {
             fingerprint: "managed-entry-fingerprint"
         )
     }
+
+    @MainActor
+    func testCleanupRetryRunsAgainForARequestThatArrivesDuringAnAttempt() async {
+        let probe = CleanupAttemptProbe(results: [true, true])
+        let retrier = PeerPortShareCleanupRetrier(delays: [.zero, .zero]) { await probe.attempt() }
+        retrier.schedule()
+        await fulfillment(of: [probe.firstStarted], timeout: 2)
+        retrier.schedule()
+        probe.releaseFirst()
+        await fulfillment(of: [probe.secondStarted], timeout: 2)
+        XCTAssertEqual(probe.attempts, 2)
+    }
+
+    @MainActor
+    func testCleanupRetryStartsAgainForARequestDuringItsLastAttempt() async {
+        let probe = CleanupAttemptProbe(results: [false, true])
+        let retrier = PeerPortShareCleanupRetrier(delays: [.zero]) { await probe.attempt() }
+        retrier.schedule()
+        await fulfillment(of: [probe.firstStarted], timeout: 2)
+        retrier.schedule()
+        probe.releaseFirst()
+        await fulfillment(of: [probe.secondStarted], timeout: 2)
+        XCTAssertEqual(probe.attempts, 2)
+    }
+
+    @MainActor
+    func testCleanupRetryStopsAfterASuccessWithNoNewRequest() async throws {
+        let probe = CleanupAttemptProbe(results: [true, true])
+        let retrier = PeerPortShareCleanupRetrier(delays: [.zero, .zero]) { await probe.attempt() }
+        retrier.schedule()
+        await fulfillment(of: [probe.firstStarted], timeout: 2)
+        probe.releaseFirst()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(probe.attempts, 1)
+    }
+
+    @MainActor
+    func testCancelledCleanupRetryNeverAttemptsAfterItsBackoff() async throws {
+        let probe = CleanupAttemptProbe(results: [false, true])
+        let retrier = PeerPortShareCleanupRetrier(
+            delays: [.zero, .milliseconds(150)]
+        ) { await probe.attempt() }
+        retrier.schedule()
+        await fulfillment(of: [probe.firstStarted], timeout: 2)
+        probe.releaseFirst()
+        try await Task.sleep(for: .milliseconds(50))
+        retrier.cancel()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(probe.attempts, 1)
+    }
+
+    func testShareIDRoundTripsThroughTheWireIntoTheMintedForm() {
+        let minted = UUID().uuidString.lowercased()
+        let wire = withUnsafeBytes(of: UUID(uuidString: minted)!.uuid) { Data($0) }
+        XCTAssertEqual(PeerPortShareWireID.shareID(fromWire: wire), minted)
+        XCTAssertNil(PeerPortShareWireID.shareID(fromWire: Data(count: 15)))
+    }
 }
 
 private actor MockPeerPortShareLocalAPIClient: PeerPortShareLocalAPIClient {
@@ -437,4 +494,32 @@ private actor ActiveTransactionCounter {
     }
 
     func leave() { active -= 1 }
+}
+
+@MainActor
+private final class CleanupAttemptProbe {
+    let firstStarted = XCTestExpectation(description: "first cleanup attempt started")
+    let secondStarted = XCTestExpectation(description: "second cleanup attempt started")
+    private(set) var attempts = 0
+    private var results: [Bool]
+    private var release: CheckedContinuation<Void, Never>?
+
+    init(results: [Bool]) { self.results = results }
+
+    func attempt() async -> Bool {
+        attempts += 1
+        let result = results.isEmpty ? true : results.removeFirst()
+        if attempts == 1 {
+            firstStarted.fulfill()
+            await withCheckedContinuation { release = $0 }
+        } else if attempts == 2 {
+            secondStarted.fulfill()
+        }
+        return result
+    }
+
+    func releaseFirst() {
+        release?.resume()
+        release = nil
+    }
 }

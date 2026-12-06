@@ -15,6 +15,21 @@ struct PeerPortShareForegroundLease: Sendable, Equatable {
     let tailnetAddresses: [String]
 }
 
+enum PeerPortShareWireID {
+    /// Shares are minted as lowercase hyphenated UUID strings, and lookups
+    /// compare those strings exactly, so the wire's 16 raw bytes must be
+    /// rebuilt into the same form rather than hex-joined.
+    static func shareID(fromWire bytes: Data) -> String? {
+        guard bytes.count == 16 else { return nil }
+        let uuid = bytes.withUnsafeBytes { raw -> uuid_t in
+            let b = raw.bindMemory(to: UInt8.self)
+            return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                    b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
+        }
+        return UUID(uuid: uuid).uuidString.lowercased()
+    }
+}
+
 enum PeerPortShareServeConfigMutation {
     static func fingerprint(sessionID: String, port: UInt16, proxyPort: UInt16) -> String {
         let entry: [String: Any] = ["TCPForward": "127.0.0.1:\(proxyPort)"]
@@ -815,5 +830,47 @@ actor PeerPortSharePortSerialiser {
         } else {
             heldPorts.remove(port)
         }
+    }
+}
+
+/// Retries pending share cleanup on a backoff schedule.
+///
+/// An attempt reads the journal once. A request that arrives while an attempt
+/// runs records an entry that attempt never saw, so the request re-arms the
+/// loop instead of being dropped.
+@MainActor
+final class PeerPortShareCleanupRetrier {
+    private let delays: [Duration]
+    private let attempt: @MainActor () async -> Bool
+    private var task: Task<Void, Never>?
+    private var requested = false
+
+    init(delays: [Duration], attempt: @escaping @MainActor () async -> Bool) {
+        self.delays = delays
+        self.attempt = attempt
+    }
+
+    func schedule() {
+        requested = true
+        guard task == nil else { return }
+        task = Task { [weak self] in await self?.run() }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        requested = false
+    }
+
+    private func run() async {
+        for delay in delays {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            requested = false
+            if await attempt(), !requested { break }
+        }
+        guard !Task.isCancelled else { return }
+        task = nil
+        if requested { schedule() }
     }
 }

@@ -58,6 +58,7 @@ public actor PeerSessionDemux {
 
     private var continuations: [Data: AsyncStream<PeerPtyChunk>.Continuation] = [:]
     private var portContinuations: [Data: AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>.Continuation] = [:]
+    private var portRegistrationTokens: [Data: UUID] = [:]
     private var portForwardWaiters: [
         Data: AsyncThrowingStream<Termmesh_Peer_V1_PortsForwardResponse, Error>.Continuation
     ] = [:]
@@ -265,16 +266,33 @@ public actor PeerSessionDemux {
         continuations.removeValue(forKey: surfaceID)?.finish()
     }
 
+    /// `onConsumerGone` runs once the stream terminates for any reason,
+    /// including a consumer that stops iterating while the host keeps
+    /// pushing. A replaced registration's late termination must not evict
+    /// the registration that replaced it, hence the token.
     public func registerPorts(
-        requestID: Data
+        requestID: Data,
+        onConsumerGone: @escaping @Sendable () -> Void = {}
     ) -> AsyncStream<Termmesh_Peer_V1_PortsObserveResponse> {
         portContinuations.removeValue(forKey: requestID)?.finish()
+        let token = UUID()
         var captured: AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>.Continuation!
         let stream = AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>(
             bufferingPolicy: .bufferingNewest(1)
         ) { captured = $0 }
+        captured.onTermination = { [weak self] _ in
+            Task { await self?.releasePorts(requestID: requestID, token: token) }
+            onConsumerGone()
+        }
         portContinuations[requestID] = captured
+        portRegistrationTokens[requestID] = token
         return stream
+    }
+
+    private func releasePorts(requestID: Data, token: UUID) {
+        guard portRegistrationTokens[requestID] == token else { return }
+        portRegistrationTokens.removeValue(forKey: requestID)
+        portContinuations.removeValue(forKey: requestID)
     }
 
     public func routePorts(_ response: Termmesh_Peer_V1_PortsObserveResponse) {
@@ -374,6 +392,7 @@ public actor PeerSessionDemux {
     public func finishAllPorts() {
         for (_, continuation) in portContinuations { continuation.finish() }
         portContinuations.removeAll()
+        portRegistrationTokens.removeAll()
         failAllPortsForward(error: PeerSessionError.sessionClosed(reason: "session closed"))
         let serveWaiters = portServeWaiters.values
         portServeWaiters.removeAll()
@@ -417,6 +436,7 @@ public actor PeerSessionDemux {
         continuations.removeAll()
         for (_, continuation) in portContinuations { continuation.finish() }
         portContinuations.removeAll()
+        portRegistrationTokens.removeAll()
     }
 
     /// Count of live consumers — for diagnostics / tests only.

@@ -346,6 +346,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         let view: NSView
         let portButton: PortMenuButton
         var portObservationTask: Task<Void, Never>?
+        var portObservationToken: UUID?
         var portsControlTransport: UnixSocketTransport?
         var portsControlSession: PeerSession?
         var portsControlAttachmentGeneration: Data?
@@ -2362,7 +2363,10 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         let hostSockPath = slot.session.hostSockPath
         let forwardingRouteAvailable = sshTunnel != nil && sshTunnel?.remoteSockPath.isEmpty == false
         let remoteHostDisplayName = hostDisplayName ?? hostSockPath
+        let token = UUID()
+        slot.portObservationToken = token
         slot.portObservationTask = Task { [weak self, weak slot] in
+            var endReason = "Ports observation ended"
             do {
                 guard let lane = try await self?.connectPortsControl(
                     hostSockPath: hostSockPath, nonce: nonce,
@@ -2478,18 +2482,22 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                     }
                 }
             } catch {
-                await MainActor.run { [weak self, weak slot] in
-                    guard !Task.isCancelled,
-                          let self, let slot,
-                          self.panesBySurfaceID[surfaceID] === slot,
-                          slot.session.portsControlNonce == nonce else { return }
-                    slot.portsControlUnavailableReason = "Authenticated Ports control is unavailable: \(error)"
-                    self.stopPortControlTransport(for: slot)
-                    self.stopPortForwards(for: slot.surfaceID)
-                    self.updatePortButton(slot.portButton, entries: [], unavailableReason: slot.portsControlUnavailableReason)
-                    self.hostDockerPortsBySurfaceID.removeValue(forKey: slot.surfaceID)
-                    self.refreshHostDockerPorts()
-                }
+                endReason = "Authenticated Ports control is unavailable: \(error)"
+            }
+            let finalReason = endReason
+            await MainActor.run { [weak self, weak slot] in
+                guard let self, let slot, slot.portObservationToken == token else { return }
+                slot.portObservationTask = nil
+                slot.portObservationToken = nil
+                guard !Task.isCancelled,
+                      self.panesBySurfaceID[surfaceID] === slot,
+                      slot.session.portsControlNonce == nonce else { return }
+                slot.portsControlUnavailableReason = finalReason
+                self.stopPortControlTransport(for: slot)
+                self.stopPortForwards(for: slot.surfaceID)
+                self.updatePortButton(slot.portButton, entries: [], unavailableReason: slot.portsControlUnavailableReason)
+                self.hostDockerPortsBySurfaceID.removeValue(forKey: slot.surfaceID)
+                self.refreshHostDockerPorts()
             }
         }
     }
@@ -2561,6 +2569,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     private func stopPortObservation(for slot: PaneSlot) {
         slot.portObservationTask?.cancel()
         slot.portObservationTask = nil
+        slot.portObservationToken = nil
         stopPortControlTransport(for: slot)
     }
 
