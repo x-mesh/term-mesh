@@ -4,9 +4,22 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.312.0] - 2026-12-06
+
+### Added
+
+- A remote pane in a relay window has a Ports button in its title bar. It lists the TCP ports that programs in the pane listen on. Forward locally… opens an SSH forward on this Mac, and Open HTTP or Open HTTPS opens it in the browser. A forward shows as ready only after both the local listener and the connection to the host's listener are confirmed. The pane must be hosted by the term-mesh app on a Mac running this version. The host's Docker-published ports are listed under Host Ports in the window sidebar, where they can be copied but not forwarded.
+- A Mac host can let viewers share a pane's listening port on the tailnet through Tailscale Serve. Turn on Allow Tailnet port sharing on the host. The viewer confirms each share in the Ports menu and can revoke it there. Serve entries that term-mesh did not create are kept.
+
 ### Changed
 
 - term-mesh no longer installs `/release` into `~/.claude/commands`. It releases term-mesh itself and works from the term-mesh repository, and the global copy hid the `/release` command of every other project. Copies installed by earlier versions are removed. Codex keeps `/release`.
+
+### Fixed
+
+- After you split a pane in a mirrored workspace or relay window, the new pane takes focus, also when you split twice in a row. Before, focus went back to the pane you split from.
+- The Background tab now ends a Claude background job that was killed, or whose session exited, before Claude delivered its notification. Before, the job stayed running. A prompt typed while Claude is busy does not end a job, even when it quotes the job's notification.
+- A host row in the sidebar no longer stays "Connection failed" after its tunnel and panes have come back. term-mesh reads the host's workspace list again on the open tunnel, with the same backoff as automatic reconnect.
 
 ## [0.311.0] - 2026-12-05
 
