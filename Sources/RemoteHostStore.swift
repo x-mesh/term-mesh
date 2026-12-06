@@ -1963,6 +1963,59 @@ final class RemoteHostStore: ObservableObject {
     private var automaticReconnects: [String: AutomaticReconnect] = [:]
     private var isRunningAutomaticReconnectPass = false
 
+    private struct StaleRosterReread {
+        var attempts = 0
+        var notBefore = Date.distantPast
+    }
+    private var staleRosterRereads: [String: StaleRosterReread] = [:]
+
+    /// A roster read that fails while the row's tunnel is up marks the row
+    /// unreachable, and neither recovery path above sees it: the tunnel never
+    /// went down (or came back before the read failed), so no tunnel-up event
+    /// follows, and Retry is reserved for dead leases. Such a row only needs
+    /// its roster read again on the tunnel it already holds.
+    nonisolated static func shouldRereadStaleRoster(
+        state: HostConnectionState,
+        holdsSidebarLease: Bool,
+        sidebarLeaseIsDead: Bool,
+        leaseServesActivePath: Bool
+    ) -> Bool {
+        guard case .failed(let reason) = state, reason == unreachableReason else { return false }
+        return holdsSidebarLease && !sidebarLeaseIsDead && leaseServesActivePath
+    }
+
+    private func rereadStaleRosters(registry: PeerPaneHostRegistry) {
+        for key in staleRosterRereads.keys where hosts[key] == nil {
+            staleRosterRereads[key] = nil
+        }
+        for (key, host) in hosts {
+            let lease = sidebarLeases[key]
+            guard let lease,
+                  Self.shouldRereadStaleRoster(
+                      state: host.connectionState,
+                      holdsSidebarLease: true,
+                      sidebarLeaseIsDead: registry.liveness(of: lease) == .dead,
+                      leaseServesActivePath: lease.hostSockPath == host.activeSockPath
+                  )
+            else {
+                staleRosterRereads[key] = nil
+                continue
+            }
+            var progress = staleRosterRereads[key] ?? StaleRosterReread()
+            guard Date() >= progress.notBefore else { continue }
+            progress.attempts += 1
+            progress.notBefore = Date().addingTimeInterval(
+                Self.automaticReconnectBackoffSeconds(afterAttempts: progress.attempts)
+            )
+            staleRosterRereads[key] = progress
+            RemoteWorkLog.info(
+                "\(host.displayName) roster is stale while its tunnel is up — re-reading (attempt \(progress.attempts))"
+            )
+            hosts[key]?.connectionState = .connected
+            rereadLostRoster(key: key, path: lease.hostSockPath)
+        }
+    }
+
     /// Press Retry for every tracked row whose host answers on its ssh port.
     /// The probe is a TCP connect, so a host that stays away costs no ssh
     /// process however long it is gone. Returns how many Retries started.
@@ -1989,6 +2042,7 @@ final class RemoteHostStore: ObservableObject {
         for key in automaticReconnects.keys where hosts[key] == nil {
             automaticReconnects[key] = nil
         }
+        rereadStaleRosters(registry: registry)
 
         var started = 0
         for key in automaticReconnects.keys.sorted() {
@@ -2472,6 +2526,9 @@ final class RemoteHostStore: ObservableObject {
                     if let provenance = self.hosts[key]?.hostCLIBinDirsProvenance {
                         self.rosterLossProvenance[key] = (path, provenance)
                     }
+                    RemoteWorkLog.info(
+                        "Workspace roster read failed for \(self.hosts[key]?.displayName ?? key): \(error.localizedDescription) — marked unreachable"
+                    )
                     self.hosts[key]?.connectionState = .failed(Self.unreachableReason)
                     self.replaceWorkspaceRoster([], for: key)
                     self.hosts[key]?.teams = []
@@ -2539,7 +2596,7 @@ final class RemoteHostStore: ObservableObject {
     /// What a host is told to say when a refresh cannot reach it. Its own
     /// wording would be a socket error, which describes the plumbing rather
     /// than the situation.
-    static let unreachableReason = "stopped responding"
+    nonisolated static let unreachableReason = "stopped responding"
 
     /// Hosts whose roster is being read right now. A refresh cancels the fetch
     /// before it, which is right when the user just did something and wrong on

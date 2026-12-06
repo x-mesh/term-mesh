@@ -5358,6 +5358,27 @@ final class PeerPaneSessionTests: XCTestCase {
                        "Disconnect while failed ends the automatic retries")
     }
 
+    /// A row whose roster read failed while its tunnel stayed up is re-read
+    /// on that tunnel; anything else stays with Retry or the user.
+    func test_staleRosterReread_onlyForAnUnreachableRowOnALiveMatchingLease() {
+        func reread(
+            _ state: HostConnectionState, lease: Bool = true, dead: Bool = false, matches: Bool = true
+        ) -> Bool {
+            RemoteHostStore.shouldRereadStaleRoster(
+                state: state, holdsSidebarLease: lease, sidebarLeaseIsDead: dead, leaseServesActivePath: matches
+            )
+        }
+        let stale = HostConnectionState.failed(RemoteHostStore.unreachableReason)
+        XCTAssertTrue(reread(stale))
+        XCTAssertFalse(reread(stale, dead: true), "a dead tunnel belongs to Retry")
+        XCTAssertFalse(reread(stale, lease: false), "no lease means the user let go or never connected")
+        XCTAssertFalse(reread(stale, matches: false), "a lease for another path cannot serve this row")
+        XCTAssertFalse(reread(.failed("Timed out after 45s: Connecting")), "a failed connect is not a lost roster")
+        XCTAssertFalse(reread(.connected))
+        XCTAssertFalse(reread(.connecting))
+        XCTAssertFalse(reread(.saved))
+    }
+
     func test_automaticReconnect_backsOffAReachableHostThatStillFails() {
         XCTAssertEqual(RemoteHostStore.automaticReconnectBackoffSeconds(afterAttempts: 0), 0)
         XCTAssertEqual(RemoteHostStore.automaticReconnectBackoffSeconds(afterAttempts: 1), 30)
