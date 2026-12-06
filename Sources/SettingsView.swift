@@ -361,6 +361,7 @@ struct SettingsView: View {
     private var peerFederationSharedSizeRule = PeerFederationSettings.defaultSharedSizeRule.rawValue
     @AppStorage(PeerFederationSettings.keepAwakeKey) private var peerFederationKeepAwake = PeerFederationSettings.defaultKeepAwakeMode.rawValue
     @AppStorage(PeerFederationSettings.inputPathTelemetryKey) private var peerFederationInputPathTelemetry = false
+    @AppStorage("peerFederationTailnetPortSharing") private var peerFederationTailnetPortSharing = false
     /// Mirrors `PeerHostCoordinator.shared.isRunning`. Refreshed on
     /// section appear and after every toggle change since the
     /// coordinator state is held outside SwiftUI.
@@ -3156,6 +3157,24 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+            }
+
+            SettingsCardDivider()
+
+            SettingsCardRow(
+                "Allow Tailnet port sharing",
+                subtitle: peerFederationTailnetPortSharing
+                    ? "Connected peers can request a confirmed share for a live pane listener. Applies when they reconnect."
+                    : "Off. Enable on the Mac hosting the pane before viewers can share its live listener. Applies when they reconnect."
+            ) {
+                Toggle("", isOn: $peerFederationTailnetPortSharing)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .onChange(of: peerFederationTailnetPortSharing) { _, enabled in
+                        if !enabled {
+                            Task { await PeerHostCoordinator.shared.disablePortSharing() }
+                        }
+                    }
             }
 
             SettingsCardDivider()

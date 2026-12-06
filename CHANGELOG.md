@@ -4,6 +4,10 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- term-mesh no longer installs `/release` into `~/.claude/commands`. It releases term-mesh itself and works from the term-mesh repository, and the global copy hid the `/release` command of every other project. Copies installed by earlier versions are removed. Codex keeps `/release`.
+
 ## [0.311.0] - 2026-12-05
 
 ### Fixed

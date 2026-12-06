@@ -7,6 +7,8 @@
 	objects = {
 
 		/* Begin PBXBuildFile section */
+			PPSH00000000000000000001 /* PeerPortShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000003 /* PeerPortShare.swift */; };
+			PPSH00000000000000000002 /* PeerPortShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000004 /* PeerPortShareTests.swift */; };
 			L10N00000000000000000002 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = L10N00000000000000000001 /* Localizable.xcstrings */; };
 			A5001001 /* TermMeshApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001011 /* TermMeshApp.swift */; };
 			A5001002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001012 /* ContentView.swift */; };
@@ -114,6 +116,8 @@
 			CVB00080 /* PeerProtoBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00080 /* PeerProtoBridge.swift */; };
 			CVB00081 /* PeerMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00081 /* PeerMenu.swift */; };
 			CVB00082 /* PeerServerHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00082 /* PeerServerHost.swift */; };
+			A71A00000000000000000005 /* PeerPortForward.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71A00000000000000000006 /* PeerPortForward.swift */; };
+			A71A00000000000000000001 /* PeerPortInventory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71A00000000000000000003 /* PeerPortInventory.swift */; };
 			CVB00083 /* GhosttyPaneSurfaceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00083 /* GhosttyPaneSurfaceProvider.swift */; };
 			CVB00084 /* PeerRelaySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00084 /* PeerRelaySession.swift */; };
 			CVB00105 /* PeerHostStatsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00105 /* PeerHostStatsStore.swift */; };
@@ -326,6 +330,7 @@
 				F1000000A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000001A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift */; };
 			F1000A02A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000A03A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift */; };
 				F2000000A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000001A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift */; };
+				F2000000C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000001C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift */; };
 				D2A100000000000000000001 /* MainWindowSheetCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A100000000000000000002 /* MainWindowSheetCoordinatorTests.swift */; };
 				F3000000A1B2C3D4E5F60718 /* CJKIMEInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3000001A1B2C3D4E5F60718 /* CJKIMEInputTests.swift */; };
 				F3010000A1B2C3D4E5F60718 /* GhosttyTerminalViewComposingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3010001A1B2C3D4E5F60718 /* GhosttyTerminalViewComposingTests.swift */; };
@@ -407,6 +412,8 @@
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */; };
 				CVB00951 /* PeerKeepAwakePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00951 /* PeerKeepAwakePolicyTests.swift */; };
 		FC000002A1B2C3D4E5F60718 /* PeerServerHostLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000003A1B2C3D4E5F60718 /* PeerServerHostLayoutTests.swift */; };
+		A71A00000000000000000007 /* PeerPortForwardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71A00000000000000000008 /* PeerPortForwardTests.swift */; };
+		A71A00000000000000000002 /* PeerPortInventoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71A00000000000000000004 /* PeerPortInventoryTests.swift */; };
 		FC000004A1B2C3D4E5F60718 /* PeerSSHTunnelBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000005A1B2C3D4E5F60718 /* PeerSSHTunnelBudgetTests.swift */; };
 		A15100000000000000000045 /* RemoteWorkLogRetentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000046 /* RemoteWorkLogRetentionTests.swift */; };
 		A15100000000000000000043 /* InputInjectionLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000044 /* InputInjectionLogTests.swift */; };
@@ -580,6 +587,8 @@
 			CVS00080 /* PeerProtoBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerProtoBridge.swift; sourceTree = "<group>"; };
 			CVS00081 /* PeerMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerMenu.swift; sourceTree = "<group>"; };
 			CVS00082 /* PeerServerHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerServerHost.swift; sourceTree = "<group>"; };
+			A71A00000000000000000006 /* PeerPortForward.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortForward.swift; sourceTree = "<group>"; };
+			A71A00000000000000000003 /* PeerPortInventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortInventory.swift; sourceTree = "<group>"; };
 			CVS00083 /* GhosttyPaneSurfaceProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyPaneSurfaceProvider.swift; sourceTree = "<group>"; };
 			CVS00084 /* PeerRelaySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelaySession.swift; sourceTree = "<group>"; };
 			CVS00105 /* PeerHostStatsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostStatsStore.swift; sourceTree = "<group>"; };
@@ -794,6 +803,7 @@
 			F1000001A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshWebViewKeyEquivalentTests.swift; sourceTree = "<group>"; };
 		F1000A03A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteKeyAbsorptionTests.swift; sourceTree = "<group>"; };
 			F2000001A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatePillReleaseVisibilityTests.swift; sourceTree = "<group>"; };
+			F2000001C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeCommandInstallerTests.swift; sourceTree = "<group>"; };
 			D2A100000000000000000002 /* MainWindowSheetCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowSheetCoordinatorTests.swift; sourceTree = "<group>"; };
 			F3000001A1B2C3D4E5F60718 /* CJKIMEInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CJKIMEInputTests.swift; sourceTree = "<group>"; };
 			F3010001A1B2C3D4E5F60718 /* GhosttyTerminalViewComposingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyTerminalViewComposingTests.swift; sourceTree = "<group>"; };
@@ -874,6 +884,8 @@
 			FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentReplayBoundaryTests.swift; sourceTree = "<group>"; };
 			CVS00951 /* PeerKeepAwakePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerKeepAwakePolicyTests.swift; sourceTree = "<group>"; };
 		FC000003A1B2C3D4E5F60718 /* PeerServerHostLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerServerHostLayoutTests.swift; sourceTree = "<group>"; };
+		A71A00000000000000000008 /* PeerPortForwardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortForwardTests.swift; sourceTree = "<group>"; };
+		A71A00000000000000000004 /* PeerPortInventoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortInventoryTests.swift; sourceTree = "<group>"; };
 		FC000005A1B2C3D4E5F60718 /* PeerSSHTunnelBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerSSHTunnelBudgetTests.swift; sourceTree = "<group>"; };
 			A15100000000000000000046 /* RemoteWorkLogRetentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkLogRetentionTests.swift; sourceTree = "<group>"; };
 			A15100000000000000000044 /* InputInjectionLogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjectionLogTests.swift; sourceTree = "<group>"; };
@@ -884,6 +896,8 @@
 			FD000021A1B2C3D4E5F60718 /* PeerTerminalQueryStripperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTerminalQueryStripperTests.swift; sourceTree = "<group>"; };
 			FE000001A1B2C3D4E5F60718 /* PeerHostProfileDedupeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostProfileDedupeTests.swift; sourceTree = "<group>"; };
 			PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerHostCLIBinDirsReadinessTests.swift; sourceTree = "<group>"; };
+			PPSH00000000000000000003 /* PeerPortShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortShare.swift; sourceTree = "<group>"; };
+			PPSH00000000000000000004 /* PeerPortShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPortShareTests.swift; sourceTree = "<group>"; };
 		/* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1072,6 +1086,9 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					CVS00080 /* PeerProtoBridge.swift */,
 					CVS00081 /* PeerMenu.swift */,
 					CVS00082 /* PeerServerHost.swift */,
+					A71A00000000000000000006 /* PeerPortForward.swift */,
+					A71A00000000000000000003 /* PeerPortInventory.swift */,
+					PPSH00000000000000000003 /* PeerPortShare.swift */,
 				CVS00083 /* GhosttyPaneSurfaceProvider.swift */,
 				CVS00084 /* PeerRelaySession.swift */,
 				CVS00105 /* PeerHostStatsStore.swift */,
@@ -1313,6 +1330,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F1000001A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift */,
 				F1000A03A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift */,
 				F2000001A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift */,
+				F2000001C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift */,
 				D2A100000000000000000002 /* MainWindowSheetCoordinatorTests.swift */,
 				F3000001A1B2C3D4E5F60718 /* CJKIMEInputTests.swift */,
 				F3010001A1B2C3D4E5F60718 /* GhosttyTerminalViewComposingTests.swift */,
@@ -1394,6 +1412,9 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */,
 				CVS00951 /* PeerKeepAwakePolicyTests.swift */,
 				FC000003A1B2C3D4E5F60718 /* PeerServerHostLayoutTests.swift */,
+				A71A00000000000000000008 /* PeerPortForwardTests.swift */,
+				A71A00000000000000000004 /* PeerPortInventoryTests.swift */,
+				PPSH00000000000000000004 /* PeerPortShareTests.swift */,
 				FC000005A1B2C3D4E5F60718 /* PeerSSHTunnelBudgetTests.swift */,
 				A15100000000000000000046 /* RemoteWorkLogRetentionTests.swift */,
 				A15100000000000000000044 /* InputInjectionLogTests.swift */,
@@ -1650,6 +1671,9 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					CVB00080 /* PeerProtoBridge.swift in Sources */,
 					CVB00081 /* PeerMenu.swift in Sources */,
 					CVB00082 /* PeerServerHost.swift in Sources */,
+					A71A00000000000000000005 /* PeerPortForward.swift in Sources */,
+					A71A00000000000000000001 /* PeerPortInventory.swift in Sources */,
+				PPSH00000000000000000001 /* PeerPortShare.swift in Sources */,
 				CVB00083 /* GhosttyPaneSurfaceProvider.swift in Sources */,
 				CVB00084 /* PeerRelaySession.swift in Sources */,
 				CVB00105 /* PeerHostStatsStore.swift in Sources */,
@@ -1863,6 +1887,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F1000000A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift in Sources */,
 				F1000A02A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift in Sources */,
 				F2000000A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift in Sources */,
+				F2000000C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift in Sources */,
 				D2A100000000000000000001 /* MainWindowSheetCoordinatorTests.swift in Sources */,
 				F3000000A1B2C3D4E5F60718 /* CJKIMEInputTests.swift in Sources */,
 				F3010000A1B2C3D4E5F60718 /* GhosttyTerminalViewComposingTests.swift in Sources */,
@@ -1944,6 +1969,9 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */,
 				CVB00951 /* PeerKeepAwakePolicyTests.swift in Sources */,
 				FC000002A1B2C3D4E5F60718 /* PeerServerHostLayoutTests.swift in Sources */,
+					A71A00000000000000000007 /* PeerPortForwardTests.swift in Sources */,
+					A71A00000000000000000002 /* PeerPortInventoryTests.swift in Sources */,
+				PPSH00000000000000000002 /* PeerPortShareTests.swift in Sources */,
 				FC000004A1B2C3D4E5F60718 /* PeerSSHTunnelBudgetTests.swift in Sources */,
 				A15100000000000000000045 /* RemoteWorkLogRetentionTests.swift in Sources */,
 				A15100000000000000000043 /* InputInjectionLogTests.swift in Sources */,

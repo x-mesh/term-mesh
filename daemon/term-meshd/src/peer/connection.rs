@@ -1217,6 +1217,7 @@ async fn reader_loop(
                             surface_id: req.surface_id.clone(),
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
+                            ports_control_nonce: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1245,6 +1246,7 @@ async fn reader_loop(
                             surface_id: req.surface_id.clone(),
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
+                            ports_control_nonce: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1269,6 +1271,7 @@ async fn reader_loop(
                             surface_id: req.surface_id.clone(),
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
+                            ports_control_nonce: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1285,6 +1288,7 @@ async fn reader_loop(
                             surface_id: req.surface_id.clone(),
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
+                            ports_control_nonce: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1472,6 +1476,7 @@ async fn reader_loop(
                         surface_id: req.surface_id.clone(),
                         initial_seq,
                         granted_mode: granted as i32,
+                        ports_control_nonce: Vec::new(),
                     })),
                 };
                 send(&outgoing_tx, reply).await?;

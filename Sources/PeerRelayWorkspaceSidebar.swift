@@ -11,10 +11,17 @@ struct PeerRelayWorkspaceSummary: Identifiable, Equatable {
     var windowTitle: String = ""
 }
 
+struct PeerRelayHostPortSummary: Identifiable, Equatable {
+    let id: Data
+    let title: String
+    let remoteInfo: String
+}
+
 @MainActor
 final class PeerRelayWorkspaceSidebarModel: ObservableObject {
     @Published var workspaces: [PeerRelayWorkspaceSummary] = []
     @Published var selectedID: Data?
+    @Published var hostPorts: [PeerRelayHostPortSummary] = []
 
     var onSelect: ((PeerRelayWorkspaceSummary) -> Void)?
 
@@ -78,6 +85,38 @@ struct PeerRelayWorkspaceSidebarView: View {
                         .onTapGesture { model.select(ws) }
                     }
                 }
+            }
+
+            if !model.hostPorts.isEmpty {
+                Divider()
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                Menu {
+                    Text("Host Docker ports are read-only; egress is unverified")
+                    ForEach(model.hostPorts) { port in
+                        Menu {
+                            Button("Copy remote port info") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(port.remoteInfo, forType: .string)
+                            }
+                            Text("Unverified egress · read/copy only")
+                        } label: {
+                            Text(port.title)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "shippingbox")
+                        Text("Host Ports \(model.hostPorts.count)")
+                        Spacer()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
             }
 
             Spacer()

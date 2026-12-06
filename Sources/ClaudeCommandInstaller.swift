@@ -51,8 +51,13 @@ enum ClaudeCommandInstaller {
         "tm-op.md",
         "tm-bench.md",
         "watch.md",
-        "release.md",
         "rc.md"
+    ]
+
+    /// 예전에 전역으로 깔던 명령. term-mesh 저장소 전용이라 이제 `.claude/commands` 에서만 읽히고,
+    /// 전역 사본은 다른 저장소의 같은 이름 명령을 가렸다. 마커가 있는 설치본만 지운다.
+    static let retiredCommandNames: Set<String> = [
+        "release.md"
     ]
 
     /// term-mesh가 소유권을 주장하는 Codex prompt 파일 이름 (~/.codex/prompts/).
@@ -153,6 +158,7 @@ enum ClaudeCommandInstaller {
                     managedNames: managedCommandNames,
                     isManaged: isManagedFile
                 )
+                try removeRetiredCommands(retiredCommandNames, in: targetURL, isManaged: isManagedFile)
                 UserDefaults.standard.set(false, forKey: commandInstallRetryKey)
                 logger.info("Claude commands installed for version \(current, privacy: .public)")
             } catch {
@@ -307,6 +313,29 @@ enum ClaudeCommandInstaller {
             try fm.moveItem(at: tmp, to: dest)
             logger.debug("Installed: \(file.lastPathComponent, privacy: .public)")
         }
+    }
+
+    /// Tries every retired name, then throws the first failure so the caller
+    /// keeps the install retry armed.
+    static func removeRetiredCommands(
+        _ names: Set<String>,
+        in dir: URL,
+        isManaged: (URL) -> Bool
+    ) throws {
+        let fm = FileManager.default
+        var firstFailure: Error?
+        for name in names.sorted() {
+            let url = dir.appendingPathComponent(name)
+            guard fm.fileExists(atPath: url.path), isManaged(url) else { continue }
+            do {
+                try fm.removeItem(at: url)
+                logger.info("Removed retired command: \(name, privacy: .public)")
+            } catch {
+                logger.error("Retired command removal failed for \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                firstFailure = firstFailure ?? error
+            }
+        }
+        if let firstFailure { throw firstFailure }
     }
 
     /// 사용자 버전 파일을 `<name>.bak-yyyyMMdd-HHmmss` 로 백업.

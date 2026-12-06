@@ -409,6 +409,65 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
         paramsJSON: String,
         teamUUID: String
     ) async -> Result<String, PeerTeamCallFailure>?
+
+    func observePorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        attachedSurfaceIDs: Set<Data>
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse
+    func observePorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        attachedSurfaceIDs: Set<Data>,
+        controlScope: PeerPortControlAuthorizationContext?
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse
+    func supportsPortObservation() async -> Bool
+    /// Providers must resolve the exact endpoint against a live surface in
+    /// `attachedSurfaceIDs` before acting; those attachments are the caller's
+    /// authorization for this scoped request.
+    func forwardPort(
+        endpointID: Data,
+        ownerGeneration: Data,
+        revision: UInt64,
+        attachedSurfaceIDs: Set<Data>,
+        authenticatedPeerID: Data,
+        surfaceID: Data,
+        attachmentGeneration: Data,
+        readinessLeaseID: Data?
+    ) async -> Termmesh_Peer_V1_PortsForwardResponse
+    func cancelPortForward(leaseID: Data) async
+    func supportsPortForwarding() async -> Bool
+    func servePort(
+        _ request: Termmesh_Peer_V1_PortsServeRequest,
+        context: PeerPortShareAuthorizationContext
+    ) async -> Termmesh_Peer_V1_PortsServeResponse
+    func supportsPortSharing() async -> Bool
+}
+
+public struct PeerPortShareAuthorizationContext: Sendable, Equatable {
+    public let authenticatedPeerID: Data
+    public let attachedSurfaceIDs: Set<Data>
+    public let controlScope: PeerPortControlAuthorizationContext?
+
+    public init(
+        authenticatedPeerID: Data,
+        attachedSurfaceIDs: Set<Data>,
+        controlScope: PeerPortControlAuthorizationContext? = nil
+    ) {
+        self.authenticatedPeerID = authenticatedPeerID
+        self.attachedSurfaceIDs = attachedSurfaceIDs
+        self.controlScope = controlScope
+    }
+}
+
+public struct PeerPortControlAuthorizationContext: Sendable, Equatable {
+    public let authenticatedPeerID: Data
+    public let surfaceID: Data
+    public let attachmentGeneration: Data
+
+    public init(authenticatedPeerID: Data, surfaceID: Data, attachmentGeneration: Data) {
+        self.authenticatedPeerID = authenticatedPeerID
+        self.surfaceID = surfaceID
+        self.attachmentGeneration = attachmentGeneration
+    }
 }
 
 /// Why a team call failed on the host side.
@@ -475,6 +534,55 @@ public extension PeerSurfaceProvider {
         paramsJSON: String,
         teamUUID: String
     ) async -> Result<String, PeerTeamCallFailure>? { nil }
+    func observePorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        attachedSurfaceIDs: Set<Data>
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse {
+        var response = Termmesh_Peer_V1_PortsObserveResponse()
+        response.requestID = request.requestID
+        response.availability = .unavailable
+        response.errorCode = "unsupported"
+        response.errorMessage = "port observation is unavailable"
+        return response
+    }
+    func observePorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        attachedSurfaceIDs: Set<Data>,
+        controlScope: PeerPortControlAuthorizationContext?
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse {
+        await observePorts(request, attachedSurfaceIDs: attachedSurfaceIDs)
+    }
+    func supportsPortObservation() async -> Bool { false }
+    func forwardPort(
+        endpointID: Data,
+        ownerGeneration: Data,
+        revision: UInt64,
+        attachedSurfaceIDs: Set<Data>,
+        authenticatedPeerID: Data = Data(),
+        surfaceID: Data = Data(),
+        attachmentGeneration: Data = Data(),
+        readinessLeaseID: Data? = nil
+    ) async -> Termmesh_Peer_V1_PortsForwardResponse {
+        var response = Termmesh_Peer_V1_PortsForwardResponse()
+        response.ok = false
+        response.errorCode = "unsupported"
+        response.errorMessage = "port forwarding is unavailable"
+        return response
+    }
+    func cancelPortForward(leaseID: Data) async {}
+    func supportsPortForwarding() async -> Bool { false }
+    func servePort(
+        _ request: Termmesh_Peer_V1_PortsServeRequest,
+        context: PeerPortShareAuthorizationContext
+    ) async -> Termmesh_Peer_V1_PortsServeResponse {
+        var response = Termmesh_Peer_V1_PortsServeResponse()
+        response.requestID = request.requestID
+        response.ok = false
+        response.errorCode = "unsupported"
+        response.errorMessage = "Tailnet port sharing is unavailable"
+        return response
+    }
+    func supportsPortSharing() async -> Bool { false }
 }
 
 /// Provider for the list-only case: static surfaces, no attach support.
@@ -808,11 +916,113 @@ public struct PeerServerInboundSession: Sendable, Equatable {
     public let attachments: [PeerServerInboundAttachment]
 }
 
+struct PeerPortControlAttachmentScope: Sendable, Equatable {
+    let id: Data
+    let peerID: Data
+    let originalSessionID: UUID
+    let surfaceID: Data
+    let attachmentGeneration: Data
+}
+
+actor PeerPortControlRegistry {
+    private struct TokenRecord {
+        let scopeID: Data
+        let expiresAt: Date
+    }
+
+    static let tokenLifetime: TimeInterval = 30
+    static let maxActiveScopes = 256
+    private var scopes: [Data: PeerPortControlAttachmentScope] = [:]
+    private var tokens: [Data: TokenRecord] = [:]
+    private var redeemedSessions: [UUID: Data] = [:]
+    private var invalidationHandlers: [UUID: @Sendable () async -> Void] = [:]
+
+    func issue(peerID: Data, sessionID: UUID, surfaceID: Data, generation: Data) -> Data? {
+        pruneExpiredTokens()
+        guard peerID.count == 16, surfaceID.count == 16, generation.count == 16,
+              scopes.count < Self.maxActiveScopes, tokens.count < Self.maxActiveScopes else { return nil }
+        let scopeID = randomPeerBytes(count: 16)
+        let nonce = randomPeerBytes(count: 32)
+        scopes[scopeID] = PeerPortControlAttachmentScope(
+            id: scopeID, peerID: peerID, originalSessionID: sessionID,
+            surfaceID: surfaceID, attachmentGeneration: generation
+        )
+        tokens[nonce] = TokenRecord(scopeID: scopeID, expiresAt: Date().addingTimeInterval(Self.tokenLifetime))
+        return nonce
+    }
+
+    func redeem(nonce: Data, peerID: Data, sessionID: UUID) -> PeerPortControlAttachmentScope? {
+        pruneExpiredTokens()
+        guard nonce.count == 32, peerID.count == 16, redeemedSessions[sessionID] == nil,
+              let record = tokens[nonce], record.expiresAt > Date(),
+              let scope = scopes[record.scopeID], scope.peerID == peerID,
+              scope.originalSessionID != sessionID,
+              !redeemedSessions.values.contains(record.scopeID) else { return nil }
+        tokens.removeValue(forKey: nonce)
+        redeemedSessions[sessionID] = scope.id
+        return scope
+    }
+
+    func authorize(sessionID: UUID, peerID: Data) -> PeerPortControlAttachmentScope? {
+        guard let scopeID = redeemedSessions[sessionID], let scope = scopes[scopeID],
+              scope.peerID == peerID else { return nil }
+        return scope
+    }
+
+    func registerInvalidationHandler(
+        sessionID: UUID,
+        scopeID: Data,
+        handler: @escaping @Sendable () async -> Void
+    ) -> Bool {
+        guard redeemedSessions[sessionID] == scopeID, scopes[scopeID] != nil else { return false }
+        invalidationHandlers[sessionID] = handler
+        return true
+    }
+
+    func invalidateAttachment(sessionID: UUID, surfaceID: Data, generation: Data) async {
+        let ids = scopes.values.filter {
+            $0.originalSessionID == sessionID && $0.surfaceID == surfaceID
+                && $0.attachmentGeneration == generation
+        }.map(\.id)
+        for id in ids { await invalidate(scopeID: id) }
+    }
+
+    func invalidateOriginalSession(_ sessionID: UUID) async {
+        let ids = scopes.values.filter { $0.originalSessionID == sessionID }.map(\.id)
+        for id in ids { await invalidate(scopeID: id) }
+    }
+
+    func disconnectLane(_ sessionID: UUID) {
+        redeemedSessions.removeValue(forKey: sessionID)
+        invalidationHandlers.removeValue(forKey: sessionID)
+    }
+
+    private func invalidate(scopeID: Data) async {
+        scopes.removeValue(forKey: scopeID)
+        tokens = tokens.filter { $0.value.scopeID != scopeID }
+        let lanes = redeemedSessions.filter { $0.value == scopeID }.map(\.key)
+        for lane in lanes {
+            redeemedSessions.removeValue(forKey: lane)
+            let handler = invalidationHandlers.removeValue(forKey: lane)
+            await handler?()
+        }
+    }
+
+    private func pruneExpiredTokens() {
+        let expiredScopeIDs = Set(tokens.values.filter { $0.expiresAt <= Date() }.map(\.scopeID))
+        tokens = tokens.filter { $0.value.expiresAt > Date() && scopes[$0.value.scopeID] != nil }
+        for scopeID in expiredScopeIDs where !redeemedSessions.values.contains(scopeID) {
+            scopes.removeValue(forKey: scopeID)
+        }
+    }
+}
+
 public actor PeerServer {
     public let socketPath: String
     public let config: PeerServerConfig
     private let provider: any PeerSurfaceProvider
     private let teamLeaderControlPlane: PeerTeamLeaderControlPlane
+    private let portControlRegistry = PeerPortControlRegistry()
     private var listenerFd: Int32 = -1
     private var acceptTask: Task<Void, Never>?
     /// The machine-load push loop, present only when `config` carries a
@@ -925,6 +1135,7 @@ public actor PeerServer {
         let myConfig = config
         let myProvider = provider
         let myTeamLeaderControlPlane = teamLeaderControlPlane
+        let myPortControlRegistry = portControlRegistry
         let myFd = fd
         acceptTask = Task { [weak self] in
             await Self.runAcceptLoop(
@@ -932,6 +1143,7 @@ public actor PeerServer {
                 config: myConfig,
                 provider: myProvider,
                 teamLeaderControlPlane: myTeamLeaderControlPlane,
+                portControlRegistry: myPortControlRegistry,
                 server: self
             )
         }
@@ -1207,6 +1419,7 @@ public actor PeerServer {
         config: PeerServerConfig,
         provider: any PeerSurfaceProvider,
         teamLeaderControlPlane: PeerTeamLeaderControlPlane,
+        portControlRegistry: PeerPortControlRegistry,
         server: PeerServer?
     ) async {
         let queue = DispatchQueue(label: "term-mesh.peer.server.accept", qos: .userInitiated)
@@ -1264,6 +1477,7 @@ public actor PeerServer {
                 config: config,
                 provider: provider,
                 teamLeaderControlPlane: teamLeaderControlPlane,
+                portControlRegistry: portControlRegistry,
                 onEnded: { await server.sessionFinished($0) }
             )
             guard await server.tryRegister(session) else {
@@ -2225,6 +2439,13 @@ actor PeerServerOutboundQueue {
 /// in daemon/term-meshd/src/peer/connection.rs.
 actor PeerServerSession {
     private enum State { case initial, authSent, ready }
+    private struct PortReadinessGrant {
+        let peerID: Data
+        let surfaceID: Data
+        let attachmentGeneration: Data
+        let expiresAt: Date
+        var pollCount: Int
+    }
     private enum LifecycleRequestAdmission {
         case accepted, invalid, duplicate, exhausted
     }
@@ -2236,13 +2457,21 @@ actor PeerServerSession {
     private let config: PeerServerConfig
     private let provider: any PeerSurfaceProvider
     private let teamLeaderControlPlane: PeerTeamLeaderControlPlane
+    private let portControlRegistry: PeerPortControlRegistry
     private let onEnded: (@Sendable (PeerServerSession) async -> Void)?
     private var state: State = .initial
     private var seq: UInt64 = 0
     private var pendingInbound = Data()
     private var attachments: [Data: PeerSurfaceAttachment] = [:]
+    private var attachmentGenerations: [Data: Data] = [:]
+    private var portReadinessGrants: [Data: PortReadinessGrant] = [:]
+    private static let maxPortReadinessGrants = 16
+    private static let maxPortReadinessPolls = 64
+    private static let portReadinessLifetime: TimeInterval = 30
     private var writableAttachments: Set<Data> = []
     private var relayTasks: [Data: Task<Void, Never>] = [:]
+    private var portObserveTasks: [Data: Task<Void, Never>] = [:]
+    private var portObserveSurfaces: [Data: Data] = [:]
     /// A roster subscription is intentionally independent of surface
     /// attachments. The sidebar needs to observe a host before opening a
     /// workspace, and an attached mirror must not be required merely to keep
@@ -2261,6 +2490,9 @@ actor PeerServerSession {
     /// leader grants are bound to it so reconnects from the same install work
     /// while another peer cannot replay a captured grant.
     private var clientPeerID = Data()
+    private var portControlOnly = false
+    private var portControlScope: PeerPortControlAttachmentScope?
+    private var scopedPortForwardLeases: Set<Data> = []
     /// What the client called itself in its Hello, kept so `session-end` can
     /// name who the session belonged to. A host that logs only the outcome
     /// cannot answer "who kept connecting" after the fact, which is the one
@@ -2291,6 +2523,7 @@ actor PeerServerSession {
         config: PeerServerConfig,
         provider: any PeerSurfaceProvider,
         teamLeaderControlPlane: PeerTeamLeaderControlPlane = .shared,
+        portControlRegistry: PeerPortControlRegistry,
         onEnded: (@Sendable (PeerServerSession) async -> Void)? = nil
     ) {
         self.onEnded = onEnded
@@ -2298,6 +2531,7 @@ actor PeerServerSession {
         self.config = config
         self.provider = provider
         self.teamLeaderControlPlane = teamLeaderControlPlane
+        self.portControlRegistry = portControlRegistry
     }
 
     func run() async {
@@ -2359,6 +2593,11 @@ actor PeerServerSession {
 
     func close() async {
         failPendingLeaderCalls(with: PeerServerError.leaderSessionClosed)
+        if let portControlScope {
+            await invalidatePortControlScope()
+            await portControlRegistry.disconnectLane(id)
+            self.portControlScope = nil
+        }
         await teardownAttachments()
         await connection.close()
     }
@@ -2547,6 +2786,16 @@ actor PeerServerSession {
     }
 
     private func teardownAttachments() async {
+        if portControlScope != nil { await invalidatePortControlScope() }
+        await portControlRegistry.invalidateOriginalSession(id)
+        await portControlRegistry.disconnectLane(id)
+        for surfaceID in attachments.keys {
+            await cancelPortReadinessLeases(surfaceID: surfaceID)
+        }
+        attachmentGenerations.removeAll()
+        for (_, task) in portObserveTasks { task.cancel() }
+        portObserveTasks.removeAll()
+        portObserveSurfaces.removeAll()
         for (_, task) in relayTasks {
             task.cancel()
         }
@@ -2560,7 +2809,29 @@ actor PeerServerSession {
         }
     }
 
+    private func invalidatePortControlScope() async {
+        for (_, task) in portObserveTasks { task.cancel() }
+        portObserveTasks.removeAll()
+        portObserveSurfaces.removeAll()
+        for leaseID in scopedPortForwardLeases {
+            await provider.cancelPortForward(leaseID: leaseID)
+        }
+        scopedPortForwardLeases.removeAll()
+        portControlScope = nil
+        await connection.close()
+    }
+
     private func dispatch(_ env: Termmesh_Peer_V1_Envelope) async throws {
+        if state == .ready, portControlOnly {
+            switch env.payload {
+            case .portsObserveRequest, .portsForwardRequest, .portsServeRequest, .ping, .goodbye:
+                break
+            default:
+                try await sendError(code: 107, message: "ports control sessions accept only scoped port requests")
+                await close()
+                return
+            }
+        }
         switch (state, env.payload) {
         case (.initial, .hello(let clientHello)):
             // Major version must match. Otherwise tell the client and bail.
@@ -2608,6 +2879,15 @@ actor PeerServerSession {
             }
             if await provider.supportsAgentBackground() {
                 advertisedCapabilities.append(PeerCapability.surfaceAgentBackgroundV1)
+            }
+            if !(await provider.supportsPortObservation()) {
+                advertisedCapabilities.removeAll { $0 == PeerCapability.portsObserveV1 }
+            }
+            if !(await provider.supportsPortForwarding()) {
+                advertisedCapabilities.removeAll { $0 == PeerCapability.portsForwardV1 }
+            }
+            if !(await provider.supportsPortSharing()) {
+                advertisedCapabilities.removeAll { $0 == PeerCapability.portsServeV1 }
             }
             if config.hostStatsProvider == nil {
                 advertisedCapabilities.removeAll { $0 == PeerCapability.hostStatsV1 }
@@ -2964,8 +3244,288 @@ actor PeerServerSession {
         case (.ready, .attachSurface(let req)):
             try await handleAttach(req, correlationID: env.seq)
 
+        case (.ready, .portsControlPairRequest(let request)):
+            var response = Termmesh_Peer_V1_PortsControlPairResponse()
+            if clientCapabilities.has(PeerCapability.portsControlV1),
+               let scope = await portControlRegistry.redeem(
+                   nonce: request.nonce, peerID: clientPeerID, sessionID: id
+               ) {
+                portControlOnly = true
+                portControlScope = scope
+                let registered = await portControlRegistry.registerInvalidationHandler(
+                    sessionID: id, scopeID: scope.id
+                ) { [weak self] in
+                    await self?.invalidatePortControlScope()
+                }
+                if registered {
+                    response.accepted = true
+                    response.surfaceID = scope.surfaceID
+                    response.attachmentGeneration = scope.attachmentGeneration
+                } else {
+                    portControlOnly = false
+                    portControlScope = nil
+                    await portControlRegistry.disconnectLane(id)
+                    response.reason = "attachment is no longer active"
+                }
+            } else {
+                response.reason = "invalid, expired, reused, or unauthorized ports control nonce"
+            }
+            try await sendEnvelopeWithCorrelation(env.seq) { inner in
+                inner.portsControlPairResponse = response
+            }
+
         case (.ready, .detachSurface(let det)):
+            await cancelPortObservers(surfaceID: det.surfaceID)
+            if let generation = attachmentGenerations[det.surfaceID] {
+                await portControlRegistry.invalidateAttachment(
+                    sessionID: id, surfaceID: det.surfaceID, generation: generation
+                )
+            }
             await detachSurface(id: det.surfaceID)
+
+        case (.ready, .portsObserveRequest(let request)):
+            guard clientCapabilities.has(PeerCapability.portsObserveV1) else {
+                try await sendError(code: 106, message: "ports.observe.v1 not negotiated")
+                return
+            }
+            let controlScope = portControlOnly
+                ? await portControlRegistry.authorize(sessionID: id, peerID: clientPeerID)
+                : nil
+            guard request.requestID.count == 16,
+                  request.workspaceID.count == 16,
+                  request.surfaceID.count == 16,
+                  (portControlOnly
+                    ? controlScope?.surfaceID == request.surfaceID
+                    : attachments[request.surfaceID] != nil) else {
+                var response = Termmesh_Peer_V1_PortsObserveResponse()
+                response.requestID = request.requestID
+                response.availability = .unavailable
+                response.errorCode = "not_attached"
+                response.errorMessage = "surface must be attached on this session"
+                try await sendPortsResponse(response)
+                return
+            }
+            guard portObserveTasks.count < 32 || portObserveTasks[request.requestID] != nil else {
+                var response = Termmesh_Peer_V1_PortsObserveResponse()
+                response.requestID = request.requestID
+                response.availability = .unavailable
+                response.errorCode = "limit_exceeded"
+                response.errorMessage = "too many port observation scopes"
+                try await sendPortsResponse(response)
+                return
+            }
+            portObserveTasks.removeValue(forKey: request.requestID)?.cancel()
+            portObserveSurfaces[request.requestID] = request.surfaceID
+            let initial = await provider.observePorts(
+                request,
+                attachedSurfaceIDs: controlScope.map { Set([$0.surfaceID]) } ?? Set(attachments.keys),
+                controlScope: controlScope.map {
+                    PeerPortControlAuthorizationContext(
+                        authenticatedPeerID: $0.peerID,
+                        surfaceID: $0.surfaceID,
+                        attachmentGeneration: $0.attachmentGeneration
+                    )
+                }
+            )
+            try await sendPortsResponse(initial)
+            portObserveTasks[request.requestID] = Task { [weak self] in
+                var revision = initial.revision
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self else { return }
+                    let refreshed = await self.refreshPorts(request, afterRevision: revision)
+                    guard !Task.isCancelled else { return }
+                    if refreshed.revision > revision {
+                        do { try await self.sendPortsResponse(refreshed) }
+                        catch { return }
+                        revision = refreshed.revision
+                    }
+                }
+            }
+
+        case (.ready, .portsForwardRequest(let request)):
+            guard clientCapabilities.has(PeerCapability.portsForwardV1) else {
+                try await sendError(code: 106, message: "ports.forward.v1 not negotiated")
+                return
+            }
+            await pruneExpiredPortReadinessGrants()
+            var response: Termmesh_Peer_V1_PortsForwardResponse
+            let controlScope = portControlOnly
+                ? await portControlRegistry.authorize(sessionID: id, peerID: clientPeerID)
+                : nil
+            let readinessID = request.hasReadinessLeaseID ? request.readinessLeaseID : Data()
+            let requestedSurfaceID = request.hasSurfaceID ? request.surfaceID : Data()
+            if portControlOnly && (controlScope == nil || !request.hasSurfaceID
+                || requestedSurfaceID != controlScope?.surfaceID) {
+                var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                invalid.requestID = request.requestID
+                invalid.errorCode = "invalid_scope"
+                invalid.errorMessage = "request is outside the redeemed attachment scope"
+                response = invalid
+            } else if request.requestID.count != 16 {
+                var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                invalid.requestID = request.requestID
+                invalid.ok = false
+                invalid.errorCode = "invalid_request"
+                invalid.errorMessage = "request id must be 16 bytes"
+                response = invalid
+            } else if request.hasReadinessLeaseID {
+                if readinessID.count == 16, requestedSurfaceID.count == 16,
+                   let grant = portReadinessGrants[readinessID],
+                   grant.peerID == clientPeerID,
+                   grant.surfaceID == requestedSurfaceID,
+                   grant.expiresAt > Date(),
+                   (portControlOnly
+                    ? controlScope?.surfaceID == requestedSurfaceID
+                        && controlScope?.attachmentGeneration == grant.attachmentGeneration
+                    : attachments[requestedSurfaceID] != nil
+                        && attachmentGenerations[requestedSurfaceID] == grant.attachmentGeneration),
+                   grant.pollCount < Self.maxPortReadinessPolls {
+                    var updatedGrant = grant
+                    updatedGrant.pollCount += 1
+                    portReadinessGrants[readinessID] = updatedGrant
+                    response = await provider.forwardPort(
+                        endpointID: Data(),
+                        ownerGeneration: Data(),
+                        revision: 0,
+                        attachedSurfaceIDs: controlScope.map { Set([$0.surfaceID]) } ?? Set(attachments.keys),
+                        authenticatedPeerID: clientPeerID,
+                        surfaceID: requestedSurfaceID,
+                        attachmentGeneration: grant.attachmentGeneration,
+                        readinessLeaseID: readinessID
+                    )
+                } else {
+                    if let grant = portReadinessGrants[readinessID], grant.expiresAt <= Date() {
+                        portReadinessGrants.removeValue(forKey: readinessID)
+                        await provider.cancelPortForward(leaseID: readinessID)
+                    }
+                    var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                    invalid.errorCode = "invalid_lease"
+                    invalid.errorMessage = "the readiness lease is expired or outside this peer attachment"
+                    response = invalid
+                }
+            } else if attachments.isEmpty && !portControlOnly {
+                var detached = Termmesh_Peer_V1_PortsForwardResponse()
+                detached.requestID = request.requestID
+                detached.ok = false
+                detached.errorCode = "not_attached"
+                detached.errorMessage = "a live surface attachment is required"
+                response = detached
+            } else if request.hasSurfaceID && (requestedSurfaceID.count != 16
+                || (portControlOnly
+                    ? controlScope?.surfaceID != requestedSurfaceID
+                    : attachments[requestedSurfaceID] == nil
+                        || attachmentGenerations[requestedSurfaceID] == nil)) {
+                var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                invalid.requestID = request.requestID
+                invalid.ok = false
+                invalid.errorCode = "not_attached"
+                invalid.errorMessage = "the exact requested surface attachment is not live"
+                response = invalid
+            } else if request.hasSurfaceID && portReadinessGrants.count >= Self.maxPortReadinessGrants {
+                var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                invalid.requestID = request.requestID
+                invalid.ok = false
+                invalid.errorCode = "limit_exceeded"
+                invalid.errorMessage = "too many active port readiness leases"
+                response = invalid
+            } else if request.endpointID.isEmpty || request.ownerGeneration.isEmpty {
+                var invalid = Termmesh_Peer_V1_PortsForwardResponse()
+                invalid.requestID = request.requestID
+                invalid.ok = false
+                invalid.errorCode = "invalid_request"
+                invalid.errorMessage = "endpoint id and owner generation are required"
+                response = invalid
+            } else {
+                response = await provider.forwardPort(
+                    endpointID: request.endpointID,
+                    ownerGeneration: request.ownerGeneration,
+                    revision: request.revision,
+                    attachedSurfaceIDs: controlScope.map { Set([$0.surfaceID]) } ?? Set(attachments.keys),
+                    authenticatedPeerID: clientPeerID,
+                    surfaceID: requestedSurfaceID,
+                    attachmentGeneration: controlScope?.attachmentGeneration
+                        ?? attachmentGenerations[requestedSurfaceID] ?? Data(),
+                    readinessLeaseID: nil
+                )
+                if response.ok, request.hasSurfaceID,
+                   response.readinessLeaseID.count == 16,
+                   let generation = controlScope?.attachmentGeneration
+                    ?? attachmentGenerations[requestedSurfaceID] {
+                    portReadinessGrants[response.readinessLeaseID] = PortReadinessGrant(
+                        peerID: clientPeerID,
+                        surfaceID: requestedSurfaceID,
+                        attachmentGeneration: generation,
+                        expiresAt: Date().addingTimeInterval(Self.portReadinessLifetime),
+                        pollCount: 0
+                    )
+                }
+                if response.ok, portControlOnly {
+                    if !response.leaseID.isEmpty { scopedPortForwardLeases.insert(response.leaseID) }
+                    if !response.readinessLeaseID.isEmpty { scopedPortForwardLeases.insert(response.readinessLeaseID) }
+                }
+            }
+            var correlated = response
+            correlated.requestID = request.requestID
+            try await sendEnvelopeWithCorrelation(env.seq) { inner in
+                inner.portsForwardResponse = correlated
+            }
+
+        case (.ready, .portsServeRequest(let request)):
+            let response: Termmesh_Peer_V1_PortsServeResponse
+            let authorizedScope = portControlOnly
+                ? await portControlRegistry.authorize(sessionID: id, peerID: clientPeerID)
+                : nil
+            if !clientCapabilities.has(PeerCapability.portsServeV1) {
+                var rejected = Termmesh_Peer_V1_PortsServeResponse()
+                rejected.requestID = request.requestID
+                rejected.errorCode = "not_negotiated"
+                rejected.errorMessage = "ports.serve.v1 was not negotiated"
+                response = rejected
+            } else if request.requestID.count != 16
+                || request.endpointID.count != 16
+                || request.ownerGeneration.isEmpty
+                || request.idempotencyKey.count != 16
+                || (!request.revokeShareID.isEmpty && request.revokeShareID.count != 16)
+                || !request.confirm {
+                var invalid = Termmesh_Peer_V1_PortsServeResponse()
+                invalid.requestID = request.requestID
+                invalid.errorCode = "invalid_request"
+                invalid.errorMessage = "request identity and explicit confirmation are required"
+                response = invalid
+            } else if portControlOnly && authorizedScope == nil {
+                var unauthorized = Termmesh_Peer_V1_PortsServeResponse()
+                unauthorized.requestID = request.requestID
+                unauthorized.errorCode = "invalid_scope"
+                unauthorized.errorMessage = "the redeemed attachment is no longer active"
+                response = unauthorized
+            } else if attachments.isEmpty && !portControlOnly {
+                var detached = Termmesh_Peer_V1_PortsServeResponse()
+                detached.requestID = request.requestID
+                detached.errorCode = "not_attached"
+                detached.errorMessage = "a live surface attachment is required"
+                response = detached
+            } else {
+                response = await provider.servePort(
+                    request,
+                    context: PeerPortShareAuthorizationContext(
+                        authenticatedPeerID: clientPeerID,
+                        attachedSurfaceIDs: authorizedScope.map { Set([$0.surfaceID]) } ?? Set(attachments.keys),
+                        controlScope: authorizedScope.map {
+                            PeerPortControlAuthorizationContext(
+                                authenticatedPeerID: $0.peerID,
+                                surfaceID: $0.surfaceID,
+                                attachmentGeneration: $0.attachmentGeneration
+                            )
+                        }
+                    )
+                )
+            }
+            var correlated = response
+            correlated.requestID = request.requestID
+            try await sendEnvelopeWithCorrelation(env.seq) { inner in
+                inner.portsServeResponse = correlated
+            }
 
         case (.ready, .input(let input)):
             guard writableAttachments.contains(input.surfaceID),
@@ -3012,6 +3572,65 @@ actor PeerServerSession {
             // advisory from the client side or shouldn't arrive here.
             // Silent drop matches the Rust server's behavior.
             break
+        }
+    }
+
+    private func refreshPorts(
+        _ request: Termmesh_Peer_V1_PortsObserveRequest,
+        afterRevision: UInt64
+    ) async -> Termmesh_Peer_V1_PortsObserveResponse {
+        let scope = portControlOnly
+            ? await portControlRegistry.authorize(sessionID: id, peerID: clientPeerID)
+            : nil
+        guard state == .ready,
+              (portControlOnly ? scope?.surfaceID == request.surfaceID : attachments[request.surfaceID] != nil),
+              portObserveSurfaces[request.requestID] == request.surfaceID else {
+            portObserveTasks.removeValue(forKey: request.requestID)?.cancel()
+            portObserveSurfaces.removeValue(forKey: request.requestID)
+            var ended = Termmesh_Peer_V1_PortsObserveResponse()
+            ended.requestID = request.requestID
+            ended.availability = .unavailable
+            ended.errorCode = "detached"
+            return ended
+        }
+        var next = request
+        next.afterRevision = afterRevision
+        return await provider.observePorts(
+            next,
+            attachedSurfaceIDs: scope.map { Set([$0.surfaceID]) } ?? Set(attachments.keys),
+            controlScope: scope.map {
+                PeerPortControlAuthorizationContext(
+                    authenticatedPeerID: $0.peerID,
+                    surfaceID: $0.surfaceID,
+                    attachmentGeneration: $0.attachmentGeneration
+                )
+            }
+        )
+    }
+
+    private func sendPortsResponse(_ response: Termmesh_Peer_V1_PortsObserveResponse) async throws {
+        guard state == .ready else { return }
+        var identifiedResponse = response
+        identifiedResponse.hostInstanceID = peerHostInstanceID
+        let hostID = peerHostInstanceID.map { String(format: "%02x", $0) }.joined()
+        for index in identifiedResponse.endpoints.indices {
+            identifiedResponse.endpoints[index].hostInstanceID = hostID
+        }
+        let reply = identifiedResponse
+        try await sendEnvelope { env in env.portsObserveResponse = reply }
+    }
+
+    private func cancelPortObservers(surfaceID: Data) async {
+        let requestIDs = portObserveSurfaces.compactMap { $0.value == surfaceID ? $0.key : nil }
+        for requestID in requestIDs {
+            portObserveTasks.removeValue(forKey: requestID)?.cancel()
+            portObserveSurfaces.removeValue(forKey: requestID)
+            var response = Termmesh_Peer_V1_PortsObserveResponse()
+            response.requestID = requestID
+            response.availability = .unavailable
+            response.errorCode = "detached"
+            response.errorMessage = "surface detached"
+            try? await sendPortsResponse(response)
         }
     }
 
@@ -3211,6 +3830,14 @@ actor PeerServerSession {
         // nobody was behind and went on sizing its grid for a viewer that died
         // mid-handshake.
         attachments[req.surfaceID] = attachment
+        let attachmentGeneration = randomPeerBytes(count: 16)
+        attachmentGenerations[req.surfaceID] = attachmentGeneration
+        let portsControlNonce: Data? = clientCapabilities.has(PeerCapability.portsControlV1)
+            ? await portControlRegistry.issue(
+                peerID: clientPeerID, sessionID: id, surfaceID: req.surfaceID,
+                generation: attachmentGeneration
+            )
+            : nil
         if grantedMode == .coWrite { writableAttachments.insert(req.surfaceID) }
         config.onInboundSessionsChange?()
 
@@ -3220,6 +3847,7 @@ actor PeerServerSession {
             r.surfaceID = req.surfaceID
             r.initialSeq = attachment.initialByteSeq
             r.grantedMode = grantedMode
+            r.portsControlNonce = portsControlNonce ?? Data()
             inner.attachResult = r
         }
 
@@ -3626,6 +4254,7 @@ actor PeerServerSession {
         // raw-drain overflow finishes every stream of the pane) all leave
         // the attachment unable to carry output.
         if !Task.isCancelled {
+            await cancelPortObservers(surfaceID: surfaceID)
             await detachSurface(id: surfaceID)
             // A connection left open with nothing attached looks healthy
             // to the viewer: heartbeats still answer, so it never learns
@@ -3644,13 +4273,40 @@ actor PeerServerSession {
     }
 
     private func detachSurface(id: Data) async {
+        if let generation = attachmentGenerations[id] {
+            await portControlRegistry.invalidateAttachment(
+                sessionID: self.id, surfaceID: id, generation: generation
+            )
+        }
+        await cancelPortReadinessLeases(surfaceID: id)
         writableAttachments.remove(id)
         relayTasks.removeValue(forKey: id)?.cancel()
         lastResizes.removeValue(forKey: id)
+        attachmentGenerations.removeValue(forKey: id)
         if let attachment = attachments.removeValue(forKey: id) {
             attachment.invalidateInputPath()
             config.onInboundSessionsChange?()
             await attachment.detach()
+        }
+    }
+
+    private func cancelPortReadinessLeases(surfaceID: Data) async {
+        let ids = portReadinessGrants.compactMap { key, grant in
+            grant.surfaceID == surfaceID ? key : nil
+        }
+        for id in ids {
+            portReadinessGrants.removeValue(forKey: id)
+            await provider.cancelPortForward(leaseID: id)
+        }
+    }
+
+    private func pruneExpiredPortReadinessGrants() async {
+        let expired = portReadinessGrants.compactMap { id, grant in
+            grant.expiresAt <= Date() ? id : nil
+        }
+        for id in expired {
+            portReadinessGrants.removeValue(forKey: id)
+            await provider.cancelPortForward(leaseID: id)
         }
     }
 

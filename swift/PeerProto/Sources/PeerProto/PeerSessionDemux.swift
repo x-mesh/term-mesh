@@ -57,6 +57,14 @@ public actor PeerSessionDemux {
     private static let perSurfaceBuffer = 256
 
     private var continuations: [Data: AsyncStream<PeerPtyChunk>.Continuation] = [:]
+    private var portContinuations: [Data: AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>.Continuation] = [:]
+    private var portRegistrationTokens: [Data: UUID] = [:]
+    private var portForwardWaiters: [
+        Data: AsyncThrowingStream<Termmesh_Peer_V1_PortsForwardResponse, Error>.Continuation
+    ] = [:]
+    private var portServeWaiters: [
+        Data: AsyncThrowingStream<Termmesh_Peer_V1_PortsServeResponse, Error>.Continuation
+    ] = [:]
 
     /// Pending request/response RPCs share the same peer connection, but the
     /// daemon may complete them out of order.  Keep their continuations here
@@ -258,6 +266,141 @@ public actor PeerSessionDemux {
         continuations.removeValue(forKey: surfaceID)?.finish()
     }
 
+    /// `onConsumerGone` runs once the stream terminates for any reason,
+    /// including a consumer that stops iterating while the host keeps
+    /// pushing. A replaced registration's late termination must not evict
+    /// the registration that replaced it, hence the token.
+    public func registerPorts(
+        requestID: Data,
+        onConsumerGone: @escaping @Sendable () -> Void = {}
+    ) -> AsyncStream<Termmesh_Peer_V1_PortsObserveResponse> {
+        portContinuations.removeValue(forKey: requestID)?.finish()
+        let token = UUID()
+        var captured: AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>.Continuation!
+        let stream = AsyncStream<Termmesh_Peer_V1_PortsObserveResponse>(
+            bufferingPolicy: .bufferingNewest(1)
+        ) { captured = $0 }
+        captured.onTermination = { [weak self] _ in
+            Task { await self?.releasePorts(requestID: requestID, token: token) }
+            onConsumerGone()
+        }
+        portContinuations[requestID] = captured
+        portRegistrationTokens[requestID] = token
+        return stream
+    }
+
+    private func releasePorts(requestID: Data, token: UUID) {
+        guard portRegistrationTokens[requestID] == token else { return }
+        portRegistrationTokens.removeValue(forKey: requestID)
+        portContinuations.removeValue(forKey: requestID)
+    }
+
+    public func routePorts(_ response: Termmesh_Peer_V1_PortsObserveResponse) {
+        guard let continuation = portContinuations[response.requestID] else { return }
+        continuation.yield(response)
+        if response.errorCode == "detached" {
+            portContinuations.removeValue(forKey: response.requestID)?.finish()
+        }
+    }
+
+    public func removePorts(requestID: Data) {
+        portContinuations.removeValue(forKey: requestID)?.finish()
+    }
+
+    public func registerPortsForward(
+        requestID: Data
+    ) throws -> AsyncThrowingStream<Termmesh_Peer_V1_PortsForwardResponse, Error> {
+        guard portForwardWaiters[requestID] == nil else {
+            throw PeerSessionError.duplicateEnsureRequestID
+        }
+        var captured: AsyncThrowingStream<
+            Termmesh_Peer_V1_PortsForwardResponse, Error
+        >.Continuation!
+        let stream = AsyncThrowingStream<Termmesh_Peer_V1_PortsForwardResponse, Error> {
+            captured = $0
+        }
+        portForwardWaiters[requestID] = captured
+        return stream
+    }
+
+    public func routePortsForward(_ response: Termmesh_Peer_V1_PortsForwardResponse) {
+        guard response.requestID.count == 16,
+              let continuation = portForwardWaiters.removeValue(forKey: response.requestID) else {
+            return
+        }
+        continuation.yield(response)
+        continuation.finish()
+    }
+
+    public func failPortsForward(requestID: Data, error: Error) {
+        portForwardWaiters.removeValue(forKey: requestID)?.finish(throwing: error)
+    }
+
+    public func cancelPortsForward(requestID: Data) {
+        portForwardWaiters.removeValue(forKey: requestID)?.finish(
+            throwing: CancellationError()
+        )
+    }
+
+    public func removePortsForward(requestID: Data) {
+        portForwardWaiters.removeValue(forKey: requestID)?.finish()
+    }
+
+    public func registerPortsServe(
+        requestID: Data
+    ) throws -> AsyncThrowingStream<Termmesh_Peer_V1_PortsServeResponse, Error> {
+        guard portServeWaiters[requestID] == nil else {
+            throw PeerSessionError.duplicateEnsureRequestID
+        }
+        var captured: AsyncThrowingStream<
+            Termmesh_Peer_V1_PortsServeResponse, Error
+        >.Continuation!
+        let stream = AsyncThrowingStream<Termmesh_Peer_V1_PortsServeResponse, Error> {
+            captured = $0
+        }
+        portServeWaiters[requestID] = captured
+        return stream
+    }
+
+    public func routePortsServe(_ response: Termmesh_Peer_V1_PortsServeResponse) {
+        guard response.requestID.count == 16,
+              let continuation = portServeWaiters.removeValue(forKey: response.requestID) else {
+            return
+        }
+        continuation.yield(response)
+        continuation.finish()
+    }
+
+    public func failPortsServe(requestID: Data, error: Error) {
+        portServeWaiters.removeValue(forKey: requestID)?.finish(throwing: error)
+    }
+
+    public func cancelPortsServe(requestID: Data) {
+        portServeWaiters.removeValue(forKey: requestID)?.finish(throwing: CancellationError())
+    }
+
+    public func removePortsServe(requestID: Data) {
+        portServeWaiters.removeValue(forKey: requestID)?.finish()
+    }
+
+    public func failAllPortsForward(error: Error) {
+        let waiters = portForwardWaiters.values
+        portForwardWaiters.removeAll()
+        for continuation in waiters { continuation.finish(throwing: error) }
+    }
+
+    public func finishAllPorts() {
+        for (_, continuation) in portContinuations { continuation.finish() }
+        portContinuations.removeAll()
+        portRegistrationTokens.removeAll()
+        failAllPortsForward(error: PeerSessionError.sessionClosed(reason: "session closed"))
+        let serveWaiters = portServeWaiters.values
+        portServeWaiters.removeAll()
+        for continuation in serveWaiters {
+            continuation.finish(throwing: PeerSessionError.sessionClosed(reason: "session closed"))
+        }
+    }
+
     /// Deliver one PtyData frame to the surface's consumer, or drop it if
     /// no consumer is (or is no longer) registered — a frame for a pane
     /// that detached is discarded here rather than leaking to a sibling.
@@ -291,6 +434,9 @@ public actor PeerSessionDemux {
             continuation.finish()
         }
         continuations.removeAll()
+        for (_, continuation) in portContinuations { continuation.finish() }
+        portContinuations.removeAll()
+        portRegistrationTokens.removeAll()
     }
 
     /// Count of live consumers — for diagnostics / tests only.

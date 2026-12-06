@@ -418,13 +418,18 @@ dmg-package:
 install-commands:
 	@echo "==> Installing Claude commands to ~/.claude/commands/..."
 	@mkdir -p "$(HOME)/.claude/commands"
-	@for cmd in tm team team-up tm-op tm-bench watch release rc; do \
+	@for cmd in tm team team-up tm-op tm-bench watch rc; do \
 		SRC="$(PROJECT_DIR)/.claude/commands/$$cmd.md"; \
 		if [ -f "$$SRC" ]; then \
 			cp "$$SRC" "$(HOME)/.claude/commands/$$cmd.md"; \
 		fi; \
 	done
-	@echo "==> Claude commands installed (tm, team, team-up, tm-op, tm-bench, watch, release, rc)"
+	@# Earlier versions copied these here. Remove the copy only when it is still ours.
+	@for cmd in release; do \
+		DST="$(HOME)/.claude/commands/$$cmd.md"; \
+		if cmp -s "$(PROJECT_DIR)/.claude/commands/$$cmd.md" "$$DST"; then rm -f "$$DST"; fi; \
+	done
+	@echo "==> Claude commands installed (tm, team, team-up, tm-op, tm-bench, watch, rc)"
 
 # Not guarded by `require-cargo`: removing build output is a reasonable thing
 # to want on a machine that has no toolchain, and `rm -rf` does not need one.

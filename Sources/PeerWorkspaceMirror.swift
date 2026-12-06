@@ -146,6 +146,10 @@ final class PeerWorkspaceMirrorController {
     /// dead `term-mesh-peer-relay` helper process (the v0.159 relay leak).
     /// Internal (not private): reaped by `reconcile` in the +Reconcile file.
     var pendingStalePanelIds: [UUID] = []
+    /// A split this viewer asked for with focus. The host does not report
+    /// focus, so without this the reconcile puts focus back on `source`
+    /// instead of the pane the user just opened. Read by `reconcile`.
+    var pendingSplitFocus: [PendingSplitFocus] = []
 
     private var subscriptionTransport: UnixSocketTransport?
     private var subscriptionSession: PeerSession?
@@ -566,9 +570,14 @@ final class PeerWorkspaceMirrorController {
         return session.originSurface.surfaceID
     }
 
-    func forwardSplit(panelId: UUID, orientation: SplitOrientation) {
+    func forwardSplit(panelId: UUID, orientation: SplitOrientation, focus: Bool = true) {
         guard let sid = wireSurfaceID(forPanelId: panelId),
               let session = subscriptionSession else { return }
+        if focus {
+            let known = (lastAppliedLayout.map(Self.mirroredSurfaceIDs) ?? [])
+                .union(panelBySurfaceID.keys)
+            pendingSplitFocus.append(PendingSplitFocus(source: sid, known: known, requestedAt: Date()))
+        }
         #if DEBUG
         dlog("peer.mirror.forward split panel=\(panelId.uuidString.prefix(5)) orient=\(orientation.rawValue)")
         #endif

@@ -109,6 +109,17 @@ message Envelope {
     // Host-pushed, client-opt-in relay diagnostics. Gated behind
     // capability "relay.telemetry.v1" (Hello.capabilities).
     RelayTelemetry relay_telemetry = 66;
+    // Authenticated port inventory and scoped port actions. These payloads
+    // are rejected by hosts that do not advertise ports.observe.v1.
+    PortsObserveRequest ports_observe_request = 67;
+    PortsObserveResponse ports_observe_response = 68;
+    PortsForwardRequest ports_forward_request = 69;
+    PortsForwardResponse ports_forward_response = 70;
+    PortsServeRequest ports_serve_request = 71;
+    PortsServeResponse ports_serve_response = 72;
+    // Redeem a one-shot token minted by an exact live PTY attachment.
+    PortsControlPairRequest ports_control_pair_request = 73;
+    PortsControlPairResponse ports_control_pair_response = 74;
 
     Error error = 99;
   }
@@ -275,6 +286,20 @@ message AttachResult {
   // May differ from the requested mode if the host downgraded (e.g. co-write
   // requested but host granted read-only due to policy).
   AttachMode granted_mode = 5;
+  // Short-lived, one-use token for a second authenticated ports-only session.
+  // Present only when both peers negotiated "ports.control.v1".
+  bytes ports_control_nonce = 6;
+}
+
+message PortsControlPairRequest {
+  bytes nonce = 1;
+}
+
+message PortsControlPairResponse {
+  bool accepted = 1;
+  string reason = 2;
+  bytes surface_id = 3;
+  bytes attachment_generation = 4;
 }
 
 message DetachSurface {
@@ -1028,6 +1053,113 @@ message RelayTelemetry {
   uint64 transport_wait_ns_max = 4;
   uint64 transport_timeout_count = 5;
   repeated RelaySurfaceTelemetry surfaces = 6;
+}
+
+enum PortSource {
+  PORT_SOURCE_UNSPECIFIED = 0;
+  PORT_SOURCE_TTY_LISTENER = 1;
+  PORT_SOURCE_DOCKER_PUBLISHED = 2;
+}
+
+enum PortAddressFamily {
+  PORT_ADDRESS_FAMILY_UNSPECIFIED = 0;
+  PORT_ADDRESS_FAMILY_IPV4 = 1;
+  PORT_ADDRESS_FAMILY_IPV6 = 2;
+}
+
+enum PortAvailability {
+  PORT_AVAILABILITY_UNSPECIFIED = 0;
+  PORT_AVAILABILITY_AVAILABLE = 1;
+  PORT_AVAILABILITY_STALE = 2;
+  PORT_AVAILABILITY_UNAVAILABLE = 3;
+}
+
+message PortEndpoint {
+  // Opaque host-issued endpoint identity. A viewer never supplies a target
+  // address, port, executable, or command to the host.
+  bytes endpoint_id = 1;
+  PortSource source = 2;
+  bytes workspace_id = 3;
+  bytes surface_id = 4;
+  string host_instance_id = 5;
+  string owner = 6;
+  string scope = 7;
+  uint64 revision = 8;
+  PortAddressFamily address_family = 9;
+  string bind_address = 10;
+  uint32 host_port = 11;
+  bytes listener_incarnation = 12;
+  PortAvailability availability = 13;
+  bool loopback_verified = 14;
+  string label = 15;
+}
+
+message PortsObserveRequest {
+  bytes request_id = 1;
+  bytes workspace_id = 2;
+  bytes surface_id = 3;
+  bool include_host_docker = 4;
+  uint64 after_revision = 5;
+}
+
+message PortsObserveResponse {
+  bytes request_id = 1;
+  bytes host_instance_id = 2;
+  bytes owner_generation = 3;
+  uint64 revision = 4;
+  PortAvailability availability = 5;
+  repeated PortEndpoint endpoints = 6;
+  string error_code = 7;
+  string error_message = 8;
+}
+
+message PortsForwardRequest {
+  bytes request_id = 1;
+  bytes endpoint_id = 2;
+  bytes owner_generation = 3;
+  uint64 revision = 4;
+  // When set, query the readiness of this host-issued forward lease. Empty
+  // keeps the original lease-issuance behavior unchanged.
+  optional bytes readiness_lease_id = 5;
+  // Exact attached surface scope for readiness tracking. Older clients may
+  // omit it; those clients retain the original forward behavior.
+  optional bytes surface_id = 6;
+}
+
+message PortsForwardResponse {
+  bytes request_id = 1;
+  bool ok = 2;
+  bytes lease_id = 3;
+  string unix_socket_path = 4;
+  uint64 expires_at_unix_millis = 5;
+  string error_code = 6;
+  string error_message = 7;
+  // Opaque host-issued status handle. Older clients ignore this field.
+  optional bytes readiness_lease_id = 8;
+  // Present on a successful readiness query; false means the host connection
+  // has not yet reached the endpoint, true means a real stream reached it.
+  optional bool readiness_reached = 9;
+}
+
+message PortsServeRequest {
+  bytes request_id = 1;
+  bytes endpoint_id = 2;
+  bytes owner_generation = 3;
+  uint64 revision = 4;
+  bytes idempotency_key = 5;
+  bool confirm = 6;
+  // Non-empty only for an explicit revoke of this peer's exact share. This
+  // does not change the meaning of `confirm` or the serve idempotency key.
+  bytes revoke_share_id = 7;
+}
+
+message PortsServeResponse {
+  bytes request_id = 1;
+  bool ok = 2;
+  bytes share_id = 3;
+  string tailnet_tcp_address = 4;
+  string error_code = 5;
+  string error_message = 6;
 }
 
 // ============================================================

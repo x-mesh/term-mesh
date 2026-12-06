@@ -32,6 +32,7 @@ public enum PeerSessionError: Error, Equatable {
     case capabilityNotNegotiated(String)
     case rpcTimedOut(operation: String)
     case unexpectedMessage(String)
+    case portsControlPairRejected(String)
 }
 
 private enum PeerRPCOutcome<Value: Sendable>: @unchecked Sendable {
@@ -86,6 +87,12 @@ public struct PeerAttachOutcome: Sendable, Equatable {
     public let surfaceID: Data
     public let initialByteSeq: UInt64
     public let grantedMode: Termmesh_Peer_V1_AttachMode
+    public let portsControlNonce: Data?
+}
+
+public struct PeerPortsControlScope: Sendable, Equatable {
+    public let surfaceID: Data
+    public let attachmentGeneration: Data
 }
 
 /// Messages a post-attach session can deliver. `other` covers payloads
@@ -137,6 +144,7 @@ public enum PeerIncomingMessage: Sendable {
     /// owned by a pump (an attached relay pane) cannot read its own reply, so
     /// the response surfaces here and the pump hands it to the caller.
     case teamCallResponse(Termmesh_Peer_V1_TeamCallResponse)
+    case portsObserve(Termmesh_Peer_V1_PortsObserveResponse)
     case error(code: UInt32, message: String)
     case goodbye(reason: String)
     case other
@@ -292,6 +300,10 @@ public actor PeerSession {
     private var usedLifecycleRequestIDs: Set<Data> = []
     private var activeEnsureRequestIDs: Set<Data> = []
     private var activeTerminateRequestIDs: Set<Data> = []
+    private var activePortsRequestIDs: Set<Data> = []
+    private var activePortsForwardRequestIDs: Set<Data> = []
+    private var activePortsServeRequestIDs: Set<Data> = []
+    private var portsObservationTokens: [Data: UUID] = [:]
     private var inboundPumpTask: Task<Void, Never>?
     private var bufferedIncomingMessages: [PeerIncomingMessage] = []
     /// Keep the transport reader independent from a slow downstream consumer.
@@ -614,6 +626,167 @@ public actor PeerSession {
         }
     }
 
+    public func observePorts(
+        requestID: Data? = nil,
+        workspaceID: Data,
+        surfaceID: Data,
+        includeHostDocker: Bool = false,
+        afterRevision: UInt64 = 0
+    ) async throws -> AsyncStream<Termmesh_Peer_V1_PortsObserveResponse> {
+        try requireHostCapability(PeerCapability.portsObserveV1)
+        let id = requestID ?? Self.makeEnsureRequestID()
+        guard id.count == 16, workspaceID.count == 16, surfaceID.count == 16 else {
+            throw PeerSessionError.invalidEnsureRequest("request, workspace, and surface ids must be 16 bytes")
+        }
+        guard !directResponseRPCInFlight,
+              !activePortsForwardRequestIDs.contains(id),
+              activePortsRequestIDs.insert(id).inserted else {
+            throw PeerSessionError.duplicateEnsureRequestID
+        }
+        let token = UUID()
+        portsObservationTokens[id] = token
+        let updates = await demux.registerPorts(requestID: id) { [weak self] in
+            Task { await self?.portsConsumerGone(requestID: id, token: token) }
+        }
+        do {
+            try await sendEnvelope { env in
+                var request = Termmesh_Peer_V1_PortsObserveRequest()
+                request.requestID = id
+                request.workspaceID = workspaceID
+                request.surfaceID = surfaceID
+                request.includeHostDocker = includeHostDocker
+                request.afterRevision = afterRevision
+                env.portsObserveRequest = request
+            }
+        } catch {
+            endPortsObservation(requestID: id)
+            await demux.removePorts(requestID: id)
+            throw error
+        }
+        startInboundPumpIfNeeded()
+        return updates
+    }
+
+    private func portsConsumerGone(requestID: Data, token: UUID) {
+        guard portsObservationTokens[requestID] == token else { return }
+        endPortsObservation(requestID: requestID)
+    }
+
+    private func endPortsObservation(requestID: Data) {
+        portsObservationTokens.removeValue(forKey: requestID)
+        activePortsRequestIDs.remove(requestID)
+    }
+
+    public func requestPortsForward(
+        requestID suppliedRequestID: Data? = nil,
+        endpointID: Data = Data(),
+        ownerGeneration: Data = Data(),
+        revision: UInt64 = 0,
+        surfaceID: Data? = nil,
+        readinessLeaseID: Data? = nil,
+        timeoutSeconds: TimeInterval = 10
+    ) async throws -> Termmesh_Peer_V1_PortsForwardResponse {
+        try requireHostCapability(PeerCapability.portsForwardV1)
+        let requestID = suppliedRequestID ?? Self.makeEnsureRequestID()
+        let validReadinessQuery = readinessLeaseID.map { $0.count == 16 && surfaceID?.count == 16 } ?? false
+        let validIssueRequest = !endpointID.isEmpty && !ownerGeneration.isEmpty
+            && (surfaceID == nil || surfaceID?.count == 16)
+        guard requestID.count == 16, validReadinessQuery || (readinessLeaseID == nil && validIssueRequest) else {
+            throw PeerSessionError.invalidEnsureRequest(
+                "issue requests require endpoint and owner generation; readiness queries require a 16-byte lease and surface id"
+            )
+        }
+        guard !directResponseRPCInFlight,
+              !activePortsRequestIDs.contains(requestID),
+              activePortsForwardRequestIDs.insert(requestID).inserted else {
+            throw PeerSessionError.duplicateEnsureRequestID
+        }
+
+        let responseStream: AsyncThrowingStream<Termmesh_Peer_V1_PortsForwardResponse, Error>
+        do {
+            responseStream = try await demux.registerPortsForward(requestID: requestID)
+            try await sendEnvelope { env in
+                var request = Termmesh_Peer_V1_PortsForwardRequest()
+                request.requestID = requestID
+                request.endpointID = endpointID
+                request.ownerGeneration = ownerGeneration
+                request.revision = revision
+                if let readinessLeaseID { request.readinessLeaseID = readinessLeaseID }
+                if let surfaceID { request.surfaceID = surfaceID }
+                env.portsForwardRequest = request
+            }
+        } catch {
+            activePortsForwardRequestIDs.remove(requestID)
+            await demux.failPortsForward(requestID: requestID, error: error)
+            throw error
+        }
+
+        startInboundPumpIfNeeded()
+        do {
+            let response = try await withTaskCancellationHandler {
+                try await withThrowingTaskGroup(
+                    of: Termmesh_Peer_V1_PortsForwardResponse.self
+                ) { group in
+                    group.addTask {
+                        var iterator = responseStream.makeAsyncIterator()
+                        guard let response = try await iterator.next() else {
+                            throw CancellationError()
+                        }
+                        return response
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: .seconds(max(0, timeoutSeconds)))
+                        throw PeerSessionError.rpcTimedOut(operation: "portsForward")
+                    }
+                    defer { group.cancelAll() }
+                    guard let response = try await group.next() else {
+                        throw CancellationError()
+                    }
+                    return response
+                }
+            } onCancel: {
+                Task { await self.cancelPortsForward(requestID: requestID) }
+            }
+            activePortsForwardRequestIDs.remove(requestID)
+            await demux.removePortsForward(requestID: requestID)
+            if let readinessLeaseID, response.ok,
+               !response.hasReadinessReached || response.readinessLeaseID != readinessLeaseID {
+                throw PeerSessionError.unexpectedMessage("host returned a mismatched port readiness lease")
+            }
+            return response
+        } catch {
+            activePortsForwardRequestIDs.remove(requestID)
+            await demux.removePortsForward(requestID: requestID)
+            throw error
+        }
+    }
+
+    public func requestPortForwardReadiness(
+        leaseID: Data,
+        surfaceID: Data,
+        requestID: Data? = nil,
+        timeoutSeconds: TimeInterval = 5
+    ) async throws -> Bool {
+        let response = try await requestPortsForward(
+            requestID: requestID,
+            surfaceID: surfaceID,
+            readinessLeaseID: leaseID,
+            timeoutSeconds: timeoutSeconds
+        )
+        guard response.ok, response.hasReadinessReached,
+              response.readinessLeaseID == leaseID else {
+            throw PeerSessionError.unexpectedMessage(
+                response.errorMessage.isEmpty ? "host rejected the port readiness lease" : response.errorMessage
+            )
+        }
+        return response.readinessReached
+    }
+
+    private func cancelPortsForward(requestID: Data) async {
+        activePortsForwardRequestIDs.remove(requestID)
+        await demux.cancelPortsForward(requestID: requestID)
+    }
+
     /// The agent teams this host is running, when it advertised
     /// `team.roster.v1`. A team is invisible in the layout tree — which pane
     /// leads which work is not a fact about how panes are arranged — so this
@@ -842,6 +1015,98 @@ public actor PeerSession {
             throw PeerSessionError.unexpectedMessage(String(describing: reply.payload))
         }
         return response
+    }
+
+    public func servePort(
+        endpointID: Data,
+        ownerGeneration: Data,
+        revision: UInt64,
+        idempotencyKey: Data,
+        confirm: Bool,
+        revokeShareID: Data = Data(),
+        timeoutSeconds: TimeInterval = 15
+    ) async throws -> Termmesh_Peer_V1_PortsServeResponse {
+        try requireHostCapability(PeerCapability.portsServeV1)
+        guard endpointID.count == 16, !ownerGeneration.isEmpty,
+              idempotencyKey.count == 16, confirm,
+              revokeShareID.isEmpty || revokeShareID.count == 16 else {
+            throw PeerSessionError.invalidEnsureRequest(
+                "endpoint, owner generation, idempotency key and confirmation are required"
+            )
+        }
+        let requestID = Self.makeEnsureRequestID()
+        guard !directResponseRPCInFlight else {
+            throw PeerSessionError.concurrentReceiveOperation
+        }
+        activePortsServeRequestIDs.insert(requestID)
+        let stream: AsyncThrowingStream<Termmesh_Peer_V1_PortsServeResponse, Error>
+        do {
+            stream = try await demux.registerPortsServe(requestID: requestID)
+        } catch {
+            activePortsServeRequestIDs.remove(requestID)
+            throw error
+        }
+        do {
+            try await sendEnvelope { env in
+                var request = Termmesh_Peer_V1_PortsServeRequest()
+                request.requestID = requestID
+                request.endpointID = endpointID
+                request.ownerGeneration = ownerGeneration
+                request.revision = revision
+                request.idempotencyKey = idempotencyKey
+                request.confirm = confirm
+                request.revokeShareID = revokeShareID
+                env.portsServeRequest = request
+            }
+            startInboundPumpIfNeeded()
+            let response = try await withThrowingTaskGroup(
+                of: Termmesh_Peer_V1_PortsServeResponse.self
+            ) { group in
+                group.addTask {
+                    for try await response in stream { return response }
+                    throw PeerSessionError.unexpectedEof
+                }
+                group.addTask {
+                    let seconds = timeoutSeconds.isFinite
+                        ? min(max(0, timeoutSeconds), 86_400) : 0
+                    try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                    throw PeerSessionError.rpcTimedOut(operation: "portsServe")
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next() else {
+                    throw PeerSessionError.unexpectedEof
+                }
+                return first
+            }
+            activePortsServeRequestIDs.remove(requestID)
+            await demux.removePortsServe(requestID: requestID)
+            return response
+        } catch {
+            activePortsServeRequestIDs.remove(requestID)
+            await demux.failPortsServe(requestID: requestID, error: error)
+            throw error
+        }
+    }
+
+    public func revokePortShare(
+        endpointID: Data,
+        ownerGeneration: Data,
+        revision: UInt64,
+        shareID: Data,
+        timeoutSeconds: TimeInterval = 15
+    ) async throws -> Termmesh_Peer_V1_PortsServeResponse {
+        guard shareID.count == 16 else {
+            throw PeerSessionError.invalidEnsureRequest("a share identity is required")
+        }
+        return try await servePort(
+            endpointID: endpointID,
+            ownerGeneration: ownerGeneration,
+            revision: revision,
+            idempotencyKey: Self.makeEnsureRequestID(),
+            confirm: true,
+            revokeShareID: shareID,
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     // MARK: - Workspace lifecycle (create / rename / delete)
@@ -1199,6 +1464,9 @@ public actor PeerSession {
             guard heartbeatTask != nil
                     || !activeEnsureRequestIDs.isEmpty
                     || !activeTerminateRequestIDs.isEmpty
+                    || !activePortsRequestIDs.isEmpty
+                    || !activePortsForwardRequestIDs.isEmpty
+                    || !activePortsServeRequestIDs.isEmpty
                     || !incomingWaiters.isEmpty
                     || !surfaceCallWaiters.isEmpty else {
                 inboundPumpTask = nil
@@ -1243,6 +1511,23 @@ public actor PeerSession {
 
             if case .teamCallResponse(let response) = envelope.payload {
                 deliverSurfaceAnswer(response, correlationID: envelope.correlationID)
+                continue
+            }
+            if case .portsObserveResponse(let response) = envelope.payload {
+                await demux.routePorts(response)
+                if response.errorCode == "detached" {
+                    endPortsObservation(requestID: response.requestID)
+                }
+                continue
+            }
+            if case .portsForwardResponse(let response) = envelope.payload {
+                activePortsForwardRequestIDs.remove(response.requestID)
+                await demux.routePortsForward(response)
+                continue
+            }
+            if case .portsServeResponse(let response) = envelope.payload {
+                activePortsServeRequestIDs.remove(response.requestID)
+                await demux.routePortsServe(response)
                 continue
             }
 
@@ -1318,8 +1603,13 @@ public actor PeerSession {
         inboundTerminalError = error
         activeEnsureRequestIDs.removeAll()
         activeTerminateRequestIDs.removeAll()
+        activePortsRequestIDs.removeAll()
+        portsObservationTokens.removeAll()
+        activePortsForwardRequestIDs.removeAll()
+        activePortsServeRequestIDs.removeAll()
         await demux.failAllEnsures(error: error)
         await demux.failAllTerminates(error: error)
+        await demux.finishAllPorts()
         let waiters = incomingWaiters.values
         incomingWaiters.removeAll()
         for continuation in waiters {
@@ -1568,7 +1858,39 @@ public actor PeerSession {
         return PeerAttachOutcome(
             surfaceID: r.surfaceID,
             initialByteSeq: r.initialSeq,
-            grantedMode: r.grantedMode
+            grantedMode: r.grantedMode,
+            portsControlNonce: r.portsControlNonce.isEmpty ? nil : r.portsControlNonce
+        )
+    }
+
+    /// Redeem an attach-issued nonce on a second authenticated session.
+    /// This session becomes ports-only after success and cannot attach, resize,
+    /// subscribe to PTY output, or issue unrelated peer commands.
+    public func redeemPortsControl(nonce: Data) async throws -> PeerPortsControlScope {
+        try requireHostCapability(PeerCapability.portsControlV1)
+        guard nonce.count == 32 else {
+            throw PeerSessionError.portsControlPairRejected("nonce must be 32 bytes")
+        }
+        try beginDirectResponseRPC()
+        defer { directResponseRPCInFlight = false }
+        try await sendEnvelope { env in
+            var request = Termmesh_Peer_V1_PortsControlPairRequest()
+            request.nonce = nonce
+            env.portsControlPairRequest = request
+        }
+        let reply = try await readFrame(timeoutSeconds: 5, operation: "redeemPortsControl")
+        guard case .portsControlPairResponse(let response) = reply.payload else {
+            throw PeerSessionError.unexpectedMessage(
+                "expected ports control pair response, got \(String(describing: reply.payload))"
+            )
+        }
+        guard response.accepted, response.surfaceID.count == 16,
+              response.attachmentGeneration.count == 16 else {
+            throw PeerSessionError.portsControlPairRejected(response.reason)
+        }
+        return PeerPortsControlScope(
+            surfaceID: response.surfaceID,
+            attachmentGeneration: response.attachmentGeneration
         )
     }
 
@@ -1602,7 +1924,9 @@ public actor PeerSession {
         let continuation = incomingWaiters.removeValue(forKey: waiterID)
         continuation?.resume(throwing: CancellationError())
         if continuation != nil, incomingWaiters.isEmpty,
-           activeEnsureRequestIDs.isEmpty, activeTerminateRequestIDs.isEmpty {
+           activeEnsureRequestIDs.isEmpty, activeTerminateRequestIDs.isEmpty,
+           activePortsRequestIDs.isEmpty, activePortsForwardRequestIDs.isEmpty,
+           activePortsServeRequestIDs.isEmpty {
             await terminateInbound(with: PeerSessionError.sessionClosed(reason: "receive cancelled"))
         }
     }
@@ -1611,6 +1935,8 @@ public actor PeerSession {
         switch env.payload {
         case .teamCallResponse(let response):
             return .teamCallResponse(response)
+        case .portsObserveResponse(let response):
+            return .portsObserve(response)
         case .pong:
             // Liveness reply to a heartbeat Ping — refresh the timestamp
             // the heartbeat task checks, and mark a Pong as seen for the
@@ -1784,6 +2110,9 @@ public actor PeerSession {
               activeEnsureRequestIDs.isEmpty,
               activeTerminateRequestIDs.isEmpty,
               incomingWaiters.isEmpty,
+              activePortsRequestIDs.isEmpty,
+              activePortsForwardRequestIDs.isEmpty,
+              activePortsServeRequestIDs.isEmpty,
               !inboundReadInProgress else {
             throw PeerSessionError.concurrentReceiveOperation
         }
@@ -1864,7 +2193,8 @@ public actor PeerSession {
         while true {
             let env = try await readAnyFrame()
             switch env.payload {
-            case .hostStats, .relayTelemetry, .workspaceUpdate, .workspaceListChanged:
+            case .hostStats, .relayTelemetry, .workspaceUpdate, .workspaceListChanged,
+                 .portsObserveResponse:
                 continue
             default:
                 return env

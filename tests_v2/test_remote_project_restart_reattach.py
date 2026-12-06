@@ -10,14 +10,17 @@ from __future__ import annotations
 import json
 import os
 import base64
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from termmesh import termmesh, termmeshError
+from peer_client import PeerClient
 
 
 HOST_ENV = "TERMMESH_E2E_REMOTE_LEADER_HOST"
@@ -542,6 +545,142 @@ def _assert_session_owner_route(row: dict) -> dict:
     }
 
 
+def _assert_session_owner_capability_route(
+    host: str, route: dict, leader_surface_id: str
+) -> dict:
+    """Read both daemon Hellos through isolated SSH Unix-socket forwards."""
+    if host != os.environ.get(HOST_ENV, "").strip() or not host.startswith("ssh:"):
+        raise termmeshError(
+            f"strict owner proof requires the published fixture SSH target: {host!r}"
+        )
+    target = _ssh_target(host)
+    serving_socket = str(route.get("serving_socket") or "")
+    owner_socket = str(route.get("session_owner_socket") or "")
+    fixture_roots = ("/tmp/term-mesh", "/private/tmp/term-mesh")
+    for label, path in (("serving", serving_socket), ("owner", owner_socket)):
+        if not path.startswith(fixture_roots) or not Path(path).is_absolute():
+            raise termmeshError(
+                f"strict owner proof rejected non-fixture {label} socket: {path!r}"
+            )
+    if not serving_socket or not owner_socket or serving_socket == owner_socket:
+        raise termmeshError(f"strict owner proof has invalid route endpoints: {route!r}")
+
+    port_capabilities = {
+        "ports.control.v1",
+        "ports.observe.v1",
+        "ports.forward.v1",
+        "ports.serve.v1",
+    }
+    tunnel_dir = Path(tempfile.mkdtemp(prefix=f"tm-owner-{uuid.uuid4().hex[:8]}-", dir="/tmp"))
+    local_sockets = {
+        "gui": tunnel_dir / "gui.sock",
+        "owner": tunnel_dir / "owner.sock",
+    }
+    processes = []
+    clients = []
+    try:
+        for label, remote_socket in (
+            ("gui", serving_socket),
+            ("owner", owner_socket),
+        ):
+            process = subprocess.Popen(
+                [
+                    "ssh",
+                    "-o", "BatchMode=yes",
+                    "-o", "ExitOnForwardFailure=yes",
+                    "-o", "ConnectTimeout=10",
+                    "-o", "ServerAliveInterval=5",
+                    "-o", "ServerAliveCountMax=2",
+                    "-o", "ControlMaster=no",
+                    "-o", "ControlPath=none",
+                    "-N",
+                    "-L", f"{local_sockets[label]}:{remote_socket}",
+                    target,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            processes.append(process)
+            deadline = time.time() + 10
+            while not local_sockets[label].exists() and time.time() < deadline:
+                if process.poll() is not None:
+                    raise termmeshError(
+                        f"SSH tunnel for {label} endpoint exited: status={process.returncode}"
+                    )
+                time.sleep(0.05)
+            if not local_sockets[label].exists():
+                raise termmeshError(f"SSH tunnel for {label} endpoint did not become ready")
+
+        interest = sorted(port_capabilities)
+        gui = PeerClient(str(local_sockets["gui"]), display_name="strict-owner-proof", capabilities=interest)
+        owner = PeerClient(str(local_sockets["owner"]), display_name="strict-owner-proof", capabilities=interest)
+        clients.extend((gui, owner))
+        gui.connect(timeout_s=5)
+        gui.handshake(timeout_s=10)
+        owner.connect(timeout_s=5)
+        owner.handshake(timeout_s=10)
+
+        gui_caps = set(gui.host_capabilities)
+        owner_caps = set(owner.host_capabilities)
+        required_gui_ports = port_capabilities - {"ports.serve.v1"}
+        if not required_gui_ports.issubset(gui_caps):
+            raise termmeshError(
+                f"GUI endpoint omitted Ports capabilities: expected={sorted(required_gui_ports)!r} "
+                f"actual={sorted(gui_caps)!r}"
+            )
+        if port_capabilities.intersection(owner_caps):
+            raise termmeshError(
+                f"session owner also advertises GUI Ports capabilities: {sorted(owner_caps)!r}"
+            )
+        if gui.host_session_host_socket != owner_socket:
+            raise termmeshError(
+                "GUI Hello.session_host_socket does not match the validated Project route: "
+                f"hello={gui.host_session_host_socket!r} route={owner_socket!r}"
+            )
+
+        expected_surface = uuid.UUID(str(leader_surface_id))
+        owner_surfaces = owner.list_surfaces(timeout_s=10)
+        matching_surfaces = [
+            surface for surface in owner_surfaces
+            if len(bytes(surface.surface_id)) == 16
+            and uuid.UUID(bytes=bytes(surface.surface_id)) == expected_surface
+        ]
+        if len(matching_surfaces) != 1:
+            raise termmeshError(
+                "exact mounted leader surface is absent or duplicated in owner roster: "
+                f"surface={leader_surface_id!r} roster_count={len(owner_surfaces)}"
+            )
+        return {
+            "observed": True,
+            "ssh_target": target,
+            "serving_socket": serving_socket,
+            "session_owner_socket": owner_socket,
+            "gui_hello_capabilities": sorted(gui_caps),
+            "owner_hello_capabilities": sorted(owner_caps),
+            "gui_hello_session_host_socket": gui.host_session_host_socket,
+            "client_interest_capabilities": interest,
+            "gui_exclusively_advertises_ports_capabilities": True,
+            "gui_session_owner_matches_project_route": True,
+            "owner_leader_surface_id": leader_surface_id,
+            "exact_owner_leader_surface_present": True,
+            "owner_surface_roster_count": len(owner_surfaces),
+            "attached_surface": False,
+        }
+    finally:
+        for client in clients:
+            client.close()
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+        shutil.rmtree(tunnel_dir, ignore_errors=True)
+
+
 def _connect(c, host: str) -> dict:
     row = next((item for item in c.peer_host_list() if item.get("id") == host), None)
     if row is None:
@@ -880,6 +1019,7 @@ def _phase_create(c, host: str, remote_dir: str, state_path: Path) -> None:
 def _phase_adopt(c, host: str, state_path: Path) -> None:
     state = json.loads(state_path.read_text())
     team_name = state["team_name"]
+    route = None
     if state.get("route") is not None:
         row = next(item for item in c.peer_host_list() if item.get("id") == host)
         route = _assert_session_owner_route(row)
@@ -1061,6 +1201,19 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
             )
 
     _connect(c, host)
+    if route is not None:
+        current_host_row = next(
+            (item for item in c.peer_host_list() if item.get("id") == host), None
+        )
+        if current_host_row is None:
+            raise termmeshError(f"saved peer host disappeared after reconnect: {host!r}")
+        current_route = _assert_session_owner_route(current_host_row)
+        if current_route != route:
+            raise termmeshError(
+                "Project route changed during adopt reconnect: "
+                f"before={route!r} after={current_route!r}"
+            )
+        route = current_route
     republished = _wait(lambda: next((item for item in c.debug_project_remote_presentations(host)
                                       if item.get("project_id") == state["project_id"]), None),
                         timeout_s=25)
@@ -1105,6 +1258,13 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
     _prove_remote_agent_replies(
         c, host, state["source_directory"], team_name, sorted(state["member_instances"])
     )
+    owner_capability_proof = None
+    if os.environ.get(REQUIRE_SESSION_OWNER_REDIRECT_ENV, "").strip() == "1":
+        owner_capability_proof = _assert_session_owner_capability_route(
+            host, route, state["leader_surface_id"]
+        )
+        state["session_owner_capability_proof"] = owner_capability_proof
+        state_path.write_text(json.dumps(state))
     if os.environ.get(CROSS_INSTALLATION_VIEWER_ENV) == "1":
         state.update({
             "viewer_task_proof": True,
@@ -1180,6 +1340,8 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
                 "reconnect_relay_io": reconnect_io,
                 "tested_at_unix": int(time.time()),
             }
+            if owner_capability_proof is not None:
+                receipt["session_owner_capability_proof"] = owner_capability_proof
             payload = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
             temp_receipt = Path(receipt_path + ".tmp")
             temp_receipt.write_text(payload)
@@ -1474,6 +1636,10 @@ def _phase_cleanup(c, host: str, state_path: Path) -> None:
             "bytes_received": int(reconnect_io.get("bytes_received") or 0),
             "tested_at_unix": int(time.time()),
         }
+        if state.get("session_owner_capability_proof") is not None:
+            receipt["session_owner_capability_proof"] = state[
+                "session_owner_capability_proof"
+            ]
         temp_receipt = Path(receipt_path + ".tmp")
         temp_receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
         temp_receipt.replace(receipt_path)

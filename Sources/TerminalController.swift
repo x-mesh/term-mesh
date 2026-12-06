@@ -56,6 +56,8 @@ class TerminalController {
     /// rejected create did not mutate teams or workspaces.
     var debugProjectCreationStatus: [String: [String: Any]] = [:]
     var debugPeerRouteProbeStatus: [String: [String: Any]] = [:]
+    var debugNativePortsRelayController: PeerRelayWorkspaceWindowController?
+    var debugNativePortsRelayStatus: [String: Any] = [:]
     #endif
 
     /// Dedicated queue for team data commands that don't need MainActor.
@@ -1572,6 +1574,10 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugSessionHostReconcile())
         case "debug.peer.open_workspace_mirror":
             return v2Result(id: id, self.v2DebugPeerOpenWorkspaceMirror(params: params))
+        case "debug.peer.ports_native":
+            return v2Result(id: id, v2MainSync {
+                MainActor.assumeIsolated { self.v2DebugPeerNativePorts(params: params) }
+            })
         case "debug.peer.mirror_status":
             return v2Result(id: id, self.v2DebugPeerMirrorStatus(params: params))
         case "debug.peer.pane_status":

@@ -146,9 +146,31 @@ staging_socket_path() {
   fi
 }
 
+# The daemon writes its peer state (workspaces, ensured surfaces, project
+# presentations) under `TERMMESH_PEER_STATE_DIR`, and without it under the
+# production daemon's directory: every save is a full snapshot, so a staging
+# daemon and the production daemon each dropped what the other had recorded.
+staging_peer_state_dir() {
+  echo "${APP_SUPPORT_DIR}/term-meshd-$1-state"
+}
+
+# Writes the isolated socket and state paths into the copied app's
+# LSEnvironment. A function so the cleanup test can run it on a scratch plist.
+write_staging_launch_env() {
+  local plist="$1"
+  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH \"${TERMMESH_DAEMON_SOCKET}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH string \"${TERMMESH_DAEMON_SOCKET}\"" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_SOCKET_PATH \"${TERMMESH_SOCKET}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$plist"
+}
+
 STAGING_SLUG="${TAG_SLUG:-staging}"
 APP_SUPPORT_DIR="$HOME/Library/Application Support/term-mesh"
 TERMMESH_DAEMON_SOCKET="${APP_SUPPORT_DIR}/term-meshd-${STAGING_SLUG}.sock"
+TERMMESH_PEER_STATE_DIR="$(staging_peer_state_dir "$STAGING_SLUG")"
 TERMMESH_SOCKET="$(staging_socket_path "$BUNDLE_ID")"
 
 # Guards the one rm -rf below: only a path this script chose is reclaimable, and
@@ -196,6 +218,11 @@ if [[ "$CLEANUP_ONLY" -eq 1 ]]; then
   fi
   stop_staging_daemon "$TERMMESH_DAEMON_SOCKET"
   rm -f "$TERMMESH_SOCKET"
+  if [[ -L "$TERMMESH_PEER_STATE_DIR" ]]; then
+    rm -f "$TERMMESH_PEER_STATE_DIR"
+  else
+    rm -rf "$TERMMESH_PEER_STATE_DIR"
+  fi
   if [[ "$DERIVED_SET" -eq 1 ]]; then
     echo "note: --derived-data is caller-owned; left in place: ${DERIVED_DATA}"
   elif safe_managed_staging_path "$DERIVED_DATA"; then
@@ -287,11 +314,7 @@ if [[ -f "$INFO_PLIST" ]]; then
   # The paths themselves are resolved before the build, so --cleanup can find
   # them without rebuilding.
   echo "$TERMMESH_SOCKET" > "${STAGING_TMP_ROOT}/term-mesh-last-socket-path" || true
-  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$INFO_PLIST" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH \"${TERMMESH_DAEMON_SOCKET}\"" "$INFO_PLIST" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_DAEMON_UNIX_PATH string \"${TERMMESH_DAEMON_SOCKET}\"" "$INFO_PLIST"
-  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_SOCKET_PATH \"${TERMMESH_SOCKET}\"" "$INFO_PLIST" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$INFO_PLIST"
+  write_staging_launch_env "$INFO_PLIST"
   if [[ -S "$TERMMESH_DAEMON_SOCKET" ]]; then
     for PID in $(lsof -t "$TERMMESH_DAEMON_SOCKET" 2>/dev/null); do
       kill "$PID" 2>/dev/null || true
@@ -385,7 +408,7 @@ OPEN_CLEAN_ENV=(
 # (LSEnvironment requires app restart to pick up plist changes).
 # STAGING is an isolated verification instance, so allow external tooling
 # (e.g. `tm-agent` run from a non-term-mesh shell) to drive it over the socket.
-"${OPEN_CLEAN_ENV[@]}" TERMMESH_SOCKET_PATH="$TERMMESH_SOCKET" TERMMESH_DAEMON_UNIX_PATH="$TERMMESH_DAEMON_SOCKET" open "$APP_PATH" --env TERMMESH_SOCKET_MODE=allowAll
+"${OPEN_CLEAN_ENV[@]}" TERMMESH_SOCKET_PATH="$TERMMESH_SOCKET" TERMMESH_DAEMON_UNIX_PATH="$TERMMESH_DAEMON_SOCKET" TERMMESH_PEER_STATE_DIR="$TERMMESH_PEER_STATE_DIR" open "$APP_PATH" --env TERMMESH_SOCKET_MODE=allowAll
 osascript -e "tell application id \"${BUNDLE_ID}\" to activate" || true
 
 echo "socket: ${TERMMESH_SOCKET}"
