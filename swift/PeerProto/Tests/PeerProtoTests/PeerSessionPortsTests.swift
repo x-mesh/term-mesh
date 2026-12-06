@@ -138,7 +138,7 @@ final class PeerSessionPortsTests: XCTestCase {
         await session.close()
     }
 
-    func testDirectResponseRPCRefusesToStartWhileServeIsInFlight() async throws {
+    func testCancellingAnUnrelatedReceiveKeepsAnInFlightServeAlive() async throws {
         let (session, host, _) = try await connectedSession(capabilities: [PeerCapability.portsServeV1])
         let serving = Task {
             try await session.servePort(
@@ -167,6 +167,38 @@ final class PeerSessionPortsTests: XCTestCase {
         try await host.send { $0.portsServeResponse = response }
         let served = try await serving.value
         XCTAssertTrue(served.ok, "cancelling an unrelated receive must not tear down an in-flight serve")
+        await session.close()
+    }
+    func testDirectResponseRPCSkipsALatePushForAnAbandonedObservation() async throws {
+        let (session, host, _) = try await connectedSession(capabilities: [PeerCapability.portsObserveV1])
+        let requestID = Data(repeating: 0x81, count: 16)
+        let updates = try await session.observePorts(
+            requestID: requestID,
+            workspaceID: Data(repeating: 0x82, count: 16),
+            surfaceID: Data(repeating: 0x83, count: 16)
+        )
+        _ = try await host.recordNext()
+        let consumer = Task { for await _ in updates {} }
+        try await Task.sleep(for: .milliseconds(50))
+        consumer.cancel()
+        _ = await consumer.value
+        try await Task.sleep(for: .milliseconds(50))
+
+        var push = Termmesh_Peer_V1_PortsObserveResponse()
+        push.requestID = requestID
+        push.revision = 1
+        try await host.send { $0.portsObserveResponse = push }
+        try await Task.sleep(for: .milliseconds(100))
+        push.revision = 2
+        try await host.send { $0.portsObserveResponse = push }
+
+        let listing = Task { try await session.listWorkspaces(timeoutSeconds: 5) }
+        let listRequest = try await host.recordNext()
+        guard case .listWorkspaces = listRequest.payload else {
+            return XCTFail("expected ListWorkspaces, got \(String(describing: listRequest.payload))")
+        }
+        try await host.send { $0.workspaceList = Termmesh_Peer_V1_WorkspaceList() }
+        _ = try await listing.value
         await session.close()
     }
 }

@@ -2193,7 +2193,8 @@ public actor PeerSession {
         while true {
             let env = try await readAnyFrame()
             switch env.payload {
-            case .hostStats, .relayTelemetry, .workspaceUpdate, .workspaceListChanged:
+            case .hostStats, .relayTelemetry, .workspaceUpdate, .workspaceListChanged,
+                 .portsObserveResponse:
                 continue
             default:
                 return env
