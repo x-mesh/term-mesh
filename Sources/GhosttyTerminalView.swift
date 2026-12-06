@@ -341,13 +341,22 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// this gives the socket boundary a non-forgeable identity to compare with
     /// the connecting process's controlling TTY.
     @MainActor var controllingTTYDevice: UInt32? {
+        guard let path = controllingTTYPath else { return nil }
+        return terminalDeviceNumber(at: path)
+    }
+    @MainActor var controllingTTYName: String? {
+        guard let path = controllingTTYPath else { return nil }
+        return String(path.dropFirst("/dev/".count))
+    }
+    @MainActor private var controllingTTYPath: String? {
         guard let surface else { return nil }
         let value = ghostty_surface_tty_name(surface)
         defer { ghostty_string_free(value) }
         guard let ptr = value.ptr, value.len > 0 else { return nil }
         let raw = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)
         let path = String(decoding: UnsafeBufferPointer(start: raw, count: Int(value.len)), as: UTF8.self)
-        return terminalDeviceNumber(at: path)
+        guard path.hasPrefix("/dev/"), !path.contains("..") else { return nil }
+        return path
     }
     /// Debounced unrealize work item, so transient reparent/workspace flaps don't
     /// thrash the swap chain (recreate cost) when a surface briefly goes invisible.

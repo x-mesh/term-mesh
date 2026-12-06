@@ -262,6 +262,7 @@ PY
     "mkdir -p '$REMOTE_FIXTURE_ROOT/state' '$REMOTE_FIXTURE_ROOT/runtime'; \
      chmod 700 '$REMOTE_FIXTURE_ROOT' '$REMOTE_FIXTURE_ROOT/state' '$REMOTE_FIXTURE_ROOT/runtime'; \
      env XDG_DATA_HOME='$REMOTE_FIXTURE_ROOT/state' XDG_RUNTIME_DIR='$REMOTE_FIXTURE_ROOT/runtime' \
+       TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/opt/homebrew/opt/rust/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET='$remote_socket' \
        TERMMESH_DAEMON_UNIX_PATH='$REMOTE_FIXTURE_ROOT/term-meshd.sock' \
@@ -327,6 +328,7 @@ restart_remote_relay_fixture_for_repair() {
      for _ in \$(seq 1 80); do kill -0 \"\$old\" 2>/dev/null || break; sleep .1; done; \
      rm -f \"\$root/term-meshd-peer.sock\" \"\$root/term-meshd.sock\"; \
      env XDG_DATA_HOME=\"\$root/state\" XDG_RUNTIME_DIR=\"\$root/runtime\" \
+       TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET=\"\$root/term-meshd-peer.sock\" \
        TERMMESH_DAEMON_UNIX_PATH=\"\$root/term-meshd.sock\" \
@@ -417,6 +419,7 @@ stage_remote_gui_fixture() {
      /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.termmesh.e2e.release.$E2E_RUN_ID' '$REMOTE_FIXTURE_ROOT/gui.app/Contents/Info.plist'; \
      /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der '$REMOTE_FIXTURE_ROOT/gui.app' >/dev/null; \
      env PROJECT_DIR='$REMOTE_FIXTURE_ROOT/src' \
+       TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
        DAEMON_BINARY_PATH=/tmp/term-mesh-release-relay-target/release/term-meshd \
        TERMMESH_DAEMON_UNIX_PATH='$REMOTE_FIXTURE_ROOT/term-meshd.sock' \
        TERMMESH_PEER_SERVER_PATH='$REMOTE_FIXTURE_ROOT/gui-peer.sock' \
