@@ -1173,10 +1173,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     private var portShareHostStopped = false
     private var inFlightPortShareRequests = 0
     private var portShareStopWaiters: [CheckedContinuation<Void, Never>] = []
-    private var pendingShareCleanupTask: Task<Void, Never>?
-    private static let pendingShareCleanupDelays: [Duration] = [
-        .seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60),
-    ]
+    private lazy var pendingShareCleanup = PeerPortShareCleanupRetrier(
+        delays: [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+    ) { [weak self] in
+        guard let self, !self.portShareHostStopped else { return true }
+        return await self.retryPendingPortShareCleanup()
+    }
     private let portShareJournal = FilePeerPortShareJournal.forBundle(Bundle.main.bundleIdentifier)
     nonisolated private let telemetryRegistry = PtyTapTelemetryRegistry()
     var onPortInventoryUpdated: (@MainActor @Sendable (_ workspaceID: UUID, _ surfaceID: UUID, _ result: PeerPortScanResult) -> Void)?
@@ -1846,15 +1848,8 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     }
 
     private func schedulePendingPortShareCleanup() {
-        guard pendingShareCleanupTask == nil, !portShareHostStopped else { return }
-        pendingShareCleanupTask = Task { [weak self] in
-            for delay in Self.pendingShareCleanupDelays {
-                do { try await Task.sleep(for: delay) } catch { break }
-                guard let self, !self.portShareHostStopped else { break }
-                if await self.retryPendingPortShareCleanup() { break }
-            }
-            self?.pendingShareCleanupTask = nil
-        }
+        guard !portShareHostStopped else { return }
+        pendingShareCleanup.schedule()
     }
 
     private func retryPendingPortShareCleanup() async -> Bool {
@@ -1941,8 +1936,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     func stopPortSharing(permanently: Bool = true) async {
         if permanently {
             portShareHostStopped = true
-            pendingShareCleanupTask?.cancel()
-            pendingShareCleanupTask = nil
+            pendingShareCleanup.cancel()
         }
         guard !portShareStopping else { return }
         portShareStopping = true

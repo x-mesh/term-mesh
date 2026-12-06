@@ -832,3 +832,45 @@ actor PeerPortSharePortSerialiser {
         }
     }
 }
+
+/// Retries pending share cleanup on a backoff schedule.
+///
+/// An attempt reads the journal once. A request that arrives while an attempt
+/// runs records an entry that attempt never saw, so the request re-arms the
+/// loop instead of being dropped.
+@MainActor
+final class PeerPortShareCleanupRetrier {
+    private let delays: [Duration]
+    private let attempt: @MainActor () async -> Bool
+    private var task: Task<Void, Never>?
+    private var requested = false
+
+    init(delays: [Duration], attempt: @escaping @MainActor () async -> Bool) {
+        self.delays = delays
+        self.attempt = attempt
+    }
+
+    func schedule() {
+        requested = true
+        guard task == nil else { return }
+        task = Task { [weak self] in await self?.run() }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        requested = false
+    }
+
+    private func run() async {
+        for delay in delays {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            requested = false
+            if await attempt(), !requested { break }
+        }
+        guard !Task.isCancelled else { return }
+        task = nil
+        if requested { schedule() }
+    }
+}
