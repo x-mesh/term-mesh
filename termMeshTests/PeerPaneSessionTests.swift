@@ -5379,6 +5379,51 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertFalse(reread(.saved))
     }
 
+    /// A re-read that is still running at the next pass must not cost the row
+    /// its backoff, or a host that fails slowly is re-read every 30 s forever.
+    func test_staleRosterReread_keepsItsBackoffWhileTheReadIsStillRunning() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let first = RemoteHostStore.staleRosterRereadStep(
+            nil, isCandidate: true, fetchInFlight: false, now: start
+        )
+        XCTAssertTrue(first.rereads)
+        XCTAssertEqual(first.progress?.attempts, 1)
+
+        let running = RemoteHostStore.staleRosterRereadStep(
+            first.progress, isCandidate: false, fetchInFlight: true, now: start.addingTimeInterval(15)
+        )
+        XCTAssertFalse(running.rereads)
+        XCTAssertEqual(running.progress, first.progress, "the read started by this backoff is still running")
+
+        let failedAgain = RemoteHostStore.staleRosterRereadStep(
+            running.progress, isCandidate: true, fetchInFlight: false, now: start.addingTimeInterval(31)
+        )
+        XCTAssertTrue(failedAgain.rereads)
+        XCTAssertEqual(failedAgain.progress?.attempts, 2)
+        XCTAssertEqual(
+            failedAgain.progress?.notBefore,
+            start.addingTimeInterval(31 + RemoteHostStore.automaticReconnectBackoffSeconds(afterAttempts: 2))
+        )
+
+        let recovered = RemoteHostStore.staleRosterRereadStep(
+            failedAgain.progress, isCandidate: false, fetchInFlight: false, now: start.addingTimeInterval(40)
+        )
+        XCTAssertNil(recovered.progress, "a finished read that left the row connected ends the backoff")
+        XCTAssertFalse(recovered.rereads)
+    }
+
+    func test_staleRosterReread_waitsOutItsBackoff() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let first = RemoteHostStore.staleRosterRereadStep(
+            nil, isCandidate: true, fetchInFlight: false, now: start
+        )
+        let early = RemoteHostStore.staleRosterRereadStep(
+            first.progress, isCandidate: true, fetchInFlight: false, now: start.addingTimeInterval(10)
+        )
+        XCTAssertFalse(early.rereads)
+        XCTAssertEqual(early.progress, first.progress)
+    }
+
     func test_automaticReconnect_backsOffAReachableHostThatStillFails() {
         XCTAssertEqual(RemoteHostStore.automaticReconnectBackoffSeconds(afterAttempts: 0), 0)
         XCTAssertEqual(RemoteHostStore.automaticReconnectBackoffSeconds(afterAttempts: 1), 30)

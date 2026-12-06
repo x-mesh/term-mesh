@@ -1963,7 +1963,7 @@ final class RemoteHostStore: ObservableObject {
     private var automaticReconnects: [String: AutomaticReconnect] = [:]
     private var isRunningAutomaticReconnectPass = false
 
-    private struct StaleRosterReread {
+    struct StaleRosterReread: Equatable {
         var attempts = 0
         var notBefore = Date.distantPast
     }
@@ -1984,30 +1984,49 @@ final class RemoteHostStore: ObservableObject {
         return holdsSidebarLease && !sidebarLeaseIsDead && leaseServesActivePath
     }
 
+    /// One automatic pass over a row's stale-roster progress. A re-read marks
+    /// the row connected while it runs, so a row that is no longer a candidate
+    /// may still be waiting on that read. Its progress stays until the read
+    /// ends; otherwise a read that fails after the next pass starts the
+    /// backoff over from the first attempt.
+    nonisolated static func staleRosterRereadStep(
+        _ progress: StaleRosterReread?,
+        isCandidate: Bool,
+        fetchInFlight: Bool,
+        now: Date
+    ) -> (progress: StaleRosterReread?, rereads: Bool) {
+        guard isCandidate else { return (fetchInFlight ? progress : nil, false) }
+        var next = progress ?? StaleRosterReread()
+        guard now >= next.notBefore else { return (next, false) }
+        next.attempts += 1
+        next.notBefore = now.addingTimeInterval(
+            automaticReconnectBackoffSeconds(afterAttempts: next.attempts)
+        )
+        return (next, true)
+    }
+
     private func rereadStaleRosters(registry: PeerPaneHostRegistry) {
         for key in staleRosterRereads.keys where hosts[key] == nil {
             staleRosterRereads[key] = nil
         }
         for (key, host) in hosts {
             let lease = sidebarLeases[key]
-            guard let lease,
-                  Self.shouldRereadStaleRoster(
-                      state: host.connectionState,
-                      holdsSidebarLease: true,
-                      sidebarLeaseIsDead: registry.liveness(of: lease) == .dead,
-                      leaseServesActivePath: lease.hostSockPath == host.activeSockPath
-                  )
-            else {
-                staleRosterRereads[key] = nil
-                continue
-            }
-            var progress = staleRosterRereads[key] ?? StaleRosterReread()
-            guard Date() >= progress.notBefore else { continue }
-            progress.attempts += 1
-            progress.notBefore = Date().addingTimeInterval(
-                Self.automaticReconnectBackoffSeconds(afterAttempts: progress.attempts)
+            let isCandidate = lease.map {
+                Self.shouldRereadStaleRoster(
+                    state: host.connectionState,
+                    holdsSidebarLease: true,
+                    sidebarLeaseIsDead: registry.liveness(of: $0) == .dead,
+                    leaseServesActivePath: $0.hostSockPath == host.activeSockPath
+                )
+            } ?? false
+            let step = Self.staleRosterRereadStep(
+                staleRosterRereads[key],
+                isCandidate: isCandidate,
+                fetchInFlight: fetchInFlight.contains(key),
+                now: Date()
             )
-            staleRosterRereads[key] = progress
+            staleRosterRereads[key] = step.progress
+            guard step.rereads, let lease, let progress = step.progress else { continue }
             RemoteWorkLog.info(
                 "\(host.displayName) roster is stale while its tunnel is up — re-reading (attempt \(progress.attempts))"
             )
