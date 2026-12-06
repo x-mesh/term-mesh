@@ -2484,6 +2484,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
             } catch {
                 endReason = "Authenticated Ports control is unavailable: \(error)"
             }
+            let finalReason = endReason
             await MainActor.run { [weak self, weak slot] in
                 guard let self, let slot, slot.portObservationToken == token else { return }
                 slot.portObservationTask = nil
@@ -2491,7 +2492,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                 guard !Task.isCancelled,
                       self.panesBySurfaceID[surfaceID] === slot,
                       slot.session.portsControlNonce == nonce else { return }
-                slot.portsControlUnavailableReason = endReason
+                slot.portsControlUnavailableReason = finalReason
                 self.stopPortControlTransport(for: slot)
                 self.stopPortForwards(for: slot.surfaceID)
                 self.updatePortButton(slot.portButton, entries: [], unavailableReason: slot.portsControlUnavailableReason)
