@@ -4,6 +4,8 @@
 //! initiator's disk, driven by the fetch protocol (not a hand-placed CAS
 //! object). (`docs/design/mesh-project-sync-wiring-plan.md`, phase S2c.)
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

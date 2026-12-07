@@ -533,7 +533,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let line = "[\(timestamp)] \(message)\n"
         if let handle = FileHandle(forWritingAtPath: surfaceLogPath) {
-            try? handle.seekToEnd()
+            _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
@@ -547,7 +547,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let line = "[\(timestamp)] \(message)\n"
         if let handle = FileHandle(forWritingAtPath: sizeLogPath) {
-            try? handle.seekToEnd()
+            _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
@@ -2033,11 +2033,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
 
         hostedView.beginRemotePasteTransfer()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let owner = WeakRef(self)
+        DispatchQueue.global(qos: .userInitiated).async {
             let remotePath = RemotePasteTransfer.send(localPath: localPath, to: target)
             DispatchQueue.main.async {
-                self?.hostedView.endRemotePasteTransfer()
-                self?.sendText(remotePath.map(GhosttyNSView.escapeDropForShell) ?? shellLocalPath)
+                owner.value?.hostedView.endRemotePasteTransfer()
+                owner.value?.sendText(remotePath.map(GhosttyNSView.escapeDropForShell) ?? shellLocalPath)
             }
         }
     }
@@ -2061,7 +2062,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
         guard !paths.isEmpty else { return }
         let panelId = id
         hostedView.beginRemotePasteTransfer()
-        Task { @MainActor [weak self] in
+        let owner = WeakRef(self)
+        Task { @MainActor in
             let source = PaneFileTransfer.Location(endpoint: .local, directory: "/")
             let target = await PaneFileTransfer.location(ofPanel: panelId)
             DispatchQueue.global(qos: .userInitiated).async {
@@ -2069,7 +2071,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
                     target.flatMap { PaneFileTransfer.copy(path: path, from: source, to: $0) }
                 }
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self = owner.value else { return }
                     self.hostedView.endRemotePasteTransfer()
                     let placed = outcomes.compactMap { try? $0.get().path }
                     for case .failure(let failure) in outcomes {
@@ -2130,7 +2132,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
 
         hostedView.beginRemotePasteTransfer()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let owner = WeakRef(self)
+        DispatchQueue.global(qos: .userInitiated).async {
             // Every attachment has to be transferred, not just the first: a
             // path left pointing at the viewer's disk resolves to nothing on
             // the peer.
@@ -2139,9 +2142,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
             }
             let rewritten = Self.rewritingShelfPaths(in: text, with: resolved)
             DispatchQueue.main.async {
-                self?.hostedView.endRemotePasteTransfer()
-                self?.sendText(rewritten)
-                self?.sendSurfaceKeyPress(keycode: 0x24, text: "\r")
+                owner.value?.hostedView.endRemotePasteTransfer()
+                owner.value?.sendText(rewritten)
+                owner.value?.sendSurfaceKeyPress(keycode: 0x24, text: "\r")
             }
         }
     }
@@ -4982,7 +4985,7 @@ func debugSimulateFileDrop(paths: [String]) -> Bool {
     }
 
 func debugRegisteredDropTypes() -> [String] {
-        (registeredDraggedTypes ?? []).map(\.rawValue)
+        registeredDraggedTypes.map(\.rawValue)
     }
 #endif
 

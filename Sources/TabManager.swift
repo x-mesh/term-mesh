@@ -201,9 +201,11 @@ class TabManager {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self = self,
-                  let text = notification.userInfo?["text"] as? String else { return }
-            self.broadcastIMEText(text)
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      let text = notification.userInfo?["text"] as? String else { return }
+                self.broadcastIMEText(text)
+            }
         })
         observers.append(NotificationCenter.default.addObserver(
             forName: .termMeshStopAllAgents,
@@ -211,7 +213,9 @@ class TabManager {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            let count = TeamOrchestrator.shared.interruptAllTeams(tabManager: self)
+            let count = MainActor.assumeIsolated {
+                TeamOrchestrator.shared.interruptAllTeams(tabManager: self)
+            }
             #if DEBUG
             dlog("[stopAllAgents] interrupted \(count) agents via IME bar")
             #endif
@@ -430,7 +434,7 @@ class TabManager {
         // term-mesh: Async worktree setup — creates worktree sandbox without blocking UI
         if worktreeEnabled, let cwd = worktreeCwd {
             let daemon = self.daemon
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak newWorkspace] in
                 let gitRepoRoot = daemon.findGitRoot(from: cwd)
                 let result = daemon.createWorktreeWithError(repoPath: cwd, branch: nil)
                 DispatchQueue.main.async { [weak newWorkspace] in
@@ -1487,7 +1491,7 @@ class TabManager {
         }
 
         // We already confirmed (if needed); bypass Bonsplit's delegate gating.
-        tab.closePanel(panelId, force: true)
+        _ = tab.closePanel(panelId, force: true)
     }
 
     func closePanelWithConfirmation(tabId: UUID, surfaceId: UUID) {
@@ -2186,11 +2190,11 @@ class TabManager {
             }
 
             // Show indeterminate progress while spawning
-            await MainActor.run { self?.titlebarProgress = .indeterminate("Spawning \(count) agent\(count > 1 ? "s" : "")…", color: .green) }
+            await MainActor.run { [weak self] in self?.titlebarProgress = .indeterminate("Spawning \(count) agent\(count > 1 ? "s" : "")…", color: .green) }
 
             let sessions = daemon.spawnAgents(repoPath: repoPath, count: count, name: nil, command: command)
             guard !sessions.isEmpty else {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     self?.titlebarProgress = nil
                     let alert = NSAlert()
                     alert.messageText = "Spawn Agents"
@@ -2769,7 +2773,7 @@ class TabManager {
         // A stale callback must never affect unrelated panels/workspaces.
         guard tab.panels[surfaceId] != nil,
               tab.surfaceIdFromPanelId(surfaceId) != nil else { return false }
-        tab.closePanel(surfaceId)
+        _ = tab.closePanel(surfaceId)
         notifications.clearNotifications(forTabId: tabId, surfaceId: surfaceId)
         return true
     }

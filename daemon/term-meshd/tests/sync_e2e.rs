@@ -7,6 +7,8 @@
 //! directions** through the `SyncConnection` lane↔QUIC pump — the piece that did
 //! not exist before S0. No project data yet (that is S1/S2).
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

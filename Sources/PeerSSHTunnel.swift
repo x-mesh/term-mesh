@@ -359,13 +359,12 @@ final class PeerSSHTunnel: @unchecked Sendable {
     /// failure or timeout (and tears the ssh process down on timeout). On a
     /// successful return, the auto-restart loop is armed.
     func start() async throws {
-        lock.lock()
-        if process != nil || shutdown.isTerminal {
-            lock.unlock()
-            throw PeerSSHTunnelError.alreadyRunning
+        let alreadyRunning = lock.withLock { () -> Bool in
+            if process != nil || shutdown.isTerminal { return true }
+            wantsRunning = true
+            return false
         }
-        wantsRunning = true
-        lock.unlock()
+        if alreadyRunning { throw PeerSSHTunnelError.alreadyRunning }
         emit(.starting)
         try await spawnOnce()
         emit(.up)
@@ -536,9 +535,7 @@ final class PeerSSHTunnel: @unchecked Sendable {
             return
         }
 
-        lock.lock()
-        let previous = dashboardPort
-        lock.unlock()
+        let previous = lock.withLock { dashboardPort }
 
         if let port = Self.claimLocalPort(preferring: previous, target: sshTarget) {
             do {
@@ -554,9 +551,7 @@ final class PeerSSHTunnel: @unchecked Sendable {
                 // stop() clearing intent without the cancellation token
                 // reaching this frame, e.g. during the first start()).
                 if Task.isCancelled { throw error }
-                lock.lock()
-                let stillWants = wantsRunning
-                lock.unlock()
+                let stillWants = lock.withLock { wantsRunning }
                 guard stillWants else { throw error }
 
                 // Only retry without the dashboard when the failure looks
@@ -618,9 +613,7 @@ final class PeerSSHTunnel: @unchecked Sendable {
     static let forwardSocketDeadlineSeconds: TimeInterval = 15
 
     private func spawnAttempt(dashboardLocalPort: Int?) async throws {
-        lock.lock()
-        dashboardPort = dashboardLocalPort
-        lock.unlock()
+        lock.withLock { dashboardPort = dashboardLocalPort }
 
         try? FileManager.default.removeItem(atPath: localSockPath)
 
@@ -868,16 +861,12 @@ final class PeerSSHTunnel: @unchecked Sendable {
                 let delaySec = min(30, 1 << min(attempt - 1, 5))
                 try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
                 if Task.isCancelled { break }
-                self.lock.lock()
-                let stillWants = self.wantsRunning
-                self.lock.unlock()
+                let stillWants = self.lock.withLock { self.wantsRunning }
                 if !stillWants { break }
                 do {
                     try await self.spawnOnce()
                     self.emit(.up)
-                    self.lock.lock()
-                    self.restartTask = nil
-                    self.lock.unlock()
+                    self.lock.withLock { self.restartTask = nil }
                     return
                 } catch {
                     lastError = String(describing: error)
@@ -887,10 +876,10 @@ final class PeerSSHTunnel: @unchecked Sendable {
             // Retries exhausted (or cancelled). Move to a terminal
             // state so the UI can offer an explicit Retry rather than
             // showing "Reconnecting (try N)…" forever.
-            self.lock.lock()
-            self.restartTask = nil
-            let stillWants = self.wantsRunning
-            self.lock.unlock()
+            let stillWants = self.lock.withLock { () -> Bool in
+                self.restartTask = nil
+                return self.wantsRunning
+            }
             if stillWants && !Task.isCancelled {
                 self.emit(.failed(
                     reason: "gave up after \(Self.maxReconnectAttempts) attempts: \(lastError)"

@@ -10,7 +10,7 @@ import WebKit
 // The worktree-lock helpers below return `Result<_, String>`, using a String
 // message as the Failure type. `Result`'s Failure must be an `Error`, so this
 // retroactive conformance lets those `.failure("…")` sites compile.
-extension String: Error {}
+extension String: @retroactive Error {}
 
 /// Unix socket-based controller for programmatic terminal control
 /// Allows automated testing and external control of terminal tabs
@@ -1469,6 +1469,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugCommandPaletteRenameInputSelection(params: params))
         case "debug.command_palette.rename_input.select_all":
             return v2Result(id: id, self.v2DebugCommandPaletteRenameInputSelectAll(params: params))
+        case "debug.command_palette.switcher_style":
+            return v2Result(id: id, self.v2DebugCommandPaletteSwitcherStyle(params: params))
         case "debug.sidebar.visible":
             return v2Result(id: id, self.v2DebugSidebarVisible(params: params))
         case "debug.sidebar.projects":
@@ -1859,6 +1861,7 @@ class TerminalController {
             "debug.command_palette.rename_input.delete_backward",
             "debug.command_palette.rename_input.selection",
             "debug.command_palette.rename_input.select_all",
+            "debug.command_palette.switcher_style",
             "debug.sidebar.visible",
             "debug.sidebar.projects",
             "debug.terminal.is_focused",
@@ -2030,23 +2033,21 @@ class TerminalController {
             body()
             return true
         }
-        let state = NSLock()
-        var cancelled = false
-        var started = false
+        let state = OSAllocatedUnfairLock(initialState: (cancelled: false, started: false))
         let sema = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
-            state.lock()
-            let skip = cancelled
-            if !skip { started = true }
-            state.unlock()
+            let skip = state.withLock { state -> Bool in
+                if !state.cancelled { state.started = true }
+                return state.cancelled
+            }
             if !skip { body() }
             sema.signal()
         }
         if sema.wait(timeout: .now() + timeout) == .timedOut {
-            state.lock()
-            cancelled = true
-            let didStart = started
-            state.unlock()
+            let didStart = state.withLock { state -> Bool in
+                state.cancelled = true
+                return state.started
+            }
             if didStart {
                 // body() already started before we could cancel — wait for it
                 // to finish so the caller can safely read captured results.
@@ -2936,7 +2937,7 @@ class TerminalController {
                 let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
                 let path = "/tmp/term-mesh-team-routing.log"
                 if let fh = FileHandle(forWritingAtPath: path) {
-                    try? fh.seekToEnd()
+                    _ = try? fh.seekToEnd()
                     try? fh.write(contentsOf: Data(line.utf8))
                     try? fh.close()
                 } else {
@@ -5306,7 +5307,7 @@ class TerminalController {
             "return_submitted": returnSubmitted,
             "return_required": delegateResult.returnRequired,
             "request_replayed": delegateResult.requestReplayed,
-            "agent_instance_id": delegateResult.task.assigneeInstanceId ?? NSNull(),
+            "agent_instance_id": delegateResult.task.assigneeInstanceId as Any? ?? NSNull(),
         ])
     }
 
@@ -6127,7 +6128,7 @@ class TerminalController {
             "header": headerPreview
         ])
 
-        return v2Ok(id: id, result: ["reported": wrote, "team_name": teamName, "agent_name": agentName, "task_id": taskId ?? NSNull()])
+        return v2Ok(id: id, result: ["reported": wrote, "team_name": teamName, "agent_name": agentName, "task_id": taskId as Any? ?? NSNull()])
     }
 
     private func teamDataResultStatus(params: [String: Any], id: Any?, store: TeamDataStore) -> String {

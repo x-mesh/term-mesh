@@ -478,7 +478,7 @@ final class BrewSelfUpdater {
             let elapsed = -checkStart.timeIntervalSinceNow
             let minDuration = UpdateTiming.minimumCheckDisplayDuration
             if elapsed < minDuration {
-                Thread.sleep(forTimeInterval: minDuration - elapsed)
+                try? await Task.sleep(nanoseconds: UInt64((minDuration - elapsed) * 1_000_000_000))
             }
             await self?.applyOutdatedResult(result)
         }

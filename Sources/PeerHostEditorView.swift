@@ -961,7 +961,7 @@ struct PeerHostEditorView: View {
         }
     }
 
-    static func relayDiscoveredValue(_ details: PeerRelayTestDetails) -> String {
+    nonisolated static func relayDiscoveredValue(_ details: PeerRelayTestDetails) -> String {
         guard let socket = details.discoveredSocket else {
             return "No default socket found"
         }
@@ -972,7 +972,7 @@ struct PeerHostEditorView: View {
         }
     }
 
-    static func relayRouteSummary(_ details: PeerRelayTestDetails) -> String {
+    nonisolated static func relayRouteSummary(_ details: PeerRelayTestDetails) -> String {
         guard details.connectedVerified else {
             return "Peer handshake failed at the attempted socket"
         }
@@ -1043,7 +1043,7 @@ struct PeerHostEditorView: View {
         case daemonHost
     }
 
-    static func relayEndpointRole(
+    nonisolated static func relayEndpointRole(
         _ details: PeerRelayTestDetails,
         hostKind: PeerHostKind?
     ) -> RelayEndpointRole? {
@@ -1078,7 +1078,7 @@ struct PeerHostEditorView: View {
         }
     }
 
-    static func relayRouteWarnings(_ details: PeerRelayTestDetails) -> [String] {
+    nonisolated static func relayRouteWarnings(_ details: PeerRelayTestDetails) -> [String] {
         var warnings: [String] = []
         if let configured = details.configuredSocket, configured != details.connectedSocket {
             warnings.append("Configured socket was not the endpoint that answered")

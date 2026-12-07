@@ -1073,9 +1073,10 @@ final class ReviewBoardCoordinatorService: ObservableObject {
     /// — the app is what watches the peers — so without this the coordinator
     /// runs with an empty host table and can answer no cross-host question.
     private func startHostObservationIfNeeded(
-        store: RemoteHostStore = .shared
+        store: RemoteHostStore? = nil
     ) {
         guard hostObservationCancellable == nil else { return }
+        let store = store ?? .shared
         // Peer state is only half of it: creating a team moves a leader
         // without touching the peer roster at all, and that is exactly the
         // fact the coordinator exists to record.
@@ -1131,7 +1132,8 @@ final class ReviewBoardCoordinatorService: ObservableObject {
         outstandingWorkTicker = pump
     }
 
-    func syncHostObservations(store: RemoteHostStore = .shared) {
+    func syncHostObservations(store: RemoteHostStore? = nil) {
+        let store = store ?? .shared
         guard let client else {
 #if DEBUG
             dlog("coordinator.syncHosts skipped: no client")
@@ -1403,7 +1405,7 @@ final class ReviewBoardCoordinatorService: ObservableObject {
             // before, so a cancelled read still published its stale snapshot over
             // the fresh one and then ran placement and auto pilot a second time.
             if Task.isCancelled { return }
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 // A poll that read the same board is the common case — the
                 // work it describes takes minutes, the read repeats every two

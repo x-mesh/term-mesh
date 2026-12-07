@@ -283,7 +283,7 @@ final class AutoPilotMergeIntegrationTests: XCTestCase {
     func testAWorktreeRemovedBeforeTheMergeIsRefusedNotAttempted() async throws {
         let (worktree, _) = try await makeWorkToMerge()
         let developBefore = try await git(["rev-parse", "develop"])
-        try await gitKit(["worktree", "remove", "--force", worktree], in: repository)
+        _ = try await gitKit(["worktree", "remove", "--force", worktree], in: repository)
 
         var invocations = 0
         let runner = ReviewBoardMergeRunner(

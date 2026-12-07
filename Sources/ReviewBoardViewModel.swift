@@ -1244,7 +1244,7 @@ final class ReviewBoardViewModel: ObservableObject {
             } catch {
                 reading = .unavailable(Self.firstLine(of: error.localizedDescription))
             }
-            await self?.publishRemoteOverlapHealthReading(reading, teamName: teamName, expectedUUID: expectedUUID)
+            self?.publishRemoteOverlapHealthReading(reading, teamName: teamName, expectedUUID: expectedUUID)
         }
     }
 

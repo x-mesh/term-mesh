@@ -866,7 +866,7 @@ extension TerminalController {
             }
 
             // Socket commands must be non-interactive: bypass close-confirmation gating.
-            tab.closePanel(targetSurfaceId, force: true)
+            _ = tab.closePanel(targetSurfaceId, force: true)
             result = "OK"
         }
         if !completed { return "ERROR: Main thread busy" }

@@ -3929,9 +3929,10 @@ extension TeamOrchestrator {
     static func withLeaderAttachDeadline(
         teamName: String,
         hostKey: String,
-        timeout: TimeInterval = leaderAttachTimeout,
+        timeout: TimeInterval? = nil,
         _ body: @escaping @MainActor @Sendable (LeaderAttachAttempt) async throws -> Void
     ) async throws {
+        let timeout = timeout ?? leaderAttachTimeout
         let outcome = AttachOutcome()
         let generation = LeaderAttachGenerationGate.shared.begin(teamName: teamName)
         let attempt = LeaderAttachAttempt(generation: generation)
@@ -4459,7 +4460,7 @@ extension TeamOrchestrator {
     /// Every step inside has its own read timeout, but the sweep as a whole had
     /// none, so a dial that never answered left the sheet spinning with no
     /// error and no end — the one outcome a person cannot act on.
-    static let peerShellSweepDeadlineSeconds: Double = 25
+    nonisolated static let peerShellSweepDeadlineSeconds: Double = 25
 
     func closePeerShells(
         host: HostEntry,
@@ -6685,7 +6686,7 @@ extension TeamOrchestrator {
     /// matches whole-line keys — sees no app at all. That reads as "no app
     /// running", which is exactly the case that reports nothing stale, so the
     /// diagnostic would have been silent on every host.
-    static let leaderDaemonDiagnostic =
+    nonisolated static let leaderDaemonDiagnostic =
         "( echo; " + PeerHostDoctor.daemonInstancesProbeBody + " ) 2>/dev/null || true"
 
     /// Say it before the leader starts, not only after something fails.
@@ -9255,7 +9256,7 @@ extension TeamOrchestrator {
                 + "\n\nThis is your standing brief, not a task. "
                 + "Do no work now: reply with exactly "
                 + "\"Agent \(agentName) ready.\" and wait."
-            try? panel.session.send(briefing, from: .leader)
+            _ = try? panel.session.send(briefing, from: .leader)
         }
 
         let member = AgentMember(
@@ -9572,7 +9573,7 @@ extension TeamOrchestrator {
                 + "\n\nThis is your standing brief, not a task. "
                 + "Do no work now: reply with exactly "
                 + "\"Agent \(agent.name) ready.\" and wait."
-            try? panel.session.send(briefing, from: .leader)
+            _ = try? panel.session.send(briefing, from: .leader)
         }
 
         var replacement = agent
@@ -9717,7 +9718,7 @@ extension TeamOrchestrator {
                     + "\n\nThis is your standing brief, not a task. "
                     + "Do no work now: reply with exactly "
                     + "\"Agent \(agentName) ready.\" and wait."
-                try? panel.session.send(briefing, from: .leader)
+                _ = try? panel.session.send(briefing, from: .leader)
             }
         } else {
             panel.start(
@@ -11158,7 +11159,7 @@ extension TeamOrchestrator {
         if case let .peer(leaderHostKey) = team.leaderEndpoint {
             teamLeaseHostKeys.insert(leaderHostKey)
         }
-        for agent in team.agents { agent.hostKey.map { teamLeaseHostKeys.insert($0) } }
+        for agent in team.agents { if let hostKey = agent.hostKey { teamLeaseHostKeys.insert(hostKey) } }
         for hostKey in teamLeaseHostKeys {
             guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
                   let spec = host.teamHostSpec,
@@ -11328,7 +11329,7 @@ extension TeamOrchestrator {
             (socket: String, hostKey: String, surfaceID: Data, isAgent: Bool)
         ] = []
         if case let .peer(hostKey) = team.leaderEndpoint,
-           let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }) {
+           RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }) {
             let panel = workspace?.terminalPanel(for: team.leaderPanelId)
             if let panel, panel.peerPaneSession != nil {
                 TerminalController.shared.sendNamedKeyWithRetry(
@@ -11358,7 +11359,7 @@ extension TeamOrchestrator {
             if agent.remoteSurfaceSpawned,
                let surfaceID = agent.remoteSurfaceID,
                let hostKey = agent.hostKey,
-               let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }) {
+               RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }) {
                 peerSurface = (
                     teamSock(hostKey), hostKey, surfaceID, agent.remoteAgentSurface
                 )
@@ -11380,7 +11381,7 @@ extension TeamOrchestrator {
         var workspaceInspectionFailedHosts = Set<String>()
         for (hostKey, workspaceID) in remoteWorkspaceIDs {
             let label = "workspace \(hostKey):\(workspaceID.base64EncodedString())"
-            guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
+            guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
                   !teamSock(hostKey).isEmpty
             else {
                 continue
@@ -11500,7 +11501,7 @@ extension TeamOrchestrator {
             guard !workspaceInspectionFailedHosts.contains(hostKey) else {
                 continue
             }
-            guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
+            guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
                   !teamSock(hostKey).isEmpty
             else {
                 failures.append("\(label): host not connected")

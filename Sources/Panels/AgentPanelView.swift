@@ -703,7 +703,10 @@ private struct AgentComposer: View, Equatable {
     /// becomes `@MainActor` this conformance would cross that boundary — a
     /// warning today, an error under Swift 6. Everything compared is `Sendable`.
     nonisolated static func == (lhs: AgentComposer, rhs: AgentComposer) -> Bool {
-        lhs.draft == rhs.draft
+        // `draft` is a main-actor binding. Off the main thread, report a change
+        // so SwiftUI redraws instead of reading it from the wrong thread.
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { lhs.draft == rhs.draft }
             && lhs.agentName == rhs.agentName
             && lhs.cli == rhs.cli
             && lhs.accent == rhs.accent

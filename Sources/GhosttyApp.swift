@@ -640,7 +640,7 @@ class GhosttyApp {
     }()
 
     /// Injected notification service (defaults to singleton for backward compatibility).
-    var notifications: any NotificationService = TerminalNotificationStore.shared
+    @MainActor lazy var notifications: any NotificationService = TerminalNotificationStore.shared
 
     private(set) var app: ghostty_app_t?
     private(set) var config: ghostty_config_t?
@@ -767,7 +767,7 @@ class GhosttyApp {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let line = "[\(timestamp)] \(message)\n"
         if let handle = FileHandle(forWritingAtPath: initLogPath) {
-            try? handle.seekToEnd()
+            _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
@@ -2249,7 +2249,7 @@ class GhosttyApp {
             }
             if let handle = try? FileHandle(forWritingTo: backgroundLogURL) {
                 defer { try? handle.close() }
-                try? handle.seekToEnd()
+                _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: data)
             }
         }

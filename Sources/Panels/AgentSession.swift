@@ -1667,7 +1667,8 @@ final class AgentSession {
     /// adjacent deltas, flush at `maxPendingBatchBytes`, immediately on a
     /// barrier, otherwise at `batchInterval`. Confined to the owner's
     /// serial stream `queue`; it is intentionally not thread-safe.
-    private final class AgentLineBatcher {
+    // @unchecked: every access runs on `queue`, the owner's serial stream queue.
+    private final class AgentLineBatcher: @unchecked Sendable {
         /// The owner's serial stream queue — used only to schedule the
         /// deferred flush, so the timer serializes with every other event
         /// on that stream.
@@ -1850,7 +1851,7 @@ final class AgentSession {
     /// call per NDJSON line, newline included. The peer plumbing points this
     /// at `PeerRelaySession.sendRemoteKeys`, which carries the line to the
     /// peer as `Input.keys` bytes.
-    @ObservationIgnored private var remoteSink: ((Data) async throws -> Void)?
+    @ObservationIgnored private var remoteSink: (@Sendable (Data) async throws -> Void)?
     /// Remote sends leave in the order they were written: each awaits the one
     /// before it. The generation stamp keeps a send scheduled before a stop
     /// from landing on a later session's transport.
@@ -1907,7 +1908,7 @@ final class AgentSession {
     /// queue nothing will drain. Long enough that a normal exit is never cut
     /// short (EOF arrives with the exit, not seconds after it), short enough
     /// that nobody is left watching a pane that has already finished.
-    static let drainGrace: TimeInterval = 2
+    nonisolated static let drainGrace: TimeInterval = 2
 
     /// Tool calls waiting for their result, keyed by the id the events use.
     @ObservationIgnored private var openTools: [String: Int] = [:]
@@ -2610,15 +2611,16 @@ final class AgentSession {
             abandonCarriedCorrelation(reason: lossReason)
             return
         }
-        let deadline = replayDeadline
+        // Identity only: a deadline that was replaced has been released.
+        let deadlineRef = WeakRef(replayDeadline)
         let flush = remoteApplyFlush(streams)
-        streams.queue.async {
+        streams.queue.async { [weak self] in
             guard !streams.closed else { return }
             streams.historyBytesRemaining = nil
             streams.batcher.flushPending(flush)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.remoteStreamsBox.current() === streams,
-                      let deadline, self.replayDeadline === deadline else { return }
+                      let deadline = deadlineRef.value, self.replayDeadline === deadline else { return }
                 self.abandonCarriedCorrelation(reason: lossReason)
             }
         }
@@ -3496,7 +3498,7 @@ final class AgentSession {
     nonisolated func consume(_ data: Data) {
         guard let streams = remoteStreamsBox.current() else { return }
         let flush = remoteApplyFlush(streams)
-        streams.queue.async {
+        streams.queue.async { [weak self] in
             guard !streams.closed else { return }
             func feed(_ bytes: Data) {
                 let parsed = streams.decoder.consumeTracked(bytes).map { output, end -> AgentParsedLine in
@@ -3948,7 +3950,7 @@ final class AgentSession {
     private func deliverNextQueuedInstruction() {
         guard isRunning, process?.isRunning == true || remoteSink != nil, !queued.isEmpty else { return }
         let next = queued.removeFirst()
-        try? write(next.text, from: .leader, taskId: next.taskId)
+        _ = try? write(next.text, from: .leader, taskId: next.taskId)
     }
 
     /// Return only the failed turn detail that the transcript has not already
@@ -4679,7 +4681,7 @@ final class AgentLiveInput: @unchecked Sendable {
     init(_ session: AgentSession) { self.session = session }
 
     func consume(_ data: Data) {
-        queue.async {
+        queue.async { [self] in
             for output in self.decoder.consume(data) {
                 guard case .line(let line) = output,
                       let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]

@@ -234,7 +234,7 @@ struct TermMeshApp: App {
                 TeamOrchestrator.shared.detectRestorableFleets()
             }
         }
-        .onChange(of: socketControlMode) { _ in
+        .onChange(of: socketControlMode) { _, _ in
             updateSocketController()
         }
     }

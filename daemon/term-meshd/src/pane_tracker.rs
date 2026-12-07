@@ -432,6 +432,7 @@ fn app_priority(app: &str) -> u8 {
 
 // SECURITY: process environments contain API keys and tokens. Extract only
 // TERMMESH_PANEL_ID; never stringify, log, or persist the full environment.
+#[cfg(any(test, not(target_os = "macos")))]
 fn panel_id_from_environment(environment: &[OsString]) -> Option<String> {
     environment.iter().find_map(|entry| {
         entry

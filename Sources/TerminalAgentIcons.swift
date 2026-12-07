@@ -84,7 +84,7 @@ final class TerminalAgentIconMonitor {
     /// The daemon uses the same cadence. Keeping both at 250 ms bounds a
     /// foreground-app transition to roughly half a second without an event
     /// protocol or a versioned wire change.
-    static let interval: TimeInterval = 0.25
+    nonisolated static let interval: TimeInterval = 0.25
 
     private var timer: Timer?
     private var pollInFlight = false

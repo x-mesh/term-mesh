@@ -1448,7 +1448,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
 
         let validAttachment: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self,
                       attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
                       let current = self.portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
@@ -1643,7 +1643,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         guard listenerVerified else { return refusal(.staleEndpoint) }
 
         let validAttachment: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self,
                       !self.portShareStopping,
                       UserDefaults.standard.bool(forKey: "peerFederationTailnetPortSharing"),
@@ -2240,7 +2240,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 message: "surface_id must be a UUID"
             ))
         }
-        guard let json = await AgentBackgroundHostAnswer.answer(panelID: surface) else {
+        guard let json = AgentBackgroundHostAnswer.answer(panelID: surface) else {
             return .failure(PeerTeamCallFailure(
                 code: PeerTeamCall.ErrorCode.hostError, message: "the background jobs were not serializable"
             ))
@@ -5185,7 +5185,7 @@ private extension PeerPortScope {
     }
 }
 
-private final class WeakRef<T: AnyObject>: @unchecked Sendable {
+final class WeakRef<T: AnyObject>: @unchecked Sendable {
     weak var value: T?
-    init(_ value: T) { self.value = value }
+    init(_ value: T? = nil) { self.value = value }
 }

@@ -235,7 +235,7 @@ extension TerminalController {
                 paneFrames[pane.paneId] = pane.frame
             }
 
-            func isHiddenOrAncestorHidden(_ view: NSView) -> Bool {
+            @MainActor func isHiddenOrAncestorHidden(_ view: NSView) -> Bool {
                 if view.isHidden { return true }
                 var current = view.superview
                 while let v = current {
@@ -245,7 +245,7 @@ extension TerminalController {
                 return false
             }
 
-            func windowFrame(for view: NSView) -> CGRect? {
+            @MainActor func windowFrame(for view: NSView) -> CGRect? {
                 guard view.window != nil else { return nil }
                 // Prefer the view's frame as laid out by its superview. Some AppKit views
                 // (notably scroll views) can temporarily report stale bounds during reparenting.
@@ -255,7 +255,7 @@ extension TerminalController {
                 return view.convert(view.bounds, to: nil)
             }
 
-            func splitViewInfos(for view: NSView) -> [LayoutDebugSplitView] {
+            @MainActor func splitViewInfos(for view: NSView) -> [LayoutDebugSplitView] {
                 var infos: [LayoutDebugSplitView] = []
                 var current: NSView? = view
                 var depth = 0

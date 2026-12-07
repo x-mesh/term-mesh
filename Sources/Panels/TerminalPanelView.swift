@@ -41,7 +41,7 @@ struct TerminalPanelView: View {
             panel.peerPaneSession?.relaySession.setResizeAuthorityEligible(isFocused)
             panel.startPeerRelayIfNeeded()
         }
-        .onChange(of: isFocused) { focused in
+        .onChange(of: isFocused) { _, focused in
             panel.peerPaneSession?.relaySession.setResizeAuthorityEligible(focused)
         }
     }

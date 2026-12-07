@@ -76,104 +76,126 @@ impl QueryFilter {
         let mut responses = Vec::new();
         let mut mode_events = Vec::new();
 
-        for &b in input {
-            match self.state {
-                State::Ground => {
-                    if b == 0x1B {
-                        self.pending.clear();
-                        self.pending.push(b);
-                        self.state = State::Escape;
-                    } else {
-                        out.push(b);
-                    }
-                }
-                State::Escape => {
+        let mut rest = input;
+        while let Some((&b, tail)) = rest.split_first() {
+            if matches!(self.state, State::Ground) && b != 0x1B {
+                // Ground passes every byte but ESC through unchanged, so copy
+                // the run before the next ESC in one step. This runs on every
+                // byte of PTY output a host serves.
+                let run = rest.iter().position(|&b| b == 0x1B).unwrap_or(rest.len());
+                out.extend_from_slice(&rest[..run]);
+                rest = &rest[run..];
+                continue;
+            }
+            self.step(b, &mut out, &mut responses, &mut mode_events);
+            rest = tail;
+        }
+
+        (out, responses, mode_events)
+    }
+
+    /// Advance the state machine by one byte.
+    fn step(
+        &mut self,
+        b: u8,
+        out: &mut Vec<u8>,
+        responses: &mut Vec<u8>,
+        mode_events: &mut Vec<ModeEvent>,
+    ) {
+        match self.state {
+            State::Ground => {
+                if b == 0x1B {
+                    self.pending.clear();
                     self.pending.push(b);
-                    match b {
-                        b'[' => self.state = State::Csi,
-                        b']' => self.state = State::Osc,
-                        _ => {
-                            // ESC followed by something we don't model
-                            // (keypad mode, charset select, etc.). Pass
-                            // it through unchanged.
-                            out.extend_from_slice(&self.pending);
-                            self.pending.clear();
-                            self.state = State::Ground;
-                        }
-                    }
+                    self.state = State::Escape;
+                } else {
+                    out.push(b);
                 }
-                State::Csi => {
-                    self.pending.push(b);
-                    if (0x40..=0x7E).contains(&b) {
-                        if let Some(reply) = csi_query_reply(&self.pending) {
-                            responses.extend_from_slice(reply);
-                        } else {
-                            out.extend_from_slice(&self.pending);
-                            // DECSET/DECRST are never intercepted above
-                            // (csi_query_reply only matches 'c'/'n'), so
-                            // this is the one place a fully-reassembled
-                            // mode toggle can be recognised — never on
-                            // the overflow-flush path below, which is
-                            // not a complete sequence.
-                            parse_mode_events(&self.pending, &mut mode_events);
-                        }
-                        self.pending.clear();
-                        self.state = State::Ground;
-                    } else if !(0x20..=0x3F).contains(&b) || self.pending.len() > MAX_PENDING {
-                        // Invalid byte inside CSI parameter region, or
-                        // sequence is suspiciously long. Flush so we
-                        // don't silently swallow content.
+            }
+            State::Escape => {
+                self.pending.push(b);
+                match b {
+                    b'[' => self.state = State::Csi,
+                    b']' => self.state = State::Osc,
+                    _ => {
+                        // ESC followed by something we don't model
+                        // (keypad mode, charset select, etc.). Pass
+                        // it through unchanged.
                         out.extend_from_slice(&self.pending);
-                        self.pending.clear();
-                        self.state = State::Ground;
-                    }
-                }
-                State::Osc => {
-                    if b == 0x07 {
-                        if let Some(reply) = osc_query_reply(&self.pending) {
-                            responses.extend_from_slice(&reply);
-                        } else {
-                            out.extend_from_slice(&self.pending);
-                            out.push(0x07);
-                        }
-                        self.pending.clear();
-                        self.state = State::Ground;
-                    } else if b == 0x1B {
-                        self.state = State::OscEsc;
-                    } else {
-                        self.pending.push(b);
-                        if self.pending.len() > MAX_PENDING {
-                            out.extend_from_slice(&self.pending);
-                            self.pending.clear();
-                            self.state = State::Ground;
-                        }
-                    }
-                }
-                State::OscEsc => {
-                    if b == b'\\' {
-                        if let Some(reply) = osc_query_reply(&self.pending) {
-                            responses.extend_from_slice(&reply);
-                        } else {
-                            out.extend_from_slice(&self.pending);
-                            out.extend_from_slice(b"\x1B\\");
-                        }
-                        self.pending.clear();
-                        self.state = State::Ground;
-                    } else {
-                        // ESC inside OSC was not a String Terminator.
-                        // Flush what we have and let the next iteration
-                        // re-evaluate `b` (don't try to recover further).
-                        out.extend_from_slice(&self.pending);
-                        out.push(0x1B);
-                        out.push(b);
                         self.pending.clear();
                         self.state = State::Ground;
                     }
                 }
             }
+            State::Csi => {
+                self.pending.push(b);
+                if (0x40..=0x7E).contains(&b) {
+                    if let Some(reply) = csi_query_reply(&self.pending) {
+                        responses.extend_from_slice(reply);
+                    } else {
+                        out.extend_from_slice(&self.pending);
+                        // DECSET/DECRST are never intercepted above
+                        // (csi_query_reply only matches 'c'/'n'), so
+                        // this is the one place a fully-reassembled
+                        // mode toggle can be recognised — never on
+                        // the overflow-flush path below, which is
+                        // not a complete sequence.
+                        parse_mode_events(&self.pending, mode_events);
+                    }
+                    self.pending.clear();
+                    self.state = State::Ground;
+                } else if !(0x20..=0x3F).contains(&b) || self.pending.len() > MAX_PENDING {
+                    // Invalid byte inside CSI parameter region, or
+                    // sequence is suspiciously long. Flush so we
+                    // don't silently swallow content.
+                    out.extend_from_slice(&self.pending);
+                    self.pending.clear();
+                    self.state = State::Ground;
+                }
+            }
+            State::Osc => {
+                if b == 0x07 {
+                    if let Some(reply) = osc_query_reply(&self.pending) {
+                        responses.extend_from_slice(&reply);
+                    } else {
+                        out.extend_from_slice(&self.pending);
+                        out.push(0x07);
+                    }
+                    self.pending.clear();
+                    self.state = State::Ground;
+                } else if b == 0x1B {
+                    self.state = State::OscEsc;
+                } else {
+                    self.pending.push(b);
+                    if self.pending.len() > MAX_PENDING {
+                        out.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                        self.state = State::Ground;
+                    }
+                }
+            }
+            State::OscEsc => {
+                if b == b'\\' {
+                    if let Some(reply) = osc_query_reply(&self.pending) {
+                        responses.extend_from_slice(&reply);
+                    } else {
+                        out.extend_from_slice(&self.pending);
+                        out.extend_from_slice(b"\x1B\\");
+                    }
+                    self.pending.clear();
+                    self.state = State::Ground;
+                } else {
+                    // ESC inside OSC was not a String Terminator.
+                    // Flush what we have and let the next iteration
+                    // re-evaluate `b` (don't try to recover further).
+                    out.extend_from_slice(&self.pending);
+                    out.push(0x1B);
+                    out.push(b);
+                    self.pending.clear();
+                    self.state = State::Ground;
+                }
+            }
         }
-
-        (out, responses, mode_events)
     }
 }
 
@@ -489,5 +511,93 @@ mod tests {
         assert_eq!(o2, b"\x1B[?1006h", "reassembled bytes still pass through");
         assert!(r2.is_empty());
         assert_eq!(e2, vec![ModeEvent::Set(1006)]);
+    }
+
+    /// The old byte-at-a-time walk, kept as the reference the fast path in
+    /// `process` must match.
+    fn process_bytewise(
+        filter: &mut QueryFilter,
+        input: &[u8],
+    ) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
+        let (mut out, mut responses, mut events) = (Vec::new(), Vec::new(), Vec::new());
+        for &b in input {
+            filter.step(b, &mut out, &mut responses, &mut events);
+        }
+        (out, responses, events)
+    }
+
+    #[test]
+    fn fast_path_matches_the_byte_at_a_time_walk_across_read_splits() {
+        let pieces: &[&[u8]] = &[
+            b"plain ascii text ",
+            b"\r\n",
+            "한글 출력 ".as_bytes(),
+            b"\x1B[31m",
+            b"\x1B[0m",
+            b"\x1B[2A",
+            b"\x1B[6n",
+            b"\x1B[c",
+            b"\x1B[>c",
+            b"\x1B[5n",
+            b"\x1B[?1000h",
+            b"\x1B[?1002;1006h",
+            b"\x1B[?1000l",
+            b"\x1B]11;?\x07",
+            b"\x1B]10;?\x1B\\",
+            b"\x1B]0;window title\x07",
+            b"\x1B]2;title\x1B\\",
+            b"\x1B]8;;https://example.com\x1B\\",
+            b"\x1B=",
+            b"\x1B(B",
+            b"\x1B[12\x01x",
+            b"\x1B]unterminated\x1Bz",
+            b"\x1B",
+            b"\x07",
+        ];
+        let long_osc: Vec<u8> = [b"\x1B]0;".as_slice(), &[b'x'; 300], b"\x07"].concat();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..300 {
+            let mut stream = Vec::new();
+            for _ in 0..(next() % 60) {
+                match next() % 40 {
+                    0 => stream.extend_from_slice(&long_osc),
+                    n => stream.extend_from_slice(pieces[(n as usize) % pieces.len()]),
+                }
+            }
+            let (mut fast, mut reference) = (QueryFilter::default(), QueryFilter::default());
+            let (mut fast_all, mut ref_all) = (
+                (Vec::new(), Vec::new(), Vec::new()),
+                (Vec::new(), Vec::new(), Vec::new()),
+            );
+            let mut rest = stream.as_slice();
+            while !rest.is_empty() {
+                let cut = 1 + (next() as usize) % rest.len().min(17);
+                let (chunk, tail) = rest.split_at(cut);
+                let (o, r, e) = fast.process(chunk);
+                fast_all.0.extend(o);
+                fast_all.1.extend(r);
+                fast_all.2.extend(e);
+                let (o, r, e) = process_bytewise(&mut reference, chunk);
+                ref_all.0.extend(o);
+                ref_all.1.extend(r);
+                ref_all.2.extend(e);
+                assert_eq!(
+                    fast_all, ref_all,
+                    "diverged after a read split in {stream:?}"
+                );
+                assert_eq!(
+                    format!("{fast:?}"),
+                    format!("{reference:?}"),
+                    "filter state diverged after a read split in {stream:?}"
+                );
+                rest = tail;
+            }
+        }
     }
 }

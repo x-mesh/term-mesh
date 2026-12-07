@@ -724,10 +724,11 @@ final class WorktreeTableDataSource: NSObject, NSTableViewDataSource, NSTableVie
         confirm.presentAsSheet { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             guard let self else { return }
+            let daemon = self.daemon
             Task.detached(priority: .userInitiated) { [weak self] in
                 // Use force remove since user explicitly confirmed (even if dirty)
-                let success = self?.daemon.removeWorktree(repoPath: repoPath, name: name, force: true) ?? false
-                await MainActor.run {
+                let success = daemon.removeWorktree(repoPath: repoPath, name: name, force: true)
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     if success {
                         if let idx = self.worktrees.firstIndex(where: { $0.name == name }) {
@@ -750,9 +751,10 @@ final class WorktreeTableDataSource: NSObject, NSTableViewDataSource, NSTableVie
 
     @objc func cleanupStale(_ sender: Any?) {
         let repoPath = self.repoPath
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = self.daemon.cleanupStaleWorktrees(repoPath: repoPath)
-            let remaining = self.daemon.listWorktrees(repoPath: repoPath)
+        let daemon = self.daemon
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = daemon.cleanupStaleWorktrees(repoPath: repoPath)
+            let remaining = daemon.listWorktrees(repoPath: repoPath)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.worktrees = remaining

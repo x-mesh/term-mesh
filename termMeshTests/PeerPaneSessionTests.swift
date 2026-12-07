@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import os
 import AppKit
 import PeerProto
 import Bonsplit
@@ -3421,12 +3422,12 @@ final class PeerPaneSessionTests: XCTestCase {
         let reset = try XCTUnwrap(store.snapshot(projectID: projectID))
         XCTAssertEqual(reset.surfaceIDs, Set(surfaces))
         XCTAssertEqual(reset.focusedSurfaceID, surfaces[3])
-        guard case .split(let root) = reset.root,
-              case .pane = root.first,
-              case .split(let agentColumns) = root.second
+        guard case let .split(rootOrientation, _, rootFirst, rootSecond) = reset.root,
+              case .pane = rootFirst,
+              case let .split(agentOrientation, _, _, _) = rootSecond
         else { return XCTFail("expected canonical leader | agent-grid topology") }
-        XCTAssertEqual(root.orientation, .horizontal)
-        XCTAssertEqual(agentColumns.orientation, .horizontal)
+        XCTAssertEqual(rootOrientation, .horizontal)
+        XCTAssertEqual(agentOrientation, .horizontal)
     }
 
     @MainActor
@@ -6715,7 +6716,7 @@ final class PeerShellSweepTests: XCTestCase {
         var closeSent = false
         var confirmationRead = false
         do {
-            try await TeamOrchestrator.closePeerShellConfirmed(
+            _ = try await TeamOrchestrator.closePeerShellConfirmed(
                 surfaceID: Data(repeating: 0x44, count: 16),
                 force: true,
                 terminate: { .failed },
@@ -8131,54 +8132,50 @@ final class RelayFrameByteBudgetTests: XCTestCase {
     func testWriterCompletionReportsSuccessOnlyAfterTheFrameWrites() async throws {
         let wrote = expectation(description: "frame written")
         let completion = expectation(description: "completion")
-        let lock = NSLock()
-        var outcome: Bool?
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let writer = RelayFrameWriter(
             writeFrame: { _, _ in wrote.fulfill() },
             onFailure: { _ in }
         )
 
         try await writer.enqueue(type: 0x01, payload: Data([1])) { success in
-            lock.lock(); outcome = success; lock.unlock()
+            outcome.withLock { $0 = success }
             completion.fulfill()
         }
         await fulfillment(of: [wrote, completion], timeout: 1)
-        lock.lock(); defer { lock.unlock() }
-        XCTAssertEqual(outcome, true)
+        XCTAssertEqual(outcome.withLock { $0 }, true)
     }
 
     func testWriterCompletionReportsCancelledWhenStoppedBeforeAdmission() async {
         let completion = expectation(description: "cancelled completion")
-        let lock = NSLock()
-        var outcome: Bool?
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let writer = RelayFrameWriter(writeFrame: { _, _ in }, onFailure: { _ in })
         writer.stop()
 
         do {
             try await writer.enqueue(type: 0x01, payload: Data([1])) { success in
-                lock.lock(); outcome = success; lock.unlock()
+                outcome.withLock { $0 = success }
                 completion.fulfill()
             }
             XCTFail("stopped writer accepted a frame")
         } catch {
         }
         await fulfillment(of: [completion], timeout: 1)
-        lock.lock(); defer { lock.unlock() }
-        XCTAssertEqual(outcome, false)
+        XCTAssertEqual(outcome.withLock { $0 }, false)
     }
 
     func testWriterCompletionRecordsOutputLatencyForWriteAndFailure() async throws {
         let stats = RelayOutputLatencyStats()
         let wrote = expectation(description: "successful write completion")
         let failed = expectation(description: "failed write completion")
-        let lock = NSLock()
-        var writeCount = 0
+        let writeCount = OSAllocatedUnfairLock(initialState: 0)
         let writer = RelayFrameWriter(
             writeFrame: { _, _ in
-                lock.lock()
-                defer { lock.unlock() }
-                writeCount += 1
-                if writeCount == 2 { throw RelayError.ioError("fixture write failure") }
+                let count = writeCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if count == 2 { throw RelayError.ioError("fixture write failure") }
             },
             onFailure: { _ in }
         )
@@ -10686,7 +10683,7 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
                 PeerCapability.surfaceTerminateV1,
             ]
         )
-        let hostTask = try host.start()
+        _ = try host.start()
         defer { host.stop() }
 
         let hostSpec = PeerPaneHostSpec.direct(sockPath: socketPath)
@@ -13093,7 +13090,7 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
                 // A closed connection is how every one of these ends; the
                 // conversation itself is what the tests assert on.
                 try? serve(client: client)
-                lock.lock(); let closed = onConnectionClosed; lock.unlock()
+                let closed = lock.withLock { onConnectionClosed }
                 closed?()
             }
         }
@@ -13682,6 +13679,52 @@ final class RelayColorResetPlacementTests: XCTestCase {
         XCTAssertNil(placement.afterWriting(Data("\u{1b}[12".utf8)))
         XCTAssertNil(placement.request())
         XCTAssertEqual(placement.afterWriting(Data([0x18])), reset)
+    }
+
+    func testFastPathMatchesTheByteAtATimeWalkAcrossFrameSplits() {
+        var rng = SplitMix64(seed: 0x7E57_C010_0B5E_ED01)
+        let pieces: [[UInt8]] = [
+            Array("plain ascii text ".utf8), [0x0A, 0x0D, 0x09, 0x18, 0x1A, 0x07],
+            Array("\u{1b}[38;5;208m".utf8), Array("\u{1b}]0;title\u{7}".utf8),
+            Array("\u{1b}]8;;x\u{1b}\\".utf8), Array("\u{1b}P1$r0m\u{1b}\\".utf8),
+            Array("\u{1b}_Gpayload".utf8) + [0x9C], Array("한글 é".utf8),
+            [0x1B, 0x9B, 0x33, 0x6D], [0x9D, 0x30, 0x3B, 0x07], [0xED, 0x95], [0x9C, 0x80, 0xFF],
+            [0x1B], [0x1B, 0x28, 0x42],
+        ]
+        for _ in 0..<200 {
+            var stream: [UInt8] = []
+            for _ in 0..<40 { stream += pieces[Int(rng.next() % UInt64(pieces.count))] }
+
+            var byByte = RelayColorResetPlacement()
+            var expected: [Bool] = []
+            for byte in stream {
+                byByte.referenceAdvance(over: Data([byte]))
+                var probe = byByte
+                expected.append(probe.request() != nil)
+            }
+
+            var chunked = RelayColorResetPlacement()
+            var offset = 0
+            while offset < stream.count {
+                let end = min(stream.count, offset + 1 + Int(rng.next() % 64))
+                _ = chunked.afterWriting(Data(stream[offset..<end]))
+                var probe = chunked
+                XCTAssertEqual(probe.request() != nil, expected[end - 1], "after \(end) of \(stream)")
+                offset = end
+            }
+        }
+    }
+
+    private struct SplitMix64 {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
     }
 
     func testOneRequestWritesOneReset() {

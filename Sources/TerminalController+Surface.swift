@@ -50,7 +50,7 @@ extension TerminalController {
             let panels = self.orderedPanels(in: ws)
             let surfaces: [[String: Any]] = panels.enumerated().map { index, panel in
                 let paneUUID = paneByPanelId[panel.id]
-                var item: [String: Any] = [
+                let item: [String: Any] = [
                     "id": panel.id.uuidString,
                     "ref": self.v2Ref(kind: .surface, uuid: panel.id),
                     "index": index,
@@ -313,11 +313,11 @@ extension TerminalController {
                 let tabsInPane = ws.bonsplitController.tabs(inPane: paneId)
                 for tab in tabsInPane {
                     if let pid = ws.panelIdFromSurfaceId(tab.id) {
-                        ws.closePanel(pid, force: true)
+                        _ = ws.closePanel(pid, force: true)
                     }
                 }
             } else {
-                ws.closePanel(surfaceId, force: true)
+                _ = ws.closePanel(surfaceId, force: true)
             }
             result = .ok(["workspace_id": ws.id.uuidString, "workspace_ref": self.v2Ref(kind: .workspace, uuid: ws.id), "surface_id": surfaceId.uuidString, "surface_ref": self.v2Ref(kind: .surface, uuid: surfaceId), "window_id": self.v2OrNull(self.v2ResolveWindowId(tabManager: tabManager)?.uuidString), "window_ref": self.v2Ref(kind: .window, uuid: self.v2ResolveWindowId(tabManager: tabManager))])
         }

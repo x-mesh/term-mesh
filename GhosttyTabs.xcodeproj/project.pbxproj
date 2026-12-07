@@ -14,6 +14,11 @@
 			A5001002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001012 /* ContentView.swift */; };
 			CVB00001 /* WindowGlassEffect.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00001 /* WindowGlassEffect.swift */; };
 			CVB00002 /* CommandPaletteSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00002 /* CommandPaletteSearch.swift */; };
+			CPSWB0001 /* CommandPaletteSwitcherModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CPSWF0001 /* CommandPaletteSwitcherModel.swift */; };
+			CPSWB0002 /* CommandPaletteSwitcherViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CPSWF0002 /* CommandPaletteSwitcherViews.swift */; };
+			CPSWB0004 /* CommandPaletteTerminalPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = CPSWF0004 /* CommandPaletteTerminalPreview.swift */; };
+			CPSWB0005 /* CommandPaletteTerminalScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = CPSWF0005 /* CommandPaletteTerminalScreen.swift */; };
+			CPSWB0003 /* CommandPaletteSwitcherModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CPSWF0003 /* CommandPaletteSwitcherModelTests.swift */; };
 			CVB00003 /* CommandPaletteOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00003 /* CommandPaletteOverlay.swift */; };
 			CVB00004 /* FileDropOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00004 /* FileDropOverlay.swift */; };
 			CVB00005 /* SidebarDragDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00005 /* SidebarDragDrop.swift */; };
@@ -487,6 +492,11 @@
 		5A57E1F90000000000000008 /* PasteShelfOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PasteShelfOverlay.swift; sourceTree = "<group>"; };
 			CVS00001 /* WindowGlassEffect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowGlassEffect.swift; sourceTree = "<group>"; };
 			CVS00002 /* CommandPaletteSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteSearch.swift; sourceTree = "<group>"; };
+			CPSWF0001 /* CommandPaletteSwitcherModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteSwitcherModel.swift; sourceTree = "<group>"; };
+			CPSWF0002 /* CommandPaletteSwitcherViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteSwitcherViews.swift; sourceTree = "<group>"; };
+			CPSWF0004 /* CommandPaletteTerminalPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteTerminalPreview.swift; sourceTree = "<group>"; };
+			CPSWF0005 /* CommandPaletteTerminalScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteTerminalScreen.swift; sourceTree = "<group>"; };
+			CPSWF0003 /* CommandPaletteSwitcherModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteSwitcherModelTests.swift; sourceTree = "<group>"; };
 			CVS00003 /* CommandPaletteOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteOverlay.swift; sourceTree = "<group>"; };
 			CVS00004 /* FileDropOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDropOverlay.swift; sourceTree = "<group>"; };
 			CVS00005 /* SidebarDragDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarDragDrop.swift; sourceTree = "<group>"; };
@@ -1026,6 +1036,10 @@
 					A5001012 /* ContentView.swift */,
 					CVS00001 /* WindowGlassEffect.swift */,
 					CVS00002 /* CommandPaletteSearch.swift */,
+					CPSWF0001 /* CommandPaletteSwitcherModel.swift */,
+					CPSWF0002 /* CommandPaletteSwitcherViews.swift */,
+					CPSWF0004 /* CommandPaletteTerminalPreview.swift */,
+					CPSWF0005 /* CommandPaletteTerminalScreen.swift */,
 					CVS00003 /* CommandPaletteOverlay.swift */,
 					CVS00004 /* FileDropOverlay.swift */,
 					CVS00005 /* SidebarDragDrop.swift */,
@@ -1328,6 +1342,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 			children = (
 				F1000001A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift */,
 				F1000A03A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift */,
+				CPSWF0003 /* CommandPaletteSwitcherModelTests.swift */,
 				F2000001A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift */,
 				F2000001C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift */,
 				D2A100000000000000000002 /* MainWindowSheetCoordinatorTests.swift */,
@@ -1611,6 +1626,10 @@ A1760000000000000000000C /* ReviewBoardMergeRunnerTests.swift */,
 					A5001002 /* ContentView.swift in Sources */,
 					CVB00001 /* WindowGlassEffect.swift in Sources */,
 					CVB00002 /* CommandPaletteSearch.swift in Sources */,
+					CPSWB0001 /* CommandPaletteSwitcherModel.swift in Sources */,
+					CPSWB0002 /* CommandPaletteSwitcherViews.swift in Sources */,
+					CPSWB0004 /* CommandPaletteTerminalPreview.swift in Sources */,
+					CPSWB0005 /* CommandPaletteTerminalScreen.swift in Sources */,
 					CVB00003 /* CommandPaletteOverlay.swift in Sources */,
 					CVB00004 /* FileDropOverlay.swift in Sources */,
 					CVB00005 /* SidebarDragDrop.swift in Sources */,
@@ -1886,6 +1905,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 			files = (
 				F1000000A1B2C3D4E5F60718 /* TermMeshWebViewKeyEquivalentTests.swift in Sources */,
 				F1000A02A1B2C3D4E5F60718 /* CommandPaletteKeyAbsorptionTests.swift in Sources */,
+				CPSWB0003 /* CommandPaletteSwitcherModelTests.swift in Sources */,
 				F2000000A1B2C3D4E5F60718 /* UpdatePillReleaseVisibilityTests.swift in Sources */,
 				F2000000C1A0D3E5F6071801 /* ClaudeCommandInstallerTests.swift in Sources */,
 				D2A100000000000000000001 /* MainWindowSheetCoordinatorTests.swift in Sources */,

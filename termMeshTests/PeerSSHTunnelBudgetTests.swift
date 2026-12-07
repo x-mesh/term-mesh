@@ -1,4 +1,5 @@
 import XCTest
+import os
 
 #if canImport(term_mesh_DEV)
 @testable import term_mesh_DEV
@@ -97,24 +98,23 @@ final class PeerSSHTunnelBudgetTests: XCTestCase {
     func test_shutdownCoordinatorReturnsBeforeBlockedReapAndReusesOneTerminalTask() async {
         let started = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var reaps = 0
-        var unlinks = 0
-        var terminalStates: [PeerSSHTunnelState] = []
+        let counts = OSAllocatedUnfairLock(
+            initialState: (reaps: 0, unlinks: 0, terminalStates: [PeerSSHTunnelState]())
+        )
         let coordinator = PeerSSHTunnelShutdownCoordinator(
             reap: { _ in
-                lock.lock(); reaps += 1; lock.unlock()
+                counts.withLock { $0.reaps += 1 }
                 started.signal()
                 _ = release.wait(timeout: .now() + 2)
                 return true
             },
-            unlink: { _ in lock.lock(); unlinks += 1; lock.unlock() }
+            unlink: { _ in counts.withLock { $0.unlinks += 1 } }
         )
         let first = coordinator.begin(process: nil, localSockPath: "/tmp/test.sock") { state in
-            lock.lock(); terminalStates.append(state); lock.unlock()
+            counts.withLock { $0.terminalStates.append(state) }
         }
         let second = coordinator.begin(process: nil, localSockPath: "/tmp/test.sock") { state in
-            lock.lock(); terminalStates.append(state); lock.unlock()
+            counts.withLock { $0.terminalStates.append(state) }
         }
         // That begin() did not wait is read off the reap's own state, not off a
         // stopwatch: the assertions below run while reap is still parked on
@@ -123,19 +123,17 @@ final class PeerSSHTunnelBudgetTests: XCTestCase {
         // [.stopped]. A wall-clock bound would claim the same thing but fail on
         // a loaded machine for reasons that have nothing to do with blocking.
         XCTAssertEqual(started.wait(timeout: .now() + 1), .success)
-        lock.lock()
-        XCTAssertEqual(reaps, 1)
-        XCTAssertEqual(unlinks, 0, "socket must remain until reap confirms exit")
-        XCTAssertTrue(terminalStates.isEmpty)
-        lock.unlock()
+        let parked = counts.withLock { $0 }
+        XCTAssertEqual(parked.reaps, 1)
+        XCTAssertEqual(parked.unlinks, 0, "socket must remain until reap confirms exit")
+        XCTAssertTrue(parked.terminalStates.isEmpty)
         release.signal()
         _ = await first.value
         _ = await second.value
-        lock.lock()
-        XCTAssertEqual(reaps, 1)
-        XCTAssertEqual(unlinks, 1)
-        XCTAssertEqual(terminalStates, [.stopped])
-        lock.unlock()
+        let finished = counts.withLock { $0 }
+        XCTAssertEqual(finished.reaps, 1)
+        XCTAssertEqual(finished.unlinks, 1)
+        XCTAssertEqual(finished.terminalStates, [.stopped])
         XCTAssertTrue(coordinator.isTerminal)
     }
 

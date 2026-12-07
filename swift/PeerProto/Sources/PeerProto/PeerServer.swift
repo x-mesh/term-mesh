@@ -2593,7 +2593,7 @@ actor PeerServerSession {
 
     func close() async {
         failPendingLeaderCalls(with: PeerServerError.leaderSessionClosed)
-        if let portControlScope {
+        if portControlScope != nil {
             await invalidatePortControlScope()
             await portControlRegistry.disconnectLane(id)
             self.portControlScope = nil

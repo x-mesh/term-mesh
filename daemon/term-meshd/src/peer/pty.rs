@@ -695,6 +695,7 @@ pub fn resize(master_fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
 /// Used to distinguish a genuine PTY EOF/EIO from a transient startup
 /// glitch: on macOS the master fd can momentarily report EIO during the
 /// brief window between `fork(2)` and `execve(2)` in the child.
+#[cfg(test)]
 pub fn child_has_exited(pid: libc::pid_t) -> bool {
     let mut status = 0i32;
     // Safety: waitpid with WNOHANG is safe on any pid we own; we don't
@@ -706,6 +707,7 @@ pub fn child_has_exited(pid: libc::pid_t) -> bool {
 /// Best-effort graceful shutdown: SIGHUP the child, close the master fd,
 /// and non-blocking reap. Any errors are swallowed; this is cleanup-path
 /// code run from Drop.
+#[cfg(test)]
 pub fn teardown(master_fd: RawFd, pid: libc::pid_t) {
     // Safety: sending SIGHUP to a known PID; closing a fd we own; WNOHANG reap.
     unsafe {
@@ -1096,7 +1098,6 @@ mod tests {
         assert!(failure.child_reaped);
     }
 
-    #[test]
     /// A correctly spawned child holds only its own stdio (0/1/2); anything at
     /// fd 3+ was inherited from the parent, whatever opened it.
     ///

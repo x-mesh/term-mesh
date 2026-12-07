@@ -449,7 +449,24 @@ struct RelayColorResetPlacement {
     /// reset when the host has sent bytes and the payload ends between
     /// sequences and characters.
     mutating func afterWriting(_ payload: Data) -> Data? {
-        for byte in payload { advance(byte) }
+        payload.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var index = 0
+            while index < bytes.count {
+                // Every byte below 0x80 except ESC leaves ground with no
+                // pending UTF-8 unchanged, and plain ASCII is almost all of a
+                // bulk stream; stepping it through advance() per byte cost
+                // the app several times the CPU of a native pane.
+                if state == .ground, utf8Remaining == 0 {
+                    while index < bytes.count, bytes[index] < 0x80, bytes[index] != 0x1B {
+                        index += 1
+                    }
+                    guard index < bytes.count else { break }
+                }
+                advance(bytes[index])
+                index += 1
+            }
+        }
         if !payload.isEmpty { hasOutput = true }
         guard pending, hasOutput, isBoundary else { return nil }
         pending = false
@@ -457,6 +474,14 @@ struct RelayColorResetPlacement {
     }
 
     private var isBoundary: Bool { state == .ground && utf8Remaining == 0 }
+
+    #if DEBUG
+    /// The byte-at-a-time walk the fast path in `afterWriting` must match.
+    mutating func referenceAdvance(over payload: Data) {
+        for byte in payload { advance(byte) }
+        if !payload.isEmpty { hasOutput = true }
+    }
+    #endif
 
     private mutating func advance(_ byte: UInt8) {
         // CAN and SUB abort any sequence.
@@ -908,6 +933,8 @@ actor RelayResizeCoalescer {
     /// redraws, and backs both paths off while one flood keeps re-lagging.
     private var pacing: RelayGapHealPacing
     private var sizeRuleObserver: RelaySizeRuleObserver?
+    private let resizeHold: RelayResizeHold
+    private var resizeHoldObserver: RelayResizeHold.Observer?
 
     init(
         session: PeerSession,
@@ -919,9 +946,11 @@ actor RelayResizeCoalescer {
         healDebounceMs: UInt64 = 400,
         healMaxWaitSeconds: TimeInterval = 2.0,
         generationIsCurrent: @escaping @Sendable (UInt64) -> Bool = { _ in true },
+        resizeHold: RelayResizeHold = .shared,
         onHeal: @escaping @Sendable (String, UInt64) async -> Void
     ) {
         self.session = session
+        self.resizeHold = resizeHold
         self.surfaceID = surfaceID
         self.delayNs = delayMs * 1_000_000
         self.authorityEligible = authorityEligible
@@ -938,9 +967,16 @@ actor RelayResizeCoalescer {
         if initialCols > 0 && initialRows > 0 {
             self.lastSize = (initialCols, initialRows)
         }
-        self.sizeRuleObserver = RelaySizeRuleObserver { [weak self] in
-            Task { await self?.resendForSizeRuleChange() }
+        // A nonisolated actor init may not touch stored properties once `self`
+        // escapes, so the observers reach the actor through a box filled last.
+        let owner = WeakRef<RelayResizeCoalescer>()
+        self.sizeRuleObserver = RelaySizeRuleObserver {
+            Task { await owner.value?.resendForSizeRuleChange() }
         }
+        self.resizeHoldObserver = RelayResizeHold.Observer(resizeHold) {
+            Task { await owner.value?.scheduleFlushIfNeeded() }
+        }
+        owner.value = self
     }
 
     /// Tell the host about a changed shared-size rule at the size this pane
@@ -1057,7 +1093,7 @@ actor RelayResizeCoalescer {
     }
 
     private func scheduleFlushIfNeeded() {
-        guard !isCancelled, pending != nil, flushTask == nil else { return }
+        guard !isCancelled, pending != nil, flushTask == nil, !resizeHold.isHeld else { return }
         let delayNs = self.delayNs
         flushTask = Task { [weak self] in
             guard let self else { return }
@@ -1071,13 +1107,14 @@ actor RelayResizeCoalescer {
         guard !isCancelled else { return }
         flushTask?.cancel()
         flushTask = nil
-        await flushPending()
+        await flushPending(respectingHold: false)
     }
 
     func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
         sizeRuleObserver = nil
+        resizeHoldObserver = nil
         flushTask?.cancel()
         flushTask = nil
         healTask?.cancel()
@@ -1087,7 +1124,7 @@ actor RelayResizeCoalescer {
         reassertAfterInitialResize = false
     }
 
-    private func flushPending() async {
+    private func flushPending(respectingHold: Bool = true) async {
         guard !isCancelled else {
             flushTask = nil
             pending = nil
@@ -1097,8 +1134,17 @@ actor RelayResizeCoalescer {
             flushTask = nil
             return
         }
+        // A hold that began after this flush was scheduled keeps the size
+        // for its release. A teardown flush sends it regardless.
+        guard !(respectingHold && resizeHold.isHeld) else {
+            flushTask = nil
+            return
+        }
         pending = nil
         flushTask = nil
+        #if DEBUG
+        dlog("peer.relay.resize.send cols=\(size.cols) rows=\(size.rows)")
+        #endif
         do {
             try await session.sendResize(
                 surfaceID: surfaceID,
@@ -1252,6 +1298,64 @@ actor RelayResizeCoalescer {
         dlog("peer.relay.gap.heal reason=\(reason) cols=\(size.cols) rows=\(size.rows)")
         #endif
         await onHeal(reason, gapGeneration)
+    }
+}
+
+/// Holds remote resizes while a pane zoom slides.
+///
+/// The slide resizes the local grid on every frame, and the coalescer would
+/// forward one of those sizes every `delayMs`: the host resized its PTY and
+/// the remote program redrew several times, each redraw arriving a round trip
+/// later at a size the pane no longer had. While held, a coalescer keeps only
+/// the newest size and sends it when the last hold ends. Process-wide: a slide
+/// in one window holds every relay pane, for at most that slide.
+final class RelayResizeHold: @unchecked Sendable {
+    static let shared = RelayResizeHold()
+    static let didRelease = Notification.Name("RelayResizeHold.didRelease")
+
+    private let lock = NSLock()
+    private var count = 0
+
+    var isHeld: Bool { lock.withLock { count > 0 } }
+
+    /// The hold lasts until the token is released or deallocated, so an owner
+    /// torn down mid-slide cannot leave remote panes waiting.
+    func begin() -> Token { Token(hold: self) }
+
+    final class Token {
+        private var hold: RelayResizeHold?
+
+        fileprivate init(hold: RelayResizeHold) {
+            self.hold = hold
+            hold.lock.withLock { hold.count += 1 }
+        }
+
+        func release() {
+            guard let hold else { return }
+            self.hold = nil
+            let released: Bool = hold.lock.withLock {
+                hold.count -= 1
+                return hold.count == 0
+            }
+            if released {
+                NotificationCenter.default.post(name: RelayResizeHold.didRelease, object: hold)
+            }
+        }
+
+        deinit { release() }
+    }
+
+    /// Holds one `didRelease` observer for `hold` and removes it with itself.
+    final class Observer {
+        private let token: NSObjectProtocol
+
+        init(_ hold: RelayResizeHold, _ onRelease: @escaping @Sendable () -> Void) {
+            token = NotificationCenter.default.addObserver(
+                forName: RelayResizeHold.didRelease, object: hold, queue: nil
+            ) { _ in onRelease() }
+        }
+
+        deinit { NotificationCenter.default.removeObserver(token) }
     }
 }
 
@@ -3992,7 +4096,7 @@ final class PeerRelaySession {
 
         pumpTask = Task.detached(priority: .userInitiated) {
             // Host → relay: deliver PtyData frames to the relay socket.
-            let hostToRelay = Task.detached(priority: .userInitiated) {
+            let hostToRelay = Task.detached(priority: .userInitiated) { [self] in
                 if let ptyStream {
                     // Shared session: the workspace demux already routed only
                     // THIS surface's PtyData here — no sibling frame to steal
@@ -5128,7 +5232,7 @@ final class PeerRelaySession {
 
     /// Longer than the tunnel's whole restart budget, so the wait ends on the
     /// tunnel's verdict rather than on this bound.
-    static let tunnelVerdictWaitSeconds: TimeInterval = 600
+    nonisolated static let tunnelVerdictWaitSeconds: TimeInterval = 600
 
     nonisolated static func isRestarting(_ state: PeerSSHTunnelState) -> Bool {
         switch state {

@@ -4,6 +4,8 @@
 //! appears on the peer's disk, driven by the push protocol (the mirror of the
 //! fetch protocol). This is the "send" half that makes sync bidirectional.
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

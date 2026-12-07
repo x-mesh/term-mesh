@@ -472,7 +472,7 @@ struct IMEInputBar: View {
                         GeometryReader { geo in
                             Color.clear
                                 .onAppear { compactHintBar = geo.size.width < 300 }
-                                .onChange(of: geo.size.width) { w in compactHintBar = w < 300 }
+                                .onChange(of: geo.size.width) { _, w in compactHintBar = w < 300 }
                         }
                     )
 
@@ -802,7 +802,7 @@ struct IMEInputBar: View {
                     .padding(.vertical, 1)
                 }
                 .frame(maxHeight: 180)
-                .onChange(of: agentPickerSelection) { newVal in
+                .onChange(of: agentPickerSelection) { _, newVal in
                     withAnimation(.easeOut(duration: 0.1)) { proxy.scrollTo(newVal, anchor: .center) }
                 }
             }
@@ -865,7 +865,7 @@ struct IMEInputBar: View {
                     .padding(.vertical, 1)
                 }
                 .frame(maxHeight: 180)
-                .onChange(of: slashPickerSelection) { newVal in
+                .onChange(of: slashPickerSelection) { _, newVal in
                     withAnimation(.easeOut(duration: 0.1)) { proxy.scrollTo(newVal, anchor: .center) }
                 }
             }

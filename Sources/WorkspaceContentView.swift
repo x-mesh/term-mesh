@@ -374,7 +374,7 @@ extension WorkspaceContentView {
             let line = "[\(ts)] PANEL NOT FOUND for tabId=\(tab.id) ws=\(workspace.id) panelCount=\(workspace.panels.count)\n"
             let logPath = "/tmp/term-mesh-panel-debug.log"
             if let handle = FileHandle(forWritingAtPath: logPath) {
-                try? handle.seekToEnd()
+                _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: Data(line.utf8))
                 try? handle.close()
             } else {

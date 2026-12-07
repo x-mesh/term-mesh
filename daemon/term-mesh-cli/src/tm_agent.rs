@@ -30,6 +30,8 @@ mod leader_turn;
 mod orchestrator;
 mod peer;
 mod prompts;
+// term-meshd and tm-agent both include this file and each uses a different part.
+#[allow(dead_code)]
 #[path = "../../question_store.rs"]
 mod question_store;
 #[path = "tm_agent/remote_cmd.rs"]

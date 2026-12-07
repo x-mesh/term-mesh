@@ -221,7 +221,7 @@ struct RolePresetEditorView: View {
             }
             .padding(16)
         }
-        .onChange(of: selectedId) { _ in
+        .onChange(of: selectedId) { _, _ in
             editingPreset = nil
         }
     }

@@ -115,7 +115,7 @@ final class PeerRelayWindowController: NSWindowController, NSWindowDelegate {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.updateRendererRealizedForOcclusion()
+            MainActor.assumeIsolated { self?.updateRendererRealizedForOcclusion() }
         }
     }
 

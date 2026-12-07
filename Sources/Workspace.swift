@@ -143,6 +143,9 @@ final class Workspace: Identifiable {
     /// The pane zoom transition waiting for bonsplit's settle signal.
     @ObservationIgnored private var zoomTransitionPaneId: PaneID?
     @ObservationIgnored private var zoomTransitionGeneration = 0
+    /// Keeps relay panes from sending the host every size a zoom slide passes
+    /// through; released when the slide settles.
+    @ObservationIgnored private var zoomRelayResizeHold: RelayResizeHold.Token?
 
     /// The pane a sliding zoom-out is shrinking back into place. Its siblings'
     /// cards stay hidden until it lands, so their terminals do too.
@@ -435,8 +438,19 @@ final class Workspace: Identifiable {
             return
         }
         zoomTransitionPaneId = paneId
+        if zoomRelayResizeHold == nil, PaneTransitionAnimationSettings.terminalContent == .once {
+            zoomRelayResizeHold = RelayResizeHold.shared.begin()
+        }
         zoomTransitionGeneration &+= 1
         let generation = zoomTransitionGeneration
+        // The hold is process-wide, so it ends with the slide's own length
+        // rather than the settle timeout when a toggle slid nothing.
+        let holdLimit = PaneTransitionAnimationSettings.duration + Self.splitEntryHoldFallbackMargin
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdLimit) { [weak self] in
+            guard let self, self.zoomTransitionGeneration == generation else { return }
+            self.zoomRelayResizeHold?.release()
+            self.zoomRelayResizeHold = nil
+        }
         // A toggle that slid nothing never settles.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.zoomSettleTimeout) { [weak self] in
             guard let self, self.zoomTransitionGeneration == generation else { return }
@@ -508,6 +522,8 @@ final class Workspace: Identifiable {
         dlog("zoom.settle pane=\(zoomTransitionPaneId.map { String($0.id.uuidString.prefix(5)) } ?? "nil")")
 #endif
         zoomTransitionGeneration &+= 1
+        zoomRelayResizeHold?.release()
+        zoomRelayResizeHold = nil
         if zoomOutLandingPaneId != nil {
             zoomOutLandingPaneId = nil
             // A toggle back into zoom before landing already re-hid the siblings.
@@ -735,7 +751,7 @@ final class Workspace: Identifiable {
     /// The restart button, unchanged; it stays specific to team agents.
     private func agentRestartActions(
         panelId: UUID,
-        panel: Panel
+        panel: any Panel
     ) -> [BonsplitController.PaneHeaderAction] {
         guard let agent = TeamOrchestrator.shared.agentIdentity(forPanelId: panelId),
               let presentation = Self.agentRestartPresentation(
@@ -796,7 +812,7 @@ final class Workspace: Identifiable {
     /// the action, not here, so a pane that is never clicked never pays for it.
     private func mobileExposureAction(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         tabId: TabID
     ) -> BonsplitController.PaneHeaderAction? {
         guard panel.panelType != .browser else { return nil }
@@ -854,7 +870,7 @@ final class Workspace: Identifiable {
 
     private func toggleMobileExposure(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         tabId: TabID,
         title: String,
         shouldExpose: Bool
@@ -904,7 +920,7 @@ final class Workspace: Identifiable {
     /// What the app knows about this pane, for the daemon's `EnableSpec`.
     private func mobilePaneIdentity(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         title: String
     ) -> RemoteExposureStore.PaneIdentity {
         var identity = RemoteExposureStore.PaneIdentity(
@@ -3981,7 +3997,7 @@ final class Workspace: Identifiable {
         session.relaySession.onError = { error in
             showBanner("\(hostLabel): \(String(describing: error))")
         }
-        session.relaySession.onReconnecting = { [weak panel] attempt in
+        session.relaySession.onReconnecting = { [weak self, weak panel] attempt in
             panel?.hostedView.showPeerDisconnectBanner(
                 reason: "Remote pane disconnected — reconnecting to \(hostLabel) (try \(attempt))…",
                 onReconnect: nil,
@@ -3990,7 +4006,7 @@ final class Workspace: Identifiable {
                 }
             )
         }
-        session.relaySession.onAwaitingTransportReplacement = { [weak panel, weak session] in
+        session.relaySession.onAwaitingTransportReplacement = { [weak self, weak panel, weak session] in
             panel?.hostedView.showPeerDisconnectBanner(
                 reason: "Remote pane paused — waiting for \(hostLabel) to reconnect",
                 onReconnect: { [weak session] in

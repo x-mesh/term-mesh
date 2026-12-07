@@ -285,7 +285,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             self?.syncTrackingState()
         }
         trackingTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            self?.syncTrackingState()
+            MainActor.assumeIsolated { self?.syncTrackingState() }
         }
     }
 
@@ -395,7 +395,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             self.fetchAndPush()
         }
         uiTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            self?.fetchAndPush()
+            MainActor.assumeIsolated { self?.fetchAndPush() }
         }
     }
 
@@ -465,8 +465,9 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             sessions.append(session)
         }
 
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncSessions(sessions)
+            daemon.syncSessions(sessions)
         }
     }
 
@@ -477,8 +478,9 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         let payload = teamPayload(from: fleet)
         recordAgentTimeline(from: payload)
         computeAgentPerformance(from: payload)
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncTeams(payload)
+            daemon.syncTeams(payload)
         }
     }
 
@@ -651,7 +653,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
 
     /// Poll the daemon for pending inputs and deliver them to the appropriate terminal panels.
     private func deliverPendingInputs() {
-        guard let tabManager else { return }
+        guard tabManager != nil else { return }
         DispatchQueue.global(qos: .utility).async { [weak self, daemon = self.daemon] in
             guard let json = daemon.rpcCallRaw(method: "input.poll", params: [:] as [String: Any]),
                   let data = json.data(using: .utf8),
@@ -866,8 +868,8 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         let generation = uiFetchGeneration
         let fleetSnapshot = currentFleetPayload()
 
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            let daemon = self.daemon
             let monitorData = daemon.rpcCallRaw(method: "monitor.snapshot", params: [:])
             let monitorAlerts: [[String: Any]]? = monitorData.flatMap { raw in
                 guard let data = raw.data(using: .utf8),

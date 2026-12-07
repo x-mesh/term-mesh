@@ -2575,7 +2575,7 @@ final class TeamOrchestrator: ObservableObject {
                         + "\n\nThis is your standing brief, not a task. "
                         + "Do no work now: reply with exactly "
                         + "\"Agent \(agentName) ready.\" and wait."
-                    try? agentPanel.session.send(briefing, from: .leader)
+                    _ = try? agentPanel.session.send(briefing, from: .leader)
                 }
             } else {
                 agentPanel.start(
@@ -3324,7 +3324,6 @@ final class TeamOrchestrator: ObservableObject {
             case "claude":
                 if let claudePath = agentBinaryPath(cli: "claude") {
                     // Build system prompt from input agent specs (available before panes are created)
-                    let scriptDir = Self.findScriptsDir(workingDirectory: workingDirectory)
                     let agentListStr = agents.enumerated().map { i, a in
                         Self.leaderRosterLine(
                             index: i, name: a.name, role: a.agentType, cli: a.cli,
@@ -3465,7 +3464,7 @@ final class TeamOrchestrator: ObservableObject {
             workspace.setPanelCustomTitle(panelId: leaderPanelId, title: leaderLabel)
 
             // Close the original empty panel
-            workspace.closePanel(defaultPanelId)
+            _ = workspace.closePanel(defaultPanelId)
 
             // Set detectedLeaderCli for non-adopted modes
             switch leaderMode {
@@ -3527,9 +3526,10 @@ final class TeamOrchestrator: ObservableObject {
             if !leaderEffort.isEmpty {
                 createParams["leader_effort"] = leaderEffort
             }
+            let daemon = daemon
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
-                let result = self.daemon.rpcCallRaw(method: "headless.create_team", params: createParams)
+                let result = daemon.rpcCallRaw(method: "headless.create_team", params: createParams)
                 if let raw = result,
                    let data = raw.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -3560,7 +3560,7 @@ final class TeamOrchestrator: ObservableObject {
 
             // In adopted mode, close the default panel (no agents to anchor to)
             if leaderMode == "adopted" {
-                workspace.closePanel(defaultPanelId)
+                _ = workspace.closePanel(defaultPanelId)
             }
 
             // Build headless members (no panelId — they're daemon subprocesses)
@@ -3796,7 +3796,7 @@ final class TeamOrchestrator: ObservableObject {
 
         // In adopted mode, the default panel served as anchor but is no longer needed.
         if leaderMode == "adopted" {
-            workspace.closePanel(defaultPanelId)
+            _ = workspace.closePanel(defaultPanelId)
         }
 
         // Surface the watcher's role in the pane title so the user sees it as
@@ -8377,7 +8377,7 @@ final class TeamOrchestrator: ObservableObject {
                     }
                 )
                 syncTeamStateToDaemon()
-                await activatePeerOwnedAgentRestart(
+                _ = await activatePeerOwnedAgentRestart(
                     replacement,
                     teamName: teamName,
                     agentInstanceID: old.agentInstanceId
@@ -9027,7 +9027,7 @@ final class TeamOrchestrator: ObservableObject {
         ]
     }
 
-    static let teamSyncFreeTextLimitBytes = 1024
+    nonisolated static let teamSyncFreeTextLimitBytes = 1024
     nonisolated static let teamSyncTaskTextLimitBytes = 256
     nonisolated static let teamSyncResultPathLimitBytes = 512
     nonisolated static let teamSyncPayloadSafetyMarginBytes = 512
@@ -9129,7 +9129,7 @@ final class TeamOrchestrator: ObservableObject {
         return result
     }
 
-    private static let teamFreeTextKeys: Set<String> = [
+    nonisolated private static let teamFreeTextKeys: Set<String> = [
         "leader_failure", "leader_policy_failure", "last_heartbeat_summary",
         "active_task_title"
     ]
@@ -9309,8 +9309,9 @@ final class TeamOrchestrator: ObservableObject {
         // carries the roster. The call is a no-op unless the payload changed.
         refreshLeaderParticipationControls()
         let payload = daemonPayload()
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncTeams(payload)
+            daemon.syncTeams(payload)
         }
         // Restore Fleet Layer 2: keep the data store's name→uuid map current
         // so board snapshots land under the right team identity on disk.
@@ -9766,7 +9767,7 @@ final class TeamOrchestrator: ObservableObject {
             return leaderSessionId
         }()
 
-        guard let team = createTeam(
+        guard createTeam(
             name: teamName,
             agents: createTeamAgents,
             workingDirectory: workingDirectory,
@@ -9785,7 +9786,7 @@ final class TeamOrchestrator: ObservableObject {
                 resolvedDirectories: agentTuples.map(\.workingDirectory)
             ),
             tabManager: tabManager
-        ) else {
+        ) != nil else {
             Logger.team.error("[pane-resume] createTeam failed for '\(teamName, privacy: .public)'")
             // Same reason as the topology refusal above: the caller discards
             // this return, so without a word here Resume looks like a no-op.
@@ -10128,10 +10129,13 @@ final class TeamOrchestrator: ObservableObject {
             payload["worktree_branch"] = wtBranch
         }
 
-        let work = {
+        // The payload is complete here and is not mutated after this point;
+        // the work closure only reads it.
+        nonisolated(unsafe) let archivePayload = payload
+        let work: @Sendable () -> Void = {
             let raw = TermMeshDaemon.shared.rpcCallRaw(
                 method: "team.archive_pane",
-                params: payload
+                params: archivePayload
             )
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11741,9 +11745,9 @@ final class TeamOrchestrator: ObservableObject {
             "team_name": teamName,
             "agent_name": agentName,
         ]
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.park_agent", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.park_agent", params: params)
             var dict: [String: Any]?
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11760,9 +11764,9 @@ final class TeamOrchestrator: ObservableObject {
             "agent_name": agentName,
             "app_socket_path": SocketControlSettings.socketPath(),
         ]
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.unpark_agent", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.unpark_agent", params: params)
             var dict: [String: Any]?
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11778,12 +11782,9 @@ final class TeamOrchestrator: ObservableObject {
     func countResumableTeams(gitRoot: String? = nil, completion: @escaping (Int) -> Void) {
         var params: [String: Any] = ["limit": 200]
         if let root = gitRoot { params["git_root"] = root }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else {
-                DispatchQueue.main.async { completion(0) }
-                return
-            }
-            let raw = self.daemon.rpcCallRaw(method: "headless.list_resumable", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.list_resumable", params: params)
             var count = 0
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11844,9 +11845,10 @@ final class TeamOrchestrator: ObservableObject {
             "limit": 20,
             "app_socket_path": SocketControlSettings.socketPath(),
         ]
+        let daemon = daemon
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.list_live_pane", params: params)
+            let raw = daemon.rpcCallRaw(method: "headless.list_live_pane", params: params)
             // `rpcCallRaw` already unwraps the JSON-RPC `result`, so `raw` is the
             // ListLivePaneResult payload itself (`{scanned, teams, ...}`). Parse
             // `teams` directly — the old `result.teams` double-unwrap always
@@ -11864,7 +11866,7 @@ final class TeamOrchestrator: ObservableObject {
             // spot that hid the double-unwrap bug. Surface the empty/nil path.
             if rows.isEmpty { dlog("restore.detect empty rawNil=\(raw == nil) attempt=\(attempt)") }
             #endif
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [self] in
                 let liveUuids = Set(self.teams.values.compactMap { $0.teamUuid })
                 let fleets: [RestorableFleet] = rows.compactMap { row in
                     guard let uuid = row["team_uuid"] as? String,
@@ -11918,9 +11920,10 @@ final class TeamOrchestrator: ObservableObject {
             return
         }
         restoreInFlightUuids.insert(teamUuid)
+        let daemon = daemon
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(
+            let raw = daemon.rpcCallRaw(
                 method: "team.resume_pane", params: ["team_uuid": teamUuid]
             )
             var resultDict: [String: Any]?

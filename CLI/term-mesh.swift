@@ -772,8 +772,7 @@ struct TermMeshCLI {
             if let commandText = commandOpt {
                 let launchCommand = shellWrappedCommand(unescapeSendText(commandText))
                 let payload = try client.sendV2(method: "workspace.create", params: ["command": launchCommand])
-                guard let dict = payload as? [String: Any],
-                      let wsId = dict["workspace_id"] as? String,
+                guard let wsId = payload["workspace_id"] as? String,
                       !wsId.isEmpty else {
                     throw CLIError(message: "new-workspace failed, cannot run --command")
                 }

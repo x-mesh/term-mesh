@@ -269,6 +269,8 @@ struct SettingsView: View {
     private var pasteShelfCaptureText = PasteShelfCaptureSettings.defaultCaptureText
     @StableAppStorage(CommandPaletteRenameSelectionSettings.selectAllOnFocusKey)
     private var commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
+    @StableAppStorage(CommandPaletteSwitcherSettings.styleKey)
+    private var commandPaletteSwitcherStyle = CommandPaletteSwitcherSettings.defaultStyle.rawValue
     @AppStorage(WorkspacePlacementSettings.placementKey) private var newWorkspacePlacement = WorkspacePlacementSettings.defaultPlacement.rawValue
     @AppStorage(WorkspaceAutoReorderSettings.key) private var workspaceAutoReorder = WorkspaceAutoReorderSettings.defaultValue
     @AppStorage(SessionRestoreSettings.modeKey) private var sessionRestoreMode = SessionRestoreSettings.defaultMode.rawValue
@@ -1017,6 +1019,26 @@ struct SettingsView: View {
                         }
                         }
 
+                        if settingsMatch("switcher", "style", "command palette", "workspace", "app") {
+                        SettingsCardDivider()
+
+                        SettingsCardRow(
+                            "Switcher Style",
+                            subtitle: LocalizedStringKey((CommandPaletteSwitcherStyle(rawValue: commandPaletteSwitcherStyle)
+                                ?? CommandPaletteSwitcherSettings.defaultStyle).summary)
+                        ) {
+                            Picker("", selection: $commandPaletteSwitcherStyle) {
+                                ForEach(CommandPaletteSwitcherStyle.allCases) { style in
+                                    Text(LocalizedStringKey(style.label)).tag(style.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
+                        }
+                        }
+
                         if settingsMatch("sidebar", "branch", "layout", "git", "app") {
                         SettingsCardDivider()
 
@@ -1270,7 +1292,7 @@ struct SettingsView: View {
                             .onAppear {
                                 terminalFontSmoothingStrengthDraft = terminalFontSmoothingStrength
                             }
-                            .onChange(of: terminalFontSmoothingStrength) { value in
+                            .onChange(of: terminalFontSmoothingStrength) { _, value in
                                 terminalFontSmoothingStrengthDraft = value
                             }
 
@@ -2076,7 +2098,7 @@ struct SettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .onChange(of: agentRenderingInterval) { _ in
+                            .onChange(of: agentRenderingInterval) { _, _ in
                                 TeamOrchestrator.shared.updatePeriodicRenderInterval()
                             }
                         }
@@ -2101,7 +2123,7 @@ struct SettingsView: View {
                                 }
                                 .labelsHidden()
                             }
-                            .onChange(of: headlessIdleParkMinutes) { newValue in
+                            .onChange(of: headlessIdleParkMinutes) { _, newValue in
                                 pushIdleParkMinutes(newValue)
                             }
                         }
@@ -3031,7 +3053,7 @@ struct SettingsView: View {
                 Toggle("", isOn: $peerFederationServerRunning)
                     .labelsHidden()
                     .controlSize(.small)
-                    .onChange(of: peerFederationServerRunning) { newValue in
+                    .onChange(of: peerFederationServerRunning) { _, newValue in
                         Task { @MainActor in
                             await PeerHostCoordinator.shared.setRunning(newValue)
                             peerFederationServerRunning = PeerHostCoordinator.shared.isRunning
@@ -3136,7 +3158,7 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .onChange(of: peerFederationSharedSizeRule) { _ in
+                .onChange(of: peerFederationSharedSizeRule) { _, _ in
                     NotificationCenter.default.post(
                         name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil
                     )
@@ -3723,6 +3745,7 @@ struct SettingsView: View {
         warnBeforeQuitShortcut = QuitWarningSettings.defaultWarnBeforeQuit
         pasteShelfCaptureText = PasteShelfCaptureSettings.defaultCaptureText
         commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
+        commandPaletteSwitcherStyle = CommandPaletteSwitcherSettings.defaultStyle.rawValue
         newWorkspacePlacement = WorkspacePlacementSettings.defaultPlacement.rawValue
         workspaceAutoReorder = WorkspaceAutoReorderSettings.defaultValue
         sidebarBranchVerticalLayout = SidebarBranchLayoutSettings.defaultVerticalLayout

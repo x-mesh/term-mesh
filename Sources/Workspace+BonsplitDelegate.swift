@@ -929,7 +929,7 @@ extension Workspace: BonsplitDelegate {
             // focus the requesting pane first.
             bonsplitController.focusPane(pane)
             togglePaneZoom()
-        @unknown default:
+        case .move, .moveToLeftPane, .moveToRightPane, .markAsRead:
             break
         }
     }

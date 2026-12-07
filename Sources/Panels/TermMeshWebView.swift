@@ -225,7 +225,7 @@ final class TermMeshWebView: WKWebView {
 
     private func resolveGoogleRedirectURL(_ url: URL) -> URL? {
         guard let host = url.host?.lowercased(), host.contains("google.") else { return nil }
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let queryItems = comps.queryItems else { return nil }
         let map = Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name.lowercased(), $0.value ?? "") })
         let candidates = ["imgurl", "mediaurl", "url", "q"]
@@ -443,7 +443,7 @@ final class TermMeshWebView: WKWebView {
                     let data = try Data(contentsOf: url)
                     let filename = suggestedFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let saveName = (filename?.isEmpty == false ? filename! : url.lastPathComponent.isEmpty ? "download" : url.lastPathComponent)
-                    await MainActor.run {
+                    await MainActor.run { [weak self] in
                         self?.notifyContextMenuDownloadState(false)
                         let savePanel = NSSavePanel()
                         savePanel.nameFieldStringValue = saveName
@@ -458,7 +458,7 @@ final class TermMeshWebView: WKWebView {
                         }
                     }
                 } catch {
-                    await MainActor.run {
+                    await MainActor.run { [weak self] in
                         // Always clear download indicator, even if self is deallocated
                         // the guard-else below handles the nil case.
                         guard let self else {

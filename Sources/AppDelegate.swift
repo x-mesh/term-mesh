@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import Bonsplit
 import CoreServices
@@ -866,9 +867,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             daemon.startDaemon()
             // Phase 2.5: subscribe to daemon event broadcasts (agent_usage_tick → sidebar tokens).
             // Delayed slightly so the daemon socket is ready before the first connect attempt.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self, self.daemon is TermMeshDaemon else { return }
-                (self.daemon as! TermMeshDaemon).startEventSubscription()
+            let daemon = daemon
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                guard let daemon = daemon as? TermMeshDaemon else { return }
+                daemon.startEventSubscription()
             }
             TerminalAgentIconMonitor.shared.start()
         }
@@ -1187,6 +1189,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
             guard let self, !self.applyingTerminalSettingsDefaults else { return }
+            // UserDefaults is not Sendable, so the task reads `.standard` itself.
+            let defaults = UserDefaults.standard
             let current = TermMeshUserDefaultsObserver.Snapshot.capture(defaults: defaults)
             let previous = self.terminalSettingsDefaultsSnapshot ?? current
             let changedKeys = current.changedKeys(from: previous)
@@ -1438,8 +1442,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 object: window,
                 queue: .main
             ) { [weak self] note in
-                guard let self, let closing = note.object as? NSWindow else { return }
-                self.unregisterMainWindow(closing)
+                MainActor.assumeIsolated {
+                    guard let self, let closing = note.object as? NSWindow else { return }
+                    self.unregisterMainWindow(closing)
+                }
             }
             mainWindowContexts[key] = context
         }
@@ -2448,10 +2454,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
-            guard let tabId = notification.userInfo?[GhosttyNotificationKey.tabId] as? UUID else { return }
-            guard let surfaceId = notification.userInfo?[GhosttyNotificationKey.surfaceId] as? UUID else { return }
-            self.recordJumpUnreadFocusIfExpected(tabId: tabId, surfaceId: surfaceId)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let tabId = notification.userInfo?[GhosttyNotificationKey.tabId] as? UUID else { return }
+                guard let surfaceId = notification.userInfo?[GhosttyNotificationKey.surfaceId] as? UUID else { return }
+                self.recordJumpUnreadFocusIfExpected(tabId: tabId, surfaceId: surfaceId)
+            }
         }
     }
 
@@ -2542,7 +2550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self else { return }
+            guard self != nil else { return }
             runSetupWhenWindowReady()
         }
     }
@@ -2627,9 +2635,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
-            guard let panelId = notification.object as? UUID else { return }
-            self.recordGotoSplitUITestWebViewFocus(panelId: panelId, key: "webViewFocusedAfterAddressBarFocus")
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let panelId = notification.object as? UUID else { return }
+                self.recordGotoSplitUITestWebViewFocus(panelId: panelId, key: "webViewFocusedAfterAddressBarFocus")
+            }
         })
 
         gotoSplitUITestObservers.append(NotificationCenter.default.addObserver(
@@ -2637,9 +2647,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
-            guard let panelId = notification.object as? UUID else { return }
-            self.recordGotoSplitUITestWebViewFocus(panelId: panelId, key: "webViewFocusedAfterAddressBarExit")
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let panelId = notification.object as? UUID else { return }
+                self.recordGotoSplitUITestWebViewFocus(panelId: panelId, key: "webViewFocusedAfterAddressBarExit")
+            }
         })
     }
 
@@ -2965,7 +2977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.scheduleSplitButtonTooltipRefreshAcrossWorkspaces()
+            MainActor.assumeIsolated { self?.scheduleSplitButtonTooltipRefreshAcrossWorkspaces() }
         }
     }
 
@@ -3002,7 +3014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshGhosttyGotoSplitShortcuts()
+            MainActor.assumeIsolated { self?.refreshGhosttyGotoSplitShortcuts() }
         }
     }
 
@@ -3248,6 +3260,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 userInfo: ["delta": delta]
             )
             return true
+        }
+
+        let switcherKey: CommandPaletteSwitcherKeyRequest.Key? = {
+            guard normalizedFlags.isEmpty else { return nil }
+            switch Int(event.keyCode) {
+            case kVK_LeftArrow: return .left
+            case kVK_RightArrow: return .right
+            case kVK_Delete: return .deleteBackward
+            default: return nil
+            }
+        }()
+        if let switcherKey, let paletteWindow = activeCommandPaletteWindow() {
+            let request = CommandPaletteSwitcherKeyRequest(key: switcherKey)
+            NotificationCenter.default.post(
+                name: .commandPaletteSwitcherKey,
+                object: paletteWindow,
+                userInfo: ["request": request]
+            )
+            if request.handled {
+                return true
+            }
         }
 
         let isCommandP = normalizedFlags == [.command] && (chars == "p" || event.keyCode == 35)
