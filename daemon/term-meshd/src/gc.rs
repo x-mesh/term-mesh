@@ -941,8 +941,20 @@ fn scan_build_caches(
             if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
                 continue;
             }
-            let mut blockers: Vec<String> = repo_blocker.iter().map(|b| b.to_string()).collect();
-            if built_recently(&target, now) {
+            // A nested clone is its own repository: its linked worktrees can
+            // live outside the primary, where the primary's check cannot see.
+            let crate_in_use = target
+                .parent()
+                .filter(|crate_dir| *crate_dir != primary.as_path())
+                .is_some_and(|crate_dir| repository_in_use(crate_dir, refs));
+            let mut blockers: Vec<String> = repo_blocker
+                .or(crate_in_use.then_some("active_session_in_repo"))
+                .iter()
+                .map(|b| b.to_string())
+                .collect();
+            if build_running(&target) {
+                blockers.push("build_running".into());
+            } else if built_recently(&target, now) {
                 blockers.push("recently_built".into());
             }
             report.push(GcCandidate {
@@ -1074,6 +1086,61 @@ fn built_recently(target: &Path, now: SystemTime) -> bool {
             .unwrap_or(true),
         None => true,
     }
+}
+
+/// Whether a cargo process holds a build lock in `target`. A build can rewrite
+/// only files deep under `build/` or `.fingerprint/`, which leaves every
+/// directory time `built_recently` reads unchanged, but cargo holds a lock in
+/// the profile directory (`<profile>/` or `<triple>/<profile>/`) for the whole
+/// build: `.cargo-lock` up to the 1.8x releases, `.cargo-build-lock` and
+/// `.cargo-artifact-lock` in cargo 1.99, which only opens `.cargo-lock`. The
+/// probe takes a shared lock without waiting and drops it at once.
+fn build_running(target: &Path) -> bool {
+    let real_dirs = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        fs::symlink_metadata(path)
+                            .map(|m| m.file_type().is_dir())
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut profiles = real_dirs(target);
+    for triple in profiles.clone() {
+        profiles.extend(real_dirs(&triple));
+    }
+    profiles.iter().any(|profile| {
+        CARGO_BUILD_LOCKS
+            .iter()
+            .any(|name| lock_held(&profile.join(name)))
+    })
+}
+
+const CARGO_BUILD_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+fn lock_held(path: &Path) -> bool {
+    use std::os::unix::io::AsRawFd;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        _ => return false,
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    // SAFETY: flock on a descriptor this function owns; it is released below
+    // and again when `file` closes.
+    let fd = file.as_raw_fd();
+    if unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        unsafe { libc::flock(fd, libc::LOCK_UN) };
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
 }
 
 /// Signature line cargo writes into every target directory it creates.
@@ -3450,6 +3517,85 @@ mod tests {
             assert_eq!(
                 candidate.blockers,
                 vec!["active_session_in_repo".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_in_a_linked_worktree_of_a_nested_clone_blocks_its_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        paths.checkout_roots = vec![root];
+        let nested = primary.join("vendor-clone");
+        init_repo_at(&nested);
+        let target = cargo_target(&nested);
+        age_target(&target);
+        let linked = temp.path().join("nested-linked");
+        git(
+            &["worktree", "add", "-b", "agent/y", linked.to_str().unwrap()],
+            &nested,
+        );
+        let refs = GcRefs {
+            active_session_worktrees: [linked].into_iter().collect(),
+            ..Default::default()
+        };
+
+        let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &refs);
+        let candidate = root_target_candidate(&plan, &target).expect("planned");
+        assert_eq!(
+            candidate.blockers,
+            vec!["active_session_in_repo".to_string()]
+        );
+
+        execute_sweep(&paths, &plan, true, false, &refs).unwrap();
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn a_target_whose_build_lock_is_held_is_kept() {
+        use std::os::unix::io::AsRawFd;
+        for (name, profile) in [
+            (".cargo-lock", "debug"),
+            (".cargo-build-lock", "debug"),
+            (".cargo-artifact-lock", "aarch64-apple-darwin/release"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut paths = paths_for(temp.path());
+            let (root, primary) = primary_under_root(temp.path(), "app");
+            paths.checkout_roots = vec![root];
+            let target = cargo_target(&primary);
+            fs::create_dir_all(target.join(profile)).unwrap();
+            let lock_path = target.join(profile).join(name);
+            fs::write(&lock_path, b"").unwrap();
+            age_target(&target);
+            filetime_set(
+                &lock_path,
+                SystemTime::now() - RECENT_BUILD_WINDOW - Duration::from_secs(60),
+            );
+            let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
+            assert_eq!(
+                unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0
+            );
+
+            let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &GcRefs::default());
+            let candidate = root_target_candidate(&plan, &target).expect("planned");
+            assert_eq!(
+                candidate.blockers,
+                vec!["build_running".to_string()],
+                "{profile}/{name}"
+            );
+            execute_sweep(&paths, &plan, true, false, &GcRefs::default()).unwrap();
+            assert!(target.exists(), "{profile}/{name}");
+
+            drop(lock);
+            let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &GcRefs::default());
+            let candidate = root_target_candidate(&plan, &target).expect("planned");
+            assert!(
+                candidate.reclaimable(),
+                "{profile}/{name} blockers: {:?}",
+                candidate.blockers
             );
         }
     }

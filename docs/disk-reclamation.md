@@ -92,9 +92,12 @@ tm-agent gc sweep --apply                   # actually reclaim
   `CACHEDIR.TAG` checks. The primary repositories are the repositories that
   have daemon sessions and the repositories directly under a checkout root
   (`gc.json` or `--root`). Other repositories next to them are not included.
-  Two blockers keep such a target: `active_session_in_repo` when an active
-  session or task is in the repository or in one of its linked worktrees, and
-  `recently_built` when cargo wrote to the target in the last hour.
+  Three blockers keep such a target. `active_session_in_repo` applies when an
+  active session or task is in the repository or in one of its linked
+  worktrees. For `<repo>/<child>/target`, the linked worktrees of `<child>`
+  also count when `<child>` is a nested clone. `build_running` applies when a
+  cargo process holds the target's build lock. `recently_built` applies when
+  cargo wrote to the target in the last hour.
   `gc status` has no `--deep` flag, so use `gc plan --deep` to see them.
 - Peers report free space in `HostStats`, and the sidebar shows a warning badge
   under 5GB or 10%. Run `tm-agent gc` over ssh on that host to reclaim.
