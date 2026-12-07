@@ -6,7 +6,11 @@ import Security
 
 /// Client for communicating with the term-meshd Rust daemon over Unix socket.
 /// Uses JSON-RPC 2.0 (line-delimited) protocol.
-final class TermMeshDaemon: ObservableObject {
+// @unchecked: callers already use this from background queues. Request ids,
+// runtime ownership and run intent each have their own lock. `daemonProcess`,
+// `eventSubscriptionTask` and `worktreeEnabled` have none: start writes
+// `daemonProcess` on `queue`, stop and quit on the caller's thread.
+final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     static let shared = TermMeshDaemon()
 
     private var daemonProcess: Process?

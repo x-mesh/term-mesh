@@ -1667,7 +1667,8 @@ final class AgentSession {
     /// adjacent deltas, flush at `maxPendingBatchBytes`, immediately on a
     /// barrier, otherwise at `batchInterval`. Confined to the owner's
     /// serial stream `queue`; it is intentionally not thread-safe.
-    private final class AgentLineBatcher {
+    // @unchecked: every access runs on `queue`, the owner's serial stream queue.
+    private final class AgentLineBatcher: @unchecked Sendable {
         /// The owner's serial stream queue — used only to schedule the
         /// deferred flush, so the timer serializes with every other event
         /// on that stream.
@@ -1850,7 +1851,7 @@ final class AgentSession {
     /// call per NDJSON line, newline included. The peer plumbing points this
     /// at `PeerRelaySession.sendRemoteKeys`, which carries the line to the
     /// peer as `Input.keys` bytes.
-    @ObservationIgnored private var remoteSink: ((Data) async throws -> Void)?
+    @ObservationIgnored private var remoteSink: (@Sendable (Data) async throws -> Void)?
     /// Remote sends leave in the order they were written: each awaits the one
     /// before it. The generation stamp keeps a send scheduled before a stop
     /// from landing on a later session's transport.

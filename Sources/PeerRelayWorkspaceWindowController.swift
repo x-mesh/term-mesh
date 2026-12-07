@@ -3417,7 +3417,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private static func openReadinessStream(port: UInt16, timeout: TimeInterval = 2) -> Int32? {
+    nonisolated private static func openReadinessStream(port: UInt16, timeout: TimeInterval = 2) -> Int32? {
         guard port > 0 else { return nil }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }

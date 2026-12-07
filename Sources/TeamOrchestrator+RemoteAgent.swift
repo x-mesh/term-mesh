@@ -4460,7 +4460,7 @@ extension TeamOrchestrator {
     /// Every step inside has its own read timeout, but the sweep as a whole had
     /// none, so a dial that never answered left the sheet spinning with no
     /// error and no end — the one outcome a person cannot act on.
-    static let peerShellSweepDeadlineSeconds: Double = 25
+    nonisolated static let peerShellSweepDeadlineSeconds: Double = 25
 
     func closePeerShells(
         host: HostEntry,

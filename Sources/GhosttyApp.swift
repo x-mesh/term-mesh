@@ -640,7 +640,7 @@ class GhosttyApp {
     }()
 
     /// Injected notification service (defaults to singleton for backward compatibility).
-    var notifications: any NotificationService = TerminalNotificationStore.shared
+    @MainActor lazy var notifications: any NotificationService = TerminalNotificationStore.shared
 
     private(set) var app: ghostty_app_t?
     private(set) var config: ghostty_config_t?

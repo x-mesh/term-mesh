@@ -201,9 +201,11 @@ class TabManager {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self = self,
-                  let text = notification.userInfo?["text"] as? String else { return }
-            self.broadcastIMEText(text)
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      let text = notification.userInfo?["text"] as? String else { return }
+                self.broadcastIMEText(text)
+            }
         })
         observers.append(NotificationCenter.default.addObserver(
             forName: .termMeshStopAllAgents,

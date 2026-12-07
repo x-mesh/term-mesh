@@ -160,8 +160,10 @@ extension AppDelegate {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let self, let window = note.object as? NSWindow else { return }
-            self.mainWindowDidBecomeKey(window)
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow else { return }
+                self.mainWindowDidBecomeKey(window)
+            }
         }
     }
 

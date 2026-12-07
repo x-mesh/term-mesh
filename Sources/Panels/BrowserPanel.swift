@@ -1122,7 +1122,7 @@ final class BrowserPanel: Panel, ObservableObject {
     }
 
     private static func isDarkAppearance(
-        appAppearance: NSAppearance? = NSApp?.effectiveAppearance
+        appAppearance: NSAppearance?
     ) -> Bool {
         guard let appAppearance else { return false }
         return appAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -1147,7 +1147,7 @@ final class BrowserPanel: Panel, ObservableObject {
 
     private static func resolvedBrowserChromeBackgroundColor(
         from notification: Notification? = nil,
-        appAppearance: NSAppearance? = NSApp?.effectiveAppearance
+        appAppearance: NSAppearance?
     ) -> NSColor {
         if isDarkAppearance(appAppearance: appAppearance) {
             return resolvedGhosttyBackgroundColor(from: notification)
@@ -1294,7 +1294,7 @@ final class BrowserPanel: Panel, ObservableObject {
 
         // Match the empty-page background to the terminal theme so newly-created browsers
         // don't flash white before content loads.
-        webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor()
+        webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor(appAppearance: NSApp?.effectiveAppearance)
 
         // Always present as Safari.
         webView.customUserAgent = BrowserUserAgentSettings.safariUserAgent
@@ -1380,7 +1380,7 @@ final class BrowserPanel: Panel, ObservableObject {
     }
 
     private func beginDownloadActivity() {
-        let apply = {
+        let apply: @MainActor @Sendable () -> Void = {
             self.activeDownloadCount += 1
             self.isDownloading = self.activeDownloadCount > 0
         }
@@ -1392,7 +1392,7 @@ final class BrowserPanel: Panel, ObservableObject {
     }
 
     private func endDownloadActivity() {
-        let apply = {
+        let apply: @MainActor @Sendable () -> Void = {
             self.activeDownloadCount = max(0, self.activeDownloadCount - 1)
             self.isDownloading = self.activeDownloadCount > 0
         }
@@ -1468,7 +1468,10 @@ final class BrowserPanel: Panel, ObservableObject {
         NotificationCenter.default.publisher(for: .ghosttyDefaultBackgroundDidChange)
             .sink { [weak self] notification in
                 guard let self else { return }
-                self.webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor(from: notification)
+                self.webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor(
+                    from: notification,
+                    appAppearance: NSApp?.effectiveAppearance
+                )
             }
             .store(in: &cancellables)
     }
@@ -2127,7 +2130,7 @@ extension BrowserPanel {
     }
 
     func refreshAppearanceDrivenColors() {
-        webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor()
+        webView.underPageBackgroundColor = Self.resolvedBrowserChromeBackgroundColor(appAppearance: NSApp?.effectiveAppearance)
         // Re-apply browser theme so the WKWebView appearance and JS color-scheme
         // injection stay in sync after a system light/dark switch.
         applyBrowserThemeModeIfNeeded()

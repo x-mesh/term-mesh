@@ -626,7 +626,7 @@ final class AutoReplyPoller {
     /// Number of characters to use as an anchor fingerprint when `previous` is
     /// a cap-trimmed tail (not a full prior snapshot). 256 chars ≈ 1–2 CLI
     /// output lines; enough to disambiguate vim/htop redraws while staying fast.
-    private static let deltaAnchorCharCount = 256
+    nonisolated private static let deltaAnchorCharCount = 256
 
     /// Return the suffix of `current` that wasn't in `previous`.
     ///

@@ -285,7 +285,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             self?.syncTrackingState()
         }
         trackingTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            self?.syncTrackingState()
+            MainActor.assumeIsolated { self?.syncTrackingState() }
         }
     }
 
@@ -395,7 +395,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             self.fetchAndPush()
         }
         uiTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            self?.fetchAndPush()
+            MainActor.assumeIsolated { self?.fetchAndPush() }
         }
     }
 

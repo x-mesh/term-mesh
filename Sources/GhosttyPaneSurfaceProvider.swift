@@ -5185,7 +5185,7 @@ private extension PeerPortScope {
     }
 }
 
-private final class WeakRef<T: AnyObject>: @unchecked Sendable {
+final class WeakRef<T: AnyObject>: @unchecked Sendable {
     weak var value: T?
-    init(_ value: T) { self.value = value }
+    init(_ value: T? = nil) { self.value = value }
 }
