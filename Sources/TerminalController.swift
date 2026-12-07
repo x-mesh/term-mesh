@@ -1469,6 +1469,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugCommandPaletteRenameInputSelection(params: params))
         case "debug.command_palette.rename_input.select_all":
             return v2Result(id: id, self.v2DebugCommandPaletteRenameInputSelectAll(params: params))
+        case "debug.command_palette.switcher_style":
+            return v2Result(id: id, self.v2DebugCommandPaletteSwitcherStyle(params: params))
         case "debug.sidebar.visible":
             return v2Result(id: id, self.v2DebugSidebarVisible(params: params))
         case "debug.sidebar.projects":
@@ -1859,6 +1861,7 @@ class TerminalController {
             "debug.command_palette.rename_input.delete_backward",
             "debug.command_palette.rename_input.selection",
             "debug.command_palette.rename_input.select_all",
+            "debug.command_palette.switcher_style",
             "debug.sidebar.visible",
             "debug.sidebar.projects",
             "debug.terminal.is_focused",

@@ -269,6 +269,8 @@ struct SettingsView: View {
     private var pasteShelfCaptureText = PasteShelfCaptureSettings.defaultCaptureText
     @StableAppStorage(CommandPaletteRenameSelectionSettings.selectAllOnFocusKey)
     private var commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
+    @StableAppStorage(CommandPaletteSwitcherSettings.styleKey)
+    private var commandPaletteSwitcherStyle = CommandPaletteSwitcherSettings.defaultStyle.rawValue
     @AppStorage(WorkspacePlacementSettings.placementKey) private var newWorkspacePlacement = WorkspacePlacementSettings.defaultPlacement.rawValue
     @AppStorage(WorkspaceAutoReorderSettings.key) private var workspaceAutoReorder = WorkspaceAutoReorderSettings.defaultValue
     @AppStorage(SessionRestoreSettings.modeKey) private var sessionRestoreMode = SessionRestoreSettings.defaultMode.rawValue
@@ -1014,6 +1016,26 @@ struct SettingsView: View {
                             Toggle("", isOn: $commandPaletteRenameSelectAllOnFocus)
                                 .labelsHidden()
                                 .controlSize(.small)
+                        }
+                        }
+
+                        if settingsMatch("switcher", "style", "command palette", "workspace", "app") {
+                        SettingsCardDivider()
+
+                        SettingsCardRow(
+                            "Switcher Style",
+                            subtitle: LocalizedStringKey((CommandPaletteSwitcherStyle(rawValue: commandPaletteSwitcherStyle)
+                                ?? CommandPaletteSwitcherSettings.defaultStyle).summary)
+                        ) {
+                            Picker("", selection: $commandPaletteSwitcherStyle) {
+                                ForEach(CommandPaletteSwitcherStyle.allCases) { style in
+                                    Text(LocalizedStringKey(style.label)).tag(style.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
                         }
                         }
 
@@ -3723,6 +3745,7 @@ struct SettingsView: View {
         warnBeforeQuitShortcut = QuitWarningSettings.defaultWarnBeforeQuit
         pasteShelfCaptureText = PasteShelfCaptureSettings.defaultCaptureText
         commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
+        commandPaletteSwitcherStyle = CommandPaletteSwitcherSettings.defaultStyle.rawValue
         newWorkspacePlacement = WorkspacePlacementSettings.defaultPlacement.rawValue
         workspaceAutoReorder = WorkspaceAutoReorderSettings.defaultValue
         sidebarBranchVerticalLayout = SidebarBranchLayoutSettings.defaultVerticalLayout
