@@ -2611,7 +2611,8 @@ final class AgentSession {
             abandonCarriedCorrelation(reason: lossReason)
             return
         }
-        let deadline = replayDeadline
+        // Identity only: a deadline that was replaced has been released.
+        let deadlineRef = WeakRef(replayDeadline)
         let flush = remoteApplyFlush(streams)
         streams.queue.async {
             guard !streams.closed else { return }
@@ -2619,7 +2620,7 @@ final class AgentSession {
             streams.batcher.flushPending(flush)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.remoteStreamsBox.current() === streams,
-                      let deadline, self.replayDeadline === deadline else { return }
+                      let deadline = deadlineRef.value, self.replayDeadline === deadline else { return }
                 self.abandonCarriedCorrelation(reason: lossReason)
             }
         }

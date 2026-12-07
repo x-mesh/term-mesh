@@ -88,6 +88,8 @@ final class PeerBonjourBrowser: NSObject, NetServiceBrowserDelegate, NetServiceD
         didFind service: NetService,
         moreComing: Bool
     ) {
+        // Handed straight to the main actor and touched only there.
+        nonisolated(unsafe) let service = service
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             service.delegate = self
@@ -101,6 +103,8 @@ final class PeerBonjourBrowser: NSObject, NetServiceBrowserDelegate, NetServiceD
         didRemove service: NetService,
         moreComing: Bool
     ) {
+        // Handed straight to the main actor and touched only there.
+        nonisolated(unsafe) let service = service
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.resolved.removeAll { $0.serviceName == service.name }
@@ -111,6 +115,8 @@ final class PeerBonjourBrowser: NSObject, NetServiceBrowserDelegate, NetServiceD
     // MARK: NetServiceDelegate
 
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
+        // Handed straight to the main actor and touched only there.
+        nonisolated(unsafe) let sender = sender
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let host = sender.hostName else { return }
@@ -130,6 +136,8 @@ final class PeerBonjourBrowser: NSObject, NetServiceBrowserDelegate, NetServiceD
     }
 
     nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        // Handed straight to the main actor and touched only there.
+        nonisolated(unsafe) let sender = sender
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pending.removeAll { $0 === sender }
