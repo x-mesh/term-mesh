@@ -102,4 +102,78 @@ final class TabTearOffPolicyTests: XCTestCase {
             TabTearOffPolicy.dragBadge(for: .moveSurface).text
         )
     }
+
+    // MARK: - Drop on another window
+
+    private final class FakeWindow {
+        let parent: FakeWindow?
+        let isMain: Bool
+        init(parent: FakeWindow? = nil, isMain: Bool = false) {
+            self.parent = parent
+            self.isMain = isMain
+        }
+    }
+
+    private func dropTarget(_ topmost: FakeWindow?) -> FakeWindow? {
+        TabTearOffPolicy.dropTargetMainWindow(
+            topmost: topmost,
+            parent: { $0.parent },
+            isMainWindow: { $0.isMain }
+        )
+    }
+
+    func testDropOnAMainWindowTargetsThatWindow() {
+        let main = FakeWindow(isMain: true)
+        XCTAssertTrue(dropTarget(main) === main)
+    }
+
+    func testDropOnASheetOrNestedChildTargetsItsMainWindow() {
+        let main = FakeWindow(isMain: true)
+        let sheet = FakeWindow(parent: main)
+        XCTAssertTrue(dropTarget(sheet) === main)
+        XCTAssertTrue(dropTarget(FakeWindow(parent: sheet)) === main)
+    }
+
+    func testDropOnAnotherAppOrANonMainWindowTargetsNothing() {
+        XCTAssertNil(dropTarget(nil))
+        XCTAssertNil(dropTarget(FakeWindow()))
+        XCTAssertNil(dropTarget(FakeWindow(parent: FakeWindow())))
+    }
+
+    @MainActor
+    func testDropOnAnotherWindowMovesTheWorkspaceThere() {
+        let source = TabManager()
+        let destination = TabManager()
+        let workspace = source.addWorkspace(select: true)
+        let windowId = UUID()
+
+        let result = AppDelegate.moveWorkspace(workspace.id, from: source, toWindow: (windowId, destination))
+
+        XCTAssertEqual(result, TabTearOffResult(outcome: .movedWorkspace, windowId: windowId, workspaceId: workspace.id))
+        XCTAssertFalse(source.tabs.contains { $0 === workspace })
+        XCTAssertTrue(destination.tabs.contains { $0 === workspace })
+        XCTAssertEqual(destination.selectedTabId, workspace.id)
+    }
+
+    @MainActor
+    func testDropOnTheSourceWindowLeavesTheWorkspaceInPlace() {
+        let source = TabManager()
+        let workspace = source.addWorkspace(select: true)
+        let tabIds = source.tabs.map(\.id)
+
+        let result = AppDelegate.moveWorkspace(workspace.id, from: source, toWindow: (UUID(), source))
+
+        XCTAssertEqual(result.outcome, .noop)
+        XCTAssertEqual(source.tabs.map(\.id), tabIds)
+    }
+
+    @MainActor
+    func testDropWithNoTargetWindowOrSourceIsRefused() {
+        let source = TabManager()
+        let workspace = source.addWorkspace(select: true)
+
+        XCTAssertEqual(AppDelegate.moveWorkspace(workspace.id, from: source, toWindow: nil).outcome, .refused)
+        XCTAssertEqual(AppDelegate.moveWorkspace(workspace.id, from: nil, toWindow: (UUID(), TabManager())).outcome, .refused)
+        XCTAssertTrue(source.tabs.contains { $0 === workspace })
+    }
 }
