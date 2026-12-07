@@ -4096,7 +4096,7 @@ final class PeerRelaySession {
 
         pumpTask = Task.detached(priority: .userInitiated) {
             // Host → relay: deliver PtyData frames to the relay socket.
-            let hostToRelay = Task.detached(priority: .userInitiated) {
+            let hostToRelay = Task.detached(priority: .userInitiated) { [self] in
                 if let ptyStream {
                     // Shared session: the workspace demux already routed only
                     // THIS surface's PtyData here — no sibling frame to steal

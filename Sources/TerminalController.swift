@@ -10,7 +10,7 @@ import WebKit
 // The worktree-lock helpers below return `Result<_, String>`, using a String
 // message as the Failure type. `Result`'s Failure must be an `Error`, so this
 // retroactive conformance lets those `.failure("…")` sites compile.
-extension String: Error {}
+extension String: @retroactive Error {}
 
 /// Unix socket-based controller for programmatic terminal control
 /// Allows automated testing and external control of terminal tabs
@@ -2937,7 +2937,7 @@ class TerminalController {
                 let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
                 let path = "/tmp/term-mesh-team-routing.log"
                 if let fh = FileHandle(forWritingAtPath: path) {
-                    try? fh.seekToEnd()
+                    _ = try? fh.seekToEnd()
                     try? fh.write(contentsOf: Data(line.utf8))
                     try? fh.close()
                 } else {
@@ -5307,7 +5307,7 @@ class TerminalController {
             "return_submitted": returnSubmitted,
             "return_required": delegateResult.returnRequired,
             "request_replayed": delegateResult.requestReplayed,
-            "agent_instance_id": delegateResult.task.assigneeInstanceId ?? NSNull(),
+            "agent_instance_id": delegateResult.task.assigneeInstanceId as Any? ?? NSNull(),
         ])
     }
 
@@ -6128,7 +6128,7 @@ class TerminalController {
             "header": headerPreview
         ])
 
-        return v2Ok(id: id, result: ["reported": wrote, "team_name": teamName, "agent_name": agentName, "task_id": taskId ?? NSNull()])
+        return v2Ok(id: id, result: ["reported": wrote, "team_name": teamName, "agent_name": agentName, "task_id": taskId as Any? ?? NSNull()])
     }
 
     private func teamDataResultStatus(params: [String: Any], id: Any?, store: TeamDataStore) -> String {

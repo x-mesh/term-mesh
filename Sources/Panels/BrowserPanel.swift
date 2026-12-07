@@ -1114,8 +1114,6 @@ private enum BrowserInsecureHTTPNavigationIntent {
 
 @MainActor
 final class BrowserPanel: Panel, ObservableObject {
-    /// Shared process pool for cookie sharing across all browser panels
-    private static let sharedProcessPool = WKProcessPool()
 
     private static func clampedGhosttyBackgroundOpacity(_ opacity: Double) -> CGFloat {
         CGFloat(max(0.0, min(1.0, opacity)))
@@ -1272,7 +1270,6 @@ final class BrowserPanel: Panel, ObservableObject {
 
         // Configure web view
         let config = WKWebViewConfiguration()
-        config.processPool = BrowserPanel.sharedProcessPool
         // Ensure browser cookies/storage persist across navigations and launches.
         // This reduces repeated consent/bot-challenge flows on sites like Google.
         config.websiteDataStore = .default()

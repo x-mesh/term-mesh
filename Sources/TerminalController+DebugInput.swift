@@ -270,7 +270,7 @@ extension TerminalController {
             return
         }
         let rest = Array(keyNames.dropFirst())
-        sendNamedKeyWithRetry(on: terminalSurface, keyName: key) { delivered, reason in
+        sendNamedKeyWithRetry(on: terminalSurface, keyName: key) { [weak self] delivered, reason in
             guard delivered else {
                 completion(false, alreadyDelivered, reason)
                 return

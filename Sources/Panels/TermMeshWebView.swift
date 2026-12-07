@@ -225,7 +225,7 @@ final class TermMeshWebView: WKWebView {
 
     private func resolveGoogleRedirectURL(_ url: URL) -> URL? {
         guard let host = url.host?.lowercased(), host.contains("google.") else { return nil }
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let queryItems = comps.queryItems else { return nil }
         let map = Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name.lowercased(), $0.value ?? "") })
         let candidates = ["imgurl", "mediaurl", "url", "q"]

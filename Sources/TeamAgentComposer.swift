@@ -1032,7 +1032,7 @@ struct TeamAgentComposer: View {
         connectHostIfNeeded(newHost)
         onAgentPlacementChanged(agent.id, false)
         if newHost != nil && agents[index].hostDirectory.isEmpty {
-            withAnimation(.easeOut(duration: 0.16)) {
+            _ = withAnimation(.easeOut(duration: 0.16)) {
                 expandedAgentIDs.insert(agent.id)
             }
             focusedDirectoryAgentID = agent.id

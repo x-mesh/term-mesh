@@ -2575,7 +2575,7 @@ final class TeamOrchestrator: ObservableObject {
                         + "\n\nThis is your standing brief, not a task. "
                         + "Do no work now: reply with exactly "
                         + "\"Agent \(agentName) ready.\" and wait."
-                    try? agentPanel.session.send(briefing, from: .leader)
+                    _ = try? agentPanel.session.send(briefing, from: .leader)
                 }
             } else {
                 agentPanel.start(
@@ -3464,7 +3464,7 @@ final class TeamOrchestrator: ObservableObject {
             workspace.setPanelCustomTitle(panelId: leaderPanelId, title: leaderLabel)
 
             // Close the original empty panel
-            workspace.closePanel(defaultPanelId)
+            _ = workspace.closePanel(defaultPanelId)
 
             // Set detectedLeaderCli for non-adopted modes
             switch leaderMode {
@@ -3560,7 +3560,7 @@ final class TeamOrchestrator: ObservableObject {
 
             // In adopted mode, close the default panel (no agents to anchor to)
             if leaderMode == "adopted" {
-                workspace.closePanel(defaultPanelId)
+                _ = workspace.closePanel(defaultPanelId)
             }
 
             // Build headless members (no panelId — they're daemon subprocesses)
@@ -3796,7 +3796,7 @@ final class TeamOrchestrator: ObservableObject {
 
         // In adopted mode, the default panel served as anchor but is no longer needed.
         if leaderMode == "adopted" {
-            workspace.closePanel(defaultPanelId)
+            _ = workspace.closePanel(defaultPanelId)
         }
 
         // Surface the watcher's role in the pane title so the user sees it as
@@ -8377,7 +8377,7 @@ final class TeamOrchestrator: ObservableObject {
                     }
                 )
                 syncTeamStateToDaemon()
-                await activatePeerOwnedAgentRestart(
+                _ = await activatePeerOwnedAgentRestart(
                     replacement,
                     teamName: teamName,
                     agentInstanceID: old.agentInstanceId
@@ -11866,7 +11866,7 @@ final class TeamOrchestrator: ObservableObject {
             // spot that hid the double-unwrap bug. Surface the empty/nil path.
             if rows.isEmpty { dlog("restore.detect empty rawNil=\(raw == nil) attempt=\(attempt)") }
             #endif
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [self] in
                 let liveUuids = Set(self.teams.values.compactMap { $0.teamUuid })
                 let fleets: [RestorableFleet] = rows.compactMap { row in
                     guard let uuid = row["team_uuid"] as? String,

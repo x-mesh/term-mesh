@@ -73,7 +73,7 @@ final class CommandPaletteTerminalPreviewLoader: ObservableObject {
 
     // Bounded so a screen full of wide styled cells cannot make one preview
     // read allocate without limit; Ghostty drops oldest rows to fit.
-    static let maxStyledBytes = 256 * 1_024
+    nonisolated static let maxStyledBytes = 256 * 1_024
 
     nonisolated private static func readStyledViewport(_ surface: ghostty_surface_t, rows: Int) -> String? {
         guard rows > 0 else { return nil }

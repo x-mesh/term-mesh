@@ -3017,7 +3017,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
             "task_id": task.id,
             "agent_instance_id": task.assigneeInstanceId as Any? ?? NSNull(),
             "host": NSNull(),
-            "checkout": task.worktreePath ?? task.worktreeBranch ?? NSNull(),
+            "checkout": (task.worktreePath ?? task.worktreeBranch) as Any? ?? NSNull(),
             "delivery": task.status == "assigned" || task.status == "in_progress" ? "scheduled" : task.status,
             "synthesis": task.reviewSummary == nil ? "pending" : "available",
         ]
