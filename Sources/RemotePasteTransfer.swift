@@ -173,8 +173,6 @@ enum RemotePasteTransfer {
     // Explicit scalar ranges instead of a CharacterSet allowlist: in the
     // Release app build that allowlist rejected every valid host name
     // (reproduced 2026-09-29), while Debug and isolated -O builds accepted it.
-    // RemoteGitCheckpointService shares this check so the two SSH allowlists
-    // cannot drift apart again.
     static func validTarget(_ target: String) -> Bool {
         !target.isEmpty
             && !target.hasPrefix("-")
