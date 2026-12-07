@@ -866,9 +866,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             daemon.startDaemon()
             // Phase 2.5: subscribe to daemon event broadcasts (agent_usage_tick → sidebar tokens).
             // Delayed slightly so the daemon socket is ready before the first connect attempt.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self, self.daemon is TermMeshDaemon else { return }
-                (self.daemon as! TermMeshDaemon).startEventSubscription()
+            let daemon = daemon
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                guard let daemon = daemon as? TermMeshDaemon else { return }
+                daemon.startEventSubscription()
             }
             TerminalAgentIconMonitor.shared.start()
         }

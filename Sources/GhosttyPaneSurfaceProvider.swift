@@ -1448,7 +1448,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
 
         let validAttachment: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self,
                       attachedSurfaceIDs.contains(surfaceIDBytes(surfaceID)),
                       let current = self.portTarget(workspaceID: workspaceID, surfaceID: surfaceID),
@@ -1643,7 +1643,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         guard listenerVerified else { return refusal(.staleEndpoint) }
 
         let validAttachment: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self,
                       !self.portShareStopping,
                       UserDefaults.standard.bool(forKey: "peerFederationTailnetPortSharing"),

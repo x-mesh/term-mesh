@@ -465,8 +465,9 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             sessions.append(session)
         }
 
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncSessions(sessions)
+            daemon.syncSessions(sessions)
         }
     }
 
@@ -477,8 +478,9 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         let payload = teamPayload(from: fleet)
         recordAgentTimeline(from: payload)
         computeAgentPerformance(from: payload)
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncTeams(payload)
+            daemon.syncTeams(payload)
         }
     }
 
@@ -866,8 +868,8 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         let generation = uiFetchGeneration
         let fleetSnapshot = currentFleetPayload()
 
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            let daemon = self.daemon
             let monitorData = daemon.rpcCallRaw(method: "monitor.snapshot", params: [:])
             let monitorAlerts: [[String: Any]]? = monitorData.flatMap { raw in
                 guard let data = raw.data(using: .utf8),
