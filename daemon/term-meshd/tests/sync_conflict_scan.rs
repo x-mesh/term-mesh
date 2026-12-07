@@ -8,6 +8,8 @@
 //! merge sees `(None, None, Some)`, takes its `local == base` early return, and
 //! resolves to remote — resurrecting a file the user deleted.
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

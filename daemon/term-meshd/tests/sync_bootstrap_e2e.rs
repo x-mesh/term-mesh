@@ -12,6 +12,8 @@
 //! This is the proof that the bootstrap flow feeds a real sync end-to-end — the
 //! `SyncContextProvider` seam the daemon (P0) will wire behind its socket.
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

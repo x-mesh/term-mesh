@@ -6,6 +6,8 @@
 //! on the initiator's disk, driven end-to-end by the operation machinery.
 //! (`docs/design/mesh-project-sync-wiring-plan.md`.)
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 
