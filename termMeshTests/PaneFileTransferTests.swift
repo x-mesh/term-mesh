@@ -299,6 +299,33 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertEqual(try targetNames(), [])
     }
 
+    func test_stopAfter_doesNotReportATimeoutWhenEverythingHadExited() throws {
+        let process = try XCTUnwrap(PaneFileTransfer.process("true", on: .local))
+        try process.run()
+        process.waitUntilExit()
+        let deadline = PaneFileTransfer.stopAfter(0.1, [process])
+        let fired = expectation(description: "timer ran")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { fired.fulfill() }
+        wait(for: [fired], timeout: 5)
+
+        XCTAssertFalse(deadline.fired)
+    }
+
+    func test_stopAfter_doesNotKeepFinishedProcessesAlive() throws {
+        weak var released: Process?
+        var deadline: PaneFileTransfer.Deadline?
+        try autoreleasepool {
+            let process = try XCTUnwrap(PaneFileTransfer.process("true", on: .local))
+            try process.run()
+            process.waitUntilExit()
+            deadline = PaneFileTransfer.stopAfter(600, [process])
+            released = process
+        }
+
+        XCTAssertNotNil(deadline)
+        XCTAssertNil(released)
+    }
+
     func test_stopAfter_doesNothingOnceCancelled() throws {
         let process = try XCTUnwrap(PaneFileTransfer.process("exec sleep 1", on: .local))
         try process.run()

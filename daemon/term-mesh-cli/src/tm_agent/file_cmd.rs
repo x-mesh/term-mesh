@@ -77,7 +77,15 @@ pub(crate) fn file_copy_params(
                 cwd.ok_or("cannot resolve a relative path: no current directory")?
                     .join(path)
             };
-            Ok(json!({ "path": absolute.to_string_lossy(), "to_surface": to }))
+            // A lossy conversion would send a different path, one the app
+            // then reports as missing.
+            let absolute = absolute.to_str().ok_or_else(|| {
+                format!(
+                    "cannot send {}: the path is not valid UTF-8",
+                    absolute.display()
+                )
+            })?;
+            Ok(json!({ "path": absolute, "to_surface": to }))
         }
         FileCommand::Get { path, from, to, .. } => {
             let target = to
@@ -131,6 +139,15 @@ mod tests {
         assert_eq!(params["path"], "/Users/me/repo/notes/a.txt");
         assert_eq!(params["to_surface"], "surface:2");
         assert!(params.get("from_surface").is_none());
+    }
+
+    #[test]
+    fn send_refuses_a_directory_that_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let cwd = Path::new(OsStr::from_bytes(b"/tmp/bad\xff"));
+        let error = file_copy_params(&send("a.txt"), None, Some(cwd)).unwrap_err();
+        assert!(error.contains("not valid UTF-8"), "{error}");
     }
 
     #[test]

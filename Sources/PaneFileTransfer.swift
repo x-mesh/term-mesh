@@ -319,26 +319,35 @@ enum PaneFileTransfer {
         private let lock = NSLock()
         private var cancelled = false
         private var didFire = false
+        // Weak, because the timer keeps this object until it runs: strong
+        // references would hold every finished copy's processes and pipes
+        // for the whole timeout.
+        private let processes: [() -> Process?]
 
+        fileprivate init(_ processes: [Process]) {
+            self.processes = processes.map { process in { [weak process] in process } }
+        }
+
+        /// Whether the timeout stopped a process that was still running.
         var fired: Bool { lock.lock(); defer { lock.unlock() }; return didFire }
 
         func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 
-        fileprivate func fire(_ processes: [Process]) {
+        fileprivate func fire() {
             lock.lock()
-            guard !cancelled else { lock.unlock(); return }
-            didFire = true
-            lock.unlock()
-            for process in processes where process.isRunning { process.terminate() }
+            defer { lock.unlock() }
+            guard !cancelled else { return }
+            for process in processes.compactMap({ $0() }) where process.isRunning {
+                process.terminate()
+                didFire = true
+            }
         }
     }
 
-    /// Terminates `processes` after `timeout` unless cancelled first. The
-    /// placement script's traps remove its temp file when it is stopped.
     static func stopAfter(_ timeout: TimeInterval, _ processes: [Process]) -> Deadline {
-        let deadline = Deadline()
+        let deadline = Deadline(processes)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
-            deadline.fire(processes)
+            deadline.fire()
         }
         return deadline
     }
