@@ -110,8 +110,9 @@ extension NSWindow {
     /// titlebar. Default colors preserve the relay windows' historical
     /// look; main-window callers pass a per-host palette.
     func installPeerTitlebarGradientAccent(
-        colors: [NSColor] = PeerTitlebarGradientView.defaultColors
+        colors: [NSColor]? = nil
     ) {
+        let colors = colors ?? PeerTitlebarGradientView.defaultColors
         titlebarAppearsTransparent = true
 
         guard let titlebarView = standardWindowButton(.closeButton)?.superview else { return }

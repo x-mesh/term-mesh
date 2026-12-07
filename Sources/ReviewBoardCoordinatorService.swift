@@ -1073,9 +1073,10 @@ final class ReviewBoardCoordinatorService: ObservableObject {
     /// — the app is what watches the peers — so without this the coordinator
     /// runs with an empty host table and can answer no cross-host question.
     private func startHostObservationIfNeeded(
-        store: RemoteHostStore = .shared
+        store: RemoteHostStore? = nil
     ) {
         guard hostObservationCancellable == nil else { return }
+        let store = store ?? .shared
         // Peer state is only half of it: creating a team moves a leader
         // without touching the peer roster at all, and that is exactly the
         // fact the coordinator exists to record.
@@ -1131,7 +1132,8 @@ final class ReviewBoardCoordinatorService: ObservableObject {
         outstandingWorkTicker = pump
     }
 
-    func syncHostObservations(store: RemoteHostStore = .shared) {
+    func syncHostObservations(store: RemoteHostStore? = nil) {
+        let store = store ?? .shared
         guard let client else {
 #if DEBUG
             dlog("coordinator.syncHosts skipped: no client")

@@ -318,7 +318,8 @@ final class RemoteAgentPaneBackgroundWatcher {
 /// watchers keep for the pane.
 enum AgentBackgroundHostAnswer {
     @MainActor
-    static func answer(panelID: UUID, store: PaneBackgroundTaskStore = .shared) -> String? {
+    static func answer(panelID: UUID, store: PaneBackgroundTaskStore? = nil) -> String? {
+        let store = store ?? .shared
         let bySource = store.tasksByPanel[panelID] ?? [:]
         return RemoteAgentBackgroundWire.encode(bySource)
     }
