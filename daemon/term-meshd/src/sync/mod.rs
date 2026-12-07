@@ -98,6 +98,7 @@ pub use manifest::{
     assumed_file_mode, blank_directory_modes, mode_matches_executable, EntryKind, Manifest,
     ManifestBuilder, ManifestEntry, ManifestError, NO_MODE,
 };
+#[allow(unused_imports)]
 pub use merge::{
     detect_path_conflicts, merge_file, MergeOutcome, PathChange, ThreeWayFile,
     MAX_PATH_CHANGE_COUNT, MAX_PATH_CHANGE_TOTAL_BYTES,

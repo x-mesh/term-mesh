@@ -27,6 +27,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path as FsPath, PathBuf};
+// term-meshd and tm-agent both include this file and each uses a different part.
+#[allow(dead_code)]
 #[path = "../../question_store.rs"]
 pub(crate) mod question_store;
 use std::sync::OnceLock;
@@ -3534,7 +3536,6 @@ fn place_spans(
                         inv: false,
                     },
                 );
-                col = column;
             }
             let text = span.get("text").and_then(Value::as_str).unwrap_or("");
             let chars = text.chars().count();

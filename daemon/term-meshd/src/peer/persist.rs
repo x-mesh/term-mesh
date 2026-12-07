@@ -591,7 +591,7 @@ pub fn acquire_state_lock_shared(workspaces_path: &Path) -> std::io::Result<std:
 
 /// Exclusive lock. An error means a daemon still owns this state directory,
 /// so rewriting its files would be undone by that daemon's next save.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 pub fn try_acquire_state_lock_exclusive(workspaces_path: &Path) -> std::io::Result<std::fs::File> {
     let file = open_state_lock_file(&state_lock_path(workspaces_path))?;
     flock_nonblocking(&file, libc::LOCK_EX)?;
@@ -613,7 +613,7 @@ pub fn acquire_state_lock_shared(workspaces_path: &Path) -> std::io::Result<std:
         .open(path)
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), test))]
 pub fn try_acquire_state_lock_exclusive(workspaces_path: &Path) -> std::io::Result<std::fs::File> {
     acquire_state_lock_shared(workspaces_path)
 }

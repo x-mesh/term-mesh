@@ -984,18 +984,6 @@ impl AgentSessionManager {
         }
     }
 
-    /// Set auto_recycle_every for an agent session.
-    pub fn set_auto_recycle_every(&self, session_id: &str, every: Option<i64>) {
-        let mut inner = self.inner.lock().unwrap();
-        if let Some(session) = inner.sessions.get_mut(session_id) {
-            session.auto_recycle_every = every;
-            let _ = inner.db.execute(
-                "UPDATE agent_sessions SET auto_recycle_every = ?1 WHERE id = ?2",
-                params![every, session_id],
-            );
-        }
-    }
-
     /// Bind a UI panel to a session.
     pub fn bind_panel(&self, session_id: &str, panel_id: &str) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
