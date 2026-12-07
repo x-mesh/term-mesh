@@ -1,9 +1,10 @@
 #!/bin/sh
 # Record leader turn boundaries without sending prompt content anywhere.
 #
-# This is the remote leader hook path. Local leader wiring can use the
-# launch-scoped `--settings` injection in Resources/bin/claude; this script
-# does not assume or require user-level hook installation.
+# This is the remote leader hook path. Local leaders receive it through the
+# launch-scoped `--settings` that TeamOrchestrator passes, and other local
+# claude sessions through the bundled Claude Code plugin; this script does not
+# assume or require user-level hook installation.
 #
 # Usage: wire `--start` to Claude Code's UserPromptSubmit hook and `--end`
 # to its Stop hook. Claude passes the UserPromptSubmit prompt as `.prompt`,

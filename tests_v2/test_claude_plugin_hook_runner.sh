@@ -1,0 +1,115 @@
+#!/bin/sh
+# Checks Resources/claude-plugin without the app: hooks.json routes every
+# event through run.sh, and run.sh calls the same commands the old claude
+# wrapper injected, or nothing when the session is not term-mesh's to report.
+#
+# Usage: sh tests_v2/test_claude_plugin_hook_runner.sh
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$ROOT/Resources/claude-plugin"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# Bundle layout, under a path with a space like "term-mesh DEV.app".
+RES="$TMP/term mesh.app/Contents/Resources"
+mkdir -p "$RES/scripts" "$TMP/bin"
+cp -R "$SRC" "$RES/claude-plugin"
+RUN="$RES/claude-plugin/hooks/run.sh"
+LOG="$TMP/calls.log"
+
+for name in term-mesh tm-agent; do
+    cat > "$TMP/bin/$name" <<STUB
+#!/bin/sh
+printf '%s %s stdin=%s\n' "$name" "\$*" "\$(cat)" >> "$LOG"
+STUB
+    chmod +x "$TMP/bin/$name"
+done
+cat > "$RES/scripts/leader-turn-hook.sh" <<STUB
+#!/bin/sh
+printf 'leader-turn-hook %s stdin=%s\n' "\$*" "\$(cat)" >> "$LOG"
+STUB
+chmod +x "$RES/scripts/leader-turn-hook.sh"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# run_hook <event> [VAR=value ...]: run.sh in a pane environment.
+run_hook() {
+    event="$1"; shift
+    : > "$LOG"
+    echo '{"session_id":"s-1"}' | env -i PATH="$TMP/bin:/usr/bin:/bin" \
+        TERMMESH_SURFACE_ID=surface-1 "$@" "$RUN" "$event" \
+        || fail "$event exited $?"
+}
+
+expect_call() {
+    event="$1"; want="$2"; shift 2
+    run_hook "$event" "$@"
+    got="$(cat "$LOG")"
+    [ "$got" = "$want stdin={\"session_id\":\"s-1\"}" ] \
+        || fail "$event $*: expected '$want', got '$got'"
+}
+
+expect_silent() {
+    event="$1"; shift
+    run_hook "$event" "$@"
+    [ ! -s "$LOG" ] || fail "$event $*: expected no call, got '$(cat "$LOG")'"
+}
+
+expect_call session-start      "term-mesh claude-hook session-start"
+expect_call stop               "term-mesh claude-hook stop"
+expect_call notification       "term-mesh claude-hook notification"
+expect_call question-capture   "tm-agent claude-question capture"
+expect_call question-answered  "tm-agent claude-question answered"
+expect_call question-cancelled "tm-agent claude-question cancelled"
+expect_call turn-start         "leader-turn-hook --start"
+expect_call turn-end           "leader-turn-hook --end"
+
+# CMUX_SURFACE_ID alone identifies a pane too.
+: > "$LOG"
+echo '{}' | env -i PATH="$TMP/bin:/usr/bin:/bin" CMUX_SURFACE_ID=s "$RUN" stop
+grep -q '^term-mesh claude-hook stop' "$LOG" || fail "CMUX_SURFACE_ID was not accepted"
+
+expect_call stop "term-mesh claude-hook stop" CLAUDE_CODE_ENTRYPOINT=cli
+expect_silent stop CLAUDE_CODE_ENTRYPOINT=sdk-cli
+expect_silent stop TERMMESH_CLAUDE_HOOKS_DISABLED=1
+expect_silent stop CMUX_CLAUDE_HOOKS_DISABLED=1
+expect_silent stop TERMMESH_TEAM_AGENT=1
+expect_silent unknown-event
+
+# Outside a pane.
+: > "$LOG"
+echo '{}' | env -i PATH="$TMP/bin:/usr/bin:/bin" "$RUN" stop
+[ ! -s "$LOG" ] || fail "ran outside a term-mesh pane"
+
+# Without leader-turn-hook.sh the turn events do nothing and succeed.
+rm "$RES/scripts/leader-turn-hook.sh"
+expect_silent turn-start
+
+/usr/bin/python3 - "$SRC" <<'EOF' || fail "hooks.json does not match the wrapper's hooks"
+import json, os, sys
+root = sys.argv[1]
+manifest = json.load(open(os.path.join(root, ".claude-plugin", "plugin.json")))
+assert manifest["name"] == "term-mesh", manifest
+hooks = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]
+cmd = '"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" '
+want = {
+    "SessionStart": ("", [("session-start", 10)]),
+    "UserPromptSubmit": ("", [("turn-start", 10)]),
+    "Stop": ("", [("stop", 10), ("turn-end", 10)]),
+    "Notification": ("", [("notification", 10)]),
+    "PreToolUse": ("AskUserQuestion", [("question-capture", 2)]),
+    "PostToolUse": ("AskUserQuestion", [("question-answered", 2)]),
+    "PostToolUseFailure": ("AskUserQuestion", [("question-cancelled", 2)]),
+}
+assert set(hooks) == set(want), sorted(hooks)
+for event, (matcher, entries) in want.items():
+    [group] = hooks[event]
+    assert group["matcher"] == matcher, (event, group)
+    got = [(h["command"], h["timeout"]) for h in group["hooks"]]
+    assert got == [(cmd + e, t) for e, t in entries], (event, got)
+    assert all(h["type"] == "command" for h in group["hooks"])
+EOF
+
+[ -x "$SRC/hooks/run.sh" ] || fail "run.sh is not executable"
+echo PASS

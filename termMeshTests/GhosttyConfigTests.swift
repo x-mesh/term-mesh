@@ -300,6 +300,49 @@ final class GhosttyConfigTests: XCTestCase {
         XCTAssertFalse(ClaudeCodeIntegrationSettings.hooksEnabled(defaults: defaults))
     }
 
+    func testClaudePluginDirsAddsThisBundlePlugin() {
+        let bundle = "/Applications/term-mesh DEV.app/Contents/Resources/claude-plugin"
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: nil, bundlePluginPath: bundle, hooksEnabled: true),
+            bundle
+        )
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: "/u/plugins", bundlePluginPath: bundle, hooksEnabled: true),
+            "/u/plugins:\(bundle)"
+        )
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: bundle, bundlePluginPath: bundle, hooksEnabled: true),
+            bundle
+        )
+    }
+
+    func testClaudePluginDirsDropsAnotherTermMeshBundlePlugin() {
+        let bundle = "/tmp/tagged/term-mesh DEV x.app/Contents/Resources/claude-plugin"
+        let prod = "/Applications/term-mesh.app/Contents/Resources/claude-plugin"
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: "\(prod)::/u/p", bundlePluginPath: bundle, hooksEnabled: true),
+            "/u/p:\(bundle)"
+        )
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: prod, bundlePluginPath: bundle, hooksEnabled: false),
+            ""
+        )
+    }
+
+    func testClaudePluginDirsWhenIntegrationIsOff() {
+        let bundle = "/Applications/term-mesh.app/Contents/Resources/claude-plugin"
+        XCTAssertNil(
+            TerminalSurface.claudePluginDirs(inherited: nil, bundlePluginPath: bundle, hooksEnabled: false)
+        )
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(inherited: "/u/p", bundlePluginPath: bundle, hooksEnabled: false),
+            "/u/p"
+        )
+        XCTAssertNil(
+            TerminalSurface.claudePluginDirs(inherited: nil, bundlePluginPath: nil, hooksEnabled: true)
+        )
+    }
+
     private func rgb255(_ color: NSColor) -> RGB {
         let srgb = color.usingColorSpace(.sRGB)!
         var red: CGFloat = 0

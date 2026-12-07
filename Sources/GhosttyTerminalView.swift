@@ -882,6 +882,17 @@ final class TerminalSurface: Identifiable, ObservableObject {
             env["CMUX_CLAUDE_HOOKS_DISABLED"] = "1"
         }
 
+        let pluginDirsKey = "CLAUDE_CODE_PLUGIN_DIRS"
+        if let pluginDirs = Self.claudePluginDirs(
+            inherited: env[pluginDirsKey]
+                ?? getenv(pluginDirsKey).map { String(cString: $0) }
+                ?? ProcessInfo.processInfo.environment[pluginDirsKey],
+            bundlePluginPath: Bundle.main.resourceURL?.appendingPathComponent("claude-plugin").path,
+            hooksEnabled: claudeHooksEnabled
+        ) {
+            env[pluginDirsKey] = pluginDirs
+        }
+
         if let cliBinPath = Bundle.main.resourceURL?.appendingPathComponent("bin").path {
             let currentPath = env["PATH"]
                 ?? getenv("PATH").map { String(cString: $0) }
@@ -1212,6 +1223,31 @@ final class TerminalSurface: Identifiable, ObservableObject {
             "widthPx": Int(lastPixelWidth),
             "heightPx": Int(lastPixelHeight)
         ])
+    }
+
+    /// The `CLAUDE_CODE_PLUGIN_DIRS` value for a new pane: the user's own
+    /// plugin directories, then this bundle's term-mesh plugin when the Claude
+    /// Code integration is on. Another term-mesh bundle's plugin (a tagged app
+    /// started from a production pane) is dropped, because Claude Code would
+    /// load both copies of the plugin. Returns nil when the key should stay
+    /// unset, and "" when filtering emptied an inherited value, so Ghostty
+    /// does not inherit the app's value again.
+    nonisolated static func claudePluginDirs(
+        inherited: String?,
+        bundlePluginPath: String?,
+        hooksEnabled: Bool
+    ) -> String? {
+        var dirs = (inherited ?? "")
+            .split(separator: ":", omittingEmptySubsequences: true)
+            .map(String.init)
+            .filter { !$0.hasSuffix("/Contents/Resources/claude-plugin") }
+        if hooksEnabled, let bundlePluginPath, !bundlePluginPath.isEmpty {
+            dirs.append(bundlePluginPath)
+        }
+        if dirs.isEmpty {
+            return inherited == nil ? nil : ""
+        }
+        return dirs.joined(separator: ":")
     }
 
     nonisolated static func removingInheritedCLISessionIdentity(
