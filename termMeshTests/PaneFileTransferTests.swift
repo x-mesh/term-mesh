@@ -250,6 +250,67 @@ final class PaneFileTransferTests: XCTestCase {
 
     // MARK: - Scripts
 
+    func test_copy_refusesATargetDirectoryWithALineBreakBeforeWriting() throws {
+        let file = try makeSource("a.txt", "x")
+        for name in ["a\nb", "trailing\n"] {
+            let odd = target.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: odd, withIntermediateDirectories: true)
+
+            let result = PaneFileTransfer.copy(
+                path: file.path,
+                from: sourceLocation,
+                to: PaneFileTransfer.Location(endpoint: .local, directory: odd.path)
+            )
+
+            guard case .transport(let detail)? = result.failure else {
+                return XCTFail("expected a refusal for \(name.debugDescription), got \(result)")
+            }
+            XCTAssertTrue(detail.contains("line break"), detail)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: odd.path), [])
+        }
+    }
+
+    func test_stopAfter_endsAStalledCopyAndLeavesNothing() throws {
+        let writer = try XCTUnwrap(PaneFileTransfer.process(
+            PaneFileTransfer.placementScript(directory: target.path, name: "a.txt", bytes: 10),
+            on: .local
+        ))
+        let reader = try XCTUnwrap(PaneFileTransfer.process("printf abc; exec sleep 600", on: .local))
+        let stream = Pipe()
+        reader.standardInput = FileHandle.nullDevice
+        reader.standardOutput = stream
+        reader.standardError = FileHandle.nullDevice
+        writer.standardInput = stream
+        writer.standardOutput = FileHandle.nullDevice
+        writer.standardError = FileHandle.nullDevice
+        try writer.run()
+        try reader.run()
+        try stream.fileHandleForWriting.close()
+        try stream.fileHandleForReading.close()
+
+        let started = Date()
+        let deadline = PaneFileTransfer.stopAfter(0.5, [writer, reader])
+        writer.waitUntilExit()
+        reader.waitUntilExit()
+
+        XCTAssertTrue(deadline.fired)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        XCTAssertNotEqual(writer.terminationStatus, 0)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    func test_stopAfter_doesNothingOnceCancelled() throws {
+        let process = try XCTUnwrap(PaneFileTransfer.process("exec sleep 1", on: .local))
+        try process.run()
+        let deadline = PaneFileTransfer.stopAfter(0.2, [process])
+        deadline.cancel()
+        process.waitUntilExit()
+
+        XCTAssertFalse(deadline.fired)
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+
     func test_placementScript_leavesNothingWhenTheStreamIsShort() throws {
         let process = try XCTUnwrap(PaneFileTransfer.process(
             PaneFileTransfer.placementScript(directory: target.path, name: "a.txt", bytes: 10),
@@ -275,7 +336,9 @@ final class PaneFileTransferTests: XCTestCase {
 
         XCTAssertEqual(process.executableURL?.path, "/usr/bin/ssh")
         let arguments = try XCTUnwrap(process.arguments)
-        XCTAssertEqual(Array(arguments.prefix(2)), ["-o", "ConnectTimeout=15"])
+        XCTAssertEqual(Array(arguments.prefix(6)), [
+            "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+        ])
         XCTAssertTrue(arguments.contains("jw-server"))
         XCTAssertEqual(arguments.last, RemotePasteTransfer.serviceAccountCommand("true"))
     }

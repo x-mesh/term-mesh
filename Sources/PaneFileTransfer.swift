@@ -165,14 +165,21 @@ enum PaneFileTransfer {
     /// temp file starts 0600, so it gets the mode the umask would give. File systems without hard links fall back
     /// to a noclobber redirect. A short stream (the source vanished or the
     /// connection dropped) exits 8 and leaves nothing behind.
+    /// A directory whose path holds a line break exits 9 before anything is
+    /// written: the reported path could not be told apart from the line that
+    /// ends it, and a caller that pastes it would type the break as Return.
     /// Exit 3: directory missing or not writable, 5: no free name, 6: write
-    /// failed, 8: wrong byte count.
+    /// failed, 8: wrong byte count, 9: line break in the directory path.
     static func placementScript(directory: String, name: String, bytes: Int64) -> String {
         let (stem, ext) = collisionParts(of: name)
         let q = RemotePasteTransfer.shellQuote
         return """
         d=\(q(directory)); n=\(q(name)); stem=\(q(stem)); ext=\(q(ext)); want=\(bytes)
         cd -- "$d" 2>/dev/null && [ -w . ] || exit 3
+        nl='
+        '
+        here=$(pwd -P; printf x); here=${here%?x}
+        case "$d$here" in *"$nl"*) exit 9;; esac
         t=$(mktemp ./.tm-incoming.XXXXXX) || exit 6
         trap 'rm -f -- "$t"' 0
         trap 'exit 1' 1 2 15
@@ -190,7 +197,7 @@ enum PaneFileTransfer {
           i=$((i + 1)); [ "$i" -le 999 ] || exit 5
           n="$stem-$i$ext"
         done
-        printf '%s/%s\\n' "$(pwd -P)" "$n"
+        printf '%s/%s\\n' "$here" "$n"
         """
     }
 
@@ -202,7 +209,8 @@ enum PaneFileTransfer {
         path: String,
         from source: Location,
         to target: Location,
-        cap: Int64 = defaultCapBytes
+        cap: Int64 = defaultCapBytes,
+        timeout: TimeInterval = transferTimeout
     ) -> Result<Placed, Failure> {
         let sourcePath = resolvedPath(path, from: source.directory)
         let rawName = (sourcePath as NSString).lastPathComponent
@@ -254,12 +262,19 @@ enum PaneFileTransfer {
         // reader with SIGPIPE.
         try? stream.fileHandleForWriting.close()
         try? stream.fileHandleForReading.close()
+        let deadline = stopAfter(timeout, [writer, reader])
 
         let placedOutput = String(decoding: writerOutput.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let writerDetail = String(decoding: writerErrors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let readerDetail = String(decoding: readerErrors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         writer.waitUntilExit()
         reader.waitUntilExit()
+        deadline.cancel()
+        if deadline.fired {
+            return .failure(.transport(
+                "The copy did not finish within \(Int(timeout / 60)) minutes and was stopped"
+            ))
+        }
 
         switch writer.terminationStatus {
         case 0:
@@ -283,6 +298,7 @@ enum PaneFileTransfer {
                 : .failure(.transport(lastLine(why)))
         case 5: return .failure(.transport("No free name for \(name) in \(target.directory)"))
         case 6: return .failure(.destinationUnavailable(target.directory))
+        case 9: return .failure(.transport("Cannot copy into a folder whose path contains a line break: \(target.directory)"))
         default:
             let why = lastLine(writerDetail.trimmingCharacters(in: .whitespacesAndNewlines))
             return .failure(.transport(why.isEmpty
@@ -292,6 +308,40 @@ enum PaneFileTransfer {
     }
 
     // MARK: - Processes
+
+    /// How long one copy may run, the same as `tm-agent file`'s wait. A
+    /// stream that stalls with the connection still up would otherwise hold
+    /// both children, the socket client's thread, and the destination's temp
+    /// file forever.
+    static let transferTimeout: TimeInterval = 30 * 60
+
+    final class Deadline {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var didFire = false
+
+        var fired: Bool { lock.lock(); defer { lock.unlock() }; return didFire }
+
+        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+
+        fileprivate func fire(_ processes: [Process]) {
+            lock.lock()
+            guard !cancelled else { lock.unlock(); return }
+            didFire = true
+            lock.unlock()
+            for process in processes where process.isRunning { process.terminate() }
+        }
+    }
+
+    /// Terminates `processes` after `timeout` unless cancelled first. The
+    /// placement script's traps remove its temp file when it is stopped.
+    static func stopAfter(_ timeout: TimeInterval, _ processes: [Process]) -> Deadline {
+        let deadline = Deadline()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            deadline.fire(processes)
+        }
+        return deadline
+    }
 
     /// SSH gives up dialing after this long instead of holding the socket
     /// client's thread on an unreachable peer.
@@ -309,7 +359,12 @@ enum PaneFileTransfer {
                 command: RemotePasteTransfer.serviceAccountCommand(script)
             ) else { return nil }
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-            process.arguments = ["-o", "ConnectTimeout=\(connectTimeoutSeconds)"] + arguments
+            // ServerAlive ends a copy whose connection died without a reset,
+            // which would otherwise wait for the transfer timeout.
+            process.arguments = [
+                "-o", "ConnectTimeout=\(connectTimeoutSeconds)",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+            ] + arguments
         }
         return process
     }
