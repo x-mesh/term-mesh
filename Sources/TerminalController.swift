@@ -919,6 +919,12 @@ class TerminalController {
             return dispatchPeerSurfaceTranscript(params: params, id: id)
         }
 
+        // A copy can run for minutes over SSH; it stays on this client's
+        // thread and borrows the main actor only to look the panes up.
+        if method == "file.copy" {
+            return dispatchFileCopy(params: params, id: id)
+        }
+
         // ── Approach D: Async Team Dispatch ─────────────────────────────
         // ALL team commands are handled via async path. Data-only commands
         // use TeamDataStore directly (no main thread). UI commands use
@@ -1471,6 +1477,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugIsTerminalFocused(params: params))
         case "debug.terminal.read_text":
             return v2Result(id: id, self.v2DebugReadTerminalText(params: params))
+        case "debug.terminal.paste":
+            return v2Result(id: id, self.v2DebugTerminalPaste(params: params))
         case "debug.terminal.render_stats":
             return v2Result(id: id, self.v2DebugRenderStats(params: params))
         case "debug.terminal.render_token":
@@ -1682,6 +1690,7 @@ class TerminalController {
             "workspace.last",
             "workspace.sidebar_state",
             "surface.list",
+            "file.copy",
             "surface.current",
             "surface.focus",
             "surface.split",
@@ -1854,6 +1863,7 @@ class TerminalController {
             "debug.sidebar.projects",
             "debug.terminal.is_focused",
             "debug.terminal.read_text",
+            "debug.terminal.paste",
             "debug.terminal.render_stats",
             "debug.terminal.render_token",
             "debug.surface_free.status",
