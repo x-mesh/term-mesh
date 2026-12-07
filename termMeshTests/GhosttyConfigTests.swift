@@ -366,6 +366,13 @@ final class GhosttyConfigTests: XCTestCase {
         XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("c", manifest: "not json")))
         XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("d", manifest: nil)))
         XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: root.appendingPathComponent("missing").path))
+        let big = try plugin("e", manifest: #"{"name":"term-mesh","pad":""#
+            + String(repeating: "x", count: 70 * 1024) + #""}"#)
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: big))
+        let fifoDir = root.appendingPathComponent("f/.claude-plugin")
+        try FileManager.default.createDirectory(at: fifoDir, withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(fifoDir.appendingPathComponent("plugin.json").path, 0o600), 0)
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: root.appendingPathComponent("f").path))
     }
 
     func testClaudePluginDirsWhenIntegrationIsOff() {

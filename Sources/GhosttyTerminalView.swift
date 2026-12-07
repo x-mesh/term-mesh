@@ -1256,7 +1256,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
     nonisolated static func isTermMeshClaudePlugin(at directory: String) -> Bool {
         let manifest = URL(fileURLWithPath: directory)
             .appendingPathComponent(".claude-plugin/plugin.json")
-        guard let data = try? Data(contentsOf: manifest),
+        // Runs while a pane is created: a FIFO or a huge file at this inherited
+        // path must not stall it, so only a small regular file is read.
+        guard let values = try? manifest.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              (values.fileSize ?? .max) <= 64 * 1024,
+              let data = try? Data(contentsOf: manifest),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return object["name"] as? String == "term-mesh"
