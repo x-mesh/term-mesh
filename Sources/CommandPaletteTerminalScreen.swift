@@ -78,6 +78,10 @@ enum CommandPaletteVTScreenParser {
         func put(_ character: Character) {
             let width = displayWidth(of: character)
             guard column < lineWidth else { return }
+            guard column + width <= lineWidth else {
+                column = lineWidth
+                return
+            }
             ensure(column + width)
             let (foreground, background) = colors()
             let hasInk = !character.isWhitespace && !pen.concealed

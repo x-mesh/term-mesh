@@ -285,4 +285,12 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         let screen = CommandPaletteVTScreenParser.parse(vt, columns: 5, rows: 3)
         XCTAssertEqual(screen.lines.map(\.text), ["line4", "line5", "line6"])
     }
+
+    func testVTParserDropsAWideCharacterThatDoesNotFitTheLastColumn() {
+        let screen = CommandPaletteVTScreenParser.parse("ab\u{1B}[41m한글", columns: 3, rows: 1)
+        XCTAssertEqual(screen.lines.map(\.text), ["ab"])
+        for run in screen.lines.flatMap(\.runs) {
+            XCTAssertLessThanOrEqual(run.start + run.length, 3)
+        }
+    }
 }

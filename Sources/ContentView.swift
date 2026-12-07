@@ -3991,6 +3991,10 @@ struct ContentView: View {
         syncCommandPaletteDebugStateForObservedWindow()
     }
 
+    private var commandPaletteSearchHasMarkedText: Bool {
+        ((observedWindow ?? NSApp.keyWindow)?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+
     private var commandPaletteSearchCaretAtEnd: Bool {
         guard let editor = (observedWindow ?? NSApp.keyWindow)?.firstResponder as? NSTextView else { return true }
         guard !editor.hasMarkedText() else { return false }
@@ -4049,6 +4053,7 @@ struct ContentView: View {
 
     private func handleCommandPaletteSwitcherDeleteKey() -> BackportKeyPressResult {
         guard commandPaletteUsesSwitcherView,
+              !commandPaletteSearchHasMarkedText,
               commandPaletteQuery.isEmpty,
               commandPaletteSwitcherHostScope != nil else { return .ignored }
         setCommandPaletteSwitcherHostScope(nil)

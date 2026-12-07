@@ -839,7 +839,7 @@ extension TerminalController {
 
         var currentStyle = CommandPaletteSwitcherSettings.defaultStyle
         var currentGrouping = CommandPaletteSwitcherSettings.defaultGrouping
-        _ = v2MainExec(timeout: 5) {
+        let answered = v2MainExec(timeout: 5) {
             if let style {
                 UserDefaults.standard.set(style.rawValue, forKey: CommandPaletteSwitcherSettings.styleKey)
             }
@@ -848,6 +848,9 @@ extension TerminalController {
             }
             currentStyle = CommandPaletteSwitcherSettings.style()
             currentGrouping = CommandPaletteSwitcherSettings.grouping()
+        }
+        guard answered else {
+            return .err(code: "timeout", message: "main thread did not answer", data: nil)
         }
         return .ok([
             "style": currentStyle.rawValue,
