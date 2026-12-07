@@ -48,18 +48,6 @@ pub const CATEGORY_BUILD_CACHES: &str = "build_caches";
 pub const AUTO_CATEGORIES: &[&str] =
     &[CATEGORY_TEAM_RESULTS, CATEGORY_WORKTREE_META, CATEGORY_LOGS];
 
-pub const ALL_CATEGORIES: &[&str] = &[
-    CATEGORY_DAEMON_WORKTREES,
-    CATEGORY_GITKIT_WORKTREES,
-    CATEGORY_PROJECT_CHECKOUTS,
-    CATEGORY_TEAM_RESULTS,
-    CATEGORY_TEAM_BOARDS,
-    CATEGORY_HEADLESS_ARCHIVES,
-    CATEGORY_WORKTREE_META,
-    CATEGORY_LOGS,
-    CATEGORY_BUILD_CACHES,
-];
-
 /// Results older than this are reclaimed. Matches the 24h contract the CLI
 /// already advertises in its own `cleanup_old_results`.
 pub const RESULTS_TTL: Duration = Duration::from_secs(24 * 60 * 60);

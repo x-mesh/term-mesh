@@ -307,11 +307,7 @@ impl AutoReplyDetector {
         }
     }
 
-    fn scan_field(&self, name: &str) -> Option<String> {
-        self.scan_field_from(name, 0)
-    }
-
-    /// Like `scan_field` but only considers lines at index ≥ `from_idx`.
+    /// Return the newest non-empty `name:` value among lines at index ≥ `from_idx`.
     fn scan_field_from(&self, name: &str, from_idx: usize) -> Option<String> {
         let prefix = format!("{name}:");
         for (idx, line) in self.line_buffer.iter().enumerate().rev() {

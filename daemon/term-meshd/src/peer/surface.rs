@@ -1513,6 +1513,7 @@ fn configure_agent_command_environment(
 }
 
 impl PtySurface {
+    #[cfg(test)]
     pub fn spawn(
         surface_id: Vec<u8>,
         title: String,
@@ -3310,6 +3311,7 @@ impl SurfaceSpec {
     /// Hash a length-delimited, versioned encoding instead of JSON or joined
     /// strings. This is stable across process runs and cannot confuse field or
     /// argument boundaries (`["a", "bc"]` and `["ab", "c"]` differ).
+    #[cfg(test)]
     pub fn canonical_hash(&self) -> [u8; 32] {
         self.canonical_hash_with_env(&[])
     }
@@ -3376,6 +3378,8 @@ pub enum EnsureDisposition {
 #[derive(Clone)]
 pub struct EnsureOutcome {
     pub disposition: EnsureDisposition,
+    // Only tests read this field.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub surface: Arc<PtySurface>,
     pub surface_id: Vec<u8>,
     pub instance_id: Vec<u8>,
@@ -3389,6 +3393,8 @@ pub enum EnsureError {
     InvalidKey(&'static str),
     SpecConflict {
         surface_id: Vec<u8>,
+        // Only tests read this field.
+        #[cfg_attr(not(test), allow(dead_code))]
         existing_spec_hash: [u8; 32],
         requested_spec_hash: [u8; 32],
     },
@@ -4064,6 +4070,7 @@ impl PtyManager {
         self.register_and_spawn_inner(surface_id, spec, lifetime);
     }
 
+    #[cfg(test)]
     pub fn register_and_spawn_ephemeral(&self, surface_id: Vec<u8>, spec: SpawnSpec) {
         self.register_and_spawn_managed(surface_id, spec, SurfaceLifetime::Temporary);
     }
@@ -4144,6 +4151,7 @@ impl PtyManager {
     /// Explicit ensured-runner termination is transactional with its durable
     /// logical record. A failed save leaves the live process and registries
     /// intact and returns the persistence error to the RPC layer.
+    #[cfg(test)]
     pub fn terminate_ensured(&self, surface_id: &[u8]) -> Result<bool, EnsureError> {
         self.remove_inner(surface_id, true, false, true)
     }

@@ -811,6 +811,7 @@ impl Broadcaster {
         }
     }
 
+    #[cfg(test)]
     pub fn register(
         self: &Arc<Self>,
         tx: mpsc::Sender<Envelope>,
@@ -1891,17 +1892,6 @@ impl PeerHost {
             .collect()
     }
 
-    /// Read one surface's transcript, or `None` when no reader is installed.
-    pub fn transcript(
-        &self,
-        surface_id: &[u8],
-        limit: usize,
-    ) -> Option<Result<serde_json::Value, String>> {
-        TRANSCRIPT_PROVIDER
-            .get()
-            .map(|provider| provider(surface_id, limit))
-    }
-
     pub(crate) fn has_live_attachable_surfaces(&self) -> bool {
         self.pty
             .list()
@@ -2521,6 +2511,7 @@ impl PeerHost {
         findings
     }
 
+    #[cfg(test)]
     pub fn delete_project_presentation(
         self: &Arc<Self>,
         owner_peer_ids: &[Vec<u8>],
@@ -2667,6 +2658,7 @@ impl PeerHost {
     /// updates must come from that same authenticated installation. Every
     /// named surface is checked against the live registry before persistence,
     /// so discovery can never advertise an unrelated or already-dead pane.
+    #[cfg(test)]
     pub fn upsert_project_presentation(
         self: &Arc<Self>,
         owner_peer_ids: &[Vec<u8>],
@@ -3158,6 +3150,7 @@ impl PeerHost {
     /// (debounced, empty-layout) `WorkspaceLayoutChanged` push under the
     /// new id so already-connected bystanders learn a new workspace_id
     /// exists — the "roster 반영 push" this RPC's contract calls for.
+    #[cfg(test)]
     pub fn create_workspace(self: &Arc<Self>, title: String) -> Vec<u8> {
         self.create_workspace_with_lifetime(title, false)
     }
@@ -3345,6 +3338,7 @@ impl PeerHost {
     /// anything invalid (unknown ids, bad orientation, last-pane close,
     /// F1–F8 adversarial shapes) drops silently, exactly like the Swift
     /// host's `perform*` guards.
+    #[cfg(test)]
     pub fn apply_control(self: &Arc<Self>, ctl: WorkspaceControl) {
         self.apply_control_with_lifetime(ctl, false);
     }
