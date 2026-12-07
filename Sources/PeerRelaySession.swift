@@ -449,7 +449,24 @@ struct RelayColorResetPlacement {
     /// reset when the host has sent bytes and the payload ends between
     /// sequences and characters.
     mutating func afterWriting(_ payload: Data) -> Data? {
-        for byte in payload { advance(byte) }
+        payload.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var index = 0
+            while index < bytes.count {
+                // Every byte below 0x80 except ESC leaves ground with no
+                // pending UTF-8 unchanged, and plain ASCII is almost all of a
+                // bulk stream; stepping it through advance() per byte cost
+                // the app several times the CPU of a native pane.
+                if state == .ground, utf8Remaining == 0 {
+                    while index < bytes.count, bytes[index] < 0x80, bytes[index] != 0x1B {
+                        index += 1
+                    }
+                    guard index < bytes.count else { break }
+                }
+                advance(bytes[index])
+                index += 1
+            }
+        }
         if !payload.isEmpty { hasOutput = true }
         guard pending, hasOutput, isBoundary else { return nil }
         pending = false
@@ -457,6 +474,14 @@ struct RelayColorResetPlacement {
     }
 
     private var isBoundary: Bool { state == .ground && utf8Remaining == 0 }
+
+    #if DEBUG
+    /// The byte-at-a-time walk the fast path in `afterWriting` must match.
+    mutating func referenceAdvance(over payload: Data) {
+        for byte in payload { advance(byte) }
+        if !payload.isEmpty { hasOutput = true }
+    }
+    #endif
 
     private mutating func advance(_ byte: UInt8) {
         // CAN and SUB abort any sequence.

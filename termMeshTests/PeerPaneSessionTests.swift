@@ -13681,6 +13681,52 @@ final class RelayColorResetPlacementTests: XCTestCase {
         XCTAssertEqual(placement.afterWriting(Data([0x18])), reset)
     }
 
+    func testFastPathMatchesTheByteAtATimeWalkAcrossFrameSplits() {
+        var rng = SplitMix64(seed: 0x7E57_C010_0B5E_ED01)
+        let pieces: [[UInt8]] = [
+            Array("plain ascii text ".utf8), [0x0A, 0x0D, 0x09, 0x18, 0x1A, 0x07],
+            Array("\u{1b}[38;5;208m".utf8), Array("\u{1b}]0;title\u{7}".utf8),
+            Array("\u{1b}]8;;x\u{1b}\\".utf8), Array("\u{1b}P1$r0m\u{1b}\\".utf8),
+            Array("\u{1b}_Gpayload".utf8) + [0x9C], Array("한글 é".utf8),
+            [0x1B, 0x9B, 0x33, 0x6D], [0x9D, 0x30, 0x3B, 0x07], [0xED, 0x95], [0x9C, 0x80, 0xFF],
+            [0x1B], [0x1B, 0x28, 0x42],
+        ]
+        for _ in 0..<200 {
+            var stream: [UInt8] = []
+            for _ in 0..<40 { stream += pieces[Int(rng.next() % UInt64(pieces.count))] }
+
+            var byByte = RelayColorResetPlacement()
+            var expected: [Bool] = []
+            for byte in stream {
+                byByte.referenceAdvance(over: Data([byte]))
+                var probe = byByte
+                expected.append(probe.request() != nil)
+            }
+
+            var chunked = RelayColorResetPlacement()
+            var offset = 0
+            while offset < stream.count {
+                let end = min(stream.count, offset + 1 + Int(rng.next() % 64))
+                _ = chunked.afterWriting(Data(stream[offset..<end]))
+                var probe = chunked
+                XCTAssertEqual(probe.request() != nil, expected[end - 1], "after \(end) of \(stream)")
+                offset = end
+            }
+        }
+    }
+
+    private struct SplitMix64 {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
     func testOneRequestWritesOneReset() {
         var placement = RelayColorResetPlacement()
         XCTAssertNil(placement.afterWriting(Data("ok".utf8)))
