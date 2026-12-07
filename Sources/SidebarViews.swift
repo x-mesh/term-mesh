@@ -301,6 +301,8 @@ struct VerticalTabsSidebar: View {
             // stale id there would move that workspace on the next drop
             // anywhere.
             SidebarActiveDrag.shared.end(reason: reason)
+            // A window that only received the drag holds an insertion line too.
+            dropIndicator = nil
             guard draggedTabId != nil else { return }
 #if DEBUG
             dlog("sidebar.dragClear tab=\(debugShortSidebarTabId(draggedTabId)) reason=\(reason)")
