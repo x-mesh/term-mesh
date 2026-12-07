@@ -639,7 +639,7 @@ def _assert_session_owner_capability_route(
                 f"hello={gui.host_session_host_socket!r} route={owner_socket!r}"
             )
 
-        expected_surface = uuid.UUID(str(leader_surface_id))
+        expected_surface = uuid.UUID(bytes=base64.b64decode(str(leader_surface_id)))
         owner_surfaces = owner.list_surfaces(timeout_s=10)
         matching_surfaces = [
             surface for surface in owner_surfaces
