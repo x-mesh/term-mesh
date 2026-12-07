@@ -1256,15 +1256,40 @@ final class TerminalSurface: Identifiable, ObservableObject {
     nonisolated static func isTermMeshClaudePlugin(at directory: String) -> Bool {
         let manifest = URL(fileURLWithPath: directory)
             .appendingPathComponent(".claude-plugin/plugin.json")
-        // Runs while a pane is created: a FIFO or a huge file at this inherited
-        // path must not stall it, so only a small regular file is read.
-        guard let values = try? manifest.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true,
-              (values.fileSize ?? .max) <= 64 * 1024,
-              let data = try? Data(contentsOf: manifest),
+        guard let data = readSmallRegularFile(manifest.path, limit: 64 * 1024),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return object["name"] as? String == "term-mesh"
+    }
+
+    /// Reads `path` only when it is a regular file of at most `limit` bytes.
+    /// This runs while a pane is created, so a FIFO or a huge file at an
+    /// inherited path must not stall it. The type and size are checked on the
+    /// descriptor that is read, so replacing the file in between changes
+    /// nothing, and the non-blocking open returns at once for a FIFO.
+    nonisolated static func readSmallRegularFile(_ path: String, limit: Int) -> Data? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size <= limit
+        else { return nil }
+        var buffer = [UInt8](repeating: 0, count: limit + 1)
+        var total = 0
+        while total <= limit {
+            let count = buffer.withUnsafeMutableBytes {
+                read(fd, $0.baseAddress! + total, limit + 1 - total)
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count >= 0 else { return nil }
+            if count == 0 { break }
+            total += count
+        }
+        // The file grew past the limit after fstat.
+        guard total <= limit else { return nil }
+        return Data(buffer[0..<total])
     }
 
     nonisolated static func removingInheritedCLISessionIdentity(
