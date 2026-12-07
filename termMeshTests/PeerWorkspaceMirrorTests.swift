@@ -1221,7 +1221,7 @@ final class RelayResumeTransitionGateTests: XCTestCase {
 
 final class PeerTerminalReplayBufferTests: XCTestCase {
     func testFreshAttachAllowsAnEmptyViewport() {
-        var replay = PeerTerminalReplayBuffer()
+        let replay = PeerTerminalReplayBuffer()
 
         XCTAssertEqual(
             replay.freshInitialBytes(snapshot: nil, capturedAt: 0, tapSeqAtCall: 0),
@@ -1547,7 +1547,7 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         await coalescer.flushNow()
 
         await MainActor.run {
-            defaults.set(PeerSharedSizeRule.smallest.rawValue, forKey: PeerFederationSettings.sharedSizeRuleKey)
+            UserDefaults.standard.set(PeerSharedSizeRule.smallest.rawValue, forKey: PeerFederationSettings.sharedSizeRuleKey)
         }
         NotificationCenter.default.post(name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil)
         for _ in 0..<200 {
@@ -2479,9 +2479,9 @@ final class PtyTapHubResyncLivenessTests: XCTestCase {
     }
 
     func testResyncCaptureReadsTheLiveSurface() async {
-        let surface = UnsafeMutableRawPointer(bitPattern: 0x1000)
+        let surfaceAddress = 0x1000
         let snapshot = await PtyTapHub.captureLiveSnapshot(
-            liveSurface: { surface },
+            liveSurface: { UnsafeMutableRawPointer(bitPattern: surfaceAddress) },
             read: { _ in (Data("screen".utf8), 7) }
         )
         XCTAssertEqual(snapshot?.bytes, Data("screen".utf8))

@@ -8,7 +8,7 @@ import XCTest
 
 @MainActor
 final class DiagnosticCenterTests: XCTestCase {
-    private static let aliceKey = "ssh:testuser@alice-host:/run/tm-peer.sock"
+    nonisolated private static let aliceKey = "ssh:testuser@alice-host:/run/tm-peer.sock"
     private static let orphanKey = "ssh:root@orphan:/run/tm-peer.sock"
 
     private func relayPane(

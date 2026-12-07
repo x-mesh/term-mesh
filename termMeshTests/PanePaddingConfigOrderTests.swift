@@ -82,6 +82,8 @@ final class PanePaddingConfigOrderTests: XCTestCase {
     }
 
     private func get<Value>(_ config: ghostty_config_t, _ key: String, into value: inout Value) -> Bool {
-        ghostty_config_get(config, &value, key, UInt(key.lengthOfBytes(using: .utf8)))
+        withUnsafeMutablePointer(to: &value) {
+            ghostty_config_get(config, UnsafeMutableRawPointer($0), key, UInt(key.lengthOfBytes(using: .utf8)))
+        }
     }
 }
