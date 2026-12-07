@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import os
 import AppKit
 import PeerProto
 import Bonsplit
@@ -3421,12 +3422,12 @@ final class PeerPaneSessionTests: XCTestCase {
         let reset = try XCTUnwrap(store.snapshot(projectID: projectID))
         XCTAssertEqual(reset.surfaceIDs, Set(surfaces))
         XCTAssertEqual(reset.focusedSurfaceID, surfaces[3])
-        guard case .split(let root) = reset.root,
-              case .pane = root.first,
-              case .split(let agentColumns) = root.second
+        guard case let .split(rootOrientation, _, rootFirst, rootSecond) = reset.root,
+              case .pane = rootFirst,
+              case let .split(agentOrientation, _, _, _) = rootSecond
         else { return XCTFail("expected canonical leader | agent-grid topology") }
-        XCTAssertEqual(root.orientation, .horizontal)
-        XCTAssertEqual(agentColumns.orientation, .horizontal)
+        XCTAssertEqual(rootOrientation, .horizontal)
+        XCTAssertEqual(agentOrientation, .horizontal)
     }
 
     @MainActor
@@ -6715,7 +6716,7 @@ final class PeerShellSweepTests: XCTestCase {
         var closeSent = false
         var confirmationRead = false
         do {
-            try await TeamOrchestrator.closePeerShellConfirmed(
+            _ = try await TeamOrchestrator.closePeerShellConfirmed(
                 surfaceID: Data(repeating: 0x44, count: 16),
                 force: true,
                 terminate: { .failed },
@@ -8131,54 +8132,50 @@ final class RelayFrameByteBudgetTests: XCTestCase {
     func testWriterCompletionReportsSuccessOnlyAfterTheFrameWrites() async throws {
         let wrote = expectation(description: "frame written")
         let completion = expectation(description: "completion")
-        let lock = NSLock()
-        var outcome: Bool?
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let writer = RelayFrameWriter(
             writeFrame: { _, _ in wrote.fulfill() },
             onFailure: { _ in }
         )
 
         try await writer.enqueue(type: 0x01, payload: Data([1])) { success in
-            lock.lock(); outcome = success; lock.unlock()
+            outcome.withLock { $0 = success }
             completion.fulfill()
         }
         await fulfillment(of: [wrote, completion], timeout: 1)
-        lock.lock(); defer { lock.unlock() }
-        XCTAssertEqual(outcome, true)
+        XCTAssertEqual(outcome.withLock { $0 }, true)
     }
 
     func testWriterCompletionReportsCancelledWhenStoppedBeforeAdmission() async {
         let completion = expectation(description: "cancelled completion")
-        let lock = NSLock()
-        var outcome: Bool?
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let writer = RelayFrameWriter(writeFrame: { _, _ in }, onFailure: { _ in })
         writer.stop()
 
         do {
             try await writer.enqueue(type: 0x01, payload: Data([1])) { success in
-                lock.lock(); outcome = success; lock.unlock()
+                outcome.withLock { $0 = success }
                 completion.fulfill()
             }
             XCTFail("stopped writer accepted a frame")
         } catch {
         }
         await fulfillment(of: [completion], timeout: 1)
-        lock.lock(); defer { lock.unlock() }
-        XCTAssertEqual(outcome, false)
+        XCTAssertEqual(outcome.withLock { $0 }, false)
     }
 
     func testWriterCompletionRecordsOutputLatencyForWriteAndFailure() async throws {
         let stats = RelayOutputLatencyStats()
         let wrote = expectation(description: "successful write completion")
         let failed = expectation(description: "failed write completion")
-        let lock = NSLock()
-        var writeCount = 0
+        let writeCount = OSAllocatedUnfairLock(initialState: 0)
         let writer = RelayFrameWriter(
             writeFrame: { _, _ in
-                lock.lock()
-                defer { lock.unlock() }
-                writeCount += 1
-                if writeCount == 2 { throw RelayError.ioError("fixture write failure") }
+                let count = writeCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if count == 2 { throw RelayError.ioError("fixture write failure") }
             },
             onFailure: { _ in }
         )
@@ -10686,7 +10683,7 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
                 PeerCapability.surfaceTerminateV1,
             ]
         )
-        let hostTask = try host.start()
+        _ = try host.start()
         defer { host.stop() }
 
         let hostSpec = PeerPaneHostSpec.direct(sockPath: socketPath)
@@ -13093,7 +13090,7 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
                 // A closed connection is how every one of these ends; the
                 // conversation itself is what the tests assert on.
                 try? serve(client: client)
-                lock.lock(); let closed = onConnectionClosed; lock.unlock()
+                let closed = lock.withLock { onConnectionClosed }
                 closed?()
             }
         }

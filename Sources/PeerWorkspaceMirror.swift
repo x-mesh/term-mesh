@@ -968,7 +968,7 @@ final class PeerWorkspaceMirrorController {
     /// 20s is past the first few backoff attempts, and far short of the
     /// subscription's own 30s reconnect cadence, so a mirror that keeps
     /// flapping cannot starve this.
-    static let recoveringPaneGraceSeconds: UInt64 = 20
+    nonisolated static let recoveringPaneGraceSeconds: UInt64 = 20
 
     /// Panes kept mid-reconnect by the last resync, awaiting the deadline.
     private var recoveringPaneWatchdog: Task<Void, Never>?

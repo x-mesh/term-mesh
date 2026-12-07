@@ -5207,7 +5207,7 @@ final class PeerRelaySession {
 
     /// Longer than the tunnel's whole restart budget, so the wait ends on the
     /// tunnel's verdict rather than on this bound.
-    static let tunnelVerdictWaitSeconds: TimeInterval = 600
+    nonisolated static let tunnelVerdictWaitSeconds: TimeInterval = 600
 
     nonisolated static func isRestarting(_ state: PeerSSHTunnelState) -> Bool {
         switch state {

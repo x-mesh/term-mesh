@@ -6686,7 +6686,7 @@ extension TeamOrchestrator {
     /// matches whole-line keys — sees no app at all. That reads as "no app
     /// running", which is exactly the case that reports nothing stale, so the
     /// diagnostic would have been silent on every host.
-    static let leaderDaemonDiagnostic =
+    nonisolated static let leaderDaemonDiagnostic =
         "( echo; " + PeerHostDoctor.daemonInstancesProbeBody + " ) 2>/dev/null || true"
 
     /// Say it before the leader starts, not only after something fails.

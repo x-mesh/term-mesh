@@ -100,11 +100,12 @@ final class WorkspaceObservationTests: XCTestCase {
     func testADirectoryChangeIsAnnouncedToPeerViewersOnlyWhenItChanges() throws {
         let ws = workspace()
         let panelId = try XCTUnwrap(ws.focusedPanelId)
+        let workspaceID = ws.id
         var announcements = 0
         let observer = NotificationCenter.default.addObserver(
             forName: .peerWorkspaceLayoutDidChange, object: nil, queue: nil
         ) { note in
-            if note.userInfo?["workspaceID"] as? UUID == ws.id { announcements += 1 }
+            if note.userInfo?["workspaceID"] as? UUID == workspaceID { announcements += 1 }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
@@ -125,11 +126,12 @@ final class WorkspaceObservationTests: XCTestCase {
         let firstPanel = try XCTUnwrap(ws.focusedPanelId)
         let pane = try XCTUnwrap(ws.paneId(forPanelId: firstPanel))
         let second = try XCTUnwrap(ws.newTerminalSurface(inPane: pane, focus: true))
+        let workspaceID = ws.id
         var announcements = 0
         let observer = NotificationCenter.default.addObserver(
             forName: .peerWorkspaceLayoutDidChange, object: nil, queue: nil
         ) { note in
-            if note.userInfo?["workspaceID"] as? UUID == ws.id { announcements += 1 }
+            if note.userInfo?["workspaceID"] as? UUID == workspaceID { announcements += 1 }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 

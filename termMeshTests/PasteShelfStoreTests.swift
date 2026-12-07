@@ -374,7 +374,7 @@ final class PasteShelfStoreTests: XCTestCase {
             [.modificationDate: currentDate.addingTimeInterval(-PasteShelfStore.unpinnedLifetime - 1)],
             ofItemAtPath: staleOrphanURL.path
         )
-        try FileManager.default.setAttributes([.modificationDate: currentDate], ofItemAtPath: freshOrphanURL.path)
+        try FileManager.default.setAttributes([.modificationDate: currentDate as Date], ofItemAtPath: freshOrphanURL.path)
 
         let reloaded = store()
 

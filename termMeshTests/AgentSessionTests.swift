@@ -1433,7 +1433,7 @@ final class AgentSessionTests: XCTestCase {
         s.onTurnEnd = { text, _, _ in ended.append(text) }
         let line = event(["type": "result", "stop_reason": "end_turn",
                           "result": "감귤류 재배의 역사는 길다"])
-        var bytes = Array(Data((line + "\n").utf8))
+        let bytes = Array(Data((line + "\n").utf8))
         // Cut inside the first Korean character.
         let cut = bytes.firstIndex(of: 0xEA) ?? (bytes.count / 2)
         let head = Data(bytes[..<(cut + 1)])
