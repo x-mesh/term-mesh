@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 #[derive(Debug, Clone)]
@@ -59,15 +59,20 @@ impl PaneTracker {
 ///
 /// Refreshing every process on each tick costs about 30 ms of CPU for a
 /// ~900-process table, almost all of it spent on processes that can never be
-/// a pane CLI. The pid list is one cheap call, and a process keeps its name
-/// and executable path for its whole life (the full refresh never rewrote
-/// them either), so each pid is classified once, when it first appears.
+/// a pane CLI. The pid list is one cheap call, so each pid is classified when
+/// it first appears.
+///
+/// A pid can still change what it runs: term-mesh's own `claude` wrapper is a
+/// bash script that `exec`s the real CLI in the same pid. A pid that was not a
+/// CLI at first sight is therefore looked at again for `EXEC_GRACE`.
 struct PaneScanner {
     system: System,
     /// Every live pid that has already been classified.
     inspected: HashSet<u32>,
     /// The subset of `inspected` that is a supported long-running foreground app.
     targets: HashMap<Pid, &'static str>,
+    /// Pids that were not a CLI at first sight, with when they were first seen.
+    recent_others: HashMap<Pid, Instant>,
     /// Whether a target is what its terminal is running right now. Asked on
     /// every tick, because a process moves in and out of the foreground.
     in_foreground: fn(u32) -> Option<bool>,
@@ -81,6 +86,10 @@ fn diff_roster(live: &HashSet<u32>, inspected: &HashSet<u32>) -> (Vec<u32>, Vec<
 }
 
 impl PaneScanner {
+    /// How long a new non-CLI pid is watched for an `exec`. The wrapper runs
+    /// for well under a second; the margin covers a slow PATH walk.
+    const EXEC_GRACE: Duration = Duration::from_secs(10);
+
     fn new() -> Self {
         Self::with_foreground_check(in_terminal_foreground)
     }
@@ -90,6 +99,7 @@ impl PaneScanner {
             system: System::new(),
             inspected: HashSet::new(),
             targets: HashMap::new(),
+            recent_others: HashMap::new(),
             in_foreground,
         }
     }
@@ -109,6 +119,7 @@ impl PaneScanner {
             for pid in &gone {
                 self.inspected.remove(pid);
                 self.targets.remove(&Pid::from_u32(*pid));
+                self.recent_others.remove(&Pid::from_u32(*pid));
             }
             // Drop the dead entries so the table does not grow without bound.
             let gone: Vec<Pid> = gone.into_iter().map(Pid::from_u32).collect();
@@ -118,9 +129,11 @@ impl PaneScanner {
                 ProcessRefreshKind::nothing(),
             );
         }
+        self.reinspect_recent_others();
         if appeared.is_empty() {
             return;
         }
+        let now = Instant::now();
         let appeared: Vec<Pid> = appeared.into_iter().map(Pid::from_u32).collect();
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&appeared),
@@ -131,8 +144,41 @@ impl PaneScanner {
         );
         for pid in appeared {
             self.inspected.insert(pid.as_u32());
+            match self.system.process(pid).and_then(cli_name) {
+                Some(cli) => {
+                    self.targets.insert(pid, cli);
+                }
+                None => {
+                    self.recent_others.insert(pid, now);
+                }
+            }
+        }
+    }
+
+    /// Classifies young non-CLI pids again, in case they `exec`'d into one.
+    ///
+    /// sysinfo fills a process's name only once, so the check reads the exec
+    /// path again (`UpdateKind::Always`), which names the binary the pid runs
+    /// now, as invoked: `~/.local/bin/claude`, not the versioned file it links to.
+    fn reinspect_recent_others(&mut self) {
+        let now = Instant::now();
+        self.recent_others
+            .retain(|_, first_seen| now.duration_since(*first_seen) < Self::EXEC_GRACE);
+        if self.recent_others.is_empty() {
+            return;
+        }
+        let pids: Vec<Pid> = self.recent_others.keys().copied().collect();
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            false,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::Always)
+                .with_cmd(UpdateKind::Always),
+        );
+        for pid in pids {
             if let Some(cli) = self.system.process(pid).and_then(cli_name) {
                 self.targets.insert(pid, cli);
+                self.recent_others.remove(&pid);
             }
         }
     }
@@ -147,10 +193,20 @@ impl PaneScanner {
         );
         self.inspected.clear();
         self.targets.clear();
+        self.recent_others.clear();
+        let now = Instant::now();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
         for (pid, process) in self.system.processes() {
             self.inspected.insert(pid.as_u32());
             if let Some(cli) = cli_name(process) {
                 self.targets.insert(*pid, cli);
+            } else if now_unix.saturating_sub(process.start_time()) < Self::EXEC_GRACE.as_secs() {
+                // Only young pids can still be a wrapper on its way to an exec;
+                // watching every process would make each following scan a full one.
+                self.recent_others.insert(*pid, now);
             }
         }
     }
@@ -782,5 +838,96 @@ mod tests {
         assert!(gone, "an exited CLI must leave the snapshot");
         assert!(!scanner.inspected.contains(&child_pid));
         assert!(!scanner.targets.contains_key(&Pid::from_u32(child_pid)));
+    }
+
+    /// The full rebuild that runs when the pid list is unavailable must watch
+    /// a young shell for an exec too.
+    #[test]
+    fn rebuild_finds_a_cli_that_a_script_execs_into_after_the_first_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("claude");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &executable).unwrap();
+        let panel_id = format!("pane-tracker-rebuild-exec-{}", std::process::id());
+
+        let mut scanner = PaneScanner::with_foreground_check(|_| None);
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sleep 1; exec '{}' --exact pane_tracker::tests::pane_tracker_fixture_process --nocapture",
+                executable.display()
+            ))
+            .env("TERMMESH_PANE_TRACKER_FIXTURE", "1")
+            .env("TERMMESH_PANEL_ID", &panel_id)
+            .current_dir(temp.path())
+            .spawn()
+            .unwrap();
+        let child_pid = Pid::from_u32(child.id());
+
+        scanner.rebuild_roster();
+        let first_look = scanner.targets.get(&child_pid).copied();
+
+        let mut seen = false;
+        for _ in 0..60 {
+            if scanner.scan().get(&panel_id).map(|info| info.cli.as_str()) == Some("claude") {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(first_look, None, "the rebuild must have seen the shell");
+        assert!(
+            seen,
+            "the CLI the shell exec'd into must be found after a rebuild"
+        );
+    }
+
+    /// term-mesh's `claude` wrapper is a bash script that `exec`s the real
+    /// CLI in the same pid. A scan that lands before the exec must not settle
+    /// the pid as "not a CLI" for good.
+    #[test]
+    fn scan_finds_a_cli_that_a_script_execs_into_after_the_first_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("claude");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &executable).unwrap();
+        let panel_id = format!("pane-tracker-exec-{}", std::process::id());
+
+        let mut scanner = PaneScanner::with_foreground_check(|_| None);
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sleep 1; exec '{}' --exact pane_tracker::tests::pane_tracker_fixture_process --nocapture",
+                executable.display()
+            ))
+            .env("TERMMESH_PANE_TRACKER_FIXTURE", "1")
+            .env("TERMMESH_PANEL_ID", &panel_id)
+            .current_dir(temp.path())
+            .spawn()
+            .unwrap();
+        let child_pid = Pid::from_u32(child.id());
+
+        // Classify the pid while it is still the shell.
+        for _ in 0..20 {
+            scanner.scan();
+            if scanner.inspected.contains(&child.id()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let first_look = scanner.targets.get(&child_pid).copied();
+
+        let mut seen = false;
+        for _ in 0..60 {
+            if scanner.scan().get(&panel_id).map(|info| info.cli.as_str()) == Some("claude") {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(first_look, None, "the first look must have seen the shell");
+        assert!(seen, "the CLI the shell exec'd into must be found");
     }
 }
