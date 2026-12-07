@@ -21,9 +21,7 @@ enum PeerRunnerRestartPolicy: String, Codable, Sendable {
     }
 }
 
-/// Desired daemon-owned process. This is execution identity; a
-/// `ProjectBinding` is deliberately absent because it only describes how
-/// files are retrieved into a local workspace.
+/// Desired daemon-owned process. This is execution identity only.
 struct PeerRunnerSurfaceSpec: Codable, Equatable, Sendable {
     var key: String
     var cwd: String

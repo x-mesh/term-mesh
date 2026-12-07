@@ -6681,8 +6681,8 @@
     "Diagnostics": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "진단" } } }
     },
-    "Health, live activity, history, and investigations for this app.": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "앱 상태, 실시간 활동, 기록, 조사를 한곳에서 봅니다." } } }
+    "Health, live activity, and investigations for this app.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "앱 상태, 실시간 활동, 조사를 한곳에서 봅니다." } } }
     },
     "Overview": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "개요" } } }

@@ -1895,7 +1895,7 @@ class GhosttyApp {
             // OSC 7 whose hostname is not local, so a pane hosted on another
             // machine never reaches here. That is why a remote pane's
             // directory is asked of its host instead (Workspace
-            // `remoteDirectory(for:)`) rather than waited for here.
+            // `scheduleRemotePaneLocationRefresh`) rather than waited for here.
             #if DEBUG
             dlog("pwd.action pwd=\(pwd) tabId=\(surfaceView.tabId?.uuidString.prefix(8) ?? "<nil>") surfaceId=\(surfaceView.terminalSurface?.id.uuidString.prefix(8) ?? "<nil>")")
             #endif

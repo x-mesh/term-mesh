@@ -225,7 +225,7 @@ def run(socket_path: str, bundle_id: str) -> None:
         _require(refreshed.get("visible") is True, f"Diagnostics snapshot hid window: {refreshed}")
         _require(refreshed.get("section") == "overview", f"snapshot changed section: {refreshed}")
 
-        legacy_sections = {"logs": "live", "connections": "topology", "remote_work": "history"}
+        legacy_sections = {"logs": "live", "connections": "topology", "remote_work": "live"}
         for tab, section in legacy_sections.items():
             activity = rpc("debug.activity.show", {"tab": tab})
             _require(activity.get("visible") is True, f"Diagnostics did not open for {tab}: {activity}")
@@ -233,9 +233,6 @@ def run(socket_path: str, bundle_id: str) -> None:
             _require(activity.get("window") == "diagnostics", f"legacy {tab} target mismatch: {activity}")
             _require(activity.get("tab") == tab, f"legacy tab was not echoed for {tab}: {activity}")
             _require(activity.get("section") == section, f"legacy {tab} opened {activity.get('section')}: {activity}")
-
-        history = rpc("debug.diagnostics.show", {"section": "history"})
-        _require(history.get("section") == "history", f"History did not open: {history}")
 
         redirected = rpc("debug.activity.show", {"tab": "diagnostics"})
         _require(redirected.get("redirected") is True, f"legacy diagnostics was not redirected: {redirected}")

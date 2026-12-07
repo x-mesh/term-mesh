@@ -16,60 +16,6 @@ final class WorkspaceRemoteRetrievalModelsTests: XCTestCase {
         XCTAssertEqual(decoded, id)
     }
 
-    func test_temporaryDirtyOwnedPane_requiresCheckpointBeforeClose() {
-        let action = RemotePaneSafetyPolicy.closeAction(
-            lifetime: .temporary,
-            bindingRole: .owned,
-            hasUncollectedChanges: true,
-            state: .running
-        )
-
-        XCTAssertEqual(action, .requireCheckpoint)
-    }
-
-    func test_cleanTemporaryOwnedPane_canTerminate() {
-        let action = RemotePaneSafetyPolicy.closeAction(
-            lifetime: .temporary,
-            bindingRole: .owned,
-            hasUncollectedChanges: false,
-            state: .readyToClose
-        )
-
-        XCTAssertEqual(action, .terminateSession)
-    }
-
-    func test_keepAliveOrLinkedPane_closeOnlyDetachesBinding() {
-        XCTAssertEqual(
-            RemotePaneSafetyPolicy.closeAction(
-                lifetime: .keepAlive,
-                bindingRole: .owned,
-                hasUncollectedChanges: true,
-                state: .running
-            ),
-            .detachBinding
-        )
-        XCTAssertEqual(
-            RemotePaneSafetyPolicy.closeAction(
-                lifetime: .temporary,
-                bindingRole: .linked,
-                hasUncollectedChanges: true,
-                state: .running
-            ),
-            .detachBinding
-        )
-    }
-
-    func test_recoveryRequiredPane_cannotBeClosed() {
-        let action = RemotePaneSafetyPolicy.closeAction(
-            lifetime: .temporary,
-            bindingRole: .owned,
-            hasUncollectedChanges: false,
-            state: .recoveryRequired
-        )
-
-        XCTAssertEqual(action, .blockForRecovery)
-    }
-
     func test_crossWorkspaceTemporaryLink_requiresKeepAlivePromotion() {
         let source = UUID()
         let destination = UUID()
@@ -92,15 +38,7 @@ final class WorkspaceRemoteRetrievalModelsTests: XCTestCase {
         )
     }
 
-    func test_lifecycle_allowsCheckpointFlowButNotUnsafeClose() {
-        XCTAssertTrue(RemotePaneLifecycleState.running.canTransition(to: .checkpointing))
-        XCTAssertTrue(RemotePaneLifecycleState.checkpointing.canTransition(to: .readyToClose))
-        XCTAssertTrue(RemotePaneLifecycleState.readyToClose.canTransition(to: .closed))
-        XCTAssertFalse(RemotePaneLifecycleState.running.canTransition(to: .closed))
-        XCTAssertFalse(RemotePaneLifecycleState.closed.canTransition(to: .running))
-    }
-
-    func test_presentations_areSidebarAndInspector() {
-        XCTAssertEqual(Set(WorkspaceRetrievalPresentation.allCases), [.sidebar, .inspector])
+    func test_presentations_areSidebarOnly() {
+        XCTAssertEqual(Set(WorkspaceRetrievalPresentation.allCases), [.sidebar])
     }
 }

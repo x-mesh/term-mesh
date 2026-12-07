@@ -85,11 +85,12 @@ final class RemoteWorkLogBuffer: ObservableObject {
     }
 }
 
-/// Progress and failures of the remote-work (git checkpoint) path.
+/// Progress and failures of the remote-work path (peer connections and
+/// remote panes).
 ///
-/// This path used to fail invisibly: a guard set `errorMessage`, the drawer
-/// rendered that only inside the close-confirmation sheet, and a button press
-/// therefore looked like nothing had happened at all. Everything now goes to
+/// This path used to fail invisibly: a guard set `errorMessage` that no view
+/// on screen rendered, so a button press looked like nothing had happened at
+/// all. Everything now goes to
 /// three places at once — the Live Activity list the user is already watching,
 /// a file for after the fact, and the shared debug log.
 ///
