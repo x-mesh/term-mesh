@@ -61,8 +61,9 @@ extension EnvironmentValues {
 
 extension View {
     /// Inject all services from a ServiceContainer into the SwiftUI environment.
-    func withServices(_ container: ServiceContainer = .shared) -> some View {
-        self
+    func withServices(_ container: ServiceContainer? = nil) -> some View {
+        let container = container ?? .shared
+        return self
             .environment(\.configProvider, container.config)
             .environment(\.daemonService, container.daemon)
             .environment(\.notificationService, container.notifications)

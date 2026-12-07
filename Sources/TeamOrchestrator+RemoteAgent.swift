@@ -3929,9 +3929,10 @@ extension TeamOrchestrator {
     static func withLeaderAttachDeadline(
         teamName: String,
         hostKey: String,
-        timeout: TimeInterval = leaderAttachTimeout,
+        timeout: TimeInterval? = nil,
         _ body: @escaping @MainActor @Sendable (LeaderAttachAttempt) async throws -> Void
     ) async throws {
+        let timeout = timeout ?? leaderAttachTimeout
         let outcome = AttachOutcome()
         let generation = LeaderAttachGenerationGate.shared.begin(teamName: teamName)
         let attempt = LeaderAttachAttempt(generation: generation)
