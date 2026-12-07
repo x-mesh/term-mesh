@@ -211,7 +211,9 @@ class TabManager {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            let count = TeamOrchestrator.shared.interruptAllTeams(tabManager: self)
+            let count = MainActor.assumeIsolated {
+                TeamOrchestrator.shared.interruptAllTeams(tabManager: self)
+            }
             #if DEBUG
             dlog("[stopAllAgents] interrupted \(count) agents via IME bar")
             #endif
@@ -2186,11 +2188,11 @@ class TabManager {
             }
 
             // Show indeterminate progress while spawning
-            await MainActor.run { self?.titlebarProgress = .indeterminate("Spawning \(count) agent\(count > 1 ? "s" : "")…", color: .green) }
+            await MainActor.run { [weak self] in self?.titlebarProgress = .indeterminate("Spawning \(count) agent\(count > 1 ? "s" : "")…", color: .green) }
 
             let sessions = daemon.spawnAgents(repoPath: repoPath, count: count, name: nil, command: command)
             guard !sessions.isEmpty else {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     self?.titlebarProgress = nil
                     let alert = NSAlert()
                     alert.messageText = "Spawn Agents"

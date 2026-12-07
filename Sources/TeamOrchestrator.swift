@@ -3527,9 +3527,10 @@ final class TeamOrchestrator: ObservableObject {
             if !leaderEffort.isEmpty {
                 createParams["leader_effort"] = leaderEffort
             }
+            let daemon = daemon
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
-                let result = self.daemon.rpcCallRaw(method: "headless.create_team", params: createParams)
+                let result = daemon.rpcCallRaw(method: "headless.create_team", params: createParams)
                 if let raw = result,
                    let data = raw.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -9309,8 +9310,9 @@ final class TeamOrchestrator: ObservableObject {
         // carries the roster. The call is a no-op unless the payload changed.
         refreshLeaderParticipationControls()
         let payload = daemonPayload()
+        let daemon = daemon
         DispatchQueue.global(qos: .utility).async {
-            self.daemon.syncTeams(payload)
+            daemon.syncTeams(payload)
         }
         // Restore Fleet Layer 2: keep the data store's name→uuid map current
         // so board snapshots land under the right team identity on disk.
@@ -11741,9 +11743,9 @@ final class TeamOrchestrator: ObservableObject {
             "team_name": teamName,
             "agent_name": agentName,
         ]
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.park_agent", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.park_agent", params: params)
             var dict: [String: Any]?
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11760,9 +11762,9 @@ final class TeamOrchestrator: ObservableObject {
             "agent_name": agentName,
             "app_socket_path": SocketControlSettings.socketPath(),
         ]
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.unpark_agent", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.unpark_agent", params: params)
             var dict: [String: Any]?
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11778,12 +11780,9 @@ final class TeamOrchestrator: ObservableObject {
     func countResumableTeams(gitRoot: String? = nil, completion: @escaping (Int) -> Void) {
         var params: [String: Any] = ["limit": 200]
         if let root = gitRoot { params["git_root"] = root }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else {
-                DispatchQueue.main.async { completion(0) }
-                return
-            }
-            let raw = self.daemon.rpcCallRaw(method: "headless.list_resumable", params: params)
+        let daemon = daemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let raw = daemon.rpcCallRaw(method: "headless.list_resumable", params: params)
             var count = 0
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -11844,9 +11843,10 @@ final class TeamOrchestrator: ObservableObject {
             "limit": 20,
             "app_socket_path": SocketControlSettings.socketPath(),
         ]
+        let daemon = daemon
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(method: "headless.list_live_pane", params: params)
+            let raw = daemon.rpcCallRaw(method: "headless.list_live_pane", params: params)
             // `rpcCallRaw` already unwraps the JSON-RPC `result`, so `raw` is the
             // ListLivePaneResult payload itself (`{scanned, teams, ...}`). Parse
             // `teams` directly — the old `result.teams` double-unwrap always
@@ -11918,9 +11918,10 @@ final class TeamOrchestrator: ObservableObject {
             return
         }
         restoreInFlightUuids.insert(teamUuid)
+        let daemon = daemon
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let raw = self.daemon.rpcCallRaw(
+            let raw = daemon.rpcCallRaw(
                 method: "team.resume_pane", params: ["team_uuid": teamUuid]
             )
             var resultDict: [String: Any]?

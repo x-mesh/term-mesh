@@ -208,8 +208,9 @@ final class TerminalPanel: Panel, ObservableObject {
         peerPaneSession?.teardown()
         // Terminate agent session if bound (kills agent process + unbinds panel)
         if let sessionId = agentSessionId {
+            let daemon = daemon
             DispatchQueue.global(qos: .utility).async {
-                let _ = self.daemon.terminateAgent(id: sessionId, force: false)
+                let _ = daemon.terminateAgent(id: sessionId, force: false)
             }
         }
         // Close the Ghostty surface immediately so plain shell PTY children are

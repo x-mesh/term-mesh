@@ -1405,7 +1405,7 @@ final class ReviewBoardCoordinatorService: ObservableObject {
             // before, so a cancelled read still published its stale snapshot over
             // the fresh one and then ran placement and auto pilot a second time.
             if Task.isCancelled { return }
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 // A poll that read the same board is the common case — the
                 // work it describes takes minutes, the read repeats every two

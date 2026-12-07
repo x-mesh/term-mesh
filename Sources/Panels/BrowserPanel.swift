@@ -538,7 +538,7 @@ final class BrowserHistoryStore: ObservableObject {
             let needsSave = loaded.count != beforeCount
 
             // Assign to @Published entries on the main actor.
-            await MainActor.run { [weak self] in
+            await MainActor.run { [weak self, loaded] in
                 guard let self else { return }
                 self.entries = loaded
                 if needsSave { self.scheduleSave() }

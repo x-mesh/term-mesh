@@ -1907,7 +1907,7 @@ final class AgentSession {
     /// queue nothing will drain. Long enough that a normal exit is never cut
     /// short (EOF arrives with the exit, not seconds after it), short enough
     /// that nobody is left watching a pane that has already finished.
-    static let drainGrace: TimeInterval = 2
+    nonisolated static let drainGrace: TimeInterval = 2
 
     /// Tool calls waiting for their result, keyed by the id the events use.
     @ObservationIgnored private var openTools: [String: Int] = [:]
