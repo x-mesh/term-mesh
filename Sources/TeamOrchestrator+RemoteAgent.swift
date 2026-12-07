@@ -11329,7 +11329,7 @@ extension TeamOrchestrator {
             (socket: String, hostKey: String, surfaceID: Data, isAgent: Bool)
         ] = []
         if case let .peer(hostKey) = team.leaderEndpoint,
-           let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }) {
+           RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }) {
             let panel = workspace?.terminalPanel(for: team.leaderPanelId)
             if let panel, panel.peerPaneSession != nil {
                 TerminalController.shared.sendNamedKeyWithRetry(
@@ -11359,7 +11359,7 @@ extension TeamOrchestrator {
             if agent.remoteSurfaceSpawned,
                let surfaceID = agent.remoteSurfaceID,
                let hostKey = agent.hostKey,
-               let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }) {
+               RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }) {
                 peerSurface = (
                     teamSock(hostKey), hostKey, surfaceID, agent.remoteAgentSurface
                 )
@@ -11381,7 +11381,7 @@ extension TeamOrchestrator {
         var workspaceInspectionFailedHosts = Set<String>()
         for (hostKey, workspaceID) in remoteWorkspaceIDs {
             let label = "workspace \(hostKey):\(workspaceID.base64EncodedString())"
-            guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
+            guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
                   !teamSock(hostKey).isEmpty
             else {
                 continue
@@ -11501,7 +11501,7 @@ extension TeamOrchestrator {
             guard !workspaceInspectionFailedHosts.contains(hostKey) else {
                 continue
             }
-            guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
+            guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
                   !teamSock(hostKey).isEmpty
             else {
                 failures.append("\(label): host not connected")

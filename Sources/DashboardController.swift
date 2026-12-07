@@ -653,7 +653,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
 
     /// Poll the daemon for pending inputs and deliver them to the appropriate terminal panels.
     private func deliverPendingInputs() {
-        guard let tabManager else { return }
+        guard tabManager != nil else { return }
         DispatchQueue.global(qos: .utility).async { [weak self, daemon = self.daemon] in
             guard let json = daemon.rpcCallRaw(method: "input.poll", params: [:] as [String: Any]),
                   let data = json.data(using: .utf8),

@@ -3324,7 +3324,6 @@ final class TeamOrchestrator: ObservableObject {
             case "claude":
                 if let claudePath = agentBinaryPath(cli: "claude") {
                     // Build system prompt from input agent specs (available before panes are created)
-                    let scriptDir = Self.findScriptsDir(workingDirectory: workingDirectory)
                     let agentListStr = agents.enumerated().map { i, a in
                         Self.leaderRosterLine(
                             index: i, name: a.name, role: a.agentType, cli: a.cli,
@@ -9768,7 +9767,7 @@ final class TeamOrchestrator: ObservableObject {
             return leaderSessionId
         }()
 
-        guard let team = createTeam(
+        guard createTeam(
             name: teamName,
             agents: createTeamAgents,
             workingDirectory: workingDirectory,
@@ -9787,7 +9786,7 @@ final class TeamOrchestrator: ObservableObject {
                 resolvedDirectories: agentTuples.map(\.workingDirectory)
             ),
             tabManager: tabManager
-        ) else {
+        ) != nil else {
             Logger.team.error("[pane-resume] createTeam failed for '\(teamName, privacy: .public)'")
             // Same reason as the topology refusal above: the caller discards
             // this return, so without a word here Resume looks like a no-op.
