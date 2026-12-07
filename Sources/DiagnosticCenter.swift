@@ -108,6 +108,11 @@ final class DiagnosticCenter: ObservableObject {
     private let appVersion: String?
     private let clock: Clock
     private let captureStore: DiagnosticsCaptureStore
+    private let peerSocketProbe: (String) -> Bool
+    private let peerSocketProbeInterval: TimeInterval
+    // Each probe is an empty peer session, which the daemon logs; reuse the
+    // last answer for the same path until the interval passes.
+    private var lastPeerSocketProbe: (path: String, at: Date, listening: Bool)?
     private var daemonRefreshInFlight = false
     private var periodicTask: Task<Void, Never>?
     private var nextLiveSampleID: UInt64 = 0
@@ -118,9 +123,13 @@ final class DiagnosticCenter: ObservableObject {
         snapshotProvider: @escaping SnapshotProvider = { DiagnosticsReport.current(daemonStatus: $0) },
         captureStore: DiagnosticsCaptureStore? = nil,
         appVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-        clock: @escaping Clock = Date.init
+        clock: @escaping Clock = Date.init,
+        peerSocketProbe: @escaping (String) -> Bool = TermMeshDaemon.isListening(atUnixSocketPath:),
+        peerSocketProbeInterval: TimeInterval = 60
     ) {
         self.daemonStatusProvider = daemonStatusProvider
+        self.peerSocketProbe = peerSocketProbe
+        self.peerSocketProbeInterval = peerSocketProbeInterval
         self.snapshotProvider = snapshotProvider
         self.appVersion = appVersion
         self.captureStore = captureStore ?? DiagnosticsCaptureStore.shared
@@ -154,10 +163,29 @@ final class DiagnosticCenter: ObservableObject {
         }
 
         let provider = daemonStatusProvider
-        let status = await withCheckedContinuation { continuation in
+        let probe = peerSocketProbe
+        let now = clock()
+        let reusable = lastPeerSocketProbe.flatMap {
+            now.timeIntervalSince($0.at) < peerSocketProbeInterval ? $0 : nil
+        }
+        let (status, probed) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: provider())
+                var status = provider()
+                var probed: Bool?
+                if status.connected, let path = status.peerSocketPath {
+                    if let reusable, reusable.path == path {
+                        status.peerSocketListening = reusable.listening
+                    } else {
+                        let listening = probe(path)
+                        status.peerSocketListening = listening
+                        probed = listening
+                    }
+                }
+                continuation.resume(returning: (status, probed))
             }
+        }
+        if let probed, let path = status.peerSocketPath {
+            lastPeerSocketProbe = (path, now, probed)
         }
         daemonStatus = status
         daemonAwaitingStatus = false
@@ -290,10 +318,19 @@ final class DiagnosticCenter: ObservableObject {
         let daemonState: DiagnosticsTopologyState
         let daemonDetail: String
         if let daemonStatus {
-            daemonState = daemonStatus.connected && daemonStatus.socketExists ? .observed : .problem
-            daemonDetail = daemonStatus.connected && daemonStatus.socketExists
-                ? "Connected through \(daemonStatus.socketPath)."
-                : "The daemon status or socket is unavailable."
+            let controlAnswers = daemonStatus.connected && daemonStatus.socketExists
+            if !controlAnswers {
+                daemonState = .problem
+                daemonDetail = "The daemon status or socket is unavailable."
+            } else if daemonStatus.peerSocketListening == false {
+                daemonState = .problem
+                daemonDetail = "The control socket answers, but the peer socket "
+                    + "\(daemonStatus.peerSocketPath ?? "") accepts no connection."
+            } else {
+                daemonState = .observed
+                daemonDetail = "Connected through \(daemonStatus.socketPath)."
+                    + (daemonStatus.peerSocketListening == true ? " Peer socket listening." : "")
+            }
         } else {
             daemonState = .unknown
             daemonDetail = "Waiting for the first daemon status refresh."
@@ -309,46 +346,60 @@ final class DiagnosticCenter: ObservableObject {
             versionDiffers: versionsDiffer(daemonStatus?.version, appVersion)
         ))
 
-        let relayGroups = Dictionary(grouping: snapshot.relayPanes) { $0.hostLabel.lowercased() }
-        var matchedRelayLabels = Set<String>()
+        let relayGroups = Dictionary(grouping: snapshot.relayPanes, by: \.hostKey)
+        var claimedRelayKeys = Set<String>()
         var savedOnlyCount = 0
         for host in snapshot.peerHosts {
-            let hostLabels = Set([
-                host.displayName.lowercased(),
-                host.sshTarget?.split(separator: "@").last.map(String.init)?.lowercased(),
-            ].compactMap { $0 })
-            let livePanes = hostLabels.flatMap { relayGroups[$0] ?? [] }
-            let hostResources = livePanes.compactMap(\.hostResources).first
-            matchedRelayLabels.formUnion(hostLabels.filter { relayGroups[$0] != nil })
-            if livePanes.isEmpty, host.state == "saved", host.projectRecords.isEmpty {
+            // Exact endpoint keys only: a host name alone cannot tell
+            // `root@box` from `alice@box`, or one port or socket from another.
+            // A key two hosts share goes to the first, so a surface row
+            // never appears twice.
+            let hostKeys = host.endpointKeys.filter {
+                !$0.isEmpty && relayGroups[$0] != nil && !claimedRelayKeys.contains($0)
+            }
+            claimedRelayKeys.formUnion(hostKeys)
+            let attachedPanes = hostKeys.sorted().flatMap { relayGroups[$0] ?? [] }
+            let hostResources = attachedPanes.compactMap(\.hostResources).first
+            if attachedPanes.isEmpty, host.state == "saved", host.projectRecords.isEmpty {
                 savedOnlyCount += 1
                 continue
             }
             let state: DiagnosticsTopologyState
-            if livePanes.contains(where: { $0.health == "live" }) {
+            if host.state == "failed" {
+                // Panes can outlive the host connection that lists the
+                // host's workspaces; a live pane must not hide that failure.
+                state = .problem
+            } else if attachedPanes.contains(where: { $0.health == "live" }) {
                 state = .observed
             } else { switch host.state {
             case "connected": state = .observed
-            case "failed": state = .problem
             default: state = .unknown
             }}
+            let detail: String
+            if attachedPanes.isEmpty {
+                detail = host.failureReason ?? "Saved host · no live relay pane."
+            } else if host.state == "failed" {
+                let reason = host.failureReason.flatMap { $0.isEmpty ? nil : $0 }
+                detail = relayHostDetail(attachedPanes, resources: hostResources)
+                    + " · host connection failed" + (reason.map { ": \($0)" } ?? "")
+            } else {
+                detail = relayHostDetail(attachedPanes, resources: hostResources)
+            }
             let peerID = "peer:\(host.id)"
-            let hostVersion = host.servingAppVersion ?? livePanes.compactMap(\.hostVersion).first
+            let hostVersion = host.servingAppVersion ?? attachedPanes.compactMap(\.hostVersion).first
             rows.append(DiagnosticsTopologyRow(
                 id: peerID,
                 kind: .peer,
                 title: host.displayName,
                 state: state,
-                detail: livePanes.isEmpty
-                    ? (host.failureReason ?? "Saved host · no live relay pane.")
-                    : relayHostDetail(livePanes, resources: hostResources),
+                detail: detail,
                 parentID: "app",
                 edgeDetail: hostResources.flatMap(networkEdgeDetail),
                 hostID: peerID,
-                version: peerVersionLabel(hostVersion, panes: livePanes),
+                version: peerVersionLabel(hostVersion, panes: attachedPanes),
                 versionDiffers: versionsDiffer(hostVersion, appVersion)
             ))
-            appendRelayRows(livePanes, hostID: peerID, to: &rows)
+            appendRelayRows(attachedPanes, hostID: peerID, to: &rows)
             for record in host.projectRecords {
                 let projectID = record.projectID.isEmpty ? record.name : record.projectID
                 let workspaceID = "workspace:\(host.id):\(projectID)"
@@ -371,14 +422,16 @@ final class DiagnosticCenter: ObservableObject {
                 ))
             }
         }
-        for (label, panes) in relayGroups where !matchedRelayLabels.contains(label) {
-            let peerID = "relay-peer:\(label)"
+        for key in relayGroups.keys.sorted() where !claimedRelayKeys.contains(key) {
+            guard let panes = relayGroups[key] else { continue }
+            let peerID = "relay-peer:\(key)"
             let hostResources = panes.compactMap(\.hostResources).first
             let hostVersion = panes.compactMap(\.hostVersion).first
             rows.append(DiagnosticsTopologyRow(
-                id: peerID, kind: .peer, title: panes.first?.hostLabel ?? label,
+                id: peerID, kind: .peer, title: panes.first?.hostLabel ?? key,
                 state: panes.contains { $0.health == "live" } ? .observed : .problem,
-                detail: relayHostDetail(panes, resources: hostResources), parentID: "app",
+                detail: "\(key) · " + relayHostDetail(panes, resources: hostResources),
+                parentID: "app",
                 edgeDetail: hostResources.flatMap(networkEdgeDetail),
                 hostID: peerID,
                 version: peerVersionLabel(hostVersion, panes: panes),

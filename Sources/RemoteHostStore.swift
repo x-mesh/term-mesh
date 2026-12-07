@@ -1615,6 +1615,10 @@ final class RemoteHostStore: ObservableObject {
         sidebarLeases[key] != nil
     }
 
+    func sidebarLeaseKey(for hostID: String) -> PeerPaneHostKey? {
+        sidebarLeases[hostID]?.key
+    }
+
     func timeoutConnectingHost(_ host: HostEntry, attemptID: UUID) {
         let key = host.id
         guard connectAttemptIDs[key] == attemptID,

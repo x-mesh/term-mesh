@@ -147,6 +147,44 @@ final class DiagnosticsTriageTests: XCTestCase {
         XCTAssertTrue(DiagnosticsTriage.signatures(for: snapshot).isEmpty)
         XCTAssertNil(DiagnosticsTriage.firstKnownIssue(for: snapshot))
     }
+
+    // MARK: - Daemon peer socket
+
+    private func daemon(peerSocketListening: Bool?) -> TermMeshDaemon.DaemonStatus {
+        var status = TermMeshDaemon.DaemonStatus(
+            connected: true, pid: 42, uptimeSecs: 10,
+            binaryPath: "/usr/local/bin/term-meshd", binaryExists: true,
+            socketPath: "/tmp/term-meshd.sock", socketExists: true,
+            logPath: "/tmp/term-meshd.log", logExists: true,
+            appVariant: "Debug", bundleIdentifier: "com.termmesh.app.debug",
+            subsystems: []
+        )
+        status.peerSocketPath = "/tmp/term-meshd-peer.sock"
+        status.peerSocketListening = peerSocketListening
+        return status
+    }
+
+    func test_unreachablePeerSocketIsASignatureAndProblemEvidence() {
+        let snapshot = DiagnosticsSnapshot(daemonStatus: daemon(peerSocketListening: false))
+        let ids = DiagnosticsTriage.liveSignatures(for: snapshot).map(\.id)
+        XCTAssertTrue(ids.contains("daemon.peer-socket-unreachable"))
+        XCTAssertFalse(ids.contains("daemon.unavailable"))
+        let evidence = DiagnosticsTriage.liveEvidence(for: snapshot)
+        XCTAssertEqual(evidence.first { $0.id == "daemon.peer-socket.unreachable" }?.state, .problem)
+    }
+
+    func test_listeningPeerSocketIsObservedEvidenceOnly() {
+        let snapshot = DiagnosticsSnapshot(daemonStatus: daemon(peerSocketListening: true))
+        XCTAssertFalse(DiagnosticsTriage.liveSignatures(for: snapshot).contains { $0.id.hasPrefix("daemon.") })
+        let evidence = DiagnosticsTriage.liveEvidence(for: snapshot)
+        XCTAssertEqual(evidence.first { $0.id == "daemon.peer-socket.listening" }?.state, .observed)
+    }
+
+    func test_unprobedPeerSocketAddsNothing() {
+        let snapshot = DiagnosticsSnapshot(daemonStatus: daemon(peerSocketListening: nil))
+        XCTAssertFalse(DiagnosticsTriage.liveSignatures(for: snapshot).contains { $0.id.hasPrefix("daemon.") })
+        XCTAssertFalse(DiagnosticsTriage.liveEvidence(for: snapshot).contains { $0.id.hasPrefix("daemon.peer-socket") })
+    }
 }
 
 /// The signature has to reach the bundle, and reach it early enough to survive
