@@ -3081,7 +3081,7 @@ private extension TeamTemplate {
             return preset.agents.prefix(3).map { "\($0.role): \($0.reason)" }.joined(separator: " · ")
         case .workflow(let preset):
             return preset.reviewCheckpoints.joined(separator: " · ")
-        case .quick(let preset):
+        case .quick:
             return "Uses the selected CLI and model for each role."
         }
     }
