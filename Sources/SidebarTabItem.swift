@@ -64,8 +64,10 @@ struct SidebarEmptyArea: View {
             }
     }
 
+    // No `draggedTabId` gate: a drag from another window never sets it here.
+    // The indicator itself is cleared whenever any sidebar drag ends.
     private var shouldShowTopDropIndicator: Bool {
-        guard draggedTabId != nil, let indicator = dropIndicator else { return false }
+        guard let indicator = dropIndicator else { return false }
         if indicator.tabId == nil {
             return true
         }
@@ -650,7 +652,8 @@ struct TabItemView: View, Equatable {
             }
         }
         // An AppKit session, not onDrag, so the drag ends where it was let go:
-        // outside every window the workspace moves to a new window of its own.
+        // outside every window the workspace moves to a new window of its own,
+        // over another window's terminal area it moves into that window.
         .background(
             DragSessionSourceView(
                 pasteboardType: NSPasteboard.PasteboardType(SidebarTabDragPayload.typeIdentifier),
@@ -670,10 +673,8 @@ struct TabItemView: View, Equatable {
                 },
                 onEnd: { point, operation in
                     SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
-                    guard operation.isEmpty,
-                          let app = AppDelegate.shared,
-                          app.isOutsideAllAppWindows(point) else { return }
-                    let result = app.tearOffWorkspace(workspaceId: tab.id, dropPoint: point)
+                    guard operation.isEmpty, let app = AppDelegate.shared else { return }
+                    let result = app.finishUnacceptedWorkspaceDrag(workspaceId: tab.id, dropPoint: point)
                     #if DEBUG
                     dlog("sidebar.tearOff tab=\(tab.id.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
                     #else
@@ -858,8 +859,9 @@ struct TabItemView: View, Equatable {
         ) ?? NSColor(hex: hex) ?? .gray
     }
 
+    // No `draggedTabId` gate, as in `SidebarEmptyArea.shouldShowTopDropIndicator`.
     private var showsCenteredTopDropIndicator: Bool {
-        guard draggedTabId != nil, let indicator = dropIndicator else { return false }
+        guard let indicator = dropIndicator else { return false }
         if indicator.tabId == tab.id && indicator.edge == .top {
             return true
         }
@@ -2260,6 +2262,40 @@ enum SidebarDropPlanner {
         }
 
         return resolvedTargetIndex(from: fromIndex, insertionPosition: insertionPosition, totalCount: tabIds.count)
+    }
+
+    /// The insertion line for a workspace dragged in from another window. It is
+    /// not among `tabIds`, so every position is a real move: the pointer's half
+    /// of the row picks the edge, and the area below the rows means the end.
+    static func incomingIndicator(
+        targetTabId: UUID?,
+        tabIds: [UUID],
+        pointerY: CGFloat? = nil,
+        targetHeight: CGFloat? = nil
+    ) -> SidebarDropIndicator? {
+        guard let targetTabId else { return indicatorForInsertionPosition(tabIds.count, tabIds: tabIds) }
+        guard let targetIndex = tabIds.firstIndex(of: targetTabId) else { return nil }
+        let edge: SidebarDropEdge = {
+            guard let pointerY, let targetHeight else { return .top }
+            return edgeForPointer(locationY: pointerY, targetHeight: targetHeight)
+        }()
+        return indicatorForInsertionPosition(edge == .bottom ? targetIndex + 1 : targetIndex, tabIds: tabIds)
+    }
+
+    /// Where a workspace from another window is inserted: at the line the person
+    /// saw, else above the row it was dropped on, else at the end.
+    static func incomingInsertionIndex(
+        indicator: SidebarDropIndicator?,
+        targetTabId: UUID?,
+        tabIds: [UUID]
+    ) -> Int {
+        if let indicator, let position = insertionPositionForIndicator(indicator, tabIds: tabIds) {
+            return position
+        }
+        if let targetTabId, let targetIndex = tabIds.firstIndex(of: targetTabId) {
+            return targetIndex
+        }
+        return tabIds.count
     }
 
     private static func indicatorForInsertionPosition(_ insertionPosition: Int, tabIds: [UUID]) -> SidebarDropIndicator {

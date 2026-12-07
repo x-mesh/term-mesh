@@ -30,6 +30,21 @@ enum TabTearOffPolicy {
         return .moveSurface
     }
 
+    /// The main window a drop lands in. `topmost` is the window at the drop point,
+    /// nil when it belongs to another app; a sheet or child window over a main
+    /// window belongs to that window. Generic so tests need no real NSWindow.
+    static func dropTargetMainWindow<Window: AnyObject>(
+        topmost: Window?,
+        parent: (Window) -> Window?,
+        isMainWindow: (Window) -> Bool
+    ) -> Window? {
+        var window = topmost
+        while let current = window, let next = parent(current) {
+            window = next
+        }
+        return window.flatMap { isMainWindow($0) ? $0 : nil }
+    }
+
     /// Frame edges count as inside: a drop exactly on a window border is not a tear-off.
     static func isOutsideAllWindows(point: NSPoint, windowFrames: [NSRect]) -> Bool {
         !windowFrames.contains { frame in
@@ -112,6 +127,50 @@ extension AppDelegate {
             dropPoint: dropPoint
         )
         return TabTearOffResult(outcome: .viewerCopyStarted)
+    }
+
+    /// Finishes a sidebar workspace-row drag that no drop target accepted.
+    /// Outside every window it opens a new window; over another main window
+    /// (its terminal area, which takes no sidebar drop) it moves the workspace
+    /// into that window, as a drop on that window's sidebar would.
+    @MainActor
+    func finishUnacceptedWorkspaceDrag(workspaceId: UUID, dropPoint: NSPoint) -> TabTearOffResult {
+        if isOutsideAllAppWindows(dropPoint) {
+            return tearOffWorkspace(workspaceId: workspaceId, dropPoint: dropPoint)
+        }
+        return moveWorkspace(workspaceId: workspaceId, toWindowAt: dropPoint)
+    }
+
+    @MainActor
+    func moveWorkspace(workspaceId: UUID, toWindowAt screenPoint: NSPoint) -> TabTearOffResult {
+        let topmost = NSApp.window(withWindowNumber: NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0))
+        let target = TabTearOffPolicy.dropTargetMainWindow(
+            topmost: topmost,
+            parent: { $0.sheetParent ?? $0.parent },
+            isMainWindow: { self.mainWindowContexts[ObjectIdentifier($0)] != nil }
+        ).flatMap { mainWindowContexts[ObjectIdentifier($0)] }
+        return Self.moveWorkspace(
+            workspaceId,
+            from: tabManagerFor(tabId: workspaceId),
+            toWindow: target.map { ($0.windowId, $0.tabManager) }
+        )
+    }
+
+    /// The state-changing part of `moveWorkspace(workspaceId:toWindowAt:)`, with
+    /// the windows already resolved so it can be tested without a drag session.
+    @MainActor
+    static func moveWorkspace(
+        _ workspaceId: UUID,
+        from source: TabManager?,
+        toWindow destination: (windowId: UUID, tabManager: TabManager)?
+    ) -> TabTearOffResult {
+        guard let destination else { return .refused("no main window at drop point") }
+        guard let source else { return .refused("workspace not found") }
+        guard source !== destination.tabManager else { return TabTearOffResult(outcome: .noop) }
+        guard SidebarWorkspaceWindowMover.move(tabId: workspaceId, from: source, to: destination.tabManager) else {
+            return .refused("failed to move workspace")
+        }
+        return TabTearOffResult(outcome: .movedWorkspace, windowId: destination.windowId, workspaceId: workspaceId)
     }
 
     /// Moves a whole workspace (a local or remote sidebar row) into a new

@@ -32,7 +32,7 @@ final class DiagnosticsWindowModelTests: XCTestCase {
     func testDefaultSectionIsOverviewAndAllSectionsAreReachable() {
         let model = model()
         XCTAssertEqual(model.selectedSection, .overview)
-        XCTAssertEqual(DiagnosticsWindowController.Section.allCases.map(\.rawValue), ["overview", "live", "topology", "history", "investigate"])
+        XCTAssertEqual(DiagnosticsWindowController.Section.allCases.map(\.rawValue), ["overview", "live", "topology", "investigate"])
 
         model.selectedSection = .topology
         XCTAssertEqual(model.selectedSection, .topology)
@@ -42,82 +42,10 @@ final class DiagnosticsWindowModelTests: XCTestCase {
         typealias Section = DiagnosticsWindowController.Section
         XCTAssertEqual(Section(legacyActivityTab: "logs"), .live)
         XCTAssertEqual(Section(legacyActivityTab: "connections"), .topology)
-        XCTAssertEqual(Section(legacyActivityTab: "remote_work"), .history)
+        XCTAssertEqual(Section(legacyActivityTab: "remote_work"), .live)
         XCTAssertEqual(Section(legacyActivityTab: "diagnostics"), .overview)
         XCTAssertNil(Section(legacyActivityTab: "unknown"))
         XCTAssertNil(Section(legacyActivityTab: "history"))
-    }
-
-    func testHistoryHasNoWorkspaceUntilOneIsAdopted() {
-        let model = model()
-        XCTAssertNil(model.workspace)
-        XCTAssertNil(model.workspaceID)
-        XCTAssertEqual(model.debugSnapshot(window: nil)["history_has_workspace"] as? Bool, false)
-    }
-
-    func testHistoryAdoptsTheSelectedWorkspace() {
-        let model = model()
-        let workspace = Workspace(title: "history-adopt")
-        model.adopt(workspace)
-        XCTAssertTrue(model.workspace === workspace)
-        XCTAssertEqual(model.workspaceID, workspace.id)
-        XCTAssertEqual(model.debugSnapshot(window: nil)["history_has_workspace"] as? Bool, true)
-    }
-
-    func testClosingTheShownWorkspaceMovesHistoryToTheNewSelection() {
-        let model = model()
-        let closing = Workspace(title: "history-closing")
-        let next = Workspace(title: "history-next")
-        model.adopt(closing)
-        model.workspaceDidClose(closing.id, selectedAfterClose: next)
-        XCTAssertTrue(model.workspace === next)
-        XCTAssertEqual(model.workspaceID, next.id)
-    }
-
-    func testClosingTheShownWorkspaceWithNoSelectionClearsHistory() {
-        let model = model()
-        let closing = Workspace(title: "history-last")
-        model.adopt(closing)
-        model.workspaceDidClose(closing.id, selectedAfterClose: nil)
-        XCTAssertNil(model.workspace)
-        XCTAssertNil(model.workspaceID)
-
-        model.adopt(closing)
-        model.workspaceDidClose(closing.id, selectedAfterClose: closing)
-        XCTAssertNil(model.workspace, "a selection that still names the closed workspace is not adopted")
-    }
-
-    func testClosingAnotherWorkspaceKeepsHistory() {
-        let model = model()
-        let shown = Workspace(title: "history-shown")
-        model.adopt(shown)
-        model.workspaceDidClose(UUID(), selectedAfterClose: nil)
-        XCTAssertTrue(model.workspace === shown)
-    }
-
-    func testWorkspaceCloseNotificationReachesHistory() {
-        let model = model()
-        let closing = Workspace(title: "history-notified")
-        model.adopt(closing)
-        NotificationCenter.default.post(
-            name: .peerWorkspaceDidClose,
-            object: nil,
-            userInfo: ["workspaceID": closing.id]
-        )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNotEqual(model.workspaceID, closing.id)
-    }
-
-    func testWorkspaceCloseNotificationWithoutAUUIDKeepsHistory() {
-        let model = model()
-        let shown = Workspace(title: "history-malformed")
-        model.adopt(shown)
-        for userInfo: [AnyHashable: Any]? in [nil, [:], ["workspaceID": shown.id.uuidString]] {
-            NotificationCenter.default.post(name: .peerWorkspaceDidClose, object: nil, userInfo: userInfo)
-        }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertTrue(model.workspace === shown)
-        XCTAssertEqual(model.workspaceID, shown.id)
     }
 
     func testCopiedLogTextPassesTheDiagnosticsRedactor() {

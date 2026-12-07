@@ -301,6 +301,8 @@ struct VerticalTabsSidebar: View {
             // stale id there would move that workspace on the next drop
             // anywhere.
             SidebarActiveDrag.shared.end(reason: reason)
+            // A window that only received the drag holds an insertion line too.
+            dropIndicator = nil
             guard draggedTabId != nil else { return }
 #if DEBUG
             dlog("sidebar.dragClear tab=\(debugShortSidebarTabId(draggedTabId)) reason=\(reason)")
@@ -4307,7 +4309,8 @@ struct RemoteWorkspaceRowView: View {
         // move, and opening one belongs to the menu above, where the person
         // can say which window.
         // Let go outside every window, the mirror moves into a new window of its
-        // own, as a local workspace row does: its host-owned layout is untouched.
+        // own, and over another window's terminal area into that window, as a
+        // local workspace row does: its host-owned layout is untouched.
         .opacity(isBeingDragged ? 0.6 : 1)
         .background(
             DragSessionSourceView(
@@ -4336,9 +4339,8 @@ struct RemoteWorkspaceRowView: View {
                     SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
                     guard operation.isEmpty,
                           let mirror = mirroredWorkspace,
-                          let app = AppDelegate.shared,
-                          app.isOutsideAllAppWindows(point) else { return }
-                    let result = app.tearOffWorkspace(workspaceId: mirror.id, dropPoint: point)
+                          let app = AppDelegate.shared else { return }
+                    let result = app.finishUnacceptedWorkspaceDrag(workspaceId: mirror.id, dropPoint: point)
 #if DEBUG
                     dlog("sidebar.tearOff.peer tab=\(mirror.id.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
 #else

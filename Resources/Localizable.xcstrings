@@ -1446,6 +1446,16 @@
         }
       }
     },
+    "Enter a path on this pane's host. A relative path starts from the pane's current directory.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane이 실행되는 호스트의 경로를 입력하세요. 상대 경로는 pane의 현재 폴더를 기준으로 찾습니다."
+          }
+        }
+      }
+    },
     "Execution level": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "실행 수준" } }
@@ -1456,12 +1466,32 @@
         "ko": { "stringUnit": { "state": "translated", "value": "위임 우선" } }
       }
     },
+    "File not copied": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일을 복사하지 못했습니다"
+          }
+        }
+      }
+    },
     "Free Space": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "여유 공간"
+          }
+        }
+      }
+    },
+    "Get File from This Pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane에서 파일 가져오기"
           }
         }
       }
@@ -1761,6 +1791,16 @@
         }
       }
     },
+    "Next…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음…"
+          }
+        }
+      }
+    },
     "No workers on this Project yet, so every route is direct.": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "이 프로젝트에는 아직 워커가 없어서 모든 작업을 리더가 직접 처리합니다." } }
@@ -2037,6 +2077,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "경로 제안 실험"
+          }
+        }
+      }
+    },
+    "Save Here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 저장"
           }
         }
       }
@@ -6266,12 +6316,12 @@
         }
       }
     },
-    "When enabled, Term-Mesh wraps the claude command to inject session tracking and notification hooks. Disable if you prefer to manage Claude Code hooks yourself.": {
+    "When enabled, new panes load Term-Mesh's Claude Code plugin, which reports session status and notifications. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "켜면 term-mesh가 claude 명령에 세션 추적과 알림 연결을 추가합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
+            "value": "켜면 새 pane에서 term-mesh의 Claude Code 플러그인을 불러와 세션 상태와 알림을 보냅니다. Claude Code 2.1.280 이상이 필요합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
           }
         }
       }
@@ -6681,8 +6731,8 @@
     "Diagnostics": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "진단" } } }
     },
-    "Health, live activity, history, and investigations for this app.": {
-      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "앱 상태, 실시간 활동, 기록, 조사를 한곳에서 봅니다." } } }
+    "Health, live activity, and investigations for this app.": {
+      "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "앱 상태, 실시간 활동, 조사를 한곳에서 봅니다." } } }
     },
     "Overview": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "개요" } } }

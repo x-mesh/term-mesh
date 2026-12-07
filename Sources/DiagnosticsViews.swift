@@ -25,7 +25,7 @@ struct DiagnosticsWindowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Diagnostics")
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
-                Text("Health, live activity, history, and investigations for this app.")
+                Text("Health, live activity, and investigations for this app.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -87,7 +87,6 @@ struct DiagnosticsWindowView: View {
         case .overview: OverviewDiagnosticsView(model: model)
         case .live: LiveDiagnosticsView(model: model)
         case .topology: TopologyDiagnosticsView(model: model)
-        case .history: HistoryDiagnosticsView(model: model)
         case .investigate: InvestigateDiagnosticsView(model: model)
         }
     }
@@ -97,7 +96,6 @@ struct DiagnosticsWindowView: View {
         case .overview: "checkmark.shield"
         case .live: "waveform.path.ecg"
         case .topology: "point.3.connected.trianglepath.dotted"
-        case .history: "clock.arrow.circlepath"
         case .investigate: "stethoscope"
         }
     }
@@ -859,32 +857,6 @@ private struct TopologyGraph: View {
         case .problem: return "PROBLEM"
         case .unknown: return "UNKNOWN"
         }
-    }
-}
-
-private struct HistoryDiagnosticsView: View {
-    @ObservedObject var model: DiagnosticsWindowModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(LocalizedStringKey(DiagnosticsWindowController.Section.history.title))
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
-                Text("Checkpoints and incoming changes of the workspace selected in the main window.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            .padding([.horizontal, .top], 22)
-            .padding(.bottom, 12)
-            Divider()
-            if let workspace = model.workspace {
-                ActivityRemoteWorkView(workspace: workspace)
-                    .id(workspace.id)
-            } else {
-                ActivityEmptyState(text: "No workspace is selected.")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .accessibilityIdentifier("diagnostics.history")
     }
 }
 

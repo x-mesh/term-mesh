@@ -306,8 +306,59 @@ impl GcPaths {
     }
 }
 
+/// Operator settings, read from `~/.term-mesh/gc.json`.
+#[derive(Debug, Default, Deserialize)]
+struct GcConfig {
+    /// Directories that hold agent project checkouts. Checkouts that the app
+    /// creates on a peer host leave no session record on that host, so without
+    /// this setting `gc` finds them only through `--root`.
+    #[serde(default)]
+    checkout_roots: Vec<PathBuf>,
+}
+
+pub const GC_CONFIG_FILE: &str = "gc.json";
+
 pub fn default_paths() -> Option<GcPaths> {
-    dirs::home_dir().map(|home| GcPaths::from_home(&home))
+    dirs::home_dir().map(|home| {
+        let mut paths = GcPaths::from_home(&home);
+        paths.checkout_roots = load_checkout_roots(&home.join(".term-mesh").join(GC_CONFIG_FILE));
+        paths
+    })
+}
+
+/// A missing file means no extra roots. A file that cannot be read or parsed
+/// also yields none, with a warning, so a typo never widens what `gc` scans.
+fn load_checkout_roots(path: &Path) -> Vec<PathBuf> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!("gc config {} unreadable: {error}", path.display());
+            return Vec::new();
+        }
+    };
+    let config: GcConfig = match serde_json::from_slice(&bytes) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!("gc config {} ignored: {error}", path.display());
+            return Vec::new();
+        }
+    };
+    config
+        .checkout_roots
+        .into_iter()
+        .filter(|root| {
+            let absolute = root.is_absolute();
+            if !absolute {
+                tracing::warn!(
+                    "gc config {}: ignoring relative checkout root {}",
+                    path.display(),
+                    root.display()
+                );
+            }
+            absolute
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -398,7 +449,7 @@ pub fn build_plan_at(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs, now: Syst
         categories.push(scan_logs(paths, now));
     }
     if opts.wants(CATEGORY_BUILD_CACHES) {
-        categories.push(scan_build_caches(paths, opts, refs));
+        categories.push(scan_build_caches(paths, opts, refs, now));
     }
 
     let total_bytes = categories.iter().map(|c| c.total_bytes).sum();
@@ -730,7 +781,12 @@ fn scan_logs(paths: &GcPaths, now: SystemTime) -> GcCategoryReport {
     report
 }
 
-fn scan_build_caches(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs) -> GcCategoryReport {
+fn scan_build_caches(
+    paths: &GcPaths,
+    opts: &GcOptions,
+    refs: &GcRefs,
+    now: SystemTime,
+) -> GcCategoryReport {
     let mut report = GcCategoryReport::new(
         CATEGORY_BUILD_CACHES,
         vec![
@@ -741,7 +797,7 @@ fn scan_build_caches(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs) -> GcCate
         ],
     );
     report.note = Some(
-        "tag/shared caches are reported; Cargo target directories of inactive worktrees are reclaimable"
+        "tag/shared caches are reported; Cargo target directories of inactive worktrees and primary repositories are reclaimable"
             .into(),
     );
     if !opts.deep {
@@ -869,7 +925,222 @@ fn scan_build_caches(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs) -> GcCate
         }
     }
 
+    // Primary repositories hold the largest Cargo output on a busy host: every
+    // agent builds there or next to it. Their source is never touched here,
+    // only `target` directories that cargo itself marked as caches.
+    let mut seen: HashSet<String> = report.candidates.iter().map(|c| c.path.clone()).collect();
+    for primary in primary_repositories(paths, opts, refs) {
+        let repo_blocker = repository_in_use(&primary, refs).then_some("active_session_in_repo");
+        for target in primary_cargo_targets(&primary) {
+            if !seen.insert(display(&target)) {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(&target) else {
+                continue;
+            };
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            // A nested clone is its own repository: its linked worktrees can
+            // live outside the primary, where the primary's check cannot see.
+            let crate_in_use = target
+                .parent()
+                .filter(|crate_dir| *crate_dir != primary.as_path())
+                .is_some_and(|crate_dir| repository_in_use(crate_dir, refs));
+            let mut blockers: Vec<String> = repo_blocker
+                .or(crate_in_use.then_some("active_session_in_repo"))
+                .iter()
+                .map(|b| b.to_string())
+                .collect();
+            if build_running(&target) {
+                blockers.push("build_running".into());
+            } else if built_recently(&target, now) {
+                blockers.push("recently_built".into());
+            }
+            report.push(GcCandidate {
+                path: display(&target),
+                bytes: dir_size(&target),
+                modified_ms: modified_ms(&metadata),
+                kind: "directory".into(),
+                branch: None,
+                reasons: vec!["primary_cargo_target".into(), "regenerable".into()],
+                blockers,
+                identity: Some(file_identity(&metadata)),
+            });
+        }
+    }
+
     report
+}
+
+/// A Cargo target directory touched within this window may belong to a build
+/// that is still running. The daemon cannot see builds a person starts by hand
+/// in a primary repository, so recent output is the only signal it has.
+const RECENT_BUILD_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// Repositories whose own Cargo output `--deep` offers: the ones the daemon
+/// has sessions for, and those directly under an operator-declared checkout
+/// root (`gc.json` or `--root`). Parents of known repositories are not
+/// included: they can hold any number of unrelated personal projects.
+fn primary_repositories(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs) -> Vec<PathBuf> {
+    let mut roots = paths.checkout_roots.clone();
+    if let Some(extra) = &opts.roots {
+        roots.extend(extra.iter().cloned());
+    }
+    let mut repos: Vec<PathBuf> = refs.repo_paths.clone();
+    for root in &roots {
+        repos.extend(real_subdirectories(root));
+    }
+    repos.retain(|repo| is_primary_repository(repo));
+    repos.sort();
+    repos.dedup();
+    repos
+}
+
+fn is_primary_repository(path: &Path) -> bool {
+    !is_symlink(path)
+        && fs::symlink_metadata(path.join(".git"))
+            .map(|m| m.file_type().is_dir())
+            .unwrap_or(false)
+}
+
+/// `<repo>/target` and `<repo>/<child>/target` (a fuzz crate, a nested
+/// clone), each only when cargo's markers identify it. No deeper walk.
+fn primary_cargo_targets(repo: &Path) -> Vec<PathBuf> {
+    let mut crates = vec![repo.to_path_buf()];
+    crates.extend(
+        real_subdirectories(repo)
+            .into_iter()
+            .filter(|child| !matches!(file_name(child).as_str(), ".git" | "target")),
+    );
+    crates
+        .into_iter()
+        .filter(|dir| is_cargo_root_target(dir))
+        .map(|dir| dir.join("target"))
+        .collect()
+}
+
+/// True when a live session or unfinished task points inside `repo` or at
+/// one of its linked worktrees, wherever that worktree lives.
+fn repository_in_use(repo: &Path, refs: &GcRefs) -> bool {
+    let pinned: Vec<&PathBuf> = refs
+        .active_session_worktrees
+        .iter()
+        .chain(refs.active_task_worktrees.iter())
+        .collect();
+    if pinned.is_empty() {
+        return false;
+    }
+    let canonical_repo = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    if pinned.iter().any(|pin| {
+        fs::canonicalize(pin)
+            .unwrap_or_else(|_| pin.to_path_buf())
+            .starts_with(&canonical_repo)
+    }) {
+        return true;
+    }
+    let Ok(repository) = Repository::open(repo) else {
+        return false;
+    };
+    let Ok(names) = repository.worktrees() else {
+        return false;
+    };
+    names.iter().flatten().any(|name| {
+        repository
+            .find_worktree(name)
+            .map(|worktree| pinned.iter().any(|pin| same_path(pin, worktree.path())))
+            .unwrap_or(false)
+    })
+}
+
+/// Newest modification time among `target`, its profile directories and their
+/// immediate entries. Cargo rewrites `deps`, `incremental` and `.fingerprint`
+/// on every build, so their directory times move even for a no-op rebuild.
+fn built_recently(target: &Path, now: SystemTime) -> bool {
+    let mut newest = fs::symlink_metadata(target).and_then(|m| m.modified()).ok();
+    let mut consider = |path: &Path| {
+        if let Ok(modified) = fs::symlink_metadata(path).and_then(|m| m.modified()) {
+            newest = Some(newest.map_or(modified, |current| current.max(modified)));
+        }
+    };
+    let profiles: Vec<PathBuf> = fs::read_dir(target)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    for profile in &profiles {
+        consider(profile);
+        if is_symlink(profile) {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(profile) {
+            for entry in entries.flatten() {
+                consider(&entry.path());
+            }
+        }
+    }
+    match newest {
+        // A time in the future also counts as recent: the clock cannot prove
+        // the build has stopped.
+        Some(modified) => now
+            .duration_since(modified)
+            .map(|age| age < RECENT_BUILD_WINDOW)
+            .unwrap_or(true),
+        None => true,
+    }
+}
+
+/// Whether a cargo process holds a build lock in `target`. A build can rewrite
+/// only files deep under `build/` or `.fingerprint/`, which leaves every
+/// directory time `built_recently` reads unchanged, but cargo holds a lock in
+/// the profile directory (`<profile>/` or `<triple>/<profile>/`) for the whole
+/// build: `.cargo-lock` up to the 1.8x releases, `.cargo-build-lock` and
+/// `.cargo-artifact-lock` in cargo 1.99, which only opens `.cargo-lock`. The
+/// probe takes a shared lock without waiting and drops it at once.
+fn build_running(target: &Path) -> bool {
+    let real_dirs = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        fs::symlink_metadata(path)
+                            .map(|m| m.file_type().is_dir())
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut profiles = real_dirs(target);
+    for triple in profiles.clone() {
+        profiles.extend(real_dirs(&triple));
+    }
+    profiles.iter().any(|profile| {
+        CARGO_BUILD_LOCKS
+            .iter()
+            .any(|name| lock_held(&profile.join(name)))
+    })
+}
+
+const CARGO_BUILD_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+fn lock_held(path: &Path) -> bool {
+    use std::os::unix::io::AsRawFd;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        _ => return false,
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    // SAFETY: flock on a descriptor this function owns; it is released below
+    // and again when `file` closes.
+    let fd = file.as_raw_fd();
+    if unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        unsafe { libc::flock(fd, libc::LOCK_UN) };
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
 }
 
 /// Signature line cargo writes into every target directory it creates.
@@ -1012,14 +1283,31 @@ fn worktree_candidate(path: &Path, kind: &str, refs: &GcRefs) -> GcCandidate {
 
 /// Commits on this worktree's HEAD that exist nowhere else we can see.
 ///
-/// Prefers the branch's upstream; falls back to the primary repository's HEAD
-/// so a never-pushed agent branch is still compared against something real.
-/// `None` means we could not establish a baseline — treated as a blocker.
+/// The quick answer compares against the branch's upstream, or the primary
+/// repository's HEAD when there is no upstream. That answer is kept whenever it
+/// is zero. A non-zero answer is only a lower bound on safety: a release tag, a
+/// remote branch or another local branch can hold the same commits after the
+/// primary moved on, so the count is redone against every durable ref (see
+/// [`commits_held_nowhere_else`]). `None` means no baseline could be
+/// established — treated as a blocker.
 fn unmerged_commits(repo: &Repository) -> Option<usize> {
     let head = repo.head().ok()?;
     let local_oid = head.target()?;
+    let own_branch = head.is_branch().then(|| head.shorthand()).flatten();
 
-    if let Some(name) = head.shorthand() {
+    let quick = quick_unmerged_commits(repo, local_oid, own_branch);
+    match quick {
+        Some(0) | None => quick,
+        Some(_) => commits_held_nowhere_else(repo, local_oid, own_branch).or(quick),
+    }
+}
+
+fn quick_unmerged_commits(
+    repo: &Repository,
+    local_oid: git2::Oid,
+    own_branch: Option<&str>,
+) -> Option<usize> {
+    if let Some(name) = own_branch {
         if let Ok(branch) = repo.find_branch(name, git2::BranchType::Local) {
             if let Ok(upstream) = branch.upstream() {
                 if let Some(upstream_oid) = upstream.get().target() {
@@ -1045,6 +1333,81 @@ fn unmerged_commits(repo: &Repository) -> Option<usize> {
     repo.graph_ahead_behind(local_oid, primary_oid)
         .ok()
         .map(|(ahead, _)| ahead)
+}
+
+/// Commits reachable from `local_oid` that no durable ref also reaches.
+///
+/// Durable means a tag, a remote-tracking branch, or a local branch that no
+/// reclaimable checkout owns. The worktree's own branch, `agent/*` branches and
+/// branches checked out in linked worktrees are excluded: they are what a
+/// sweep removes, so two agent checkouts must not vouch for each other. Refs
+/// outside those namespaces (stash, tool backups) are excluded as well.
+/// `None` when no durable ref exists, so the caller keeps its own count.
+fn commits_held_nowhere_else(
+    repo: &Repository,
+    local_oid: git2::Oid,
+    own_branch: Option<&str>,
+) -> Option<usize> {
+    let checked_out = branches_checked_out_in_linked_worktrees(repo);
+    let mut walk = repo.revwalk().ok()?;
+    walk.push(local_oid).ok()?;
+
+    let mut durable_refs = 0;
+    for reference in repo.references().ok()?.flatten() {
+        let Some(name) = reference.name() else {
+            continue;
+        };
+        let durable = match name.strip_prefix("refs/heads/") {
+            Some(branch) => {
+                Some(branch) != own_branch
+                    && !branch.starts_with("agent/")
+                    && !checked_out.contains(branch)
+            }
+            None => name.starts_with("refs/remotes/") || name.starts_with("refs/tags/"),
+        };
+        if !durable {
+            continue;
+        }
+        let Ok(commit) = reference.peel_to_commit() else {
+            continue;
+        };
+        if walk.hide(commit.id()).is_ok() {
+            durable_refs += 1;
+        }
+    }
+    if durable_refs == 0 {
+        return None;
+    }
+    let mut count = 0;
+    for oid in walk {
+        oid.ok()?;
+        count += 1;
+    }
+    Some(count)
+}
+
+fn branches_checked_out_in_linked_worktrees(repo: &Repository) -> HashSet<String> {
+    let mut branches = HashSet::new();
+    let Ok(names) = repo.worktrees() else {
+        return branches;
+    };
+    for name in names.iter().flatten() {
+        let Ok(worktree) = repo.find_worktree(name) else {
+            continue;
+        };
+        let Ok(linked) = Repository::open_from_worktree(&worktree) else {
+            continue;
+        };
+        let Ok(head) = linked.head() else {
+            continue;
+        };
+        if head.is_branch() {
+            if let Some(branch) = head.shorthand() {
+                branches.insert(branch.to_string());
+            }
+        }
+    }
+    branches
 }
 
 /// True when `.git` is a file pointing at a gitdir that no longer exists.
@@ -1167,6 +1530,7 @@ pub fn execute_sweep(
                         deep: true,
                     },
                     current_refs,
+                    SystemTime::now(),
                 )),
                 _ => None,
             }
@@ -2900,5 +3264,422 @@ mod tests {
                 .expect("touch runs");
             assert!(out.status.success(), "could not set mtime");
         }
+    }
+
+    // -- unmerged commits: durable refs ------------------------------------
+
+    fn init_repo_at(repo: &Path) {
+        fs::create_dir_all(repo).unwrap();
+        git(&["init", "-b", "main"], repo);
+        git(&["config", "user.email", "t@t.test"], repo);
+        git(&["config", "user.name", "T"], repo);
+        fs::write(repo.join("README.md"), "# test\n").unwrap();
+        git(&["add", "."], repo);
+        git(&["commit", "-m", "init"], repo);
+    }
+
+    /// A daemon worktree on `branch` carrying one commit of its own.
+    fn daemon_worktree_with_commit(
+        paths: &GcPaths,
+        repo: &Path,
+        hex: &str,
+        branch: &str,
+    ) -> PathBuf {
+        let wt = paths
+            .daemon_worktrees
+            .join("repo")
+            .join(format!("term-mesh_wt_{hex}"));
+        fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        add_worktree(repo, &wt, branch);
+        fs::write(wt.join(format!("{hex}.txt")), "work\n").unwrap();
+        git(&["add", "."], &wt);
+        git(&["commit", "-m", "agent work"], &wt);
+        wt
+    }
+
+    fn unmerged_blocker(paths: &GcPaths, wt: &Path) -> Option<String> {
+        let plan = build_plan(paths, &only(CATEGORY_DAEMON_WORKTREES), &GcRefs::default());
+        category(&plan, CATEGORY_DAEMON_WORKTREES)
+            .candidates
+            .iter()
+            .find(|c| c.path == display(wt))
+            .expect("worktree planned")
+            .blockers
+            .iter()
+            .find(|b| b.starts_with("unmerged_commits"))
+            .cloned()
+    }
+
+    #[test]
+    fn a_tag_holds_commits_after_the_primary_diverged() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = init_repo(temp.path());
+        let paths = paths_for(temp.path());
+        let wt = daemon_worktree_with_commit(&paths, &repo, "0a0a0a0a", "agent/executor-1");
+        git(
+            &["tag", "-a", "v1.0.0", "-m", "release", "agent/executor-1"],
+            &repo,
+        );
+        fs::write(repo.join("later.txt"), "x\n").unwrap();
+        git(&["add", "."], &repo);
+        git(&["commit", "-m", "primary moves on"], &repo);
+
+        assert_eq!(unmerged_blocker(&paths, &wt), None);
+    }
+
+    #[test]
+    fn another_local_branch_holds_commits_its_upstream_lacks() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = init_repo(temp.path());
+        let paths = paths_for(temp.path());
+        git(&["branch", "published"], &repo);
+        let wt = daemon_worktree_with_commit(&paths, &repo, "0b0b0b0b", "agent/executor-2");
+        git(
+            &["branch", "--set-upstream-to=published", "agent/executor-2"],
+            &repo,
+        );
+        git(&["branch", "fix/keep", "agent/executor-2"], &repo);
+
+        assert_eq!(unmerged_blocker(&paths, &wt), None);
+    }
+
+    #[test]
+    fn another_agent_branch_does_not_vouch_for_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = init_repo(temp.path());
+        let paths = paths_for(temp.path());
+        let wt = daemon_worktree_with_commit(&paths, &repo, "0c0c0c0c", "agent/executor-3");
+        git(&["branch", "agent/reviewer-3", "agent/executor-3"], &repo);
+
+        assert_eq!(
+            unmerged_blocker(&paths, &wt).as_deref(),
+            Some("unmerged_commits=1")
+        );
+    }
+
+    #[test]
+    fn a_branch_checked_out_elsewhere_does_not_vouch_for_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = init_repo(temp.path());
+        let paths = paths_for(temp.path());
+        let wt = daemon_worktree_with_commit(&paths, &repo, "0d0d0d0d", "term-mesh/0d0d0d0d");
+        git(&["branch", "feature/z", "term-mesh/0d0d0d0d"], &repo);
+        let other = temp.path().join("elsewhere");
+        git(
+            &["worktree", "add", other.to_str().unwrap(), "feature/z"],
+            &repo,
+        );
+
+        assert_eq!(
+            unmerged_blocker(&paths, &wt).as_deref(),
+            Some("unmerged_commits=1")
+        );
+    }
+
+    #[test]
+    fn refs_outside_branches_tags_and_remotes_do_not_vouch_for_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = init_repo(temp.path());
+        let paths = paths_for(temp.path());
+        let wt = daemon_worktree_with_commit(&paths, &repo, "0e0e0e0e", "agent/executor-5");
+        git(
+            &[
+                "update-ref",
+                "refs/gk/ai-commit-backup/x/1",
+                "agent/executor-5",
+            ],
+            &repo,
+        );
+
+        assert_eq!(
+            unmerged_blocker(&paths, &wt).as_deref(),
+            Some("unmerged_commits=1")
+        );
+    }
+
+    // -- primary repository Cargo targets ----------------------------------
+
+    fn cargo_target(crate_dir: &Path) -> PathBuf {
+        fs::write(crate_dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let target = crate_dir.join("target");
+        fs::create_dir_all(target.join("debug/deps")).unwrap();
+        fs::write(
+            target.join("CACHEDIR.TAG"),
+            format!("{CARGO_CACHEDIR_TAG_SIGNATURE}\n# cargo\n"),
+        )
+        .unwrap();
+        fs::write(target.join("debug/deps/blob"), vec![0u8; 64]).unwrap();
+        target
+    }
+
+    /// Ages a target the way an idle one looks: the directory, its profiles and
+    /// their entries all older than the recent-build window.
+    fn age_target(target: &Path) {
+        let old = SystemTime::now() - RECENT_BUILD_WINDOW - Duration::from_secs(60);
+        let mut paths = vec![target.to_path_buf()];
+        for profile in fs::read_dir(target).unwrap().flatten() {
+            paths.push(profile.path());
+            if profile.path().is_dir() {
+                paths.extend(
+                    fs::read_dir(profile.path())
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path()),
+                );
+            }
+        }
+        // Children first, so setting a child's time cannot move its parent's.
+        for path in paths.iter().rev() {
+            filetime_set(path, old);
+        }
+    }
+
+    fn primary_under_root(temp: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let root = temp.join("projects");
+        let primary = root.join(name);
+        init_repo_at(&primary);
+        (root, primary)
+    }
+
+    #[test]
+    fn a_primary_under_a_checkout_root_offers_its_cargo_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        paths.checkout_roots = vec![root];
+        let target = cargo_target(&primary);
+        fs::create_dir_all(primary.join("fuzz")).unwrap();
+        let fuzz_target = cargo_target(&primary.join("fuzz"));
+        age_target(&target);
+        age_target(&fuzz_target);
+
+        let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &GcRefs::default());
+        for path in [&target, &fuzz_target] {
+            let candidate = root_target_candidate(&plan, path).expect("primary target planned");
+            assert!(
+                candidate.reclaimable(),
+                "blockers: {:?}",
+                candidate.blockers
+            );
+            assert!(candidate
+                .reasons
+                .iter()
+                .any(|r| r == "primary_cargo_target"));
+        }
+
+        execute_sweep(&paths, &plan, true, false, &GcRefs::default()).unwrap();
+        assert!(!target.exists() && !fuzz_target.exists());
+        assert!(primary.join("Cargo.toml").exists(), "source stays");
+        assert!(primary.join(".git").is_dir());
+    }
+
+    #[test]
+    fn a_recently_built_primary_target_is_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        let target = cargo_target(&primary);
+        let opts = GcOptions {
+            roots: Some(vec![root]),
+            ..deep(CATEGORY_BUILD_CACHES)
+        };
+
+        let plan = build_plan(&paths, &opts, &GcRefs::default());
+        let candidate = root_target_candidate(&plan, &target).expect("planned");
+        assert_eq!(candidate.blockers, vec!["recently_built".to_string()]);
+
+        execute_sweep(&paths, &plan, true, false, &GcRefs::default()).unwrap();
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn a_session_inside_the_primary_or_its_worktree_blocks_its_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        paths.checkout_roots = vec![root];
+        let target = cargo_target(&primary);
+        age_target(&target);
+        let linked = temp.path().join("linked-checkout");
+        git(
+            &["worktree", "add", "-b", "agent/x", linked.to_str().unwrap()],
+            &primary,
+        );
+
+        for pin in [primary.join("sub"), linked] {
+            fs::create_dir_all(&pin).unwrap();
+            let refs = GcRefs {
+                active_session_worktrees: [pin].into_iter().collect(),
+                ..Default::default()
+            };
+            let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &refs);
+            let candidate = root_target_candidate(&plan, &target).expect("planned");
+            assert_eq!(
+                candidate.blockers,
+                vec!["active_session_in_repo".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_in_a_linked_worktree_of_a_nested_clone_blocks_its_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        paths.checkout_roots = vec![root];
+        let nested = primary.join("vendor-clone");
+        init_repo_at(&nested);
+        let target = cargo_target(&nested);
+        age_target(&target);
+        let linked = temp.path().join("nested-linked");
+        git(
+            &["worktree", "add", "-b", "agent/y", linked.to_str().unwrap()],
+            &nested,
+        );
+        let refs = GcRefs {
+            active_session_worktrees: [linked].into_iter().collect(),
+            ..Default::default()
+        };
+
+        let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &refs);
+        let candidate = root_target_candidate(&plan, &target).expect("planned");
+        assert_eq!(
+            candidate.blockers,
+            vec!["active_session_in_repo".to_string()]
+        );
+
+        execute_sweep(&paths, &plan, true, false, &refs).unwrap();
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn a_target_whose_build_lock_is_held_is_kept() {
+        use std::os::unix::io::AsRawFd;
+        for (name, profile) in [
+            (".cargo-lock", "debug"),
+            (".cargo-build-lock", "debug"),
+            (".cargo-artifact-lock", "aarch64-apple-darwin/release"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut paths = paths_for(temp.path());
+            let (root, primary) = primary_under_root(temp.path(), "app");
+            paths.checkout_roots = vec![root];
+            let target = cargo_target(&primary);
+            fs::create_dir_all(target.join(profile)).unwrap();
+            let lock_path = target.join(profile).join(name);
+            fs::write(&lock_path, b"").unwrap();
+            age_target(&target);
+            filetime_set(
+                &lock_path,
+                SystemTime::now() - RECENT_BUILD_WINDOW - Duration::from_secs(60),
+            );
+            let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
+            assert_eq!(
+                unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0
+            );
+
+            let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &GcRefs::default());
+            let candidate = root_target_candidate(&plan, &target).expect("planned");
+            assert_eq!(
+                candidate.blockers,
+                vec!["build_running".to_string()],
+                "{profile}/{name}"
+            );
+            execute_sweep(&paths, &plan, true, false, &GcRefs::default()).unwrap();
+            assert!(target.exists(), "{profile}/{name}");
+
+            drop(lock);
+            let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &GcRefs::default());
+            let candidate = root_target_candidate(&plan, &target).expect("planned");
+            assert!(
+                candidate.reclaimable(),
+                "{profile}/{name} blockers: {:?}",
+                candidate.blockers
+            );
+        }
+    }
+
+    #[test]
+    fn neighbours_of_a_known_repository_are_not_offered() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let known = temp.path().join("work").join("known");
+        let neighbour = temp.path().join("work").join("personal");
+        init_repo_at(&known);
+        init_repo_at(&neighbour);
+        let known_target = cargo_target(&known);
+        let neighbour_target = cargo_target(&neighbour);
+        let refs = GcRefs {
+            repo_paths: vec![known],
+            ..Default::default()
+        };
+
+        let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &refs);
+        assert!(root_target_candidate(&plan, &known_target).is_some());
+        assert!(root_target_candidate(&plan, &neighbour_target).is_none());
+    }
+
+    // -- gc.json checkout roots --------------------------------------------
+
+    #[test]
+    fn checkout_roots_come_from_gc_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(GC_CONFIG_FILE);
+        assert!(load_checkout_roots(&config).is_empty(), "missing file");
+
+        fs::write(&config, "{ not json").unwrap();
+        assert!(load_checkout_roots(&config).is_empty(), "malformed file");
+
+        fs::write(
+            &config,
+            r#"{"checkout_roots": ["/app/tm-projects", "relative/dir"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_checkout_roots(&config),
+            vec![PathBuf::from("/app/tm-projects")]
+        );
+    }
+
+    #[test]
+    fn a_configured_root_finds_checkouts_but_the_periodic_sweep_leaves_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let (root, primary) = primary_under_root(temp.path(), "app");
+        let checkout = root.join("app-executor-260916-0d5b");
+        git(
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "agent/executor-260916-0d5b",
+                checkout.to_str().unwrap(),
+            ],
+            &primary,
+        );
+        paths.checkout_roots = vec![root];
+
+        let plan = build_plan(
+            &paths,
+            &only(CATEGORY_PROJECT_CHECKOUTS),
+            &GcRefs::default(),
+        );
+        let candidate = category(&plan, CATEGORY_PROJECT_CHECKOUTS)
+            .candidates
+            .iter()
+            .find(|c| c.path == display(&checkout))
+            .expect("checkout found through the configured root");
+        assert!(
+            candidate.reclaimable(),
+            "blockers: {:?}",
+            candidate.blockers
+        );
+
+        periodic_safe_sweep(&paths, &GcRefs::default()).unwrap();
+        assert!(
+            checkout.exists(),
+            "the unattended sweep never removes checkouts"
+        );
     }
 }

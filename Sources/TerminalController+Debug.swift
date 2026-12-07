@@ -239,7 +239,7 @@ extension TerminalController {
         let section: DiagnosticsWindowController.Section?
         if let requested = v2String(params, "section") {
             guard let parsed = DiagnosticsWindowController.Section(key: requested) else {
-                return .err(code: "invalid_params", message: "section must be overview, live, topology, history, or investigate", data: nil)
+                return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
             }
             section = parsed
         } else {
@@ -278,7 +278,7 @@ extension TerminalController {
     func v2DebugDiagnosticsSetSection(params: [String: Any]) -> V2CallResult {
         guard let raw = v2String(params, "section"),
               let section = DiagnosticsWindowController.Section(key: raw) else {
-            return .err(code: "invalid_params", message: "section must be overview, live, topology, history, or investigate", data: nil)
+            return .err(code: "invalid_params", message: "section must be overview, live, topology, or investigate", data: nil)
         }
         var payload: [String: Any] = [:]
         _ = v2MainExec(timeout: 5) {

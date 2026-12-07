@@ -23,6 +23,8 @@ mod claude_question;
 mod daemon_cmd;
 #[path = "tm_agent/delegate.rs"]
 mod delegate;
+#[path = "tm_agent/file_cmd.rs"]
+mod file_cmd;
 #[path = "tm_agent/leader_turn.rs"]
 mod leader_turn;
 mod orchestrator;
@@ -52,6 +54,7 @@ use bridge::*;
 use clap::{Parser, Subcommand, ValueEnum};
 use daemon_cmd::*;
 use delegate::*;
+use file_cmd::*;
 use leader_turn::*;
 use remote_cmd::*;
 use remote_leader::*;
@@ -2450,6 +2453,11 @@ enum Commands {
     #[command(visible_alias = "d")]
     Daemon(DaemonCommands),
 
+    /// Copy a file into a pane's current directory, on this Mac or a peer.
+    /// Never overwrites: a taken name becomes name-1.ext. Prints where the
+    /// file landed.
+    File(FileCommands),
+
     /// Mobile remote control: expose this pane to the tailnet mobile page
     /// (`/rc` skill, docs/mobile-remote-control.md). Talks directly to the
     /// term-meshd socket like `daemon`.
@@ -2586,6 +2594,42 @@ enum ProjectPresentationsCommand {
         /// change anything. Keep project folders and surfaces shared by other projects.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct FileCommands {
+    #[command(subcommand)]
+    command: FileCommand,
+}
+
+#[derive(Subcommand)]
+enum FileCommand {
+    /// Send a file from this Mac into a pane
+    Send {
+        /// File on this Mac; a relative path starts from this directory
+        path: String,
+        /// Target pane: surface ref (surface:3) or id
+        #[arg(long)]
+        to: String,
+        /// Print the app's JSON result
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a file out of a pane, into this pane or another one
+    Get {
+        /// File on the source pane's host; a relative path starts from that
+        /// pane's current directory
+        path: String,
+        /// Source pane: surface ref (surface:3) or id
+        #[arg(long)]
+        from: String,
+        /// Target pane. Defaults to this pane ($TERMMESH_SURFACE_ID)
+        #[arg(long)]
+        to: Option<String>,
+        /// Print the app's JSON result
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2977,7 +3021,8 @@ enum GcCommand {
         /// Extra directory to search for agent project checkouts (repeatable)
         #[arg(long = "root", value_name = "PATH")]
         roots: Vec<String>,
-        /// Also size the build caches — walks Xcode derived data, so it is slow
+        /// Also size the build caches, including the Cargo targets of primary
+        /// repositories — walks Xcode derived data, so it is slow
         #[arg(long)]
         deep: bool,
         #[arg(long)]
@@ -2996,7 +3041,8 @@ enum GcCommand {
         categories: Vec<String>,
         #[arg(long = "root", value_name = "PATH")]
         roots: Vec<String>,
-        /// Include regenerable build caches in the sweep plan
+        /// Include regenerable build caches (worktree and primary repository
+        /// Cargo targets) in the sweep plan
         #[arg(long)]
         deep: bool,
         #[arg(long)]
@@ -4229,6 +4275,12 @@ fn main() {
     // (`remote.*` RPCs), so it resolves the daemon socket the same way `watch`
     // does: the app-injected TERMMESH_DAEMON_UNIX_PATH first, a daemon-typed
     // TERMMESH_SOCKET (daemon-spawned panes) next.
+    // `file` always talks to this Mac's app: the app does the copy over SSH.
+    if let Commands::File(ref file_cmd) = cli.command {
+        run_file_command(&file_cmd.command);
+        return;
+    }
+
     if let Commands::Remote(ref remote_cmd) = cli.command {
         let sock = detect_watch_socket().unwrap_or_else(|| {
             eprintln!(
@@ -4972,6 +5024,7 @@ fn main() {
         Commands::Doctor { .. } => unreachable!("doctor command exits before detect_socket()"),
         Commands::Daemon(_) => unreachable!("daemon command exits before detect_socket()"),
         Commands::Remote(_) => unreachable!("remote command exits before detect_socket()"),
+        Commands::File(_) => unreachable!("file command exits before detect_socket()"),
         Commands::Status => {
             // Inject version info into the team.status response JSON
             let mut status = rpc_call(&sock, "team.status", json!({ "team_name": team }))

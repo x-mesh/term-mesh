@@ -526,17 +526,6 @@ struct TermMeshApp: App {
                 Divider()
 
                 Button {
-                    guard let workspace = AppDelegate.shared?.tabManager?.selectedWorkspace,
-                          let panelID = workspace.retrievalStore.selectedPane?.panelID else { return }
-                    Task { await workspace.checkpointRemotePane(panelID: panelID, closeAfterCheckpoint: false) }
-                } label: {
-                    commandLabel("Checkpoint Now")
-                }
-                .keyboardShortcut("k", modifiers: [.command, .control])
-
-                Divider()
-
-                Button {
                     showSettingsPanel(navigateTo: .peerFederation)
                 } label: {
                     commandLabel("Peer Federation Settings…")
@@ -787,14 +776,6 @@ struct TermMeshApp: App {
                     ReviewBoardSettings.toggleShortcutKey,
                     modifiers: ReviewBoardSettings.toggleShortcutModifiers
                 )
-
-                Button {
-                    AppDelegate.shared?.tabManager?.selectedWorkspace?
-                        .retrievalStore.togglePresentation(.inspector)
-                } label: {
-                    commandLabel("Toggle Changes Inspector")
-                }
-                .keyboardShortcut("i", modifiers: [.command, .control])
 
                 Divider()
 

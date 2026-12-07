@@ -14,16 +14,10 @@ struct RetrievalID<Kind: Sendable>: Hashable, Codable, Sendable, RawRepresentabl
 enum RemoteSessionIDKind: Sendable {}
 enum RemotePaneIDKind: Sendable {}
 enum PaneBindingIDKind: Sendable {}
-enum ProjectBindingIDKind: Sendable {}
-enum CheckpointIDKind: Sendable {}
-enum ChangesetIDKind: Sendable {}
 
 typealias RemoteSessionID = RetrievalID<RemoteSessionIDKind>
 typealias RemotePaneID = RetrievalID<RemotePaneIDKind>
 typealias PaneBindingID = RetrievalID<PaneBindingIDKind>
-typealias ProjectBindingID = RetrievalID<ProjectBindingIDKind>
-typealias CheckpointID = RetrievalID<CheckpointIDKind>
-typealias ChangesetID = RetrievalID<ChangesetIDKind>
 
 enum RemotePaneLifetime: String, Codable, Sendable {
     case temporary
@@ -37,50 +31,6 @@ enum PaneBindingRole: String, Codable, Sendable {
 
 enum WorkspaceRetrievalPresentation: String, Codable, CaseIterable, Sendable {
     case sidebar
-    case inspector
-}
-
-enum CheckpointBoundary: String, Codable, Sendable {
-    case finishRun
-    case checkpointNow
-    case sessionTeardown
-    case disconnectDraft
-    case unbounded
-}
-
-enum IncomingChangesetState: String, Codable, Sendable {
-    case incoming
-    case validating
-    case validated
-    case unverified
-    case applying
-    case applied
-    case discarded
-    case failed
-}
-
-struct RemoteCheckpointRecord: Identifiable, Hashable, Codable, Sendable {
-    let id: CheckpointID
-    let paneID: RemotePaneID
-    let revision: String
-    let remoteRef: String
-    let boundary: CheckpointBoundary
-    let createdAt: Date
-}
-
-struct IncomingChangeset: Identifiable, Hashable, Codable, Sendable {
-    let id: ChangesetID
-    let paneID: RemotePaneID
-    let projectBindingID: ProjectBindingID
-    let baseRevision: String
-    let checkpointRevision: String
-    let localRef: String
-    let boundary: CheckpointBoundary
-    let changedPaths: [String]
-    let diffSummary: String
-    let createdAt: Date
-    var state: IncomingChangesetState
-    var failureMessage: String?
 }
 
 struct RemotePaneActivity: Identifiable, Hashable, Sendable {
@@ -122,35 +72,12 @@ struct WorkspaceRemotePaneRecord: Identifiable, Hashable, Sendable {
     var lifetime: RemotePaneLifetime
     let bindingRole: PaneBindingRole
     var state: RemotePaneLifecycleState
-    var hasUncollectedChanges: Bool
 }
 
 enum RemotePaneLifecycleState: String, Codable, Sendable {
     case creating
     case running
-    case checkpointing
-    case readyToClose
-    case recoveryRequired
     case closed
-
-    func canTransition(to next: Self) -> Bool {
-        switch (self, next) {
-        case (.creating, .running),
-             (.creating, .recoveryRequired),
-             (.running, .checkpointing),
-             (.running, .readyToClose),
-             (.running, .recoveryRequired),
-             (.checkpointing, .running),
-             (.checkpointing, .readyToClose),
-             (.checkpointing, .recoveryRequired),
-             (.readyToClose, .closed),
-             (.recoveryRequired, .running),
-             (.recoveryRequired, .checkpointing):
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 struct RemoteSessionIdentity: Hashable, Codable, Sendable {
@@ -206,59 +133,12 @@ struct PaneBinding: Hashable, Codable, Sendable {
     }
 }
 
-struct ProjectBinding: Hashable, Codable, Sendable {
-    let id: ProjectBindingID
-    let workspaceID: UUID
-    let peerID: String
-    let localRoot: String
-    let remoteRoot: String
-
-    init(
-        id: ProjectBindingID = ProjectBindingID(),
-        workspaceID: UUID,
-        peerID: String,
-        localRoot: String,
-        remoteRoot: String
-    ) {
-        self.id = id
-        self.workspaceID = workspaceID
-        self.peerID = peerID
-        self.localRoot = localRoot
-        self.remoteRoot = remoteRoot
-    }
-}
-
-enum RemotePaneCloseAction: Equatable, Sendable {
-    case terminateSession
-    case detachBinding
-    case requireCheckpoint
-    case blockForRecovery
-}
-
 enum RemotePaneLinkDecision: Equatable, Sendable {
     case link
     case promoteToKeepAlive
 }
 
 enum RemotePaneSafetyPolicy {
-    static func closeAction(
-        lifetime: RemotePaneLifetime,
-        bindingRole: PaneBindingRole,
-        hasUncollectedChanges: Bool,
-        state: RemotePaneLifecycleState
-    ) -> RemotePaneCloseAction {
-        if state == .recoveryRequired {
-            return .blockForRecovery
-        }
-        if bindingRole == .linked || lifetime == .keepAlive {
-            return .detachBinding
-        }
-        if hasUncollectedChanges {
-            return .requireCheckpoint
-        }
-        return .terminateSession
-    }
-
     static func linkDecision(
         lifetime: RemotePaneLifetime,
         sourceWorkspaceID: UUID,

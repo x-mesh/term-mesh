@@ -161,7 +161,7 @@ _termmesh_install_prompt_command() {
 }
 
 # Ensure Resources/bin is at the front of PATH. Shell init (.bashrc/.bash_profile)
-# may prepend other dirs that push our wrapper behind the system claude binary.
+# may prepend other dirs that push our CLI and wrappers behind same-named system binaries.
 #
 # TERMMESH_APP_BIN is the app's own answer. GHOSTTY_BIN_DIR is exported only
 # when ghostty finds a `ghostty` executable, which this bundle does not ship.

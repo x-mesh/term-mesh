@@ -4708,6 +4708,61 @@ final class BrowserPanelAddressBarFocusRequestTests: XCTestCase {
 }
 
 final class SidebarDropPlannerTests: XCTestCase {
+    func testIncomingDragPicksTheEdgeFromThePointer() {
+        let first = UUID()
+        let second = UUID()
+        let tabIds = [first, second]
+
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingIndicator(targetTabId: second, tabIds: tabIds, pointerY: 10, targetHeight: 40),
+            SidebarDropIndicator(tabId: second, edge: .top)
+        )
+        // The lower half of a row means below it: the top of the next row, or the end.
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingIndicator(targetTabId: first, tabIds: tabIds, pointerY: 30, targetHeight: 40),
+            SidebarDropIndicator(tabId: second, edge: .top)
+        )
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingIndicator(targetTabId: second, tabIds: tabIds, pointerY: 30, targetHeight: 40),
+            SidebarDropIndicator(tabId: nil, edge: .bottom)
+        )
+    }
+
+    func testIncomingDragShowsALineEvenForASingleRowAndBelowTheRows() {
+        let only = UUID()
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingIndicator(targetTabId: only, tabIds: [only], pointerY: 5, targetHeight: 40),
+            SidebarDropIndicator(tabId: only, edge: .top)
+        )
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingIndicator(targetTabId: nil, tabIds: [only]),
+            SidebarDropIndicator(tabId: nil, edge: .bottom)
+        )
+        XCTAssertNil(SidebarDropPlanner.incomingIndicator(targetTabId: UUID(), tabIds: [only]))
+    }
+
+    func testIncomingInsertionFollowsTheLineThenTheRowThenTheEnd() {
+        let first = UUID()
+        let second = UUID()
+        let tabIds = [first, second]
+
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingInsertionIndex(
+                indicator: SidebarDropIndicator(tabId: second, edge: .top), targetTabId: first, tabIds: tabIds
+            ),
+            1
+        )
+        // An end-of-list line wins over the row the drop landed on.
+        XCTAssertEqual(
+            SidebarDropPlanner.incomingInsertionIndex(
+                indicator: SidebarDropIndicator(tabId: nil, edge: .bottom), targetTabId: first, tabIds: tabIds
+            ),
+            2
+        )
+        XCTAssertEqual(SidebarDropPlanner.incomingInsertionIndex(indicator: nil, targetTabId: second, tabIds: tabIds), 1)
+        XCTAssertEqual(SidebarDropPlanner.incomingInsertionIndex(indicator: nil, targetTabId: nil, tabIds: tabIds), 2)
+    }
+
     func testNoIndicatorForNoOpEdges() {
         let first = UUID()
         let second = UUID()

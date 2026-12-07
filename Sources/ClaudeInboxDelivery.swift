@@ -38,8 +38,8 @@ enum ClaudeInboxDelivery {
         return String(data: data, encoding: .utf8)
     }
 
-    // Team agents are launched by the resolved claude binary, not through
-    // Resources/bin/claude, so its SessionStart hook never runs for them.
+    // Team agents run with TERMMESH_TEAM_AGENT=1, which turns off the bundled
+    // Claude Code plugin's hooks, so its SessionStart hook never runs for them.
     // `$TERMMESH_APP_BIN` names this app's CLI; a PATH lookup can reach another
     // installed build that talks to a different socket.
     static let registerHookSettingsJSON = "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$TERMMESH_APP_BIN/term-mesh\\\" claude-hook inbox-register\",\"timeout\":10}]}]}}"

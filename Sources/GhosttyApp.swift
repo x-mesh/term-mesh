@@ -879,6 +879,29 @@ class GhosttyApp {
             // exact surface. There is no exported way to release an abandoned
             // request, so skipping it leaks ghostty's small request allocation —
             // the correct trade against a use-after-free.
+            // "Copy Selected Path" put a file reference on the clipboard. The
+            // pane being pasted into decides what that means: the original
+            // path on the source's own host, or a copy in its own directory
+            // on any other host. Completed later for the same reasons as the
+            // transfer below, with the same freed-surface check.
+            if location == GHOSTTY_CLIPBOARD_STANDARD,
+               let reference = PaneFileTransfer.Reference.read(from: pasteboard) {
+                let targetPanelId = callbackContext.surfaceId
+                let transferIndicator = MainActor.assumeIsolated {
+                    callbackContext.terminalSurface?.hostedView
+                }
+                transferIndicator?.beginRemotePasteTransfer()
+                Task { @MainActor in
+                    let resolved = await PaneFileTransfer.pasteText(for: reference, intoPanel: targetPanelId)
+                    transferIndicator?.endRemotePasteTransfer()
+                    if resolved == nil { NSSound.beep() }
+                    guard let liveSurface = callbackContext.runtimeSurface, liveSurface == surface else { return }
+                    GhosttyApp.completeClipboardText(
+                        surface, mime: textMime, text: resolved ?? value, available: available, state: state)
+                }
+                return GHOSTTY_CLIPBOARD_READ_STARTED
+            }
+
             if let localPath = RemotePasteTransfer.localPath(from: value),
                let target = MainActor.assumeIsolated({
                    RemotePasteTransfer.destination(for: callbackContext)
@@ -1895,7 +1918,7 @@ class GhosttyApp {
             // OSC 7 whose hostname is not local, so a pane hosted on another
             // machine never reaches here. That is why a remote pane's
             // directory is asked of its host instead (Workspace
-            // `remoteDirectory(for:)`) rather than waited for here.
+            // `scheduleRemotePaneLocationRefresh`) rather than waited for here.
             #if DEBUG
             dlog("pwd.action pwd=\(pwd) tabId=\(surfaceView.tabId?.uuidString.prefix(8) ?? "<nil>") surfaceId=\(surfaceView.terminalSurface?.id.uuidString.prefix(8) ?? "<nil>")")
             #endif

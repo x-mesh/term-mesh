@@ -1422,12 +1422,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // (`Workspace+BonsplitDelegate`'s `mirrorForwardsLocalActions` branch
         // returns first).
         //
-        // What `.temporary` actually buys is the uncollected-changes guard in
-        // `RemotePaneSafetyPolicy.closeAction` — closing such a pane is held
-        // once so the work can be checkpointed. That is worth keeping and is
-        // the right default, so it is now applied silently instead of asked.
-        // A one-shot/container lifetime (mesh) belongs here later as an
-        // explicit option, not as a question on every single open.
+        // `.temporary` is the default, applied silently instead of asked. A
+        // one-shot/container lifetime (mesh) belongs here later as an explicit
+        // option, not as a question on every single open.
         let lifetime: RemotePaneLifetime = .temporary
 
         guard let workspace = Self.currentWorkspaceForPaneOpen() else {
