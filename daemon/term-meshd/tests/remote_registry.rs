@@ -1,6 +1,8 @@
 //! Mobile remote-control exposure registry (`docs/mobile-remote-control.md`
 //! §4.1): register / refresh / remove / TTL expiry / stale prune / validation.
 
+// The test uses only the registry half of this module.
+#[allow(dead_code)]
 #[path = "../src/remote.rs"]
 mod remote;
 

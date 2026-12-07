@@ -89,7 +89,9 @@ const PAGE_HTML: &str = include_str!("../../../Resources/mobile/index.html");
 const PAGE_JS: &str = include_str!("../../../Resources/mobile/app.js");
 const PAGE_CSS: &str = include_str!("../../../Resources/mobile/app.css");
 
+// Called only from tests/mobile_http.rs, which includes this file by path.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn embedded_page_js() -> &'static str {
     PAGE_JS
 }
@@ -1904,7 +1906,7 @@ mod question_tests {
 
     impl PaneDriver for FixtureDriver {
         async fn read_screen(&self) -> Result<String, DriveError> {
-            let mut screens = self.screens.lock().unwrap();
+            let screens = self.screens.lock().unwrap();
             Ok(screens.front().cloned().unwrap_or_default())
         }
         async fn send_key(&self, key: &'static str) -> Result<(), DriveError> {

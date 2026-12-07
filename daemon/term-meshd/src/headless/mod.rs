@@ -3748,8 +3748,8 @@ mod tests {
     /// parallel tests from overwriting each other's paths.
     static ENV_VAR_LOCK: Mutex<()> = Mutex::new(());
 
-    /// Thread-local cache of the test root path.  Prevents race conditions
-    /// where async tasks read stale env vars after another test changes it.
+    // Thread-local cache of the test root path.  Prevents race conditions
+    // where async tasks read stale env vars after another test changes it.
     thread_local! {
         static TEST_HEADLESS_ROOT: RefCell<Option<std::path::PathBuf>> = RefCell::new(None);
     }

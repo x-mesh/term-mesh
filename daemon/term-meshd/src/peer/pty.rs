@@ -1098,7 +1098,6 @@ mod tests {
         assert!(failure.child_reaped);
     }
 
-    #[test]
     /// A correctly spawned child holds only its own stdio (0/1/2); anything at
     /// fd 3+ was inherited from the parent, whatever opened it.
     ///

@@ -4,8 +4,11 @@
 
 #[path = "../src/app_socket.rs"]
 mod app_socket;
+// These modules are included whole; the test uses only part of each.
+#[allow(dead_code)]
 #[path = "../src/http_mobile.rs"]
 mod http_mobile;
+#[allow(dead_code)]
 #[path = "../src/remote.rs"]
 mod remote;
 

@@ -809,7 +809,6 @@ mod tests {
         assert!(by_panel.is_empty());
     }
 
-    #[test]
     /// The id Chat needs out of a rollout path. The timestamp in the name is
     /// dash-separated too, so counting dashes finds the wrong boundary; the
     /// UUID's fixed width is what makes the split unambiguous.

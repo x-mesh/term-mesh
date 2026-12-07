@@ -2,6 +2,8 @@
 //! peer to a destination peer over the Blob lane and reproduces byte-identically
 //! — the first "bytes move" milestone. (`docs/design/mesh-project-sync-wiring-plan.md`.)
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 

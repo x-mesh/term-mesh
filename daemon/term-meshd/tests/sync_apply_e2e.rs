@@ -4,6 +4,8 @@
 //! the "bytes move → real file on the peer" milestone via the primitives (the
 //! runner-driven fetch protocol is S2c). (`docs/design/mesh-project-sync-wiring-plan.md`.)
 
+// Each test uses only part of the sync module it includes.
+#[allow(dead_code)]
 #[path = "../src/sync/mod.rs"]
 mod sync;
 
