@@ -3021,7 +3021,8 @@ enum GcCommand {
         /// Extra directory to search for agent project checkouts (repeatable)
         #[arg(long = "root", value_name = "PATH")]
         roots: Vec<String>,
-        /// Also size the build caches — walks Xcode derived data, so it is slow
+        /// Also size the build caches, including the Cargo targets of primary
+        /// repositories — walks Xcode derived data, so it is slow
         #[arg(long)]
         deep: bool,
         #[arg(long)]
@@ -3040,7 +3041,8 @@ enum GcCommand {
         categories: Vec<String>,
         #[arg(long = "root", value_name = "PATH")]
         roots: Vec<String>,
-        /// Include regenerable build caches in the sweep plan
+        /// Include regenerable build caches (worktree and primary repository
+        /// Cargo targets) in the sweep plan
         #[arg(long)]
         deep: bool,
         #[arg(long)]
