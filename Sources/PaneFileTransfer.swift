@@ -1,0 +1,462 @@
+import AppKit
+import Foundation
+
+/// Copies one file into a pane's current directory, on whichever machine the
+/// pane runs.
+///
+/// This app is the relay. It already reaches every peer over SSH, so the
+/// bytes go source → this Mac → destination and two peers never need SSH
+/// trust between themselves. Local panes take the same path through
+/// `/bin/sh`, which keeps one placement script for both sides.
+///
+/// Like `RemotePasteTransfer` this is a one-shot copy, not a sync. It never
+/// overwrites: a name already taken gets `-1`, `-2`, … before its extension.
+enum PaneFileTransfer {
+    enum Endpoint: Equatable, Sendable {
+        case local
+        case ssh(RemotePasteTransfer.Destination)
+
+        var hostLabel: String {
+            switch self {
+            case .local: return "local"
+            case .ssh(let destination): return destination.sshTarget
+            }
+        }
+    }
+
+    /// A directory on a host: where a pane is, or where a source path is
+    /// resolved from.
+    struct Location: Equatable, Sendable {
+        let endpoint: Endpoint
+        let directory: String
+    }
+
+    struct Placed: Equatable, Sendable {
+        let path: String
+        let bytes: Int64
+        let host: String
+    }
+
+    enum Failure: Error, Equatable {
+        case paneNotFound
+        case unsupportedPane(String)
+        case noDirectory
+        case invalidName(String)
+        case sourceMissing(String)
+        case notARegularFile(String)
+        case sourceUnreadable(String)
+        case tooLarge(bytes: Int64, cap: Int64)
+        case destinationUnavailable(String)
+        case incomplete(expected: Int64)
+        case transport(String)
+
+        /// Socket error code. Matches the v2 vocabulary where one exists.
+        var code: String {
+            switch self {
+            case .paneNotFound: return "not_found"
+            case .unsupportedPane, .noDirectory: return "unavailable"
+            case .invalidName, .notARegularFile: return "invalid_params"
+            case .sourceMissing: return "not_found"
+            case .sourceUnreadable: return "permission_denied"
+            case .tooLarge: return "too_large"
+            case .destinationUnavailable: return "unavailable"
+            case .incomplete, .transport: return "transfer_failed"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .paneNotFound: return "No such terminal pane"
+            case .unsupportedPane(let why): return why
+            case .noDirectory: return "The pane has not reported its current directory"
+            case .invalidName(let name): return "Cannot use \"\(name)\" as a file name"
+            case .sourceMissing(let path): return "No such file: \(path)"
+            case .notARegularFile(let path): return "Not a regular file (folders are not supported yet): \(path)"
+            case .sourceUnreadable(let path): return "Cannot read \(path)"
+            case .tooLarge(let bytes, let cap): return "File is \(bytes) bytes; the limit is \(cap)"
+            case .destinationUnavailable(let directory): return "Cannot write into \(directory)"
+            case .incomplete(let expected): return "The copy stopped before all \(expected) bytes arrived"
+            case .transport(let detail): return detail
+            }
+        }
+    }
+
+    static let defaultCapBytes: Int64 = 2 << 30
+
+    // MARK: - Names
+
+    /// The file name to create, or nil when `name` cannot be one. A leading
+    /// `-` is dropped so the name never reads as an option to a later
+    /// command an agent runs on it.
+    static func sanitizedName(_ name: String) -> String? {
+        guard !name.contains("/"), !name.contains("\0"),
+              !name.contains("\n"), !name.contains("\r") else { return nil }
+        let trimmed = String(name.drop(while: { $0 == "-" }))
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return nil }
+        return trimmed
+    }
+
+    private static let compoundExtensions = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+
+    /// Where a collision suffix goes: `a.txt` → `a` + `.txt`,
+    /// `archive.tar.gz` → `archive` + `.tar.gz`, `.env` → `.env` + "".
+    static func collisionParts(of name: String) -> (stem: String, ext: String) {
+        let lower = name.lowercased()
+        for ext in compoundExtensions where lower.hasSuffix(ext) && name.count > ext.count {
+            return (String(name.dropLast(ext.count)), String(name.suffix(ext.count)))
+        }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return (name, "") }
+        return (String(name[..<dot]), String(name[dot...]))
+    }
+
+    /// The path a terminal selection names, or nil when it cannot name one.
+    ///
+    /// A selection is whatever the user dragged over: surrounding blanks, a
+    /// quoted path, or the backslash-escaped form a dropped path is pasted in
+    /// (`drop\ me.txt`). Each is reduced to the plain path.
+    static func path(fromSelection text: String) -> String? {
+        var path = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, !path.contains("\n"), !path.contains("\r") else { return nil }
+        for quote in ["'", "\""] where path.count >= 2 && path.hasPrefix(quote) && path.hasSuffix(quote) {
+            return String(path.dropFirst().dropLast())
+        }
+        var unescaped = ""
+        var escaping = false
+        for character in path {
+            if escaping {
+                unescaped.append(character)
+                escaping = false
+            } else if character == "\\" {
+                escaping = true
+            } else {
+                unescaped.append(character)
+            }
+        }
+        path = unescaped
+        return path.isEmpty ? nil : path
+    }
+
+    /// `path` as an absolute path on the source host.
+    static func resolvedPath(_ path: String, from directory: String) -> String {
+        if path.hasPrefix("/") { return path }
+        return directory.hasSuffix("/") ? directory + path : directory + "/" + path
+    }
+
+    // MARK: - Scripts
+
+    /// Exit 3: missing, 4: not a regular file, 5: unreadable. Prints the size.
+    static func probeScript(path: String) -> String {
+        let p = RemotePasteTransfer.shellQuote(path)
+        return "p=\(p); [ -e \"$p\" ] || exit 3; [ -f \"$p\" ] || exit 4; [ -r \"$p\" ] || exit 5; wc -c < \"$p\""
+    }
+
+    static func readScript(path: String) -> String {
+        "exec cat -- \(RemotePasteTransfer.shellQuote(path))"
+    }
+
+    /// Reads exactly `bytes` from stdin into `directory` and prints the
+    /// final absolute path.
+    ///
+    /// The bytes land in a temp name first and are hard-linked to the final
+    /// name: `ln` fails instead of replacing an existing file, so the check
+    /// and the claim are one step. File systems without hard links fall back
+    /// to a noclobber redirect. A short stream (the source vanished or the
+    /// connection dropped) exits 8 and leaves nothing behind.
+    /// Exit 3: directory missing or not writable, 5: no free name, 6: write
+    /// failed, 8: wrong byte count.
+    static func placementScript(directory: String, name: String, bytes: Int64) -> String {
+        let (stem, ext) = collisionParts(of: name)
+        let q = RemotePasteTransfer.shellQuote
+        return """
+        d=\(q(directory)); n=\(q(name)); stem=\(q(stem)); ext=\(q(ext)); want=\(bytes)
+        cd -- "$d" 2>/dev/null && [ -w . ] || exit 3
+        t=".tm-incoming.$$"
+        trap 'rm -f -- "$t"' 0
+        trap 'exit 1' 1 2 15
+        head -c $((want + 1)) > "$t" || exit 6
+        got=$(wc -c < "$t" | tr -d ' ')
+        [ "$got" -eq "$want" ] || exit 8
+        i=0
+        while :; do
+          if ln -- "$t" "$n" 2>/dev/null; then break; fi
+          if [ ! -e "$n" ] && [ ! -h "$n" ]; then
+            if (set -C; cat -- "$t" > "$n") 2>/dev/null; then break; fi
+            [ -e "$n" ] || [ -h "$n" ] || exit 6
+          fi
+          i=$((i + 1)); [ "$i" -le 999 ] || exit 5
+          n="$stem-$i$ext"
+        done
+        printf '%s/%s\\n' "$(pwd -P)" "$n"
+        """
+    }
+
+    // MARK: - Transfer
+
+    /// Copy `path` (absolute, or relative to `source.directory`) into
+    /// `target.directory`. Blocking: call it off the main thread.
+    static func copy(
+        path: String,
+        from source: Location,
+        to target: Location,
+        cap: Int64 = defaultCapBytes
+    ) -> Result<Placed, Failure> {
+        let sourcePath = resolvedPath(path, from: source.directory)
+        let rawName = (sourcePath as NSString).lastPathComponent
+        guard let name = sanitizedName(rawName) else { return .failure(.invalidName(rawName)) }
+
+        let started = Date()
+        let probe = run(probeScript(path: sourcePath), on: source.endpoint)
+        let bytes: Int64
+        switch probe.status {
+        case 0:
+            guard let size = Int64(probe.output.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                return .failure(.transport("Could not read the size of \(sourcePath)"))
+            }
+            bytes = size
+        case 3: return .failure(.sourceMissing(sourcePath))
+        case 4: return .failure(.notARegularFile(sourcePath))
+        case 5: return .failure(.sourceUnreadable(sourcePath))
+        default: return .failure(.transport(transportDetail(probe, host: source.endpoint)))
+        }
+        guard bytes <= cap else { return .failure(.tooLarge(bytes: bytes, cap: cap)) }
+
+        guard let reader = process(readScript(path: sourcePath), on: source.endpoint),
+              let writer = process(
+                  placementScript(directory: target.directory, name: name, bytes: bytes),
+                  on: target.endpoint
+              )
+        else { return .failure(.transport("Invalid SSH settings")) }
+        let stream = Pipe()
+        let readerErrors = Pipe(), writerOutput = Pipe(), writerErrors = Pipe()
+        reader.standardInput = FileHandle.nullDevice
+        reader.standardOutput = stream
+        reader.standardError = readerErrors
+        writer.standardInput = stream
+        writer.standardOutput = writerOutput
+        writer.standardError = writerErrors
+        do {
+            try writer.run()
+            do {
+                try reader.run()
+            } catch {
+                writer.terminate()
+                throw error
+            }
+        } catch {
+            return .failure(.transport("Could not start the copy: \(error.localizedDescription)"))
+        }
+        // Both children hold their own copies now. Ours must close, or the
+        // writer never sees end-of-file and a dead writer never stops the
+        // reader with SIGPIPE.
+        try? stream.fileHandleForWriting.close()
+        try? stream.fileHandleForReading.close()
+
+        let placedOutput = String(decoding: writerOutput.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let writerDetail = String(decoding: writerErrors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let readerDetail = String(decoding: readerErrors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        writer.waitUntilExit()
+        reader.waitUntilExit()
+
+        switch writer.terminationStatus {
+        case 0:
+            let placed = placedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard placed.hasPrefix("/"), !placed.contains("\n") else {
+                return .failure(.transport("The destination did not report where the file landed"))
+            }
+            RemoteWorkLog.infoOffMain(
+                "Copied \(name) (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))) "
+                    + "\(source.endpoint.hostLabel) → \(target.endpoint.hostLabel):\(placed) "
+                    + "in \(String(format: "%.1fs", Date().timeIntervalSince(started)))"
+            )
+            return .success(Placed(path: placed, bytes: bytes, host: target.endpoint.hostLabel))
+        case 3: return .failure(.destinationUnavailable(target.directory))
+        case 8:
+            // The writer only sees a short stream; the reader's own error,
+            // when it has one, says why.
+            let why = readerDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return why.isEmpty || reader.terminationStatus == 0
+                ? .failure(.incomplete(expected: bytes))
+                : .failure(.transport(lastLine(why)))
+        case 5: return .failure(.transport("No free name for \(name) in \(target.directory)"))
+        case 6: return .failure(.destinationUnavailable(target.directory))
+        default:
+            let why = lastLine(writerDetail.trimmingCharacters(in: .whitespacesAndNewlines))
+            return .failure(.transport(why.isEmpty
+                ? "Copy to \(target.endpoint.hostLabel) failed (exit \(writer.terminationStatus))"
+                : why))
+        }
+    }
+
+    // MARK: - Processes
+
+    /// SSH gives up dialing after this long instead of holding the socket
+    /// client's thread on an unreachable peer.
+    private static let connectTimeoutSeconds = 15
+
+    static func process(_ script: String, on endpoint: Endpoint) -> Process? {
+        let process = Process()
+        switch endpoint {
+        case .local:
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", script]
+        case .ssh(let destination):
+            guard let arguments = RemotePasteTransfer.sshArguments(
+                to: destination,
+                command: RemotePasteTransfer.serviceAccountCommand(script)
+            ) else { return nil }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            process.arguments = ["-o", "ConnectTimeout=\(connectTimeoutSeconds)"] + arguments
+        }
+        return process
+    }
+
+    struct Outcome {
+        let status: Int32
+        let output: String
+        let errors: String
+    }
+
+    static func run(_ script: String, on endpoint: Endpoint) -> Outcome {
+        guard let process = process(script, on: endpoint) else {
+            return Outcome(status: -1, output: "", errors: "Invalid SSH settings")
+        }
+        let output = Pipe(), errors = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        do {
+            try process.run()
+        } catch {
+            return Outcome(status: -1, output: "", errors: error.localizedDescription)
+        }
+        let out = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let err = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return Outcome(status: process.terminationStatus, output: out, errors: err)
+    }
+
+    private static func transportDetail(_ outcome: Outcome, host: Endpoint) -> String {
+        let why = lastLine(outcome.errors.trimmingCharacters(in: .whitespacesAndNewlines))
+        return why.isEmpty ? "Could not reach \(host.hostLabel) (exit \(outcome.status))" : why
+    }
+
+    private static func lastLine(_ text: String) -> String {
+        text.split(separator: "\n").last.map(String.init) ?? text
+    }
+
+    // MARK: - Panes
+
+    /// Where a terminal pane is right now. A remote pane's directory is asked
+    /// of its host each time: the cached sidebar value can be minutes old.
+    @MainActor
+    static func location(ofPanel panelId: UUID) async -> Result<Location, Failure> {
+        guard let found = terminalPanel(id: panelId) else { return .failure(.paneNotFound) }
+        let (workspace, panel) = found
+        guard let session = panel.peerPaneSession else {
+            guard let directory = workspace.panelDirectories[panelId], directory.hasPrefix("/") else {
+                return .failure(.noDirectory)
+            }
+            return .success(Location(endpoint: .local, directory: directory))
+        }
+        guard let tunnel = session.lease.tunnel, !tunnel.sshTarget.isEmpty else {
+            return .failure(.unsupportedPane("This remote pane has no SSH route to copy files over"))
+        }
+        let destination = RemotePasteTransfer.Destination(
+            sshTarget: tunnel.sshTarget,
+            port: tunnel.port,
+            identityFile: tunnel.identityFile
+        )
+        let wanted = session.originSurface.surfaceID
+        do {
+            let surfaces = try await PeerPaneSession.listSurfaces(on: session.lease)
+            guard let directory = surfaces.first(where: { $0.surfaceID == wanted })?.cwd,
+                  directory.hasPrefix("/") else { return .failure(.noDirectory) }
+            return .success(Location(endpoint: .ssh(destination), directory: directory))
+        } catch {
+            return .failure(.transport("Could not ask \(tunnel.sshTarget) for the pane's directory: \(error.localizedDescription)"))
+        }
+    }
+
+    struct PaneChoice: Equatable {
+        let panelId: UUID
+        let title: String
+    }
+
+    /// Every terminal pane a file could be copied into, except `excluded`,
+    /// in window, workspace, and split order. Titles carry the workspace
+    /// because pane titles repeat ("Terminal") across workspaces.
+    @MainActor
+    static func paneChoices(excluding excluded: UUID) -> [PaneChoice] {
+        guard let app = AppDelegate.shared else { return [] }
+        var choices: [PaneChoice] = []
+        for windowContext in app.mainWindowContexts.values {
+            for workspace in windowContext.tabManager.tabs {
+                for paneId in workspace.bonsplitController.allPaneIds {
+                    for tab in workspace.bonsplitController.tabs(inPane: paneId) {
+                        guard let panelId = workspace.panelIdFromSurfaceId(tab.id),
+                              panelId != excluded,
+                              let panel = workspace.terminalPanel(for: panelId) else { continue }
+                        let paneTitle = workspace.panelTitle(panelId: panelId) ?? panel.displayTitle
+                        choices.append(PaneChoice(panelId: panelId, title: "\(workspace.title) › \(paneTitle)"))
+                    }
+                }
+            }
+        }
+        return choices
+    }
+
+    /// Copy `path` from a pane into a folder on this Mac and show it in
+    /// Finder. The user picked both in a menu action, so revealing the file
+    /// is the answer they are waiting for.
+    @MainActor
+    static func fetch(
+        path: String,
+        fromPanel panelId: UUID,
+        into directory: String,
+        window: NSWindow?,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        Task { @MainActor in
+            let source = await location(ofPanel: panelId)
+            let target = Location(endpoint: .local, directory: directory)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = source.flatMap { copy(path: path, from: $0, to: target) }
+                DispatchQueue.main.async {
+                    completion()
+                    switch outcome {
+                    case .success(let placed):
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: placed.path)])
+                    case .failure(let failure):
+                        RemoteWorkLog.info("File not fetched from pane: \(failure.message)")
+                        if let window { presentFailure([failure.message], in: window) } else { NSSound.beep() }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    static func presentFailure(_ messages: [String], in window: NSWindow) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = LanguageSettings.localized("File not copied")
+        alert.informativeText = messages.joined(separator: "\n")
+        alert.beginSheetModal(for: window)
+    }
+
+    @MainActor
+    static func terminalSurface(ofPanel panelId: UUID) -> TerminalSurface? {
+        terminalPanel(id: panelId)?.1.surface
+    }
+
+    @MainActor
+    private static func terminalPanel(id panelId: UUID) -> (Workspace, TerminalPanel)? {
+        guard let app = AppDelegate.shared else { return nil }
+        for windowContext in app.mainWindowContexts.values {
+            for workspace in windowContext.tabManager.tabs {
+                if let panel = workspace.terminalPanel(for: panelId) { return (workspace, panel) }
+            }
+        }
+        return nil
+    }
+}

@@ -1,0 +1,215 @@
+import XCTest
+
+#if canImport(term_mesh_DEV)
+@testable import term_mesh_DEV
+#elseif canImport(term_mesh)
+@testable import term_mesh
+#endif
+
+final class PaneFileTransferTests: XCTestCase {
+    private var root: URL!
+    private var source: URL!
+    private var target: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PaneFileTransferTests-\(UUID().uuidString)")
+        source = root.appendingPathComponent("from")
+        target = root.appendingPathComponent("to")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private var targetLocation: PaneFileTransfer.Location {
+        PaneFileTransfer.Location(endpoint: .local, directory: target.path)
+    }
+
+    private var sourceLocation: PaneFileTransfer.Location {
+        PaneFileTransfer.Location(endpoint: .local, directory: source.path)
+    }
+
+    @discardableResult
+    private func makeSource(_ name: String, _ contents: String) throws -> URL {
+        let url = source.appendingPathComponent(name)
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func targetNames() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: target.path).sorted()
+    }
+
+    // MARK: - Names
+
+    func test_sanitizedName_keepsOrdinaryNamesAndDropsLeadingDashes() {
+        XCTAssertEqual(PaneFileTransfer.sanitizedName("report.md"), "report.md")
+        XCTAssertEqual(PaneFileTransfer.sanitizedName(".env"), ".env")
+        XCTAssertEqual(PaneFileTransfer.sanitizedName("--rf"), "rf")
+        XCTAssertNil(PaneFileTransfer.sanitizedName("-"))
+        XCTAssertNil(PaneFileTransfer.sanitizedName("."))
+        XCTAssertNil(PaneFileTransfer.sanitizedName(".."))
+        XCTAssertNil(PaneFileTransfer.sanitizedName("a/b"))
+        XCTAssertNil(PaneFileTransfer.sanitizedName("a\nb"))
+        XCTAssertNil(PaneFileTransfer.sanitizedName(""))
+    }
+
+    func test_collisionParts_putTheSuffixBeforeTheExtension() {
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: "a.txt").stem, "a")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: "a.txt").ext, ".txt")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: "archive.tar.gz").stem, "archive")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: "archive.tar.gz").ext, ".tar.gz")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: ".env").stem, ".env")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: ".env").ext, "")
+        XCTAssertEqual(PaneFileTransfer.collisionParts(of: "Makefile").ext, "")
+    }
+
+    func test_pathFromSelection_reducesWhatATerminalShowsToThePath() {
+        XCTAssertEqual(PaneFileTransfer.path(fromSelection: "  report.md \n"), "report.md")
+        XCTAssertEqual(PaneFileTransfer.path(fromSelection: "/tmp/drop\\ me.txt"), "/tmp/drop me.txt")
+        XCTAssertEqual(PaneFileTransfer.path(fromSelection: "'it has spaces.txt'"), "it has spaces.txt")
+        XCTAssertEqual(PaneFileTransfer.path(fromSelection: "\"out/run.log\""), "out/run.log")
+        XCTAssertNil(PaneFileTransfer.path(fromSelection: "two\nlines"))
+        XCTAssertNil(PaneFileTransfer.path(fromSelection: "   "))
+    }
+
+    // MARK: - Copy
+
+    func test_copy_landsInTheTargetDirectory() throws {
+        let file = try makeSource("notes.txt", "hello")
+
+        let placed = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual((placed.path as NSString).lastPathComponent, "notes.txt")
+        XCTAssertEqual(try String(contentsOfFile: placed.path, encoding: .utf8), "hello")
+        XCTAssertEqual(placed.bytes, 5)
+        XCTAssertEqual(placed.host, "local")
+        XCTAssertEqual(try targetNames(), ["notes.txt"], "no temp file may be left behind")
+    }
+
+    func test_copy_neverOverwritesAndNumbersBeforeTheExtension() throws {
+        try "original".write(to: target.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let file = try makeSource("a.txt", "new")
+
+        let first = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+        let second = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual((first.path as NSString).lastPathComponent, "a-1.txt")
+        XCTAssertEqual((second.path as NSString).lastPathComponent, "a-2.txt")
+        XCTAssertEqual(
+            try String(contentsOf: target.appendingPathComponent("a.txt"), encoding: .utf8),
+            "original"
+        )
+        XCTAssertEqual(try targetNames(), ["a-1.txt", "a-2.txt", "a.txt"])
+    }
+
+    func test_copy_keepsShellCharactersInNamesLiteral() throws {
+        let name = "it's a \"report\" $(echo x) & more.txt"
+        let file = try makeSource(name, "data")
+
+        let placed = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual((placed.path as NSString).lastPathComponent, name)
+        XCTAssertEqual(try targetNames(), [name])
+    }
+
+    func test_copy_resolvesARelativePathFromTheSourceDirectory() throws {
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("out"), withIntermediateDirectories: true)
+        try "log".write(to: source.appendingPathComponent("out/run.log"), atomically: true, encoding: .utf8)
+
+        let placed = try PaneFileTransfer.copy(path: "out/run.log", from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual((placed.path as NSString).lastPathComponent, "run.log")
+        XCTAssertEqual(try String(contentsOfFile: placed.path, encoding: .utf8), "log")
+    }
+
+    func test_copy_copiesAnEmptyFile() throws {
+        let file = try makeSource("empty", "")
+
+        let placed = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual(placed.bytes, 0)
+        XCTAssertEqual(try targetNames(), ["empty"])
+    }
+
+    func test_copy_reportsAMissingSource() {
+        let missing = source.appendingPathComponent("nope.txt").path
+
+        let result = PaneFileTransfer.copy(path: missing, from: sourceLocation, to: targetLocation)
+
+        XCTAssertEqual(result.failure, .sourceMissing(missing))
+    }
+
+    func test_copy_refusesAFolder() throws {
+        let folder = source.appendingPathComponent("dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let result = PaneFileTransfer.copy(path: folder.path, from: sourceLocation, to: targetLocation)
+
+        XCTAssertEqual(result.failure, .notARegularFile(folder.path))
+    }
+
+    func test_copy_refusesAFileOverTheCapBeforeWriting() throws {
+        let file = try makeSource("big.bin", "0123456789")
+
+        let result = PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation, cap: 4)
+
+        XCTAssertEqual(result.failure, .tooLarge(bytes: 10, cap: 4))
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    func test_copy_failsWhenTheTargetDirectoryIsGone() throws {
+        let file = try makeSource("a.txt", "x")
+        let gone = root.appendingPathComponent("gone").path
+
+        let result = PaneFileTransfer.copy(
+            path: file.path,
+            from: sourceLocation,
+            to: PaneFileTransfer.Location(endpoint: .local, directory: gone)
+        )
+
+        XCTAssertEqual(result.failure, .destinationUnavailable(gone))
+    }
+
+    // MARK: - Scripts
+
+    func test_placementScript_leavesNothingWhenTheStreamIsShort() throws {
+        let process = try XCTUnwrap(PaneFileTransfer.process(
+            PaneFileTransfer.placementScript(directory: target.path, name: "a.txt", bytes: 10),
+            on: .local
+        ))
+        let input = Pipe()
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        input.fileHandleForWriting.write(Data("abc".utf8))
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+
+        XCTAssertEqual(process.terminationStatus, 8)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    func test_sshProcess_boundsTheDialAndRunsAsThePaneAccount() throws {
+        let destination = RemotePasteTransfer.Destination(sshTarget: "jw-server", port: 2222, identityFile: nil)
+
+        let process = try XCTUnwrap(PaneFileTransfer.process("true", on: .ssh(destination)))
+
+        XCTAssertEqual(process.executableURL?.path, "/usr/bin/ssh")
+        let arguments = try XCTUnwrap(process.arguments)
+        XCTAssertEqual(Array(arguments.prefix(2)), ["-o", "ConnectTimeout=15"])
+        XCTAssertTrue(arguments.contains("jw-server"))
+        XCTAssertEqual(arguments.last, RemotePasteTransfer.serviceAccountCommand("true"))
+    }
+}
+
+private extension Result {
+    var failure: Failure? {
+        if case .failure(let error) = self { return error }
+        return nil
+    }
+}

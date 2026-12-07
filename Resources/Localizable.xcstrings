@@ -1446,6 +1446,16 @@
         }
       }
     },
+    "Enter a path on this pane's host. A relative path starts from the pane's current directory.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane이 실행되는 호스트의 경로를 입력하세요. 상대 경로는 pane의 현재 폴더를 기준으로 찾습니다."
+          }
+        }
+      }
+    },
     "Execution level": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "실행 수준" } }
@@ -1456,12 +1466,32 @@
         "ko": { "stringUnit": { "state": "translated", "value": "위임 우선" } }
       }
     },
+    "File not copied": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일을 복사하지 못했습니다"
+          }
+        }
+      }
+    },
     "Free Space": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "여유 공간"
+          }
+        }
+      }
+    },
+    "Get File from This Pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane에서 파일 가져오기"
           }
         }
       }
@@ -1761,6 +1791,16 @@
         }
       }
     },
+    "Next…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음…"
+          }
+        }
+      }
+    },
     "No workers on this Project yet, so every route is direct.": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "이 프로젝트에는 아직 워커가 없어서 모든 작업을 리더가 직접 처리합니다." } }
@@ -2037,6 +2077,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "경로 제안 실험"
+          }
+        }
+      }
+    },
+    "Save Here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 저장"
           }
         }
       }

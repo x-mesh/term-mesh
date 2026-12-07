@@ -1964,6 +1964,67 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
     }
 
+    /// Whether this pane runs on a peer, so a Mac path pasted into it would
+    /// name nothing there.
+    @MainActor
+    var isRemotePane: Bool {
+        guard let callbackContext = surfaceCallbackContext?.takeUnretainedValue() else { return false }
+        return RemotePasteTransfer.destination(for: callbackContext) != nil
+    }
+
+    /// Copy files into this pane's current directory, then paste the paths
+    /// they landed at, the way a local drop pastes its paths.
+    ///
+    /// `paths` are Mac paths, or with `sourcePanelId` paths on that pane's
+    /// host, relative ones starting from its directory. When nothing could be
+    /// copied a drop pastes `fallbackText` (its old behaviour); a menu
+    /// action, which has none, says why in a sheet.
+    @MainActor
+    func receiveFiles(_ paths: [String], fromPanel sourcePanelId: UUID? = nil, fallbackText: String?) {
+        guard !paths.isEmpty else { return }
+        let panelId = id
+        hostedView.beginRemotePasteTransfer()
+        Task { @MainActor [weak self] in
+            let source: Result<PaneFileTransfer.Location, PaneFileTransfer.Failure>
+            if let sourcePanelId {
+                source = await PaneFileTransfer.location(ofPanel: sourcePanelId)
+            } else {
+                source = .success(PaneFileTransfer.Location(endpoint: .local, directory: "/"))
+            }
+            let target = await PaneFileTransfer.location(ofPanel: panelId)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcomes: [Result<PaneFileTransfer.Placed, PaneFileTransfer.Failure>] = paths.map { path in
+                    source.flatMap { from in
+                        target.flatMap { to in PaneFileTransfer.copy(path: path, from: from, to: to) }
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.hostedView.endRemotePasteTransfer()
+                    let placed = outcomes.compactMap { try? $0.get().path }
+                    for case .failure(let failure) in outcomes {
+                        RemoteWorkLog.info("File not sent to pane: \(failure.message)")
+                    }
+                    if !placed.isEmpty {
+                        self.sendText(placed.map(GhosttyNSView.escapeDropForShell).joined(separator: " "))
+                    } else if let fallbackText {
+                        self.sendText(fallbackText)
+                    }
+                    guard placed.count < outcomes.count else { return }
+                    let failures = outcomes.compactMap { outcome -> String? in
+                        if case .failure(let failure) = outcome { return failure.message }
+                        return nil
+                    }
+                    if fallbackText == nil, let window = self.hostedView.window {
+                        PaneFileTransfer.presentFailure(failures, in: window)
+                    } else {
+                        NSSound.beep()
+                    }
+                }
+            }
+        }
+    }
+
     /// Swap each Shelf attachment's local path for the copy that landed on the
     /// peer. Longest local path first, so an attachment path that prefixes
     /// another one cannot corrupt it mid-rewrite. Pure and nonisolated so the
@@ -4491,6 +4552,47 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         }
         let pasteItem = menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
         pasteItem.target = self
+        let sendFileItem = menu.addItem(
+            withTitle: "Send File to This Pane…",
+            action: #selector(sendFileToPane(_:)),
+            keyEquivalent: ""
+        )
+        sendFileItem.target = self
+        if let sourcePanelId = terminalSurface?.id {
+            let selectedPath = hasSelection() ? selectedText().flatMap(PaneFileTransfer.path(fromSelection:)) : nil
+            if let selectedPath {
+                let choices = PaneFileTransfer.paneChoices(excluding: sourcePanelId)
+                if !choices.isEmpty {
+                    let submenu = NSMenu()
+                    for choice in choices {
+                        let item = NSMenuItem(
+                            title: choice.title,
+                            action: #selector(copySelectedPathToPane(_:)),
+                            keyEquivalent: ""
+                        )
+                        item.target = self
+                        item.representedObject = CopyToPanePayload(
+                            sourcePanelId: sourcePanelId,
+                            targetPanelId: choice.panelId,
+                            path: selectedPath
+                        )
+                        submenu.addItem(item)
+                    }
+                    let copyToItem = menu.addItem(withTitle: "Copy Selected Path to", action: nil, keyEquivalent: "")
+                    menu.setSubmenu(submenu, for: copyToItem)
+                }
+            }
+            // A local pane's files are already on this Mac.
+            if terminalSurface?.isRemotePane == true {
+                let getItem = menu.addItem(
+                    withTitle: "Get File from This Pane…",
+                    action: #selector(getFileFromPane(_:)),
+                    keyEquivalent: ""
+                )
+                getItem.target = self
+                getItem.representedObject = selectedPath
+            }
+        }
         if let surfaceId = terminalSurface?.id,
            let identity = TeamOrchestrator.shared.agentIdentity(forPanelId: surfaceId) {
             menu.addItem(.separator())
@@ -4514,6 +4616,79 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         onTriggerFlash?()
     }
 
+    /// The selected text, or nil when nothing is selected.
+    func selectedText() -> String? {
+        guard let surface else { return nil }
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        guard let pointer = text.text, text.text_len > 0 else { return nil }
+        return String(data: Data(bytes: pointer, count: Int(text.text_len)), encoding: .utf8)
+    }
+
+    @objc private func copySelectedPathToPane(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? CopyToPanePayload,
+              let target = PaneFileTransfer.terminalSurface(ofPanel: payload.targetPanelId) else {
+            NSSound.beep()
+            return
+        }
+        target.receiveFiles([payload.path], fromPanel: payload.sourcePanelId, fallbackText: nil)
+    }
+
+    @objc private func getFileFromPane(_ sender: NSMenuItem) {
+        guard let window, let sourcePanelId = terminalSurface?.id else { return }
+        let alert = NSAlert()
+        alert.messageText = LanguageSettings.localized("Get File from This Pane")
+        alert.informativeText = LanguageSettings.localized(
+            "Enter a path on this pane's host. A relative path starts from the pane's current directory."
+        )
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.stringValue = sender.representedObject as? String ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: LanguageSettings.localized("Next…"))
+        alert.addButton(withTitle: LanguageSettings.localized("Cancel"))
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn,
+                  let path = PaneFileTransfer.path(fromSelection: field.stringValue) else { return }
+            // The alert's sheet is still closing; a second sheet started now
+            // would be refused by the window.
+            DispatchQueue.main.async {
+                self?.chooseFetchDestination(path: path, sourcePanelId: sourcePanelId, window: window)
+            }
+        }
+    }
+
+    private func chooseFetchDestination(path: String, sourcePanelId: UUID, window: NSWindow) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = LanguageSettings.localized("Save Here")
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let directory = panel.url?.path else { return }
+            let hostedView = self?.terminalSurface?.hostedView
+            hostedView?.beginRemotePasteTransfer()
+            PaneFileTransfer.fetch(path: path, fromPanel: sourcePanelId, into: directory, window: window) {
+                hostedView?.endRemotePasteTransfer()
+            }
+        }
+    }
+
+    @objc private func sendFileToPane(_ sender: Any?) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Send"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let self else { return }
+            self.terminalSurface?.receiveFiles(panel.urls.map(\.path), fallbackText: nil)
+        }
+    }
+
     @objc private func recycleAgentAction(_ sender: NSMenuItem) {
         guard let payload = sender.representedObject as? RecycleAgentPayload else { return }
         TeamOrchestrator.shared.recycleAgent(teamName: payload.teamName, agentName: payload.agentName, force: payload.force)
@@ -4523,6 +4698,12 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         let teamName: String
         let agentName: String
         let force: Bool
+    }
+
+    private struct CopyToPanePayload {
+        let sourcePanelId: UUID
+        let targetPanelId: UUID
+        let path: String
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -4698,6 +4879,18 @@ static func escapeDropForShell(_ value: String) -> String {
     @discardableResult
 func insertDroppedPasteboard(_ pasteboard: NSPasteboard) -> Bool {
         guard let content = droppedContent(from: pasteboard) else { return false }
+        // A Mac path names nothing on a peer, so files dropped on a remote
+        // pane travel there first. Folders still paste as paths for now.
+        if let terminalSurface, terminalSurface.isRemotePane,
+           let urls = pasteboard.readObjects(
+               forClasses: [NSURL.self],
+               options: [.urlReadingFileURLsOnly: true]
+           ) as? [URL],
+           !urls.isEmpty,
+           urls.allSatisfy({ (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }) {
+            terminalSurface.receiveFiles(urls.map(\.path), fallbackText: content)
+            return true
+        }
         // Use the text/paste path (ghostty_surface_text) instead of the key event
         // path (ghostty_surface_key) so bracketed paste mode is triggered and the
         // insertion is instant, matching upstream Ghostty behaviour.

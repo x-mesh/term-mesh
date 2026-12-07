@@ -919,6 +919,12 @@ class TerminalController {
             return dispatchPeerSurfaceTranscript(params: params, id: id)
         }
 
+        // A copy can run for minutes over SSH; it stays on this client's
+        // thread and borrows the main actor only to look the panes up.
+        if method == "file.copy" {
+            return dispatchFileCopy(params: params, id: id)
+        }
+
         // ── Approach D: Async Team Dispatch ─────────────────────────────
         // ALL team commands are handled via async path. Data-only commands
         // use TeamDataStore directly (no main thread). UI commands use
@@ -1682,6 +1688,7 @@ class TerminalController {
             "workspace.last",
             "workspace.sidebar_state",
             "surface.list",
+            "file.copy",
             "surface.current",
             "surface.focus",
             "surface.split",
