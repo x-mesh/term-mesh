@@ -10129,10 +10129,13 @@ final class TeamOrchestrator: ObservableObject {
             payload["worktree_branch"] = wtBranch
         }
 
-        let work = {
+        // The payload is complete here and is not mutated after this point;
+        // the work closure only reads it.
+        nonisolated(unsafe) let archivePayload = payload
+        let work: @Sendable () -> Void = {
             let raw = TermMeshDaemon.shared.rpcCallRaw(
                 method: "team.archive_pane",
-                params: payload
+                params: archivePayload
             )
             if let raw, let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
