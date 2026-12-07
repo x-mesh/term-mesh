@@ -157,9 +157,12 @@ enum PaneFileTransfer {
     /// Reads exactly `bytes` from stdin into `directory` and prints the
     /// final absolute path.
     ///
-    /// The bytes land in a temp name first and are hard-linked to the final
+    /// The bytes land in a temp file first and are hard-linked to the final
     /// name: `ln` fails instead of replacing an existing file, so the check
-    /// and the claim are one step. File systems without hard links fall back
+    /// and the claim are one step. `mktemp` creates the temp file
+    /// exclusively: a fixed name could be planted as a symlink in a shared
+    /// directory such as /tmp and make a root copy write through it. The
+    /// temp file starts 0600, so it gets the mode the umask would give. File systems without hard links fall back
     /// to a noclobber redirect. A short stream (the source vanished or the
     /// connection dropped) exits 8 and leaves nothing behind.
     /// Exit 3: directory missing or not writable, 5: no free name, 6: write
@@ -170,9 +173,10 @@ enum PaneFileTransfer {
         return """
         d=\(q(directory)); n=\(q(name)); stem=\(q(stem)); ext=\(q(ext)); want=\(bytes)
         cd -- "$d" 2>/dev/null && [ -w . ] || exit 3
-        t=".tm-incoming.$$"
+        t=$(mktemp ./.tm-incoming.XXXXXX) || exit 6
         trap 'rm -f -- "$t"' 0
         trap 'exit 1' 1 2 15
+        chmod "$(printf '%o' $((0666 & ~0$(umask))))" "$t" || exit 6
         head -c $((want + 1)) > "$t" || exit 6
         got=$(wc -c < "$t" | tr -d ' ')
         [ "$got" -eq "$want" ] || exit 8
@@ -349,11 +353,18 @@ enum PaneFileTransfer {
     /// A file in a pane, put on the clipboard by "Copy Selected Path". The
     /// plain-text flavour is the absolute path, so pasting outside term-mesh
     /// still gives the path; a term-mesh pane reads the reference instead.
+    ///
+    /// Any app can write this pasteboard type, so a reference only counts
+    /// when it carries this launch's token: otherwise a planted reference
+    /// would copy a file the user never chose from one of their hosts to
+    /// another on the next Cmd+V.
     struct Reference: Codable, Equatable {
         let sourcePanelId: UUID
         let path: String
+        var token: UUID = Reference.launchToken
 
         static let pasteboardType = NSPasteboard.PasteboardType("com.termmesh.pane-file-reference")
+        static let launchToken = UUID()
 
         func write(to pasteboard: NSPasteboard) {
             pasteboard.clearContents()
@@ -365,8 +376,13 @@ enum PaneFileTransfer {
         }
 
         static func read(from pasteboard: NSPasteboard) -> Reference? {
-            guard let data = pasteboard.data(forType: pasteboardType) else { return nil }
-            return try? JSONDecoder().decode(Reference.self, from: data)
+            guard let data = pasteboard.data(forType: pasteboardType),
+                  let reference = try? JSONDecoder().decode(Reference.self, from: data),
+                  reference.token == launchToken,
+                  reference.path.hasPrefix("/"),
+                  !reference.path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            else { return nil }
+            return reference
         }
     }
 

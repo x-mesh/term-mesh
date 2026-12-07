@@ -90,6 +90,21 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard))
     }
 
+    func test_reference_refusesOneThisLaunchDidNotWrite() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PaneFileTransferTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let panel = UUID()
+
+        PaneFileTransfer.Reference(sourcePanelId: panel, path: "/etc/shadow", token: UUID()).write(to: pasteboard)
+        XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard), "a foreign token")
+
+        PaneFileTransfer.Reference(sourcePanelId: panel, path: "/tmp/a\nrm -rf ~").write(to: pasteboard)
+        XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard), "a control character would run on paste")
+
+        PaneFileTransfer.Reference(sourcePanelId: panel, path: "relative.txt").write(to: pasteboard)
+        XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard), "references are absolute")
+    }
+
     func test_needsCopy_onlyAcrossHosts() {
         let server = PaneFileTransfer.Endpoint.ssh(
             RemotePasteTransfer.Destination(sshTarget: "root@jwserver69", port: nil, identityFile: nil)
@@ -135,6 +150,34 @@ final class PaneFileTransferTests: XCTestCase {
             "original"
         )
         XCTAssertEqual(try targetNames(), ["a-1.txt", "a-2.txt", "a.txt"])
+    }
+
+    func test_copy_neverWritesThroughASymlinkAtTheTargetName() throws {
+        let victim = root.appendingPathComponent("victim.txt")
+        try "keep".write(to: victim, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: target.appendingPathComponent("a.txt"),
+            withDestinationURL: victim
+        )
+        let file = try makeSource("a.txt", "new")
+
+        let placed = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        XCTAssertEqual((placed.path as NSString).lastPathComponent, "a-1.txt")
+        XCTAssertEqual(try String(contentsOf: victim, encoding: .utf8), "keep")
+    }
+
+    func test_copy_givesTheFileTheModeTheUmaskWouldGive() throws {
+        let file = try makeSource("mode.txt", "x")
+        let reference = target.appendingPathComponent("reference.txt")
+        XCTAssertTrue(FileManager.default.createFile(atPath: reference.path, contents: Data()))
+        let expected = try FileManager.default.attributesOfItem(atPath: reference.path)[.posixPermissions] as? Int
+        try FileManager.default.removeItem(at: reference)
+
+        let placed = try PaneFileTransfer.copy(path: file.path, from: sourceLocation, to: targetLocation).get()
+
+        let mode = try FileManager.default.attributesOfItem(atPath: placed.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, expected)
     }
 
     func test_copy_keepsShellCharactersInNamesLiteral() throws {
