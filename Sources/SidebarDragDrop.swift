@@ -896,12 +896,11 @@ struct SidebarTabDropDelegate: DropDelegate {
         // indicator the person is looking at is the position they get.
         // `SidebarDropPlanner.targetIndex` cannot serve here: it plans a
         // reorder and assumes the dragged row is already among these tabs.
-        let ids = tabManager.tabs.map(\.id)
-        let anchorId = dropIndicator?.tabId ?? targetTabId
-        let insertIndex: Int = {
-            guard let anchorId, let idx = ids.firstIndex(of: anchorId) else { return ids.count }
-            return dropIndicator?.edge == .bottom ? idx + 1 : idx
-        }()
+        let insertIndex = SidebarDropPlanner.incomingInsertionIndex(
+            indicator: dropIndicator,
+            targetTabId: targetTabId,
+            tabIds: tabManager.tabs.map(\.id)
+        )
 
         guard SidebarWorkspaceWindowMover.move(
             tabId: tabId,
@@ -924,8 +923,18 @@ struct SidebarTabDropDelegate: DropDelegate {
 
     private func updateDropIndicator(for info: DropInfo) {
         let tabIds = tabManager.tabs.map(\.id)
+        let source = MainActor.assumeIsolated { sourceTabId }
+        if let source, !tabIds.contains(source) {
+            dropIndicator = SidebarDropPlanner.incomingIndicator(
+                targetTabId: targetTabId,
+                tabIds: tabIds,
+                pointerY: targetTabId == nil ? nil : info.location.y,
+                targetHeight: targetRowHeight
+            )
+            return
+        }
         dropIndicator = SidebarDropPlanner.indicator(
-            draggedTabId: draggedTabId,
+            draggedTabId: source,
             targetTabId: targetTabId,
             tabIds: tabIds,
             pointerY: targetTabId == nil ? nil : info.location.y,
