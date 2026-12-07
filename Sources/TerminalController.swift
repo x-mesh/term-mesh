@@ -1477,6 +1477,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugIsTerminalFocused(params: params))
         case "debug.terminal.read_text":
             return v2Result(id: id, self.v2DebugReadTerminalText(params: params))
+        case "debug.terminal.paste":
+            return v2Result(id: id, self.v2DebugTerminalPaste(params: params))
         case "debug.terminal.render_stats":
             return v2Result(id: id, self.v2DebugRenderStats(params: params))
         case "debug.terminal.render_token":
@@ -1861,6 +1863,7 @@ class TerminalController {
             "debug.sidebar.projects",
             "debug.terminal.is_focused",
             "debug.terminal.read_text",
+            "debug.terminal.paste",
             "debug.terminal.render_stats",
             "debug.terminal.render_token",
             "debug.surface_free.status",

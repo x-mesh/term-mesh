@@ -76,6 +76,37 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertNil(PaneFileTransfer.path(fromSelection: "   "))
     }
 
+    func test_reference_roundTripsThroughAPasteboardAndKeepsThePlainPath() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PaneFileTransferTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let reference = PaneFileTransfer.Reference(sourcePanelId: UUID(), path: "/srv/app/out log.txt")
+
+        reference.write(to: pasteboard)
+
+        XCTAssertEqual(PaneFileTransfer.Reference.read(from: pasteboard), reference)
+        XCTAssertEqual(pasteboard.string(forType: .string), "/srv/app/out log.txt")
+        pasteboard.clearContents()
+        pasteboard.setString("plain", forType: .string)
+        XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard))
+    }
+
+    func test_needsCopy_onlyAcrossHosts() {
+        let server = PaneFileTransfer.Endpoint.ssh(
+            RemotePasteTransfer.Destination(sshTarget: "root@jwserver69", port: nil, identityFile: nil)
+        )
+        let other = PaneFileTransfer.Endpoint.ssh(
+            RemotePasteTransfer.Destination(sshTarget: "root@jwserver68", port: nil, identityFile: nil)
+        )
+        func at(_ endpoint: PaneFileTransfer.Endpoint, _ dir: String) -> PaneFileTransfer.Location {
+            PaneFileTransfer.Location(endpoint: endpoint, directory: dir)
+        }
+
+        XCTAssertFalse(PaneFileTransfer.needsCopy(from: at(.local, "/a"), to: at(.local, "/b")))
+        XCTAssertFalse(PaneFileTransfer.needsCopy(from: at(server, "/a"), to: at(server, "/b")))
+        XCTAssertTrue(PaneFileTransfer.needsCopy(from: at(.local, "/a"), to: at(server, "/a")))
+        XCTAssertTrue(PaneFileTransfer.needsCopy(from: at(server, "/a"), to: at(other, "/a")))
+    }
+
     // MARK: - Copy
 
     func test_copy_landsInTheTargetDirectory() throws {

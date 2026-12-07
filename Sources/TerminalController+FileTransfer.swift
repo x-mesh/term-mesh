@@ -63,4 +63,27 @@ extension TerminalController {
             return v2Error(id: id, code: failure.code, message: failure.message)
         }
     }
+
+    #if DEBUG
+    /// `debug.terminal.paste`: run a pane's own paste binding, the path
+    /// Cmd+V takes, so a test reaches the clipboard handling without
+    /// keystrokes or focus.
+    func v2DebugTerminalPaste(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        guard let surfaceId = v2UUID(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
+        }
+        var outcome: Bool?
+        let completed = v2MainExec {
+            guard let panel = self.v2ResolveWorkspace(params: params, tabManager: tabManager)?
+                .terminalPanel(for: surfaceId) else { return }
+            outcome = panel.performBindingAction("paste_from_clipboard")
+        }
+        guard completed else { return .err(code: "timeout", message: "Main thread busy", data: nil) }
+        guard let outcome else { return .err(code: "not_found", message: "No such terminal surface", data: nil) }
+        return .ok(["pasted": outcome])
+    }
+    #endif
 }

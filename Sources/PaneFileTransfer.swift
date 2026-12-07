@@ -344,6 +344,68 @@ enum PaneFileTransfer {
         text.split(separator: "\n").last.map(String.init) ?? text
     }
 
+    // MARK: - Clipboard
+
+    /// A file in a pane, put on the clipboard by "Copy Selected Path". The
+    /// plain-text flavour is the absolute path, so pasting outside term-mesh
+    /// still gives the path; a term-mesh pane reads the reference instead.
+    struct Reference: Codable, Equatable {
+        let sourcePanelId: UUID
+        let path: String
+
+        static let pasteboardType = NSPasteboard.PasteboardType("com.termmesh.pane-file-reference")
+
+        func write(to pasteboard: NSPasteboard) {
+            pasteboard.clearContents()
+            pasteboard.declareTypes([Self.pasteboardType, .string], owner: nil)
+            pasteboard.setString(path, forType: .string)
+            if let data = try? JSONEncoder().encode(self) {
+                pasteboard.setData(data, forType: Self.pasteboardType)
+            }
+        }
+
+        static func read(from pasteboard: NSPasteboard) -> Reference? {
+            guard let data = pasteboard.data(forType: pasteboardType) else { return nil }
+            return try? JSONDecoder().decode(Reference.self, from: data)
+        }
+    }
+
+    /// Whether a file must be copied for `target` to open it: a pane on the
+    /// source's own host reads the original path.
+    static func needsCopy(from source: Location, to target: Location) -> Bool {
+        source.endpoint != target.endpoint
+    }
+
+    /// The text to paste for `reference` into a pane: a path that exists on
+    /// that pane's host, shell-escaped. A pane on another host gets the file
+    /// copied into its current directory first. Nil when that failed; the
+    /// reason is logged.
+    @MainActor
+    static func pasteText(for reference: Reference, intoPanel targetPanelId: UUID) async -> String? {
+        let source = await location(ofPanel: reference.sourcePanelId)
+        let target = await location(ofPanel: targetPanelId)
+        let outcome: Result<String, Failure>
+        switch (source, target) {
+        case (.failure(let failure), _), (_, .failure(let failure)):
+            outcome = .failure(failure)
+        case (.success(let from), .success(let to)) where !needsCopy(from: from, to: to):
+            outcome = .success(reference.path)
+        case (.success(let from), .success(let to)):
+            outcome = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: copy(path: reference.path, from: from, to: to).map(\.path))
+                }
+            }
+        }
+        switch outcome {
+        case .success(let path):
+            return GhosttyNSView.escapeDropForShell(path)
+        case .failure(let failure):
+            RemoteWorkLog.info("Pasted file not copied: \(failure.message)")
+            return nil
+        }
+    }
+
     // MARK: - Panes
 
     /// Where a terminal pane is right now. A remote pane's directory is asked
@@ -375,34 +437,6 @@ enum PaneFileTransfer {
         } catch {
             return .failure(.transport("Could not ask \(tunnel.sshTarget) for the pane's directory: \(error.localizedDescription)"))
         }
-    }
-
-    struct PaneChoice: Equatable {
-        let panelId: UUID
-        let title: String
-    }
-
-    /// Every terminal pane a file could be copied into, except `excluded`,
-    /// in window, workspace, and split order. Titles carry the workspace
-    /// because pane titles repeat ("Terminal") across workspaces.
-    @MainActor
-    static func paneChoices(excluding excluded: UUID) -> [PaneChoice] {
-        guard let app = AppDelegate.shared else { return [] }
-        var choices: [PaneChoice] = []
-        for windowContext in app.mainWindowContexts.values {
-            for workspace in windowContext.tabManager.tabs {
-                for paneId in workspace.bonsplitController.allPaneIds {
-                    for tab in workspace.bonsplitController.tabs(inPane: paneId) {
-                        guard let panelId = workspace.panelIdFromSurfaceId(tab.id),
-                              panelId != excluded,
-                              let panel = workspace.terminalPanel(for: panelId) else { continue }
-                        let paneTitle = workspace.panelTitle(panelId: panelId) ?? panel.displayTitle
-                        choices.append(PaneChoice(panelId: panelId, title: "\(workspace.title) › \(paneTitle)"))
-                    }
-                }
-            }
-        }
-        return choices
     }
 
     /// Copy `path` from a pane into a folder on this Mac and show it in
@@ -442,11 +476,6 @@ enum PaneFileTransfer {
         alert.messageText = LanguageSettings.localized("File not copied")
         alert.informativeText = messages.joined(separator: "\n")
         alert.beginSheetModal(for: window)
-    }
-
-    @MainActor
-    static func terminalSurface(ofPanel panelId: UUID) -> TerminalSurface? {
-        terminalPanel(id: panelId)?.1.surface
     }
 
     @MainActor

@@ -1975,28 +1975,20 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// Copy files into this pane's current directory, then paste the paths
     /// they landed at, the way a local drop pastes its paths.
     ///
-    /// `paths` are Mac paths, or with `sourcePanelId` paths on that pane's
-    /// host, relative ones starting from its directory. When nothing could be
-    /// copied a drop pastes `fallbackText` (its old behaviour); a menu
-    /// action, which has none, says why in a sheet.
+    /// `paths` are absolute Mac paths. When nothing could be copied a drop
+    /// pastes `fallbackText` (its old behaviour); a menu action, which has
+    /// none, says why in a sheet.
     @MainActor
-    func receiveFiles(_ paths: [String], fromPanel sourcePanelId: UUID? = nil, fallbackText: String?) {
+    func receiveFiles(_ paths: [String], fallbackText: String?) {
         guard !paths.isEmpty else { return }
         let panelId = id
         hostedView.beginRemotePasteTransfer()
         Task { @MainActor [weak self] in
-            let source: Result<PaneFileTransfer.Location, PaneFileTransfer.Failure>
-            if let sourcePanelId {
-                source = await PaneFileTransfer.location(ofPanel: sourcePanelId)
-            } else {
-                source = .success(PaneFileTransfer.Location(endpoint: .local, directory: "/"))
-            }
+            let source = PaneFileTransfer.Location(endpoint: .local, directory: "/")
             let target = await PaneFileTransfer.location(ofPanel: panelId)
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcomes: [Result<PaneFileTransfer.Placed, PaneFileTransfer.Failure>] = paths.map { path in
-                    source.flatMap { from in
-                        target.flatMap { to in PaneFileTransfer.copy(path: path, from: from, to: to) }
-                    }
+                    target.flatMap { PaneFileTransfer.copy(path: path, from: source, to: $0) }
                 }
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -4561,26 +4553,16 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         if let sourcePanelId = terminalSurface?.id {
             let selectedPath = hasSelection() ? selectedText().flatMap(PaneFileTransfer.path(fromSelection:)) : nil
             if let selectedPath {
-                let choices = PaneFileTransfer.paneChoices(excluding: sourcePanelId)
-                if !choices.isEmpty {
-                    let submenu = NSMenu()
-                    for choice in choices {
-                        let item = NSMenuItem(
-                            title: choice.title,
-                            action: #selector(copySelectedPathToPane(_:)),
-                            keyEquivalent: ""
-                        )
-                        item.target = self
-                        item.representedObject = CopyToPanePayload(
-                            sourcePanelId: sourcePanelId,
-                            targetPanelId: choice.panelId,
-                            path: selectedPath
-                        )
-                        submenu.addItem(item)
-                    }
-                    let copyToItem = menu.addItem(withTitle: "Copy Selected Path to", action: nil, keyEquivalent: "")
-                    menu.setSubmenu(submenu, for: copyToItem)
-                }
+                let copyPathItem = menu.addItem(
+                    withTitle: "Copy Selected Path",
+                    action: #selector(copySelectedPath(_:)),
+                    keyEquivalent: ""
+                )
+                copyPathItem.target = self
+                copyPathItem.representedObject = PaneFileTransfer.Reference(
+                    sourcePanelId: sourcePanelId,
+                    path: selectedPath
+                )
             }
             // A local pane's files are already on this Mac.
             if terminalSurface?.isRemotePane == true {
@@ -4626,13 +4608,29 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         return String(data: Data(bytes: pointer, count: Int(text.text_len)), encoding: .utf8)
     }
 
-    @objc private func copySelectedPathToPane(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? CopyToPanePayload,
-              let target = PaneFileTransfer.terminalSurface(ofPanel: payload.targetPanelId) else {
-            NSSound.beep()
-            return
+    /// Put the selected file on the clipboard as a reference. The path is
+    /// made absolute now, while this pane's directory is the one the user
+    /// saw; pasting into another pane copies the file there if it is on
+    /// another host.
+    @objc private func copySelectedPath(_ sender: NSMenuItem) {
+        guard let selected = sender.representedObject as? PaneFileTransfer.Reference else { return }
+        let window = self.window
+        Task { @MainActor in
+            let path: String
+            if selected.path.hasPrefix("/") {
+                path = selected.path
+            } else {
+                switch await PaneFileTransfer.location(ofPanel: selected.sourcePanelId) {
+                case .success(let location):
+                    path = PaneFileTransfer.resolvedPath(selected.path, from: location.directory)
+                case .failure(let failure):
+                    if let window { PaneFileTransfer.presentFailure([failure.message], in: window) }
+                    return
+                }
+            }
+            PaneFileTransfer.Reference(sourcePanelId: selected.sourcePanelId, path: path)
+                .write(to: .general)
         }
-        target.receiveFiles([payload.path], fromPanel: payload.sourcePanelId, fallbackText: nil)
     }
 
     @objc private func getFileFromPane(_ sender: NSMenuItem) {
@@ -4700,11 +4698,6 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         let force: Bool
     }
 
-    private struct CopyToPanePayload {
-        let sourcePanelId: UUID
-        let targetPanelId: UUID
-        let path: String
-    }
 
     override func mouseMoved(with event: NSEvent) {
         guard let surface = surface else { return }
