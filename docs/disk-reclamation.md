@@ -21,9 +21,24 @@ tm-agent gc sweep --apply                   # actually reclaim
 ```
 
 - **Dry-run is the default.** `sweep` without `--apply` deletes nothing.
-- **Blockers beat `--apply`.** Uncommitted changes, commits missing from the
-  parent repo, and worktrees an active session or task still points at are
+- **Blockers beat `--apply`.** Uncommitted changes, commits that no durable
+  ref holds, and worktrees an active session or task still points at are
   never removed. `--force` relaxes exactly one blocker (`unopenable`).
+- A durable ref is a tag, a remote-tracking branch, or a local branch that no
+  checkout owns. The checkout's own branch, `agent/*` branches, branches
+  checked out in other linked worktrees, and refs outside `refs/heads`,
+  `refs/tags` and `refs/remotes` do not count. Thus a checkout whose commits
+  are in a release tag is reclaimable after the primary branch moves on.
+- The app creates agent checkouts on a peer host and records no session for
+  them on that host. To make `gc` find them without `--root`, list their
+  parent directories in `~/.term-mesh/gc.json`:
+
+  ```json
+  { "checkout_roots": ["/app/tm-projects"] }
+  ```
+
+  The daemon reads the file for each scan. If the file is malformed, the
+  daemon logs a warning and uses no extra roots. Relative paths are ignored.
 - A checkout that gc cannot match to a registered worktree also gets the
   `registration_missing` or `registration_mismatch` blocker. Examples are a
   folder without a `.git` file and a `.git` file that names a different path.
@@ -72,6 +87,18 @@ tm-agent gc sweep --apply                   # actually reclaim
   worktrees remain blocked. Shared Cargo/SwiftPM and GhosttyKit caches are
   reported but remain owned by their build scripts; `setup.sh` keeps the 3 most
   recently used GhosttyKit SHAs (`TERMMESH_GHOSTTYKIT_CACHE_KEEP`).
+- `--deep` also previews the Cargo targets of primary repositories:
+  `<repo>/target` and `<repo>/<child>/target`, with the same `Cargo.toml` and
+  `CACHEDIR.TAG` checks. The primary repositories are the repositories that
+  have daemon sessions and the repositories directly under a checkout root
+  (`gc.json` or `--root`). Other repositories next to them are not included.
+  Three blockers keep such a target. `active_session_in_repo` applies when an
+  active session or task is in the repository or in one of its linked
+  worktrees. For `<repo>/<child>/target`, the linked worktrees of `<child>`
+  also count when `<child>` is a nested clone. `build_running` applies when a
+  cargo process holds the target's build lock. `recently_built` applies when
+  cargo wrote to the target in the last hour.
+  `gc status` has no `--deep` flag, so use `gc plan --deep` to see them.
 - Peers report free space in `HostStats`, and the sidebar shows a warning badge
   under 5GB or 10%. Run `tm-agent gc` over ssh on that host to reclaim.
 
