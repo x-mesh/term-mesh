@@ -324,6 +324,10 @@ struct PeerHostSnapshot {
     var teamHostReadiness: String
     var failureReason: String?
     var healthBaseline: PeerHostHealthBaseline?
+    /// `PeerPaneHostKey.description` of every endpoint this host's panes can
+    /// lease: its pane spec, its team spec, and its live sidebar lease.
+    /// Relay panes join a host by these, never by name.
+    var endpointKeys: [String] = []
 }
 
 struct RelayPaneSnapshot: Equatable {
@@ -494,6 +498,7 @@ enum DiagnosticsReport {
             if let failureReason = host.failureReason {
                 safeHost.failureReason = redactor.redactingPeerText(failureReason)
             }
+            safeHost.endpointKeys = host.endpointKeys.map(redactor.redact)
             return safeHost
         }
         if var context = safeSnapshot.context {
@@ -521,6 +526,8 @@ enum DiagnosticsReport {
                 bundleIdentifier: daemonStatus.bundleIdentifier,
                 subsystems: daemonStatus.subsystems
             )
+            safeSnapshot.daemonStatus?.peerSocketPath = daemonStatus.peerSocketPath.map(redactor.redact)
+            safeSnapshot.daemonStatus?.peerSocketListening = daemonStatus.peerSocketListening
         }
         return safeSnapshot
     }
@@ -558,6 +565,15 @@ enum DiagnosticsReport {
         RemoteHostStore.shared.sortedHosts.map { host in
             var failureReason: String?
             if case .failed(let reason) = host.connectionState { failureReason = reason }
+            var endpointKeys: [String] = []
+            for key in [
+                host.paneHostSpec.hostKey,
+                host.teamHostSpec?.hostKey,
+                RemoteHostStore.shared.sidebarLeaseKey(for: host.id),
+            ].compactMap({ $0?.description })
+            where !key.isEmpty && !endpointKeys.contains(key) {
+                endpointKeys.append(key)
+            }
             return PeerHostSnapshot(
                 id: host.id,
                 displayName: host.displayName,
@@ -586,7 +602,8 @@ enum DiagnosticsReport {
                 isLaunchable: host.isLaunchable,
                 teamHostReadiness: describe(host.teamHostReadiness),
                 failureReason: failureReason,
-                healthBaseline: nil
+                healthBaseline: nil,
+                endpointKeys: endpointKeys
             )
         }
     }

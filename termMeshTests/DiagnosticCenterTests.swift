@@ -8,6 +8,56 @@ import XCTest
 
 @MainActor
 final class DiagnosticCenterTests: XCTestCase {
+    private static let aliceKey = "ssh:testuser@alice-host:/run/tm-peer.sock"
+    private static let orphanKey = "ssh:root@orphan:/run/tm-peer.sock"
+
+    private func relayPane(
+        key: String = aliceKey, surfaceID: String = "surface-1", health: String = "live"
+    ) -> RelayPaneSnapshot {
+        RelayPaneSnapshot(
+            hostKey: key, hostLabel: "alice-host", title: "shell", surfaceID: surfaceID,
+            startupState: health == "live" ? "started" : health,
+            liveness: health == "live" ? "live" : "ended", health: health,
+            bytesReceived: 1, bytesDelivered: 1, bytesDropped: 0, chunksReceived: 1,
+            outputP95Ms: nil, inputP95Ms: nil
+        )
+    }
+    private final class ProbeRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [(path: String, onMain: Bool)] = []
+        var answer: Bool
+
+        init(answer: Bool) { self.answer = answer }
+
+        func probe(_ path: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            calls.append((path, Thread.isMainThread))
+            return answer
+        }
+
+        var count: Int { lock.lock(); defer { lock.unlock() }; return calls.count }
+        var anyOnMain: Bool { lock.lock(); defer { lock.unlock() }; return calls.contains { $0.onMain } }
+    }
+
+    private static let peerSocketPath = "/tmp/term-meshd-peer.sock"
+
+    private func connectedStatus(connected: Bool = true) -> TermMeshDaemon.DaemonStatus {
+        var value = status(connected: connected)
+        value.peerSocketPath = connected ? Self.peerSocketPath : nil
+        return value
+    }
+
+    private func center(
+        probe: ProbeRecorder, connected: Bool = true, now: @escaping () -> Date = { Date(timeIntervalSince1970: 0) }
+    ) -> DiagnosticCenter {
+        DiagnosticCenter(
+            daemonStatusProvider: { self.connectedStatus(connected: connected) },
+            snapshotProvider: { status in self.snapshot(daemon: status) },
+            clock: now,
+            peerSocketProbe: probe.probe
+        )
+    }
+
     private func status(connected: Bool = true, socketExists: Bool = true) -> TermMeshDaemon.DaemonStatus {
         TermMeshDaemon.DaemonStatus(
             connected: connected,
@@ -61,7 +111,8 @@ final class DiagnosticCenterTests: XCTestCase {
                 isLaunchable: true,
                 teamHostReadiness: "ready",
                 failureReason: hostState == "failed" ? "connection refused" : nil,
-                healthBaseline: nil
+                healthBaseline: nil,
+                endpointKeys: [Self.aliceKey]
             )],
             relayPanes: relayPanes
         )
@@ -234,22 +285,109 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(center.liveSummary.relayBytesDelivered, 2048)
     }
 
-    func test_sameDisplayAndSSHLabelDoesNotDuplicateRelayPane() {
-        var value = snapshot(relayPanes: [RelayPaneSnapshot(
-            hostKey: "ssh:root@alice-host:/run/tm-peer.sock",
-            hostLabel: "alice-host", title: "shell", surfaceID: "surface-1",
-            startupState: "started", liveness: "live", health: "live",
-            bytesReceived: 100, bytesDelivered: 100, bytesDropped: 0, chunksReceived: 1,
-            outputP95Ms: nil, inputP95Ms: nil
-        )])
-        value.peerHosts[0].sshTarget = "root@alice-host"
+    func test_sameHostNameWithDifferentUserDoesNotAttachToTheSavedHost() {
+        let rootKey = "ssh:root@alice-host:/run/tm-peer.sock"
+        let value = snapshot(relayPanes: [relayPane(key: rootKey)])
         let center = DiagnosticCenter(snapshotProvider: { _ in value })
-        let host = center.topologyRows.first { $0.kind == .peer }
-        XCTAssertTrue(host?.detail.contains("1 attached · 1 live") == true)
-        XCTAssertEqual(center.topologyRows.filter { $0.kind == .surface }.count, 2)
-        XCTAssertTrue(center.topologyRows.contains {
-            $0.kind == .workspace && $0.title == "Unscoped surfaces"
+
+        let host = center.topologyRows.first { $0.id == "peer:peer-1" }
+        let standalone = center.topologyRows.first { $0.id == "relay-peer:\(rootKey)" }
+        let workspace = center.topologyRows.first { $0.parentID == standalone?.id && $0.kind == .workspace }
+        let surface = center.topologyRows.first { $0.id == "relay-surface:surface-1" }
+        XCTAssertFalse(host?.detail.contains("attached") == true)
+        XCTAssertEqual(standalone?.title, "alice-host")
+        XCTAssertTrue(standalone?.detail.hasPrefix("\(rootKey) · 1 attached") == true)
+        XCTAssertEqual(surface?.parentID, workspace?.id)
+    }
+
+    func test_hostTakesPanesOfEveryEndpointKeyButNotAnotherPort() {
+        let teamKey = "ssh:testuser@alice-host:/run/tm-session.sock"
+        let otherPortKey = "ssh:testuser@alice-host#2222:/run/tm-peer.sock"
+        var value = snapshot(relayPanes: [
+            relayPane(key: Self.aliceKey, surfaceID: "surface-pane"),
+            relayPane(key: teamKey, surfaceID: "surface-team"),
+            relayPane(key: otherPortKey, surfaceID: "surface-port"),
+        ])
+        value.peerHosts[0].endpointKeys = [Self.aliceKey, teamKey]
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        func hostOf(_ surfaceID: String) -> String? {
+            let surface = center.topologyRows.first { $0.id == "relay-surface:\(surfaceID)" }
+            return center.topologyRows.first { $0.id == surface?.parentID }?.parentID
+        }
+        XCTAssertEqual(hostOf("surface-pane"), "peer:peer-1")
+        XCTAssertEqual(hostOf("surface-team"), "peer:peer-1")
+        XCTAssertEqual(hostOf("surface-port"), "relay-peer:\(otherPortKey)")
+        XCTAssertTrue(center.topologyRows.first { $0.id == "peer:peer-1" }?.detail
+            .hasPrefix("2 attached") == true)
+    }
+
+    func test_twoHostsSharingAKeyDoNotDuplicateItsSurfaces() {
+        var value = snapshot(relayPanes: [relayPane()])
+        var twin = value.peerHosts[0]
+        twin.id = "peer-2"
+        value.peerHosts.append(twin)
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        XCTAssertEqual(center.topologyRows.filter { $0.id == "relay-surface:surface-1" }.count, 1)
+        let surface = center.topologyRows.first { $0.id == "relay-surface:surface-1" }
+        XCTAssertEqual(center.topologyRows.first { $0.id == surface?.parentID }?.parentID, "peer:peer-1")
+    }
+
+    func test_aKeyListedTwiceByOneHostAttachesItsPanesOnce() {
+        var value = snapshot(relayPanes: [relayPane()])
+        value.peerHosts[0].endpointKeys = [Self.aliceKey, Self.aliceKey]
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        XCTAssertEqual(center.topologyRows.filter { $0.id == "relay-surface:surface-1" }.count, 1)
+        XCTAssertTrue(center.topologyRows.first { $0.id == "peer:peer-1" }?.detail
+            .contains("1 attached") == true)
+    }
+
+    func test_hostWithoutEndpointKeysTakesNoPanes() {
+        var value = snapshot(relayPanes: [relayPane()])
+        value.peerHosts[0].endpointKeys = []
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        XCTAssertNotNil(center.topologyRows.first { $0.id == "relay-peer:\(Self.aliceKey)" })
+        XCTAssertFalse(center.topologyRows.first { $0.id == "peer:peer-1" }?.detail
+            .contains("attached") == true)
+    }
+
+    func test_failedHostIsAProblemEvenWithALivePane() {
+        let center = DiagnosticCenter(snapshotProvider: { _ in
+            self.snapshot(hostState: "failed", relayPanes: [self.relayPane()])
         })
+        let host = center.topologyRows.first { $0.id == "peer:peer-1" }
+        XCTAssertEqual(host?.state, .problem)
+        XCTAssertTrue(host?.detail.contains("1 live") == true)
+        XCTAssertTrue(host?.detail.hasSuffix(" · host connection failed: connection refused") == true)
+    }
+
+    func test_failedHostWithOnlyEndedPanesShowsItsReason() {
+        let center = DiagnosticCenter(snapshotProvider: { _ in
+            self.snapshot(hostState: "failed", relayPanes: [self.relayPane(health: "failed")])
+        })
+        let host = center.topologyRows.first { $0.id == "peer:peer-1" }
+        XCTAssertEqual(host?.state, .problem)
+        XCTAssertTrue(host?.detail.contains("0 live") == true)
+        XCTAssertTrue(host?.detail.hasSuffix("connection refused") == true)
+    }
+
+    func test_failedHostWithoutPanesKeepsItsReasonAsTheDetail() {
+        let center = DiagnosticCenter(snapshotProvider: { _ in self.snapshot(hostState: "failed") })
+        let host = center.topologyRows.first { $0.id == "peer:peer-1" }
+        XCTAssertEqual(host?.state, .problem)
+        XCTAssertEqual(host?.detail, "connection refused")
+    }
+
+    func test_failedHostWithoutAReasonStillSaysItFailed() {
+        var value = snapshot(hostState: "failed", relayPanes: [relayPane()])
+        value.peerHosts[0].failureReason = nil
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+        let host = center.topologyRows.first { $0.id == "peer:peer-1" }
+        XCTAssertEqual(host?.state, .problem)
+        XCTAssertTrue(host?.detail.hasSuffix(" · host connection failed") == true)
     }
 
     func test_unmatchedLiveRelayCreatesStandalonePeerHierarchy() {
@@ -263,7 +401,7 @@ final class DiagnosticCenterTests: XCTestCase {
         let center = DiagnosticCenter(
             snapshotProvider: { _ in DiagnosticsSnapshot(relayPanes: [pane]) }
         )
-        let peer = center.topologyRows.first { $0.id == "relay-peer:orphan" }
+        let peer = center.topologyRows.first { $0.id == "relay-peer:\(Self.orphanKey)" }
         let workspace = center.topologyRows.first {
             $0.parentID == peer?.id && $0.kind == .workspace
         }
@@ -331,7 +469,7 @@ final class DiagnosticCenterTests: XCTestCase {
             snapshotProvider: { _ in DiagnosticsSnapshot(relayPanes: [pane]) },
             appVersion: "0.301.0"
         )
-        let peer = center.topologyRows.first { $0.id == "relay-peer:orphan" }
+        let peer = center.topologyRows.first { $0.id == "relay-peer:\(Self.orphanKey)" }
         XCTAssertEqual(peer?.version, "app v0.301.0")
         XCTAssertEqual(peer?.versionDiffers, false)
     }
@@ -425,6 +563,55 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(saved.count, 1)
         XCTAssertTrue(savedNode.detail.contains("2 configured"))
         XCTAssertFalse(center.topologyRows.contains { $0.title == "alice-host" })
+    }
+
+    func test_peerSocketThatAcceptsNoConnectionMakesTheDaemonAProblem() async {
+        let probe = ProbeRecorder(answer: false)
+        let center = center(probe: probe)
+        await center.refreshDaemonStatus()
+
+        let daemon = center.topologyRows.first { $0.kind == .daemon }
+        XCTAssertEqual(daemon?.state, .problem)
+        XCTAssertTrue(daemon?.detail.contains(Self.peerSocketPath) == true)
+        XCTAssertEqual(probe.count, 1)
+        XCTAssertFalse(probe.anyOnMain, "the connect probe must run off the main thread")
+    }
+
+    func test_listeningPeerSocketKeepsTheDaemonObserved() async {
+        let probe = ProbeRecorder(answer: true)
+        let center = center(probe: probe)
+        await center.refreshDaemonStatus()
+
+        let daemon = center.topologyRows.first { $0.kind == .daemon }
+        XCTAssertEqual(daemon?.state, .observed)
+        XCTAssertTrue(daemon?.detail.hasSuffix(" Peer socket listening.") == true)
+    }
+
+    func test_unansweredDaemonIsNotProbed() async {
+        let probe = ProbeRecorder(answer: true)
+        let center = center(probe: probe, connected: false)
+        await center.refreshDaemonStatus()
+
+        XCTAssertEqual(probe.count, 0)
+        XCTAssertNil(center.daemonStatus?.peerSocketListening)
+    }
+
+    func test_peerSocketIsProbedAtMostOncePerInterval() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let probe = ProbeRecorder(answer: true)
+        let center = center(probe: probe, now: { now })
+
+        await center.refreshDaemonStatus()
+        now = now.addingTimeInterval(59)
+        probe.answer = false
+        await center.refreshDaemonStatus()
+        XCTAssertEqual(probe.count, 1)
+        XCTAssertEqual(center.daemonStatus?.peerSocketListening, true, "inside the interval the last answer is reused")
+
+        now = now.addingTimeInterval(2)
+        await center.refreshDaemonStatus()
+        XCTAssertEqual(probe.count, 2)
+        XCTAssertEqual(center.daemonStatus?.peerSocketListening, false)
     }
 
     func test_relayLatencyPercentilesMatchLiveStatusShapes() {

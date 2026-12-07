@@ -1122,6 +1122,11 @@ final class TermMeshDaemon: ObservableObject {
         let subsystems: [SubsystemStatus]
         /// `daemon.status`'s `version`; nil when the daemon did not answer.
         var version: String? = nil
+        /// The daemon's own peer socket, set only when the daemon answered.
+        var peerSocketPath: String? = nil
+        /// A real `connect` to `peerSocketPath`. Only the Diagnostics window
+        /// fills it, so other status readers never open a peer session.
+        var peerSocketListening: Bool? = nil
     }
 
     struct SubsystemStatus: Identifiable {
@@ -1181,6 +1186,7 @@ final class TermMeshDaemon: ObservableObject {
 
         var status = base(true, pid, uptime, subs)
         status.version = Self.daemonStatusSnapshot(from: response).version
+        status.peerSocketPath = daemonPeerSocketPath
         return status
     }
 

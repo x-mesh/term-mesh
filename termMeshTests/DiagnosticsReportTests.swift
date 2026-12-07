@@ -368,6 +368,27 @@ final class DiagnosticsReportTests: XCTestCase {
         XCTAssertFalse(output.contains("203.0.113.10"))
     }
 
+    func test_endpointKeysOfEveryHostAreRedacted() {
+        var first = host(id: "a", name: "alpha", ssh: "alice@builder.example.com")
+        first.endpointKeys = ["ssh:alice@builder.example.com#2222:/run/term-mesh/tm-peer.sock"]
+        var second = host(id: "b", name: "beta", ssh: "bob@ci.example.com")
+        second.endpointKeys = [
+            "ssh:bob@ci.example.com:/run/term-mesh/tm-peer.sock",
+            "ssh:bob@ci.example.com:/run/term-mesh/tm-session.sock",
+        ]
+        let snapshot = DiagnosticsSnapshot(peerHosts: [first, second])
+        let safe = DiagnosticsReport.redactedSnapshot(
+            snapshot,
+            redactor: DiagnosticsRedactor(seedHosts: snapshot.peerHosts.compactMap(\.sshTarget))
+        )
+
+        let keys = safe.peerHosts.flatMap(\.endpointKeys)
+        XCTAssertEqual(keys.count, 3)
+        for secret in ["alice", "bob", "builder.example.com", "ci.example.com"] {
+            XCTAssertFalse(keys.contains { $0.contains(secret) }, "\(secret) leaked: \(keys)")
+        }
+    }
+
     // MARK: - Context
 
     func test_contextReportsWindowAndWorkspaceShape() {

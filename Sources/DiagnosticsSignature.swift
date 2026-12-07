@@ -87,6 +87,16 @@ enum DiagnosticsTriage {
                         : "The daemon did not answer the status request."),
                 state: daemon.connected && daemon.socketExists ? .observed : .problem
             ))
+            if let listening = daemon.peerSocketListening {
+                evidence.append(DiagnosticsEvidence(
+                    id: listening ? "daemon.peer-socket.listening" : "daemon.peer-socket.unreachable",
+                    title: "Daemon peer socket",
+                    detail: listening
+                        ? "A connection to the daemon's peer socket succeeded."
+                        : "A connection to the daemon's peer socket was refused or failed.",
+                    state: listening ? .observed : .problem
+                ))
+            }
         } else {
             evidence.append(DiagnosticsEvidence(
                 id: "daemon.unknown",
@@ -152,6 +162,12 @@ enum DiagnosticsTriage {
             signatures.append(DiagnosticsSignature(
                 id: "daemon.unavailable",
                 summary: "The local daemon is unavailable or its socket is missing.",
+                knownIssue: nil
+            ))
+        } else if let daemon = snapshot.daemonStatus, daemon.peerSocketListening == false {
+            signatures.append(DiagnosticsSignature(
+                id: "daemon.peer-socket-unreachable",
+                summary: "The local daemon answers on its control socket, but its peer socket accepts no connection.",
                 knownIssue: nil
             ))
         }
