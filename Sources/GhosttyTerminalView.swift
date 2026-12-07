@@ -882,6 +882,17 @@ final class TerminalSurface: Identifiable, ObservableObject {
             env["CMUX_CLAUDE_HOOKS_DISABLED"] = "1"
         }
 
+        let pluginDirsKey = "CLAUDE_CODE_PLUGIN_DIRS"
+        if let pluginDirs = Self.claudePluginDirs(
+            inherited: env[pluginDirsKey]
+                ?? getenv(pluginDirsKey).map { String(cString: $0) }
+                ?? ProcessInfo.processInfo.environment[pluginDirsKey],
+            bundlePluginPath: Bundle.main.resourceURL?.appendingPathComponent("claude-plugin").path,
+            hooksEnabled: claudeHooksEnabled
+        ) {
+            env[pluginDirsKey] = pluginDirs
+        }
+
         if let cliBinPath = Bundle.main.resourceURL?.appendingPathComponent("bin").path {
             let currentPath = env["PATH"]
                 ?? getenv("PATH").map { String(cString: $0) }
@@ -1212,6 +1223,73 @@ final class TerminalSurface: Identifiable, ObservableObject {
             "widthPx": Int(lastPixelWidth),
             "heightPx": Int(lastPixelHeight)
         ])
+    }
+
+    /// The `CLAUDE_CODE_PLUGIN_DIRS` value for a new pane: the user's own
+    /// plugin directories, then this bundle's term-mesh plugin when the Claude
+    /// Code integration is on. An inherited term-mesh plugin (another bundle's,
+    /// when a tagged app starts from a production pane) is dropped, because
+    /// Claude Code would load two plugins with the same name. Returns nil when
+    /// the key should stay unset, and "" when filtering emptied an inherited
+    /// value, so Ghostty does not inherit the app's value again.
+    nonisolated static func claudePluginDirs(
+        inherited: String?,
+        bundlePluginPath: String?,
+        hooksEnabled: Bool,
+        isTermMeshPlugin: (String) -> Bool = isTermMeshClaudePlugin(at:)
+    ) -> String? {
+        var dirs = (inherited ?? "")
+            .split(separator: ":", omittingEmptySubsequences: true)
+            .map(String.init)
+            .filter { $0 != bundlePluginPath && !isTermMeshPlugin($0) }
+        if hooksEnabled, let bundlePluginPath, !bundlePluginPath.isEmpty {
+            dirs.append(bundlePluginPath)
+        }
+        if dirs.isEmpty {
+            return inherited == nil ? nil : ""
+        }
+        return dirs.joined(separator: ":")
+    }
+
+    /// Whether the Claude Code plugin in `directory` is term-mesh's, judged by
+    /// the name in its manifest rather than by where it is installed.
+    nonisolated static func isTermMeshClaudePlugin(at directory: String) -> Bool {
+        let manifest = URL(fileURLWithPath: directory)
+            .appendingPathComponent(".claude-plugin/plugin.json")
+        guard let data = readSmallRegularFile(manifest.path, limit: 64 * 1024),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return object["name"] as? String == "term-mesh"
+    }
+
+    /// Reads `path` only when it is a regular file of at most `limit` bytes.
+    /// This runs while a pane is created, so a FIFO or a huge file at an
+    /// inherited path must not stall it. The type and size are checked on the
+    /// descriptor that is read, so replacing the file in between changes
+    /// nothing, and the non-blocking open returns at once for a FIFO.
+    nonisolated static func readSmallRegularFile(_ path: String, limit: Int) -> Data? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size <= limit
+        else { return nil }
+        var buffer = [UInt8](repeating: 0, count: limit + 1)
+        var total = 0
+        while total <= limit {
+            let count = buffer.withUnsafeMutableBytes {
+                read(fd, $0.baseAddress! + total, limit + 1 - total)
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count >= 0 else { return nil }
+            if count == 0 { break }
+            total += count
+        }
+        // The file grew past the limit after fstat.
+        guard total <= limit else { return nil }
+        return Data(buffer[0..<total])
     }
 
     nonisolated static func removingInheritedCLISessionIdentity(

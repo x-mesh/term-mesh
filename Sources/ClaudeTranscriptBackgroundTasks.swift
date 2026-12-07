@@ -308,8 +308,8 @@ struct ClaudePaneSession: Equatable {
 }
 
 /// Finds Claude sessions from the files Claude keeps for each live process,
-/// so a `claude` typed by hand counts even though it skips term-mesh's
-/// wrapper and its hooks: `~/.claude/sessions/<pid>.json` names the session,
+/// so a `claude` whose hooks never reached term-mesh still counts:
+/// `~/.claude/sessions/<pid>.json` names the session,
 /// and the process's own environment names the pane it was started in.
 final class ClaudePaneSessionDiscovery {
     /// A pid file whose process started this long after the file's own start

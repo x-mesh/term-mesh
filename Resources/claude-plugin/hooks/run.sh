@@ -1,0 +1,34 @@
+#!/bin/sh
+# Claude Code hook entry for the term-mesh plugin.
+#
+# The app puts this plugin on CLAUDE_CODE_PLUGIN_DIRS for every pane, and
+# every claude started under that pane inherits it, so the conditions that
+# decide whether term-mesh should hear from a session live here.
+
+event="${1:-}"
+
+# Not in a term-mesh pane.
+[ -n "${TERMMESH_SURFACE_ID:-}${CMUX_SURFACE_ID:-}" ] || exit 0
+# Settings > Claude Code Integration is off, or one run opted out.
+[ "${TERMMESH_CLAUDE_HOOKS_DISABLED:-}" = "1" ] && exit 0
+[ "${CMUX_CLAUDE_HOOKS_DISABLED:-}" = "1" ] && exit 0
+# Team claude gets its own hooks through --settings; running these too would
+# record every leader turn twice.
+[ "${TERMMESH_TEAM_AGENT:-}" = "1" ] && exit 0
+# Headless runs (claude -p, piped stdin) report "sdk-cli". The variable is
+# undocumented, so its absence keeps the hooks on rather than silencing them.
+if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ] && [ "$CLAUDE_CODE_ENTRYPOINT" != "cli" ]; then
+    exit 0
+fi
+
+case "$event" in
+    session-start|stop|notification)
+        exec term-mesh claude-hook "$event" ;;
+    question-capture|question-answered|question-cancelled)
+        exec tm-agent claude-question "${event#question-}" ;;
+    turn-start|turn-end)
+        hook="$(cd "$(dirname "$0")/../../scripts" 2>/dev/null && pwd)/leader-turn-hook.sh"
+        [ -x "$hook" ] || exit 0
+        exec "$hook" "--${event#turn-}" ;;
+esac
+exit 0

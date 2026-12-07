@@ -275,7 +275,7 @@ _termmesh_precmd() {
 }
 
 # Ensure Resources/bin is at the front of PATH. Shell init (.zprofile/.zshrc)
-# may prepend other dirs that push our wrapper behind the system claude binary.
+# may prepend other dirs that push our CLI and wrappers behind same-named system binaries.
 # We fix this once on first prompt (after all init files have run).
 #
 # TERMMESH_APP_BIN is the app's own answer. GHOSTTY_BIN_DIR is exported only

@@ -4448,7 +4448,7 @@ struct TermMeshCLI {
         let parsedInput = parseClaudeHookInput(rawInput: rawInput)
         let sessionStore = ClaudeHookSessionStore()
 
-        // stop/notification are auto-injected telemetry from the `claude` wrapper
+        // stop/notification are auto-injected telemetry from the bundled Claude Code plugin
         // and must never surface errors to Claude Code's Stop hook log. Common
         // failure modes are stale session mappings (tab closed/renamed) that bubble
         // up as "Tab not found" — silently return "OK" and exit 0 instead.

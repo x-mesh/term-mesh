@@ -3081,11 +3081,10 @@ final class TeamOrchestrator: ObservableObject {
             ? claudeAgentEnv
             : baseEnv.merging(["CLAUDECODE": ""]) { _, new in new }
         leaderEnv["TERMMESH_LEADER_REQUEST_TOKEN"] = leaderRequestToken
-        // Claude leaders are started by their resolved executable path, not by
-        // Resources/bin/claude. Give that direct launch the same bundled hook
-        // path as the wrapper so the measurement contract is not accidentally
-        // limited to ad-hoc shell invocations. The hook independently checks
-        // the request token above, so workers cannot write leader turns.
+        // Claude leaders run with TERMMESH_TEAM_AGENT=1, which turns off the
+        // bundled Claude Code plugin's hooks, so their launch carries the leader
+        // turn hook itself. The hook independently checks the request token
+        // above, so workers cannot write leader turns.
         if Self.supportsLeaderTurnMeasurement(cli: leaderMode),
            let hookPath = Self.leaderTurnHookPath(workingDirectory: workingDirectory) {
             leaderEnv["TERMMESH_LEADER_TURN_HOOK"] = hookPath

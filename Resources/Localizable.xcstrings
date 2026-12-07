@@ -6266,12 +6266,12 @@
         }
       }
     },
-    "When enabled, Term-Mesh wraps the claude command to inject session tracking and notification hooks. Disable if you prefer to manage Claude Code hooks yourself.": {
+    "When enabled, new panes load Term-Mesh's Claude Code plugin, which reports session status and notifications. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "켜면 term-mesh가 claude 명령에 세션 추적과 알림 연결을 추가합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
+            "value": "켜면 새 pane에서 term-mesh의 Claude Code 플러그인을 불러와 세션 상태와 알림을 보냅니다. Claude Code 2.1.280 이상이 필요합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
           }
         }
       }
