@@ -1222,6 +1222,17 @@ class termmesh:
         res = self._call("debug.command_palette.rename_input.select_all", {"enabled": bool(enabled)}) or {}
         return bool(res.get("enabled"))
 
+    def command_palette_switcher_style(self) -> dict:
+        return dict(self._call("debug.command_palette.switcher_style") or {})
+
+    def set_command_palette_switcher_style(self, style: Optional[str] = None, grouping: Optional[str] = None) -> dict:
+        params: Dict[str, Any] = {}
+        if style is not None:
+            params["style"] = style
+        if grouping is not None:
+            params["grouping"] = grouping
+        return dict(self._call("debug.command_palette.switcher_style", params) or {})
+
     def is_terminal_focused(self, panel: Union[str, int]) -> bool:
         sid = self._resolve_surface_id(panel)
         res = self._call("debug.terminal.is_focused", {"surface_id": sid}) or {}

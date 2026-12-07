@@ -432,6 +432,21 @@ enum CommandPaletteRenameSelectionSettings {
     }
 }
 
+enum CommandPaletteSwitcherSettings {
+    static let styleKey = "commandPalette.switcherStyle"
+    static let defaultStyle: CommandPaletteSwitcherStyle = .preview
+    static let groupingKey = "commandPalette.switcherGrouping"
+    static let defaultGrouping: CommandPaletteSwitcherGrouping = .workspace
+
+    static func style(defaults: UserDefaults = .standard) -> CommandPaletteSwitcherStyle {
+        defaults.string(forKey: styleKey).flatMap(CommandPaletteSwitcherStyle.init(rawValue:)) ?? defaultStyle
+    }
+
+    static func grouping(defaults: UserDefaults = .standard) -> CommandPaletteSwitcherGrouping {
+        defaults.string(forKey: groupingKey).flatMap(CommandPaletteSwitcherGrouping.init(rawValue:)) ?? defaultGrouping
+    }
+}
+
 /// Paste Shelf stores captured text as plaintext JSON under Application Support
 /// and keeps it for `PasteShelfStore.unpinnedLifetime`. Terminal copies routinely
 /// contain tokens and keys, so capture is opt-out-able without losing the image

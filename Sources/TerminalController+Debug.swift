@@ -735,6 +735,7 @@ extension TerminalController {
         var visible = false
         var selectedIndex = 0
         var snapshot = CommandPaletteDebugSnapshot.empty
+        var previewLines: [String]?
         var navCandidateKeyCount = 0
         var navModifierRejectCount = 0
         var navLastEventModifiersRaw: Int?
@@ -749,6 +750,9 @@ extension TerminalController {
             navModifierRejectCount = AppDelegate.shared?.commandPaletteNavigationModifierRejectCount ?? 0
             navLastEventModifiersRaw = AppDelegate.shared?.commandPaletteLastNavigationEventModifiersRaw
             focusWaitMs = AppDelegate.shared?.commandPaletteLastFocusWaitMs
+            if let previewPanelId = snapshot.switcher?.previewPanelId {
+                previewLines = CommandPaletteTerminalPreviewLoader.shared.tail(for: previewPanelId)
+            }
             // Whether keystrokes actually land in the palette right now. The
             // AppKit first responder is the authority here: a field editor
             // holding focus says nothing about which field it belongs to, and
@@ -785,7 +789,72 @@ extension TerminalController {
             "nav_modifier_reject_count": navModifierRejectCount,
             "nav_last_event_modifiers_raw": v2OrNull(navLastEventModifiersRaw),
             "first_responder_in_palette": firstResponderInPalette,
-            "last_focus_wait_ms": v2OrNull(focusWaitMs)
+            "last_focus_wait_ms": v2OrNull(focusWaitMs),
+            "switcher": v2OrNull(snapshot.switcher.map { switcher -> [String: Any] in
+                [
+                    "style": switcher.style,
+                    "grouping": switcher.grouping,
+                    "host_scope": v2OrNull(switcher.hostScope),
+                    "selected_row_id": v2OrNull(switcher.selectedRowId),
+                    "selected_command_id": v2OrNull(switcher.selectedCommandId),
+                    "preview_panel_id": v2OrNull(switcher.previewPanelId?.uuidString),
+                    "preview_lines": v2OrNull(previewLines),
+                    "rows": Array(switcher.rows.prefix(limit)).map { row in
+                        [
+                            "id": row.id,
+                            "kind": row.kind,
+                            "title": row.title,
+                            "command_id": v2OrNull(row.commandId),
+                            "pane_cursor": v2OrNull(row.paneCursor)
+                        ] as [String: Any]
+                    }
+                ]
+            })
+        ])
+    }
+
+    func v2DebugCommandPaletteSwitcherStyle(params: [String: Any]) -> V2CallResult {
+        var style: CommandPaletteSwitcherStyle?
+        var grouping: CommandPaletteSwitcherGrouping?
+        if let raw = params["style"] {
+            guard let value = (raw as? String).flatMap(CommandPaletteSwitcherStyle.init(rawValue:)) else {
+                return .err(
+                    code: "invalid_params",
+                    message: "style must be one of \(CommandPaletteSwitcherStyle.allCases.map(\.rawValue))",
+                    data: ["style": raw]
+                )
+            }
+            style = value
+        }
+        if let raw = params["grouping"] {
+            guard let value = (raw as? String).flatMap(CommandPaletteSwitcherGrouping.init(rawValue:)) else {
+                return .err(
+                    code: "invalid_params",
+                    message: "grouping must be one of \(CommandPaletteSwitcherGrouping.allCases.map(\.rawValue))",
+                    data: ["grouping": raw]
+                )
+            }
+            grouping = value
+        }
+
+        var currentStyle = CommandPaletteSwitcherSettings.defaultStyle
+        var currentGrouping = CommandPaletteSwitcherSettings.defaultGrouping
+        let answered = v2MainExec(timeout: 5) {
+            if let style {
+                UserDefaults.standard.set(style.rawValue, forKey: CommandPaletteSwitcherSettings.styleKey)
+            }
+            if let grouping {
+                UserDefaults.standard.set(grouping.rawValue, forKey: CommandPaletteSwitcherSettings.groupingKey)
+            }
+            currentStyle = CommandPaletteSwitcherSettings.style()
+            currentGrouping = CommandPaletteSwitcherSettings.grouping()
+        }
+        guard answered else {
+            return .err(code: "timeout", message: "main thread did not answer", data: nil)
+        }
+        return .ok([
+            "style": currentStyle.rawValue,
+            "grouping": currentGrouping.rawValue
         ])
     }
 

@@ -321,10 +321,31 @@ struct CommandPaletteDebugResultRow {
     let score: Int
 }
 
+struct CommandPaletteDebugSwitcherRow {
+    let id: String
+    let kind: String
+    let title: String
+    let commandId: String?
+    let paneCursor: Int?
+}
+
+struct CommandPaletteDebugSwitcherState {
+    let style: String
+    let grouping: String
+    let hostScope: String?
+    let selectedRowId: String?
+    let selectedCommandId: String?
+    let previewPanelId: UUID?
+    let rows: [CommandPaletteDebugSwitcherRow]
+}
+
 struct CommandPaletteDebugSnapshot {
     let query: String
     let mode: String
     let results: [CommandPaletteDebugResultRow]
+    /// Present only while the switcher draws one of the grouped styles; the
+    /// classic list and the command/peer scopes leave it nil.
+    var switcher: CommandPaletteDebugSwitcherState? = nil
     /// Whether the palette's search field holds SwiftUI focus. Every palette
     /// navigation key is an `onKeyPress` on that field, so a key sent while
     /// this is false reaches no handler at all — which is indistinguishable

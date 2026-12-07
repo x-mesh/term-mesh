@@ -290,6 +290,16 @@ struct ContentView: View {
     @State private var commandPaletteUsageHistoryByCommandId: [String: CommandPaletteUsageEntry] = [:]
     @StableAppStorage(CommandPaletteRenameSelectionSettings.selectAllOnFocusKey)
     private var commandPaletteRenameSelectAllOnFocus = CommandPaletteRenameSelectionSettings.defaultSelectAllOnFocus
+    @StableAppStorage(CommandPaletteSwitcherSettings.styleKey)
+    private var commandPaletteSwitcherStyleRaw = CommandPaletteSwitcherSettings.defaultStyle.rawValue
+    @StableAppStorage(CommandPaletteSwitcherSettings.groupingKey)
+    private var commandPaletteSwitcherGroupingRaw = CommandPaletteSwitcherSettings.defaultGrouping.rawValue
+    @State private var commandPaletteSwitcherSelectedRowId: String?
+    @State private var commandPaletteSwitcherPaneCursor: [UUID: Int] = [:]
+    @State private var commandPaletteSwitcherHostScope: String?
+    @State private var commandPaletteSwitcherExpanded: [UUID: Bool] = [:]
+    @State private var commandPaletteSwitcherCollapsedHosts: Set<String> = []
+    @State private var commandPalettePreviewFits = true
     @FocusState private var isCommandPaletteSearchFocused: Bool
     @FocusState private var isCommandPaletteRenameFocused: Bool
     @State private var commandPaletteNavigationIgnoredEmptyCount: Int = 0
@@ -2345,6 +2355,23 @@ struct ContentView: View {
             openCommandPaletteRenameTabInput()
         })
 
+        view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPaletteSwitcherKey)) { notification in
+            guard isCommandPalettePresented else { return }
+            guard let request = notification.userInfo?["request"] as? CommandPaletteSwitcherKeyRequest else { return }
+            guard Self.shouldHandleCommandPaletteRequest(
+                observedWindow: observedWindow,
+                requestedWindow: notification.object as? NSWindow,
+                keyWindow: NSApp.keyWindow,
+                mainWindow: NSApp.mainWindow
+            ) else { return }
+            let result: BackportKeyPressResult
+            switch request.key {
+            case .left: result = handleCommandPaletteSwitcherHorizontalKey(forward: false)
+            case .right: result = handleCommandPaletteSwitcherHorizontalKey(forward: true)
+            case .deleteBackward: result = handleCommandPaletteSwitcherDeleteKey()
+            }
+            request.handled = result == .handled
+        })
         view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPaletteMoveSelection)) { notification in
             guard isCommandPalettePresented else { return }
             guard case .commands = commandPaletteMode else { return }
@@ -2757,7 +2784,8 @@ struct ContentView: View {
     private var commandPaletteOverlay: some View {
         GeometryReader { proxy in
             let maxAllowedWidth = max(340, proxy.size.width - 260)
-            let targetWidth = min(560, maxAllowedWidth)
+            let previewFits = maxAllowedWidth >= CommandPaletteSwitcherMetrics.previewWidth
+            let targetWidth = min(commandPalettePreferredWidth, maxAllowedWidth)
 
             ZStack(alignment: .top) {
                 Color.clear
@@ -2779,17 +2807,20 @@ struct ContentView: View {
                 }
                 .frame(width: targetWidth)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color(nsColor: .windowBackgroundColor).opacity(0.98))
                 )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.24), radius: 10, x: 0, y: 5)
+                .shadow(color: Color.black.opacity(0.28), radius: 18, x: 0, y: 8)
                 .padding(.top, 40)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { commandPalettePreviewFits = previewFits }
+            .onChange(of: previewFits) { fits in commandPalettePreviewFits = fits }
         }
         .onExitCommand {
             dismissCommandPalette()
@@ -2798,7 +2829,11 @@ struct ContentView: View {
     }
 
     private var commandPaletteCommandListView: some View {
-        let visibleResults = Array(commandPaletteResults)
+        let entries = isCommandPalettePresented ? commandPaletteEntries : []
+        let visibleResults = commandPaletteSearchResults(entries: entries)
+        let switcherState = commandPaletteUsesSwitcherView
+            ? commandPaletteSwitcherViewState(entries: entries, results: visibleResults)
+            : nil
         let selectedIndex = commandPaletteSelectedIndex(resultCount: visibleResults.count)
         let commandPaletteListMaxHeight: CGFloat = 450
         let commandPaletteRowHeight: CGFloat = 24
@@ -2809,9 +2844,20 @@ struct ContentView: View {
         let commandPaletteListHeight = min(commandPaletteListMaxHeight, commandPaletteListContentHeight)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if let switcherState,
+                   switcherState.style != .hostScopes,
+                   let scope = commandPaletteSwitcherHostScope,
+                   let host = switcherState.allHosts.first(where: { $0.key == scope }) {
+                    CommandPaletteScopeChip(host: host) {
+                        setCommandPaletteSwitcherHostScope(nil)
+                    }
+                }
                 TextField(commandPaletteSearchPlaceholder, text: $commandPaletteQuery)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.system(size: 15, weight: .regular))
                     .tint(.white)
                     .focused($isCommandPaletteSearchFocused)
                     .onSubmit {
@@ -2837,13 +2883,39 @@ struct ContentView: View {
                     .backport.onKeyPress("k") { modifiers in
                         handleCommandPaletteControlNavigationKey(modifiers: modifiers, delta: -1)
                     }
+                    .backport.onKeyPress(.tab) { modifiers in
+                        handleCommandPaletteSwitcherTabKey(backward: modifiers.contains(.shift))
+                    }
+                    .backport.onKeyPress(KeyEquivalent("\u{19}")) { _ in
+                        handleCommandPaletteSwitcherTabKey(backward: true)
+                    }
 
+                if let switcherState, switcherState.allHosts.count > 1, switcherState.style != .hostScopes {
+                    CommandPaletteGroupingToggle(grouping: commandPaletteSwitcherGrouping) { grouping in
+                        setCommandPaletteSwitcherGrouping(grouping)
+                    }
+                }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+
+            if let switcherState, switcherState.style == .hostScopes {
+                Divider()
+                CommandPaletteHostScopeBar(
+                    hosts: switcherState.allHosts,
+                    paneCounts: switcherState.paneCountsByHost,
+                    totalPanes: switcherState.paneCountsByHost.values.reduce(0, +),
+                    scope: commandPaletteSwitcherHostScope
+                ) { scope in
+                    setCommandPaletteSwitcherHostScope(scope)
+                }
+            }
 
             Divider()
 
+            if let switcherState {
+                commandPaletteSwitcherList(switcherState)
+            } else {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if visibleResults.isEmpty {
@@ -2958,8 +3030,16 @@ struct ContentView: View {
             .onChange(of: commandPaletteSelectedResultIndex) { _ in
                 updateCommandPaletteScrollTarget(resultCount: visibleResults.count, animated: true)
             }
+            }
 
-            // Keep Esc-to-close behavior without showing footer controls.
+            Divider()
+
+            CommandPaletteFooter(
+                hints: commandPaletteFooterHints(switcherState: switcherState),
+                trailing: commandPaletteFooterCount(switcherState: switcherState, resultCount: visibleResults.count)
+            )
+
+            // Keep Esc-to-close behavior without showing a close button.
             Button(action: { dismissCommandPalette() }) {
                 EmptyView()
             }
@@ -2976,6 +3056,7 @@ struct ContentView: View {
         }
         .onChange(of: commandPaletteQuery) { _ in
             commandPaletteSelectedResultIndex = 0
+            resetCommandPaletteSwitcherNavigation()
             commandPaletteHoveredResultIndex = nil
             commandPaletteScrollTargetIndex = nil
             commandPaletteScrollTargetAnchor = nil
@@ -3110,7 +3191,13 @@ struct ContentView: View {
         case .commands:
             return "Type a command"
         case .switcher:
-            return "Search workspaces and tabs"
+            if commandPaletteUsesSwitcherView,
+               let scope = commandPaletteSwitcherHostScope {
+                return scope == CommandPaletteSwitcherHost.localKey ? "Search This Mac" : "Search this host"
+            }
+            return commandPaletteUsesSwitcherView
+                ? "Search workspaces, panes, hosts, folders, branches"
+                : "Search workspaces and tabs"
         case .peers:
             return "Search peer workspaces"
         }
@@ -3153,7 +3240,11 @@ struct ContentView: View {
 
     private var commandPaletteResults: [CommandPaletteSearchResult] {
         guard isCommandPalettePresented else { return [] }
-        let entries = commandPaletteEntries
+        return commandPaletteSearchResults(entries: commandPaletteEntries)
+    }
+
+    private func commandPaletteSearchResults(entries: [CommandPaletteCommand]) -> [CommandPaletteSearchResult] {
+        guard isCommandPalettePresented else { return [] }
         let query = commandPaletteQueryForMatching
         let queryIsEmpty = query.isEmpty
 
@@ -3517,6 +3608,456 @@ struct ContentView: View {
         }
 
         return entries
+    }
+
+    private var commandPaletteSwitcherConfiguredStyle: CommandPaletteSwitcherStyle {
+        CommandPaletteSwitcherStyle(rawValue: commandPaletteSwitcherStyleRaw) ?? CommandPaletteSwitcherSettings.defaultStyle
+    }
+
+    private var commandPaletteSwitcherStyle: CommandPaletteSwitcherStyle {
+        let style = commandPaletteSwitcherConfiguredStyle
+        return style == .preview && !commandPalettePreviewFits ? .tree : style
+    }
+
+    private var commandPaletteSwitcherGrouping: CommandPaletteSwitcherGrouping {
+        CommandPaletteSwitcherGrouping(rawValue: commandPaletteSwitcherGroupingRaw) ?? CommandPaletteSwitcherSettings.defaultGrouping
+    }
+
+    private var commandPaletteUsesSwitcherView: Bool {
+        guard isCommandPalettePresented, case .commands = commandPaletteMode else { return false }
+        return commandPaletteListScope == .switcher && commandPaletteSwitcherStyle != .classic
+    }
+
+    private var commandPalettePreferredWidth: CGFloat {
+        guard commandPaletteUsesSwitcherView else { return 560 }
+        return commandPaletteSwitcherStyle == .preview
+            ? CommandPaletteSwitcherMetrics.previewWidth
+            : CommandPaletteSwitcherMetrics.standardWidth
+    }
+
+    private func commandPaletteSwitcherViewState(
+        entries: [CommandPaletteCommand]? = nil,
+        results: [CommandPaletteSearchResult]? = nil
+    ) -> CommandPaletteSwitcherViewState {
+        let entries = entries ?? commandPaletteEntries
+        let results = results ?? commandPaletteSearchResults(entries: entries)
+        let query = commandPaletteQueryForMatching
+        let style = commandPaletteSwitcherStyle
+        let workspaceInputs = commandPaletteSwitcherWorkspaceInputs()
+        let groups = CommandPaletteSwitcherModel.groups(
+            workspaces: workspaceInputs,
+            rankedCommandIds: results.map(\.command.id),
+            queryIsEmpty: query.isEmpty,
+            homeDirectory: NSHomeDirectory()
+        )
+        let hosts = CommandPaletteSwitcherModel.hosts(in: workspaceInputs)
+        let scope = commandPaletteSwitcherHostScope
+        let byHost = commandPaletteSwitcherGrouping == .host && scope == nil && hosts.count > 1 && style != .hostScopes
+        let hostsMatchingQuery = byHost ? CommandPaletteSwitcherModel.hostsMatching(query: query, hosts: hosts) : []
+        let options = CommandPaletteSwitcherRowOptions(
+            style: style,
+            grouping: byHost ? .host : .workspace,
+            hostScope: scope,
+            queryIsEmpty: query.isEmpty,
+            expandedWorkspaces: commandPaletteSwitcherExpanded,
+            collapsedHosts: commandPaletteSwitcherCollapsedHosts,
+            hostsMatchingQuery: hostsMatchingQuery
+        )
+        let rows = CommandPaletteSwitcherModel.rows(groups: groups, hosts: hosts, options: options)
+        let selectedRowId: String? = {
+            if let current = commandPaletteSwitcherSelectedRowId,
+               rows.contains(where: { $0.id == current && $0.isSelectable }) {
+                return current
+            }
+            return CommandPaletteSwitcherModel.initialSelection(
+                rows: rows,
+                groups: groups,
+                topCommandId: query.isEmpty ? nil : results.first?.command.id,
+                hostsMatchingQuery: hostsMatchingQuery
+            )
+        }()
+        var paneCounts: [String: Int] = [:]
+        for workspace in workspaceInputs {
+            paneCounts[CommandPaletteSwitcherModel.workspaceHost(of: workspace).key, default: 0] += workspace.panes.count
+        }
+        var commandsById: [String: CommandPaletteCommand] = [:]
+        for entry in entries {
+            commandsById[entry.id] = entry
+        }
+        return CommandPaletteSwitcherViewState(
+            style: style,
+            query: query,
+            groups: groups,
+            allHosts: hosts,
+            rows: rows,
+            showsWorkspaceHost: !byHost && scope == nil && hosts.count > 1,
+            selectedRowId: selectedRowId,
+            paneCursors: commandPaletteSwitcherPaneCursorsResolved(groups: groups),
+            paneCountsByHost: paneCounts,
+            commandsById: commandsById,
+            results: results
+        )
+    }
+
+    private func commandPaletteSwitcherPaneCursorsResolved(groups: [CommandPaletteSwitcherGroup]) -> [UUID: Int] {
+        var cursors: [UUID: Int] = [:]
+        for group in groups {
+            cursors[group.id] = commandPaletteSwitcherPaneCursor[group.id] ?? CommandPaletteSwitcherModel.defaultPaneCursor(for: group)
+        }
+        return cursors
+    }
+
+    private func commandPaletteSwitcherCommandId(
+        for row: CommandPaletteSwitcherRow,
+        in state: CommandPaletteSwitcherViewState
+    ) -> String? {
+        switch row.kind {
+        case .host, .groupHeader:
+            return nil
+        case let .workspace(groupIndex):
+            let group = state.groups[groupIndex]
+            if state.style == .layoutMap,
+               let cursor = state.paneCursors[group.id],
+               group.panes.indices.contains(cursor) {
+                return group.panes[cursor].commandId
+            }
+            return group.commandId
+        case let .wholeWorkspace(groupIndex):
+            return state.groups[groupIndex].commandId
+        case let .pane(groupIndex, paneIndex):
+            return state.groups[groupIndex].panes[paneIndex].commandId
+        }
+    }
+
+    private func commandPaletteSwitcherWorkspaceInputs() -> [CommandPaletteSwitcherWorkspaceInput] {
+        var inputs: [CommandPaletteSwitcherWorkspaceInput] = []
+        for context in commandPaletteSwitcherWindowContexts() {
+            var workspaces = context.tabManager.tabs
+            let selectedWorkspaceId = context.selectedWorkspaceId ?? context.tabManager.selectedTabId
+            if let selectedWorkspaceId,
+               let selectedIndex = workspaces.firstIndex(where: { $0.id == selectedWorkspaceId }) {
+                workspaces.insert(workspaces.remove(at: selectedIndex), at: 0)
+            }
+            for workspace in workspaces {
+                let workspaceKey = workspace.id.uuidString.lowercased()
+                let mirrorHost = workspace.peerMirror.map { Self.commandPaletteSwitcherHost(for: $0.lease.key) }
+                let panes = workspace.sidebarOrderedPanelIds().compactMap { panelId -> CommandPaletteSwitcherPaneInput? in
+                    guard let panel = workspace.panels[panelId] else { return nil }
+                    let host = (panel as? TerminalPanel)?.remoteHostKey.map(Self.commandPaletteSwitcherHost(for:))
+                        ?? mirrorHost
+                        ?? .local
+                    let metadata = commandPalettePanelSearchMetadata(in: workspace, panelId: panelId)
+                    return CommandPaletteSwitcherPaneInput(
+                        panelId: panelId,
+                        commandId: "switcher.surface.\(workspaceKey).\(panelId.uuidString.lowercased())",
+                        title: panelDisplayName(workspace: workspace, panelId: panelId, fallback: panel.displayTitle),
+                        directory: metadata.directories.first,
+                        branch: metadata.branches.first,
+                        ports: metadata.ports,
+                        host: host,
+                        isBrowser: panel.panelType == .browser
+                    )
+                }
+                inputs.append(
+                    CommandPaletteSwitcherWorkspaceInput(
+                        workspaceId: workspace.id,
+                        commandId: "switcher.workspace.\(workspaceKey)",
+                        name: workspaceDisplayName(workspace),
+                        isCurrent: context.windowId == windowId && workspace.id == selectedWorkspaceId,
+                        windowLabel: context.windowLabel,
+                        mirrorHost: mirrorHost,
+                        panes: panes,
+                        layout: Self.commandPaletteSwitcherLayoutNode(workspace.bonsplitController.treeSnapshot(), in: workspace),
+                        focusedPanelId: workspace.focusedPanelId
+                    )
+                )
+            }
+        }
+        return inputs
+    }
+
+    private static func commandPaletteSwitcherHost(for key: PeerPaneHostKey) -> CommandPaletteSwitcherHost {
+        CommandPaletteSwitcherHost(key: key.description, label: PeerHostProfileStore.shared.displayLabel(for: key))
+    }
+
+    private static func commandPaletteSwitcherLayoutNode(
+        _ node: ExternalTreeNode,
+        in workspace: Workspace
+    ) -> CommandPaletteSwitcherLayoutNode {
+        switch node {
+        case let .pane(pane):
+            let panelId: (String) -> UUID? = { tabId in
+                UUID(uuidString: tabId).flatMap { workspace.panelIdFromSurfaceId(TabID(uuid: $0)) }
+            }
+            return .pane(
+                panelIds: pane.tabs.compactMap { panelId($0.id) },
+                selectedPanelId: pane.selectedTabId.flatMap(panelId)
+            )
+        case let .split(split):
+            return .split(
+                sideBySide: split.orientation == SplitOrientation.horizontal.rawValue,
+                position: split.dividerPosition,
+                first: commandPaletteSwitcherLayoutNode(split.first, in: workspace),
+                second: commandPaletteSwitcherLayoutNode(split.second, in: workspace)
+            )
+        }
+    }
+
+    private func commandPaletteSwitcherList(_ state: CommandPaletteSwitcherViewState) -> some View {
+        let contentHeight = state.rows.reduce(CommandPaletteSwitcherMetrics.listVerticalPadding * 2) {
+            $0 + CommandPaletteSwitcherMetrics.height(of: $1, style: state.style)
+        }
+        let emptyHeight: CGFloat = 44
+        let previewMinHeight: CGFloat = 340
+        let listHeight: CGFloat = {
+            let base = state.rows.isEmpty ? emptyHeight : min(CommandPaletteSwitcherMetrics.listMaxHeight, contentHeight)
+            return state.style == .preview ? max(base, previewMinHeight) : base
+        }()
+        let list = ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if state.rows.isEmpty {
+                        Text(commandPaletteSwitcherEmptyText(state))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    } else {
+                        ForEach(state.rows) { row in
+                            CommandPaletteSwitcherRowView(
+                                row: row,
+                                groups: state.groups,
+                                hosts: state.allHosts,
+                                style: state.style,
+                                isSelected: row.id == state.selectedRowId,
+                                query: state.query,
+                                showsWorkspaceHost: state.showsWorkspaceHost,
+                                paneCursor: row.group.flatMap { state.paneCursors[state.groups[$0].id] } ?? -1
+                            )
+                            .id(row.id)
+                            .onTapGesture {
+                                guard row.isSelectable else { return }
+                                commandPaletteSwitcherSelectedRowId = row.id
+                                activateCommandPaletteSwitcherRow(row, in: state)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, CommandPaletteSwitcherMetrics.listVerticalPadding)
+            }
+            .frame(height: listHeight)
+            .onChange(of: state.selectedRowId) { selected in
+                guard let selected else { return }
+                withAnimation(.easeOut(duration: 0.1)) {
+                    proxy.scrollTo(selected)
+                }
+            }
+        }
+        return Group {
+            if state.style == .preview {
+                HStack(spacing: 0) {
+                    list.frame(width: CommandPaletteSwitcherMetrics.previewListWidth)
+                    Divider()
+                    CommandPaletteSwitcherPreviewPane(
+                        row: state.selectedRow,
+                        groups: state.groups,
+                        query: state.query,
+                        onSelectPane: { pane in
+                            guard let command = state.commandsById[pane.commandId] else {
+                                NSSound.beep()
+                                return
+                            }
+                            runCommandPaletteCommand(command)
+                        }
+                    )
+                }
+                .frame(height: max(listHeight, CommandPaletteSwitcherMetrics.previewMinHeight))
+            } else {
+                list
+            }
+        }
+    }
+
+    private func commandPaletteSwitcherEmptyText(_ state: CommandPaletteSwitcherViewState) -> String {
+        if let scope = commandPaletteSwitcherHostScope,
+           let host = state.allHosts.first(where: { $0.key == scope }) {
+            return "Nothing on \(host.label) matches your search."
+        }
+        return "No workspace or pane matches your search."
+    }
+
+    private func commandPaletteFooterHints(switcherState: CommandPaletteSwitcherViewState?) -> [CommandPaletteFooterHint] {
+        guard let switcherState else {
+            let runLabel = commandPaletteListScope == .commands ? "Run" : "Open"
+            return [
+                CommandPaletteFooterHint(keys: ["↑", "↓"], label: "Move"),
+                CommandPaletteFooterHint(keys: ["↵"], label: runLabel),
+                CommandPaletteFooterHint(keys: ["esc"], label: "Close")
+            ]
+        }
+        var hints: [CommandPaletteFooterHint]
+        switch switcherState.style {
+        case .layoutMap:
+            hints = [
+                CommandPaletteFooterHint(keys: ["↑", "↓"], label: "Workspace"),
+                CommandPaletteFooterHint(keys: ["←", "→"], label: "Pane"),
+                CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
+            ]
+        case .hostScopes:
+            hints = [
+                CommandPaletteFooterHint(keys: ["↑", "↓"], label: "Move"),
+                CommandPaletteFooterHint(keys: ["←", "→"], label: "Fold"),
+                CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
+            ]
+        case .tree, .preview, .classic:
+            hints = [
+                CommandPaletteFooterHint(keys: ["↑", "↓"], label: "Move"),
+                CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
+            ]
+        }
+        if commandPaletteSwitcherHostScope != nil, switcherState.style != .hostScopes {
+            hints.append(CommandPaletteFooterHint(keys: ["⌫"], label: "All hosts"))
+        }
+        return hints
+    }
+
+    private func commandPaletteFooterCount(switcherState: CommandPaletteSwitcherViewState?, resultCount: Int) -> String {
+        guard let switcherState else {
+            return "\(resultCount) \(resultCount == 1 ? "result" : "results")"
+        }
+        let shownGroups = Set(switcherState.rows.compactMap(\.group)).map { switcherState.groups[$0] }
+        let workspaces = shownGroups.count
+        let panes = shownGroups.reduce(0) { total, group in
+            let showsAll = switcherState.query.isEmpty || group.workspaceMatches
+            return total + (showsAll ? group.panes.count : group.matchedPanes.count)
+        }
+        return "\(workspaces) \(workspaces == 1 ? "workspace" : "workspaces") · \(panes) \(panes == 1 ? "pane" : "panes")"
+    }
+
+    private func resetCommandPaletteSwitcherNavigation() {
+        commandPaletteSwitcherSelectedRowId = nil
+        commandPaletteSwitcherPaneCursor = [:]
+        commandPaletteSwitcherExpanded = [:]
+        commandPaletteSwitcherCollapsedHosts = []
+    }
+
+    private func setCommandPaletteSwitcherHostScope(_ scope: String?) {
+        commandPaletteSwitcherHostScope = scope
+        resetCommandPaletteSwitcherNavigation()
+        resetCommandPaletteSearchFocus()
+        syncCommandPaletteDebugStateForObservedWindow()
+    }
+
+    private func setCommandPaletteSwitcherGrouping(_ grouping: CommandPaletteSwitcherGrouping) {
+        commandPaletteSwitcherGroupingRaw = grouping.rawValue
+        commandPaletteSwitcherSelectedRowId = nil
+        resetCommandPaletteSearchFocus()
+        syncCommandPaletteDebugStateForObservedWindow()
+    }
+
+    private func activateCommandPaletteSwitcherRow(
+        _ row: CommandPaletteSwitcherRow,
+        in state: CommandPaletteSwitcherViewState
+    ) {
+        if case let .host(host) = row.kind {
+            if !commandPaletteQuery.isEmpty {
+                commandPaletteQuery = ""
+            }
+            setCommandPaletteSwitcherHostScope(host.key)
+            return
+        }
+        guard let commandId = commandPaletteSwitcherCommandId(for: row, in: state),
+              let command = state.commandsById[commandId] else {
+            NSSound.beep()
+            return
+        }
+        runCommandPaletteCommand(command)
+    }
+
+    private func moveCommandPaletteSwitcherSelection(by delta: Int) {
+        let state = commandPaletteSwitcherViewState()
+        guard let next = CommandPaletteSwitcherModel.move(
+            selection: state.selectedRowId,
+            by: delta,
+            in: state.rows,
+            wraps: false
+        ) else {
+            commandPaletteNavigationIgnoredEmptyCount += 1
+            syncCommandPaletteDebugStateForObservedWindow()
+            NSSound.beep()
+            return
+        }
+        commandPaletteSwitcherSelectedRowId = next
+        syncCommandPaletteDebugStateForObservedWindow()
+    }
+
+    private var commandPaletteSearchHasMarkedText: Bool {
+        ((observedWindow ?? NSApp.keyWindow)?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+
+    private var commandPaletteSearchCaretAtEnd: Bool {
+        guard let editor = (observedWindow ?? NSApp.keyWindow)?.firstResponder as? NSTextView else { return true }
+        guard !editor.hasMarkedText() else { return false }
+        let range = editor.selectedRange()
+        return range.length == 0 && range.location == (editor.string as NSString).length
+    }
+
+    private func handleCommandPaletteSwitcherHorizontalKey(forward: Bool) -> BackportKeyPressResult {
+        guard commandPaletteUsesSwitcherView else { return .ignored }
+        let style = commandPaletteSwitcherStyle
+        guard style == .layoutMap || style == .hostScopes else { return .ignored }
+        guard commandPaletteSearchCaretAtEnd else { return .ignored }
+        let state = commandPaletteSwitcherViewState()
+        guard let row = state.selectedRow else { return .ignored }
+
+        switch (style, row.kind) {
+        case let (.layoutMap, .workspace(groupIndex)):
+            let group = state.groups[groupIndex]
+            guard group.panes.count > 1 else { return .handled }
+            let cursor = state.paneCursors[group.id] ?? -1
+            commandPaletteSwitcherPaneCursor[group.id] = CommandPaletteSwitcherModel.cyclePaneCursor(
+                cursor,
+                paneCount: group.panes.count,
+                forward: forward
+            )
+        case let (.hostScopes, .host(host)):
+            guard commandPaletteQuery.isEmpty else { return .handled }
+            if forward {
+                commandPaletteSwitcherCollapsedHosts.remove(host.key)
+            } else {
+                commandPaletteSwitcherCollapsedHosts.insert(host.key)
+            }
+        case let (.hostScopes, .workspace(groupIndex)):
+            commandPaletteSwitcherExpanded[state.groups[groupIndex].id] = forward
+        case let (.hostScopes, .pane(groupIndex, _)):
+            guard !forward else { return .handled }
+            let group = state.groups[groupIndex]
+            commandPaletteSwitcherExpanded[group.id] = false
+            commandPaletteSwitcherSelectedRowId = "ws:\(group.id.uuidString)"
+        default:
+            return .ignored
+        }
+        syncCommandPaletteDebugStateForObservedWindow()
+        return .handled
+    }
+
+    private func handleCommandPaletteSwitcherTabKey(backward: Bool) -> BackportKeyPressResult {
+        guard commandPaletteUsesSwitcherView, commandPaletteSwitcherStyle == .hostScopes else { return .ignored }
+        let hosts = commandPaletteSwitcherViewState().allHosts
+        let scopes: [String?] = [nil] + hosts.map(\.key)
+        let current = scopes.firstIndex(of: commandPaletteSwitcherHostScope) ?? 0
+        let next = (current + (backward ? scopes.count - 1 : 1)) % scopes.count
+        setCommandPaletteSwitcherHostScope(scopes[next])
+        return .handled
+    }
+
+    private func handleCommandPaletteSwitcherDeleteKey() -> BackportKeyPressResult {
+        guard commandPaletteUsesSwitcherView,
+              !commandPaletteSearchHasMarkedText,
+              commandPaletteQuery.isEmpty,
+              commandPaletteSwitcherHostScope != nil else { return .ignored }
+        setCommandPaletteSwitcherHostScope(nil)
+        return .handled
     }
 
     private func commandPaletteSwitcherWindowContexts() -> [CommandPaletteSwitcherWindowContext] {
@@ -4938,6 +5479,10 @@ struct ContentView: View {
     }
 
     private func moveCommandPaletteSelection(by delta: Int) {
+        if commandPaletteUsesSwitcherView {
+            moveCommandPaletteSwitcherSelection(by: delta)
+            return
+        }
         let count = commandPaletteResults.count
         guard count > 0 else {
             // Record the drop: from the outside this is identical to a key
@@ -5011,6 +5556,15 @@ struct ContentView: View {
     }
 
     private func runSelectedCommandPaletteResult(visibleResults: [CommandPaletteSearchResult]? = nil) {
+        if commandPaletteUsesSwitcherView {
+            let state = commandPaletteSwitcherViewState(results: visibleResults)
+            guard let row = state.selectedRow else {
+                NSSound.beep()
+                return
+            }
+            activateCommandPaletteSwitcherRow(row, in: state)
+            return
+        }
         let visibleResults = visibleResults ?? Array(commandPaletteResults)
         guard !visibleResults.isEmpty else {
             NSSound.beep()
@@ -5089,12 +5643,67 @@ struct ContentView: View {
         // command registry, fuzzy-scores it and sorts, with no cache, and this
         // runs on the palette-open path whose latency the focus work exists to
         // cut.
-        let results = isCommandPalettePresented ? commandPaletteResults : []
-        let selectedIndex = isCommandPalettePresented ? commandPaletteSelectedIndex(resultCount: results.count) : 0
+        let entries = isCommandPalettePresented ? commandPaletteEntries : []
+        let results = commandPaletteSearchResults(entries: entries)
+        let switcherState = commandPaletteUsesSwitcherView
+            ? commandPaletteSwitcherViewState(entries: entries, results: results)
+            : nil
+        let selectedIndex: Int
+        if let switcherState {
+            let commandId = switcherState.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: switcherState) }
+            selectedIndex = results.firstIndex { $0.command.id == commandId } ?? 0
+        } else {
+            selectedIndex = isCommandPalettePresented ? commandPaletteSelectedIndex(resultCount: results.count) : 0
+        }
         AppDelegate.shared?.setCommandPaletteSelectionIndex(selectedIndex, for: window)
-        AppDelegate.shared?.setCommandPaletteSnapshot(
-            commandPaletteDebugSnapshot(results: results),
-            for: window
+        var snapshot = commandPaletteDebugSnapshot(results: results)
+        snapshot.switcher = switcherState.map(commandPaletteSwitcherDebugState)
+        AppDelegate.shared?.setCommandPaletteSnapshot(snapshot, for: window)
+    }
+
+    private func commandPaletteSwitcherDebugState(_ state: CommandPaletteSwitcherViewState) -> CommandPaletteDebugSwitcherState {
+        let rows = state.rows.map { row -> CommandPaletteDebugSwitcherRow in
+            let kind: String
+            let title: String
+            var paneCursor: Int?
+            switch row.kind {
+            case let .host(host):
+                kind = "host"
+                title = host.label
+            case let .groupHeader(group):
+                kind = "group_header"
+                title = state.groups[group].name
+            case let .workspace(group):
+                kind = "workspace"
+                title = state.groups[group].name
+                if state.style == .layoutMap {
+                    paneCursor = state.paneCursors[state.groups[group].id]
+                }
+            case let .wholeWorkspace(group):
+                kind = "whole_workspace"
+                title = state.groups[group].name
+            case let .pane(group, pane):
+                kind = "pane"
+                title = state.groups[group].panes[pane].label
+            }
+            return CommandPaletteDebugSwitcherRow(
+                id: row.id,
+                kind: kind,
+                title: title,
+                commandId: commandPaletteSwitcherCommandId(for: row, in: state),
+                paneCursor: paneCursor
+            )
+        }
+        return CommandPaletteDebugSwitcherState(
+            style: state.style.rawValue,
+            grouping: commandPaletteSwitcherGrouping.rawValue,
+            hostScope: commandPaletteSwitcherHostScope,
+            selectedRowId: state.selectedRowId,
+            selectedCommandId: state.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: state) },
+            previewPanelId: state.style == .preview
+                ? state.selectedRow.flatMap { CommandPaletteSwitcherModel.previewPaneId(for: $0.kind, in: state.groups) }
+                : nil,
+            rows: rows
         )
     }
 
@@ -5182,6 +5791,9 @@ struct ContentView: View {
         commandPaletteQuery = ""
         commandPaletteRenameDraft = ""
         commandPaletteSelectedResultIndex = 0
+        resetCommandPaletteSwitcherNavigation()
+        commandPaletteSwitcherHostScope = nil
+        CommandPaletteTerminalPreviewLoader.shared.reset()
         commandPaletteHoveredResultIndex = nil
         commandPaletteScrollTargetIndex = nil
         commandPaletteScrollTargetAnchor = nil
@@ -5603,5 +6215,24 @@ private extension NSColor {
         let color = usingColorSpace(.sRGB) ?? self
         let luminance = 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent
         return luminance > 0.5
+    }
+}
+
+
+private struct CommandPaletteSwitcherViewState {
+    let style: CommandPaletteSwitcherStyle
+    let query: String
+    let groups: [CommandPaletteSwitcherGroup]
+    let allHosts: [CommandPaletteSwitcherHost]
+    let rows: [CommandPaletteSwitcherRow]
+    let showsWorkspaceHost: Bool
+    let selectedRowId: String?
+    let paneCursors: [UUID: Int]
+    let paneCountsByHost: [String: Int]
+    let commandsById: [String: CommandPaletteCommand]
+    let results: [CommandPaletteSearchResult]
+
+    var selectedRow: CommandPaletteSwitcherRow? {
+        rows.first { $0.id == selectedRowId }
     }
 }

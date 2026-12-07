@@ -7682,6 +7682,106 @@
           }
         }
       }
+    },
+    "Switcher Style": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스위처 스타일"
+          }
+        }
+      }
+    },
+    "Layout map": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "레이아웃 맵"
+          }
+        }
+      }
+    },
+    "Tree": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "트리"
+          }
+        }
+      }
+    },
+    "Host scopes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트별 보기"
+          }
+        }
+      }
+    },
+    "Classic list": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본 목록"
+          }
+        }
+      }
+    },
+    "One card per workspace with a map of its split panes. ←→ picks a pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스마다 카드 하나에 분할 pane 지도를 보여 줍니다. ←→로 pane을 고릅니다."
+          }
+        }
+      }
+    },
+    "Workspaces with their panes nested underneath.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스 아래에 pane을 들여 써서 보여 줍니다."
+          }
+        }
+      }
+    },
+    "A list on the left and the selected pane's folder, branch and layout on the right.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "왼쪽에 목록, 오른쪽에 고른 pane의 폴더·브랜치·배치를 보여 줍니다."
+          }
+        }
+      }
+    },
+    "Host tabs above a foldable workspace list. Tab switches the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "접을 수 있는 워크스페이스 목록 위에 호스트 탭을 둡니다. Tab으로 호스트를 바꿉니다."
+          }
+        }
+      }
+    },
+    "The flat list of workspaces and tabs.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스와 탭을 한 줄 목록으로 보여 줍니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

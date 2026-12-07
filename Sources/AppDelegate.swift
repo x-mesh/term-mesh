@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import Bonsplit
 import CoreServices
@@ -3259,6 +3260,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 userInfo: ["delta": delta]
             )
             return true
+        }
+
+        let switcherKey: CommandPaletteSwitcherKeyRequest.Key? = {
+            guard normalizedFlags.isEmpty else { return nil }
+            switch Int(event.keyCode) {
+            case kVK_LeftArrow: return .left
+            case kVK_RightArrow: return .right
+            case kVK_Delete: return .deleteBackward
+            default: return nil
+            }
+        }()
+        if let switcherKey, let paletteWindow = activeCommandPaletteWindow() {
+            let request = CommandPaletteSwitcherKeyRequest(key: switcherKey)
+            NotificationCenter.default.post(
+                name: .commandPaletteSwitcherKey,
+                object: paletteWindow,
+                userInfo: ["request": request]
+            )
+            if request.handled {
+                return true
+            }
         }
 
         let isCommandP = normalizedFlags == [.command] && (chars == "p" || event.keyCode == 35)

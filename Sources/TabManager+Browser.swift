@@ -1282,6 +1282,7 @@ extension Notification.Name {
     static let commandPalettePeersRequested = Notification.Name("term-mesh.commandPalettePeersRequested")
     static let commandPaletteRenameTabRequested = Notification.Name("term-mesh.commandPaletteRenameTabRequested")
     static let commandPaletteMoveSelection = Notification.Name("term-mesh.commandPaletteMoveSelection")
+    static let commandPaletteSwitcherKey = Notification.Name("term-mesh.commandPaletteSwitcherKey")
     static let commandPaletteRenameInputInteractionRequested = Notification.Name("term-mesh.commandPaletteRenameInputInteractionRequested")
     static let commandPaletteSetQueryRequested = Notification.Name("term-mesh.commandPaletteSetQueryRequested")
     static let commandPaletteRenameInputDeleteBackwardRequested = Notification.Name("term-mesh.commandPaletteRenameInputDeleteBackwardRequested")
