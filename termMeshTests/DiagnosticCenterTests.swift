@@ -334,6 +334,16 @@ final class DiagnosticCenterTests: XCTestCase {
         XCTAssertEqual(center.topologyRows.first { $0.id == surface?.parentID }?.parentID, "peer:peer-1")
     }
 
+    func test_aKeyListedTwiceByOneHostAttachesItsPanesOnce() {
+        var value = snapshot(relayPanes: [relayPane()])
+        value.peerHosts[0].endpointKeys = [Self.aliceKey, Self.aliceKey]
+        let center = DiagnosticCenter(snapshotProvider: { _ in value })
+
+        XCTAssertEqual(center.topologyRows.filter { $0.id == "relay-surface:surface-1" }.count, 1)
+        XCTAssertTrue(center.topologyRows.first { $0.id == "peer:peer-1" }?.detail
+            .contains("1 attached") == true)
+    }
+
     func test_hostWithoutEndpointKeysTakesNoPanes() {
         var value = snapshot(relayPanes: [relayPane()])
         value.peerHosts[0].endpointKeys = []

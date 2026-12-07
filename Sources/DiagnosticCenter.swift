@@ -352,11 +352,12 @@ final class DiagnosticCenter: ObservableObject {
         for host in snapshot.peerHosts {
             // Exact endpoint keys only: a host name alone cannot tell
             // `root@box` from `alice@box`, or one port or socket from another.
-            // A key two hosts share goes to the first, so a surface row
-            // never appears twice.
-            let hostKeys = host.endpointKeys.filter {
+            // A key two hosts share goes to the first, and a key one host
+            // lists from several sources counts once, so a surface row never
+            // appears twice.
+            let hostKeys = Set(host.endpointKeys.filter {
                 !$0.isEmpty && relayGroups[$0] != nil && !claimedRelayKeys.contains($0)
-            }
+            })
             claimedRelayKeys.formUnion(hostKeys)
             let attachedPanes = hostKeys.sorted().flatMap { relayGroups[$0] ?? [] }
             let hostResources = attachedPanes.compactMap(\.hostResources).first
