@@ -591,6 +591,11 @@ mod tests {
                     fast_all, ref_all,
                     "diverged after a read split in {stream:?}"
                 );
+                assert_eq!(
+                    format!("{fast:?}"),
+                    format!("{reference:?}"),
+                    "filter state diverged after a read split in {stream:?}"
+                );
                 rest = tail;
             }
         }
