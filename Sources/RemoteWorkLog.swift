@@ -268,7 +268,7 @@ enum RemoteWorkLog {
         if let size = try? handle.seekToEnd(), size > maxFileBytes {
             dropOldestHalf(handle, size: size)
         }
-        try? handle.seekToEnd()
+        _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
     }
 

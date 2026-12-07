@@ -751,7 +751,7 @@ final class Workspace: Identifiable {
     /// The restart button, unchanged; it stays specific to team agents.
     private func agentRestartActions(
         panelId: UUID,
-        panel: Panel
+        panel: any Panel
     ) -> [BonsplitController.PaneHeaderAction] {
         guard let agent = TeamOrchestrator.shared.agentIdentity(forPanelId: panelId),
               let presentation = Self.agentRestartPresentation(
@@ -812,7 +812,7 @@ final class Workspace: Identifiable {
     /// the action, not here, so a pane that is never clicked never pays for it.
     private func mobileExposureAction(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         tabId: TabID
     ) -> BonsplitController.PaneHeaderAction? {
         guard panel.panelType != .browser else { return nil }
@@ -870,7 +870,7 @@ final class Workspace: Identifiable {
 
     private func toggleMobileExposure(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         tabId: TabID,
         title: String,
         shouldExpose: Bool
@@ -920,7 +920,7 @@ final class Workspace: Identifiable {
     /// What the app knows about this pane, for the daemon's `EnableSpec`.
     private func mobilePaneIdentity(
         panelId: UUID,
-        panel: Panel,
+        panel: any Panel,
         title: String
     ) -> RemoteExposureStore.PaneIdentity {
         var identity = RemoteExposureStore.PaneIdentity(
@@ -3997,7 +3997,7 @@ final class Workspace: Identifiable {
         session.relaySession.onError = { error in
             showBanner("\(hostLabel): \(String(describing: error))")
         }
-        session.relaySession.onReconnecting = { [weak panel] attempt in
+        session.relaySession.onReconnecting = { [weak self, weak panel] attempt in
             panel?.hostedView.showPeerDisconnectBanner(
                 reason: "Remote pane disconnected — reconnecting to \(hostLabel) (try \(attempt))…",
                 onReconnect: nil,
@@ -4006,7 +4006,7 @@ final class Workspace: Identifiable {
                 }
             )
         }
-        session.relaySession.onAwaitingTransportReplacement = { [weak panel, weak session] in
+        session.relaySession.onAwaitingTransportReplacement = { [weak self, weak panel, weak session] in
             panel?.hostedView.showPeerDisconnectBanner(
                 reason: "Remote pane paused — waiting for \(hostLabel) to reconnect",
                 onReconnect: { [weak session] in

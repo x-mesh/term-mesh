@@ -752,7 +752,7 @@ final class WorktreeTableDataSource: NSObject, NSTableViewDataSource, NSTableVie
     @objc func cleanupStale(_ sender: Any?) {
         let repoPath = self.repoPath
         let daemon = self.daemon
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = daemon.cleanupStaleWorktrees(repoPath: repoPath)
             let remaining = daemon.listWorktrees(repoPath: repoPath)
             DispatchQueue.main.async { [weak self] in

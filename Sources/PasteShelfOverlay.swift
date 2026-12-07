@@ -150,10 +150,10 @@ struct PasteShelfOverlay: View {
         // Recomputed rather than reusing `visibleItems`: that is the value from
         // the render pass that installed the handler, which is already stale by
         // the time the store changes.
-        .onChange(of: store.items.count) { _ in
+        .onChange(of: store.items.count) { _, _ in
             state.clampSelection(itemCount: store.filteredItems(matching: state.searchQuery).count)
         }
-        .onChange(of: state.searchQuery) { _ in
+        .onChange(of: state.searchQuery) { _, _ in
             state.clampSelection(itemCount: store.filteredItems(matching: state.searchQuery).count)
         }
         .alert("Delete all Shelf items?", isPresented: $isClearConfirmationPresented) {
@@ -218,7 +218,7 @@ struct PasteShelfOverlay: View {
                     }
                     // Keyboard selection must stay on screen: Enter pastes the
                     // selected row even when it has scrolled out of view.
-                    .onChange(of: state.selectedIndex) { index in
+                    .onChange(of: state.selectedIndex) { _, index in
                         let items = store.filteredItems(matching: state.searchQuery)
                         guard items.indices.contains(index) else { return }
                         proxy.scrollTo(items[index].id)

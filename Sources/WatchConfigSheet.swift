@@ -288,7 +288,7 @@ struct WatchConfigSheet: View {
                     }
                 }
                 .labelsHidden()
-                .onChange(of: watcherCLI) { _ in
+                .onChange(of: watcherCLI) { _, _ in
                     let def = AgentRolePreset.defaultModel(for: watcherCLI)
                     watcherModel = def
                 }

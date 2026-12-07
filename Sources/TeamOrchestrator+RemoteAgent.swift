@@ -9256,7 +9256,7 @@ extension TeamOrchestrator {
                 + "\n\nThis is your standing brief, not a task. "
                 + "Do no work now: reply with exactly "
                 + "\"Agent \(agentName) ready.\" and wait."
-            try? panel.session.send(briefing, from: .leader)
+            _ = try? panel.session.send(briefing, from: .leader)
         }
 
         let member = AgentMember(
@@ -9573,7 +9573,7 @@ extension TeamOrchestrator {
                 + "\n\nThis is your standing brief, not a task. "
                 + "Do no work now: reply with exactly "
                 + "\"Agent \(agent.name) ready.\" and wait."
-            try? panel.session.send(briefing, from: .leader)
+            _ = try? panel.session.send(briefing, from: .leader)
         }
 
         var replacement = agent
@@ -9718,7 +9718,7 @@ extension TeamOrchestrator {
                     + "\n\nThis is your standing brief, not a task. "
                     + "Do no work now: reply with exactly "
                     + "\"Agent \(agentName) ready.\" and wait."
-                try? panel.session.send(briefing, from: .leader)
+                _ = try? panel.session.send(briefing, from: .leader)
             }
         } else {
             panel.start(
@@ -11159,7 +11159,7 @@ extension TeamOrchestrator {
         if case let .peer(leaderHostKey) = team.leaderEndpoint {
             teamLeaseHostKeys.insert(leaderHostKey)
         }
-        for agent in team.agents { agent.hostKey.map { teamLeaseHostKeys.insert($0) } }
+        for agent in team.agents { if let hostKey = agent.hostKey { teamLeaseHostKeys.insert(hostKey) } }
         for hostKey in teamLeaseHostKeys {
             guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
                   let spec = host.teamHostSpec,

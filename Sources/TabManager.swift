@@ -434,7 +434,7 @@ class TabManager {
         // term-mesh: Async worktree setup — creates worktree sandbox without blocking UI
         if worktreeEnabled, let cwd = worktreeCwd {
             let daemon = self.daemon
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak newWorkspace] in
                 let gitRepoRoot = daemon.findGitRoot(from: cwd)
                 let result = daemon.createWorktreeWithError(repoPath: cwd, branch: nil)
                 DispatchQueue.main.async { [weak newWorkspace] in
@@ -1491,7 +1491,7 @@ class TabManager {
         }
 
         // We already confirmed (if needed); bypass Bonsplit's delegate gating.
-        tab.closePanel(panelId, force: true)
+        _ = tab.closePanel(panelId, force: true)
     }
 
     func closePanelWithConfirmation(tabId: UUID, surfaceId: UUID) {
@@ -2773,7 +2773,7 @@ class TabManager {
         // A stale callback must never affect unrelated panels/workspaces.
         guard tab.panels[surfaceId] != nil,
               tab.surfaceIdFromPanelId(surfaceId) != nil else { return false }
-        tab.closePanel(surfaceId)
+        _ = tab.closePanel(surfaceId)
         notifications.clearNotifications(forTabId: tabId, surfaceId: surfaceId)
         return true
     }

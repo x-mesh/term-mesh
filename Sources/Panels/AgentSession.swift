@@ -2614,7 +2614,7 @@ final class AgentSession {
         // Identity only: a deadline that was replaced has been released.
         let deadlineRef = WeakRef(replayDeadline)
         let flush = remoteApplyFlush(streams)
-        streams.queue.async {
+        streams.queue.async { [weak self] in
             guard !streams.closed else { return }
             streams.historyBytesRemaining = nil
             streams.batcher.flushPending(flush)
@@ -3498,7 +3498,7 @@ final class AgentSession {
     nonisolated func consume(_ data: Data) {
         guard let streams = remoteStreamsBox.current() else { return }
         let flush = remoteApplyFlush(streams)
-        streams.queue.async {
+        streams.queue.async { [weak self] in
             guard !streams.closed else { return }
             func feed(_ bytes: Data) {
                 let parsed = streams.decoder.consumeTracked(bytes).map { output, end -> AgentParsedLine in
@@ -3950,7 +3950,7 @@ final class AgentSession {
     private func deliverNextQueuedInstruction() {
         guard isRunning, process?.isRunning == true || remoteSink != nil, !queued.isEmpty else { return }
         let next = queued.removeFirst()
-        try? write(next.text, from: .leader, taskId: next.taskId)
+        _ = try? write(next.text, from: .leader, taskId: next.taskId)
     }
 
     /// Return only the failed turn detail that the transcript has not already
@@ -4681,7 +4681,7 @@ final class AgentLiveInput: @unchecked Sendable {
     init(_ session: AgentSession) { self.session = session }
 
     func consume(_ data: Data) {
-        queue.async {
+        queue.async { [self] in
             for output in self.decoder.consume(data) {
                 guard case .line(let line) = output,
                       let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]

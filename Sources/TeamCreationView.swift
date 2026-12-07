@@ -1326,7 +1326,7 @@ struct TeamCreationView: View {
                         }
                         .pickerStyle(.segmented)
                         .fixedSize()
-                        .onChange(of: leaderPairAutoWatch) { on in
+                        .onChange(of: leaderPairAutoWatch) { _, on in
                             // PRD: stance=pair by default when Auto watch is selected
                             if on { leaderPairStance = "pair" }
                         }
@@ -1498,7 +1498,7 @@ struct TeamCreationView: View {
                             TextField("Paste session ID...", text: $manualSessionId)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.caption)
-                                .onChange(of: manualSessionId) { val in
+                                .onChange(of: manualSessionId) { _, val in
                                     if !val.isEmpty { selectedSessionId = nil }
                                 }
                         }
@@ -1517,7 +1517,7 @@ struct TeamCreationView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            .onChange(of: executionMode) { _ in
+            .onChange(of: executionMode) { _, _ in
                 if executionMode == "headless" {
                     showDaemonWarning = !TermMeshDaemon.shared.daemonStatus().connected
                 } else {
@@ -1547,7 +1547,7 @@ struct TeamCreationView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            .onChange(of: worktreeMode) { _ in
+            .onChange(of: worktreeMode) { _, _ in
                 showDaemonWarning = worktreeMode != "off" && !TermMeshDaemon.shared.daemonStatus().connected
             }
 

@@ -361,7 +361,7 @@ struct BrowserPanelView: View {
             syncWebViewResponderPolicyWithViewState(reason: "onAppear")
             browserHistory?.loadIfNeeded()
         }
-        .onChange(of: panel.focusFlashToken) { _ in
+        .onChange(of: panel.focusFlashToken) { _, _ in
             triggerFocusFlashAnimation()
         }
         .onChange(of: panel.currentURL) { _ in

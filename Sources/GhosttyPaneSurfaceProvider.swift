@@ -2240,7 +2240,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 message: "surface_id must be a UUID"
             ))
         }
-        guard let json = await AgentBackgroundHostAnswer.answer(panelID: surface) else {
+        guard let json = AgentBackgroundHostAnswer.answer(panelID: surface) else {
             return .failure(PeerTeamCallFailure(
                 code: PeerTeamCall.ErrorCode.hostError, message: "the background jobs were not serializable"
             ))

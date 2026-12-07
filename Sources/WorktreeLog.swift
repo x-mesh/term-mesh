@@ -27,7 +27,7 @@ enum WorktreeLog {
         let line = "[\(ts)] [swift] \(message)\n"
         if fm.fileExists(atPath: logFile.path) {
             if let handle = try? FileHandle(forWritingTo: logFile) {
-                try? handle.seekToEnd()
+                _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: Data(line.utf8))
                 try? handle.close()
             }

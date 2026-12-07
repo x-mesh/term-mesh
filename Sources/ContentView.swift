@@ -2044,7 +2044,7 @@ struct ContentView: View {
             reviewBoardViewModel.refreshIfPresented()
         })
 
-        view = AnyView(view.onChange(of: tabManager.selectedTabId) { newValue in
+        view = AnyView(view.onChange(of: tabManager.selectedTabId) { _, newValue in
 #if DEBUG
             if let snapshot = tabManager.debugCurrentWorkspaceSwitchSnapshot() {
                 let dtMs = (CACurrentMediaTime() - snapshot.startedAt) * 1000
@@ -2071,7 +2071,7 @@ struct ContentView: View {
             updateTitlebarText()
         })
 
-        view = AnyView(view.onChange(of: tabManager.isWorkspaceCycleHot) { _ in
+        view = AnyView(view.onChange(of: tabManager.isWorkspaceCycleHot) { _, _ in
 #if DEBUG
             if let snapshot = tabManager.debugCurrentWorkspaceSwitchSnapshot() {
                 let dtMs = (CACurrentMediaTime() - snapshot.startedAt) * 1000
@@ -2085,13 +2085,13 @@ struct ContentView: View {
             reconcileMountedWorkspaceIds()
         })
 
-        view = AnyView(view.onChange(of: retiringWorkspaceId) { _ in
+        view = AnyView(view.onChange(of: retiringWorkspaceId) { _, _ in
             reconcileMountedWorkspaceIds()
         })
 
         // A peer-created workspace is pinned from outside the view, so nothing
         // else in this body would notice it needs mounting.
-        view = AnyView(view.onChange(of: tabManager.surfaceRealizationPins) { _ in
+        view = AnyView(view.onChange(of: tabManager.surfaceRealizationPins) { _, _ in
             reconcileMountedWorkspaceIds()
         })
 
@@ -2329,7 +2329,7 @@ struct ContentView: View {
             reviewBoardViewModel.refreshIfPresented()
         })
 
-        view = AnyView(view.onChange(of: isReviewBoardShowing) { showing in
+        view = AnyView(view.onChange(of: isReviewBoardShowing) { _, showing in
             reviewBoardViewModel.setPresented(showing)
         })
 
@@ -2420,11 +2420,11 @@ struct ContentView: View {
             }
         }))
 
-        view = AnyView(view.onChange(of: bgGlassTintHex) { _ in
+        view = AnyView(view.onChange(of: bgGlassTintHex) { _, _ in
             updateWindowGlassTint()
         })
 
-        view = AnyView(view.onChange(of: bgGlassTintOpacity) { _ in
+        view = AnyView(view.onChange(of: bgGlassTintOpacity) { _, _ in
             updateWindowGlassTint()
         })
 
@@ -2451,54 +2451,54 @@ struct ContentView: View {
             updateSidebarResizerBandState()
         })
 
-        view = AnyView(view.onChange(of: sidebarWidth) { _ in
+        view = AnyView(view.onChange(of: sidebarWidth) { _, _ in
             updateSidebarResizerBandState()
         })
 
-        view = AnyView(view.onChange(of: sidebarState.isVisible) { _ in
+        view = AnyView(view.onChange(of: sidebarState.isVisible) { _, _ in
             updateSidebarResizerBandState()
         })
 
-        view = AnyView(view.onChange(of: panePaddingX) { _ in
+        view = AnyView(view.onChange(of: panePaddingX) { _, _ in
             // Ghostty owns the side padding. It applies a new value to
             // terminals created after the reload; open ones keep theirs.
             GhosttyApp.shared.reloadConfiguration(source: "settings.panePaddingSides")
         })
 
-        view = AnyView(view.onChange(of: panePaddingTop) { _ in
+        view = AnyView(view.onChange(of: panePaddingTop) { _, _ in
             for workspace in tabManager.tabs { workspace.applyPanePadding() }
         })
 
-        view = AnyView(view.onChange(of: panePaddingBottom) { _ in
+        view = AnyView(view.onChange(of: panePaddingBottom) { _, _ in
             for workspace in tabManager.tabs { workspace.applyPanePadding() }
         })
 
-        view = AnyView(view.onChange(of: paneCardGap) { _ in
+        view = AnyView(view.onChange(of: paneCardGap) { _, _ in
             let gap = PaneGapSettings.clamped(paneCardGap)
             for workspace in tabManager.tabs {
                 workspace.applyCardGap(gap)
             }
         })
 
-        view = AnyView(view.onChange(of: paneFocusedTitleBold) { _ in
+        view = AnyView(view.onChange(of: paneFocusedTitleBold) { _, _ in
             for workspace in tabManager.tabs {
                 workspace.applyFocusedTitleEmphasis(paneFocusedTitleBold)
             }
         })
 
-        view = AnyView(view.onChange(of: paneFocusedTopHighlight) { _ in
+        view = AnyView(view.onChange(of: paneFocusedTopHighlight) { _, _ in
             for workspace in tabManager.tabs {
                 workspace.applyFocusedTopHighlight(paneFocusedTopHighlight)
             }
         })
 
-        view = AnyView(view.onChange(of: paneTransitionAnimations) { _ in
+        view = AnyView(view.onChange(of: paneTransitionAnimations) { _, _ in
             for workspace in tabManager.tabs {
                 workspace.applyPaneTransitionAnimations(paneTransitionAnimations)
             }
         })
 
-        view = AnyView(view.onChange(of: paneTransitionAnimationDuration) { _ in
+        view = AnyView(view.onChange(of: paneTransitionAnimationDuration) { _, _ in
             let duration = PaneTransitionAnimationSettings.clampedDuration(paneTransitionAnimationDuration)
             for workspace in tabManager.tabs {
                 workspace.applyPaneTransitionDuration(duration)
@@ -2820,7 +2820,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { commandPalettePreviewFits = previewFits }
-            .onChange(of: previewFits) { fits in commandPalettePreviewFits = fits }
+            .onChange(of: previewFits) { _, fits in commandPalettePreviewFits = fits }
         }
         .onExitCommand {
             dismissCommandPalette()
@@ -3846,7 +3846,7 @@ struct ContentView: View {
                 .padding(.vertical, CommandPaletteSwitcherMetrics.listVerticalPadding)
             }
             .frame(height: listHeight)
-            .onChange(of: state.selectedRowId) { selected in
+            .onChange(of: state.selectedRowId) { _, selected in
                 guard let selected else { return }
                 withAnimation(.easeOut(duration: 0.1)) {
                     proxy.scrollTo(selected)

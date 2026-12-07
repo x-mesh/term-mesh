@@ -442,7 +442,7 @@ extension TerminalController {
                 result = .ok([:])
                 return
             }
-            (fr as? NSResponder)?.insertText(text)
+            fr.insertText(text)
             result = .ok([:])
         }
         return result
@@ -3599,7 +3599,7 @@ extension TerminalController {
             }
 
             // Fall back to the responder chain insertText action.
-            (fr as? NSResponder)?.insertText(text)
+            fr.insertText(text)
             result = "OK"
         }
         return result

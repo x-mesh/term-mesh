@@ -90,7 +90,7 @@ struct ActivityLogView: View {
                 }
             }
         }
-        .onChange(of: buffer.entries.first?.id) { _ in
+        .onChange(of: buffer.entries.first?.id) { _, _ in
             // Lines leave the buffer from the old end; drop what left with them.
             let live = Set(buffer.entries.map(\.id))
             selectedIDs.formIntersection(live)
@@ -133,7 +133,7 @@ struct ActivityLogView: View {
             .controlSize(.small)
             .frame(width: 84)
             .help("How much the remote-work path reports here. The log file keeps everything.")
-            .onChange(of: level) { WorkspaceRetrievalStore.setLogLevel($0) }
+            .onChange(of: level) { WorkspaceRetrievalStore.setLogLevel($1) }
             Button("Copy Selected") {
                 copy(entries.filter { selectedIDs.contains($0.id) })
             }
