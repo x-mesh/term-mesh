@@ -4,6 +4,20 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.314.0] - 2026-12-08
+
+### Added
+
+- The ⌘P switcher has five styles under Settings › App › Switcher Style. The default, Preview, lists workspaces and their panes and shows a colored map of the selected workspace's terminal panes, the last lines of the selected pane's output, and its folder, branch and ports. Click a cell in the map to switch to that pane. Layout map shows one card per workspace with its splits, Tree nests panes under their workspace, Host scopes adds host tabs, and Classic list keeps the old flat list. Any style can group by workspace or by host when more than one host is present.
+
+### Changed
+
+- Relay panes use less CPU on heavy output. The Mac app scans plain text faster when it places the color reset for remote output: a 150 MB colored log took about 18% less app CPU. A Linux or Mac host daemon now copies plain text through its terminal query filter in one step: on a Linux server the filter took about 80% less time on plain logs and about 43% less on colored logs.
+
+### Fixed
+
+- Zooming a remote pane in a mirrored workspace sends the pane's new size to the host once, when the slide ends. Before, the host resized the terminal several times during each slide and the remote program redrew each time.
+
 ## [0.313.0] - 2026-12-07
 
 ### Added
