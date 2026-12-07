@@ -194,10 +194,19 @@ impl PaneScanner {
         self.inspected.clear();
         self.targets.clear();
         self.recent_others.clear();
+        let now = Instant::now();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
         for (pid, process) in self.system.processes() {
             self.inspected.insert(pid.as_u32());
             if let Some(cli) = cli_name(process) {
                 self.targets.insert(*pid, cli);
+            } else if now_unix.saturating_sub(process.start_time()) < Self::EXEC_GRACE.as_secs() {
+                // Only young pids can still be a wrapper on its way to an exec;
+                // watching every process would make each following scan a full one.
+                self.recent_others.insert(*pid, now);
             }
         }
     }
@@ -829,6 +838,49 @@ mod tests {
         assert!(gone, "an exited CLI must leave the snapshot");
         assert!(!scanner.inspected.contains(&child_pid));
         assert!(!scanner.targets.contains_key(&Pid::from_u32(child_pid)));
+    }
+
+    /// The full rebuild that runs when the pid list is unavailable must watch
+    /// a young shell for an exec too.
+    #[test]
+    fn rebuild_finds_a_cli_that_a_script_execs_into_after_the_first_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("claude");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &executable).unwrap();
+        let panel_id = format!("pane-tracker-rebuild-exec-{}", std::process::id());
+
+        let mut scanner = PaneScanner::with_foreground_check(|_| None);
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sleep 1; exec '{}' --exact pane_tracker::tests::pane_tracker_fixture_process --nocapture",
+                executable.display()
+            ))
+            .env("TERMMESH_PANE_TRACKER_FIXTURE", "1")
+            .env("TERMMESH_PANEL_ID", &panel_id)
+            .current_dir(temp.path())
+            .spawn()
+            .unwrap();
+        let child_pid = Pid::from_u32(child.id());
+
+        scanner.rebuild_roster();
+        let first_look = scanner.targets.get(&child_pid).copied();
+
+        let mut seen = false;
+        for _ in 0..60 {
+            if scanner.scan().get(&panel_id).map(|info| info.cli.as_str()) == Some("claude") {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(first_look, None, "the rebuild must have seen the shell");
+        assert!(
+            seen,
+            "the CLI the shell exec'd into must be found after a rebuild"
+        );
     }
 
     /// term-mesh's `claude` wrapper is a bash script that `exec`s the real
