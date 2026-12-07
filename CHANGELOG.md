@@ -4,6 +4,24 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.313.0] - 2026-12-07
+
+### Added
+
+- Files can be copied between panes on any host. Drop a Finder file on a remote pane to save it into that pane's folder and paste its new path; before, only the Mac path was pasted. The pane menu has Send File to This Pane…, Copy Selected Path and, on remote panes, Get File from This Pane…. A copied path pasted into a pane on another host copies the file there first. `tm-agent file send` and `tm-agent file get` do the same from a shell. An existing file is never overwritten: the copy is saved as `name-1.ext`.
+
+### Changed
+
+- `claude` in a term-mesh pane now starts Claude Code directly. term-mesh hooks come from a Claude Code plugin in the app instead of a wrapper script, so hooks in your own `~/.claude/settings.json` keep running. The hooks need Claude Code 2.1.280 or later.
+- The remote checkpoint and incoming-changes flow is removed, with the Changes Inspector, Checkpoint Now (⌃⌘K), Toggle Changes Inspector (⌃⌘I) and the Diagnostics History section. Closing a temporary remote pane no longer stops at a "Remote work has not been collected" sheet. The Remote Work section in the sidebar stays.
+
+### Fixed
+
+- A workspace dragged from the sidebar onto another term-mesh window moves into that window. Before, nothing happened. When it is dragged over another window's sidebar, the insertion line shows where it will land, and it lands there.
+- The Diagnostics window no longer shows a failed host as healthy because one of its relay panes is attached. A daemon shows a problem when its peer socket does not accept connections, and relay panes are matched to a host by their full endpoint, so `root@box` and `alice@box` are separate.
+- A Claude pane started through a script that execs into Claude is recognized as Claude, so Chat in the mobile viewer opens instead of failing with `session_unavailable`.
+- `tm-agent gc` finds agent checkouts under the roots in `~/.term-mesh/gc.json`, and no longer blocks a checkout whose commits are kept by a tag or a remote branch. `--deep` also offers the Cargo `target` of primary repositories, but keeps one that a running build, a recent build, or an active session or task uses.
+
 ## [0.312.0] - 2026-12-06
 
 ### Added
