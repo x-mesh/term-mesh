@@ -1227,20 +1227,21 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
     /// The `CLAUDE_CODE_PLUGIN_DIRS` value for a new pane: the user's own
     /// plugin directories, then this bundle's term-mesh plugin when the Claude
-    /// Code integration is on. Another term-mesh bundle's plugin (a tagged app
-    /// started from a production pane) is dropped, because Claude Code would
-    /// load both copies of the plugin. Returns nil when the key should stay
-    /// unset, and "" when filtering emptied an inherited value, so Ghostty
-    /// does not inherit the app's value again.
+    /// Code integration is on. An inherited term-mesh plugin (another bundle's,
+    /// when a tagged app starts from a production pane) is dropped, because
+    /// Claude Code would load two plugins with the same name. Returns nil when
+    /// the key should stay unset, and "" when filtering emptied an inherited
+    /// value, so Ghostty does not inherit the app's value again.
     nonisolated static func claudePluginDirs(
         inherited: String?,
         bundlePluginPath: String?,
-        hooksEnabled: Bool
+        hooksEnabled: Bool,
+        isTermMeshPlugin: (String) -> Bool = isTermMeshClaudePlugin(at:)
     ) -> String? {
         var dirs = (inherited ?? "")
             .split(separator: ":", omittingEmptySubsequences: true)
             .map(String.init)
-            .filter { !$0.hasSuffix("/Contents/Resources/claude-plugin") }
+            .filter { $0 != bundlePluginPath && !isTermMeshPlugin($0) }
         if hooksEnabled, let bundlePluginPath, !bundlePluginPath.isEmpty {
             dirs.append(bundlePluginPath)
         }
@@ -1248,6 +1249,17 @@ final class TerminalSurface: Identifiable, ObservableObject {
             return inherited == nil ? nil : ""
         }
         return dirs.joined(separator: ":")
+    }
+
+    /// Whether the Claude Code plugin in `directory` is term-mesh's, judged by
+    /// the name in its manifest rather than by where it is installed.
+    nonisolated static func isTermMeshClaudePlugin(at directory: String) -> Bool {
+        let manifest = URL(fileURLWithPath: directory)
+            .appendingPathComponent(".claude-plugin/plugin.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return object["name"] as? String == "term-mesh"
     }
 
     nonisolated static func removingInheritedCLISessionIdentity(

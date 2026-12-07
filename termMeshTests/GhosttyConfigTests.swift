@@ -319,14 +319,53 @@ final class GhosttyConfigTests: XCTestCase {
     func testClaudePluginDirsDropsAnotherTermMeshBundlePlugin() {
         let bundle = "/tmp/tagged/term-mesh DEV x.app/Contents/Resources/claude-plugin"
         let prod = "/Applications/term-mesh.app/Contents/Resources/claude-plugin"
+        let isTermMesh: (String) -> Bool = { $0 == prod }
         XCTAssertEqual(
-            TerminalSurface.claudePluginDirs(inherited: "\(prod)::/u/p", bundlePluginPath: bundle, hooksEnabled: true),
+            TerminalSurface.claudePluginDirs(
+                inherited: "\(prod)::/u/p", bundlePluginPath: bundle, hooksEnabled: true,
+                isTermMeshPlugin: isTermMesh
+            ),
             "/u/p:\(bundle)"
         )
         XCTAssertEqual(
-            TerminalSurface.claudePluginDirs(inherited: prod, bundlePluginPath: bundle, hooksEnabled: false),
+            TerminalSurface.claudePluginDirs(
+                inherited: prod, bundlePluginPath: bundle, hooksEnabled: false,
+                isTermMeshPlugin: isTermMesh
+            ),
             ""
         )
+    }
+
+    func testClaudePluginDirsKeepsAnotherAppsPluginAtTheSameBundlePath() {
+        let bundle = "/Applications/term-mesh.app/Contents/Resources/claude-plugin"
+        let other = "/Applications/OtherTool.app/Contents/Resources/claude-plugin"
+        XCTAssertEqual(
+            TerminalSurface.claudePluginDirs(
+                inherited: other, bundlePluginPath: bundle, hooksEnabled: true,
+                isTermMeshPlugin: { _ in false }
+            ),
+            "\(other):\(bundle)"
+        )
+    }
+
+    func testIsTermMeshClaudePluginReadsTheManifestName() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("claude-plugin-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func plugin(_ name: String, manifest: String?) throws -> String {
+            let dir = root.appendingPathComponent(name)
+            let meta = dir.appendingPathComponent(".claude-plugin")
+            try FileManager.default.createDirectory(at: meta, withIntermediateDirectories: true)
+            if let manifest {
+                try manifest.write(to: meta.appendingPathComponent("plugin.json"), atomically: true, encoding: .utf8)
+            }
+            return dir.path
+        }
+        XCTAssertTrue(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("a", manifest: #"{"name":"term-mesh"}"#)))
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("b", manifest: #"{"name":"other"}"#)))
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("c", manifest: "not json")))
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: try plugin("d", manifest: nil)))
+        XCTAssertFalse(TerminalSurface.isTermMeshClaudePlugin(at: root.appendingPathComponent("missing").path))
     }
 
     func testClaudePluginDirsWhenIntegrationIsOff() {
