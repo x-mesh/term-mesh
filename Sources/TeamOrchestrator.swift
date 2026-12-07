@@ -9027,7 +9027,7 @@ final class TeamOrchestrator: ObservableObject {
         ]
     }
 
-    static let teamSyncFreeTextLimitBytes = 1024
+    nonisolated static let teamSyncFreeTextLimitBytes = 1024
     nonisolated static let teamSyncTaskTextLimitBytes = 256
     nonisolated static let teamSyncResultPathLimitBytes = 512
     nonisolated static let teamSyncPayloadSafetyMarginBytes = 512
@@ -9129,7 +9129,7 @@ final class TeamOrchestrator: ObservableObject {
         return result
     }
 
-    private static let teamFreeTextKeys: Set<String> = [
+    nonisolated private static let teamFreeTextKeys: Set<String> = [
         "leader_failure", "leader_policy_failure", "last_heartbeat_summary",
         "active_task_title"
     ]

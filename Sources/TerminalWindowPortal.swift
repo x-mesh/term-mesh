@@ -865,7 +865,7 @@ final class WindowTerminalPortal: NSObject {
             scheduledExternalGeometrySyncIsForced || force
         guard !hasExternalGeometrySyncScheduled else { return }
         hasExternalGeometrySyncScheduled = true
-        let work = { [weak self] in
+        let work: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.hasExternalGeometrySyncScheduled = false
             let isForced = self.scheduledExternalGeometrySyncIsForced

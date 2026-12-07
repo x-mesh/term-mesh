@@ -96,7 +96,7 @@ final class MenuBarExtraController: NSObject, NSMenuDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshUI()
+            MainActor.assumeIsolated { self?.refreshUI() }
         }
 
         profileObserver = NotificationCenter.default.addObserver(
@@ -104,7 +104,7 @@ final class MenuBarExtraController: NSObject, NSMenuDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.updateProfileSubmenu()
+            MainActor.assumeIsolated { self?.updateProfileSubmenu() }
         }
 
         // AppKit menus are built once and mutated in place, so they need an

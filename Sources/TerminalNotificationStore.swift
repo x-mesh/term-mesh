@@ -111,7 +111,7 @@ final class TerminalNotificationStore: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshDockBadge()
+            MainActor.assumeIsolated { self?.refreshDockBadge() }
         }
         refreshDockBadge()
     }
@@ -366,35 +366,40 @@ final class TerminalNotificationStore: ObservableObject {
         }
     }
 
-    private func ensureAuthorization(_ completion: @escaping (Bool) -> Void) {
+    private func ensureAuthorization(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         center.getNotificationSettings { [weak self] settings in
-            guard let self else {
-                completion(false)
-                return
-            }
+            let status = settings.authorizationStatus
+            // The settings callback arrives off-main; the flags it reads and sets
+            // belong to the main actor.
+            DispatchQueue.main.async {
+                guard let self else {
+                    completion(false)
+                    return
+                }
 
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral:
-                completion(true)
-            case .denied:
-                self.promptToEnableNotifications()
-                completion(false)
-            case .notDetermined:
-                self.requestAuthorizationIfNeeded(completion)
-            @unknown default:
-                completion(false)
+                switch status {
+                case .authorized, .provisional, .ephemeral:
+                    completion(true)
+                case .denied:
+                    self.promptToEnableNotifications()
+                    completion(false)
+                case .notDetermined:
+                    self.requestAuthorizationIfNeeded(completion)
+                @unknown default:
+                    completion(false)
+                }
             }
         }
     }
 
-    private func requestAuthorizationIfNeeded(_ completion: @escaping (Bool) -> Void) {
+    private func requestAuthorizationIfNeeded(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         guard !hasRequestedAuthorization else {
             completion(false)
             return
         }
         hasRequestedAuthorization = true
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            completion(granted)
+            DispatchQueue.main.async { completion(granted) }
         }
     }
 

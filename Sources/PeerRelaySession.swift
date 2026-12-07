@@ -942,12 +942,16 @@ actor RelayResizeCoalescer {
         if initialCols > 0 && initialRows > 0 {
             self.lastSize = (initialCols, initialRows)
         }
-        self.sizeRuleObserver = RelaySizeRuleObserver { [weak self] in
-            Task { await self?.resendForSizeRuleChange() }
+        // A nonisolated actor init may not touch stored properties once `self`
+        // escapes, so the observers reach the actor through a box filled last.
+        let owner = WeakRef<RelayResizeCoalescer>()
+        self.sizeRuleObserver = RelaySizeRuleObserver {
+            Task { await owner.value?.resendForSizeRuleChange() }
         }
-        self.resizeHoldObserver = RelayResizeHold.Observer(resizeHold) { [weak self] in
-            Task { await self?.scheduleFlushIfNeeded() }
+        self.resizeHoldObserver = RelayResizeHold.Observer(resizeHold) {
+            Task { await owner.value?.scheduleFlushIfNeeded() }
         }
+        owner.value = self
     }
 
     /// Tell the host about a changed shared-size rule at the size this pane

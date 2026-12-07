@@ -2030,23 +2030,21 @@ class TerminalController {
             body()
             return true
         }
-        let state = NSLock()
-        var cancelled = false
-        var started = false
+        let state = OSAllocatedUnfairLock(initialState: (cancelled: false, started: false))
         let sema = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
-            state.lock()
-            let skip = cancelled
-            if !skip { started = true }
-            state.unlock()
+            let skip = state.withLock { state -> Bool in
+                if !state.cancelled { state.started = true }
+                return state.cancelled
+            }
             if !skip { body() }
             sema.signal()
         }
         if sema.wait(timeout: .now() + timeout) == .timedOut {
-            state.lock()
-            cancelled = true
-            let didStart = started
-            state.unlock()
+            let didStart = state.withLock { state -> Bool in
+                state.cancelled = true
+                return state.started
+            }
             if didStart {
                 // body() already started before we could cancel — wait for it
                 // to finish so the caller can safely read captured results.

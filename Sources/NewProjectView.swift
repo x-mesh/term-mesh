@@ -4447,7 +4447,8 @@ enum RepositoryBranchLookup {
 
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             while process.isRunning, Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
+                // A cancelled task stops waiting; the process is terminated below.
+                do { try await Task.sleep(nanoseconds: 50_000_000) } catch { break }
             }
             if process.isRunning {
                 process.terminate()

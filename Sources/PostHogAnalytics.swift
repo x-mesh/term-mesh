@@ -51,9 +51,11 @@ final class PostHogAnalytics {
         // won't fire again, so a periodic check avoids undercounting those users.
         activeCheckTimer?.invalidate()
         activeCheckTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            guard NSApp.isActive else { return }
-            self.trackDailyActive(reason: "activeTimer")
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard NSApp.isActive else { return }
+                self.trackDailyActive(reason: "activeTimer")
+            }
         }
     }
 

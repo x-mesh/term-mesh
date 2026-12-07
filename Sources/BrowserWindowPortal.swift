@@ -451,7 +451,7 @@ final class WindowBrowserPortal: NSObject {
     private func scheduleExternalGeometrySynchronize(after delay: TimeInterval = 0) {
         guard !hasExternalGeometrySyncScheduled else { return }
         hasExternalGeometrySyncScheduled = true
-        let work = { [weak self] in
+        let work: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.hasExternalGeometrySyncScheduled = false
             self.synchronizeAllEntriesFromExternalGeometryChange()

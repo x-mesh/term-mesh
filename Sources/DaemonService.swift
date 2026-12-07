@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// Protocol abstracting TermMeshDaemon's public API for testability and decoupling.
-protocol DaemonService: AnyObject {
+protocol DaemonService: AnyObject, Sendable {
     // MARK: - Settings / Configuration
     var worktreeEnabled: Bool { get set }
     var worktreeBaseDir: String { get set }

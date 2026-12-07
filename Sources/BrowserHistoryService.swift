@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - BrowserHistoryService Protocol
 
 /// Abstracts the public API of BrowserHistoryStore for testability and loose coupling.
+@MainActor
 protocol BrowserHistoryService: AnyObject {
     var entries: [BrowserHistoryStore.Entry] { get }
 

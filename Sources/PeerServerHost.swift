@@ -648,17 +648,18 @@ final class PeerHostCoordinator: NSObject {
             object: nil,
             queue: .main
         ) { [weak self, weak server, weak provider] note in
-            guard let self, let server, let provider,
-                  let workspaceID = note.userInfo?["workspaceID"] as? UUID
-            else { return }
-            // Coalesce a flurry of layout-change notifications (e.g. a
-            // divider drag posts one per pixel of motion) into a single
-            // broadcast so attached relays don't thrash.
-            self.scheduleLayoutBroadcast(
-                workspaceID: workspaceID,
-                server: server,
-                provider: provider
-            )
+            guard let workspaceID = note.userInfo?["workspaceID"] as? UUID else { return }
+            MainActor.assumeIsolated {
+                guard let self, let server, let provider else { return }
+                // Coalesce a flurry of layout-change notifications (e.g. a
+                // divider drag posts one per pixel of motion) into a single
+                // broadcast so attached relays don't thrash.
+                self.scheduleLayoutBroadcast(
+                    workspaceID: workspaceID,
+                    server: server,
+                    provider: provider
+                )
+            }
         }
     }
 

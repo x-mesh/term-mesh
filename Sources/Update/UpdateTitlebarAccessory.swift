@@ -1262,6 +1262,7 @@ private struct NotificationPopoverRow: View {
 /// The update pill used to ride along as a `.right` accessory. It drew over
 /// the custom titlebar strip and took its clicks, so it now lives in that
 /// strip as an ordinary row item.
+@MainActor
 final class UpdateTitlebarAccessoryController {
     /// Injected notification store for titlebar controls (defaults to singleton for backward compatibility).
     var notificationStore: TerminalNotificationStore = .shared
@@ -1301,7 +1302,7 @@ final class UpdateTitlebarAccessoryController {
             queue: .main
         ) { [weak self] notification in
             guard let window = notification.object as? NSWindow else { return }
-            self?.attachIfNeeded(to: window)
+            MainActor.assumeIsolated { self?.attachIfNeeded(to: window) }
         })
 
         observers.append(center.addObserver(
@@ -1310,7 +1311,7 @@ final class UpdateTitlebarAccessoryController {
             queue: .main
         ) { [weak self] notification in
             guard let window = notification.object as? NSWindow else { return }
-            self?.attachIfNeeded(to: window)
+            MainActor.assumeIsolated { self?.attachIfNeeded(to: window) }
         })
 
         // We intentionally do not rely on "window became visible" notifications here:

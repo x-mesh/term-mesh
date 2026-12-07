@@ -126,7 +126,7 @@ extension TerminalController {
                 failure = .err(code: "not_found", message: "no main window", data: nil)
                 return
             }
-            func omnibars(in view: NSView) -> [NSTextField] {
+            @MainActor func omnibars(in view: NSView) -> [NSTextField] {
                 let here: [NSTextField] = String(describing: type(of: view)) == "OmnibarNativeTextField"
                     ? [view as? NSTextField].compactMap { $0 } : []
                 return here + view.subviews.flatMap(omnibars(in:))
@@ -154,7 +154,7 @@ extension TerminalController {
             outcome["center_hit"] = centerHit.map { String(describing: type(of: $0)) } ?? "none"
             outcome["center_hit_is_field"] = centerHit === field
 
-            func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int, post: Bool) {
+            @MainActor func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int, post: Bool) {
                 guard let event = NSEvent.mouseEvent(
                     with: type,
                     location: point,
