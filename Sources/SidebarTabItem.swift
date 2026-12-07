@@ -650,7 +650,8 @@ struct TabItemView: View, Equatable {
             }
         }
         // An AppKit session, not onDrag, so the drag ends where it was let go:
-        // outside every window the workspace moves to a new window of its own.
+        // outside every window the workspace moves to a new window of its own,
+        // over another window's terminal area it moves into that window.
         .background(
             DragSessionSourceView(
                 pasteboardType: NSPasteboard.PasteboardType(SidebarTabDragPayload.typeIdentifier),
@@ -670,10 +671,8 @@ struct TabItemView: View, Equatable {
                 },
                 onEnd: { point, operation in
                     SidebarDragLifecycleNotification.postClearRequest(reason: "session_end")
-                    guard operation.isEmpty,
-                          let app = AppDelegate.shared,
-                          app.isOutsideAllAppWindows(point) else { return }
-                    let result = app.tearOffWorkspace(workspaceId: tab.id, dropPoint: point)
+                    guard operation.isEmpty, let app = AppDelegate.shared else { return }
+                    let result = app.finishUnacceptedWorkspaceDrag(workspaceId: tab.id, dropPoint: point)
                     #if DEBUG
                     dlog("sidebar.tearOff tab=\(tab.id.uuidString.prefix(5)) outcome=\(result.outcome.rawValue) reason=\(result.reason ?? "-")")
                     #else

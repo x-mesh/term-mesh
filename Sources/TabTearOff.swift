@@ -114,6 +114,40 @@ extension AppDelegate {
         return TabTearOffResult(outcome: .viewerCopyStarted)
     }
 
+    /// Finishes a sidebar workspace-row drag that no drop target accepted.
+    /// Outside every window it opens a new window; over another main window
+    /// (its terminal area, which takes no sidebar drop) it moves the workspace
+    /// into that window, as a drop on that window's sidebar would.
+    @MainActor
+    func finishUnacceptedWorkspaceDrag(workspaceId: UUID, dropPoint: NSPoint) -> TabTearOffResult {
+        if isOutsideAllAppWindows(dropPoint) {
+            return tearOffWorkspace(workspaceId: workspaceId, dropPoint: dropPoint)
+        }
+        return moveWorkspace(workspaceId: workspaceId, toWindowAt: dropPoint)
+    }
+
+    @MainActor
+    func moveWorkspace(workspaceId: UUID, toWindowAt screenPoint: NSPoint) -> TabTearOffResult {
+        // The topmost window at the point can be a sheet or child window over a
+        // main window; it belongs to that window. Another app's window yields nil.
+        var window = NSApp.window(withWindowNumber: NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0))
+        while let parent = window?.sheetParent ?? window?.parent {
+            window = parent
+        }
+        guard let window,
+              let context = mainWindowContexts[ObjectIdentifier(window)] else {
+            return .refused("no main window at drop point")
+        }
+        guard let source = tabManagerFor(tabId: workspaceId) else {
+            return .refused("workspace not found")
+        }
+        guard source !== context.tabManager else { return TabTearOffResult(outcome: .noop) }
+        guard SidebarWorkspaceWindowMover.move(tabId: workspaceId, from: source, to: context.tabManager) else {
+            return .refused("failed to move workspace")
+        }
+        return TabTearOffResult(outcome: .movedWorkspace, windowId: context.windowId, workspaceId: workspaceId)
+    }
+
     /// Moves a whole workspace (a local or remote sidebar row) into a new
     /// window. The only workspace of a window stays: every window keeps one.
     @MainActor
