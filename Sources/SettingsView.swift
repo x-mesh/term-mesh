@@ -1292,7 +1292,7 @@ struct SettingsView: View {
                             .onAppear {
                                 terminalFontSmoothingStrengthDraft = terminalFontSmoothingStrength
                             }
-                            .onChange(of: terminalFontSmoothingStrength) { value in
+                            .onChange(of: terminalFontSmoothingStrength) { _, value in
                                 terminalFontSmoothingStrengthDraft = value
                             }
 
@@ -2098,7 +2098,7 @@ struct SettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .onChange(of: agentRenderingInterval) { _ in
+                            .onChange(of: agentRenderingInterval) { _, _ in
                                 TeamOrchestrator.shared.updatePeriodicRenderInterval()
                             }
                         }
@@ -2123,7 +2123,7 @@ struct SettingsView: View {
                                 }
                                 .labelsHidden()
                             }
-                            .onChange(of: headlessIdleParkMinutes) { newValue in
+                            .onChange(of: headlessIdleParkMinutes) { _, newValue in
                                 pushIdleParkMinutes(newValue)
                             }
                         }
@@ -3053,7 +3053,7 @@ struct SettingsView: View {
                 Toggle("", isOn: $peerFederationServerRunning)
                     .labelsHidden()
                     .controlSize(.small)
-                    .onChange(of: peerFederationServerRunning) { newValue in
+                    .onChange(of: peerFederationServerRunning) { _, newValue in
                         Task { @MainActor in
                             await PeerHostCoordinator.shared.setRunning(newValue)
                             peerFederationServerRunning = PeerHostCoordinator.shared.isRunning
@@ -3158,7 +3158,7 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .onChange(of: peerFederationSharedSizeRule) { _ in
+                .onChange(of: peerFederationSharedSizeRule) { _, _ in
                     NotificationCenter.default.post(
                         name: PeerFederationSettings.sharedSizeRuleDidChange, object: nil
                     )
