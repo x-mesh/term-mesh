@@ -3089,20 +3089,32 @@ fn pane_path(requested_env: &[(String, String)]) -> Option<String> {
 /// environment the shell sees.
 const VIEWED_ON_THIS_MACHINE_ENV: &str = "TERMMESH_VIEWED_ON_THIS_MACHINE";
 
+fn is_user_shell_key(key: &str) -> bool {
+    key.starts_with(super::layout::USER_SHELL_KEY_PREFIX)
+}
+
 /// The environment an ensured surface spawns with.
 fn ensure_spawn_env(key: &str, env: &[(String, String)]) -> Vec<(String, String)> {
     let mut env = env.to_vec();
-    if key.starts_with(super::layout::USER_SHELL_KEY_PREFIX) {
+    if is_user_shell_key(key) {
         env.push((VIEWED_ON_THIS_MACHINE_ENV.to_string(), "1".to_string()));
     }
     env
 }
 
 fn pane_environment(surface_id: &[u8], viewed_on_this_machine: bool) -> Vec<(String, String)> {
-    pane_environment_for(
+    let mut env = pane_environment_for(
         surface_id,
         viewed_on_this_machine || std::env::var_os("SSH_CONNECTION").is_some(),
-    )
+    );
+    if viewed_on_this_machine {
+        // `tm-agent` tries TERMMESH_SOCKET first, and the daemon answers no
+        // team methods, so in a pane the app shows it must find the app's
+        // socket (TERMMESH_SOCKET_PATH) the way it does in the app's own
+        // panes, which have no TERMMESH_SOCKET.
+        env.retain(|(name, _)| name != "TERMMESH_SOCKET");
+    }
+    env
 }
 
 fn pane_environment_for(
@@ -3805,6 +3817,7 @@ impl PtyManager {
     /// The compatibility check happens while holding a key-local reservation
     /// and before any registry or process mutation. A different spec can
     /// therefore never replace the existing process as a side effect.
+    #[cfg(test)]
     pub fn ensure(&self, key: &str, spec: &SurfaceSpec) -> Result<EnsureOutcome, EnsureError> {
         self.ensure_with_env(key, spec, &[])
     }
@@ -3817,7 +3830,11 @@ impl PtyManager {
     ) -> Result<EnsureOutcome, EnsureError> {
         Self::validate_ensure_key(key)?;
         let surface_id = surface_id_from_name(key);
-        let requested_spec_hash = spec.canonical_hash_with_env(env);
+        // A user's shell is reattached by every later app session, each
+        // passing its own workspace and socket: that env describes who is
+        // looking, not what runs, so it is no part of the shell's identity.
+        let identity_env = if is_user_shell_key(key) { &[][..] } else { env };
+        let requested_spec_hash = spec.canonical_hash_with_env(identity_env);
         let reservation = self.surface_reservation(&surface_id)?;
         let result = {
             let _guard = reservation
@@ -5294,6 +5311,15 @@ mod tests {
         )));
         assert!(!flagged("workspace-runner"));
         assert!(!flagged("project/leader"));
+    }
+
+    #[test]
+    fn a_pane_shown_on_this_machine_reaches_the_app_not_the_daemon() {
+        let names =
+            |env: Vec<(String, String)>| env.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let socket = "TERMMESH_SOCKET".to_string();
+        assert!(!names(pane_environment(&[0xab], true)).contains(&socket));
+        assert!(names(pane_environment(&[0xab], false)).contains(&socket));
     }
 
     #[test]

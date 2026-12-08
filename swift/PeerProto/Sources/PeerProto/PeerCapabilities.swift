@@ -47,6 +47,10 @@ public enum PeerCapability {
     /// decode an unknown map field as empty and would silently launch an
     /// agent without its configured profile/identity environment.
     public static let surfaceEnsureEnvV1 = "surface.ensure-env.v1"
+    /// The host also applies the env to a terminal whose key names a shell a
+    /// user opened on the host's own machine (`local-pane-`). Advertised by
+    /// the Rust daemon only; a host without it refuses such an ensure.
+    public static let surfaceTerminalEnvV1 = "surface.terminal-env.v1"
     /// Exact ensured-surface termination via
     /// `TerminateSurfaceRequest`/`TerminateSurfaceResponse`.
     public static let surfaceTerminateV1 = "surface.terminate.v1"

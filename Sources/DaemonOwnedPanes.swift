@@ -94,7 +94,7 @@ enum DaemonOwnedPanes {
 
     /// Have the daemon run `spec`, or find the shell it already runs under
     /// that key, and attach to it.
-    static func attach(_ spec: PeerRunnerSurfaceSpec) async throws -> PeerPaneSession {
+    static func attach(_ spec: PeerRunnerSurfaceSpec, workspaceID: UUID) async throws -> PeerPaneSession {
         let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
         let hostSpec = PeerPaneHostSpec.direct(sockPath: sockPath)
         let registry = PeerPaneHostRegistry.shared
@@ -104,8 +104,54 @@ enum DaemonOwnedPanes {
             lease: lease,
             surfaceSpec: spec,
             attachment: PeerRunnerAttachment(title: "Terminal", lifetime: .keepAlive),
-            hostSpec: hostSpec
+            hostSpec: hostSpec,
+            environment: shellEnvironment(workspaceID: workspaceID)
         ).session
+    }
+
+    /// What a pane the app runs itself tells its shell about the app, so
+    /// `tm-agent`, `term-mesh` and the Claude hooks reach this app from a
+    /// shell the daemon runs (`GhosttyTerminalView` sets the same names). The
+    /// daemon adds the pane's own id, and on a reattach the shell keeps what
+    /// it was started with.
+    static func shellEnvironment(
+        workspaceID: UUID,
+        appSocketPath: String = SocketControlSettings.socketPath(),
+        daemonSocketPath: String = TermMeshDaemon.shared.socketPath,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        resourceURL: URL? = Bundle.main.resourceURL,
+        claudeHooksEnabled: Bool = ClaudeCodeIntegrationSettings.hooksEnabled(),
+        inheritedPluginDirs: String? = ProcessInfo.processInfo.environment["CLAUDE_CODE_PLUGIN_DIRS"]
+    ) -> [String: String] {
+        let workspace = workspaceID.uuidString
+        var env = [
+            "TERMMESH_WORKSPACE_ID": workspace,
+            "CMUX_WORKSPACE_ID": workspace,
+            "TERMMESH_TAB_ID": workspace,
+            "CMUX_TAB_ID": workspace,
+            "TERMMESH_SOCKET_PATH": appSocketPath,
+            "CMUX_SOCKET_PATH": appSocketPath,
+            "TERMMESH_DAEMON_UNIX_PATH": daemonSocketPath,
+        ]
+        if let bundleIdentifier, !bundleIdentifier.isEmpty {
+            env["TERMMESH_BUNDLE_ID"] = bundleIdentifier
+            env["CMUX_BUNDLE_ID"] = bundleIdentifier
+        }
+        if let resourceURL {
+            env["TERMMESH_APP_BIN"] = resourceURL.appendingPathComponent("bin").path
+        }
+        if !claudeHooksEnabled {
+            env["TERMMESH_CLAUDE_HOOKS_DISABLED"] = "1"
+            env["CMUX_CLAUDE_HOOKS_DISABLED"] = "1"
+        }
+        if let pluginDirs = TerminalSurface.claudePluginDirs(
+            inherited: inheritedPluginDirs,
+            bundlePluginPath: resourceURL?.appendingPathComponent("claude-plugin").path,
+            hooksEnabled: claudeHooksEnabled
+        ) {
+            env["CLAUDE_CODE_PLUGIN_DIRS"] = pluginDirs
+        }
+        return env
     }
 
     // MARK: - Naming a pane from inside its shell
@@ -381,9 +427,10 @@ enum DaemonOwnedPanes {
         // Recorded on the waiting pane too, so a session saved in between
         // still leads back to the shell.
         waiting.daemonOwnedSurfaceSpec = spec
+        let workspaceID = workspace.id
         Task { @MainActor [weak waiting, weak workspace] in
             do {
-                let session = try await attachWhenDaemonIsUp(spec).session
+                let session = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID).session
                 guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
                     // The user closed the pane before the shell arrived.
                     discard(session)
@@ -471,13 +518,14 @@ enum DaemonOwnedPanes {
     /// a new key: the old key names a shell that cannot come back. Any other
     /// refusal is the daemon's answer and is thrown at once.
     static func attachWhenDaemonIsUp(
-        _ saved: PeerRunnerSurfaceSpec
+        _ saved: PeerRunnerSurfaceSpec,
+        workspaceID: UUID
     ) async throws -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec) {
         var spec = saved
         var lastError: Error = CancellationError()
         for _ in 0..<restoreAttempts {
             do {
-                return (try await attach(spec), spec)
+                return (try await attach(spec, workspaceID: workspaceID), spec)
             } catch RelayError.ensureRejected(_, _, let context)
                         where context == goneShellContext && spec.key == saved.key {
                 RemoteWorkLog.info("A shell kept in the background service is gone; starting a new one in \(saved.cwd)")
@@ -527,7 +575,7 @@ enum DaemonOwnedPanes {
             let session: PeerPaneSession
             let spec: PeerRunnerSurfaceSpec
             do {
-                (session, spec) = try await attachWhenDaemonIsUp(saved)
+                (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
             } catch {
                 // Said in the pane, not replaced by a shell the app owns: that
                 // would look the same and end with the app.

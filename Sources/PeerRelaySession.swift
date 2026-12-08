@@ -3375,6 +3375,14 @@ final class PeerRelaySession {
                 throw RelayError.capabilityUnavailable(capability)
             }
         }
+        // A daemon from before terminal env refuses the whole ensure. The
+        // shell then runs without it, as it did before: it works, but
+        // `tm-agent` inside cannot find the app.
+        var environment = environment
+        if !SessionHostPanes.isAgentSurfaceType(spec.kind),
+           !connection.hostCapabilities.has(PeerCapability.surfaceTerminalEnvV1) {
+            environment = [:]
+        }
         await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
         let outcome: PeerEnsureSurfaceOutcome
         do {

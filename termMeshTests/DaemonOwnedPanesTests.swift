@@ -1,4 +1,5 @@
 import Bonsplit
+import PeerProto
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -137,6 +138,28 @@ final class DaemonOwnedPanesTests: XCTestCase {
         let shown = try String(contentsOfFile: file + ".failed", encoding: .utf8)
         XCTAssertTrue(shown.hasPrefix("no daemon"))
         try FileManager.default.removeItem(atPath: file + ".failed")
+    }
+
+    func test_aShellTheDaemonRunsIsToldHowToReachThisApp() throws {
+        let workspace = UUID()
+        let env = DaemonOwnedPanes.shellEnvironment(
+            workspaceID: workspace,
+            appSocketPath: "/tmp/app.sock",
+            daemonSocketPath: "/tmp/daemon.sock",
+            bundleIdentifier: "com.example",
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            claudeHooksEnabled: false,
+            inheritedPluginDirs: nil
+        )
+        XCTAssertEqual(env["TERMMESH_SOCKET_PATH"], "/tmp/app.sock")
+        XCTAssertEqual(env["TERMMESH_WORKSPACE_ID"], workspace.uuidString)
+        XCTAssertEqual(env["TERMMESH_DAEMON_UNIX_PATH"], "/tmp/daemon.sock")
+        XCTAssertEqual(env["TERMMESH_APP_BIN"], "/App/Resources/bin")
+        XCTAssertEqual(env["TERMMESH_CLAUDE_HOOKS_DISABLED"], "1")
+        // The daemon names the pane; the daemon socket must not shadow the app's.
+        XCTAssertNil(env["TERMMESH_SURFACE_ID"])
+        XCTAssertNil(env["TERMMESH_SOCKET"])
+        XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
     }
 
     func test_theSettingIsOffUntilSomeoneTurnsItOn() {

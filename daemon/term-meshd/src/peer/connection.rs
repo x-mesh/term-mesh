@@ -371,6 +371,11 @@ async fn reader_loop(
                     .unwrap_or_else(|| Err(EnsureError::Internal("daemon shutdown is committed")))
             } else if env.is_empty() {
                 host.ensure_surface(&key, &spec)
+            } else if key.starts_with(super::layout::USER_SHELL_KEY_PREFIX) {
+                // A shell the Mac app's user opened: the app passes what a
+                // pane it runs itself would get (its socket, the workspace).
+                // Still placed through the layout like any terminal.
+                host.ensure_surface_with_env(&key, &spec, &env)
             } else {
                 // Environment-bearing ensured surfaces are native agents in
                 // this protocol version; do not silently create an untracked

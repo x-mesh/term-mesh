@@ -2921,6 +2921,16 @@ impl PeerHost {
         key: &str,
         spec: &SurfaceSpec,
     ) -> Result<EnsureOutcome, EnsureError> {
+        self.ensure_surface_with_env(key, spec, &[])
+    }
+
+    /// [`Self::ensure_surface`], spawning the child with `env` added.
+    pub fn ensure_surface_with_env(
+        self: &Arc<Self>,
+        key: &str,
+        spec: &SurfaceSpec,
+        env: &[(String, String)],
+    ) -> Result<EnsureOutcome, EnsureError> {
         let admission_guard = self.surface_admission.lock().unwrap();
         if admission_guard.closed {
             return Err(EnsureError::Internal("daemon shutdown is committed"));
@@ -2930,7 +2940,7 @@ impl PeerHost {
         let _lifecycle_guard = lifecycle
             .lock()
             .map_err(|_| EnsureError::Internal("host surface lifecycle lock poisoned"))?;
-        let outcome = self.pty.ensure(key, spec)?;
+        let outcome = self.pty.ensure_with_env(key, spec, env)?;
         // An agent surface is ensured, attachable, and listed in
         // SurfaceList — but NEVER placed in a workspace tree. See
         // `with_workspaces` for why non-exposure is the contract. Skipping
@@ -5773,6 +5783,35 @@ mod tests {
         assert_eq!(host.live_user_shell_count(), 1);
         assert!(host.terminate_surface(&shell.surface_id).unwrap());
         assert_eq!(host.live_user_shell_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_user_shell_takes_env_and_a_later_session_reattaches_with_other_env() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}env");
+        let env =
+            |workspace: &str| vec![("TERMMESH_WORKSPACE_ID".to_string(), workspace.to_string())];
+        let first = host
+            .ensure_surface_with_env(&key, &spec, &env("a"))
+            .expect("ensure with env");
+        let again = host
+            .ensure_surface_with_env(&key, &spec, &env("b"))
+            .expect("a later session's env is not a conflict");
+        assert_eq!(first.pid, again.pid);
+        let bare = host
+            .ensure_surface(&key, &spec)
+            .expect("a shell saved before env was sent reattaches too");
+        assert_eq!(first.pid, bare.pid);
+        assert!(host.terminate_surface(&first.surface_id).unwrap());
     }
 
     #[tokio::test]
