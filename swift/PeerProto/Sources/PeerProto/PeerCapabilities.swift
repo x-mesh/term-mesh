@@ -131,6 +131,10 @@ public enum PeerCapability {
     /// `Resize`: while a viewer that set it stays attached, the PTY takes the
     /// smallest size among everyone attached. Advertised by the HOST.
     public static let ptySizePolicyV1 = "pty.size_policy.v1"
+    /// The host remembers which side used a shared pane last while a viewer's
+    /// connection is down, so a reconnecting viewer need not claim the size
+    /// to get it back. Advertised by the HOST; a daemon host does not.
+    public static let ptySizeRecordV1 = "pty.size_record.v1"
     /// Project-bound remote leader bootstrap with scoped, expiring grants.
     /// This is separate from `team.call.v1` so its lifecycle exception cannot
     /// widen that generic allow-list.
@@ -152,7 +156,7 @@ public enum PeerCapability {
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list
     /// at each call site.
-    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1]
+    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, ptySizeRecordV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1]
 }
 
 /// Strict validation for host-controlled Hello.cli_bin_dirs. Invalid input

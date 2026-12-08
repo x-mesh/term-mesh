@@ -7411,6 +7411,63 @@ final class RemoteViewerSizeArbitrationTests: XCTestCase {
         XCTAssertEqual(visibleSharedGrid.h, 800)
     }
 
+    /// The reported case: somebody types in the host pane, visits another
+    /// workspace and comes back while an unattended viewer stays attached.
+    /// The record of their typing must survive the round trip, or the pane
+    /// falls back to the viewer's smaller size.
+    func test_showing_host_pane_keeps_local_input_preference() {
+        let hidden = TerminalSurface.remoteTypistPreference(false, afterLocalVisibilityChangeTo: false)
+        let shown = TerminalSurface.remoteTypistPreference(hidden, afterLocalVisibilityChangeTo: true)
+        XCTAssertEqual(shown, false)
+
+        let size = TerminalSurface.resolvePixelSize(
+            local: (w: 2400, h: 1400),
+            remote: (w: 600, h: 400),
+            localOnScreen: true,
+            remoteTypedLast: shown,
+            fallback: (w: 0, h: 0)
+        )
+        XCTAssertEqual(size.w, 2400)
+        XCTAssertEqual(size.h, 1400)
+        XCTAssertNil(TerminalSurface.remoteTypistPreference(nil, afterLocalVisibilityChangeTo: true))
+    }
+
+    /// A viewer's reconnect detaches and attaches again. Neither side's
+    /// record may be lost on the way, and a different viewer must not
+    /// inherit the grid the one before it held.
+    func test_viewer_reattach_keeps_the_record_only_for_the_same_viewer() {
+        let studio = Data(repeating: 0xA1, count: 16)
+        let laptop = Data(repeating: 0xB2, count: 16)
+        func afterAttach(_ current: Bool?, _ viewer: Data, left: Data?) -> Bool? {
+            TerminalSurface.remoteTypistPreference(
+                current, whenViewerAttaches: viewer, afterViewerThatLeft: left
+            )
+        }
+        XCTAssertEqual(afterAttach(false, studio, left: studio), false, "typed here before the reconnect")
+        XCTAssertEqual(afterAttach(false, studio, left: nil), false, "typed here before the first attach")
+        XCTAssertEqual(afterAttach(false, laptop, left: studio), false)
+        XCTAssertEqual(afterAttach(true, studio, left: studio), true, "the viewer in use keeps the grid")
+        XCTAssertNil(afterAttach(true, laptop, left: studio), "a new viewer has not been used yet")
+        XCTAssertNil(afterAttach(true, studio, left: nil))
+        XCTAssertNil(afterAttach(nil, studio, left: studio))
+        XCTAssertNil(afterAttach(true, Data(), left: Data()), "a viewer without an ID cannot be recognised")
+    }
+
+    func test_indicator_reason_separates_the_rule_from_who_was_used_last() {
+        XCTAssertEqual(RemoteSizeIndicator.reason(owner: .remote, smallestRule: false), .viewerUsedLast)
+        XCTAssertEqual(RemoteSizeIndicator.reason(owner: .smallest, smallestRule: false), .unused)
+        XCTAssertEqual(RemoteSizeIndicator.reason(owner: .smallest, smallestRule: true), .smallestRule)
+        XCTAssertNil(RemoteSizeIndicator.reason(owner: .local, smallestRule: false))
+        XCTAssertNil(RemoteSizeIndicator.reason(owner: nil, smallestRule: true))
+
+        let held = RemoteSizeIndicator(viewerName: "studio", reason: .smallestRule)
+        XCTAssertFalse(
+            RemoteSizeIndicatorPill.label(for: held).contains("Click"),
+            "clicking cannot change a size the rule holds"
+        )
+        XCTAssertNotEqual(held, RemoteSizeIndicator(viewerName: "studio", reason: .viewerUsedLast))
+    }
+
     func test_hiding_host_pane_keeps_remote_input_preference() {
         XCTAssertEqual(
             TerminalSurface.remoteTypistPreference(

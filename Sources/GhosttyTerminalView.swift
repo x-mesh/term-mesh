@@ -415,7 +415,16 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// alone locks the PTY at the smaller party's size with nothing the party
     /// actually working in it can do — enlarging just re-loses the min. Whoever
     /// is typing is the one reading, so they get the grid.
+    ///
+    /// The record outlives the viewer's connection. A viewer that reconnects
+    /// is the same window as before, and the pane somebody is working in here
+    /// must not shrink because an unattended viewer's connection dropped and
+    /// came back.
     private var remoteViewerTypedLast: Bool?
+    /// The viewer that left while it held the grid; a different viewer
+    /// attaching next does not inherit that.
+    private var departedViewerID: Data?
+    private var remoteViewerID = Data()
     /// The attached viewer's user chose the smallest-grid rule.
     private var remoteViewerPrefersSmallest = false
     /// Re-arbitrates when this Mac's own shared-size rule changes; held only
@@ -1383,9 +1392,18 @@ final class TerminalSurface: Identifiable, ObservableObject {
     @discardableResult
     func applyRemoteViewerPixelSize(
         width: UInt32, height: UInt32, claimsAttention: Bool, viewerName: String,
-        prefersSmallestGrid: Bool = false
+        viewerID: Data = Data(), prefersSmallestGrid: Bool = false
     ) -> Bool {
         guard let surface = surface, width > 0, height > 0 else { return false }
+        if remoteViewerPixelSize == nil {
+            remoteViewerTypedLast = Self.remoteTypistPreference(
+                remoteViewerTypedLast,
+                whenViewerAttaches: viewerID,
+                afterViewerThatLeft: departedViewerID
+            )
+            departedViewerID = nil
+        }
+        remoteViewerID = viewerID
         remoteViewerPixelSize = (width, height)
         remoteViewerPrefersSmallest = prefersSmallestGrid
         observeSizeRuleChanges()
@@ -1437,7 +1455,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// A remote-input preference established while the local pane was hidden
     /// is stale once that pane becomes visible. Return to the neutral
     /// smaller-grid rule so both windows render a valid grid until either side
-    /// produces fresh input.
+    /// produces fresh input. A local-input preference is not stale: the person
+    /// who typed here last is the one bringing the pane back on screen.
     func localPaneVisibilityDidChange(becameVisible: Bool) {
         guard remoteViewerPixelSize != nil else { return }
         remoteViewerTypedLast = Self.remoteTypistPreference(
@@ -1457,7 +1476,21 @@ final class TerminalSurface: Identifiable, ObservableObject {
         _ current: Bool?,
         afterLocalVisibilityChangeTo visible: Bool
     ) -> Bool? {
-        visible ? nil : current
+        visible && current == true ? nil : current
+    }
+
+    /// A viewer that held the grid keeps it across its own reconnect, but a
+    /// different viewer has not been used yet and starts from the neutral
+    /// rule. A local-input preference stands whoever attaches. Viewers are
+    /// told apart by peer ID, because every app viewer sends the same default
+    /// name; one that sent no ID cannot be recognised and counts as new.
+    static func remoteTypistPreference(
+        _ current: Bool?,
+        whenViewerAttaches viewerID: Data,
+        afterViewerThatLeft departedViewerID: Data?
+    ) -> Bool? {
+        let sameViewer = !viewerID.isEmpty && viewerID == departedViewerID
+        return current == true && !sameViewer ? nil : current
     }
 
     private func noteTypist(remote: Bool) {
@@ -1494,6 +1527,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
     func clearRemoteViewerPixelSize() {
         guard remoteViewerPixelSize != nil else { return }
         remoteViewerPixelSize = nil
+        departedViewerID = remoteViewerID
+        remoteViewerID = Data()
         remoteViewerName = nil
         remoteViewerPrefersSmallest = false
         if let sizeRuleObserver {
@@ -1501,8 +1536,6 @@ final class TerminalSurface: Identifiable, ObservableObject {
             self.sizeRuleObserver = nil
         }
         defer { refreshRemoteSizeIndicator() }
-        // The arbitration this recorded is over with the viewer that caused it.
-        remoteViewerTypedLast = nil
         guard let surface = surface else { return }
         let resolved = resolvedPixelSize()
         guard resolved.w != lastPixelWidth || resolved.h != lastPixelHeight else { return }
@@ -1525,8 +1558,14 @@ final class TerminalSurface: Identifiable, ObservableObject {
             applied: (lastPixelWidth, lastPixelHeight),
             localOnScreen: isLocallyOnScreen
         )
+        let reason = visible
+            ? RemoteSizeIndicator.reason(owner: sharedSizeOwner, smallestRule: smallestRuleInEffect)
+            : nil
+        let indicator = reason.map {
+            RemoteSizeIndicator(viewerName: remoteViewerName ?? "a remote viewer", reason: $0)
+        }
         hostedView.setRemoteSizeIndicator(
-            viewerName: visible ? (remoteViewerName ?? "a remote viewer") : nil,
+            indicator,
             onTakeBack: { [weak self] in self?.takeSizeBackFromViewer() }
         )
     }
@@ -1568,6 +1607,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// width forever. So once either side types, that side is the one being
     /// read and it takes the grid — the same rule the Rust peer host reaches
     /// through `SizeArbiter::note_input`. Until anyone types, min still holds.
+    /// Typing here before the viewer attached counts, and so does typing
+    /// before it reconnected.
     private func resolvedPixelSize() -> (w: UInt32, h: UInt32) {
         Self.resolvePixelSize(
             local: localPixelSize,
@@ -5380,4 +5421,28 @@ enum SharedPTYSizeOwner: Equatable {
     case local
     case remote
     case smallest
+}
+
+/// Why a pane is drawn smaller than its own window, and for which viewer.
+struct RemoteSizeIndicator: Equatable {
+    enum Reason: Equatable {
+        /// The viewer typed or took focus last.
+        case viewerUsedLast
+        /// Neither window has been used yet, so the smaller size holds.
+        case unused
+        /// The smallest-viewer rule is on, here or on the viewer's Mac.
+        /// Using this window does not change the size.
+        case smallestRule
+    }
+
+    let viewerName: String
+    let reason: Reason
+
+    static func reason(owner: SharedPTYSizeOwner?, smallestRule: Bool) -> Reason? {
+        switch owner {
+        case .remote: .viewerUsedLast
+        case .smallest: smallestRule ? .smallestRule : .unused
+        case .local, nil: nil
+        }
+    }
 }
