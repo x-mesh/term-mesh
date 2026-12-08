@@ -44,7 +44,11 @@ CALLER_PID="$4"
 # over. -k keeps the lock file, so no helper can lock a file another one is
 # about to unlink. The marker file tells a lockf result (73, 75) apart from
 # the same exit code coming back from the locked run.
-if [[ -z "${TERMMESH_BREW_HELPER_LOCKED:-}" ]]; then
+#
+# The relaunched app inherits both variables, and so does every helper it
+# spawns later. The outer helper deletes the marker when lockf returns, so a
+# run counts as locked only while its marker file exists.
+if [[ -z "${TERMMESH_BREW_HELPER_LOCKED:-}" || ! -f "${TERMMESH_BREW_HELPER_MARKER:-}" ]]; then
     LOCK_FILE="${HOME}/Library/Caches/term-mesh/brew-upgrade-helper.lock"
     mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
     MARKER=$(mktemp "${TMPDIR:-/tmp}/term-mesh-brew-helper.XXXXXX")
@@ -137,7 +141,8 @@ fi
 # with that name, such as an old Xcode build.
 if [[ -f "$APP/Contents/Info.plist" ]]; then
     log "relaunching $APP"
-    /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
+    env -u TERMMESH_BREW_HELPER_LOCKED -u TERMMESH_BREW_HELPER_MARKER \
+        /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
 else
     log "ERROR: no app bundle at $APP — skipping relaunch; reinstall with: $BREW install --cask --force $CASK"
 fi

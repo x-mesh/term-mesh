@@ -42,7 +42,11 @@ fail() {
   exit 1
 }
 
-# 1. Two helpers started together run one upgrade between them.
+# 1. Two helpers started together run one upgrade between them, even when
+# they come from an app an earlier helper relaunched: that app inherited the
+# lock variables of a run whose marker is gone.
+export TERMMESH_BREW_HELPER_LOCKED=1
+export TERMMESH_BREW_HELPER_MARKER="$WORK/deleted-marker"
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" &
 FIRST=$!
 sleep 0.5
