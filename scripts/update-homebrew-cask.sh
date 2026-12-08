@@ -295,6 +295,13 @@ echo "================================================"
 #   otherwise         verify the artifact only; changes nothing locally
 if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   echo ""
+  # Homebrew 7 refuses to load a cask from a tap the user has not trusted, so
+  # on a release Mac that never trusted this channel's cask the wait loop
+  # below spun out, the sha256 check read an empty value and skipped itself,
+  # and `brew fetch` failed (0.316.0-preview.1). Older brew has no `trust`.
+  if brew trust --help >/dev/null 2>&1; then
+    brew trust --cask "${TAP_OWNER}/tap/${TOKEN}" >/dev/null
+  fi
   # The cask was pushed seconds ago; `brew update` can still serve the previous
   # revision, and then the checks below fail on a release that is actually
   # fine. Wait for the tap to report the version we just published.
