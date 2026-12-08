@@ -1131,6 +1131,17 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         /// A real `connect` to `peerSocketPath`. Only the Diagnostics window
         /// fills it, so other status readers never open a peer session.
         var peerSocketListening: Bool? = nil
+        /// `daemon.status`'s `live_project_surfaces`: the shells and agents
+        /// the daemon runs that a restart ends. Nil when it did not say.
+        var liveSurfaces: Int? = nil
+    }
+
+    /// Whether to ask before a restart, which ends every shell and agent
+    /// the daemon runs. A daemon that answered without a count may still
+    /// run some, so it is asked about too; one that is not running ends
+    /// nothing.
+    static func restartNeedsConfirmation(_ status: DaemonStatus) -> Bool {
+        status.connected && (status.liveSurfaces ?? 1) > 0
     }
 
     struct SubsystemStatus: Identifiable {
@@ -1189,7 +1200,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         }
 
         var status = base(true, pid, uptime, subs)
-        status.version = Self.daemonStatusSnapshot(from: response).version
+        let snapshot = Self.daemonStatusSnapshot(from: response)
+        status.version = snapshot.version
+        status.liveSurfaces = snapshot.liveProjectSurfaces
         status.peerSocketPath = daemonPeerSocketPath
         return status
     }
@@ -1977,6 +1990,32 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let id = nextId
         nextId += 1
         return id
+    }
+
+    /// A shell a user opened on this daemon (`user_shells.list`).
+    struct UserShell: Equatable, Sendable {
+        let key: String
+        /// 32 hex digits.
+        let surfaceID: String
+        let cwd: String
+        let foregroundBusy: Bool
+    }
+
+    /// The live shells users opened on this daemon; nil when it did not answer
+    /// (not running, or older than the method).
+    func userShells() -> [UserShell]? {
+        guard let result = rpcCall(method: "user_shells.list", params: [:]) as? [String: Any],
+              let shells = result["shells"] as? [[String: Any]] else { return nil }
+        return shells.compactMap { shell in
+            guard let key = shell["key"] as? String,
+                  let surfaceID = shell["surface_id"] as? String else { return nil }
+            return UserShell(
+                key: key,
+                surfaceID: surfaceID,
+                cwd: shell["cwd"] as? String ?? "",
+                foregroundBusy: shell["foreground_busy"] as? Bool ?? false
+            )
+        }
     }
 
     /// Raw RPC call that returns the result as a JSON string (for injecting into WKWebView).

@@ -381,7 +381,8 @@ enum DaemonOwnedPanes {
         in workspace: Workspace,
         pane paneID: PaneID,
         at index: Int? = nil,
-        focus: Bool = true
+        focus: Bool = true,
+        showing existing: PeerRunnerSurfaceSpec? = nil
     ) {
         let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
             .flatMap { workspace.panelIdFromSurfaceId($0.id) }
@@ -401,7 +402,66 @@ enum DaemonOwnedPanes {
             waiting.focus()
             workspace.applyTabSelection(tabId: tabID, inPane: paneID)
         }
-        fill(waiting, with: newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
+        fill(waiting, with: existing ?? newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
+    }
+
+    // MARK: - Shells no pane shows
+
+    /// The keys of the shells the app's panes show, in every window. A pane
+    /// still waiting for its shell counts: it has its key already.
+    static func shownKeys() -> Set<String> {
+        var keys = Set<String>()
+        for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
+            for workspace in context.tabManager.tabs {
+                for case let panel as TerminalPanel in workspace.panels.values {
+                    if let key = panel.daemonOwnedSurfaceSpec?.key { keys.insert(key) }
+                }
+            }
+        }
+        return keys
+    }
+
+    /// The shells the daemon keeps that no pane shows: a pane closed with its
+    /// window, a session the app could not save, a pane that could not be
+    /// restored. They still run, and keep a newer daemon from replacing this
+    /// one, so the app offers them.
+    static func unshown(_ shells: [TermMeshDaemon.UserShell], shown: Set<String>) -> [TermMeshDaemon.UserShell] {
+        shells.filter { !shown.contains($0.key) }
+    }
+
+    /// Open each shell in a new tab of the focused pane of `workspace`. The
+    /// daemon finds a user's shell by its key alone, so the rest of the spec
+    /// only has to describe a shell like it.
+    static func reopen(_ shells: [TermMeshDaemon.UserShell], in workspace: Workspace) {
+        guard let paneID = workspace.bonsplitController.focusedPaneId
+            ?? workspace.bonsplitController.allPaneIds.first else { return }
+        for (index, shell) in shells.enumerated() {
+            var spec = newSurfaceSpec(startingIn: shell.cwd.isEmpty ? NSHomeDirectory() : shell.cwd)
+            spec.key = shell.key
+            openTab(in: workspace, pane: paneID, focus: index == shells.count - 1, showing: spec)
+        }
+    }
+
+    /// End shells no pane shows.
+    static func end(_ shells: [TermMeshDaemon.UserShell]) async {
+        let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
+        for shell in shells {
+            guard let surfaceID = surfaceID(hex: shell.surfaceID) else { continue }
+            await end(surfaceID: surfaceID, hostSockPath: sockPath)
+        }
+    }
+
+    nonisolated static func surfaceID(hex: String) -> Data? {
+        guard isSurfaceHandle(hex.lowercased()) else { return nil }
+        var bytes = Data()
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
     }
 
     /// Hand a pane that showed one of these shells to a pane that now shows

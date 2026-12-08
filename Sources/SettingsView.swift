@@ -391,6 +391,13 @@ struct SettingsView: View {
     @State private var daemonStatusInfo: TermMeshDaemon.DaemonStatus?
     @State private var isDaemonRestarting = false
     @State private var dashboardRestartWork: DispatchWorkItem?
+    /// Shells the daemon keeps that no pane shows, read when Settings shows
+    /// the Terminal section.
+    @State private var unshownShells: [TermMeshDaemon.UserShell] = []
+    @State private var showEndUnshownShellsConfirmation = false
+    /// A restart waiting for the user, because shells and agents run in the
+    /// daemon: the delay it was asked with and how many it ends (nil: unknown).
+    @State private var pendingDaemonRestart: (delay: TimeInterval, liveSurfaces: Int?)?
     @State private var daemonLogTail: AttributedString?
     @State private var shellHealthEntries: [ShellHealthEntry] = []
     @State private var shellFixCopied = false
@@ -639,6 +646,25 @@ struct SettingsView: View {
             }
         } message: {
             Text("This disables ancestry and password checks and opens the socket to all local users. Only enable when you understand the risk.")
+        }
+        .confirmationDialog(
+            "Restart the background service?",
+            isPresented: Binding(
+                get: { pendingDaemonRestart != nil },
+                set: { if !$0 { pendingDaemonRestart = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Restart", role: .destructive) {
+                let delay = pendingDaemonRestart?.delay ?? 0
+                pendingDaemonRestart = nil
+                performDaemonRestart(delay: delay)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDaemonRestart = nil
+            }
+        } message: {
+            Text(daemonRestartConfirmationMessage(pendingDaemonRestart?.liveSurfaces))
         }
         .confirmationDialog(
             "Regenerate peer ID?",
@@ -1540,6 +1566,38 @@ struct SettingsView: View {
                     Toggle("", isOn: $daemonOwnedPanes)
                         .labelsHidden()
                         .toggleStyle(.switch)
+                }
+                .onAppear { refreshUnshownShells() }
+
+                if !unshownShells.isEmpty {
+                    SettingsCardDivider()
+
+                    SettingsCardRow(
+                        "Shells Without a Pane",
+                        verbatimSubtitle: String(
+                            format: LanguageSettings.localized(
+                                "%lld shells still run in the background service but no pane shows them."
+                            ),
+                            unshownShells.count
+                        )
+                    ) {
+                        HStack(spacing: 8) {
+                            Button("Open") { openUnshownShells() }
+                            Button("End Shells") { showEndUnshownShellsConfirmation = true }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .confirmationDialog(
+                        "End shells no pane shows?",
+                        isPresented: $showEndUnshownShellsConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button("End Shells", role: .destructive) { endUnshownShells() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Anything running in them ends too.")
+                    }
                 }
             }
         }
@@ -2735,11 +2793,7 @@ struct SettingsView: View {
 
                             if daemonStatusInfo?.connected == true {
                                 Button {
-                                    isDaemonRestarting = true
-                                    resolvedDaemon?.restartDaemon {
-                                        refreshDaemonStatus()
-                                        isDaemonRestarting = false
-                                    }
+                                    scheduleDaemonRestart(delay: 0)
                                 } label: {
                                     HStack(spacing: 4) {
                                         if isDaemonRestarting {
@@ -3345,7 +3399,58 @@ struct SettingsView: View {
         daemonService ?? TermMeshDaemon.shared
     }
 
+    /// Every restart from Settings comes through here, the button and the
+    /// settings that only take effect in a new daemon alike. A restart ends
+    /// the shells and agents the daemon runs, including the ones the app
+    /// keeps after quitting, so it is asked about first when there are any.
     private func scheduleDaemonRestart(delay: TimeInterval) {
+        dashboardRestartWork?.cancel()
+        let daemon = resolvedDaemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = daemon?.daemonStatus()
+            DispatchQueue.main.async {
+                if let status, TermMeshDaemon.restartNeedsConfirmation(status) {
+                    pendingDaemonRestart = (delay, status.liveSurfaces)
+                } else {
+                    performDaemonRestart(delay: delay)
+                }
+            }
+        }
+    }
+
+    private func refreshUnshownShells() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let shells = TermMeshDaemon.shared.userShells() ?? []
+            DispatchQueue.main.async {
+                unshownShells = DaemonOwnedPanes.unshown(shells, shown: DaemonOwnedPanes.shownKeys())
+            }
+        }
+    }
+
+    private func openUnshownShells() {
+        guard let workspace = AppDelegate.shared?.tabManager?.selectedWorkspace else { return }
+        DaemonOwnedPanes.reopen(unshownShells, in: workspace)
+        refreshUnshownShells()
+    }
+
+    private func endUnshownShells() {
+        let shells = unshownShells
+        unshownShells = []
+        Task { @MainActor in
+            await DaemonOwnedPanes.end(shells)
+            refreshUnshownShells()
+        }
+    }
+
+    private func daemonRestartConfirmationMessage(_ liveSurfaces: Int?) -> String {
+        guard let liveSurfaces else {
+            return LanguageSettings.localized("Shells and agents running in it may end.")
+        }
+        return String(format: LanguageSettings.localized("%lld shells and agents running in it will end."), liveSurfaces)
+    }
+
+    private func performDaemonRestart(delay: TimeInterval) {
+        // Two quick requests each read the status first; the later one wins.
         dashboardRestartWork?.cancel()
         if delay <= 0 {
             isDaemonRestarting = true

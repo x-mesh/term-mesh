@@ -3679,12 +3679,21 @@ fn default_shell_cmd() -> String {
 impl PtyManager {
     /// The surfaces ensured under a key that starts with `prefix`.
     pub(crate) fn ensured_ids_with_key_prefix(&self, prefix: &str) -> Vec<Vec<u8>> {
+        self.ensured_keys_with_prefix(prefix)
+            .into_iter()
+            .map(|(surface_id, _)| surface_id)
+            .collect()
+    }
+
+    /// `(surface_id, key)` of every ensured surface whose key starts with
+    /// `prefix`.
+    pub(crate) fn ensured_keys_with_prefix(&self, prefix: &str) -> Vec<(Vec<u8>, String)> {
         self.ensured
             .read()
             .unwrap()
             .iter()
             .filter(|(_, record)| record.key.starts_with(prefix))
-            .map(|(surface_id, _)| surface_id.clone())
+            .map(|(surface_id, record)| (surface_id.clone(), record.key.clone()))
             .collect()
     }
 
@@ -3869,7 +3878,12 @@ impl PtyManager {
             ensured.get(surface_id).cloned()
         };
         if let Some(record) = existing_record {
-            if record.spec_hash != requested_spec_hash {
+            // A user's shell is named by its key alone, a fresh UUID the app
+            // made for it. The app that reopens one it lost its pane for
+            // knows the key but not the directory the shell started in, and
+            // the daemon does not keep it, so the rest of the spec is not
+            // compared.
+            if record.spec_hash != requested_spec_hash && !is_user_shell_key(key) {
                 return Err(EnsureError::SpecConflict {
                     surface_id: surface_id.to_vec(),
                     existing_spec_hash: record.spec_hash,

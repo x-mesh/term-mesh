@@ -1908,6 +1908,26 @@ impl PeerHost {
     /// Shells the app's user opened on this machine's daemon that still run.
     /// The app ensures each under a key with this prefix. They belong to no
     /// Project, and replacing the daemon ends them all the same.
+    /// The live shells users opened on this machine, for the app to find
+    /// the ones no pane shows. `(key, surface)`.
+    pub(crate) fn live_user_shells(&self) -> Vec<(String, Arc<PtySurface>)> {
+        let live: HashMap<Vec<u8>, Arc<PtySurface>> = self
+            .pty
+            .list()
+            .into_iter()
+            .filter(|surface| surface.info().attachable)
+            .map(|surface| (surface.surface_id.clone(), surface))
+            .collect();
+        let mut shells: Vec<(String, Arc<PtySurface>)> = self
+            .pty
+            .ensured_keys_with_prefix(USER_SHELL_KEY_PREFIX)
+            .into_iter()
+            .filter_map(|(surface_id, key)| live.get(&surface_id).map(|s| (key, s.clone())))
+            .collect();
+        shells.sort_by(|a, b| a.0.cmp(&b.0));
+        shells
+    }
+
     pub(crate) fn live_user_shell_count(&self) -> usize {
         let live = self.live_surface_ids();
         self.pty
@@ -5812,6 +5832,40 @@ mod tests {
             .expect("a shell saved before env was sent reattaches too");
         assert_eq!(first.pid, bare.pid);
         assert!(host.terminate_surface(&first.surface_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_user_shell_is_listed_and_found_again_by_its_key_alone() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = |cwd: &str| SurfaceSpec {
+            cwd: cwd.into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}lost");
+        let shell = host.ensure_surface(&key, &spec("/tmp")).expect("ensure");
+        host.ensure_surface("workspace-runner", &spec("/tmp"))
+            .expect("ensure");
+        let listed: Vec<String> = host
+            .live_user_shells()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(listed, vec![key.clone()]);
+        let found = host
+            .ensure_surface(&key, &spec("/"))
+            .expect("the key alone finds the shell");
+        assert_eq!(found.pid, shell.pid);
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+        assert!(host.live_user_shells().is_empty());
+        assert!(matches!(
+            host.ensure_surface("workspace-runner", &spec("/")),
+            Err(EnsureError::SpecConflict { .. })
+        ));
     }
 
     #[tokio::test]

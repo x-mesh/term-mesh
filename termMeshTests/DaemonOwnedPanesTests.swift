@@ -162,6 +162,36 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
     }
 
+    func test_aRestartIsAskedAboutWhileTheDaemonRunsShells() {
+        func status(connected: Bool, liveSurfaces: Int?) -> TermMeshDaemon.DaemonStatus {
+            var status = TermMeshDaemon.DaemonStatus(
+                connected: connected, pid: 42, uptimeSecs: 10,
+                binaryPath: "/bin/term-meshd", binaryExists: true,
+                socketPath: "/tmp/d.sock", socketExists: true,
+                logPath: "/tmp/d.log", logExists: true,
+                appVariant: "Debug", bundleIdentifier: "com.example",
+                subsystems: []
+            )
+            status.liveSurfaces = liveSurfaces
+            return status
+        }
+        XCTAssertTrue(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: 2)))
+        XCTAssertFalse(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: 0)))
+        // A daemon that did not say may still run some.
+        XCTAssertTrue(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: nil)))
+        XCTAssertFalse(TermMeshDaemon.restartNeedsConfirmation(status(connected: false, liveSurfaces: nil)))
+    }
+
+    func test_aShellNoPaneShowsIsOfferedAndItsIdReadBack() {
+        func shell(_ key: String) -> TermMeshDaemon.UserShell {
+            TermMeshDaemon.UserShell(key: key, surfaceID: String(repeating: "ab", count: 16), cwd: "/tmp", foregroundBusy: false)
+        }
+        let unshown = DaemonOwnedPanes.unshown([shell("local-pane-a"), shell("local-pane-b")], shown: ["local-pane-a"])
+        XCTAssertEqual(unshown.map(\.key), ["local-pane-b"])
+        XCTAssertEqual(DaemonOwnedPanes.surfaceID(hex: String(repeating: "ab", count: 16)), Data(repeating: 0xab, count: 16))
+        XCTAssertNil(DaemonOwnedPanes.surfaceID(hex: "abc"))
+    }
+
     func test_theSettingIsOffUntilSomeoneTurnsItOn() {
         XCTAssertFalse(DaemonOwnedPaneSettings.defaultEnabled)
     }
