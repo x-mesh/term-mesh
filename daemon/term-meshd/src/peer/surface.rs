@@ -1542,7 +1542,9 @@ impl PtySurface {
         if let Some(path) = pane_path(requested_env) {
             merged_env.insert("PATH".to_string(), path);
         }
-        merged_env.extend(pane_environment(&surface_id));
+        let viewed_on_this_machine =
+            merged_env.remove(VIEWED_ON_THIS_MACHINE_ENV).as_deref() == Some("1");
+        merged_env.extend(pane_environment(&surface_id, viewed_on_this_machine));
         let child_env: Vec<(String, String)> = merged_env.into_iter().collect();
         let child = pty::spawn(command, args, cols, rows, cwd, &child_env)?;
         pty::set_nonblocking(child.master_fd)?;
@@ -3080,8 +3082,27 @@ fn pane_path(requested_env: &[(String, String)]) -> Option<String> {
     Some(joined)
 }
 
-fn pane_environment(surface_id: &[u8]) -> Vec<(String, String)> {
-    pane_environment_for(surface_id, std::env::var_os("SSH_CONNECTION").is_some())
+/// Set to "1" in a spawn's environment for a pane shown on this machine: a
+/// shell the Mac app's user opened (`ensure_spawn_env`). Nobody looks at such
+/// a pane from another machine, so it gets no remote-pane marker, which made
+/// prompts and tools treat a local shell as an SSH session. Taken out of the
+/// environment the shell sees.
+const VIEWED_ON_THIS_MACHINE_ENV: &str = "TERMMESH_VIEWED_ON_THIS_MACHINE";
+
+/// The environment an ensured surface spawns with.
+fn ensure_spawn_env(key: &str, env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env = env.to_vec();
+    if key.starts_with(super::layout::USER_SHELL_KEY_PREFIX) {
+        env.push((VIEWED_ON_THIS_MACHINE_ENV.to_string(), "1".to_string()));
+    }
+    env
+}
+
+fn pane_environment(surface_id: &[u8], viewed_on_this_machine: bool) -> Vec<(String, String)> {
+    pane_environment_for(
+        surface_id,
+        viewed_on_this_machine || std::env::var_os("SSH_CONNECTION").is_some(),
+    )
 }
 
 fn pane_environment_for(
@@ -3876,8 +3897,12 @@ impl PtyManager {
                     requested_spec_hash,
                 });
             }
-            let surface = spawn_from_spec_with_env(surface_id, &spec.spawn_spec(key), env)
-                .map_err(EnsureError::Spawn)?;
+            let surface = spawn_from_spec_with_env(
+                surface_id,
+                &spec.spawn_spec(key),
+                &ensure_spawn_env(key, env),
+            )
+            .map_err(EnsureError::Spawn)?;
             let instance_id = uuid::Uuid::new_v4().as_bytes().to_vec();
             let generation = record
                 .generation
@@ -3939,8 +3964,12 @@ impl PtyManager {
             });
         }
 
-        let surface = spawn_from_spec_with_env(surface_id, &spec.spawn_spec(key), env)
-            .map_err(EnsureError::Spawn)?;
+        let surface = spawn_from_spec_with_env(
+            surface_id,
+            &spec.spawn_spec(key),
+            &ensure_spawn_env(key, env),
+        )
+        .map_err(EnsureError::Spawn)?;
         let instance_id = uuid::Uuid::new_v4().as_bytes().to_vec();
         let record = EnsuredRecord {
             key: key.to_string(),
@@ -5250,6 +5279,53 @@ mod tests {
         };
         assert!(has_marker(&pane_environment_for(&[0xab], false)));
         assert!(!has_marker(&pane_environment_for(&[0xab], true)));
+    }
+
+    #[test]
+    fn only_a_shell_the_app_user_opened_is_shown_on_this_machine() {
+        let flagged = |key: &str| {
+            ensure_spawn_env(key, &[])
+                .iter()
+                .any(|(name, value)| name == VIEWED_ON_THIS_MACHINE_ENV && value == "1")
+        };
+        assert!(flagged(&format!(
+            "{}abc",
+            super::super::layout::USER_SHELL_KEY_PREFIX
+        )));
+        assert!(!flagged("workspace-runner"));
+        assert!(!flagged("project/leader"));
+    }
+
+    #[test]
+    fn a_pane_shown_on_this_machine_is_not_marked_remote() {
+        let marked =
+            |env: &[(String, String)]| env.iter().any(|(name, _)| name == "SSH_CONNECTION");
+        assert!(!marked(&pane_environment(&[0xab], true)));
+    }
+
+    #[tokio::test]
+    async fn the_this_machine_flag_stays_out_of_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("env");
+        let script = format!("env | grep -c TERMMESH_VIEWED > {}; sleep 5", out.display());
+        let _shell = PtySurface::spawn_with_env(
+            vec![0x5a; 16],
+            "t".into(),
+            "/bin/sh",
+            &["-c", &script],
+            80,
+            24,
+            None,
+            &[(VIEWED_ON_THIS_MACHINE_ENV.to_string(), "1".to_string())],
+        )
+        .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut text = String::new();
+        while std::time::Instant::now() < deadline && !text.ends_with('\n') {
+            text = std::fs::read_to_string(&out).unwrap_or_default();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(text, "0\n");
     }
 
     #[test]
