@@ -550,23 +550,60 @@ enum DaemonOwnedPanes {
         specs: [String: PeerRunnerSurfaceSpec],
         in workspace: Workspace
     ) {
-        let saved = leaves(of: savedTree)
-        let live = leaves(of: workspace.bonsplitController.treeSnapshot())
-        guard saved.count == live.count else { return }
-        for (savedPane, livePane) in zip(saved, live) {
-            let wanted = specsToRestore(for: savedPane, from: specs)
-            guard !wanted.isEmpty,
-                  let tabID = livePane.tabs.first.flatMap({ UUID(uuidString: $0.id) }),
-                  let placeholderID = workspace.surfaceIdToPanelId[TabID(uuid: tabID)]
-            else { continue }
-            // The session is saved again while the daemon is still coming
-            // up. The placeholder carries the shell it stands for, so that
-            // save does not forget it.
-            (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = wanted[0]
+        for pane in layOutRestore(savedTree: savedTree, specs: specs, in: workspace) {
             Task { @MainActor in
-                await restore(wanted, in: workspace, replacing: placeholderID)
+                await restore(pane, in: workspace)
             }
         }
+    }
+
+    /// One pane's shells as a restore lays them out, before any is attached.
+    struct RestoringPane {
+        let placeholderID: UUID
+        let first: PeerRunnerSurfaceSpec
+        let waiting: [(panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, hold: InputHold)]
+
+        var keys: [String] { [first.key] + waiting.map(\.spec.key) }
+    }
+
+    /// Give every saved shell its tab at once: the placeholder stands for the
+    /// first, and a waiting pane for each of the others.
+    ///
+    /// The session is saved again while the daemon is still coming up. Each
+    /// tab carries the shell it stands for, so that save names all of them;
+    /// a tab made only once its shell was attached was missing from it.
+    static func layOutRestore(
+        savedTree: ExternalTreeNode,
+        specs: [String: PeerRunnerSurfaceSpec],
+        in workspace: Workspace
+    ) -> [RestoringPane] {
+        let saved = leaves(of: savedTree)
+        let live = leaves(of: workspace.bonsplitController.treeSnapshot())
+        guard saved.count == live.count else { return [] }
+        var panes: [RestoringPane] = []
+        for (savedPane, livePane) in zip(saved, live) {
+            let wanted = specsToRestore(for: savedPane, from: specs)
+            guard let first = wanted.first,
+                  let tabID = livePane.tabs.first.flatMap({ UUID(uuidString: $0.id) }),
+                  let placeholderID = workspace.surfaceIdToPanelId[TabID(uuid: tabID)],
+                  let placeholder = workspace.panels[placeholderID] as? TerminalPanel,
+                  let paneID = workspace.paneId(forPanelId: placeholderID)
+            else { continue }
+            placeholder.daemonOwnedSurfaceSpec = first
+            var waiting: [(panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, hold: InputHold)] = []
+            for spec in wanted.dropFirst() {
+                let hold = InputHold()
+                guard let panel = workspace.newRemoteTerminalTab(
+                    inPane: paneID,
+                    command: hold.command,
+                    environment: hold.environment
+                ) else { continue }
+                panel.daemonOwnedSurfaceSpec = spec
+                waiting.append((panel, spec, hold))
+            }
+            panes.append(RestoringPane(placeholderID: placeholderID, first: first, waiting: waiting))
+        }
+        return panes
     }
 
     /// What the daemon says about a key whose shell ended.
@@ -629,60 +666,53 @@ enum DaemonOwnedPanes {
             + LanguageSettings.localized("Press Return to close this pane.")
     }
 
-    private static func restore(
-        _ specs: [PeerRunnerSurfaceSpec],
-        in workspace: Workspace,
-        replacing placeholderID: UUID
-    ) async {
-        restoringKeys.formUnion(specs.map(\.key))
-        defer { restoringKeys.subtract(specs.map(\.key)) }
-        var paneID: PaneID?
-        for saved in specs {
-            let session: PeerPaneSession
-            let spec: PeerRunnerSurfaceSpec
-            do {
-                (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
-            } catch {
-                // Said in the pane, not replaced by a shell the app owns: that
-                // would look the same and end with the app.
-                RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
-                guard let pane = paneID ?? workspace.paneId(forPanelId: placeholderID) else { continue }
-                showFailure(
-                    "Could not reattach a shell kept in the background service.",
-                    error: error, keeping: saved, in: workspace, pane: pane
-                )
-                if paneID == nil {
-                    (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
-                    _ = workspace.closePanel(placeholderID, force: true)
-                    paneID = pane
-                }
-                continue
-            }
-            let panel: TerminalPanel?
-            if let paneID {
-                panel = workspace.newRemoteTerminalTab(
-                    inPane: paneID,
-                    command: session.relayLaunchCommand,
-                    environment: session.relayEnvironment
-                )
-                if let panel {
-                    workspace.bindRemotePane(session: session, to: panel, lifetime: .keepAlive)
-                }
+    private static func restore(_ pane: RestoringPane, in workspace: Workspace) async {
+        restoringKeys.formUnion(pane.keys)
+        defer { restoringKeys.subtract(pane.keys) }
+        let placeholderID = pane.placeholderID
+        do {
+            let (session, spec) = try await attachWhenDaemonIsUp(pane.first, workspaceID: workspace.id)
+            if let panel = workspace.replaceTerminalPaneWithRemote(
+                panelId: placeholderID,
+                session: session,
+                lifetime: .keepAlive
+            ) {
+                adopt(panel, spec: spec, session: session, in: workspace)
             } else {
-                panel = workspace.replaceTerminalPaneWithRemote(
-                    panelId: placeholderID,
-                    session: session,
-                    lifetime: .keepAlive
-                )
-            }
-            guard let panel else {
                 // The pane was closed while the daemon was coming up. Leave
                 // the shell: nobody asked for it to end.
                 session.teardown()
-                continue
             }
-            adopt(panel, spec: spec, session: session, in: workspace)
-            paneID = paneID ?? workspace.paneId(forPanelId: panel.id)
+        } catch {
+            // Said in the pane, not replaced by a shell the app owns: that
+            // would look the same and end with the app.
+            RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
+            if let paneID = workspace.paneId(forPanelId: placeholderID) {
+                showFailure(
+                    "Could not reattach a shell kept in the background service.",
+                    error: error, keeping: pane.first, in: workspace, pane: paneID
+                )
+                (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
+                _ = workspace.closePanel(placeholderID, force: true)
+            }
+        }
+        for (waiting, saved, hold) in pane.waiting {
+            do {
+                let (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
+                guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                    // Closed while waiting; the shell stays, as above.
+                    session.teardown()
+                    continue
+                }
+                workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+                adopt(waiting, spec: spec, session: session, in: workspace)
+                hold.handOver(to: session)
+            } catch {
+                RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
+                // The pane keeps the shell's spec, like `showFailure`, so a
+                // session saved while it shows still names the shell.
+                hold.fail(failureText("Could not reattach a shell kept in the background service.", error: error))
+            }
         }
     }
 }

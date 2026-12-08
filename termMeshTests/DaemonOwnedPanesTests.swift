@@ -57,6 +57,25 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertTrue(DaemonOwnedPanes.specsToRestore(for: saved, from: ["z": spec("kz")]).isEmpty)
     }
 
+    func test_aSessionSavedWhileARestoreWaitsStillNamesEveryShellOfThePane() {
+        let tabs = TabManager(persistsSessionState: false)
+        let workspace = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(workspace) }
+        let saved = ExternalTreeNode.pane(pane("p", tabs: ["a", "b", "c"], selected: "b"))
+        let specs = ["a": spec("ka"), "b": spec("kb"), "c": spec("kc")]
+
+        let restoring = DaemonOwnedPanes.layOutRestore(savedTree: saved, specs: specs, in: workspace)
+
+        XCTAssertEqual(restoring.map(\.keys), [["kb", "ka", "kc"]])
+        XCTAssertEqual(
+            Set(DaemonOwnedPanes.savedSpecs(in: workspace).values.map(\.key)),
+            ["ka", "kb", "kc"],
+            "nothing is attached yet, and a save now must still lead back to all three shells"
+        )
+        let placeholder = workspace.panels[restoring[0].placeholderID] as? TerminalPanel
+        XCTAssertEqual(placeholder?.daemonOwnedSurfaceSpec?.key, "kb")
+    }
+
     func test_leavesAreReadLeftToRight() {
         let tree = ExternalTreeNode.split(ExternalSplitNode(
             id: "s1",
