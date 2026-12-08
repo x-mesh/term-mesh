@@ -299,8 +299,16 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   # on a release Mac that never trusted this channel's cask the wait loop
   # below spun out, the sha256 check read an empty value and skipped itself,
   # and `brew fetch` failed (0.316.0-preview.1). Older brew has no `trust`.
-  if brew trust --help >/dev/null 2>&1; then
-    brew trust --cask "${TAP_OWNER}/tap/${TOKEN}" >/dev/null
+  # The default check changes nothing locally, so a cask trusted only for it
+  # is untrusted again on exit. SMOKE_TEST=full installs the cask, which
+  # trusts it anyway, so that trust stays.
+  CASK_REF="${TAP_OWNER}/tap/${TOKEN}"
+  if brew trust --help >/dev/null 2>&1 \
+    && ! brew trust --json v1 | /usr/bin/python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin)["casks"] else 1)' "$CASK_REF"; then
+    brew trust --cask "$CASK_REF" >/dev/null
+    if [[ "${SMOKE_TEST:-1}" != "full" ]]; then
+      trap 'rm -f "${TMP_DMG:-}"; brew untrust --cask "$CASK_REF" >/dev/null || echo "WARNING: could not untrust $CASK_REF" >&2' EXIT
+    fi
   fi
   # The cask was pushed seconds ago; `brew update` can still serve the previous
   # revision, and then the checks below fail on a release that is actually
