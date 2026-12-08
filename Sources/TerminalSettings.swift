@@ -281,7 +281,9 @@ enum TerminalSettingsOverride {
 /// The cases from `warp` on are sahaj-b/cursor-shaders (MIT, see
 /// THIRD_PARTY_LICENSES.md). Sweep and tail are changed to stop drawing once
 /// their animation ends: upstream they keep a 1px halo around the cursor that
-/// a cell's edge clips on the last row.
+/// a cell's edge clips on the last row. Warp, sweep and tail draw in the cursor
+/// color as Ghostty passes it, without upstream's sRGB-to-linear conversion,
+/// which darkened the trail under the macOS default `alpha-blending = native`.
 enum CursorEffect: String, CaseIterable {
     case trail
     case pulse
