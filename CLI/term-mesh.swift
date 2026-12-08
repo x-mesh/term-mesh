@@ -4453,13 +4453,17 @@ struct TermMeshCLI {
         let parsedInput = parseClaudeHookInput(rawInput: rawInput)
         let sessionStore = ClaudeHookSessionStore()
 
-        // stop/notification are auto-injected telemetry from the bundled Claude Code plugin
-        // and must never surface errors to Claude Code's Stop hook log. Common
+        // These are auto-injected telemetry from the bundled Claude Code plugin
+        // and must never surface errors to Claude Code's hook log. Common
         // failure modes are stale session mappings (tab closed/renamed) that bubble
         // up as "Tab not found" — silently return "OK" and exit 0 instead.
+        // session-start is one of them: with the pane's window closed the app
+        // answers "TabManager not available", and Claude Code showed that as a
+        // failed SessionStart hook on a session that was otherwise fine.
+        let isSessionStart = subcommand == "session-start" || subcommand == "active"
         let isBestEffort = subcommand == "stop" || subcommand == "idle"
             || subcommand == "notification" || subcommand == "notify"
-            || subcommand == "inbox-register"
+            || subcommand == "inbox-register" || isSessionStart
 
         let fallbackWorkspaceId: String
         do {
@@ -4476,11 +4480,14 @@ struct TermMeshCLI {
         switch subcommand {
         case "session-start", "active":
             let workspaceId = fallbackWorkspaceId
-            let surfaceId = try resolveSurfaceIdForClaudeHook(
+            guard let surfaceId = try? resolveSurfaceIdForClaudeHook(
                 surfaceArg,
                 workspaceId: workspaceId,
                 client: client
-            )
+            ) else {
+                print("OK")
+                return
+            }
             if let sessionId = parsedInput.sessionId {
                 try? sessionStore.upsert(
                     sessionId: sessionId,
@@ -4490,7 +4497,7 @@ struct TermMeshCLI {
                 )
             }
             reportClaudeInbox(surfaceArg: surfaceArg, workspaceId: workspaceId, parsedInput: parsedInput, client: client)
-            try setClaudeStatus(
+            try? setClaudeStatus(
                 client: client,
                 workspaceId: workspaceId,
                 value: "Running",
