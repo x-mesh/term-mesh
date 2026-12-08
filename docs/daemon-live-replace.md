@@ -40,6 +40,8 @@ The daemon refuses when a replacement can lose something:
 - The new binary cannot read the handoff of this daemon.
 - A headless agent runs, or an agent session is active.
 - The monitor holds a stopped process.
+- A pair review runs, or a sync operation is in flight.
+- The daemon received a stop request.
 - An agent surface is live.
 - The screen engine is `vt100` (`TERMMESH_PEER_SCREEN_ENGINE`).
 - The daemon has no peer server (`TERMMESH_PEER_SOCKET` is not set).
@@ -47,10 +49,12 @@ The daemon refuses when a replacement can lose something:
 ## How it works
 
 1. The daemon writes a trial handoff file while all surfaces run.
-2. The daemon runs `<binary> --check-handoff <file>`. If the check fails, the
-   daemon stops here.
-3. The daemon stops each PTY reader between two reads and writes the final
-   handoff file.
+2. The daemon runs `<binary> --check-handoff <file>`. The binary must exit
+   with status 0 and print the handoff format version that this daemon
+   writes. If it does not, the daemon stops here.
+3. The daemon stops each PTY reader between two reads. It examines the
+   refusal conditions again, because step 2 can take time. Then it writes the
+   final handoff file.
 4. The daemon calls `execve` on the new binary. The PTY master descriptors
    stay open across the call.
 5. The new image reads the file, deletes it, and starts a reader for each
@@ -74,3 +78,9 @@ as they do after a restart.
   the daemon, or defers the restart while sessions exist.
 - A helper process that the daemon started and did not wait for before the
   replacement stays a zombie until the daemon exits.
+- Between step 3 and step 4, the daemon continues to answer its connections.
+  A pane that a viewer closes in that interval can be open again in the new
+  image.
+- The readers do not run between step 3 and the start of the new image. With
+  four panes that each hold a 27 MiB replay buffer, a Debug build measured
+  1.1 seconds on an Apple M-series Mac.
