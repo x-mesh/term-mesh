@@ -345,6 +345,8 @@ struct SettingsView: View {
     @AppStorage(TerminalSettingsOverride.unfocusedSplitOpacityKey) private var terminalUnfocusedOpacity: Double = -1
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
     @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+    @AppStorage(DaemonOwnedPaneSettings.enabledKey)
+    private var daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
     @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
     private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
     @AppStorage(PaneTransitionAnimationSettings.key) private var paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
@@ -1142,6 +1144,9 @@ struct SettingsView: View {
         let showsCursorEffect = settingsMatch("cursor", "effect", "trail", "pulse", "warp", "sweep", "tail", "ripple", "boom", "animation", "shader", "terminal")
         let showsCursorJump = settingsMatch("cursor", "jump", "pane", "focus", "effect", "animation", "lightning", "light", "beam", "rainbow", "comet", "elastic", "sparks", "card", "edge", "relay", "terminal")
         let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
+        let showsKeepShells = settingsMatch(
+            "keep", "shell", "running", "quit", "restart", "background", "daemon", "session", "persist", "terminal"
+        )
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
         let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
         let showsDividerColor = settingsMatch("split", "divider", "color", "border", "separator", "terminal")
@@ -1151,7 +1156,8 @@ struct SettingsView: View {
             "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
         )
         let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
-        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback
+        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump
+            || showsScrollback || showsKeepShells
         let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
         if showsTerminalAppearance {
@@ -1514,6 +1520,26 @@ struct SettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                }
+            }
+
+            if showsKeepShells {
+                if showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback {
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow(
+                    "Keep Shells Running After Quit",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        appSettingSource(isCustom: daemonOwnedPanes != DaemonOwnedPaneSettings.defaultEnabled),
+                        detail: LanguageSettings.localized(
+                            "New terminals run in the background service and come back when the app starts again. Terminals that are already open do not change."
+                        )
+                    )
+                ) {
+                    Toggle("", isOn: $daemonOwnedPanes)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
             }
         }
@@ -3738,6 +3764,7 @@ struct SettingsView: View {
         panePaddingBottom = PanePaddingSettings.defaultBottom
         paneCardGap = PaneGapSettings.defaultValue
         paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+        daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
         paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
         paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
         paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration

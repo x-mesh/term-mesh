@@ -863,6 +863,9 @@ extension Workspace: BonsplitDelegate {
 
         surfaceIdToPanelId[newTabId] = newPanel.id
         normalizePinnedTabs(in: newPane)
+        if DaemonOwnedPanes.applies(to: self) {
+            DaemonOwnedPanes.replace(panelID: newPanel.id, in: self)
+        }
 #if DEBUG
         dlog(
             "split.didSplit.autoCreate.done pane=\(newPane.id.uuidString.prefix(5)) " +
@@ -884,12 +887,14 @@ extension Workspace: BonsplitDelegate {
 
     func splitTabBar(_ controller: BonsplitController, didRequestNewTab kind: String, inPane pane: PaneID) {
         switch kind {
-        case "terminal":
-            _ = newTerminalSurface(inPane: pane)
         case "browser":
             _ = newBrowserSurface(inPane: pane)
         default:
-            _ = newTerminalSurface(inPane: pane)
+            if DaemonOwnedPanes.applies(to: self) {
+                DaemonOwnedPanes.openTab(in: self, pane: pane)
+            } else {
+                _ = newTerminalSurface(inPane: pane)
+            }
         }
     }
 

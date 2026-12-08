@@ -496,7 +496,16 @@ class TabManager {
 
     // Keep addTab as convenience alias
     @discardableResult
-    func addTab(select: Bool = true) -> Workspace { addWorkspace(select: select) }
+    func addTab(select: Bool = true) -> Workspace {
+        let workspace = addWorkspace(select: select)
+        // `addTab` is what the user's "new workspace" actions call.
+        // `addWorkspace` also builds workspaces for Projects, teams and
+        // restores, whose first pane is theirs to decide.
+        if DaemonOwnedPanes.applies(to: workspace), let first = workspace.focusedPanelId {
+            DaemonOwnedPanes.replace(panelID: first, in: workspace)
+        }
+        return workspace
+    }
 
     // MARK: - Session Save/Restore
 
@@ -2139,6 +2148,12 @@ class TabManager {
     /// Create a new terminal surface in the focused pane of the selected workspace
     func newSurface() {
         // Cmd+T should always focus the newly created surface.
+        if let workspace = selectedWorkspace,
+           let paneID = workspace.bonsplitController.focusedPaneId,
+           DaemonOwnedPanes.applies(to: workspace) {
+            DaemonOwnedPanes.openTab(in: workspace, pane: paneID)
+            return
+        }
         selectedWorkspace?.newTerminalSurfaceInFocusedPane(focus: true)
     }
 
@@ -2150,7 +2165,7 @@ class TabManager {
               let tab = tabs.first(where: { $0.id == selectedTabId }),
               let focusedPanelId = tab.focusedPanelId else { return }
         sentryBreadcrumb("split.create", data: ["direction": String(describing: direction)])
-        if DaemonOwnedPaneSettings.isEnabled {
+        if DaemonOwnedPanes.applies(to: tab) {
             DaemonOwnedPanes.openSplit(
                 in: tab,
                 from: focusedPanelId,

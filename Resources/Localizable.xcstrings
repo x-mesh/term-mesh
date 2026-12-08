@@ -1561,6 +1561,16 @@
         }
       }
     },
+    "Keep Shells Running After Quit": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료 후에도 셸 유지"
+          }
+        }
+      }
+    },
     "Last Cleanup": {
       "localizations": {
         "ko": {
@@ -1807,6 +1817,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "기존 컴퓨터 연결이 끊길 수 있지만 이 Mac의 프로젝트 소유권은 유지됩니다. ID를 다시 만든 뒤 진행 중인 연결을 직접 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "New terminals run in the background service and come back when the app starts again. Terminals that are already open do not change.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 터미널을 백그라운드 서비스에서 실행하고, 앱을 다시 켜면 그대로 다시 보여 줍니다. 이미 열려 있는 터미널은 바뀌지 않습니다."
           }
         }
       }

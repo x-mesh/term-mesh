@@ -31,6 +31,12 @@ enum DaemonOwnedPanes {
     static let restoreAttempts = 60
     static let restoreRetryDelay: Duration = .milliseconds(500)
 
+    /// Whether a terminal the user opens in `workspace` is one of these. A
+    /// mirror forwards the action to the machine it mirrors instead.
+    static func applies(to workspace: Workspace) -> Bool {
+        DaemonOwnedPaneSettings.isEnabled && !workspace.mirrorForwardsLocalActions
+    }
+
     static func newSurfaceSpec(startingIn directory: String) -> PeerRunnerSurfaceSpec {
         PeerRunnerSurfaceSpec(
             key: keyPrefix + UUID().uuidString.lowercased(),
@@ -140,6 +146,70 @@ enum DaemonOwnedPanes {
                 ) else {
                     discard(session)
                     RemoteWorkLog.warning("Could not open a daemon-owned terminal: the pane to split is gone")
+                    return
+                }
+                adopt(panel, spec: spec, session: session, in: workspace)
+            } catch {
+                RemoteWorkLog.warning("Could not open a daemon-owned terminal: \(error)")
+            }
+        }
+    }
+
+    /// Add a tab to `paneID` with a shell the daemon owns. `index` places it
+    /// among the pane's tabs; nil leaves it where a new tab goes.
+    static func openTab(
+        in workspace: Workspace,
+        pane paneID: PaneID,
+        at index: Int? = nil,
+        focus: Bool = true
+    ) {
+        let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
+            .flatMap { workspace.panelIdFromSurfaceId($0.id) }
+        let directory = neighbour.map { startDirectory(in: workspace, nextTo: $0) } ?? NSHomeDirectory()
+        let spec = newSurfaceSpec(startingIn: directory)
+        Task { @MainActor in
+            do {
+                let session = try await attach(spec)
+                guard let panel = workspace.newRemoteTerminalTab(
+                    inPane: paneID,
+                    command: session.relayLaunchCommand,
+                    environment: session.relayEnvironment
+                ) else {
+                    discard(session)
+                    RemoteWorkLog.warning("Could not open a daemon-owned terminal: the pane is gone")
+                    return
+                }
+                workspace.bindRemotePane(session: session, to: panel, lifetime: .keepAlive)
+                adopt(panel, spec: spec, session: session, in: workspace)
+                if let index {
+                    _ = workspace.reorderSurface(panelId: panel.id, toIndex: index)
+                }
+                if focus, let tabID = workspace.surfaceIdFromPanelId(panel.id) {
+                    workspace.bonsplitController.focusPane(paneID)
+                    workspace.bonsplitController.selectTab(tabID)
+                    panel.focus()
+                    workspace.applyTabSelection(tabId: tabID, inPane: paneID)
+                }
+            } catch {
+                RemoteWorkLog.warning("Could not open a daemon-owned terminal: \(error)")
+            }
+        }
+    }
+
+    /// Put a shell the daemon owns where `panelID` is. Used where the pane
+    /// has to exist before the daemon can answer: the first pane of a new
+    /// workspace, and a split made by dragging.
+    static func replace(panelID: UUID, in workspace: Workspace) {
+        let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: panelID))
+        Task { @MainActor in
+            do {
+                let session = try await attach(spec)
+                guard let panel = workspace.replaceTerminalPaneWithRemote(
+                    panelId: panelID,
+                    session: session,
+                    lifetime: .keepAlive
+                ) else {
+                    discard(session)
                     return
                 }
                 adopt(panel, spec: spec, session: session, in: workspace)

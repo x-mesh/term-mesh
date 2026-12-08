@@ -4906,6 +4906,10 @@ final class Workspace: Identifiable {
 
     func createTerminalToRight(of anchorTabId: TabID, inPane paneId: PaneID) {
         let targetIndex = insertionIndexToRight(of: anchorTabId, inPane: paneId)
+        if DaemonOwnedPanes.applies(to: self) {
+            DaemonOwnedPanes.openTab(in: self, pane: paneId, at: targetIndex)
+            return
+        }
         guard let newPanel = newTerminalSurface(inPane: paneId, focus: true) else { return }
         _ = reorderSurface(panelId: newPanel.id, toIndex: targetIndex)
     }
