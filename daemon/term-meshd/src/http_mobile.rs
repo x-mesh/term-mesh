@@ -2902,12 +2902,141 @@ fn content_text(content: &Value, kinds: &[&str]) -> String {
     }
 }
 
+/// Rows the CLI writes for what ran outside a turn: a slash command it handled
+/// itself (`/model`) or a shell command the person ran with `!`. Neither is a
+/// prompt, and neither starts a turn.
 fn is_local_command_text(text: &str) -> bool {
     let text = text.trim_start();
     text.starts_with("<command-name>")
         || text.starts_with("<local-command-stdout>")
         || text.starts_with("<local-command-stderr>")
         || text.starts_with("<local-command-caveat>")
+        || text.starts_with("<bash-input>")
+        || text.starts_with("<bash-stdout>")
+        || text.starts_with("<bash-stderr>")
+}
+
+/// A background job's completion the CLI hands to the model. It does start a
+/// turn, but the person never typed it.
+fn is_task_notification(row: &Value, text: &str) -> bool {
+    if row.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification") {
+        return true;
+    }
+    let text = text.trim();
+    text.starts_with("<task-notification>") && text.ends_with("</task-notification>")
+}
+
+fn task_notification_notice(text: &str) -> Option<String> {
+    let shown = tag_body(text, "summary")
+        .filter(|summary| !summary.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            tag_body(text, "status")
+                .filter(|status| !status.is_empty())
+                .map(|status| format!("Background task {status}"))
+        })?;
+    Some(bounded_text(&shown))
+}
+
+/// Whether `text` opens with `<tag` as a whole tag name: `<tag>` or `<tag attr…>`.
+fn opens_tag(text: &str, tag: &str) -> bool {
+    text.strip_prefix('<')
+        .and_then(|rest| rest.strip_prefix(tag))
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c == '>' || c.is_whitespace())
+}
+
+/// `name="value"` from a tag's opening text.
+fn tag_attr<'a>(open: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let start = open.find(&key)? + key.len();
+    let end = open[start..].find('"')? + start;
+    Some(&open[start..end]).filter(|value| !value.is_empty())
+}
+
+/// Messages the CLI delivers as a turn on someone else's behalf: another
+/// session, a teammate, a plugin channel, a webhook. The person did not type
+/// them, so they show as a notice naming the sender instead of raw markup.
+fn incoming_message_notice(text: &str) -> Option<String> {
+    const SENDERS: [(&str, &str, &str); 4] = [
+        ("cross-session-message", "from", "another session"),
+        ("teammate-message", "teammate_id", "a teammate"),
+        ("channel", "source", "a channel"),
+        ("webhook-payload", "", "a webhook"),
+    ];
+    let text = text.trim();
+    let (tag, attr, fallback) = SENDERS
+        .into_iter()
+        .find(|(tag, _, _)| opens_tag(text, tag))?;
+    let open_end = text.find('>')?;
+    let close = format!("</{tag}>");
+    let body_end = text.rfind(&close).filter(|end| *end > open_end)?;
+    if !text[body_end + close.len()..].trim().is_empty() {
+        // Text the person added after the message: theirs, leave it alone.
+        return None;
+    }
+    let body = text[open_end + 1..body_end].trim();
+    let sender = Some(attr)
+        .filter(|attr| !attr.is_empty())
+        .and_then(|attr| tag_attr(&text[..open_end], attr))
+        .unwrap_or(fallback);
+    let label = format!("Message from {sender}");
+    Some(bounded_text(&if body.is_empty() {
+        label
+    } else {
+        format!("{label}: {body}")
+    }))
+}
+
+/// The CLI wraps pasted text as `<pasted_content id="…">…</pasted_content id="…">`
+/// inside the person's own message. Keep what was pasted, drop the wrapper.
+fn without_paste_markers(text: &str) -> String {
+    without_markers(text, &["pasted_content"])
+        .trim()
+        .to_string()
+}
+
+/// A tool result the CLI wrapped: an error, or output it cut or saved to a
+/// file. The wrapper says nothing the tool card does not already show.
+fn without_tool_result_markers(text: &str) -> String {
+    without_markers(
+        text,
+        &[
+            "tool_use_error",
+            "persisted-output",
+            "truncated-output",
+            "interrupted-output",
+        ],
+    )
+}
+
+/// Drop the opening and closing markers of `tags`, keeping what they wrap.
+fn without_markers(text: &str, tags: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        let name = after.strip_prefix('/').unwrap_or(after);
+        let is_marker = tags.iter().any(|tag| {
+            name.starts_with(tag)
+                && name[tag.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '>' || c.is_whitespace())
+        });
+        match (is_marker, after.find('>')) {
+            (true, Some(end)) => {
+                out.push_str(&rest[..start]);
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=start]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -2926,6 +3055,11 @@ fn local_command_notice(text: &str) -> Option<String> {
     if text.trim_start().starts_with("<local-command-caveat>") {
         return None;
     }
+    let output = |stdout: &str, stderr: &str| {
+        tag_body(text, stdout)
+            .filter(|body| !body.is_empty())
+            .or_else(|| tag_body(text, stderr))
+    };
     let shown = if let Some(name) = tag_body(text, "command-name") {
         let args = tag_body(text, "command-args").unwrap_or("");
         if args.is_empty() {
@@ -2933,10 +3067,12 @@ fn local_command_notice(text: &str) -> Option<String> {
         } else {
             format!("{name} {args}")
         }
+    } else if let Some(command) = tag_body(text, "bash-input") {
+        format!("! {command}")
+    } else if text.trim_start().starts_with("<bash-") {
+        output("bash-stdout", "bash-stderr")?.to_string()
     } else {
-        tag_body(text, "local-command-stdout")
-            .or_else(|| tag_body(text, "local-command-stderr"))?
-            .to_string()
+        output("local-command-stdout", "local-command-stderr")?.to_string()
     };
     (!shown.is_empty()).then(|| bounded_text(&shown))
 }
@@ -3021,10 +3157,20 @@ pub(crate) fn claude_entries(lines: &[Value]) -> Vec<Value> {
                 }
                 continue;
             }
+            if is_task_notification(row, &text) {
+                if let Some(text) = task_notification_notice(&text) {
+                    entries.push(json!({ "id": id, "kind": "notice", "text": text }));
+                }
+                continue;
+            }
             // `isMeta` rows are text the CLI injects for the model (skill
             // bodies, reminders), not something the person typed.
             let injected = row.get("isMeta").and_then(Value::as_bool) == Some(true);
-            if let Some(text) = user_visible_text(text).filter(|_| !injected) {
+            if let Some(notice) = incoming_message_notice(&text).filter(|_| !injected) {
+                entries.push(json!({ "id": id, "kind": "notice", "text": notice }));
+            } else if let Some(text) =
+                user_visible_text(without_paste_markers(&text)).filter(|_| !injected)
+            {
                 entries
                     .push(json!({ "id": id, "kind": "said", "speaker": "person", "text": text }));
             }
@@ -3037,9 +3183,8 @@ pub(crate) fn claude_entries(lines: &[Value]) -> Vec<Value> {
                         continue;
                     };
                     if let Some(index) = tools.get(tool_id).copied() {
-                        entries[index]["result"] = Value::String(content_text(
-                            block.get("content").unwrap_or(&Value::Null),
-                            &["text"],
+                        entries[index]["result"] = Value::String(without_tool_result_markers(
+                            &content_text(block.get("content").unwrap_or(&Value::Null), &["text"]),
                         ));
                         entries[index]["running"] = Value::Bool(false);
                         entries[index]["failed"] = Value::Bool(
