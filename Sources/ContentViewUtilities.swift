@@ -524,7 +524,7 @@ final class WorktreeCreationHandler: NSObject {
             switch daemon.createWorktreeWithError(repoPath: repoPath, branch: branch, baseBranch: baseBranch) {
             case .success(let info):
                 DispatchQueue.main.async {
-                    let ws = tabManager.addWorkspace(workingDirectory: info.path)
+                    let ws = tabManager.addUserWorkspace(workingDirectory: info.path)
                     ws.worktreeName = info.name
                     ws.worktreeRepoPath = repoPath
                     let displayName = worktreeName.isEmpty ? info.branch : worktreeName
@@ -694,7 +694,7 @@ final class WorktreeTableDataSource: NSObject, NSTableViewDataSource, NSTableVie
             NSSound.beep()
             return
         }
-        tabManager.addWorkspace(workingDirectory: path)
+        tabManager.addUserWorkspace(workingDirectory: path)
         panel?.close()
     }
 

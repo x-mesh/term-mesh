@@ -2578,13 +2578,23 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // dead one so it inherits the slot's neighborhood, then close
         // the dead pane. If the split fails the old pane (and banner)
         // survive for another retry.
-        guard workspace.openRemotePane(session: session, from: panelId) != nil else {
+        let old = workspace.panels[panelId] as? TerminalPanel
+        guard let replacement = workspace.openRemotePane(
+            session: session,
+            from: panelId,
+            lifetime: old?.remotePaneLifetime ?? .temporary
+        ) else {
             session.teardown()
             self.showAlert(
                 title: LanguageSettings.localized("Reconnect Failed"),
                 body: LanguageSettings.localized("Could not open a replacement pane in the workspace.")
             )
             return
+        }
+        // Closing the dead pane ends the shell it showed when the daemon owns
+        // that shell for the user; the replacement shows it now.
+        if let old {
+            DaemonOwnedPanes.handOff(from: old, to: replacement, session: session, in: workspace)
         }
         _ = workspace.closePanel(panelId, force: true)
     }

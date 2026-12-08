@@ -1326,6 +1326,16 @@
         }
       }
     },
+    "Could not reattach a shell kept in the background service.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 서비스에 남아 있던 셸에 다시 연결하지 못했습니다."
+          }
+        }
+      }
+    },
     "Could not start a shell in the background service.": {
       "localizations": {
         "ko": {

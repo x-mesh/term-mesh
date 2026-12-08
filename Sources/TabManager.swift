@@ -172,7 +172,7 @@ class TabManager {
            let saved = Self.loadSavedSession() {
             restoreSession(saved)
         } else {
-            addWorkspace(workingDirectory: initialWorkingDirectory)
+            addUserWorkspace(workingDirectory: initialWorkingDirectory)
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: .ghosttyDidSetTitle,
@@ -497,12 +497,24 @@ class TabManager {
     // Keep addTab as convenience alias
     @discardableResult
     func addTab(select: Bool = true) -> Workspace {
-        // `addTab` is what the user's "new workspace" actions call.
-        // `addWorkspace` also builds workspaces for Projects, teams and
-        // restores, whose first pane is theirs to decide.
-        guard DaemonOwnedPaneSettings.isEnabled else { return addWorkspace(select: select) }
+        addUserWorkspace(select: select)
+    }
+
+    /// A workspace the user asked for, whose first pane follows the setting
+    /// for new terminals. `addWorkspace` also builds workspaces for Projects,
+    /// teams and restores, whose first pane is theirs to decide.
+    @discardableResult
+    func addUserWorkspace(workingDirectory: String? = nil, select: Bool = true) -> Workspace {
+        guard DaemonOwnedPaneSettings.isEnabled else {
+            return addWorkspace(workingDirectory: workingDirectory, select: select)
+        }
         let hold = DaemonOwnedPanes.InputHold()
-        let workspace = addWorkspace(select: select, command: hold.command, environment: hold.environment)
+        let workspace = addWorkspace(
+            workingDirectory: workingDirectory,
+            select: select,
+            command: hold.command,
+            environment: hold.environment
+        )
         if let first = workspace.focusedPanelId, let waiting = workspace.panels[first] as? TerminalPanel {
             DaemonOwnedPanes.fill(waiting, startingIn: workspace.currentDirectory, hold: hold, in: workspace)
         }
@@ -1228,7 +1240,7 @@ class TabManager {
             // Last tab: the UI requires at least one workspace. Replace the old
             // workspace with a fresh blank one so all panels (now closed above)
             // are released while the window stays open.
-            let replacement = addWorkspace(select: true)
+            let replacement = addUserWorkspace(select: true)
             tabs.remove(at: tabs.firstIndex(where: { $0.id == workspace.id }) ?? index)
             selectedTabId = replacement.id
 
@@ -1278,7 +1290,7 @@ class TabManager {
 
         if tabs.isEmpty {
             // The UI assumes each window always has at least one workspace.
-            _ = addWorkspace()
+            _ = addUserWorkspace()
             return removed
         }
 
@@ -1497,7 +1509,11 @@ class TabManager {
                 // the workspace is never momentarily empty and the pane keeps
                 // its place in the layout.
                 notifications.clearNotifications(forTabId: tab.id, surfaceId: panelId)
-                _ = tab.newTerminalSurfaceInFocusedPane(focus: true)
+                if DaemonOwnedPanes.applies(to: tab), let paneID = tab.bonsplitController.focusedPaneId {
+                    DaemonOwnedPanes.openTab(in: tab, pane: paneID)
+                } else {
+                    _ = tab.newTerminalSurfaceInFocusedPane(focus: true)
+                }
                 _ = tab.closePanel(panelId, force: true)
             } else {
                 notifications.clearNotifications(forTabId: tab.id)

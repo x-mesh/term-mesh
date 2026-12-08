@@ -20,6 +20,8 @@ enum DaemonOwnedPaneSettings {
 enum DaemonOwnedPanes {
     /// Every key this feature ensures starts with this, so the daemon's
     /// surfaces that belong to it can be told from a Project's or a runner's.
+    /// The daemon reads it too (`USER_SHELL_KEY_PREFIX`): it counts these
+    /// shells before an upgrade and does not mark them as reached over SSH.
     static let keyPrefix = "local-pane-"
 
     /// Set once the app has decided to quit. A pane closed after that is the
@@ -356,6 +358,14 @@ enum DaemonOwnedPanes {
         fill(waiting, with: newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
     }
 
+    /// Hand a pane that showed one of these shells to a pane that now shows
+    /// it, so closing the first does not end the shell.
+    static func handOff(from old: TerminalPanel, to replacement: TerminalPanel, session: PeerPaneSession, in workspace: Workspace) {
+        guard let spec = old.daemonOwnedSurfaceSpec else { return }
+        old.daemonOwnedSurfaceSpec = nil
+        adopt(replacement, spec: spec, session: session, in: workspace)
+    }
+
     /// Put a shell the daemon owns in `waiting`, a pane created with `hold`'s
     /// command. `directory` is where the shell starts.
     static func fill(_ waiting: TerminalPanel, startingIn directory: String, hold: InputHold, in workspace: Workspace) {
@@ -373,7 +383,7 @@ enum DaemonOwnedPanes {
         waiting.daemonOwnedSurfaceSpec = spec
         Task { @MainActor [weak waiting, weak workspace] in
             do {
-                let session = try await attach(spec)
+                let session = try await attachWhenDaemonIsUp(spec).session
                 guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
                     // The user closed the pane before the shell arrived.
                     discard(session)
@@ -385,11 +395,7 @@ enum DaemonOwnedPanes {
             } catch {
                 waiting?.daemonOwnedSurfaceSpec = nil
                 RemoteWorkLog.error("Could not start a shell in the background service: \(error)")
-                hold.fail(
-                    LanguageSettings.localized("Could not start a shell in the background service.")
-                        + "\r\n\(error)\r\n\r\n"
-                        + LanguageSettings.localized("Press Return to close this pane.")
-                )
+                hold.fail(failureText("Could not start a shell in the background service.", error: error))
             }
         }
     }
@@ -456,29 +462,59 @@ enum DaemonOwnedPanes {
         }
     }
 
-    /// Attach to the shell saved as `saved`. When the daemon says that shell
-    /// is gone — it ended, or the daemon that ran it did — the pane gets a
-    /// new one in the same directory, under a new key: the old key names a
-    /// shell that cannot come back.
-    private static func attachWhenDaemonIsUp(
+    /// What the daemon says about a key whose shell ended.
+    static let goneShellContext = "surface is not running"
+
+    /// Attach to the shell `saved` names, waiting for a daemon that is still
+    /// starting. When the daemon says that shell is gone — it ended, or the
+    /// daemon that ran it did — a new one starts in the same directory under
+    /// a new key: the old key names a shell that cannot come back. Any other
+    /// refusal is the daemon's answer and is thrown at once.
+    static func attachWhenDaemonIsUp(
         _ saved: PeerRunnerSurfaceSpec
-    ) async -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec)? {
+    ) async throws -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec) {
         var spec = saved
-        for attempt in 0..<restoreAttempts {
+        var lastError: Error = CancellationError()
+        for _ in 0..<restoreAttempts {
             do {
                 return (try await attach(spec), spec)
-            } catch RelayError.ensureRejected where spec.key == saved.key {
-                // The daemon answered, so waiting for it is not what is missing.
+            } catch RelayError.ensureRejected(_, _, let context)
+                        where context == goneShellContext && spec.key == saved.key {
                 RemoteWorkLog.info("A shell kept in the background service is gone; starting a new one in \(saved.cwd)")
                 spec = newSurfaceSpec(startingIn: saved.cwd)
             } catch {
-                if attempt == restoreAttempts - 1 {
-                    RemoteWorkLog.warning("Could not reattach a daemon-owned terminal: \(error)")
-                }
+                if case RelayError.ensureRejected = error { throw error }
+                lastError = error
                 try? await Task.sleep(for: restoreRetryDelay)
             }
         }
-        return nil
+        throw lastError
+    }
+
+    /// A pane in `paneID` that says `message` and closes on Return. It keeps
+    /// `spec`, so a session saved while it shows still names the shell.
+    @discardableResult
+    static func showFailure(
+        _ message: String,
+        error: Error,
+        keeping spec: PeerRunnerSurfaceSpec?,
+        in workspace: Workspace,
+        pane paneID: PaneID
+    ) -> TerminalPanel? {
+        let hold = InputHold()
+        guard let panel = workspace.newRemoteTerminalTab(
+            inPane: paneID,
+            command: hold.command,
+            environment: hold.environment
+        ) else { return nil }
+        panel.daemonOwnedSurfaceSpec = spec
+        hold.fail(failureText(message, error: error))
+        return panel
+    }
+
+    static func failureText(_ message: String, error: Error) -> String {
+        LanguageSettings.localized(message) + "\r\n\(error)\r\n\r\n"
+            + LanguageSettings.localized("Press Return to close this pane.")
     }
 
     private static func restore(
@@ -488,9 +524,23 @@ enum DaemonOwnedPanes {
     ) async {
         var paneID: PaneID?
         for saved in specs {
-            guard let (session, spec) = await attachWhenDaemonIsUp(saved) else {
+            let session: PeerPaneSession
+            let spec: PeerRunnerSurfaceSpec
+            do {
+                (session, spec) = try await attachWhenDaemonIsUp(saved)
+            } catch {
+                // Said in the pane, not replaced by a shell the app owns: that
+                // would look the same and end with the app.
+                RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
+                guard let pane = paneID ?? workspace.paneId(forPanelId: placeholderID) else { continue }
+                showFailure(
+                    "Could not reattach a shell kept in the background service.",
+                    error: error, keeping: saved, in: workspace, pane: pane
+                )
                 if paneID == nil {
                     (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
+                    _ = workspace.closePanel(placeholderID, force: true)
+                    paneID = pane
                 }
                 continue
             }

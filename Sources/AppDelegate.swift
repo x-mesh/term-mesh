@@ -2057,7 +2057,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
            let window = context.window ?? windowForMainWindowId(context.windowId) {
             setActiveMainWindow(window)
             bringToFront(window)
-            _ = context.tabManager.addWorkspace(workingDirectory: workingDirectory)
+            _ = context.tabManager.addUserWorkspace(workingDirectory: workingDirectory)
             return
         }
         _ = createMainWindow(initialWorkingDirectory: workingDirectory)
