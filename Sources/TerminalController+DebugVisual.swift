@@ -429,7 +429,9 @@ extension TerminalController {
         return "OK"
     }
 
-    func captureScreenshot(_ args: String) -> String {
+    /// `windowIdentifier` picks a window by its NSWindow identifier, such as
+    /// "term-mesh.settings", which is never the main window.
+    func captureScreenshot(_ args: String, windowIdentifier: String? = nil) -> String {
         // Parse optional label from args
         let label = args.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -451,8 +453,11 @@ extension TerminalController {
         // Capture the main window on main thread
         var captureError: String?
         _ = v2MainExec(timeout: 5) {
-            guard let window = NSApp.mainWindow ?? NSApp.windows.first else {
-                captureError = "No window available"
+            let target = windowIdentifier.map { id in
+                NSApp.windows.first { $0.identifier?.rawValue == id }
+            } ?? (NSApp.mainWindow ?? NSApp.windows.first)
+            guard let window = target else {
+                captureError = windowIdentifier.map { "No window with identifier \($0)" } ?? "No window available"
                 return
             }
 
