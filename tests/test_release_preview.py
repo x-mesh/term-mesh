@@ -204,6 +204,21 @@ class HomebrewCaskTests(unittest.TestCase):
         self.assertEqual(self.version_of("term-mesh@preview"), "0.316.0")
         self.assertEqual(self.version_of("term-mesh"), "0.316.0")
 
+    def test_an_unreadable_preview_version_stops_the_stable_release(self):
+        self.assertEqual(self.cask("0.316.0-preview.1", "preview").returncode, 0)
+        preview_cask = self.tap / "Casks/term-mesh@preview.rb"
+        preview_cask.write_text(preview_cask.read_text().replace('version "0.316.0-preview.1"', "version :latest"))
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "break", cwd=self.tap)
+        git("push", "-q", "origin", "main", cwd=self.tap)
+        proc = self.cask("0.317.0", "stable")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("cannot read the preview cask version", proc.stderr)
+        published = subprocess.run(
+            ("git", "--git-dir", str(self.root / "tap.git"), "show", "main:Casks/term-mesh.rb"),
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn('version "0.314.0"', published)
+
     def test_stable_does_not_create_a_preview_cask(self):
         self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
         self.assertFalse((self.tap / "Casks/term-mesh@preview.rb").exists())

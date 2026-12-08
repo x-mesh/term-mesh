@@ -130,6 +130,21 @@ EOF
   x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed uninstall exited zero"
 grep -q '^install' "$CALLS" && fail "failed uninstall still ran brew install"
 
+# 9. When the rollback install fails too, the helper still fails and logs how
+# to reinstall the previous cask by hand.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$1" == install ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed rollback exited zero"
+grep -qx 'install --cask x-mesh/tap/term-mesh' "$CALLS" || fail "failed switch did not try the rollback"
+grep -q "reinstall of x-mesh/tap/term-mesh failed; reinstall with: .* install --cask x-mesh/tap/term-mesh" "$LOG" \
+  || fail "failed rollback did not log the manual reinstall command"
+
 # 7. Only the two term-mesh casks are accepted as switch targets.
 : >"$CALLS"
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" evil/tap/thing x-mesh/tap/term-mesh \

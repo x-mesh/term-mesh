@@ -408,7 +408,12 @@ final class BrewSelfUpdater {
     private func confirmAndSwitch(to channel: UpdateChannel) {
         guard installedChannel != nil, isApplicationsInstall, let brew = cachedBrewPath else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let offered = Self.runBrewCaskVersion(brew: brew, channel: channel)
+            var offered = Self.runBrewCaskVersion(brew: brew, channel: channel)
+            // The local tap can predate the release that added the cask; refresh it
+            // once before telling the user the channel does not exist.
+            if case .failure = offered, case .success = Self.runBrewUpdate(brew: brew) {
+                offered = Self.runBrewCaskVersion(brew: brew, channel: channel)
+            }
             await self?.finishConfirmAndSwitch(to: channel, offered: offered)
         }
     }
