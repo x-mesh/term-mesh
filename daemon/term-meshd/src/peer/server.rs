@@ -84,9 +84,31 @@ pub async fn serve(
     teams: Arc<tokio::sync::Mutex<crate::headless::HeadlessManager>>,
     agents: Arc<crate::agent::AgentSessionManager>,
     started: watch::Sender<bool>,
+    handoff: Option<super::handoff::DaemonHandoff>,
 ) -> anyhow::Result<()> {
-    let socket_owner = prepare_socket_owner(&path)?;
-    let manager = Arc::new(PtyManager::new());
+    let socket_owner = match prepare_socket_owner(&path) {
+        Ok(owner) => owner,
+        Err(error) => {
+            if let Some(handoff) = handoff {
+                crate::live_upgrade::discard(handoff);
+            }
+            return Err(error);
+        }
+    };
+    // A daemon that replaced a previous image of itself carries that image's
+    // surfaces on. Declared surfaces whose shell had exited by then are
+    // started again below, as on any start.
+    let (manager, handed_layout) = match handoff {
+        Some(handoff) => {
+            let manager = PtyManager::adopt(handoff.manager);
+            crate::live_upgrade::note_adopted(manager.list().len());
+            (
+                Arc::new(manager),
+                Some((handoff.workspaces, handoff.ephemeral_counter)),
+            )
+        }
+        None => (Arc::new(PtyManager::new()), None),
+    };
     manager.spawn_from_config();
     let workspaces_path = persist::default_workspaces_path();
     // Held until this listener returns, so an offline repair tool can tell the
@@ -105,6 +127,9 @@ pub async fn serve(
     let default_name_fallback = connection::hostname_or(DAEMON_WORKSPACE);
     let entries = persist::boot(&workspaces_path, &default_name_fallback);
     let host = Arc::new(PeerHost::with_workspaces(manager, entries));
+    if let Some((workspaces, ephemeral_counter)) = handed_layout {
+        host.adopt_layout(workspaces, ephemeral_counter);
+    }
     super::install_remote_leader_router(&host.clients);
     // Restored workspaces persist identity only, so give each one a legacy
     // temporary seed. A negotiated durable close can empty it later.
@@ -1199,7 +1224,7 @@ mod integration_tests {
 
     use crate::peer::connection::PROTOCOL_VERSION;
     use crate::peer::framing::{read_envelope, write_envelope};
-    use crate::peer::surface::{surface_id_from_name, PtySurface};
+    use crate::peer::surface::{surface_id_from_name, PtySurface, SpawnSpec, SurfaceKind};
 
     fn cat_manager() -> Arc<PtyManager> {
         // `/bin/cat` is long-lived: it only exits when its stdin (the PTY
@@ -2809,6 +2834,140 @@ mod integration_tests {
     /// stream (replay content, mode prefixes, byte ordering), and those
     /// assertions describe the untyped path — the one a pre-snapshot client
     /// still exercises. Typed-path behavior has its own explicit tests.
+    /// A viewer holds the sequence number of the last byte it received. The
+    /// daemon replaces its image, the viewer's connection drops, and the
+    /// viewer attaches again with that number. What it received before plus
+    /// what it receives after must be the shell's output, every byte once:
+    /// the viewer never learns the daemon changed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_viewer_resumes_across_a_handoff_without_a_gap() {
+        const LINES: usize = 4000;
+        let dir = tempfile::tempdir().unwrap();
+        let sid = surface_id_from_name("handoff-viewer");
+        let manager = Arc::new(PtyManager::new());
+        manager.register_and_spawn(
+            sid.clone(),
+            SpawnSpec {
+                title: "handoff-viewer".into(),
+                command: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "stty -echo; i=0; while [ $i -lt {LINES} ]; do \
+                         printf '\\033[3%dm#%05d# line\\033[0m\\n' $((i%8)) $i; i=$((i+1)); \
+                         if [ $((i%100)) -eq 0 ]; then sleep 0.05; fi; done; \
+                         printf 'emit-done\\n'; sleep 600"
+                    ),
+                ],
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                kind: SurfaceKind::Pty,
+                agent_cli: String::new(),
+            },
+        );
+        let mut expected = Vec::new();
+        for i in 0..LINES {
+            expected
+                .extend_from_slice(format!("\x1b[3{}m#{i:05}# line\x1b[0m\r\n", i % 8).as_bytes());
+        }
+        expected.extend_from_slice(b"emit-done\r\n");
+
+        let serve = |path: std::path::PathBuf, manager: Arc<PtyManager>| {
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let wait = path.clone();
+            let task = tokio::spawn(async move {
+                serve_with_manager(path, shutdown_rx, manager)
+                    .await
+                    .unwrap();
+            });
+            async move {
+                for _ in 0..100 {
+                    if wait.exists() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                (shutdown_tx, task)
+            }
+        };
+        let old_sock = dir.path().join("old.sock");
+        let (old_shutdown, old_server) = serve(old_sock.clone(), Arc::clone(&manager)).await;
+
+        // From seq 1, so the attach replays ring bytes and not a screen
+        // render: a viewer that already holds byte 0.
+        let caps = peer_proto::capability::supported_vec;
+        let (mut reader, writer, _) =
+            attach_full(&old_sock, "viewer", Some(sid.clone()), caps(), 1).await;
+        let mut received = Vec::new();
+        while received.len() < 40_000 {
+            let envelope = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                read_envelope(&mut reader),
+            )
+            .await
+            .expect("output before the handoff")
+            .unwrap();
+            if let Some(Payload::PtyData(data)) = envelope.payload {
+                received.extend_from_slice(&data.payload);
+            }
+        }
+
+        let handoff = manager.park_for_handoff().await.expect("handoff");
+        let instance_id = manager.instance_id().to_vec();
+        // The viewer's connection may still hold frames the old image sent
+        // before its readers stopped; they are part of what it received.
+        while let Ok(Ok(envelope)) = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            read_envelope(&mut reader),
+        )
+        .await
+        {
+            if let Some(Payload::PtyData(data)) = envelope.payload {
+                received.extend_from_slice(&data.payload);
+            }
+        }
+        drop(reader);
+        drop(writer);
+        // Aborted, not shut down: a server that shuts down hangs its
+        // surfaces up, and an image replaced by exec never gets that far.
+        old_server.abort();
+        drop(old_shutdown);
+        assert!(
+            received.len() + 1 < expected.len(),
+            "the shell was still printing at the handoff"
+        );
+        // As after an exec: no destructor of the old image runs.
+        std::mem::forget(manager);
+
+        let adopted = Arc::new(PtyManager::adopt(handoff));
+        assert_eq!(adopted.instance_id(), instance_id);
+        let new_sock = dir.path().join("new.sock");
+        let (new_shutdown, new_server) = serve(new_sock.clone(), Arc::clone(&adopted)).await;
+        let held = 1 + received.len() as u64;
+        let (mut reader, writer, _) =
+            attach_full(&new_sock, "viewer", Some(sid.clone()), caps(), held).await;
+        let rest = collect_pty_until_marker(
+            &mut reader,
+            b"emit-done\r\n",
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+        received.extend_from_slice(&rest);
+        assert!(
+            received == expected[1..],
+            "the viewer's stream differs from what the shell wrote: {} bytes against {}",
+            received.len(),
+            expected.len() - 1
+        );
+
+        drop(reader);
+        drop(writer);
+        assert!(adopted.remove(&sid));
+        let _ = new_shutdown.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), new_server).await;
+    }
+
     async fn attach_one(
         sock_path: &std::path::Path,
         display: &str,

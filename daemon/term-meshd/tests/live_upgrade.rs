@@ -1,0 +1,291 @@
+//! A daemon that replaces itself with a new binary keeps its shells.
+//!
+//! Each test runs a real `term-meshd` with one declared surface whose shell
+//! prints numbered lines for a few seconds, and replaces the daemon while it
+//! prints. A second daemon runs the same shell and is left alone. The script
+//! is deterministic, so the two surfaces must end up holding the same bytes
+//! and showing the same screen: a byte lost, repeated or reordered by the
+//! replacement, or a screen rebuilt wrong, is a difference between them.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const BUDGET: Duration = Duration::from_secs(60);
+const LINES: usize = 6000;
+
+struct Host {
+    _home: tempfile::TempDir,
+    root: PathBuf,
+    child: Child,
+}
+
+impl Host {
+    /// A daemon that shares nothing with the developer's own: the
+    /// environment is cleared, and every path it derives hangs off a
+    /// temporary `HOME`.
+    fn start(extra_env: &[(&str, &str)]) -> Self {
+        let home = tempfile::tempdir().expect("temp home");
+        let root = home.path().to_path_buf();
+        let script = root.join("emit.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "stty -echo\n\
+                 i=0\n\
+                 while [ $i -lt {LINES} ]; do\n\
+                 printf '\\033[3%dm#%05d# \\355\\225\\234\\352\\270\\200 line\\033[0m\\n' $((i%8)) $i\n\
+                 i=$((i+1))\n\
+                 if [ $((i%100)) -eq 0 ]; then sleep 0.05; fi\n\
+                 done\n\
+                 printf 'emit-done\\n'\n\
+                 sleep 600\n"
+            ),
+        )
+        .expect("write script");
+        let journal = std::fs::File::create(root.join("daemon.log")).expect("daemon log");
+        let journal_errors = journal.try_clone().expect("daemon log handle");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_term-meshd"));
+        command
+            .env_clear()
+            .env("HOME", &root)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("TERMMESH_DAEMON_UNIX_PATH", root.join("term-meshd.sock"))
+            .env("TERMMESH_PEER_SOCKET", root.join("tm-peer.sock"))
+            .env("TERMMESH_PEER_STATE_DIR", root.join("peer-state"))
+            .env(
+                "TERMMESH_PEER_SURFACES",
+                format!("shell=sh {}", script.display()),
+            )
+            .env("TERMMESH_PEER_REPLAY_BYTES", "8388608")
+            .env("TERM_MESH_HTTP_DISABLED", "1")
+            .env("RUST_LOG", "term_meshd=info")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(journal))
+            .stderr(Stdio::from(journal_errors));
+        for (name, value) in extra_env {
+            command.env(name, value);
+        }
+        let child = command.spawn().expect("term-meshd did not start");
+        let host = Self {
+            _home: home,
+            root,
+            child,
+        };
+        host.wait("the control socket", || {
+            host.call("ping", json!({})).is_some()
+        });
+        host
+    }
+
+    fn journal(&self) -> String {
+        std::fs::read_to_string(self.root.join("daemon.log")).unwrap_or_default()
+    }
+
+    /// One request. `None` when the daemon closed the connection without
+    /// answering, which is what a daemon that replaced itself does.
+    fn call(&self, method: &str, params: Value) -> Option<Value> {
+        let stream = UnixStream::connect(self.root.join("term-meshd.sock")).ok()?;
+        stream.set_read_timeout(Some(BUDGET)).ok()?;
+        let mut writer = stream.try_clone().ok()?;
+        let request = json!({"id": 1, "method": method, "params": params});
+        writer.write_all(format!("{request}\n").as_bytes()).ok()?;
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).ok()?;
+        serde_json::from_str(&reply).ok()
+    }
+
+    fn wait(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + BUDGET;
+        while Instant::now() < deadline {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}\n{}", self.journal());
+    }
+
+    /// The declared surface, as `peer.surface_probe` describes it.
+    fn surface(&self) -> Option<Value> {
+        let reply = self.call("peer.surface_probe", json!({}))?;
+        let result = reply.get("result")?;
+        let mut surface = result
+            .get("surfaces")?
+            .as_array()?
+            .iter()
+            .find(|surface| surface["title"] == "shell")?
+            .clone();
+        surface["instance_id"] = result["instance_id"].clone();
+        Some(surface)
+    }
+
+    fn wait_for_output(&self, bytes: u64) -> Value {
+        let mut seen = Value::Null;
+        self.wait("output under way", || {
+            self.surface().is_some_and(|surface| {
+                let enough = surface["byte_seq"].as_u64().unwrap_or(0) >= bytes;
+                seen = surface;
+                enough
+            })
+        });
+        seen
+    }
+
+    /// The surface once its shell has printed everything.
+    fn finished(&self) -> Value {
+        self.wait("the shell's last line", || {
+            self.surface().is_some_and(|surface| {
+                surface["screen_text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("emit-done"))
+            })
+        });
+        self.surface().expect("probe")
+    }
+
+    fn status(&self) -> Value {
+        self.call("daemon.status", json!({})).expect("status")["result"].clone()
+    }
+
+    fn replace_with(&self, binary: &str) -> Option<Value> {
+        self.call("daemon.replace", json!({"binary": binary}))
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What the shell writes, as the PTY delivers it.
+fn expected_output() -> Vec<u8> {
+    let mut out = Vec::new();
+    for i in 0..LINES {
+        out.extend_from_slice(format!("\x1b[3{}m#{i:05}# 한글 line\x1b[0m\r\n", i % 8).as_bytes());
+    }
+    out.extend_from_slice(b"emit-done\r\n");
+    out
+}
+
+/// The surface holds every byte the shell wrote, once and in order, and
+/// shows the screen an undisturbed one shows.
+fn assert_same_as_undisturbed(surface: &Value, undisturbed: &Value) {
+    let expected = expected_output();
+    assert_eq!(surface["ring_start"], 0, "the ring kept everything");
+    assert_eq!(surface["byte_seq"], expected.len());
+    assert_eq!(
+        surface["ring_blake3"],
+        blake3::hash(&expected).to_hex().to_string(),
+        "the ring's bytes are not what the shell wrote"
+    );
+    assert_eq!(surface["ring_blake3"], undisturbed["ring_blake3"]);
+    assert_eq!(surface["screen_text"], undisturbed["screen_text"]);
+    let text = surface["screen_text"].as_str().expect("screen text");
+    assert!(
+        text.contains(&format!("#{:05}# 한글 line", LINES - 1)),
+        "{text}"
+    );
+}
+
+const OWN_BINARY: &str = env!("CARGO_BIN_EXE_term-meshd");
+
+#[test]
+fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    let before = host.wait_for_output(30_000);
+    let daemon_pid = host.status()["pid"].clone();
+    assert_eq!(host.status()["adopted_surfaces"], Value::Null);
+
+    let reply = host.replace_with(OWN_BINARY);
+    assert_eq!(reply, None, "a daemon that replaced itself does not answer");
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+
+    let status = host.status();
+    assert_eq!(status["pid"], daemon_pid, "same process");
+    assert_eq!(status["adopted_surfaces"], 1, "{}", host.journal());
+    let after = host.surface().expect("probe");
+    assert_eq!(after["pid"], before["pid"], "same shell");
+    assert_eq!(after["instance_id"], before["instance_id"]);
+    assert_eq!(after["live"], true);
+    assert!(
+        after["byte_seq"].as_u64() < Some((LINES * 20) as u64),
+        "the shell was still printing when the daemon was replaced"
+    );
+
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+    let state = host.root.join("peer-state");
+    let left: Vec<_> = std::fs::read_dir(&state)
+        .expect("state dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("daemon-handoff"))
+        .collect();
+    assert_eq!(left, [""; 0], "the handoff file is removed once read");
+}
+
+#[test]
+fn a_second_replacement_carries_on_from_the_first() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    let before = host.wait_for_output(30_000);
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+    host.wait_for_output(60_000);
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the third image", || host.call("ping", json!({})).is_some());
+    assert_eq!(host.surface().expect("probe")["pid"], before["pid"]);
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
+/// A binary that cannot read this daemon's handoff is found out before the
+/// daemon gives anything up.
+#[test]
+fn a_binary_that_fails_the_check_leaves_the_daemon_untouched() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    host.wait_for_output(30_000);
+    let refusing = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("a `false` binary");
+
+    let reply = host.replace_with(refusing).expect("the daemon answers");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("cannot read this daemon's handoff"),
+        "{reply}"
+    );
+    let reply = host.replace_with("relative/term-meshd").expect("answer");
+    assert!(reply["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("absolute"));
+
+    assert_eq!(host.status()["adopted_surfaces"], Value::Null);
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
+/// The readers are stopped and the handoff written, and then `exec` fails.
+/// The daemon starts reading again where it stopped.
+#[cfg(debug_assertions)]
+#[test]
+fn a_failed_exec_resumes_where_the_readers_stopped() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[("TERMMESH_HANDOFF_FAIL_EXEC", "1")]);
+    host.wait_for_output(30_000);
+
+    let reply = host.replace_with(OWN_BINARY).expect("the daemon answers");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("exec "), "{reply}");
+
+    assert_eq!(host.status()["adopted_surfaces"], Value::Null);
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}

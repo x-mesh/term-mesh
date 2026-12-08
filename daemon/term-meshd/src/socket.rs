@@ -3163,6 +3163,8 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 "owner_pid": ctx.runtime_owner.owner_pid(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "live_project_surfaces": live_project_surfaces,
+                // Set when this image took over from a previous one in place.
+                "adopted_surfaces": crate::live_upgrade::adopted_surfaces(),
                 "uptime_secs": uptime_secs,
                 "subsystems": {
                     "socket": { "status": "running" },
@@ -3184,6 +3186,37 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                     },
                 },
             }))
+        }
+        // Replace this daemon with another binary in place, keeping its PTY
+        // surfaces. An answer always means it did not happen: when it does,
+        // this process becomes the new image and the connection closes.
+        "daemon.replace" => {
+            #[derive(Deserialize)]
+            struct P {
+                binary: std::path::PathBuf,
+            }
+            match serde_json::from_value::<P>(req.params.clone()) {
+                Ok(P { binary }) => {
+                    // What the exec would orphan and no handoff carries yet.
+                    let headless = ctx.headless.lock().await.list(None).await.len();
+                    let sessions = ctx.agent_manager.list(false).len();
+                    let stopped = ctx.monitor_handle.stopped_count();
+                    if headless > 0 {
+                        Err(format!("{headless} headless agent(s) are running"))
+                    } else if sessions > 0 {
+                        Err(format!("{sessions} agent session(s) are active"))
+                    } else if stopped > 0 {
+                        Err(format!("{stopped} process(es) are stopped by the monitor"))
+                    } else {
+                        Err(crate::live_upgrade::replace_image(
+                            binary,
+                            ctx.runtime_owner.owner_pid(),
+                        )
+                        .await)
+                    }
+                }
+                Err(error) => Err(format!("invalid params: {error}")),
+            }
         }
         "daemon.owner.claim" => {
             #[derive(Deserialize)]
@@ -5268,6 +5301,13 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
         // What each PTY surface holds: screen-model memory (and how much of
         // it is compressed) plus the replay ring. Each surface's locks are
         // taken one at a time and released before the next surface.
+        "peer.surface_probe" => match crate::peer::layout::PeerHost::active_host() {
+            Some(host) => Ok(serde_json::json!({
+                "instance_id": hex::encode(host.pty.instance_id()),
+                "surfaces": host.pty.probe(),
+            })),
+            None => Err("peer host not running".to_string()),
+        },
         "peer.surface_memory" => match crate::peer::layout::PeerHost::active_host() {
             Some(host) => Ok(serde_json::json!({
                 "surfaces": host

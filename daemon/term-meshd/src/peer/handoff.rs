@@ -24,12 +24,56 @@ pub const VERSION: u32 = 1;
 /// field is a replay ring at its 256 MiB ceiling.
 const MAX_FIELD_BYTES: u64 = 512 << 20;
 
+/// The whole file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DaemonHandoff {
+    pub manager: ManagerHandoff,
+    /// Each workspace's split tree. Only identity is persisted on disk, so
+    /// without this every pane would come back in one balanced default
+    /// workspace.
+    pub workspaces: Vec<WorkspaceHandoff>,
+    /// Numbers the next `shell N` pane.
+    pub ephemeral_counter: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceHandoff {
+    pub id: Vec<u8>,
+    pub name: String,
+    pub is_default: bool,
+    pub allows_empty: bool,
+    pub next_split_id: u64,
+    pub root: Option<NodeHandoff>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeHandoff {
+    Split {
+        id: u64,
+        vertical: bool,
+        divider: f64,
+        first: Box<NodeHandoff>,
+        second: Box<NodeHandoff>,
+    },
+    Pane {
+        active: Vec<u8>,
+        tabs: Vec<Vec<u8>>,
+    },
+}
+
+/// A split tree deeper than this is damage. A real one is bounded by how
+/// many panes fit on a screen.
+const MAX_TREE_DEPTH: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagerHandoff {
     /// `Hello.host_instance_id`. A viewer reads a new value as "your shells
     /// are gone", which is exactly what a handoff must not say.
     pub instance_id: Vec<u8>,
     pub surfaces: Vec<SurfaceHandoff>,
+    /// Surfaces whose child has exited but which can still be respawned on
+    /// the next attach: `(surface id, spec, lifetime)`.
+    pub exited: Vec<(Vec<u8>, SpawnSpec, Option<SurfaceLifetime>)>,
     pub ensured: Vec<EnsuredHandoff>,
 }
 
@@ -170,6 +214,13 @@ impl<'a> Reader<'a> {
         }
         Ok(n as usize)
     }
+    fn flag(&mut self, what: &'static str) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::Invalid(what)),
+        }
+    }
     fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
         let n = self.u64()?;
         if n > MAX_FIELD_BYTES {
@@ -233,10 +284,86 @@ fn get_spec(r: &mut Reader<'_>) -> Result<SpawnSpec, DecodeError> {
     })
 }
 
-pub fn encode(handoff: &ManagerHandoff) -> Vec<u8> {
+fn put_node(w: &mut Writer, node: &NodeHandoff) {
+    match node {
+        NodeHandoff::Split {
+            id,
+            vertical,
+            divider,
+            first,
+            second,
+        } => {
+            w.u8(1);
+            w.u64(*id);
+            w.u8((*vertical).into());
+            w.u64(divider.to_bits());
+            put_node(w, first);
+            put_node(w, second);
+        }
+        NodeHandoff::Pane { active, tabs } => {
+            w.u8(0);
+            w.bytes(active);
+            w.u64(tabs.len() as u64);
+            for tab in tabs {
+                w.bytes(tab);
+            }
+        }
+    }
+}
+
+fn get_node(r: &mut Reader<'_>, depth: usize) -> Result<NodeHandoff, DecodeError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(DecodeError::Invalid("layout depth"));
+    }
+    match r.u8()? {
+        0 => {
+            let active = r.bytes()?;
+            let mut tabs = Vec::new();
+            for _ in 0..r.count()? {
+                tabs.push(r.bytes()?);
+            }
+            if !tabs.contains(&active) {
+                return Err(DecodeError::Invalid("active tab"));
+            }
+            Ok(NodeHandoff::Pane { active, tabs })
+        }
+        1 => {
+            let id = r.u64()?;
+            let vertical = r.flag("orientation")?;
+            let divider = f64::from_bits(r.u64()?);
+            if !(0.0..=1.0).contains(&divider) {
+                return Err(DecodeError::Invalid("divider"));
+            }
+            Ok(NodeHandoff::Split {
+                id,
+                vertical,
+                divider,
+                first: Box::new(get_node(r, depth + 1)?),
+                second: Box::new(get_node(r, depth + 1)?),
+            })
+        }
+        _ => Err(DecodeError::Invalid("layout node")),
+    }
+}
+
+fn put_lifetime(w: &mut Writer, lifetime: &SurfaceLifetime) {
+    w.u8(lifetime_byte(*lifetime));
+}
+
+fn get_lifetime(r: &mut Reader<'_>) -> Result<SurfaceLifetime, DecodeError> {
+    match r.u8()? {
+        0 => Ok(SurfaceLifetime::Declared),
+        1 => Ok(SurfaceLifetime::Session),
+        2 => Ok(SurfaceLifetime::Temporary),
+        _ => Err(DecodeError::Invalid("surface lifetime")),
+    }
+}
+
+pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(MAGIC);
     w.u32(VERSION);
+    let handoff = &daemon.manager;
     w.bytes(&handoff.instance_id);
     w.u64(handoff.surfaces.len() as u64);
     for s in &handoff.surfaces {
@@ -268,9 +395,13 @@ pub fn encode(handoff: &ManagerHandoff) -> Vec<u8> {
         w.u8(s.filter_state);
         w.bytes(&s.filter_pending);
         w.opt(s.spec.as_ref(), put_spec);
-        w.opt(s.lifetime.as_ref(), |w, lifetime| {
-            w.u8(lifetime_byte(*lifetime))
-        });
+        w.opt(s.lifetime.as_ref(), put_lifetime);
+    }
+    w.u64(handoff.exited.len() as u64);
+    for (surface_id, spec, lifetime) in &handoff.exited {
+        w.bytes(surface_id);
+        put_spec(&mut w, spec);
+        w.opt(lifetime.as_ref(), put_lifetime);
     }
     w.u64(handoff.ensured.len() as u64);
     for e in &handoff.ensured {
@@ -281,10 +412,20 @@ pub fn encode(handoff: &ManagerHandoff) -> Vec<u8> {
         w.u64(e.generation);
         w.u8(e.restored.into());
     }
+    w.u64(daemon.workspaces.len() as u64);
+    for workspace in &daemon.workspaces {
+        w.bytes(&workspace.id);
+        w.str(&workspace.name);
+        w.u8(workspace.is_default.into());
+        w.u8(workspace.allows_empty.into());
+        w.u64(workspace.next_split_id);
+        w.opt(workspace.root.as_ref(), put_node);
+    }
+    w.u64(daemon.ephemeral_counter);
     w.0
 }
 
-pub fn decode(bytes: &[u8]) -> Result<ManagerHandoff, DecodeError> {
+pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
     let mut r = Reader { bytes, at: 0 };
     if r.take(MAGIC.len()).ok() != Some(MAGIC.as_slice()) {
         return Err(DecodeError::NotAHandoff);
@@ -325,12 +466,7 @@ pub fn decode(bytes: &[u8]) -> Result<ManagerHandoff, DecodeError> {
         let filter_state = r.u8()?;
         let filter_pending = r.bytes()?;
         let spec = r.opt(get_spec)?;
-        let lifetime = r.opt(|r| match r.u8()? {
-            0 => Ok(SurfaceLifetime::Declared),
-            1 => Ok(SurfaceLifetime::Session),
-            2 => Ok(SurfaceLifetime::Temporary),
-            _ => Err(DecodeError::Invalid("surface lifetime")),
-        })?;
+        let lifetime = r.opt(get_lifetime)?;
         if master_fd < 0 || pid <= 0 || process_group <= 0 {
             return Err(DecodeError::Invalid("fd or pid"));
         }
@@ -356,6 +492,10 @@ pub fn decode(bytes: &[u8]) -> Result<ManagerHandoff, DecodeError> {
             lifetime,
         });
     }
+    let mut exited = Vec::new();
+    for _ in 0..r.count()? {
+        exited.push((r.bytes()?, get_spec(&mut r)?, r.opt(get_lifetime)?));
+    }
     let mut ensured = Vec::new();
     for _ in 0..r.count()? {
         ensured.push(EnsuredHandoff {
@@ -364,20 +504,33 @@ pub fn decode(bytes: &[u8]) -> Result<ManagerHandoff, DecodeError> {
             spec_hash: r.take(32)?.try_into().unwrap(),
             instance_id: r.bytes()?,
             generation: r.u64()?,
-            restored: match r.u8()? {
-                0 => false,
-                1 => true,
-                _ => return Err(DecodeError::Invalid("restored flag")),
-            },
+            restored: r.flag("restored flag")?,
         });
     }
+    let mut workspaces = Vec::new();
+    for _ in 0..r.count()? {
+        workspaces.push(WorkspaceHandoff {
+            id: r.bytes()?,
+            name: r.str()?,
+            is_default: r.flag("default flag")?,
+            allows_empty: r.flag("empty flag")?,
+            next_split_id: r.u64()?,
+            root: r.opt(|r| get_node(r, 0))?,
+        });
+    }
+    let ephemeral_counter = r.u64()?;
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
     }
-    Ok(ManagerHandoff {
-        instance_id,
-        surfaces,
-        ensured,
+    Ok(DaemonHandoff {
+        manager: ManagerHandoff {
+            instance_id,
+            surfaces,
+            exited,
+            ensured,
+        },
+        workspaces,
+        ephemeral_counter,
     })
 }
 
@@ -385,7 +538,48 @@ pub fn decode(bytes: &[u8]) -> Result<ManagerHandoff, DecodeError> {
 mod tests {
     use super::*;
 
-    fn sample() -> ManagerHandoff {
+    fn sample() -> DaemonHandoff {
+        let pane = |n: u8| NodeHandoff::Pane {
+            active: vec![n; 16],
+            tabs: vec![vec![n; 16], vec![n + 1; 16]],
+        };
+        DaemonHandoff {
+            manager: sample_manager(),
+            workspaces: vec![
+                WorkspaceHandoff {
+                    id: vec![4; 16],
+                    name: "작업".into(),
+                    is_default: true,
+                    allows_empty: false,
+                    next_split_id: 3,
+                    root: Some(NodeHandoff::Split {
+                        id: 1,
+                        vertical: true,
+                        divider: 0.3,
+                        first: Box::new(pane(1)),
+                        second: Box::new(NodeHandoff::Split {
+                            id: 2,
+                            vertical: false,
+                            divider: 0.5,
+                            first: Box::new(pane(3)),
+                            second: Box::new(pane(5)),
+                        }),
+                    }),
+                },
+                WorkspaceHandoff {
+                    id: vec![5; 16],
+                    name: "empty".into(),
+                    is_default: false,
+                    allows_empty: true,
+                    next_split_id: 1,
+                    root: None,
+                },
+            ],
+            ephemeral_counter: 12,
+        }
+    }
+
+    fn sample_manager() -> ManagerHandoff {
         ManagerHandoff {
             instance_id: vec![7; 16],
             surfaces: vec![SurfaceHandoff {
@@ -421,6 +615,20 @@ mod tests {
                 }),
                 lifetime: Some(SurfaceLifetime::Session),
             }],
+            exited: vec![(
+                vec![2; 16],
+                SpawnSpec {
+                    title: "exited".into(),
+                    command: "/bin/sh".into(),
+                    args: vec![],
+                    cols: 80,
+                    rows: 24,
+                    cwd: Some("/tmp".into()),
+                    kind: SurfaceKind::Pty,
+                    agent_cli: String::new(),
+                },
+                Some(SurfaceLifetime::Declared),
+            )],
             ensured: vec![EnsuredHandoff {
                 surface_id: vec![1; 16],
                 key: "project/leader".into(),
@@ -462,10 +670,15 @@ mod tests {
 
     #[test]
     fn a_huge_count_is_refused_before_it_allocates() {
-        let mut bytes = encode(&ManagerHandoff {
-            instance_id: vec![],
-            surfaces: vec![],
-            ensured: vec![],
+        let mut bytes = encode(&DaemonHandoff {
+            manager: ManagerHandoff {
+                instance_id: vec![],
+                surfaces: vec![],
+                exited: vec![],
+                ensured: vec![],
+            },
+            workspaces: vec![],
+            ephemeral_counter: 0,
         });
         // The surface count follows magic, version and the empty instance id.
         let at = MAGIC.len() + 4 + 8;
@@ -477,5 +690,31 @@ mod tests {
     fn something_else_is_not_a_handoff() {
         assert_eq!(decode(b"{\"json\": true}"), Err(DecodeError::NotAHandoff));
         assert_eq!(decode(b""), Err(DecodeError::NotAHandoff));
+    }
+
+    #[test]
+    fn a_layout_nested_past_any_real_one_is_refused() {
+        let mut node = NodeHandoff::Pane {
+            active: vec![1],
+            tabs: vec![vec![1]],
+        };
+        for id in 0..(MAX_TREE_DEPTH as u64 + 2) {
+            node = NodeHandoff::Split {
+                id,
+                vertical: false,
+                divider: 0.5,
+                first: Box::new(node),
+                second: Box::new(NodeHandoff::Pane {
+                    active: vec![2],
+                    tabs: vec![vec![2]],
+                }),
+            };
+        }
+        let mut handoff = sample();
+        handoff.workspaces[0].root = Some(node);
+        assert_eq!(
+            decode(&encode(&handoff)),
+            Err(DecodeError::Invalid("layout depth"))
+        );
     }
 }
