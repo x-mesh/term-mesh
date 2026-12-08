@@ -409,6 +409,102 @@ impl Terminal {
         })
     }
 
+    /// Keep the bytes of an escape sequence or codepoint that the last
+    /// [`Terminal::write`] left unfinished, up to `max_bytes`, so that
+    /// [`Terminal::encode_state`] works at any byte position. Zero turns
+    /// tracking off. Turn it on before the first write: a sequence already
+    /// open when tracking starts cannot be recovered.
+    pub fn track_continuation(&self, max_bytes: usize) -> Result<(), Error> {
+        self.set(ffi::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &max_bytes)
+    }
+
+    /// The whole terminal as bytes [`Terminal::decode_state`] rebuilds it
+    /// from: both screens, scrollback with its wrap state, the pen, modes,
+    /// scroll region, saved cursor, and any unfinished sequence.
+    ///
+    /// `Err(InvalidValue)` when the parser sits inside a sequence whose bytes
+    /// were not tracked (see [`Terminal::track_continuation`]): tracking was
+    /// off, or the sequence outgrew its limit.
+    ///
+    /// The byte format is the library's own and carries no compatibility
+    /// promise between library versions. A reader built from another version
+    /// must be given the chance to refuse it.
+    pub fn encode_state(&self) -> Result<Vec<u8>, Error> {
+        let mut buf: *mut u8 = ptr::null_mut();
+        let mut len: usize = 0;
+        // SAFETY: both out-pointers are valid; a null allocator selects the
+        // library default, the same one `ghostty_free` is given below. `&self`
+        // keeps the terminal unmodified for the call, as the library requires.
+        check(unsafe {
+            ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), &mut buf, &mut len)
+        })?;
+        let mut out = Vec::new();
+        if !buf.is_null() {
+            // SAFETY: on success the library returns `len` initialized bytes
+            // at `buf`, owned by the caller until `ghostty_free`.
+            out.extend_from_slice(unsafe { std::slice::from_raw_parts(buf, len) });
+        }
+        // SAFETY: `buf`/`len` came from `encode_alloc` with the default
+        // allocator.
+        unsafe { ffi::ghostty_free(ptr::null(), buf, len) };
+        Ok(out)
+    }
+
+    /// Rebuild a terminal from [`Terminal::encode_state`] bytes.
+    ///
+    /// The bytes carry neither limit in `opts`, so both are applied here as
+    /// [`Terminal::new`] applies them. `continuation_max_bytes` is the
+    /// tracking limit the rebuilt terminal continues with; zero leaves
+    /// tracking off and refuses a state cut inside a sequence. Truncated,
+    /// damaged, or unknown-version input is an error.
+    pub fn decode_state(
+        bytes: &[u8],
+        opts: Options,
+        continuation_max_bytes: usize,
+    ) -> Result<Self, Error> {
+        let mut decoder: ffi::GhosttySnapshotDecoder = ptr::null_mut();
+        // SAFETY: `decoder` is a valid out-pointer; `bytes` outlives the
+        // decoder, which is freed before this function returns.
+        check(unsafe {
+            ffi::ghostty_snapshot_decoder_new_buf(
+                ptr::null(),
+                &mut decoder,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        })?;
+        let guard = DecoderGuard(decoder);
+        let retain = continuation_max_bytes > 0;
+        guard.set(
+            ffi::GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES,
+            &continuation_max_bytes,
+        )?;
+        guard.set(
+            ffi::GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION,
+            &retain,
+        )?;
+        guard.set(
+            ffi::GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+            &opts.kitty_image_storage_limit,
+        )?;
+        let mut raw: ffi::GhosttyTerminal = ptr::null_mut();
+        // SAFETY: `raw` is a valid out-pointer; the library sets it to null
+        // on every error, and on success the caller owns the terminal.
+        check(unsafe { ffi::ghostty_snapshot_decoder_decode(guard.0, &mut raw) })?;
+        let terminal = Terminal {
+            raw,
+            scrollback_lines: opts.scrollback_lines,
+        };
+        let byte_limit = if opts.scrollback_lines == 0 {
+            0
+        } else {
+            usize::MAX
+        };
+        terminal.set(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &byte_limit)?;
+        terminal.apply_line_limit(terminal.cols())?;
+        Ok(terminal)
+    }
+
     /// A selection covering `count` full rows starting at `first_row` in the
     /// coordinate space `tag` names.
     fn rows_selection(
@@ -492,6 +588,26 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         // SAFETY: `raw` came from `ghostty_terminal_new` and is freed once.
         unsafe { ffi::ghostty_terminal_free(self.raw) }
+    }
+}
+
+struct DecoderGuard(ffi::GhosttySnapshotDecoder);
+
+impl DecoderGuard {
+    fn set<T>(&self, option: ffi::GhosttySnapshotDecoderOption, value: &T) -> Result<(), Error> {
+        // SAFETY: `value` points at a live `T`; each call site passes the
+        // type the header documents for `option`.
+        check(unsafe {
+            ffi::ghostty_snapshot_decoder_set(self.0, option, value as *const T as *const c_void)
+        })
+    }
+}
+
+impl Drop for DecoderGuard {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `ghostty_snapshot_decoder_new_buf` and
+        // is freed once. Freeing it does not free a decoded terminal.
+        unsafe { ffi::ghostty_snapshot_decoder_free(self.0) }
     }
 }
 
