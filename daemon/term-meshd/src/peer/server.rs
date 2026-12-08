@@ -104,7 +104,12 @@ pub async fn serve(
             crate::live_upgrade::note_adopted(manager.list().len());
             (
                 Arc::new(manager),
-                Some((handoff.workspaces, handoff.ephemeral_counter)),
+                Some((
+                    handoff.workspaces,
+                    handoff.ephemeral_counter,
+                    handoff.watched,
+                    handoff.presentation_instances,
+                )),
             )
         }
         None => (Arc::new(PtyManager::new()), None),
@@ -127,8 +132,8 @@ pub async fn serve(
     let default_name_fallback = connection::hostname_or(DAEMON_WORKSPACE);
     let entries = persist::boot(&workspaces_path, &default_name_fallback);
     let host = Arc::new(PeerHost::with_workspaces(manager, entries));
-    if let Some((workspaces, ephemeral_counter)) = handed_layout {
-        host.adopt_layout(workspaces, ephemeral_counter);
+    if let Some((workspaces, ephemeral_counter, watched, instances)) = handed_layout {
+        host.adopt_layout(workspaces, ephemeral_counter, watched, instances);
     }
     super::install_remote_leader_router(&host.clients);
     // Restored workspaces persist identity only, so give each one a legacy

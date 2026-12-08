@@ -188,6 +188,11 @@ pub async fn stop_requested() {
     }
 }
 
+/// Whether a stop has been asked for or teardown has begun.
+pub fn stopping() -> bool {
+    SIGNALLED.load(Ordering::SeqCst) || SHUTDOWN_AT.load(Ordering::SeqCst) != 0
+}
+
 /// Register the early stop-signal observer.
 ///
 /// The handler only stores into atomics, which is async-signal-safe. Returns

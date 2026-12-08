@@ -20,6 +20,12 @@ const MAGIC: &[u8; 8] = b"TMHNDOFF";
 /// own state format changes under it.
 pub const VERSION: u32 = 1;
 
+/// What `term-meshd --check-handoff` prints when it could read the file,
+/// followed by the [`VERSION`] it reads. The daemon asking takes only this
+/// line as a yes: an exit status of zero is what any program that ignores
+/// its arguments returns.
+pub const CHECK_OK: &str = "term-meshd handoff readable, format ";
+
 /// A length field larger than this is damage, not data. The largest real
 /// field is a replay ring at its 256 MiB ceiling.
 const MAX_FIELD_BYTES: u64 = 512 << 20;
@@ -34,6 +40,13 @@ pub struct DaemonHandoff {
     pub workspaces: Vec<WorkspaceHandoff>,
     /// Numbers the next `shell N` pane.
     pub ephemeral_counter: u64,
+    /// Panes that leave their tree when their shell exits. The others stay
+    /// as a dead pane until someone attaches.
+    pub watched: Vec<Vec<u8>>,
+    /// How many times each project's manifest changed. A repair compares
+    /// this count with the one it observed, so it only ever counts up for
+    /// as long as the instance id does not change.
+    pub presentation_instances: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +435,15 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
         w.opt(workspace.root.as_ref(), put_node);
     }
     w.u64(daemon.ephemeral_counter);
+    w.u64(daemon.watched.len() as u64);
+    for surface_id in &daemon.watched {
+        w.bytes(surface_id);
+    }
+    w.u64(daemon.presentation_instances.len() as u64);
+    for (project_id, count) in &daemon.presentation_instances {
+        w.str(project_id);
+        w.u64(*count);
+    }
     w.0
 }
 
@@ -519,6 +541,14 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
         });
     }
     let ephemeral_counter = r.u64()?;
+    let mut watched = Vec::new();
+    for _ in 0..r.count()? {
+        watched.push(r.bytes()?);
+    }
+    let mut presentation_instances = Vec::new();
+    for _ in 0..r.count()? {
+        presentation_instances.push((r.str()?, r.u64()?));
+    }
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
     }
@@ -531,6 +561,8 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
         },
         workspaces,
         ephemeral_counter,
+        watched,
+        presentation_instances,
     })
 }
 
@@ -576,6 +608,8 @@ mod tests {
                 },
             ],
             ephemeral_counter: 12,
+            watched: vec![vec![3; 16]],
+            presentation_instances: vec![("project-a".into(), 4)],
         }
     }
 
@@ -679,6 +713,8 @@ mod tests {
             },
             workspaces: vec![],
             ephemeral_counter: 0,
+            watched: vec![],
+            presentation_instances: vec![],
         });
         // The surface count follows magic, version and the empty instance id.
         let at = MAGIC.len() + 4 + 8;

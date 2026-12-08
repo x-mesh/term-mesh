@@ -634,6 +634,52 @@ fn existing_pair_review_id(
         .map(|run| run.review_id.clone())
 }
 
+/// What this daemon runs that replacing its image would lose, because no
+/// handoff carries it yet. `None` when nothing does.
+///
+/// Never waits: it is asked a second time with every PTY reader stopped,
+/// just before the `exec`, and a lock it cannot take at once counts as work
+/// in progress.
+fn replace_blocker(ctx: &Context) -> Option<String> {
+    if crate::shutdown::stopping() {
+        return Some("the daemon is shutting down".into());
+    }
+    match ctx.headless.try_lock() {
+        Ok(headless) => {
+            let agents = headless.agent_count();
+            if agents > 0 {
+                return Some(format!("{agents} headless agent(s) are running"));
+            }
+        }
+        Err(_) => return Some("a headless agent operation is in progress".into()),
+    }
+    let sessions = ctx.agent_manager.list(false).len();
+    if sessions > 0 {
+        return Some(format!("{sessions} agent session(s) are active"));
+    }
+    let stopped = ctx.monitor_handle.stopped_count();
+    if stopped > 0 {
+        return Some(format!("{stopped} process(es) are stopped by the monitor"));
+    }
+    match ctx.pair_reviews.try_lock() {
+        Ok(reviews) => {
+            let running = reviews
+                .values()
+                .filter(|run| run.status == "running")
+                .count();
+            if running > 0 {
+                return Some(format!("{running} pair review(s) are running"));
+            }
+        }
+        Err(_) => return Some("a pair review is being recorded".into()),
+    }
+    let operations = ctx.operation_manager.in_flight();
+    if operations > 0 {
+        return Some(format!("{operations} sync operation(s) are in flight"));
+    }
+    None
+}
+
 fn prune_pair_reviews(reviews: &mut HashMap<String, PairReviewRun>, now_ms: u64) {
     reviews.retain(|_, run| {
         run.status == "running"
@@ -3197,22 +3243,14 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             }
             match serde_json::from_value::<P>(req.params.clone()) {
                 Ok(P { binary }) => {
-                    // What the exec would orphan and no handoff carries yet.
-                    let headless = ctx.headless.lock().await.list(None).await.len();
-                    let sessions = ctx.agent_manager.list(false).len();
-                    let stopped = ctx.monitor_handle.stopped_count();
-                    if headless > 0 {
-                        Err(format!("{headless} headless agent(s) are running"))
-                    } else if sessions > 0 {
-                        Err(format!("{sessions} agent session(s) are active"))
-                    } else if stopped > 0 {
-                        Err(format!("{stopped} process(es) are stopped by the monitor"))
-                    } else {
-                        Err(crate::live_upgrade::replace_image(
+                    match replace_blocker(ctx) {
+                        Some(blocker) => Err(blocker),
+                        None => Err(crate::live_upgrade::replace_image(
                             binary,
                             ctx.runtime_owner.owner_pid(),
+                            || replace_blocker(ctx),
                         )
-                        .await)
+                        .await),
                     }
                 }
                 Err(error) => Err(format!("invalid params: {error}")),

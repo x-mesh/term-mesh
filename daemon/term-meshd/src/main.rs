@@ -369,6 +369,7 @@ async fn async_main() -> anyhow::Result<()> {
     tracing::info!("peer screen engine: {screen_engine:?}");
     // Set when a previous image of this daemon replaced itself with this one.
     let mut inherited_handoff = live_upgrade::adopt_inherited();
+    live_upgrade::sweep_stale_files();
 
     // 1. Detect orphan worktrees from previous crashed sessions
     worktree::detect_orphan_worktrees();

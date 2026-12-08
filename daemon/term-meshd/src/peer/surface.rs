@@ -8756,6 +8756,8 @@ mod tests {
             manager,
             workspaces: vec![],
             ephemeral_counter: 1,
+            watched: vec![],
+            presentation_instances: vec![],
         });
         crate::peer::handoff::decode(&bytes)
             .expect("decode")

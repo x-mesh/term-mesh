@@ -672,6 +672,11 @@ impl OperationManager {
         Ok(())
     }
 
+    /// Operations admitted and not yet finished.
+    pub fn in_flight(&self) -> usize {
+        self.inner.queued.load(Ordering::Acquire)
+    }
+
     pub fn status(
         &self,
         operation_id: &str,

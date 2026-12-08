@@ -143,7 +143,9 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "handoff readable: {} surface(s), {} workspace(s)",
+        "{}{}: {} surface(s), {} workspace(s)",
+        handoff::CHECK_OK,
+        handoff::VERSION,
         handoff.manager.surfaces.len(),
         handoff.workspaces.len()
     ))
@@ -198,16 +200,54 @@ async fn check_with(binary: &Path, file: &Path) -> Result<(), String> {
         .await
         .map_err(|_| format!("{} did not answer --check-handoff", binary.display()))?
         .map_err(|error| format!("{}: {error}", binary.display()))?;
-    if output.status.success() {
+    if output.status.success() && confirms_this_format(&output.stdout) {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&output.stderr);
+    let said = if output.status.success() {
+        "it did not confirm the handoff format".into()
+    } else {
+        String::from_utf8_lossy(&output.stderr)
+    };
     Err(format!(
         "{} cannot read this daemon's handoff ({}): {}",
         binary.display(),
         output.status,
         said.trim()
     ))
+}
+
+/// Whether `stdout` is `--check-handoff` saying it read a file of the format
+/// this daemon writes.
+fn confirms_this_format(stdout: &[u8]) -> bool {
+    let expected = format!("{}{}:", handoff::CHECK_OK, handoff::VERSION);
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line.starts_with(&expected))
+}
+
+/// Remove handoff files an earlier daemon left behind, for instance one
+/// killed between writing the file and the `exec`. They hold terminal
+/// contents and nothing will read them.
+pub fn sweep_stale_files() {
+    let ours = INHERITED
+        .get()
+        .and_then(|inherited| inherited.lock().ok()?.as_ref().map(|i| i.path.clone()));
+    let Some(dir) = handoff_path().parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("daemon-handoff-")
+            && name.ends_with(".bin")
+            && Some(entry.path()) != ours
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn c_string(value: OsString) -> Result<CString, String> {
@@ -272,7 +312,16 @@ fn exec(binary: &Path, extra: &[(&str, OsString)]) -> std::io::Error {
 ///
 /// `owner_pid` is the GUI process this daemon answers to. A claim made at
 /// run time is in memory only, so it is passed on the way a start passes it.
-pub async fn replace_image(binary: PathBuf, owner_pid: Option<u32>) -> String {
+///
+/// `blocker` names anything running that the replacement would lose. The
+/// caller has asked it once already; it is asked again here with the readers
+/// stopped, because reading the trial handoff can take the new binary a
+/// while and the answer may have changed.
+pub async fn replace_image(
+    binary: PathBuf,
+    owner_pid: Option<u32>,
+    blocker: impl Fn() -> Option<String>,
+) -> String {
     let Some(host) = PeerHost::active_host() else {
         return "this daemon runs no peer server, so it has no surfaces to hand over".into();
     };
@@ -307,13 +356,20 @@ pub async fn replace_image(binary: PathBuf, owner_pid: Option<u32>) -> String {
         .iter()
         .map(|surface| surface.master_fd)
         .collect();
-    let error = match write_private(&file, &handoff::encode(&handoff)) {
-        Err(error) => format!("handoff file {}: {error}", file.display()),
+    let stopped_at = std::time::Instant::now();
+    let written = match blocker() {
+        Some(blocker) => Err(blocker),
+        None => write_private(&file, &handoff::encode(&handoff))
+            .map_err(|error| format!("handoff file {}: {error}", file.display())),
+    };
+    let error = match written {
+        Err(error) => error,
         Ok(()) => {
             tracing::info!(
-                "replacing this daemon with {}: {} surface(s) handed over",
+                "replacing this daemon with {}: {} surface(s) handed over, readers stopped {:?} ago",
                 binary.display(),
-                fds.len()
+                fds.len(),
+                stopped_at.elapsed()
             );
             let mut extra = vec![
                 (FILE_ENV, file.clone().into_os_string()),
@@ -352,6 +408,26 @@ mod tests {
         assert!(check_file(&path).is_err(), "missing file");
         std::fs::write(&path, b"not a handoff").unwrap();
         assert!(check_file(&path).is_err());
+    }
+
+    #[test]
+    fn only_the_check_line_for_this_format_is_a_yes() {
+        let yes = format!(
+            "{}{}: 2 surface(s), 1 workspace(s)\n",
+            handoff::CHECK_OK,
+            handoff::VERSION
+        );
+        assert!(confirms_this_format(yes.as_bytes()));
+        let other = format!(
+            "{}{}: 2 surface(s)\n",
+            handoff::CHECK_OK,
+            handoff::VERSION + 1
+        );
+        assert!(!confirms_this_format(other.as_bytes()));
+        let longer = format!("{}{}0: 2 surface(s)\n", handoff::CHECK_OK, handoff::VERSION);
+        assert!(!confirms_this_format(longer.as_bytes()));
+        assert!(!confirms_this_format(b""));
+        assert!(!confirms_this_format(b"ok\n"));
     }
 
     #[test]

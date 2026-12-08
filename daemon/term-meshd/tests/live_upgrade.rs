@@ -263,6 +263,17 @@ fn a_binary_that_fails_the_check_leaves_the_daemon_untouched() {
         message.contains("cannot read this daemon's handoff"),
         "{reply}"
     );
+    // A program that exits zero whatever it is given has confirmed nothing.
+    let agreeable = ["/usr/bin/true", "/bin/true"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("a `true` binary");
+    let reply = host.replace_with(agreeable).expect("the daemon answers");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("did not confirm the handoff format"),
+        "{reply}"
+    );
     let reply = host.replace_with("relative/term-meshd").expect("answer");
     assert!(reply["error"]["message"]
         .as_str()
@@ -271,6 +282,27 @@ fn a_binary_that_fails_the_check_leaves_the_daemon_untouched() {
 
     assert_eq!(host.status()["adopted_surfaces"], Value::Null);
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
+/// The binary refuses a handoff of a format it was not built for, and says
+/// which.
+#[test]
+fn the_binary_refuses_a_handoff_of_another_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("handoff.bin");
+    let mut bytes = b"TMHNDOFF".to_vec();
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    std::fs::write(&file, &bytes).unwrap();
+    let output = Command::new(OWN_BINARY)
+        .env_clear()
+        .arg("--check-handoff")
+        .arg(&file)
+        .output()
+        .expect("run term-meshd");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(&format!("version {}", u32::MAX)), "{said}");
 }
 
 /// The readers are stopped and the handoff written, and then `exec` fails.

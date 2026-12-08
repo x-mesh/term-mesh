@@ -1659,6 +1659,9 @@ pub struct PeerHost {
     /// counts up, and the repair compares it under the same lock that removes.
     project_presentation_instances: Mutex<HashMap<String, u64>>,
     project_presentation_watchers: Mutex<HashSet<Vec<u8>>>,
+    /// Surfaces `watch_ephemeral` is waiting on, so a daemon image that
+    /// takes over from this one can watch the same ones and no others.
+    ephemeral_watched: Mutex<HashSet<SurfaceId>>,
 }
 
 struct SurfaceAdmission {
@@ -1793,6 +1796,7 @@ impl PeerHost {
             project_presentations_persistence: Mutex::new(()),
             project_presentation_instances: Mutex::new(HashMap::new()),
             project_presentation_watchers: Mutex::new(HashSet::new()),
+            ephemeral_watched: Mutex::new(HashSet::new()),
         }
     }
 
@@ -1879,6 +1883,20 @@ impl PeerHost {
             manager,
             workspaces,
             ephemeral_counter: self.ephemeral_counter.load(Ordering::Relaxed),
+            watched: self
+                .ephemeral_watched
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect(),
+            presentation_instances: self
+                .project_presentation_instances
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(project_id, count)| (project_id.clone(), *count))
+                .collect(),
         }
     }
 
@@ -1894,7 +1912,17 @@ impl PeerHost {
         self: &Arc<Self>,
         handoff_workspaces: Vec<super::handoff::WorkspaceHandoff>,
         ephemeral_counter: u64,
+        watched: Vec<Vec<u8>>,
+        presentation_instances: Vec<(String, u64)>,
     ) {
+        let watched: HashSet<SurfaceId> = watched.into_iter().collect();
+        {
+            let mut instances = self.project_presentation_instances.lock().unwrap();
+            for (project_id, count) in presentation_instances {
+                let current = instances.entry(project_id).or_insert(0);
+                *current = (*current).max(count);
+            }
+        }
         fn node(node: super::handoff::NodeHandoff) -> LayoutNode {
             match node {
                 super::handoff::NodeHandoff::Split {
@@ -1967,9 +1995,7 @@ impl PeerHost {
             if !index.contains_key(&surface_id) || !surface.is_live() {
                 continue;
             }
-            // The previous image watched every pane it spawned on request,
-            // to take it out of its tree when the shell exits.
-            if self.pty.lifetime(&surface_id) != Some(SurfaceLifetime::Declared) {
+            if watched.contains(&surface_id) {
                 self.watch_ephemeral(surface);
             }
             // Whatever grace timer the previous image had running is gone.
@@ -3841,6 +3867,7 @@ impl PeerHost {
     fn watch_ephemeral(self: &Arc<Self>, surface: Arc<PtySurface>) {
         let host = Arc::downgrade(self);
         let sid = surface.surface_id.clone();
+        self.ephemeral_watched.lock().unwrap().insert(sid.clone());
         tokio::spawn(async move {
             // Register interest before checking the flag: notify_waiters
             // only wakes CURRENT waiters, so the reverse order would miss
@@ -3850,6 +3877,7 @@ impl PeerHost {
                 notified.await;
             }
             let Some(host) = host.upgrade() else { return };
+            host.ephemeral_watched.lock().unwrap().remove(&sid);
             // Route the removal to whichever workspace's tree currently
             // holds this surface (the reverse index), not always the
             // default — a dead ephemeral pane can belong to any workspace.
@@ -7897,6 +7925,11 @@ mod tests {
         };
         let before = describe(&host);
         assert!(before[1].contains("divider: 0.3"), "{before:?}");
+        // What the old image holds in memory only: which panes it watches
+        // for their shell's exit, and how often each manifest changed.
+        host.ephemeral_watched.lock().unwrap().insert(sid("hand-d"));
+        host.bump_presentation_instance("hand-project");
+        host.bump_presentation_instance("hand-project");
 
         let mut handoff = host.park_for_handoff().await.expect("handoff");
         // A pane whose surface the next image does not get.
@@ -7927,7 +7960,12 @@ mod tests {
             },
         ];
         let adopted = Arc::new(PeerHost::with_workspaces(Arc::clone(&manager), entries));
-        adopted.adopt_layout(handoff.workspaces, handoff.ephemeral_counter);
+        adopted.adopt_layout(
+            handoff.workspaces,
+            handoff.ephemeral_counter,
+            handoff.watched,
+            handoff.presentation_instances,
+        );
 
         assert_eq!(describe(&adopted), before);
         assert_eq!(
@@ -7939,6 +7977,12 @@ mod tests {
             Some(second_id)
         );
         assert_eq!(adopted.workspace_id_for_surface(&lost), None);
+        assert_eq!(
+            *adopted.ephemeral_watched.lock().unwrap(),
+            HashSet::from([sid("hand-d")]),
+            "the same panes are watched, and no others"
+        );
+        assert_eq!(adopted.presentation_instance("hand-project"), 2);
         for name in ["hand-a", "hand-b", "hand-c", "hand-d"] {
             assert!(manager.remove(&sid(name)));
         }
