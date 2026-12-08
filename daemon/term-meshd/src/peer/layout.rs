@@ -690,6 +690,12 @@ enum CloseOutcome {
 /// instead of being re-derivable from (and therefore coupled to) the name.
 pub const DAEMON_WORKSPACE: &str = "term-meshd";
 
+/// The start of every key the Mac app ensures for a shell its user opened
+/// (`DaemonOwnedPanes.keyPrefix` in the app). Part of the contract between
+/// the two: changing one side alone hides these shells from the count the
+/// app reads before it replaces the daemon.
+pub(crate) const USER_SHELL_KEY_PREFIX: &str = "local-pane-";
+
 /// Outgoing handles of every connection that reached `Ready`, so a layout
 /// mutation made over one connection can push the new tree to all of
 /// them. Registration hands back an RAII guard; a dropped connection
@@ -1897,6 +1903,18 @@ impl PeerHost {
             .list()
             .into_iter()
             .any(|surface| surface.info().attachable)
+    }
+
+    /// Shells the app's user opened on this machine's daemon that still run.
+    /// The app ensures each under a key with this prefix. They belong to no
+    /// Project, and replacing the daemon ends them all the same.
+    pub(crate) fn live_user_shell_count(&self) -> usize {
+        let live = self.live_surface_ids();
+        self.pty
+            .ensured_ids_with_key_prefix(USER_SHELL_KEY_PREFIX)
+            .iter()
+            .filter(|surface_id| live.contains(*surface_id))
+            .count()
     }
 
     pub(crate) fn live_project_surface_count(&self) -> usize {
@@ -5731,6 +5749,30 @@ mod tests {
             other => panic!("expected WorkspaceUpdate.workspace_removed, got {other:?}"),
         }
         drop(guard);
+    }
+
+    #[tokio::test]
+    async fn only_shells_the_user_opened_count_as_user_shells() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        assert_eq!(host.live_user_shell_count(), 0);
+        host.ensure_surface("workspace-runner", &spec)
+            .expect("ensure");
+        assert_eq!(host.live_user_shell_count(), 0);
+        let shell = host
+            .ensure_surface(&format!("{USER_SHELL_KEY_PREFIX}one"), &spec)
+            .expect("ensure");
+        assert_eq!(host.live_user_shell_count(), 1);
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+        assert_eq!(host.live_user_shell_count(), 0);
     }
 
     #[tokio::test]

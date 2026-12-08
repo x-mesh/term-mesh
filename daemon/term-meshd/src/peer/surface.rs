@@ -3644,6 +3644,17 @@ fn default_shell_cmd() -> String {
 }
 
 impl PtyManager {
+    /// The surfaces ensured under a key that starts with `prefix`.
+    pub(crate) fn ensured_ids_with_key_prefix(&self, prefix: &str) -> Vec<Vec<u8>> {
+        self.ensured
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, record)| record.key.starts_with(prefix))
+            .map(|(surface_id, _)| surface_id.clone())
+            .collect()
+    }
+
     pub fn new() -> Self {
         Self {
             surfaces: RwLock::new(HashMap::new()),
