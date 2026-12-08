@@ -656,7 +656,46 @@ fn scrollback_rows_from_env() -> usize {
     }
 }
 
+/// Bytes of an unfinished escape sequence or codepoint the screen engine
+/// keeps, so its state can be encoded at whatever byte a handoff lands on.
+/// A sequence that outgrows this cannot be encoded until it ends; the handoff
+/// then carries no screen state for that surface and the next image rebuilds
+/// the screen from the replay ring.
+const SCREEN_CONTINUATION_MAX_BYTES: usize = 1 << 20;
+
+fn ghostty_screen_options() -> ghostty_vt::Options {
+    ghostty_vt::Options {
+        scrollback_lines: scrollback_rows_from_env(),
+        // vt100 keeps no images either; a snapshot carries cells, not Kitty
+        // graphics.
+        kitty_image_storage_limit: 0,
+    }
+}
+
 impl ScreenModel {
+    /// The engine's whole state for [`ScreenModel::from_state`]. `None` from
+    /// vt100, which has no such encoding, and from libghostty-vt when it sits
+    /// inside a sequence longer than [`SCREEN_CONTINUATION_MAX_BYTES`].
+    fn encode_state(&self) -> Option<Vec<u8>> {
+        match &self.screen {
+            Screen::Vt100(_) => None,
+            Screen::Ghostty(terminal) => terminal.encode_state().ok(),
+        }
+    }
+
+    fn from_state(state: &[u8], fed_through: u64) -> std::io::Result<Self> {
+        let terminal = ghostty_vt::Terminal::decode_state(
+            state,
+            ghostty_screen_options(),
+            SCREEN_CONTINUATION_MAX_BYTES,
+        )
+        .map_err(std::io::Error::other)?;
+        Ok(ScreenModel {
+            screen: Screen::Ghostty(terminal),
+            fed_through,
+        })
+    }
+
     fn new(cols: u16, rows: u16) -> std::io::Result<Self> {
         Self::with_engine(screen_engine(), cols, rows)
     }
@@ -669,19 +708,14 @@ impl ScreenModel {
             ScreenEngine::Vt100 => {
                 Screen::Vt100(vt100::Parser::new(rows, cols, scrollback_rows_from_env()))
             }
-            ScreenEngine::Ghostty => Screen::Ghostty(
-                ghostty_vt::Terminal::new(
-                    cols,
-                    rows,
-                    ghostty_vt::Options {
-                        scrollback_lines: scrollback_rows_from_env(),
-                        // vt100 keeps no images either; a snapshot carries
-                        // cells, not Kitty graphics.
-                        kitty_image_storage_limit: 0,
-                    },
-                )
-                .map_err(std::io::Error::other)?,
-            ),
+            ScreenEngine::Ghostty => {
+                let terminal = ghostty_vt::Terminal::new(cols, rows, ghostty_screen_options())
+                    .map_err(std::io::Error::other)?;
+                terminal
+                    .track_continuation(SCREEN_CONTINUATION_MAX_BYTES)
+                    .map_err(std::io::Error::other)?;
+                Screen::Ghostty(terminal)
+            }
         };
         Ok(ScreenModel {
             screen,
@@ -1009,11 +1043,16 @@ pub struct SurfaceMemory {
 /// Marks the reader's output finished however its task ends, so a relay
 /// waiting for it is released by a reader that returned early or panicked
 /// instead of only by the grace running out.
-struct OutputFinishedGuard(Arc<PtySurface>);
+/// Marks the surface's output finished when its reader ends. Emptied by a
+/// reader that parks for a handoff: its PTY is still open and another reader
+/// carries on, so the output has not finished.
+struct OutputFinishedGuard(Option<Arc<PtySurface>>);
 
 impl Drop for OutputFinishedGuard {
     fn drop(&mut self) {
-        self.0.finish_output();
+        if let Some(surface) = self.0.take() {
+            surface.finish_output();
+        }
     }
 }
 
@@ -1040,6 +1079,11 @@ struct PtyIo {
     /// [`IdleCompression::disturbed_at`]). The reader owns the timing, so
     /// this only wakes it.
     compress_kick: Notify,
+    /// Asks the reader task to stop between two reads and leave its filter
+    /// in `parked_filter` (see [`PtySurface::park_reader`]).
+    park_request: Notify,
+    parked_filter: Mutex<Option<(u8, Vec<u8>)>>,
+    parked: Notify,
 }
 
 /// Agent-specific state: the child's stdin write end plus the CLI label
@@ -1575,6 +1619,9 @@ impl PtySurface {
                 size_requests: Mutex::new(SizeArbiter::default()),
                 screen: Mutex::new(ScreenModel::new(cols, rows)?),
                 compress_kick: Notify::new(),
+                park_request: Notify::new(),
+                parked_filter: Mutex::new(None),
+                parked: Notify::new(),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: child.pid,
@@ -1587,14 +1634,26 @@ impl PtySurface {
             reap_owners: AtomicUsize::new(0),
         });
 
-        // Reader task: tokio::spawn (not spawn_blocking) with AsyncFd so the
-        // reactor can cancel it on runtime shutdown. The blocking variant used
-        // in 2.3B-a hung runtime drop whenever the child was long-lived,
-        // because an in-flight `read(2)` can't be interrupted from outside.
-        let reader_surface = surface.clone();
-        let master_fd = child.master_fd;
+        Self::start_pty_reader(surface.clone(), tx, QueryFilter::default());
+
+        Ok(surface)
+    }
+
+    /// Start the task that reads this surface's PTY. `filter` is where the
+    /// previous reader of the same PTY stopped, or a fresh filter for a new
+    /// one.
+    ///
+    /// tokio::spawn (not spawn_blocking) with AsyncFd so the reactor can
+    /// cancel it on runtime shutdown. The blocking variant used in 2.3B-a
+    /// hung runtime drop whenever the child was long-lived, because an
+    /// in-flight `read(2)` can't be interrupted from outside.
+    fn start_pty_reader(
+        reader_surface: Arc<PtySurface>,
+        tx: broadcast::Sender<PtyChunk>,
+        mut filter: QueryFilter,
+    ) {
         tokio::spawn(async move {
-            let _output_finished = OutputFinishedGuard(reader_surface.clone());
+            let mut output_finished = OutputFinishedGuard(Some(reader_surface.clone()));
             let Some(pty) = reader_surface.pty_io() else {
                 // Structurally impossible: this task is spawned only by the
                 // PTY constructor above. Guarded rather than unwrapped so a
@@ -1602,6 +1661,7 @@ impl PtySurface {
                 tracing::error!("PTY reader spawned on a non-PTY surface");
                 return;
             };
+            let master_fd = pty.master_fd;
             let async_fd =
                 match AsyncFd::with_interest(BorrowedMasterFd(master_fd), Interest::READABLE) {
                     Ok(fd) => fd,
@@ -1614,7 +1674,6 @@ impl PtySurface {
                 };
 
             let mut buf = vec![0u8; READ_BUF_SIZE];
-            let mut filter = QueryFilter::default();
             let mut broadcast_batch = PtyBroadcastBatch::default();
             let mut idle_compression = pty
                 .screen
@@ -1628,6 +1687,18 @@ impl PtySurface {
                 // read, and only a surface with neither does idle work.
                 let ready = tokio::select! {
                     biased;
+                    _ = pty.park_request.notified() => {
+                        // Between two reads: the screen, the ring and the
+                        // filter all describe the same byte position. What
+                        // the child writes from here on waits in the PTY.
+                        send_broadcast_batch_output(&tx, broadcast_batch.flush_remaining());
+                        output_finished.0.take();
+                        if let Ok(mut parked) = pty.parked_filter.lock() {
+                            *parked = Some(filter.into_parts());
+                        }
+                        pty.parked.notify_one();
+                        return;
+                    }
                     _ = sleep_until_due(batch_due), if batch_due.is_some() => {
                         send_broadcast_batch_output(
                             &tx,
@@ -1791,8 +1862,6 @@ impl PtySurface {
             })
             .await;
         });
-
-        Ok(surface)
     }
 
     /// Spawn a non-PTY agent child owned through three anonymous pipes.
@@ -1957,7 +2026,7 @@ impl PtySurface {
         // `lines()` gave a final unterminated line.
         let reader_surface = surface.clone();
         tokio::spawn(async move {
-            let _output_finished = OutputFinishedGuard(reader_surface.clone());
+            let _output_finished = OutputFinishedGuard(Some(reader_surface.clone()));
             let stdout_fd: OwnedFd = stdout.into();
             let receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_fd) {
                 Ok(receiver) => receiver,
@@ -3222,6 +3291,396 @@ fn resolve_git_branch(cwd: &str) -> String {
     head.shorthand().map(String::from).unwrap_or_default()
 }
 
+/// Why this daemon cannot hand its surfaces to a new image right now. Each
+/// one names something an `exec` would lose, so the caller keeps the old
+/// image instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandoffRefusal {
+    /// A live agent surface. Its child is held through three pipes and a
+    /// line splitter, none of which the handoff carries yet.
+    AgentSurface(Vec<u8>),
+    /// The vt100 engine has no state encoding.
+    Vt100Screen,
+    /// A live surface whose reader did not stop in time.
+    ReaderDidNotPark(Vec<u8>),
+}
+
+impl std::fmt::Display for HandoffRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HandoffRefusal::AgentSurface(id) => {
+                write!(f, "agent surface {} is live", hex_short(id))
+            }
+            HandoffRefusal::Vt100Screen => {
+                write!(f, "the vt100 screen engine cannot hand its state over")
+            }
+            HandoffRefusal::ReaderDidNotPark(id) => {
+                write!(f, "surface {} did not stop reading in time", hex_short(id))
+            }
+        }
+    }
+}
+
+/// How long a reader gets to reach the gap between two reads. It only ever
+/// waits on the PTY or a timer there, so this is far more than it needs.
+const READER_PARK_TIMEOUT: Duration = Duration::from_secs(2);
+
+impl PtySurface {
+    /// Stop this surface's reader between two reads, leaving the PTY open.
+    /// From then on the ring, the screen and the reader's filter all describe
+    /// one byte position, and what the child writes waits in the kernel.
+    /// False when the reader did not stop: it has ended, or it is stuck.
+    async fn park_reader(&self) -> bool {
+        let Some(pty) = self.pty_io() else {
+            return false;
+        };
+        let is_parked = || {
+            pty.parked_filter
+                .lock()
+                .is_ok_and(|parked| parked.is_some())
+        };
+        if is_parked() {
+            return true;
+        }
+        pty.park_request.notify_one();
+        let _ = tokio::time::timeout(READER_PARK_TIMEOUT, pty.parked.notified()).await;
+        is_parked()
+    }
+
+    /// Start reading again where a parked reader stopped. Does nothing for a
+    /// surface whose reader is not parked.
+    fn resume_reader(self: &Arc<Self>) {
+        let Some(pty) = self.pty_io() else {
+            return;
+        };
+        let Some((state, pending)) = pty.parked_filter.lock().ok().and_then(|mut p| p.take())
+        else {
+            return;
+        };
+        let filter = QueryFilter::from_parts(state, pending).unwrap_or_default();
+        Self::start_pty_reader(self.clone(), self.broadcast_tx.clone(), filter);
+    }
+
+    /// Everything the next image needs to carry this surface on. `None` for
+    /// an agent surface and for one whose child is no longer running.
+    ///
+    /// Consistent only while the reader is parked. With the reader running
+    /// the parts are read one after another and may be a few chunks apart,
+    /// which is enough for a trial copy the next image only has to parse.
+    fn handoff(
+        &self,
+        spec: Option<SpawnSpec>,
+        lifetime: Option<SurfaceLifetime>,
+    ) -> Option<super::handoff::SurfaceHandoff> {
+        let pty = self.pty_io()?;
+        let (pid, process_group, process_start_time) = {
+            let child = self.child.lock().ok()?;
+            if child.state != ChildState::Running {
+                return None;
+            }
+            (child.pid, child.process_group, child.process_start_time)
+        };
+        let screen = pty.screen.lock().ok().and_then(|screen| {
+            Some(super::handoff::ScreenHandoff {
+                state: screen.encode_state()?,
+                fed_through: screen.fed_through,
+            })
+        });
+        if screen.is_none() {
+            tracing::warn!(
+                "surface {} has no encodable screen state; the next image rebuilds it from the replay ring",
+                hex_short(&self.surface_id)
+            );
+        }
+        let (filter_state, filter_pending) = pty
+            .parked_filter
+            .lock()
+            .ok()
+            .and_then(|parked| parked.clone())
+            .unwrap_or_default();
+        Some(super::handoff::SurfaceHandoff {
+            surface_id: self.surface_id.clone(),
+            title: self.title.clone(),
+            workspace_name: self.workspace_name.clone(),
+            cols: self.cols.load(Ordering::Relaxed) as u16,
+            rows: self.rows.load(Ordering::Relaxed) as u16,
+            cwd: self.cwd.clone(),
+            spawned_at_unix_secs: self.spawned_at_unix_secs,
+            byte_seq: self.byte_seq.load(Ordering::Relaxed),
+            master_fd: pty.master_fd,
+            pid,
+            process_group,
+            process_start_time,
+            modes: pty
+                .modes
+                .lock()
+                .map(|modes| modes.iter().copied().collect())
+                .unwrap_or_default(),
+            replay: self
+                .replay
+                .lock()
+                .map(|replay| {
+                    replay
+                        .chunks
+                        .iter()
+                        .map(|chunk| (chunk.seq, chunk.bytes.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            screen,
+            filter_state,
+            filter_pending,
+            spec,
+            lifetime,
+        })
+    }
+
+    /// Take over a PTY and child the previous image of this process left in
+    /// `handoff`. The master fd is open in this process and the child is this
+    /// process's child, because `exec` keeps both.
+    ///
+    /// Viewer-side state starts empty: no size requests, no subscribers.
+    /// Viewers reconnect and resume from the sequence number they hold.
+    fn adopt(handoff: super::handoff::SurfaceHandoff) -> std::io::Result<Arc<Self>> {
+        let fd = handoff.master_fd;
+        // Safety: fcntl on an integer; a stale or reused number fails here or
+        // at the tty check instead of being read as a PTY.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD, 0) };
+        if flags < 0 || unsafe { libc::isatty(fd) } != 1 {
+            return Err(std::io::Error::other(format!(
+                "fd {fd} is not an open PTY master"
+            )));
+        }
+        // The previous image cleared close-on-exec to get the fd across.
+        // Safety: as above.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+        pty::set_nonblocking(fd)?;
+
+        let screen = handoff
+            .screen
+            .as_ref()
+            .and_then(
+                |screen| match ScreenModel::from_state(&screen.state, screen.fed_through) {
+                    Ok(model) => Some(model),
+                    Err(error) => {
+                        tracing::warn!(
+                            "surface {}: screen state not readable ({error}); rebuilding from the replay ring",
+                            hex_short(&handoff.surface_id)
+                        );
+                        None
+                    }
+                },
+            );
+        let screen = match screen {
+            Some(screen) => screen,
+            None => {
+                // Approximate: the ring may have dropped its oldest bytes,
+                // and it does not record resizes.
+                let mut model = ScreenModel::new(handoff.cols, handoff.rows)?;
+                for (seq, bytes) in &handoff.replay {
+                    model.feed(bytes, seq + bytes.len() as u64);
+                }
+                model.fed_through = handoff.byte_seq;
+                model
+            }
+        };
+        let mut replay = ReplayBuffer::default();
+        for (seq, bytes) in handoff.replay {
+            replay.bytes += bytes.len();
+            replay.chunks.push_back(PtyChunk { seq, bytes });
+        }
+        let filter = QueryFilter::from_parts(handoff.filter_state, handoff.filter_pending)
+            .unwrap_or_default();
+        let (tx, _rx) = broadcast::channel::<PtyChunk>(BROADCAST_CAPACITY);
+        let surface = Arc::new(PtySurface {
+            surface_id: handoff.surface_id,
+            title: handoff.title,
+            workspace_name: handoff.workspace_name,
+            cols: AtomicU32::new(handoff.cols.into()),
+            rows: AtomicU32::new(handoff.rows.into()),
+            cwd: handoff.cwd,
+            spawned_at_unix_secs: handoff.spawned_at_unix_secs,
+            broadcast_tx: tx.clone(),
+            dead: AtomicBool::new(false),
+            dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
+            byte_seq: AtomicU64::new(handoff.byte_seq),
+            last_interactive_input_nanos: AtomicU64::new(0),
+            replay: Mutex::new(replay),
+            io: SurfaceIo::Pty(PtyIo {
+                master_fd: fd,
+                modes: Mutex::new(handoff.modes.into_iter().collect()),
+                size_requests: Mutex::new(SizeArbiter::default()),
+                screen: Mutex::new(screen),
+                compress_kick: Notify::new(),
+                park_request: Notify::new(),
+                parked_filter: Mutex::new(None),
+                parked: Notify::new(),
+            }),
+            child: Mutex::new(ChildLifecycle {
+                pid: handoff.pid,
+                process_group: handoff.process_group,
+                process_start_time: handoff.process_start_time,
+                state: ChildState::Running,
+                exit: None,
+            }),
+            signal_owners: AtomicUsize::new(0),
+            reap_owners: AtomicUsize::new(0),
+        });
+        Self::start_pty_reader(surface.clone(), tx, filter);
+        Ok(surface)
+    }
+}
+
+impl PtyManager {
+    /// What a new image would be handed, read while every reader keeps
+    /// running. For a trial copy the new binary parses before this image
+    /// gives anything up.
+    pub fn handoff_trial(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
+        self.handoff()
+    }
+
+    /// Stop every live surface's reader and return the handoff those stopped
+    /// readers make exact. On a refusal the readers are running again when
+    /// this returns. After `Ok`, either `exec` follows or the caller calls
+    /// [`PtyManager::resume_after_handoff`].
+    pub async fn park_for_handoff(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
+        let live: Vec<Arc<PtySurface>> = self
+            .list()
+            .into_iter()
+            .filter(|surface| surface.is_live())
+            .collect();
+        let mut refusal = live
+            .iter()
+            .find(|surface| surface.kind() == SurfaceKind::Agent)
+            .map(|surface| HandoffRefusal::AgentSurface(surface.surface_id.clone()));
+        if refusal.is_none() {
+            for surface in &live {
+                if !surface.park_reader().await && surface.is_live() {
+                    refusal = Some(HandoffRefusal::ReaderDidNotPark(surface.surface_id.clone()));
+                    break;
+                }
+            }
+        }
+        let result = match refusal {
+            Some(refusal) => Err(refusal),
+            None => self.handoff(),
+        };
+        if result.is_err() {
+            self.resume_after_handoff();
+        }
+        result
+    }
+
+    /// Start every parked reader again. For a handoff that did not happen.
+    pub fn resume_after_handoff(&self) {
+        for surface in self.list() {
+            surface.resume_reader();
+        }
+    }
+
+    fn handoff(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
+        let mut surfaces = Vec::new();
+        for surface in self.list() {
+            if !surface.is_live() {
+                // Its child is gone; there is nothing to carry on.
+                continue;
+            }
+            if surface.kind() == SurfaceKind::Agent {
+                return Err(HandoffRefusal::AgentSurface(surface.surface_id.clone()));
+            }
+            if screen_engine() == ScreenEngine::Vt100 {
+                return Err(HandoffRefusal::Vt100Screen);
+            }
+            let spec = self.specs.read().unwrap().get(&surface.surface_id).cloned();
+            let lifetime = self.lifetime(&surface.surface_id);
+            if let Some(handoff) = surface.handoff(spec, lifetime) {
+                surfaces.push(handoff);
+            }
+        }
+        let ensured = self
+            .ensured
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(surface_id, record)| super::handoff::EnsuredHandoff {
+                surface_id: surface_id.clone(),
+                key: record.key.clone(),
+                spec_hash: record.spec_hash,
+                instance_id: record.instance_id.clone(),
+                generation: record.generation,
+                restored: record.restored,
+            })
+            .collect();
+        Ok(super::handoff::ManagerHandoff {
+            instance_id: self.instance_id.clone(),
+            surfaces,
+            ensured,
+        })
+    }
+
+    /// A manager that carries on from the previous image of this process:
+    /// same instance id, same surfaces, same children.
+    ///
+    /// A surface that cannot be adopted is logged and left out. Its fd stays
+    /// open and its child keeps running until this daemon exits; closing a
+    /// number that might not be what the handoff says it is would be worse.
+    /// Must be called inside the runtime: each surface starts its reader.
+    pub fn adopt(handoff: super::handoff::ManagerHandoff) -> Self {
+        let mut manager = Self::new();
+        if !handoff.instance_id.is_empty() {
+            manager.instance_id = handoff.instance_id;
+        }
+        for surface in handoff.surfaces {
+            let surface_id = surface.surface_id.clone();
+            let spec = surface.spec.clone();
+            let lifetime = surface.lifetime;
+            match PtySurface::adopt(surface) {
+                Ok(adopted) => {
+                    manager
+                        .surfaces
+                        .write()
+                        .unwrap()
+                        .insert(surface_id.clone(), adopted);
+                    if let Some(spec) = spec {
+                        manager
+                            .specs
+                            .write()
+                            .unwrap()
+                            .insert(surface_id.clone(), spec);
+                    }
+                    if let Some(lifetime) = lifetime {
+                        manager
+                            .lifetimes
+                            .write()
+                            .unwrap()
+                            .insert(surface_id, lifetime);
+                    }
+                }
+                Err(error) => tracing::error!(
+                    "surface {} was not adopted from the previous daemon image: {error}",
+                    hex_short(&surface_id)
+                ),
+            }
+        }
+        let mut ensured = manager.ensured.write().unwrap();
+        for record in handoff.ensured {
+            ensured.insert(
+                record.surface_id,
+                EnsuredRecord {
+                    key: record.key,
+                    spec_hash: record.spec_hash,
+                    instance_id: record.instance_id,
+                    generation: record.generation,
+                    restored: record.restored,
+                },
+            );
+        }
+        drop(ensured);
+        manager
+    }
+}
+
 impl Drop for PtySurface {
     fn drop(&mut self) {
         // Reader owns an Arc, so normal Drop follows reader exit/reap. Runtime
@@ -3252,7 +3711,7 @@ impl Drop for PtySurface {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnSpec {
     pub title: String,
     pub command: String,
@@ -8160,5 +8619,314 @@ mod tests {
         // The byte-replay fallback still works.
         let _ = surface.replay_snapshot_fresh();
         surface.hangup();
+    }
+
+    // ---- handoff to a new daemon image ----
+
+    fn handoff_manager(name: &str, script: &str) -> (PtyManager, Arc<PtySurface>) {
+        let manager = PtyManager::new();
+        let surface_id = surface_id_from_name(name);
+        manager.register_and_spawn_managed(
+            surface_id.clone(),
+            SpawnSpec {
+                title: name.into(),
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                kind: SurfaceKind::Pty,
+                agent_cli: String::new(),
+            },
+            SurfaceLifetime::Session,
+        );
+        let surface = manager
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == surface_id)
+            .expect("surface spawned");
+        (manager, surface)
+    }
+
+    async fn handoff_wait(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..1500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn ring_bytes(surface: &PtySurface) -> Vec<u8> {
+        let replay = surface.replay.lock().unwrap();
+        let mut next = replay.chunks.front().map_or(0, |chunk| chunk.seq);
+        let mut out = Vec::new();
+        for chunk in &replay.chunks {
+            assert_eq!(chunk.seq, next, "ring sequence has a gap or an overlap");
+            next += chunk.bytes.len() as u64;
+            out.extend_from_slice(&chunk.bytes);
+        }
+        out
+    }
+
+    /// The surface's screen and every scrollback window, next to the same
+    /// from a screen that was fed the whole stream in one life.
+    fn assert_screen_matches_an_uninterrupted_one(surface: &PtySurface) {
+        let mut witness = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let stream = ring_bytes(surface);
+        witness.feed(&stream, stream.len() as u64);
+        let (snapshot, _) = surface.screen_snapshot().expect("screen snapshot");
+        assert_eq!(
+            String::from_utf8_lossy(&snapshot),
+            String::from_utf8_lossy(&witness.snapshot().unwrap())
+        );
+        let mut offset = 24;
+        loop {
+            let (ansi, effective, at_top, total) = surface
+                .scrollback_render(offset)
+                .expect("scrollback window");
+            let (witness_ansi, witness_effective, witness_total) =
+                witness.scrollback_window(offset).unwrap();
+            assert_eq!((effective, total), (witness_effective, witness_total));
+            assert_eq!(
+                String::from_utf8_lossy(&ansi),
+                String::from_utf8_lossy(&witness_ansi),
+                "scrollback window at offset {offset}"
+            );
+            if at_top {
+                break;
+            }
+            offset += 24;
+        }
+        assert!(offset > 24, "the surface holds scrollback to compare");
+    }
+
+    fn numbered_lines(stream: &[u8]) -> Vec<usize> {
+        String::from_utf8_lossy(stream)
+            .split('#')
+            .filter(|part| part.len() == 5 && part.bytes().all(|b| b.is_ascii_digit()))
+            .map(|part| part.parse().unwrap())
+            .collect()
+    }
+
+    const NUMBERED_LINES: usize = 20_000;
+
+    fn numbered_script() -> String {
+        format!(
+            "stty -echo; i=0; while [ $i -lt {NUMBERED_LINES} ]; do \
+             printf '\\033[3%dm#%05d# \\355\\225\\234\\352\\270\\200 line\\033[0m\\n' $((i%8)) $i; \
+             i=$((i+1)); done; read code; exit $code"
+        )
+    }
+
+    /// What a daemon does across an `exec`, minus the `exec`: stop the
+    /// readers, write the handoff, read it back, carry on from it. The child
+    /// keeps printing throughout, so a lost or repeated byte shows up as a
+    /// gap in its numbering and a lost screen as a difference from a screen
+    /// that never stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_surface_keeps_its_child_sequence_and_history() {
+        let (manager, surface) = handoff_manager("handoff-adopt", &numbered_script());
+        let surface_id = surface.surface_id.clone();
+        let pid = surface.pid();
+        handoff_wait("output under way", || surface.current_byte_seq() > 60_000).await;
+
+        let handoff = manager.park_for_handoff().await.expect("handoff");
+        let exported = &handoff.surfaces[0];
+        assert_eq!(exported.pid, pid);
+        assert_eq!(
+            exported.screen.as_ref().map(|screen| screen.fed_through),
+            Some(exported.byte_seq),
+            "the screen and the sequence counter describe the same byte"
+        );
+        let parked_at = exported.byte_seq;
+        let bytes = crate::peer::handoff::encode(&handoff);
+        let decoded = crate::peer::handoff::decode(&bytes).expect("decode");
+        assert_eq!(decoded, handoff);
+
+        // The old image is gone after an exec, destructors unrun. Here it has
+        // to be leaked: dropping it would hang the child up and close the fd.
+        let instance_id = manager.instance_id().to_vec();
+        drop(surface);
+        std::mem::forget(manager);
+
+        let adopted = PtyManager::adopt(decoded);
+        assert_eq!(adopted.instance_id(), instance_id);
+        assert_eq!(
+            adopted.lifetime(&surface_id),
+            Some(SurfaceLifetime::Session)
+        );
+        assert!(adopted.specs.read().unwrap().contains_key(&surface_id));
+        let surface = adopted.list().pop().expect("adopted surface");
+        assert_eq!(surface.pid(), pid);
+        assert!(surface.is_live());
+
+        let last = format!("#{:05}#", NUMBERED_LINES - 1);
+        handoff_wait("the child's last line", || {
+            ring_bytes(&surface)
+                .windows(last.len())
+                .any(|window| window == last.as_bytes())
+        })
+        .await;
+        assert!(
+            surface.current_byte_seq() > parked_at,
+            "output continued after the handoff"
+        );
+        assert_eq!(
+            numbered_lines(&ring_bytes(&surface)),
+            (0..NUMBERED_LINES).collect::<Vec<_>>(),
+            "every line once, in order"
+        );
+        assert_screen_matches_an_uninterrupted_one(&surface);
+
+        surface.write_all(b"7\n").expect("answer the read");
+        handoff_wait("the child's exit", || !surface.is_live()).await;
+        assert_eq!(surface.exit_info().exit_code, 7);
+    }
+
+    /// A handoff that is called off (the new binary refused the trial, or
+    /// `exec` failed) must leave the old image as it was: same readers'
+    /// position, no gap, nothing reported finished.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_called_off_handoff_reads_on_without_a_gap() {
+        let (manager, surface) = handoff_manager("handoff-resume", &numbered_script());
+        handoff_wait("output under way", || surface.current_byte_seq() > 60_000).await;
+
+        manager.park_for_handoff().await.expect("handoff");
+        let parked_at = surface.current_byte_seq();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            surface.current_byte_seq(),
+            parked_at,
+            "a parked reader reads nothing"
+        );
+        assert!(!*surface.output_finished.borrow());
+        manager.resume_after_handoff();
+
+        let last = format!("#{:05}#", NUMBERED_LINES - 1);
+        handoff_wait("the child's last line", || {
+            ring_bytes(&surface)
+                .windows(last.len())
+                .any(|window| window == last.as_bytes())
+        })
+        .await;
+        assert_eq!(
+            numbered_lines(&ring_bytes(&surface)),
+            (0..NUMBERED_LINES).collect::<Vec<_>>()
+        );
+        assert_screen_matches_an_uninterrupted_one(&surface);
+        assert!(surface.is_live());
+        assert!(manager.remove(&surface.surface_id));
+    }
+
+    /// The handoff lands inside an escape sequence: the child has written
+    /// the first half of an SGR and waits for input before the second.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handoff_inside_an_escape_sequence_keeps_the_sequence() {
+        let (manager, surface) = handoff_manager(
+            "handoff-mid-sequence",
+            "stty -echo; i=0; while [ $i -lt 100 ]; do echo \"line $i\"; i=$((i+1)); done; \
+             printf 'before\\033[38;5;1'; read go; printf '96mGREEN\\033[0m\\ndone\\n'; read code",
+        );
+        // The reader's filter holds an unfinished sequence back until it
+        // knows what it is, so the ring ends before the escape.
+        handoff_wait("the first half of the sequence", || {
+            ring_bytes(&surface).ends_with(b"before")
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let handoff = manager.park_for_handoff().await.expect("handoff");
+        assert_eq!(handoff.surfaces[0].filter_pending, b"\x1b[38;5;1");
+        assert_ne!(handoff.surfaces[0].filter_state, 0);
+        let decoded =
+            crate::peer::handoff::decode(&crate::peer::handoff::encode(&handoff)).expect("decode");
+        drop(surface);
+        std::mem::forget(manager);
+        let adopted = PtyManager::adopt(decoded);
+        let surface = adopted.list().pop().expect("adopted surface");
+
+        surface.write_all(b"go\n").expect("release the second half");
+        handoff_wait("the second half", || {
+            ring_bytes(&surface).ends_with(b"done\r\n")
+        })
+        .await;
+        assert_screen_matches_an_uninterrupted_one(&surface);
+        let text = surface.screen_text().expect("screen text");
+        assert!(text.contains("beforeGREEN\n"), "{text:?}");
+        assert!(adopted.remove(&surface.surface_id));
+    }
+
+    /// A screen state the next image cannot read costs the exact screen, not
+    /// the surface: the child, the ring and the sequence carry on, and the
+    /// screen is rebuilt from the ring.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_screen_state_still_adopts_the_surface() {
+        let (manager, surface) = handoff_manager(
+            "handoff-bad-screen",
+            "stty -echo; echo hello-from-before; read code; echo after-$code; read code",
+        );
+        handoff_wait("first output", || {
+            ring_bytes(&surface).ends_with(b"hello-from-before\r\n")
+        })
+        .await;
+        let mut handoff = manager.park_for_handoff().await.expect("handoff");
+        handoff.surfaces[0]
+            .screen
+            .as_mut()
+            .unwrap()
+            .state
+            .truncate(40);
+        drop(surface);
+        std::mem::forget(manager);
+
+        let adopted = PtyManager::adopt(handoff);
+        let surface = adopted.list().pop().expect("adopted surface");
+        assert!(surface
+            .screen_text()
+            .expect("screen text")
+            .contains("hello-from-before"));
+        surface.write_all(b"x\n").expect("write");
+        handoff_wait("output after adoption", || {
+            ring_bytes(&surface).ends_with(b"after-x\r\n")
+        })
+        .await;
+        assert!(adopted.remove(&surface.surface_id));
+    }
+
+    /// A handoff naming an fd that is not a PTY adopts nothing for that
+    /// surface and still returns a manager.
+    #[tokio::test]
+    async fn a_surface_whose_fd_is_not_a_pty_is_left_out() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let handoff = crate::peer::handoff::ManagerHandoff {
+            instance_id: vec![3; 16],
+            surfaces: vec![crate::peer::handoff::SurfaceHandoff {
+                surface_id: surface_id_from_name("handoff-not-a-pty"),
+                title: "x".into(),
+                workspace_name: "peer-host".into(),
+                cols: 80,
+                rows: 24,
+                cwd: "/".into(),
+                spawned_at_unix_secs: 0,
+                byte_seq: 0,
+                master_fd: file.as_raw_fd(),
+                pid: std::process::id() as i32,
+                process_group: std::process::id() as i32,
+                process_start_time: None,
+                modes: vec![],
+                replay: vec![],
+                screen: None,
+                filter_state: 0,
+                filter_pending: vec![],
+                spec: None,
+                lifetime: None,
+            }],
+            ensured: vec![],
+        };
+        let adopted = PtyManager::adopt(handoff);
+        assert!(adopted.list().is_empty());
+        assert_eq!(adopted.instance_id(), [3; 16]);
     }
 }

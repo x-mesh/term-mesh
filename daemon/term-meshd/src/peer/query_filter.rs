@@ -63,6 +63,33 @@ impl Default for QueryFilter {
 }
 
 impl QueryFilter {
+    /// The filter's position inside a sequence it has not seen the end of,
+    /// for a reader that stops here and another that carries on:
+    /// `(state, held bytes)`. Rebuild with [`QueryFilter::from_parts`].
+    pub fn into_parts(self) -> (u8, Vec<u8>) {
+        let state = match self.state {
+            State::Ground => 0,
+            State::Escape => 1,
+            State::Csi => 2,
+            State::Osc => 3,
+            State::OscEsc => 4,
+        };
+        (state, self.pending)
+    }
+
+    /// `None` for a state number [`QueryFilter::into_parts`] never returns.
+    pub fn from_parts(state: u8, pending: Vec<u8>) -> Option<Self> {
+        let state = match state {
+            0 => State::Ground,
+            1 => State::Escape,
+            2 => State::Csi,
+            3 => State::Osc,
+            4 => State::OscEsc,
+            _ => return None,
+        };
+        Some(Self { state, pending })
+    }
+
     /// Process PTY output bytes. Returns:
     /// - `out`: bytes safe to broadcast to clients (queries removed).
     /// - `responses`: bytes to write back to the PTY master so the
