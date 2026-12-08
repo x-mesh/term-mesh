@@ -408,7 +408,7 @@ final class BrewSelfUpdater {
     private func confirmAndSwitch(to channel: UpdateChannel) {
         guard installedChannel != nil, isApplicationsInstall, let brew = cachedBrewPath else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let offered = Self.runBrewCaskVersion(brew: brew, cask: channel.fullCaskName)
+            let offered = Self.runBrewCaskVersion(brew: brew, channel: channel)
             await self?.finishConfirmAndSwitch(to: channel, offered: offered)
         }
     }
@@ -445,7 +445,7 @@ final class BrewSelfUpdater {
         viewModel.update(state: .checking)
         let installedVersion = Self.runningVersion
         Task.detached(priority: .utility) { [weak self] in
-            let result = Self.runBrewCaskVersion(brew: brew, cask: UpdateChannel.stable.fullCaskName)
+            let result = Self.runBrewCaskVersion(brew: brew, channel: .stable)
             await self?.applyStableCatchUp(result, installedVersion: installedVersion)
         }
     }
@@ -896,17 +896,23 @@ final class BrewSelfUpdater {
         }
     }
 
-    /// Runs `brew info --cask --json=v2 <cask>` and returns the version the tap offers.
-    fileprivate nonisolated static func runBrewCaskVersion(brew: String, cask: String) -> Result<String, BrewRunError> {
-        switch runProcess(executable: brew, arguments: ["info", "--cask", "--json=v2", cask], timeout: 30) {
+    /// The version the tap offers for `channel`, read from the cask file itself.
+    /// `brew info` refuses a cask the user has not trusted (Homebrew 7 tap
+    /// trust), and brew trusts a cask only once it is installed by name, so a
+    /// stable user asking about preview, or the reverse, would always be refused.
+    fileprivate nonisolated static func runBrewCaskVersion(brew: String, channel: UpdateChannel) -> Result<String, BrewRunError> {
+        switch runProcess(executable: brew, arguments: ["--repository", UpdateChannel.tap], timeout: 30) {
         case .failure(let err):
             return .failure(err)
         case .success(let output):
-            guard let data = output.data(using: .utf8),
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let casks = root["casks"] as? [[String: Any]],
-                  let version = casks.first?["version"] as? String
-            else { return .failure(BrewRunError(message: "unexpected brew info output for \(cask)")) }
+            let caskFile = URL(fileURLWithPath: output.trimmingCharacters(in: .whitespacesAndNewlines))
+                .appendingPathComponent("Casks/\(channel.caskToken).rb")
+            guard let body = try? String(contentsOf: caskFile, encoding: .utf8) else {
+                return .failure(BrewRunError(message: "\(channel.fullCaskName) is not in the tap"))
+            }
+            guard let version = UpdateChannel.caskVersion(inCaskFile: body) else {
+                return .failure(BrewRunError(message: "no version in \(caskFile.path)"))
+            }
             return .success(version)
         }
     }

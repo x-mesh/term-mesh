@@ -71,6 +71,19 @@ enum UpdateChannel: String, CaseIterable {
     /// token against another tap.
     var fullCaskName: String { "\(Self.tap)/\(caskToken)" }
 
+    /// The `version "…"` stanza of a rendered cask file.
+    static func caskVersion(inCaskFile body: String) -> String? {
+        for line in body.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("version \"") else { continue }
+            let rest = trimmed.dropFirst("version \"".count)
+            guard let end = rest.firstIndex(of: "\"") else { return nil }
+            let version = String(rest[..<end])
+            return version.isEmpty ? nil : version
+        }
+        return nil
+    }
+
     var displayName: String {
         switch self {
         case .stable: return "Stable"

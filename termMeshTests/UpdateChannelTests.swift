@@ -65,6 +65,20 @@ final class UpdateChannelTests: XCTestCase {
         XCTAssertEqual(plan("0.317.0"), .switchToStable(version: "0.317.0"))
     }
 
+    func testCaskVersionComesFromTheVersionStanza() {
+        let cask = """
+        cask "term-mesh@preview" do
+          version "0.315.0-preview.1"
+          sha256 "abc"
+
+          url "https://github.com/x-mesh/term-mesh/releases/download/v#{version}/term-mesh-macos-#{version}.dmg"
+        end
+        """
+        XCTAssertEqual(UpdateChannel.caskVersion(inCaskFile: cask), "0.315.0-preview.1")
+        XCTAssertNil(UpdateChannel.caskVersion(inCaskFile: "cask \"x\" do\nend\n"))
+        XCTAssertNil(UpdateChannel.caskVersion(inCaskFile: "  version \"\"\n"))
+    }
+
     func testFullCaskNamesAreTapQualified() {
         XCTAssertEqual(UpdateChannel.stable.fullCaskName, "x-mesh/tap/term-mesh")
         XCTAssertEqual(UpdateChannel.preview.fullCaskName, "x-mesh/tap/term-mesh@preview")
