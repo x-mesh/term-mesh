@@ -897,6 +897,7 @@ actor RelayResizeCoalescer {
     private var pending: PendingResize?
     private var flushTask: Task<Void, Never>?
     private var authorityEligible: Bool
+    private var hostKeepsSizeRecord = false
     private var hasObservedInitialResize = false
     private var reassertAfterInitialResize = false
     private var isCancelled = false
@@ -1001,14 +1002,22 @@ actor RelayResizeCoalescer {
     /// resend the host keeps drawing at its own size, and a taller host grid
     /// puts the remote TUI's input box below this pane's last row.
     ///
+    /// Against a host that keeps who used the pane last across the reconnect
+    /// (`pty.size_record.v1`) the resend is passive: a reconnect is not the
+    /// person moving to this window, and a claim let an unattended viewer take
+    /// the size from the host pane somebody was typing in every time its
+    /// connection came back. A host without it forgot this viewer on detach,
+    /// so the focused pane still claims to get its size back.
+    ///
     /// A queued resize already carries this geometry to the new session and
     /// keeps its own authority rule (a helper's initial reconcile must stay
     /// passive), so it is left alone. With no observed size there is nothing
     /// truthful to send; the attach-time seed in `lastSize` is the host's
     /// echo, not this pane.
-    func adopt(session: PeerSession) {
+    func adopt(session: PeerSession, hostKeepsSizeRecord: Bool = false) {
         guard !isCancelled else { return }
         self.session = session
+        self.hostKeepsSizeRecord = hostKeepsSizeRecord
         guard pending == nil, let size = lastHelperObservedSize else { return }
         pending = PendingResize(
             cols: size.cols, rows: size.rows, reason: .sessionAdopted
@@ -1068,8 +1077,10 @@ actor RelayResizeCoalescer {
         switch resize.reason {
         case .helper(let pastInitialResize):
             return pastInitialResize
-        case .focusReassert, .sessionAdopted:
+        case .focusReassert:
             return true
+        case .sessionAdopted:
+            return !hostKeepsSizeRecord
         case .sizeRuleChanged:
             return false
         }
@@ -4986,7 +4997,10 @@ final class PeerRelaySession {
         hostSupportsReplayRing = newConnection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = newConnection.hostInstanceID
         onPortsControlNonceChanged?(portsControlNonce)
-        await resizeCoalescer?.adopt(session: newConnection.session)
+        await resizeCoalescer?.adopt(
+            session: newConnection.session,
+            hostKeepsSizeRecord: newConnection.hostCapabilities.has(PeerCapability.ptySizeRecordV1)
+        )
         await startHeartbeatMonitoring(session: newConnection.session, transport: newConnection.transport)
 
         // The host anchored the new attach somewhere other than the exact
@@ -5414,7 +5428,10 @@ final class PeerRelaySession {
         hostSupportsReplayRing = connection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = connection.hostInstanceID
         onPortsControlNonceChanged?(portsControlNonce)
-        await resizeCoalescer?.adopt(session: connection.session)
+        await resizeCoalescer?.adopt(
+            session: connection.session,
+            hostKeepsSizeRecord: connection.hostCapabilities.has(PeerCapability.ptySizeRecordV1)
+        )
         await startHeartbeatMonitoring(session: connection.session, transport: connection.transport)
         // Same restart contract as `performResumeHeal`: the pump adopts the
         // replacement session only after `reconnectOwnedSession` returns,

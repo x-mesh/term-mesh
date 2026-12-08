@@ -1707,6 +1707,33 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         await coalescer.cancel()
     }
 
+    /// A reconnect is not the person moving to this window. When it claimed,
+    /// an unattended viewer took the size from the host pane somebody was
+    /// typing in each time its connection came back.
+    func testAdoptResendStaysPassiveWhenHostKeepsSizeRecord() async throws {
+        let replacement = ResizeColsCollector()
+        let coalescer = RelayResizeCoalescer(
+            session: makeSession(ResizeColsCollector()),
+            surfaceID: Data(repeating: 0xD3, count: 16),
+            initialCols: 95,
+            initialRows: 52,
+            authorityEligible: true,
+            delayMs: 10_000,
+            onHeal: { _, _ in }
+        )
+
+        await coalescer.submit(cols: 78, rows: 34)
+        await coalescer.flushNow()
+        await coalescer.adopt(session: makeSession(replacement), hostKeepsSizeRecord: true)
+        await coalescer.flushNow()
+
+        let cols = await replacement.cols()
+        let claims = await replacement.claims()
+        XCTAssertEqual(cols, [78])
+        XCTAssertEqual(claims, [false])
+        await coalescer.cancel()
+    }
+
     func testAdoptWithoutObservedSizeSendsNothing() async throws {
         let replacement = ResizeColsCollector()
         let coalescer = RelayResizeCoalescer(
