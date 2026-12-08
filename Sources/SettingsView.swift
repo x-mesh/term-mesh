@@ -398,6 +398,9 @@ struct SettingsView: View {
     /// A restart or stop waiting for the user, because shells and agents run
     /// in the daemon, and how many it ends (nil: unknown).
     @State private var pendingDaemonAction: (action: DaemonAction, liveSurfaces: Int?)?
+    /// Counts restart and stop requests, so the status read of an earlier
+    /// one that finishes late does not act over a later one.
+    @State private var daemonActionGeneration = 0
     @State private var daemonLogTail: AttributedString?
     @State private var shellHealthEntries: [ShellHealthEntry] = []
     @State private var shellFixCopied = false
@@ -3413,10 +3416,13 @@ struct SettingsView: View {
     /// app keeps after quitting, so it is asked about first when there are any.
     private func confirmDaemonAction(_ action: DaemonAction) {
         dashboardRestartWork?.cancel()
+        daemonActionGeneration += 1
+        let generation = daemonActionGeneration
         let daemon = resolvedDaemon
         DispatchQueue.global(qos: .userInitiated).async {
             let status = daemon?.daemonStatus()
             DispatchQueue.main.async {
+                guard generation == daemonActionGeneration else { return }
                 if let status, TermMeshDaemon.restartNeedsConfirmation(status) {
                     pendingDaemonAction = (action, status.liveSurfaces)
                 } else {
@@ -3484,7 +3490,6 @@ struct SettingsView: View {
     }
 
     private func performDaemonRestart(delay: TimeInterval) {
-        // Two quick requests each read the status first; the later one wins.
         dashboardRestartWork?.cancel()
         if delay <= 0 {
             isDaemonRestarting = true
