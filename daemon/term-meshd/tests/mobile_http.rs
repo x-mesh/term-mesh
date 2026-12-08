@@ -2188,6 +2188,178 @@ fn claude_local_commands_become_notices_instead_of_turns() {
 }
 
 #[test]
+fn claude_shell_commands_become_notices_instead_of_turns() {
+    let rows = vec![
+        json!({ "type": "user", "uuid": "b1", "message": { "content":
+            "<bash-input>gk sw develop</bash-input>" } }),
+        json!({ "type": "user", "uuid": "b2", "message": { "content":
+            "<bash-stdout>✓ switched to develop</bash-stdout><bash-stderr></bash-stderr>" } }),
+        json!({ "type": "user", "uuid": "b3", "message": { "content":
+            "<bash-stdout></bash-stdout><bash-stderr>fatal: not a git repository</bash-stderr>" } }),
+        json!({ "type": "user", "uuid": "b4", "message": { "content":
+            "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>" } }),
+    ];
+    let entries = http_mobile::claude_entries(&rows);
+    let shown: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("notice", "! gk sw develop"),
+            ("notice", "✓ switched to develop"),
+            ("notice", "fatal: not a git repository"),
+        ]
+    );
+    assert!(entries
+        .iter()
+        .all(|e| !e["text"].as_str().unwrap().contains("<bash-")));
+
+    let ended = json!({ "type": "system", "subtype": "turn_duration", "durationMs": 10 });
+    let mut after_turn = vec![ended];
+    after_turn.extend(rows);
+    assert_eq!(
+        http_mobile::claude_turn_in_flight(&after_turn),
+        Some(false),
+        "a `!` command does not start a turn"
+    );
+}
+
+#[test]
+fn claude_task_notifications_become_notices_but_still_open_a_turn() {
+    let body = "<task-notification>\n<task-id>bh8a4lxtc</task-id>\n<tool-use-id>toolu_01</tool-use-id>\n<output-file>/tmp/tasks/bh8a4lxtc.output</output-file>\n<status>completed</status>\n<summary>Background command \"run daemon tests\" completed (exit code 0)</summary>\n</task-notification>";
+    let rows = vec![
+        json!({ "type": "user", "uuid": "n1", "origin": { "kind": "task-notification" },
+            "message": { "content": body } }),
+        // Same event without the origin field.
+        json!({ "type": "user", "uuid": "n2", "message": { "content": [{ "type": "text", "text":
+            "<task-notification><status>failed</status></task-notification>" }] } }),
+    ];
+    let entries = http_mobile::claude_entries(&rows);
+    let shown: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (
+                "notice",
+                "Background command \"run daemon tests\" completed (exit code 0)"
+            ),
+            ("notice", "Background task failed"),
+        ]
+    );
+
+    let ended = json!({ "type": "system", "subtype": "turn_duration", "durationMs": 10 });
+    assert_eq!(
+        http_mobile::claude_turn_in_flight(&[ended, rows[0].clone()]),
+        Some(true),
+        "the model answers a notification, so its turn is open"
+    );
+}
+
+#[test]
+fn claude_pasted_text_is_shown_without_its_wrapper() {
+    let rows = vec![
+        json!({ "type": "user", "uuid": "p1", "origin": { "kind": "human" },
+        "message": { "content":
+            "<pasted_content id=\"87a6\">\nError: unavailable\n</pasted_content id=\"87a6\">\n\n이건 무슨 에러인가? a<b>c" } }),
+    ];
+    let entries = http_mobile::claude_entries(&rows);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["kind"], "said");
+    assert_eq!(
+        entries[0]["text"],
+        "Error: unavailable\n\n\n이건 무슨 에러인가? a<b>c"
+    );
+}
+
+#[test]
+fn claude_messages_from_elsewhere_become_notices_naming_the_sender() {
+    let rows = vec![
+        json!({ "type": "user", "uuid": "m1", "message": { "content":
+            "<cross-session-message from=\"review-bot\">\n\nPR #1153 looks good\n</cross-session-message>" } }),
+        json!({ "type": "user", "uuid": "m2", "message": { "content":
+            "<teammate-message teammate_id=\"executor\" color=\"blue\" summary=\"done\">\ntests pass\n</teammate-message>" } }),
+        json!({ "type": "user", "uuid": "m3", "message": { "content":
+            "<channel source=\"discord\" chat_id=\"1\">\nstatus?\n</channel>" } }),
+        json!({ "type": "user", "uuid": "m4", "message": { "content":
+            "<webhook-payload>\n{\"ok\":true}\n</webhook-payload>" } }),
+        json!({ "type": "user", "uuid": "m5", "message": { "content":
+            "<cross-session-message>\nhi\n</cross-session-message>" } }),
+        // The person quoting one and adding their own words: still theirs.
+        json!({ "type": "user", "uuid": "m6", "message": { "content":
+            "<channel source=\"x\">a</channel>\n이거 뭐야?" } }),
+    ];
+    let entries = http_mobile::claude_entries(&rows);
+    let shown: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|e| (e["kind"].as_str().unwrap(), e["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("notice", "Message from review-bot: PR #1153 looks good"),
+            ("notice", "Message from executor: tests pass"),
+            ("notice", "Message from discord: status?"),
+            ("notice", "Message from a webhook: {\"ok\":true}"),
+            ("notice", "Message from another session: hi"),
+            ("said", "<channel source=\"x\">a</channel>\n이거 뭐야?"),
+        ]
+    );
+    assert_eq!(
+        http_mobile::claude_turn_in_flight(&[
+            json!({ "type": "system", "subtype": "turn_duration", "durationMs": 10 }),
+            rows[0].clone()
+        ]),
+        Some(true),
+        "the model answers a message from elsewhere, so its turn is open"
+    );
+}
+
+#[test]
+fn claude_tool_results_lose_the_clis_wrapper_tags() {
+    let call = |id: &str| {
+        json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": id, "name": "Bash", "input": { "command": "make" } }
+        ] } })
+    };
+    let result = |id: &str, text: &str, failed: bool| {
+        json!({ "type": "user", "message": { "content": [
+            { "type": "tool_result", "tool_use_id": id, "is_error": failed, "content": text }
+        ] } })
+    };
+    let rows = vec![
+        call("t1"),
+        result("t1", "<tool_use_error>File has not been read yet.</tool_use_error>", true),
+        call("t2"),
+        result(
+            "t2",
+            "<persisted-output>\nOutput too large (2MB). Full output saved to: /tmp/o.txt\n</persisted-output>",
+            false,
+        ),
+        call("t3"),
+        result("t3", "  indented first line\n<div>kept</div>", false),
+    ];
+    let entries = http_mobile::claude_entries(&rows);
+    let results: Vec<&str> = entries
+        .iter()
+        .map(|e| e["result"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        results,
+        vec![
+            "File has not been read yet.",
+            "\nOutput too large (2MB). Full output saved to: /tmp/o.txt\n",
+            "  indented first line\n<div>kept</div>",
+        ]
+    );
+    assert_eq!(entries[0]["failed"], true);
+}
+
+#[test]
 fn claude_injected_meta_rows_are_not_shown_as_the_persons_turns() {
     let rows = vec![
         json!({ "type": "user", "uuid": "u1", "message": { "content": "PR 올려줘" } }),
