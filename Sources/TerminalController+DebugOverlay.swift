@@ -405,6 +405,38 @@ extension TerminalController {
         return .ok(state)
     }
 
+    /// Drives the update-channel switch without its picker and alerts. Launch with
+    /// TERMMESH_BREW_DRY_RUN=1 so alerts are answered in the log and no helper runs.
+    /// `action`: "select" (with `channel`), "install", or "state" (default).
+    func v2DebugBrewChannel(params: [String: Any]) -> V2CallResult {
+        let action = v2String(params, "action") ?? "state"
+        let channel = v2String(params, "channel").flatMap(UpdateChannel.init(rawValue:))
+        if action == "select", channel == nil {
+            return .err(code: "invalid_params", message: "select needs channel stable|preview", data: nil)
+        }
+        let state: [String: Any]? = v2MainSync {
+            guard let updater = AppDelegate.shared?.brewSelfUpdater else { return nil }
+            switch action {
+            case "select": updater.selectChannel(channel!)
+            case "install": _ = updater.triggerInstallAndRestart()
+            default: break
+            }
+            let model = updater.viewModel
+            return [
+                "channel": model.channel?.rawValue ?? NSNull(),
+                "target_channel": model.targetChannel?.rawValue ?? NSNull(),
+                "waiting_for_stable": model.waitingForStable ?? NSNull(),
+                "stable_switch_version": model.stableSwitchVersion ?? NSNull(),
+                "stored_target": UserDefaults.standard.string(forKey: "BrewSelfUpdateTargetChannel") ?? NSNull(),
+                "state": String(describing: model.state),
+            ]
+        }
+        guard let state else {
+            return .err(code: "unavailable", message: "no brew self-updater", data: nil)
+        }
+        return .ok(state)
+    }
+
     func v2DebugDragSimulateFileDrop(params: [String: Any]) -> V2CallResult {
         guard let surfaceId = v2String(params, "surface_id"),
               let paths = v2String(params, "paths") else {

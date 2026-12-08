@@ -309,7 +309,7 @@ final class GhosttySurfaceScrollView: NSView {
     private var searchOverlayHostingView: NSHostingView<TermMeshHostedRoot<SurfaceSearchOverlay>>?
     private var scrollToBottomHostingView: NSHostingView<TermMeshHostedRoot<ScrollToBottomButton>>?
     private var remoteSizeIndicatorHostingView: NSHostingView<TermMeshHostedRoot<RemoteSizeIndicatorPill>>?
-    private var remoteSizeIndicatorViewerName: String?
+    private var remoteSizeIndicator: RemoteSizeIndicator?
     private var pasteShelfContainerView: PasteShelfWindowContainerView?
     private let pasteShelfOverlayState = PasteShelfOverlayState()
     private var pasteShelfKeyMonitor: Any?
@@ -1110,16 +1110,16 @@ final class GhosttySurfaceScrollView: NSView {
     }
 
     /// Names the viewer whose size this pane is following while it is drawn
-    /// smaller than its own bounds; nil removes the label.
-    func setRemoteSizeIndicator(viewerName: String?, onTakeBack: @escaping () -> Void) {
-        guard viewerName != remoteSizeIndicatorViewerName else { return }
-        remoteSizeIndicatorViewerName = viewerName
-        guard let viewerName else {
+    /// smaller than its own bounds, and why; nil removes the label.
+    func setRemoteSizeIndicator(_ indicator: RemoteSizeIndicator?, onTakeBack: @escaping () -> Void) {
+        guard indicator != remoteSizeIndicator else { return }
+        remoteSizeIndicator = indicator
+        guard let indicator else {
             remoteSizeIndicatorHostingView?.removeFromSuperview()
             remoteSizeIndicatorHostingView = nil
             return
         }
-        let rootView = RemoteSizeIndicatorPill(viewerName: viewerName, onTap: onTakeBack)
+        let rootView = RemoteSizeIndicatorPill(indicator: indicator, onTap: onTakeBack)
         if let overlay = remoteSizeIndicatorHostingView {
             overlay.rootView = TermMeshHostedRoot(rootView)
         } else {
@@ -2810,12 +2810,35 @@ final class GhosttySurfaceScrollView: NSView {
 }
 
 /// The label over a pane that a remote viewer's size has shrunk. Clicking it
-/// does what clicking the pane does: this window takes the grid back.
+/// does what clicking the pane does: this window takes the grid back, unless
+/// the smallest-viewer rule holds the size.
 struct RemoteSizeIndicatorPill: View {
     static let margin: CGFloat = 8
 
-    let viewerName: String
+    let indicator: RemoteSizeIndicator
     let onTap: () -> Void
+
+    static func label(for indicator: RemoteSizeIndicator) -> String {
+        switch indicator.reason {
+        case .viewerUsedLast:
+            "Sized for \(indicator.viewerName) · Click to use this window"
+        case .unused:
+            "Sized to fit \(indicator.viewerName) · Click to use this window"
+        case .smallestRule:
+            "Sized to fit \(indicator.viewerName) · Smallest viewer rule"
+        }
+    }
+
+    static func help(for indicator: RemoteSizeIndicator) -> String {
+        switch indicator.reason {
+        case .viewerUsedLast:
+            "This pane is drawn at \(indicator.viewerName)'s size because that viewer was used last. Click to size it for this window."
+        case .unused:
+            "This pane is drawn small enough for \(indicator.viewerName) because neither window has been used yet. Click to size it for this window."
+        case .smallestRule:
+            "Shared terminal size is set to Smallest viewer on this Mac or on \(indicator.viewerName), so this pane stays small enough for every window that shows it. Change it in Settings › Peer Federation."
+        }
+    }
 
     @State private var isHovering = false
 
@@ -2824,7 +2847,7 @@ struct RemoteSizeIndicatorPill: View {
             HStack(spacing: 5) {
                 Image(systemName: "rectangle.compress.vertical")
                     .font(.system(size: 10, weight: .semibold))
-                Text("Sized for \(viewerName) · Click to use this window")
+                Text(Self.label(for: indicator))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -2840,7 +2863,8 @@ struct RemoteSizeIndicatorPill: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .help("This pane is drawn at \(viewerName)'s size because that viewer was used last. Click to size it for this window.")
-        .accessibilityLabel("Sized for \(viewerName). Use this window's size")
+        .disabled(indicator.reason == .smallestRule)
+        .help(Self.help(for: indicator))
+        .accessibilityLabel(Self.label(for: indicator))
     }
 }

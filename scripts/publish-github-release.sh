@@ -11,6 +11,12 @@
 #     (the file produced by `make dmg`).
 #   - Re-running for an existing release replaces the DMG asset and regenerates
 #     the release notes from CHANGELOG.md.
+#
+# Environment:
+#   PRERELEASE=1          mark the release as a prerelease (preview channel).
+#                         GitHub never reports a prerelease as releases/latest.
+#   RELEASE_NOTES_FILE    use this file as the release body. Preview versions
+#                         have no CHANGELOG.md section to extract.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -47,26 +53,36 @@ fi
 NOTES_FILE=$(mktemp -t term-mesh-notes.XXXXXX.md)
 trap 'rm -f "$NOTES_FILE"' EXIT
 
+if [[ -n "${RELEASE_NOTES_FILE:-}" ]]; then
+  cp "$RELEASE_NOTES_FILE" "$NOTES_FILE"
+else
 awk -v ver="$VERSION" '
   $0 ~ "^## \\[" ver "\\]" { keep=1; print; next }
   keep && /^## \[/ { exit }
   keep { print }
 ' CHANGELOG.md >"$NOTES_FILE" || true
+fi
 
 if [[ ! -s "$NOTES_FILE" ]]; then
   echo "Release ${VERSION}" >"$NOTES_FILE"
 fi
 
+RELEASE_FLAGS=()
+if [[ "${PRERELEASE:-}" == "1" ]]; then
+  RELEASE_FLAGS+=(--prerelease)
+fi
+
 # Create or update the release
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   echo "==> Updating release $TAG on $REPO"
-  gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE"
+  gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE" ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"}
   gh release upload "$TAG" --repo "$REPO" --clobber "$DMG_PATH"
 else
   echo "==> Creating release $TAG on $REPO"
   gh release create "$TAG" --repo "$REPO" \
     --title "term-mesh ${VERSION}" \
     --notes-file "$NOTES_FILE" \
+    ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"} \
     "$DMG_PATH"
 fi
 

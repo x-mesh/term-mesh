@@ -2789,7 +2789,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                     let columnsBeforeResize = curSz.columns
                     let sizeChanged = terminalSurface.applyRemoteViewerPixelSize(
                         width: w, height: h, claimsAttention: request.claimsAuthority,
-                        viewerName: request.viewerName,
+                        viewerName: request.viewerName, viewerID: request.viewerPeerID,
                         prefersSmallestGrid: request.prefersSmallestGrid
                     )
                     if sizeChanged {

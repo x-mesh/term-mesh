@@ -314,6 +314,7 @@
 		A5001240 /* WindowDecorationsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001241 /* WindowDecorationsController.swift */; };
 		A5001290 /* BrewSelfUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001291 /* BrewSelfUpdater.swift */; };
 		A5001294 /* BrewReleaseNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001295 /* BrewReleaseNotes.swift */; };
+		PC00000001000000010000001 /* UpdateChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = PC00000002000000020000002 /* UpdateChannel.swift */; };
 		A5001100 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A5001101 /* Assets.xcassets */; };
 		B9000002A1B2C3D4E5F60719 /* term-mesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9000001A1B2C3D4E5F60719 /* term-mesh.swift */; };
 		B900000BA1B2C3D4E5F60719 /* term-mesh in Copy CLI */ = {isa = PBXBuildFile; fileRef = B9000004A1B2C3D4E5F60719 /* term-mesh */; };
@@ -405,6 +406,7 @@
 				DR00000003000000030000003 /* DiagnosticsRedactorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR00000004000000040000004 /* DiagnosticsRedactorTests.swift */; };
 				DR00000005000000050000005 /* DiagnosticsReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR00000006000000060000006 /* DiagnosticsReportTests.swift */; };
 				DR00000009000000090000009 /* GitHubIssueDraftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR0000000A0000000A000000A /* GitHubIssueDraftTests.swift */; };
+				PC00000003000000030000003 /* UpdateChannelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PC00000004000000040000004 /* UpdateChannelTests.swift */; };
 				DR0000000D0000000D000000D /* DiagnosticsTriageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DR0000000E0000000E000000E /* DiagnosticsTriageTests.swift */; };
 				DCC00000000000000000003 /* DiagnosticCenterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCC00000000000000000004 /* DiagnosticCenterTests.swift */; };
 				PCC00000000000000000001 /* PeerConnectionsControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PCC00000000000000000002 /* PeerConnectionsControllerTests.swift */; };
@@ -786,6 +788,7 @@
 		A5001218 /* UpdateTitlebarAccessory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Update/UpdateTitlebarAccessory.swift; sourceTree = "<group>"; };
 		A5001291 /* BrewSelfUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/BrewSelfUpdater.swift; sourceTree = "<group>"; };
 		A5001295 /* BrewReleaseNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/BrewReleaseNotes.swift; sourceTree = "<group>"; };
+		PC00000002000000020000002 /* UpdateChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateChannel.swift; sourceTree = "<group>"; };
 		A5001219 /* WindowToolbarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowToolbarController.swift; sourceTree = "<group>"; };
 		A5001222 /* WindowAccessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAccessor.swift; sourceTree = "<group>"; };
 		A5001223 /* UpdateLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Update/UpdateLogStore.swift; sourceTree = "<group>"; };
@@ -881,6 +884,7 @@
 			DR00000004000000040000004 /* DiagnosticsRedactorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsRedactorTests.swift; sourceTree = "<group>"; };
 			DR00000006000000060000006 /* DiagnosticsReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsReportTests.swift; sourceTree = "<group>"; };
 			DR0000000A0000000A000000A /* GitHubIssueDraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubIssueDraftTests.swift; sourceTree = "<group>"; };
+			PC00000004000000040000004 /* UpdateChannelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChannelTests.swift; sourceTree = "<group>"; };
 			DR0000000E0000000E000000E /* DiagnosticsTriageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsTriageTests.swift; sourceTree = "<group>"; };
 			DCC00000000000000000004 /* DiagnosticCenterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticCenterTests.swift; sourceTree = "<group>"; };
 			PCC00000000000000000002 /* PeerConnectionsControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionsControllerTests.swift; sourceTree = "<group>"; };
@@ -1280,6 +1284,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001218 /* UpdateTitlebarAccessory.swift */,
 				A5001291 /* BrewSelfUpdater.swift */,
 				A5001295 /* BrewReleaseNotes.swift */,
+				PC00000002000000020000002 /* UpdateChannel.swift */,
 				A5001219 /* WindowToolbarController.swift */,
 				A5001241 /* WindowDecorationsController.swift */,
 				A5001222 /* WindowAccessor.swift */,
@@ -1413,6 +1418,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				DR00000004000000040000004 /* DiagnosticsRedactorTests.swift */,
 				DR00000006000000060000006 /* DiagnosticsReportTests.swift */,
 				DR0000000A0000000A000000A /* GitHubIssueDraftTests.swift */,
+				PC00000004000000040000004 /* UpdateChannelTests.swift */,
 				DR0000000E0000000E000000E /* DiagnosticsTriageTests.swift */,
 				DCC00000000000000000004 /* DiagnosticCenterTests.swift */,
 				PCC00000000000000000002 /* PeerConnectionsControllerTests.swift */,
@@ -1874,6 +1880,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001207 /* UpdatePopoverView.swift in Sources */,
 				A5001290 /* BrewSelfUpdater.swift in Sources */,
 				A5001294 /* BrewReleaseNotes.swift in Sources */,
+				PC00000001000000010000001 /* UpdateChannel.swift in Sources */,
 				A5001208 /* UpdateTitlebarAccessory.swift in Sources */,
 				A5001209 /* WindowToolbarController.swift in Sources */,
 				A5001240 /* WindowDecorationsController.swift in Sources */,
@@ -1976,6 +1983,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				DR00000003000000030000003 /* DiagnosticsRedactorTests.swift in Sources */,
 				DR00000005000000050000005 /* DiagnosticsReportTests.swift in Sources */,
 				DR00000009000000090000009 /* GitHubIssueDraftTests.swift in Sources */,
+				PC00000003000000030000003 /* UpdateChannelTests.swift in Sources */,
 				DR0000000D0000000D000000D /* DiagnosticsTriageTests.swift in Sources */,
 				DCC00000000000000000003 /* DiagnosticCenterTests.swift in Sources */,
 				PCC00000000000000000001 /* PeerConnectionsControllerTests.swift in Sources */,

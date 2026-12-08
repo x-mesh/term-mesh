@@ -1626,6 +1626,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugTerminalThemeSet(params: params))
         case "debug.settings.window":
             return v2Result(id: id, self.v2DebugSettingsWindow(params: params))
+        case "debug.brew.channel":
+            return v2Result(id: id, self.v2DebugBrewChannel(params: params))
         case "debug.drag.simulate_file_drop":
             return v2Result(id: id, self.v2DebugDragSimulateFileDrop(params: params))
         case "debug.drag.seed_pasteboard", "debug.drag_pasteboard.seed":
@@ -1895,6 +1897,7 @@ class TerminalController {
             "debug.appearance.set",
             "debug.terminal_theme.set",
             "debug.settings.window",
+            "debug.brew.channel",
             "debug.drag.simulate_file_drop",
             "debug.drag.seed_pasteboard",
             "debug.drag.clear_pasteboard",

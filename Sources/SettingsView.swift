@@ -213,7 +213,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var searchKeywords: [String] {
         switch self {
-        case .app: return ["app", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
+        case .app: return ["app", "update", "channel", "preview", "stable", "homebrew", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
         case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
         case .workspaceColors: return ["workspace", "color", "indicator", "palette", "custom"]
         case .automation: return ["automation", "socket", "claude", "port", "integration", "password"]
@@ -1085,6 +1085,17 @@ struct SettingsView: View {
                                 .controlSize(.small)
                                 .accessibilityLabel("Enable distributed workspaces")
                         }
+                        }
+
+                        if settingsMatch("update", "channel", "preview", "stable", "homebrew", "app"),
+                           let updater = AppDelegate.shared?.brewSelfUpdater {
+                        SettingsCardDivider()
+
+                        UpdateChannelSettingsRow(
+                            model: updater.viewModel,
+                            controlWidth: pickerColumnWidth,
+                            select: { updater.selectChannel($0) }
+                        )
                         }
 
         }
@@ -5290,5 +5301,47 @@ struct SettingsRootView: View {
 
     private func applyCurrentSettingsWindowStyle(to window: NSWindow) {
         SettingsAboutTitlebarDebugStore.shared.applyCurrentOptions(to: window, for: .settings)
+    }
+}
+
+/// Stable or preview. Moving to preview reinstalls at once; moving back to
+/// stable waits for a stable release that is not older than the installed
+/// preview, and the subtitle says which of those is happening.
+private struct UpdateChannelSettingsRow: View {
+    @ObservedObject var model: BrewSelfUpdateViewModel
+    let controlWidth: CGFloat
+    let select: (UpdateChannel) -> Void
+
+    var body: some View {
+        SettingsCardRow("Update Channel", subtitle: subtitle, controlWidth: controlWidth) {
+            Picker("Update Channel", selection: Binding(
+                get: { model.targetChannel ?? model.channel ?? .stable },
+                set: { select($0) }
+            )) {
+                ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                    Text(LocalizedStringKey(channel.displayName)).tag(channel)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .disabled(model.channel == nil)
+        }
+    }
+
+    private var subtitle: LocalizedStringKey {
+        guard let installed = model.channel else {
+            return "Available when term-mesh is installed with Homebrew."
+        }
+        if let version = model.stableSwitchVersion {
+            return "Stable \(version) is ready. Use the update button to switch."
+        }
+        if installed == .preview, model.targetChannel == .stable {
+            let waiting = model.waitingForStable
+                ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+            return "Switching to Stable when a stable release reaches \(waiting). Preview updates are paused until then."
+        }
+        return installed == .preview
+            ? "Early builds of the next release. They can have more bugs than stable releases."
+            : "Stable releases only."
     }
 }
