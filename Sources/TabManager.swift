@@ -497,12 +497,14 @@ class TabManager {
     // Keep addTab as convenience alias
     @discardableResult
     func addTab(select: Bool = true) -> Workspace {
-        let workspace = addWorkspace(select: select)
         // `addTab` is what the user's "new workspace" actions call.
         // `addWorkspace` also builds workspaces for Projects, teams and
         // restores, whose first pane is theirs to decide.
-        if DaemonOwnedPanes.applies(to: workspace), let first = workspace.focusedPanelId {
-            DaemonOwnedPanes.replace(panelID: first, in: workspace)
+        guard DaemonOwnedPaneSettings.isEnabled else { return addWorkspace(select: select) }
+        let hold = DaemonOwnedPanes.InputHold()
+        let workspace = addWorkspace(select: select, command: hold.command, environment: hold.environment)
+        if let first = workspace.focusedPanelId, let waiting = workspace.panels[first] as? TerminalPanel {
+            DaemonOwnedPanes.fill(waiting, startingIn: workspace.currentDirectory, hold: hold, in: workspace)
         }
         return workspace
     }
@@ -514,6 +516,27 @@ class TabManager {
         label: "com.term-mesh.session-save",
         qos: .utility
     )
+
+    /// Whether `workspace` is one the saved session brings back, as opposed
+    /// to one rebuilt from a team or a peer's roster. Shared with the code
+    /// that opens daemon-owned shells: a shell opened where nothing records
+    /// its place would be unreachable after the next launch.
+    static func restoresFromSavedSession(
+        _ workspace: Workspace,
+        teamWorkspaceIDs: Set<UUID>
+    ) -> Bool {
+        !teamWorkspaceIDs.contains(workspace.id)
+            && !workspace.isPeerMirror
+            && !RemoteLiveProject.ownsWorkspace(workspace.id)
+            && WorkspaceProjectNames.shared.projectID(for: workspace.id) == nil
+            && workspace.customTitle != "Host Sessions"
+            && !(
+            WorkspaceProjectNames.shared.projectName(for: workspace.id) != nil
+            && SessionHostPanes.projectName(
+                fromWorkspaceTitle: workspace.customTitle
+            ) != nil
+            )
+    }
 
     /// The saved form of the current workspaces, split out from
     /// `saveSessionState` so a test can assert what gets written without
@@ -534,18 +557,8 @@ class TabManager {
         // A remote Project viewer declares no project, so it is named here:
         // it is rebuilt only from the roster, and restoring it as shells left
         // one dead duplicate per relaunch.
-        let nonTeamTabs = tabs.filter { workspace in
-            !teamWorkspaceIds.contains(workspace.id)
-                && !workspace.isPeerMirror
-                && !RemoteLiveProject.ownsWorkspace(workspace.id)
-                && WorkspaceProjectNames.shared.projectID(for: workspace.id) == nil
-                && workspace.customTitle != "Host Sessions"
-                && !(
-                    WorkspaceProjectNames.shared.projectName(for: workspace.id) != nil
-                        && SessionHostPanes.projectName(
-                            fromWorkspaceTitle: workspace.customTitle
-                        ) != nil
-                )
+        let nonTeamTabs = tabs.filter {
+            Self.restoresFromSavedSession($0, teamWorkspaceIDs: teamWorkspaceIds)
         }
 
         let encoder = JSONEncoder()
@@ -1493,6 +1506,7 @@ class TabManager {
             return
         }
 
+        if !bypassConfirmation { await DaemonOwnedPanes.refreshBusy(for: tab.terminalPanel(for: panelId)) }
         if !bypassConfirmation, let terminalPanel = tab.terminalPanel(for: panelId),
            terminalPanel.needsConfirmClose() {
             closeConfirmationsInFlight.insert(key)
@@ -1524,6 +1538,7 @@ class TabManager {
         Task { @MainActor in
             let key = CloseConfirmationKey(workspaceID: tab.id, panelID: surfaceId)
             guard !closeConfirmationsInFlight.contains(key) else { return }
+            await DaemonOwnedPanes.refreshBusy(for: tab.terminalPanel(for: surfaceId))
             if let terminalPanel = tab.terminalPanel(for: surfaceId),
                terminalPanel.needsConfirmClose() {
                 closeConfirmationsInFlight.insert(key)

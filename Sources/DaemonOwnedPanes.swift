@@ -34,7 +34,15 @@ enum DaemonOwnedPanes {
     /// Whether a terminal the user opens in `workspace` is one of these. A
     /// mirror forwards the action to the machine it mirrors instead.
     static func applies(to workspace: Workspace) -> Bool {
-        DaemonOwnedPaneSettings.isEnabled && !workspace.mirrorForwardsLocalActions
+        guard DaemonOwnedPaneSettings.isEnabled, !workspace.mirrorForwardsLocalActions else {
+            return false
+        }
+        // Only where the saved session records the pane: anywhere else the
+        // shell would outlive the app with nothing to lead back to it.
+        return TabManager.restoresFromSavedSession(
+            workspace,
+            teamWorkspaceIDs: Set(TeamOrchestrator.shared.teams.values.map(\.workspaceId))
+        )
     }
 
     static func newSurfaceSpec(startingIn directory: String) -> PeerRunnerSurfaceSpec {
@@ -66,12 +74,19 @@ enum DaemonOwnedPanes {
     /// Where a new pane next to `panelID` starts: the directory of the shell it
     /// is split from, wherever that shell runs.
     static func startDirectory(in workspace: Workspace, nextTo panelID: UUID) -> String {
-        if let remote = workspace.remotePaneLocations[panelID]?.directory, !remote.isEmpty {
-            return remote
+        let panel = workspace.panels[panelID] as? TerminalPanel
+        if panel?.daemonOwnedSurfaceSpec != nil {
+            // A daemon-owned shell reports its directory the way a remote
+            // one does, and it is a directory on this machine.
+            if let directory = workspace.remotePaneLocations[panelID]?.directory, !directory.isEmpty {
+                return directory
+            }
+        } else if panel?.isRemoteOrigin != true,
+                  let directory = workspace.panelDirectories[panelID], !directory.isEmpty {
+            return directory
         }
-        if let local = workspace.panelDirectories[panelID], !local.isEmpty {
-            return local
-        }
+        // Next to a pane on another machine, whose directory means nothing
+        // here.
         return NSHomeDirectory()
     }
 
@@ -91,10 +106,37 @@ enum DaemonOwnedPanes {
         ).session
     }
 
+    // MARK: - Naming a pane from inside its shell
+
+    /// The daemon tells a shell its own surface id (`TERMMESH_SURFACE_ID`),
+    /// 32 hex digits the app's commands did not understand: `term-mesh
+    /// identify` in one of these panes failed on it. This maps that id to the
+    /// pane showing the shell. Read from the socket threads, hence the lock.
+    private static let handleLock = NSLock()
+    nonisolated(unsafe) private static var panelByHandle: [String: UUID] = [:]
+
+    nonisolated static func isSurfaceHandle(_ text: String) -> Bool {
+        text.utf8.count == 32 && text.utf8.allSatisfy { UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 || UInt8(ascii: "a")...UInt8(ascii: "f") ~= $0 }
+    }
+
+    nonisolated static func panelID(forSurfaceHandle handle: String) -> UUID? {
+        let key = handle.lowercased()
+        guard isSurfaceHandle(key) else { return nil }
+        handleLock.lock(); defer { handleLock.unlock() }
+        return panelByHandle[key]
+    }
+
+    nonisolated static func remember(surfaceID: Data, shownBy panelID: UUID?) {
+        let key = surfaceID.map { String(format: "%02x", $0) }.joined()
+        handleLock.lock(); defer { handleLock.unlock() }
+        panelByHandle[key] = panelID
+    }
+
     /// Mark `panel` as showing a shell the user opened on the daemon, and
     /// close it when that shell exits.
     static func adopt(_ panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, session: PeerPaneSession, in workspace: Workspace) {
         panel.daemonOwnedSurfaceSpec = spec
+        remember(surfaceID: session.originSurface.surfaceID, shownBy: panel.id)
         // Saved now, not at the next periodic save: the shell outlives a
         // crash of the app, and only the saved session says where it goes.
         workspace.onCurrentDirectoryChange?()
@@ -106,10 +148,76 @@ enum DaemonOwnedPanes {
 
     /// A pane showing one of these shells was closed.
     static func paneClosed(surfaceID: Data) {
+        remember(surfaceID: surfaceID, shownBy: nil)
         guard !appIsQuitting else { return }
         let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
-        Task {
-            await PeerPaneSession.terminateSurface(hostSockPath: sockPath, surfaceID: surfaceID)
+        Task { await end(surfaceID: surfaceID, hostSockPath: sockPath) }
+    }
+
+    static let endAttempts = 4
+    static let endDelay: Duration = .milliseconds(250)
+
+    /// End one shell on the daemon, asking again when it does not answer.
+    ///
+    /// The request goes out as the pane's relay is leaving, and a daemon busy
+    /// with that sometimes never answers it (about one close in eight, as
+    /// measured). An unanswered request leaves a shell nobody can see, so it
+    /// is repeated; ending a shell that is already gone is not an error.
+    private static func end(surfaceID: Data, hostSockPath: String) async {
+        // Let the relay finish leaving first; see above.
+        try? await Task.sleep(for: endDelay)
+        for attempt in 1...endAttempts {
+            guard let connection = try? await PeerRelaySession.connect(hostSockPath: hostSockPath) else {
+                try? await Task.sleep(for: .milliseconds(500))
+                continue
+            }
+            let answered: Bool
+            do {
+                try await connection.session.terminateSurface(surfaceID: surfaceID)
+                answered = true
+            } catch PeerSessionError.rpcTimedOut {
+                answered = false
+            } catch {
+                // The daemon answered and refused: asking again changes nothing.
+                answered = true
+                RemoteWorkLog.warningOffMain("Could not end a shell in the background service: \(error)")
+            }
+            await connection.cancel()
+            if answered { return }
+            RemoteWorkLog.infoOffMain("The background service did not answer a request to end a shell (attempt \(attempt))")
+        }
+        RemoteWorkLog.errorOffMain("A shell is still running in the background service: it did not answer \(endAttempts) requests to end it")
+    }
+
+    /// Ask the daemon which of these shells are running something, so that
+    /// closing one can warn first. A daemon that does not answer leaves the
+    /// last answer in place.
+    static func refreshBusy() async {
+        let spec = PeerPaneHostSpec.direct(sockPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+        let registry = PeerPaneHostRegistry.shared
+        guard let lease = try? await registry.acquire(spec) else { return }
+        defer { registry.release(lease) }
+        guard let surfaces = try? await PeerPaneSession.listSurfaces(on: lease) else { return }
+        noteBusy(from: surfaces)
+    }
+
+    /// `refreshBusy`, when `panel` is one of these shells.
+    static func refreshBusy(for panel: TerminalPanel?) async {
+        guard panel?.daemonOwnedSurfaceSpec != nil else { return }
+        await refreshBusy()
+    }
+
+    static func noteBusy(from surfaces: [Termmesh_Peer_V1_SurfaceInfo]) {
+        let busy = Set(surfaces.filter { $0.foregroundBusyKnown && $0.foregroundBusy }.map(\.surfaceID))
+        guard let app = AppDelegate.shared, let tabManager = app.tabManager else { return }
+        for manager in SessionHostPanes.allTabManagers(app: app, fallback: tabManager) {
+            for workspace in manager.tabs {
+                for case let panel as TerminalPanel in workspace.panels.values
+                where panel.daemonOwnedSurfaceSpec != nil {
+                    guard let surfaceID = panel.peerPaneSession?.originSurface.surfaceID else { continue }
+                    panel.daemonShellBusy = busy.contains(surfaceID)
+                }
+            }
         }
     }
 
@@ -119,12 +227,86 @@ enum DaemonOwnedPanes {
         paneClosed(surfaceID: surfaceID)
     }
 
+    /// What runs in a new pane until the daemon's shell is attached.
+    ///
+    /// The daemon answers about a fifth of a second after the user asks, and
+    /// people type sooner than that. So the pane exists and has focus at once,
+    /// running a script that reads nothing: what is typed waits in the
+    /// terminal's own input queue. When the shell is ready the script becomes
+    /// the relay helper, in the same pane, and the helper reads the queue in
+    /// the order it was typed. Replacing the pane instead lost the keys typed
+    /// while the new one was being created.
+    struct InputHold {
+        private static let script = """
+        stty raw -echo 2>/dev/null
+        while [ ! -e "$TERMMESH_HOLD_FILE.ready" ] && [ ! -e "$TERMMESH_HOLD_FILE.failed" ]; do sleep 0.02; done
+        if [ -e "$TERMMESH_HOLD_FILE.ready" ]; then
+          next=$(cat "$TERMMESH_HOLD_FILE.ready")
+          rm -f "$TERMMESH_HOLD_FILE.ready"
+          eval "$next"
+        fi
+        stty sane 2>/dev/null
+        cat "$TERMMESH_HOLD_FILE.failed"
+        rm -f "$TERMMESH_HOLD_FILE.failed"
+        read -r _
+        """
+
+        private static let directory: URL = {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("term-mesh-hold-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            // The hand-over file carries the relay's secret.
+            try? FileManager.default.createDirectory(
+                at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            try? Data(script.utf8).write(to: url.appendingPathComponent("hold.sh"))
+            return url
+        }()
+
+        private let file: URL
+
+        init() {
+            file = Self.directory.appendingPathComponent(UUID().uuidString)
+        }
+
+        private static func quoted(_ value: String) -> String {
+            "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+
+        var command: String {
+            "/bin/sh " + Self.quoted(Self.directory.appendingPathComponent("hold.sh").path)
+        }
+
+        var environment: [String: String] { ["TERMMESH_HOLD_FILE": file.path] }
+
+        /// Have the waiting pane become `session`'s relay helper.
+        @MainActor func handOver(to session: PeerPaneSession) {
+            let exports = session.relayEnvironment
+                .sorted { $0.key < $1.key }
+                .map { "export \($0.key)=\(Self.quoted($0.value))" }
+            let next = (exports + ["exec \(session.relayLaunchCommand)"]).joined(separator: "\n")
+            write(next, as: "ready")
+        }
+
+        /// Show `message` in the waiting pane, which then closes on Return.
+        func fail(_ message: String) {
+            write(message + "\r\n", as: "failed")
+        }
+
+        /// Written whole or not at all: the script acts on the file the
+        /// moment it exists.
+        private func write(_ text: String, as suffix: String) {
+            let staged = file.appendingPathExtension("tmp")
+            try? Data(text.utf8).write(to: staged)
+            try? FileManager.default.moveItem(at: staged, to: file.appendingPathExtension(suffix))
+        }
+    }
+
     /// Split `sourcePanelID` with a shell the daemon owns.
     ///
-    /// Asynchronous because the shell does not exist until the daemon answers.
-    /// A failure is reported and opens nothing: a shell the app owns in its
-    /// place would look the same and die with the app, which is the one thing
-    /// the person who turned this on asked not to happen.
+    /// A failure is shown in the new pane and starts nothing there: a shell
+    /// the app owns in its place would look the same and die with the app,
+    /// which is the one thing the person who turned this on asked not to
+    /// happen.
     static func openSplit(
         in workspace: Workspace,
         from sourcePanelID: UUID,
@@ -133,26 +315,16 @@ enum DaemonOwnedPanes {
         focus: Bool = true
     ) {
         let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: sourcePanelID))
-        Task { @MainActor in
-            do {
-                let session = try await attach(spec)
-                guard let panel = workspace.openRemotePane(
-                    session: session,
-                    orientation: orientation,
-                    insertFirst: insertFirst,
-                    focus: focus,
-                    from: sourcePanelID,
-                    lifetime: .keepAlive
-                ) else {
-                    discard(session)
-                    RemoteWorkLog.warning("Could not open a daemon-owned terminal: the pane to split is gone")
-                    return
-                }
-                adopt(panel, spec: spec, session: session, in: workspace)
-            } catch {
-                RemoteWorkLog.warning("Could not open a daemon-owned terminal: \(error)")
-            }
-        }
+        let hold = InputHold()
+        guard let waiting = workspace.newTerminalSplit(
+            from: sourcePanelID,
+            orientation: orientation,
+            insertFirst: insertFirst,
+            focus: focus,
+            command: hold.command,
+            environment: hold.environment
+        ) else { return }
+        fill(waiting, with: spec, hold: hold, in: workspace)
     }
 
     /// Add a tab to `paneID` with a shell the daemon owns. `index` places it
@@ -166,55 +338,58 @@ enum DaemonOwnedPanes {
         let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
             .flatMap { workspace.panelIdFromSurfaceId($0.id) }
         let directory = neighbour.map { startDirectory(in: workspace, nextTo: $0) } ?? NSHomeDirectory()
-        let spec = newSurfaceSpec(startingIn: directory)
-        Task { @MainActor in
-            do {
-                let session = try await attach(spec)
-                guard let panel = workspace.newRemoteTerminalTab(
-                    inPane: paneID,
-                    command: session.relayLaunchCommand,
-                    environment: session.relayEnvironment
-                ) else {
-                    discard(session)
-                    RemoteWorkLog.warning("Could not open a daemon-owned terminal: the pane is gone")
-                    return
-                }
-                workspace.bindRemotePane(session: session, to: panel, lifetime: .keepAlive)
-                adopt(panel, spec: spec, session: session, in: workspace)
-                if let index {
-                    _ = workspace.reorderSurface(panelId: panel.id, toIndex: index)
-                }
-                if focus, let tabID = workspace.surfaceIdFromPanelId(panel.id) {
-                    workspace.bonsplitController.focusPane(paneID)
-                    workspace.bonsplitController.selectTab(tabID)
-                    panel.focus()
-                    workspace.applyTabSelection(tabId: tabID, inPane: paneID)
-                }
-            } catch {
-                RemoteWorkLog.warning("Could not open a daemon-owned terminal: \(error)")
-            }
+        let hold = InputHold()
+        guard let waiting = workspace.newRemoteTerminalTab(
+            inPane: paneID,
+            command: hold.command,
+            environment: hold.environment
+        ) else { return }
+        if let index {
+            _ = workspace.reorderSurface(panelId: waiting.id, toIndex: index)
         }
+        if focus, let tabID = workspace.surfaceIdFromPanelId(waiting.id) {
+            workspace.bonsplitController.focusPane(paneID)
+            workspace.bonsplitController.selectTab(tabID)
+            waiting.focus()
+            workspace.applyTabSelection(tabId: tabID, inPane: paneID)
+        }
+        fill(waiting, with: newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
     }
 
-    /// Put a shell the daemon owns where `panelID` is. Used where the pane
-    /// has to exist before the daemon can answer: the first pane of a new
-    /// workspace, and a split made by dragging.
-    static func replace(panelID: UUID, in workspace: Workspace) {
-        let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: panelID))
-        Task { @MainActor in
+    /// Put a shell the daemon owns in `waiting`, a pane created with `hold`'s
+    /// command. `directory` is where the shell starts.
+    static func fill(_ waiting: TerminalPanel, startingIn directory: String, hold: InputHold, in workspace: Workspace) {
+        fill(waiting, with: newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
+    }
+
+    private static func fill(
+        _ waiting: TerminalPanel,
+        with spec: PeerRunnerSurfaceSpec,
+        hold: InputHold,
+        in workspace: Workspace
+    ) {
+        // Recorded on the waiting pane too, so a session saved in between
+        // still leads back to the shell.
+        waiting.daemonOwnedSurfaceSpec = spec
+        Task { @MainActor [weak waiting, weak workspace] in
             do {
                 let session = try await attach(spec)
-                guard let panel = workspace.replaceTerminalPaneWithRemote(
-                    panelId: panelID,
-                    session: session,
-                    lifetime: .keepAlive
-                ) else {
+                guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                    // The user closed the pane before the shell arrived.
                     discard(session)
                     return
                 }
-                adopt(panel, spec: spec, session: session, in: workspace)
+                workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+                adopt(waiting, spec: spec, session: session, in: workspace)
+                hold.handOver(to: session)
             } catch {
-                RemoteWorkLog.warning("Could not open a daemon-owned terminal: \(error)")
+                waiting?.daemonOwnedSurfaceSpec = nil
+                RemoteWorkLog.error("Could not start a shell in the background service: \(error)")
+                hold.fail(
+                    LanguageSettings.localized("Could not start a shell in the background service.")
+                        + "\r\n\(error)\r\n\r\n"
+                        + LanguageSettings.localized("Press Return to close this pane.")
+                )
             }
         }
     }
@@ -281,10 +456,21 @@ enum DaemonOwnedPanes {
         }
     }
 
-    private static func attachWhenDaemonIsUp(_ spec: PeerRunnerSurfaceSpec) async -> PeerPaneSession? {
+    /// Attach to the shell saved as `saved`. When the daemon says that shell
+    /// is gone — it ended, or the daemon that ran it did — the pane gets a
+    /// new one in the same directory, under a new key: the old key names a
+    /// shell that cannot come back.
+    private static func attachWhenDaemonIsUp(
+        _ saved: PeerRunnerSurfaceSpec
+    ) async -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec)? {
+        var spec = saved
         for attempt in 0..<restoreAttempts {
             do {
-                return try await attach(spec)
+                return (try await attach(spec), spec)
+            } catch RelayError.ensureRejected where spec.key == saved.key {
+                // The daemon answered, so waiting for it is not what is missing.
+                RemoteWorkLog.info("A shell kept in the background service is gone; starting a new one in \(saved.cwd)")
+                spec = newSurfaceSpec(startingIn: saved.cwd)
             } catch {
                 if attempt == restoreAttempts - 1 {
                     RemoteWorkLog.warning("Could not reattach a daemon-owned terminal: \(error)")
@@ -301,8 +487,8 @@ enum DaemonOwnedPanes {
         replacing placeholderID: UUID
     ) async {
         var paneID: PaneID?
-        for spec in specs {
-            guard let session = await attachWhenDaemonIsUp(spec) else {
+        for saved in specs {
+            guard let (session, spec) = await attachWhenDaemonIsUp(saved) else {
                 if paneID == nil {
                     (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
                 }

@@ -1326,6 +1326,16 @@
         }
       }
     },
+    "Could not start a shell in the background service.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 서비스에서 셸을 시작하지 못했습니다."
+          }
+        }
+      }
+    },
     "Current: %@ · Next request: %@": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "현재: %@ · 다음 요청: %@" } }
@@ -2011,6 +2021,16 @@
         }
       }
     },
+    "Press Return to close this pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return 키를 누르면 이 pane을 닫습니다."
+          }
+        }
+      }
+    },
     "Re-measure": {
       "localizations": {
         "ko": {
@@ -2299,6 +2319,16 @@
     "The leader handles serial work and delegates only independent parallel units.": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "리더가 직렬 작업을 맡고, 서로 독립적인 병렬 단위만 위임합니다." } }
+      }
+    },
+    "This Mac": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac"
+          }
+        }
       }
     },
     "This remote pane is no longer available on the host.": {

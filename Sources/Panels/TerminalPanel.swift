@@ -41,6 +41,9 @@ final class TerminalPanel: Panel, ObservableObject {
     /// machine's daemon owns. Closing the pane then ends the shell, where a
     /// remote pane's close only stops watching it.
     var daemonOwnedSurfaceSpec: PeerRunnerSurfaceSpec?
+    /// Whether that shell was running something when the daemon was last
+    /// asked. See `DaemonOwnedPanes.refreshBusy`.
+    var daemonShellBusy = false
 
     /// Host identity for visual signals (titlebar tint, pane strip,
     /// tab chip). nil = local pane.
@@ -298,6 +301,10 @@ final class TerminalPanel: Panel, ObservableObject {
         // So the modal was a false alarm on every close, and a modal nobody
         // can answer correctly is worse than none: it is the reason a relay
         // pane could sit on "Close tab?" instead of closing.
+        //
+        // A shell the user opened on this machine's daemon is the exception:
+        // closing its pane ends the shell, so what runs in it is at stake.
+        if daemonOwnedSurfaceSpec != nil { return daemonShellBusy }
         guard !isRemoteOrigin else { return false }
         return surface.needsConfirmClose()
     }

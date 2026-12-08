@@ -917,6 +917,7 @@ extension SessionHostPanes {
             return 0
         }
         let surfaces = snapshot.surfaces
+        DaemonOwnedPanes.noteBusy(from: surfaces)
         guard let app = AppDelegate.shared, let tabManager = app.tabManager else { return 0 }
 
         let managers = allTabManagers(app: app, fallback: tabManager)

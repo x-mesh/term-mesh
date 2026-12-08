@@ -106,6 +106,39 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertTrue(decoded.isPinned)
     }
 
+    func test_aShellsOwnIdLeadsToThePaneShowingIt() {
+        let surfaceID = Data((0..<16).map { UInt8($0 + 0xa0) })
+        let handle = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        let panelID = UUID()
+        XCTAssertNil(DaemonOwnedPanes.panelID(forSurfaceHandle: handle))
+        DaemonOwnedPanes.remember(surfaceID: surfaceID, shownBy: panelID)
+        XCTAssertEqual(DaemonOwnedPanes.panelID(forSurfaceHandle: handle), panelID)
+        XCTAssertEqual(DaemonOwnedPanes.panelID(forSurfaceHandle: handle.uppercased()), panelID)
+        DaemonOwnedPanes.remember(surfaceID: surfaceID, shownBy: nil)
+        XCTAssertNil(DaemonOwnedPanes.panelID(forSurfaceHandle: handle))
+    }
+
+    func test_onlyADaemonSurfaceIdIsReadAsOne() {
+        XCTAssertTrue(DaemonOwnedPanes.isSurfaceHandle("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle("surface:1"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle(UUID().uuidString))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle("a0a1a2a3a4a5a6a7a8a9aaabacadaeag"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle(""))
+    }
+
+    func test_aWaitingPaneRunsAScriptThatReadsNothingUntilToldWhatToBecome() throws {
+        let hold = DaemonOwnedPanes.InputHold()
+        let other = DaemonOwnedPanes.InputHold()
+        XCTAssertTrue(hold.command.hasPrefix("/bin/sh '"))
+        let file = try XCTUnwrap(hold.environment["TERMMESH_HOLD_FILE"])
+        XCTAssertNotEqual(file, other.environment["TERMMESH_HOLD_FILE"])
+
+        hold.fail("no daemon")
+        let shown = try String(contentsOfFile: file + ".failed", encoding: .utf8)
+        XCTAssertTrue(shown.hasPrefix("no daemon"))
+        try FileManager.default.removeItem(atPath: file + ".failed")
+    }
+
     func test_theSettingIsOffUntilSomeoneTurnsItOn() {
         XCTAssertFalse(DaemonOwnedPaneSettings.defaultEnabled)
     }
