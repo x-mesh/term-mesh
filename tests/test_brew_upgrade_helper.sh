@@ -118,6 +118,18 @@ EOF
   x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed switch exited zero"
 grep -qx 'install --cask x-mesh/tap/term-mesh' "$CALLS" || fail "failed switch did not reinstall the previous cask"
 
+# 8. A failed uninstall leaves the installed channel alone: nothing is installed.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$1" == uninstall ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed uninstall exited zero"
+grep -q '^install' "$CALLS" && fail "failed uninstall still ran brew install"
+
 # 7. Only the two term-mesh casks are accepted as switch targets.
 : >"$CALLS"
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" evil/tap/thing x-mesh/tap/term-mesh \

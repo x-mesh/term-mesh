@@ -347,6 +347,18 @@ final class BrewSelfUpdater {
         }
     }
 
+    /// DEBUG dry runs answer alerts in the log, so a socket-driven check never
+    /// blocks on a modal it cannot click.
+    private func runAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
+#if DEBUG
+        if ProcessInfo.processInfo.environment["TERMMESH_BREW_DRY_RUN"] == "1" {
+            UpdateLogStore.shared.append("brew self-update: DRY_RUN — alert \"\(alert.messageText)\" answered with its first button")
+            return .alertFirstButtonReturn
+        }
+#endif
+        return alert.runModal()
+    }
+
     // MARK: - Channel
 
     private static var storedTargetChannel: UpdateChannel? {
@@ -390,15 +402,36 @@ final class BrewSelfUpdater {
         }
     }
 
+    /// Checks that the tap offers the target cask before anything quits: a
+    /// stable release does not create the preview cask, so before the first
+    /// preview is published, switching would quit, uninstall, fail and roll back.
     private func confirmAndSwitch(to channel: UpdateChannel) {
-        guard let installed = installedChannel, isApplicationsInstall, cachedBrewPath != nil else { return }
+        guard installedChannel != nil, isApplicationsInstall, let brew = cachedBrewPath else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let offered = Self.runBrewCaskVersion(brew: brew, cask: channel.fullCaskName)
+            await self?.finishConfirmAndSwitch(to: channel, offered: offered)
+        }
+    }
+
+    private func finishConfirmAndSwitch(to channel: UpdateChannel, offered: Result<String, BrewRunError>) {
+        guard let installed = installedChannel else { return }
+        if case .failure(let err) = offered {
+            UpdateLogStore.shared.append("brew self-update: \(channel.fullCaskName) is not available — \(err.message)")
+            let alert = NSAlert()
+            alert.messageText = "The \(channel.displayName) channel is not available yet."
+            alert.informativeText = "Homebrew could not find \(channel.fullCaskName). term-mesh stays on \(installed.displayName)."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            runAlert(alert)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "Switch term-mesh to the \(channel.displayName) channel?"
         alert.informativeText = "term-mesh will quit, replace the \(installed.caskToken) cask with \(channel.caskToken) via Homebrew, and relaunch automatically."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Restart and Switch")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else {
+        guard runAlert(alert) == .alertFirstButtonReturn else {
             UpdateLogStore.shared.append("brew self-update: user cancelled channel switch to \(channel.rawValue)")
             return
         }
@@ -508,7 +541,7 @@ final class BrewSelfUpdater {
             )
         }
 
-        let response = alert.runModal()
+        let response = runAlert(alert)
         guard response == .alertFirstButtonReturn else {
             UpdateLogStore.shared.append("brew self-update: user cancelled restart-and-update")
             return false
