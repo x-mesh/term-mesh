@@ -7262,6 +7262,16 @@
     "Starting": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "시작 중" } } }
     },
+    "Stop the background service?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 서비스를 중지할까요?"
+          }
+        }
+      }
+    },
     "Stopped": {
       "localizations": { "ko": { "stringUnit": { "state": "translated", "value": "중지됨" } } }
     },

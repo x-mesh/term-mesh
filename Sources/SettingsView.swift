@@ -395,9 +395,9 @@ struct SettingsView: View {
     /// the Terminal section.
     @State private var unshownShells: [TermMeshDaemon.UserShell] = []
     @State private var showEndUnshownShellsConfirmation = false
-    /// A restart waiting for the user, because shells and agents run in the
-    /// daemon: the delay it was asked with and how many it ends (nil: unknown).
-    @State private var pendingDaemonRestart: (delay: TimeInterval, liveSurfaces: Int?)?
+    /// A restart or stop waiting for the user, because shells and agents run
+    /// in the daemon, and how many it ends (nil: unknown).
+    @State private var pendingDaemonAction: (action: DaemonAction, liveSurfaces: Int?)?
     @State private var daemonLogTail: AttributedString?
     @State private var shellHealthEntries: [ShellHealthEntry] = []
     @State private var shellFixCopied = false
@@ -648,23 +648,25 @@ struct SettingsView: View {
             Text("This disables ancestry and password checks and opens the socket to all local users. Only enable when you understand the risk.")
         }
         .confirmationDialog(
-            "Restart the background service?",
+            pendingDaemonAction?.action == .stop
+                ? Text("Stop the background service?") : Text("Restart the background service?"),
             isPresented: Binding(
-                get: { pendingDaemonRestart != nil },
-                set: { if !$0 { pendingDaemonRestart = nil } }
+                get: { pendingDaemonAction != nil },
+                set: { if !$0 { pendingDaemonAction = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Restart", role: .destructive) {
-                let delay = pendingDaemonRestart?.delay ?? 0
-                pendingDaemonRestart = nil
-                performDaemonRestart(delay: delay)
+            Button(role: .destructive) {
+                if let action = pendingDaemonAction?.action { perform(action) }
+                pendingDaemonAction = nil
+            } label: {
+                pendingDaemonAction?.action == .stop ? Text("Stop") : Text("Restart")
             }
             Button("Cancel", role: .cancel) {
-                pendingDaemonRestart = nil
+                pendingDaemonAction = nil
             }
         } message: {
-            Text(daemonRestartConfirmationMessage(pendingDaemonRestart?.liveSurfaces))
+            Text(daemonRestartConfirmationMessage(pendingDaemonAction?.liveSurfaces))
         }
         .confirmationDialog(
             "Regenerate peer ID?",
@@ -2809,10 +2811,7 @@ struct SettingsView: View {
                                 .disabled(isDaemonRestarting)
 
                                 Button("Stop") {
-                                    resolvedDaemon?.stopDaemon()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                                        refreshDaemonStatus()
-                                    }
+                                    confirmDaemonAction(.stop)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -3399,46 +3398,81 @@ struct SettingsView: View {
         daemonService ?? TermMeshDaemon.shared
     }
 
-    /// Every restart from Settings comes through here, the button and the
-    /// settings that only take effect in a new daemon alike. A restart ends
-    /// the shells and agents the daemon runs, including the ones the app
-    /// keeps after quitting, so it is asked about first when there are any.
+    private enum DaemonAction: Equatable {
+        case restart(delay: TimeInterval)
+        case stop
+    }
+
     private func scheduleDaemonRestart(delay: TimeInterval) {
+        confirmDaemonAction(.restart(delay: delay))
+    }
+
+    /// Every restart and stop from Settings comes through here, the buttons
+    /// and the settings that only take effect in a new daemon alike. Either
+    /// ends the shells and agents the daemon runs, including the ones the
+    /// app keeps after quitting, so it is asked about first when there are any.
+    private func confirmDaemonAction(_ action: DaemonAction) {
         dashboardRestartWork?.cancel()
         let daemon = resolvedDaemon
         DispatchQueue.global(qos: .userInitiated).async {
             let status = daemon?.daemonStatus()
             DispatchQueue.main.async {
                 if let status, TermMeshDaemon.restartNeedsConfirmation(status) {
-                    pendingDaemonRestart = (delay, status.liveSurfaces)
+                    pendingDaemonAction = (action, status.liveSurfaces)
                 } else {
-                    performDaemonRestart(delay: delay)
+                    perform(action)
                 }
             }
         }
     }
 
-    private func refreshUnshownShells() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let shells = TermMeshDaemon.shared.userShells() ?? []
-            DispatchQueue.main.async {
-                unshownShells = DaemonOwnedPanes.unshown(shells, shown: DaemonOwnedPanes.shownKeys())
+    private func perform(_ action: DaemonAction) {
+        switch action {
+        case .restart(let delay):
+            performDaemonRestart(delay: delay)
+        case .stop:
+            resolvedDaemon?.stopDaemon()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                refreshDaemonStatus()
             }
         }
     }
 
+    /// Read which shells no pane shows now, then `body` with them. Open and
+    /// End Shells act on this, not on the list shown: a pane may have taken
+    /// a shell since, or a restore may be attaching it, and two panes on one
+    /// shell end it when either closes.
+    private func withCurrentUnshownShells(_ body: @escaping ([TermMeshDaemon.UserShell]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let shells = TermMeshDaemon.shared.userShells() ?? []
+            DispatchQueue.main.async {
+                let unshown = DaemonOwnedPanes.unshown(shells, shown: DaemonOwnedPanes.shownKeys())
+                unshownShells = unshown
+                body(unshown)
+            }
+        }
+    }
+
+    private func refreshUnshownShells() {
+        withCurrentUnshownShells { _ in }
+    }
+
     private func openUnshownShells() {
         guard let workspace = AppDelegate.shared?.tabManager?.selectedWorkspace else { return }
-        DaemonOwnedPanes.reopen(unshownShells, in: workspace)
-        refreshUnshownShells()
+        unshownShells = []
+        withCurrentUnshownShells { shells in
+            DaemonOwnedPanes.reopen(shells, in: workspace)
+            refreshUnshownShells()
+        }
     }
 
     private func endUnshownShells() {
-        let shells = unshownShells
         unshownShells = []
-        Task { @MainActor in
-            await DaemonOwnedPanes.end(shells)
-            refreshUnshownShells()
+        withCurrentUnshownShells { shells in
+            Task { @MainActor in
+                await DaemonOwnedPanes.end(shells)
+                refreshUnshownShells()
+            }
         }
     }
 

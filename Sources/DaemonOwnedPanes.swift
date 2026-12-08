@@ -410,7 +410,7 @@ enum DaemonOwnedPanes {
     /// The keys of the shells the app's panes show, in every window. A pane
     /// still waiting for its shell counts: it has its key already.
     static func shownKeys() -> Set<String> {
-        var keys = Set<String>()
+        var keys = restoringKeys
         for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
             for workspace in context.tabManager.tabs {
                 for case let panel as TerminalPanel in workspace.panels.values {
@@ -572,6 +572,10 @@ enum DaemonOwnedPanes {
     /// What the daemon says about a key whose shell ended.
     static let goneShellContext = "surface is not running"
 
+    /// Keys a restore is still attaching: their panes do not hold them yet,
+    /// and a shell among them is not one no pane shows.
+    private(set) static var restoringKeys = Set<String>()
+
     /// Attach to the shell `saved` names, waiting for a daemon that is still
     /// starting. When the daemon says that shell is gone — it ended, or the
     /// daemon that ran it did — a new one starts in the same directory under
@@ -630,6 +634,8 @@ enum DaemonOwnedPanes {
         in workspace: Workspace,
         replacing placeholderID: UUID
     ) async {
+        restoringKeys.formUnion(specs.map(\.key))
+        defer { restoringKeys.subtract(specs.map(\.key)) }
         var paneID: PaneID?
         for saved in specs {
             let session: PeerPaneSession
