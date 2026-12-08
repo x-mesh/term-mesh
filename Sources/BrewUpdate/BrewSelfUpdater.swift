@@ -3,8 +3,9 @@ import AppKit
 import Combine
 import Network
 
-/// Phase 1: detect whether term-mesh was installed via the `x-mesh/tap/term-mesh` cask
-/// and, if so, periodically check whether a newer cask version is available.
+/// Phase 1: detect whether term-mesh was installed via the `x-mesh/tap/term-mesh`
+/// (stable) or `x-mesh/tap/term-mesh@preview` (preview) cask and, if so,
+/// periodically check whether a newer version of that cask is available.
 /// No UI yet — exposes an ObservableObject so Phase 2 can bind to it.
 
 enum BrewSelfUpdateState: Equatable {
@@ -34,7 +35,9 @@ final class BrewSelfUpdateViewModel: ObservableObject {
     @Published private(set) var lastCheckedAt: Date?
     @Published private(set) var lastTapRefreshAt: Date?
     @Published private(set) var brewBinaryPath: String?
-    @Published private(set) var caskToken: String = "term-mesh"
+    @Published private(set) var caskToken: String = UpdateChannel.stable.caskToken
+    /// The channel the installed cask belongs to; nil when no term-mesh cask is installed.
+    @Published private(set) var channel: UpdateChannel?
 
     /// True for any state that reflects "an update has been detected" (outdated, downloading, ready).
     var hasPendingUpdate: Bool {
@@ -70,11 +73,14 @@ final class BrewSelfUpdateViewModel: ObservableObject {
     fileprivate func update(brewBinaryPath: String?) { self.brewBinaryPath = brewBinaryPath }
     fileprivate func recordCheck(at date: Date) { self.lastCheckedAt = date }
     fileprivate func recordTapRefresh(at date: Date) { self.lastTapRefreshAt = date }
+    fileprivate func update(caskToken: String, channel: UpdateChannel?) {
+        self.caskToken = caskToken
+        self.channel = channel
+    }
 }
 
 @MainActor
 final class BrewSelfUpdater {
-    nonisolated static let defaultCaskToken = "term-mesh"
     nonisolated static let defaultOutdatedInterval: TimeInterval = 30 * 60      // 30 min
     nonisolated static let defaultRefreshInterval: TimeInterval = 6 * 60 * 60   // 6 h
     /// How stale the tap may be before an outdated check refreshes it first.
@@ -113,13 +119,22 @@ final class BrewSelfUpdater {
     /// so we don't have to hop back to the main actor before spawning a process.
     private let cachedBrewPath: String?
 
-    init(caskToken: String = BrewSelfUpdater.defaultCaskToken,
+    /// `caskToken` nil means: follow the cask the Caskroom says is installed.
+    init(caskToken: String? = nil,
          viewModel: BrewSelfUpdateViewModel? = nil) {
-        self.caskToken = caskToken
+        let channel = UpdateChannel.installed { Self.caskroomPath(for: $0) != nil }
+        let token = caskToken ?? (channel ?? .stable).caskToken
+        self.caskToken = token
         self.viewModel = viewModel ?? BrewSelfUpdateViewModel()
         let path = Self.locateBrewBinary()
         self.cachedBrewPath = path
         self.viewModel.update(brewBinaryPath: path)
+        self.viewModel.update(caskToken: token, channel: channel)
+        if channel == .stable, Self.caskroomPath(for: UpdateChannel.preview.caskToken) != nil {
+            UpdateLogStore.shared.append(
+                "brew self-update: both term-mesh casks are installed; following \(token)"
+            )
+        }
         UserDefaults.standard.register(defaults: [
             Defaults.enabled: true,
             Defaults.outdatedInterval: Self.defaultOutdatedInterval,
@@ -214,7 +229,7 @@ final class BrewSelfUpdater {
             return
         }
         guard isInstalledViaCask() else {
-            UpdateLogStore.shared.append("brew self-update: term-mesh cask not installed")
+            UpdateLogStore.shared.append("brew self-update: \(caskToken) cask not installed")
             viewModel.update(state: .unsupported)
             return
         }

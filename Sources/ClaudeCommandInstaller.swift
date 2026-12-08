@@ -440,8 +440,11 @@ enum ClaudeCommandInstaller {
     }
 
     /// SemVer 비교: a가 b보다 새로우면 true
-    private static func isNewer(_ a: String, than b: String) -> Bool {
+    static func isNewer(_ a: String, than b: String) -> Bool {
         if b.isEmpty { return true }
+        if let current = ReleaseVersion(a), let installed = ReleaseVersion(b) {
+            return current > installed
+        }
         let toInts = { (s: String) in s.split(separator: ".").compactMap { Int($0) } }
         let av = toInts(a), bv = toInts(b)
         for i in 0..<max(av.count, bv.count) {
