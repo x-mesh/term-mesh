@@ -4,6 +4,19 @@ All notable changes to term-mesh are documented here.
 
 ## [Unreleased]
 
+## [0.315.0] - 2026-12-08
+
+### Added
+
+- Settings › App has an Update Channel picker with Stable and Preview. Preview installs builds of the next version from the `term-mesh@preview` cask and replaces the stable app at once. Moving back to Stable waits, with preview updates paused, until a stable release reaches the installed preview version, so an older build is never installed over a newer one. When the other channel has no published build, the app stays as it is, and when its install fails, the previous app is installed again.
+
+### Fixed
+
+- A pane you type in keeps its size while another Mac shows it and sits idle. Before, the pane shrank to the idle viewer's width after you visited another workspace and came back, or after the viewer's connection dropped and returned. A viewer that was used last keeps the size across its own reconnect, and a different viewer does not inherit it. This applies to panes hosted by the term-mesh app on a Mac; the reconnect part needs this version on the viewer Mac too.
+- The label on a pane shrunk for a viewer says why: `Sized for <viewer>` when that viewer was used last, `Sized to fit <viewer>` when neither window has been used, and `Smallest viewer rule` when the Shared terminal size setting holds it. The last one can no longer be clicked, because the click did nothing.
+- The Trail cursor effect no longer flashes a block over each character you type. It draws only when the cursor jumps farther than one and a half cursor heights, and the tail slides toward the cursor. Warp, Sweep and Tail draw their trail in the cursor color; before, a `#333333` cursor left an almost black trail.
+- After an update relaunched the app, a later update takes its lock again, so two updates cannot run at once.
+
 ## [0.314.0] - 2026-12-08
 
 ### Added
