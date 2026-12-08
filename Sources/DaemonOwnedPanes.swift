@@ -601,6 +601,11 @@ enum DaemonOwnedPanes {
                 panel.daemonOwnedSurfaceSpec = spec
                 waiting.append((panel, spec, hold))
             }
+            // Each new tab took the selection; the placeholder is the tab the
+            // user was looking at.
+            if !waiting.isEmpty {
+                workspace.bonsplitController.reselectTabQuietly(TabID(uuid: tabID))
+            }
             panes.append(RestoringPane(placeholderID: placeholderID, first: first, waiting: waiting))
         }
         return panes

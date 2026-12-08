@@ -379,6 +379,14 @@ public final class BonsplitController {
         delegate?.splitTabBar(self, didSelectTab: tab, inPane: pane.id)
     }
 
+    /// Make `tabId` its pane's selected tab again without focusing the pane
+    /// or telling the delegate. It undoes the selection `createTab` makes,
+    /// which is not reported either; `selectTab` would also move focus.
+    public func reselectTabQuietly(_ tabId: TabID) {
+        guard let (pane, _) = findTabInternal(tabId) else { return }
+        pane.selectTab(tabId.id)
+    }
+
     /// Move a tab to a specific pane (and optional index) inside this controller.
     /// - Parameters:
     ///   - tabId: The tab to move.
