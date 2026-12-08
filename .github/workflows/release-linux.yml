@@ -23,6 +23,10 @@ on:
   push:
     tags:
       - "v*"
+      # Preview tags ship only the macOS DMG. Peer hosts install Linux daemons
+      # from releases/latest, which never points at a prerelease, so assets on a
+      # preview tag would have no reader.
+      - "!v*-preview*"
   workflow_dispatch:
     inputs:
       tag:

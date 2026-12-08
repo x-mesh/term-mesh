@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # update-homebrew-cask.sh — update x-mesh/homebrew-tap Casks/term-mesh.rb
+# (stable) or Casks/term-mesh@preview.rb (preview)
 #
 # Usage:
 #   ./scripts/update-homebrew-cask.sh <version> <dmg-path-or-url>
@@ -13,6 +14,13 @@
 #   TAP_REPO       default: x-mesh/homebrew-tap
 #   TAP_DIR        default: $HOME/.cache/term-mesh/homebrew-tap (clone target)
 #   DRY_RUN        if set, skip git push
+#   CASK_CHANNEL   stable (default) or preview
+#
+# The two casks install the same bundle, so each declares conflicts_with on the
+# other. A stable release also moves the preview cask to the stable version
+# when preview is older, in the same commit: preview users must never sit below
+# stable, and a separate push could leave the preview cask behind while the
+# release receipt, which reads only the stable cask, reports success.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -25,6 +33,51 @@ fi
 
 TAP_REPO="${TAP_REPO:-x-mesh/homebrew-tap}"
 TAP_DIR="${TAP_DIR:-$HOME/.cache/term-mesh/homebrew-tap}"
+TAP_OWNER="${TAP_REPO%%/*}"
+CASK_CHANNEL="${CASK_CHANNEL:-stable}"
+STABLE_TOKEN="term-mesh"
+PREVIEW_TOKEN="term-mesh@preview"
+
+case "$CASK_CHANNEL" in
+  stable)
+    TOKEN="$STABLE_TOKEN"
+    OTHER_TOKEN="$PREVIEW_TOKEN"
+    VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+$'
+    ;;
+  preview)
+    TOKEN="$PREVIEW_TOKEN"
+    OTHER_TOKEN="$STABLE_TOKEN"
+    VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$'
+    ;;
+  *)
+    echo "ERROR: CASK_CHANNEL must be stable or preview, got '$CASK_CHANNEL'" >&2
+    exit 1
+    ;;
+esac
+
+if [[ ! "$VERSION" =~ $VERSION_PATTERN ]]; then
+  echo "ERROR: version '$VERSION' does not match the $CASK_CHANNEL channel" >&2
+  exit 1
+fi
+
+# Exit 0 when $1 is a newer version than $2, 1 when it is not, 2 when either
+# does not parse. A preview sorts below the release it previews:
+# 0.315.0-preview.3 < 0.315.0 < 0.316.0-preview.1.
+version_newer() {
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+import re
+import sys
+
+def key(value):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-preview\.(\d+))?", value)
+    if not match:
+        sys.exit(2)
+    major, minor, patch, preview = match.groups()
+    return (int(major), int(minor), int(patch), preview is None, int(preview or 0))
+
+sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)
+PY
+}
 
 # Resolve DMG to a local file and compute sha256
 if [[ "$DMG_SRC" =~ ^https?:// ]]; then
@@ -59,11 +112,19 @@ else
 fi
 
 CASK_DIR="$TAP_DIR/Casks"
-CASK_FILE="$CASK_DIR/term-mesh.rb"
 mkdir -p "$CASK_DIR"
 
-cat >"$CASK_FILE" <<EOF
-cask "term-mesh" do
+# render_cask <token> <conflicting-token>
+render_cask() {
+  local token="$1"
+  local conflicting="$2"
+  local livecheck_block=""
+  # github_latest skips prereleases, so it only describes the stable cask.
+  if [[ "$token" == "$STABLE_TOKEN" ]]; then
+    livecheck_block=$'\n  livecheck do\n    url :url\n    strategy :github_latest\n  end\n'
+  fi
+  cat >"$CASK_DIR/$token.rb" <<EOF
+cask "${token}" do
   version "${VERSION}"
   sha256 "${SHA256}"
 
@@ -71,12 +132,8 @@ cask "term-mesh" do
   name "term-mesh"
   desc "Terminal emulator with tabs, splits, and agent orchestration"
   homepage "https://github.com/x-mesh/term-mesh"
-
-  livecheck do
-    url :url
-    strategy :github_latest
-  end
-
+${livecheck_block}
+  conflicts_with cask: "${TAP_OWNER}/tap/${conflicting}"
   depends_on macos: :ventura
 
   app "term-mesh.app"
@@ -158,19 +215,46 @@ cask "term-mesh" do
   CAVEATS
 end
 EOF
+}
+
+CASK_PATHS=("Casks/$TOKEN.rb")
+render_cask "$TOKEN" "$OTHER_TOKEN"
+
+PREVIEW_CASK="$CASK_DIR/$PREVIEW_TOKEN.rb"
+if [[ "$CASK_CHANNEL" == "stable" && -f "$PREVIEW_CASK" ]]; then
+  PREVIEW_VERSION=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$PREVIEW_CASK" | head -1)
+  set +e
+  version_newer "$VERSION" "$PREVIEW_VERSION"
+  NEWER=$?
+  set -e
+  case "$NEWER" in
+    0)
+      echo "==> Preview cask $PREVIEW_VERSION is older than $VERSION — moving it to $VERSION"
+      render_cask "$PREVIEW_TOKEN" "$STABLE_TOKEN"
+      CASK_PATHS+=("Casks/$PREVIEW_TOKEN.rb")
+      ;;
+    1)
+      echo "==> Preview cask $PREVIEW_VERSION is not older than $VERSION — leaving it"
+      ;;
+    *)
+      echo "ERROR: cannot read the preview cask version ('$PREVIEW_VERSION') in $PREVIEW_CASK" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 # Stage first so new files (e.g. initial Casks/term-mesh.rb) are visible
 # to the change check — `git diff` alone ignores untracked paths.
-git -C "$TAP_DIR" add "Casks/term-mesh.rb"
+git -C "$TAP_DIR" add "${CASK_PATHS[@]}"
 
-if git -C "$TAP_DIR" diff --cached --quiet --exit-code -- "Casks/term-mesh.rb"; then
+if git -C "$TAP_DIR" diff --cached --quiet --exit-code -- "${CASK_PATHS[@]}"; then
   echo "==> No cask changes — nothing to commit"
   exit 0
 fi
 
 git -C "$TAP_DIR" -c user.name="term-mesh release bot" \
                    -c user.email="noreply@x-mesh.dev" \
-  commit -m "term-mesh ${VERSION}"
+  commit -m "${TOKEN} ${VERSION}"
 
 if [[ -n "${DRY_RUN:-}" ]]; then
   echo "==> DRY_RUN set — skipping push"
@@ -186,7 +270,7 @@ echo "================================================"
 echo "  Homebrew cask updated"
 echo "  Version: ${VERSION}"
 echo "  sha256:  ${SHA256}"
-echo "  Install: brew install --cask x-mesh/tap/term-mesh"
+echo "  Install: brew install --cask ${TAP_OWNER}/tap/${TOKEN}"
 echo "================================================"
 
 # Post-publish smoke test: confirm that installing this cask produces the
@@ -216,7 +300,7 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   # fine. Wait for the tap to report the version we just published.
   for _ in 1 2 3 4 5 6; do
     brew update >/dev/null 2>&1 || true
-    if brew info --cask "${TAP_REPO%%/*}/tap/term-mesh" 2>/dev/null | head -1 | grep -q "$VERSION"; then
+    if brew info --cask "${TAP_OWNER}/tap/${TOKEN}" 2>/dev/null | head -1 | grep -q "$VERSION"; then
       break
     fi
     sleep 5
@@ -245,7 +329,7 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   fi
 
   # 2. The cask the tap serves is the one holding that file's hash.
-  TAP_SHA=$(brew info --cask --json=v2 "${TAP_REPO%%/*}/tap/term-mesh" 2>/dev/null \
+  TAP_SHA=$(brew info --cask --json=v2 "${TAP_OWNER}/tap/${TOKEN}" 2>/dev/null \
     | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["casks"][0].get("sha256",""))' \
     2>/dev/null || echo "")
   if [[ -n "$TAP_SHA" && "$TAP_SHA" != "$SHA256" ]]; then
@@ -258,7 +342,7 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   #    anything is staged, so a missing release asset, an unreachable URL, or a
   #    sha256 that does not match the uploaded file all fail right here —
   #    without staging a bundle or writing a receipt.
-  if ! brew fetch --cask "${TAP_REPO%%/*}/tap/term-mesh" >/dev/null; then
+  if ! brew fetch --cask "${TAP_OWNER}/tap/${TOKEN}" >/dev/null; then
     echo "ERROR: smoke test failed — brew could not fetch the published cask" >&2
     echo "       The release asset is missing, unreachable, or its sha256 does" >&2
     echo "       not match the file GitHub is serving." >&2
@@ -277,8 +361,10 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
       echo "==> SMOKE_TEST=full: quitting running term-mesh (pid $(echo "$RUNNING_PIDS" | tr '\n' ' '))"
     fi
     echo "==> SMOKE_TEST=full: installing over /Applications/term-mesh.app"
-    brew uninstall --cask --force term-mesh >/dev/null 2>&1 || true
-    if ! brew install --cask "${TAP_REPO%%/*}/tap/term-mesh"; then
+    # conflicts_with refuses the install while the other channel's cask is there.
+    brew uninstall --cask --force "$STABLE_TOKEN" >/dev/null 2>&1 || true
+    brew uninstall --cask --force "$PREVIEW_TOKEN" >/dev/null 2>&1 || true
+    if ! brew install --cask "${TAP_OWNER}/tap/${TOKEN}"; then
       echo "ERROR: smoke test brew install failed" >&2
       exit 2
     fi

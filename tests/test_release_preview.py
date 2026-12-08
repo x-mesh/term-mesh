@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Preview channel release: version numbering, receipts, and distribution scripts.
+
+The preview path shares receipts and scripts with the stable release, so these
+tests also pin what stable must keep doing: strict X.Y.Z versions, a stable
+cask that only moves preview forward, and Linux assets only for stable tags.
+"""
+
+import base64
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+SPEC = importlib.util.spec_from_file_location("term_mesh_release_preview", ROOT / "scripts/release_preview.py")
+preview = importlib.util.module_from_spec(SPEC)
+assert SPEC and SPEC.loader
+SPEC.loader.exec_module(preview)
+release = preview.R
+
+
+def git(*args, cwd):
+    subprocess.run(("git", *args), cwd=cwd, check=True, capture_output=True, text=True)
+
+
+class PreviewVersionTests(unittest.TestCase):
+    def test_next_number_counts_tags_and_planned_receipts_of_the_same_base(self):
+        tags = [
+            "refs/tags/v0.315.0-preview.1",
+            "refs/tags/v0.315.0-preview.3",
+            "refs/tags/v0.316.0-preview.9",
+        ]
+        self.assertEqual(preview.next_preview_number("0.315.0", tags, ["0.315.0-preview.4"]), 5)
+        self.assertEqual(preview.next_preview_number("0.317.0", tags, []), 1)
+
+    def test_base_must_be_newer_than_the_latest_stable_tag(self):
+        preview.require_unreleased_base("0.315.0", "v0.314.0")
+        for base in ("0.314.0", "0.313.9"):
+            with self.assertRaises(release.ReleaseError):
+                preview.require_unreleased_base(base, "v0.314.0")
+
+    def test_stable_commands_still_reject_preview_versions(self):
+        self.assertEqual(preview.preview_version("v0.315.0-preview.2"), "0.315.0-preview.2")
+        with self.assertRaises(release.ReleaseError):
+            preview.preview_version("0.315.0")
+        with self.assertRaises(release.ReleaseError):
+            release.normalize_version("0.315.0-preview.2")
+
+    def test_latest_stable_tag_skips_preview_tags(self):
+        with unittest.mock.patch.object(release, "git", return_value="v0.314.0") as fake:
+            self.assertEqual(release.latest_stable_tag(), "v0.314.0")
+        args = fake.call_args.args
+        self.assertIn("--exclude", args)
+        self.assertEqual(args[args.index("--exclude") + 1], "v*-preview*")
+
+
+class PreviewReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        patcher = unittest.mock.patch.dict(os.environ, {"TERMMESH_RELEASE_STATE_DIR": self.dir.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.dir.cleanup)
+
+    def state(self):
+        return {
+            "schema": 1,
+            "channel": "preview",
+            "step_order": preview.PREVIEW_STEP_ORDER,
+            "version": "0.315.0-preview.1",
+            "steps": {name: {"status": "pending"} for name in preview.PREVIEW_STEP_ORDER},
+        }
+
+    def test_a_preview_receipt_keeps_its_own_steps(self):
+        release.save_state(self.state())
+        loaded = preview.load("0.315.0-preview.1")
+        self.assertEqual(list(loaded["steps"]), preview.PREVIEW_STEP_ORDER)
+        self.assertNotIn("develop_to_main", loaded["steps"])
+
+    def test_a_failure_lands_on_the_running_preview_step(self):
+        state = self.state()
+        release.save_state(state)
+        release.begin(state, "dmg")
+        release.record_failure("0.315.0-preview.1", "boom")
+        self.assertEqual(preview.load("0.315.0-preview.1")["steps"]["dmg"]["status"], "failed")
+
+    def test_reset_drops_only_a_receipt_that_has_not_started(self):
+        release.save_state({**self.state(), "base_version": "0.315.0"})
+        args = unittest.mock.Mock(base="0.315.0", reset=True)
+        with unittest.mock.patch.object(release, "fetch"), \
+             unittest.mock.patch.object(release, "remote_sha", return_value="d" * 40), \
+             unittest.mock.patch.object(release, "latest_stable_tag", return_value="v0.314.0"), \
+             unittest.mock.patch.object(release, "git", return_value="deadbeef"), \
+             unittest.mock.patch.object(preview, "remote_preview_tags", return_value=[]):
+            replanned = preview.plan(args)
+            self.assertEqual(replanned["candidate_develop_sha"], "d" * 40)
+            self.assertEqual(replanned["version"], "0.315.0-preview.1")
+            release.begin(replanned, "preview_commit")
+            with self.assertRaises(release.ReleaseError):
+                preview.plan(args)
+            args.reset = False
+            self.assertEqual(preview.plan(args)["version"], "0.315.0-preview.1")
+
+    def test_a_stable_receipt_is_not_loaded_as_a_preview(self):
+        state = {**self.state(), "channel": None}
+        release.save_state(state)
+        with self.assertRaises(release.ReleaseError):
+            preview.load("0.315.0-preview.1")
+
+
+class BumpVersionTests(unittest.TestCase):
+    def run_bump(self, version):
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        shutil.copytree(ROOT / "scripts", work / "scripts")
+        for name in preview.VERSION_FILES:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, work / name)
+        proc = subprocess.run(
+            ("bash", "scripts/bump-version.sh", version),
+            cwd=work, capture_output=True, text=True,
+        )
+        return proc, work
+
+    def test_a_preview_version_reaches_xcode_and_both_cargo_packages(self):
+        proc, work = self.run_bump("9.9.0-preview.1")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        pbx = (work / "GhosttyTabs.xcodeproj/project.pbxproj").read_text()
+        self.assertGreaterEqual(pbx.count("MARKETING_VERSION = 9.9.0-preview.1;"), 4)
+        for name in ("daemon/term-meshd/Cargo.toml", "daemon/term-mesh-cli/Cargo.toml"):
+            self.assertIn('version = "9.9.0-preview.1"', (work / name).read_text())
+        self.assertEqual((work / "daemon/Cargo.lock").read_text().count('version = "9.9.0-preview.1"'), 2)
+
+    def test_other_suffixes_are_refused(self):
+        proc, _ = self.run_bump("9.9.0-beta.1")
+        self.assertNotEqual(proc.returncode, 0)
+
+
+class HomebrewCaskTests(unittest.TestCase):
+    """Runs the real cask script against a local bare tap with pushes disabled."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        seed = self.root / "seed"
+        (seed / "Casks").mkdir(parents=True)
+        (seed / "Casks/term-mesh.rb").write_text('cask "term-mesh" do\n  version "0.314.0"\nend\n')
+        git("init", "-q", "-b", "main", cwd=seed)
+        git("add", "-A", cwd=seed)
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "seed", cwd=seed)
+        git("clone", "-q", "--bare", str(seed), str(self.root / "tap.git"), cwd=self.root)
+        self.tap = self.root / "tap"
+        git("clone", "-q", str(self.root / "tap.git"), str(self.tap), cwd=self.root)
+        self.dmg = self.root / "fake.dmg"
+        self.dmg.write_text("fake dmg")
+
+    def cask(self, version, channel):
+        env = {**os.environ, "TAP_DIR": str(self.tap), "DRY_RUN": "1", "SMOKE_TEST": "0",
+               "CASK_CHANNEL": channel}
+        proc = subprocess.run(
+            ("bash", "scripts/update-homebrew-cask.sh", version, str(self.dmg)),
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        if proc.returncode == 0:
+            # DRY_RUN commits without pushing; publish so the next run's reset keeps it.
+            git("push", "-q", "origin", "main", cwd=self.tap)
+        return proc
+
+    def version_of(self, token):
+        body = (self.tap / f"Casks/{token}.rb").read_text()
+        return body.split('version "', 1)[1].split('"', 1)[0]
+
+    def test_each_cask_conflicts_with_the_other_channel(self):
+        self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
+        self.assertEqual(self.cask("0.316.0-preview.1", "preview").returncode, 0)
+        stable = (self.tap / "Casks/term-mesh.rb").read_text()
+        preview_cask = (self.tap / "Casks/term-mesh@preview.rb").read_text()
+        self.assertIn('conflicts_with cask: "x-mesh/tap/term-mesh@preview"', stable)
+        self.assertIn('cask "term-mesh@preview" do', preview_cask)
+        self.assertIn('conflicts_with cask: "x-mesh/tap/term-mesh"\n', preview_cask)
+        self.assertIn("strategy :github_latest", stable)
+        self.assertNotIn("livecheck", preview_cask)
+
+    def test_stable_moves_an_older_preview_and_leaves_a_newer_one(self):
+        self.cask("0.316.0-preview.1", "preview")
+        self.assertEqual(self.cask("0.315.1", "stable").returncode, 0)
+        self.assertEqual(self.version_of("term-mesh@preview"), "0.316.0-preview.1")
+        self.assertEqual(self.cask("0.316.0", "stable").returncode, 0)
+        self.assertEqual(self.version_of("term-mesh@preview"), "0.316.0")
+        self.assertEqual(self.version_of("term-mesh"), "0.316.0")
+
+    def test_stable_does_not_create_a_preview_cask(self):
+        self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
+        self.assertFalse((self.tap / "Casks/term-mesh@preview.rb").exists())
+
+    def test_a_version_from_the_other_channel_is_refused(self):
+        self.assertNotEqual(self.cask("0.316.0", "preview").returncode, 0)
+        self.assertNotEqual(self.cask("0.316.0-preview.1", "stable").returncode, 0)
+
+
+class LinuxWorkflowTests(unittest.TestCase):
+    def test_preview_tags_do_not_build_linux_assets(self):
+        body = (ROOT / ".github/workflows/release-linux.yml").read_text()
+        tags = body.split("tags:", 1)[1].split("workflow_dispatch", 1)[0]
+        self.assertIn('- "v*"', tags)
+        self.assertIn('- "!v*-preview*"', tags)
+
+
+if __name__ == "__main__":
+    unittest.main()
