@@ -546,6 +546,7 @@ class TabManager {
                 return try? encoder.encode(snapshot)
             }()
             let paneDirs = Self.collectPaneDirectories(in: workspace)
+            let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
             return SavedWorkspaceState(
                 id: workspace.id,
                 title: workspace.title,
@@ -554,6 +555,7 @@ class TabManager {
                 isPinned: workspace.isPinned,
                 customColor: workspace.customColor,
                 paneDirectories: paneDirs.isEmpty ? nil : paneDirs,
+                daemonPanes: daemonPanes.isEmpty ? nil : daemonPanes,
                 splitTree: treeData,
                 focusedPaneId: workspace.bonsplitController.focusedPaneId?.id.uuidString
             )
@@ -730,6 +732,9 @@ class TabManager {
                     fallbackDirectory: fallbackDir,
                     paneDirectories: paneDirs
                 )
+                if let daemonPanes = saved.daemonPanes, !daemonPanes.isEmpty {
+                    DaemonOwnedPanes.restore(savedTree: tree, specs: daemonPanes, in: workspace)
+                }
             }
         }
 
@@ -2145,6 +2150,15 @@ class TabManager {
               let tab = tabs.first(where: { $0.id == selectedTabId }),
               let focusedPanelId = tab.focusedPanelId else { return }
         sentryBreadcrumb("split.create", data: ["direction": String(describing: direction)])
+        if DaemonOwnedPaneSettings.isEnabled {
+            DaemonOwnedPanes.openSplit(
+                in: tab,
+                from: focusedPanelId,
+                orientation: direction.orientation,
+                insertFirst: direction.insertFirst
+            )
+            return
+        }
         _ = newSplit(tabId: selectedTabId, surfaceId: focusedPanelId, direction: direction)
     }
 

@@ -37,6 +37,11 @@ final class TerminalPanel: Panel, ObservableObject {
     var remotePaneLifetime: RemotePaneLifetime = .temporary
     var remotePaneBindingRole: PaneBindingRole = .owned
 
+    /// Set when the shell in this pane is one the user opened and this
+    /// machine's daemon owns. Closing the pane then ends the shell, where a
+    /// remote pane's close only stops watching it.
+    var daemonOwnedSurfaceSpec: PeerRunnerSurfaceSpec?
+
     /// Host identity for visual signals (titlebar tint, pane strip,
     /// tab chip). nil = local pane.
     var remoteHostKey: PeerPaneHostKey? { peerPaneSession?.lease.key }
@@ -204,6 +209,9 @@ final class TerminalPanel: Panel, ObservableObject {
         // again a few seconds later.
         if let session = peerPaneSession {
             SessionHostPanes.noteClosedByUser(surfaceID: session.originSurface.surfaceID)
+            if daemonOwnedSurfaceSpec != nil {
+                DaemonOwnedPanes.paneClosed(surfaceID: session.originSurface.surfaceID)
+            }
         }
         peerPaneSession?.teardown()
         // Terminate agent session if bound (kills agent process + unbinds panel)

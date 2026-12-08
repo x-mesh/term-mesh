@@ -661,7 +661,11 @@ enum SessionHostPanes {
         var reopenable = Set<Data>()
         for workspace in tabManagers.flatMap(\.tabs) {
             let dead = workspace.panels.compactMap { panelID, panel -> (UUID, Data)? in
+                // A pane the user opened is not this poller's to reopen, so it
+                // is not this pass's to close either: its disconnect banner
+                // is the only way back to a shell that is still running.
                 guard let terminal = panel as? TerminalPanel,
+                      terminal.daemonOwnedSurfaceSpec == nil,
                       let session = terminal.peerPaneSession,
                       session.isTorndown,
                       Workspace.isLocalSessionHost(session.originSpec)

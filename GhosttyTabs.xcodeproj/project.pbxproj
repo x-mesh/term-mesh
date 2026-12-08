@@ -194,6 +194,7 @@
 		A5001540 /* PortScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001541 /* PortScanner.swift */; };
 		A5001700 /* TermMeshDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001701 /* TermMeshDaemon.swift */; };
 		SHPS00000000000000003 /* SessionHostPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = SHPS00000000000000006 /* SessionHostPanes.swift */; };
+		DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPN00000000000000006 /* DaemonOwnedPanes.swift */; };
 		F46F7DFF875543329CD15B08 /* AgentRolePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE801F330BAD4EB88D9D875E /* AgentRolePreset.swift */; };
 		WL00000001000000010000001 /* WorktreeLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = WL00000002000000020000002 /* WorktreeLog.swift */; };
 		LT2608240000000000000001 /* LeaderTurnLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = LT2608240000000000000002 /* LeaderTurnLog.swift */; };
@@ -671,6 +672,7 @@
 		A5001541 /* PortScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScanner.swift; sourceTree = "<group>"; };
 		A5001701 /* TermMeshDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshDaemon.swift; sourceTree = "<group>"; };
 		SHPS00000000000000006 /* SessionHostPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionHostPanes.swift; sourceTree = "<group>"; };
+		DOPN00000000000000006 /* DaemonOwnedPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanes.swift; sourceTree = "<group>"; };
 		DE801F330BAD4EB88D9D875E /* AgentRolePreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRolePreset.swift; sourceTree = "<group>"; };
 		WL00000002000000020000002 /* WorktreeLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeLog.swift; sourceTree = "<group>"; };
 		LT2608240000000000000002 /* LeaderTurnLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeaderTurnLog.swift; sourceTree = "<group>"; };
@@ -1200,6 +1202,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001541 /* PortScanner.swift */,
 				A5001701 /* TermMeshDaemon.swift */,
 				SHPS00000000000000006 /* SessionHostPanes.swift */,
+				DOPN00000000000000006 /* DaemonOwnedPanes.swift */,
 				A5001711 /* TeamOrchestrator.swift */,
 				LPRP0001 /* LeaderParallelPolicy.swift */,
 				A5001721 /* TeamDataStore.swift */,
@@ -1794,6 +1797,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001540 /* PortScanner.swift in Sources */,
 				A5001700 /* TermMeshDaemon.swift in Sources */,
 				SHPS00000000000000003 /* SessionHostPanes.swift in Sources */,
+				DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */,
 				A5001710 /* TeamOrchestrator.swift in Sources */,
 				LPRP0002 /* LeaderParallelPolicy.swift in Sources */,
 				A5001720 /* TeamDataStore.swift in Sources */,

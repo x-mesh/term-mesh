@@ -3743,6 +3743,7 @@ final class Workspace: Identifiable {
     func openRemotePane(
         session: PeerPaneSession,
         orientation: SplitOrientation = .horizontal,
+        insertFirst: Bool = false,
         focus: Bool = true,
         from explicitSourcePanelId: UUID? = nil,
         lifetime: RemotePaneLifetime = .temporary,
@@ -3765,6 +3766,7 @@ final class Workspace: Identifiable {
               let panel = newTerminalSplit(
                   from: sourcePanelId,
                   orientation: orientation,
+                  insertFirst: insertFirst,
                   focus: focus,
                   command: session.relayLaunchCommand,
                   environment: session.relayEnvironment
