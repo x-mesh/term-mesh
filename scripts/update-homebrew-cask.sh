@@ -303,11 +303,18 @@ if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   # is untrusted again on exit. SMOKE_TEST=full installs the cask, which
   # trusts it anyway, so that trust stays.
   CASK_REF="${TAP_OWNER}/tap/${TOKEN}"
-  if brew trust --help >/dev/null 2>&1 \
-    && ! brew trust --json v1 | /usr/bin/python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin)["casks"] else 1)' "$CASK_REF"; then
-    brew trust --cask "$CASK_REF" >/dev/null
-    if [[ "${SMOKE_TEST:-1}" != "full" ]]; then
-      trap 'rm -f "${TMP_DMG:-}"; brew untrust --cask "$CASK_REF" >/dev/null || echo "WARNING: could not untrust $CASK_REF" >&2' EXIT
+  if brew trust --help >/dev/null 2>&1; then
+    # A failed lookup must stop the script: read as "not trusted", it would
+    # untrust a cask the user had trusted before.
+    CASK_TRUSTED=$(brew trust --json v1 | /usr/bin/python3 -c 'import json,sys; print("yes" if sys.argv[1] in json.load(sys.stdin)["casks"] else "no")' "$CASK_REF")
+    if [[ "$CASK_TRUSTED" == "no" ]]; then
+      brew trust --cask "$CASK_REF" >/dev/null
+      if [[ "${SMOKE_TEST:-1}" != "full" ]]; then
+        trap 'rm -f "${TMP_DMG:-}"; brew untrust --cask "$CASK_REF" >/dev/null || echo "WARNING: could not untrust $CASK_REF" >&2' EXIT
+      fi
+    elif [[ "$CASK_TRUSTED" != "yes" ]]; then
+      echo "ERROR: could not read Homebrew's trust list" >&2
+      exit 1
     fi
   fi
   # The cask was pushed seconds ago; `brew update` can still serve the previous
