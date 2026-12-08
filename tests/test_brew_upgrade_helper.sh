@@ -42,7 +42,11 @@ fail() {
   exit 1
 }
 
-# 1. Two helpers started together run one upgrade between them.
+# 1. Two helpers started together run one upgrade between them, even when
+# they come from an app an earlier helper relaunched: that app inherited the
+# lock variables of a run whose marker is gone.
+export TERMMESH_BREW_HELPER_LOCKED=1
+export TERMMESH_BREW_HELPER_MARKER="$WORK/deleted-marker"
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" &
 FIRST=$!
 sleep 0.5
@@ -86,4 +90,65 @@ UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
 grep -q "upgrade skipped; relaunching the installed build at $APP" "$LOG" \
   || fail "helper without a lock did not go on to the relaunch step"
 
-echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, and relaunches only a complete bundle"
+# 5. A channel switch removes the installed cask before installing the other
+# one, since conflicts_with refuses the install while both are present.
+rm -rf "$HOME/Library/Caches"
+mkdir -p "$HOME/Library/Caches"
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh || fail "channel switch exited non-zero"
+grep -v '^update$' "$CALLS" >"$WORK/switch-calls"
+printf 'uninstall --cask term-mesh\ninstall --cask x-mesh/tap/term-mesh@preview\n' >"$WORK/expected"
+diff -u "$WORK/expected" "$WORK/switch-calls" || fail "channel switch ran the wrong brew commands"
+
+# 6. A failed install puts the previous channel back.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$*" == "install --cask x-mesh/tap/term-mesh@preview" ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed switch exited zero"
+grep -qx 'install --cask x-mesh/tap/term-mesh' "$CALLS" || fail "failed switch did not reinstall the previous cask"
+
+# 8. A failed uninstall leaves the installed channel alone: nothing is installed.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$1" == uninstall ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed uninstall exited zero"
+grep -q '^install' "$CALLS" && fail "failed uninstall still ran brew install"
+
+# 9. When the rollback install fails too, the helper still fails and logs how
+# to reinstall the previous cask by hand.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$1" == install ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed rollback exited zero"
+grep -qx 'install --cask x-mesh/tap/term-mesh' "$CALLS" || fail "failed switch did not try the rollback"
+grep -q "reinstall of x-mesh/tap/term-mesh failed; reinstall with: .* install --cask x-mesh/tap/term-mesh" "$LOG" \
+  || fail "failed rollback did not log the manual reinstall command"
+
+# 7. Only the two term-mesh casks are accepted as switch targets.
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" evil/tap/thing x-mesh/tap/term-mesh \
+  && fail "foreign switch target was accepted"
+[[ ! -s "$CALLS" ]] || fail "foreign switch target reached brew"
+
+echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, relaunches only a complete bundle, and switches channels with a rollback"

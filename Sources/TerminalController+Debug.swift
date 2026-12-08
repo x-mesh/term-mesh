@@ -3151,7 +3151,7 @@ extension TerminalController {
 
     func v2DebugScreenshot(params: [String: Any]) -> V2CallResult {
         let label = v2String(params, "label") ?? ""
-        let resp = captureScreenshot(label)
+        let resp = captureScreenshot(label, windowIdentifier: v2String(params, "window_identifier"))
         guard resp.hasPrefix("OK ") else {
             return .err(code: "internal_error", message: resp, data: nil)
         }

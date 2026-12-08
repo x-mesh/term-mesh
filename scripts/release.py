@@ -71,12 +71,14 @@ def run(
     cwd: Path = ROOT,
     input_text: str | None = None,
     check: bool = True,
+    env: dict[str, str] | None = None,
 ) -> str:
     if args and args[0] not in {"git", "grep", "shasum"}:
         print(f"[release] run: {' '.join(args)}", file=sys.stderr, flush=True)
     try:
         proc = subprocess.run(
-            args, cwd=cwd, input=input_text, text=True, capture_output=True, check=False
+            args, cwd=cwd, input=input_text, text=True, capture_output=True, check=False,
+            env={**os.environ, **env} if env else None,
         )
     except FileNotFoundError:
         raise ReleaseError(f"{args[0]} was not found on PATH") from None
@@ -139,6 +141,19 @@ def normalize_version(value: str) -> str:
     return value
 
 
+# A receipt's version: a stable X.Y.Z, or a preview X.Y.Z-preview.N written by
+# scripts/release_preview.py. Commands that release stable still go through
+# normalize_version, so a preview version never reaches the stable steps.
+RECEIPT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[0-9]+)?")
+
+
+def receipt_version(value: str) -> str:
+    value = value.removeprefix("v")
+    if not RECEIPT_VERSION.fullmatch(value):
+        raise ReleaseError(f"invalid release version: {value}")
+    return value
+
+
 def current_version(ref: str = "origin/develop") -> str:
     body = git("show", f"{ref}:GhosttyTabs.xcodeproj/project.pbxproj")
     match = re.search(r"MARKETING_VERSION = ([0-9]+\.[0-9]+\.[0-9]+);", body)
@@ -167,7 +182,7 @@ def state_dir() -> Path:
 
 
 def state_path(version: str) -> Path:
-    return state_dir() / f"v{normalize_version(version)}.json"
+    return state_dir() / f"v{receipt_version(version)}.json"
 
 
 def load_state(version: str) -> dict[str, Any]:
@@ -175,7 +190,7 @@ def load_state(version: str) -> dict[str, Any]:
     if not path.exists():
         raise ReleaseError(f"no release state for v{version}; run plan first")
     state = json.loads(path.read_text())
-    for name in STEP_ORDER:
+    for name in state.get("step_order", STEP_ORDER):
         state["steps"].setdefault(name, {"status": "pending"})
     return state
 
@@ -190,7 +205,7 @@ def save_state(state: dict[str, Any]) -> None:
 
 @contextmanager
 def release_lock(version: str):
-    lock_name = "plan" if version == "auto" else f"v{normalize_version(version)}"
+    lock_name = "plan" if version == "auto" else f"v{receipt_version(version)}"
     path = state_dir() / f"{lock_name}.lock"
     with path.open("w") as handle:
         try:
@@ -228,7 +243,7 @@ def record_failure(version: str, error: str) -> None:
         state = load_state(version)
     except (ReleaseError, OSError, json.JSONDecodeError):
         return
-    for step in STEP_ORDER:
+    for step in state.get("step_order", STEP_ORDER):
         if state["steps"][step]["status"] == "running":
             state["steps"][step] = {
                 **state["steps"][step],
@@ -588,7 +603,7 @@ def valid_release_product(product: Path, dsym: Path, version: str, commit: str) 
     )
 
 
-def homebrew_cask_reading() -> tuple[tuple[str, str] | None, str | None]:
+def homebrew_cask_reading(token: str = "term-mesh") -> tuple[tuple[str, str] | None, str | None]:
     """The cask's `(version, sha256)`, and why it could not be read.
 
     Kept apart from `homebrew_cask` because `observe` has to tell "the cask
@@ -597,7 +612,7 @@ def homebrew_cask_reading() -> tuple[tuple[str, str] | None, str | None]:
     by answering None for both.
     """
     content, error = gh_text_optional(
-        "api", "repos/x-mesh/homebrew-tap/contents/Casks/term-mesh.rb?ref=main", "--jq", ".content",
+        "api", f"repos/x-mesh/homebrew-tap/contents/Casks/{token}.rb?ref=main", "--jq", ".content",
         repo="x-mesh/homebrew-tap",
     )
     if error:
@@ -703,6 +718,12 @@ def candidate_changed_paths(state: dict[str, Any]) -> list[str]:
     return [line for line in output.splitlines() if line]
 
 
+def latest_stable_tag() -> str:
+    # Preview tags sit on commits outside main today; the exclusion keeps a
+    # preview from becoming the changelog base if one ever lands there.
+    return git("describe", "--tags", "--abbrev=0", "--exclude", "v*-preview*", "origin/main")
+
+
 def plan(args: argparse.Namespace) -> dict[str, Any]:
     fetch()
     rate = gh_json("api", "rate_limit")
@@ -717,7 +738,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             return existing
         if any(existing["steps"][name]["status"] != "pending" for name in STEP_ORDER):
             raise ReleaseError("cannot reset a release after execution has started")
-    latest_tag = git("describe", "--tags", "--abbrev=0", "origin/main")
+    latest_tag = latest_stable_tag()
     if git("tag", "-l", f"v{version}"):
         raise ReleaseError(f"tag v{version} already exists")
     wip = git("log", "--format=%s", "origin/main..origin/develop", "--no-merges")

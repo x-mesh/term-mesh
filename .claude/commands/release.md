@@ -11,6 +11,7 @@ Accepted forms:
 - empty or `<version>`: plan a release; default is the next minor version
 - `status <version>`: show durable state
 - `resume <version>`: inspect state, then continue after the appropriate approval
+- `preview [<base>]`, `preview status <version>`, `preview resume <version>`: preview channel; see [Preview channel](#preview-channel)
 
 ## Workflow
 
@@ -145,3 +146,43 @@ publishes the DMG checksum, so a DMG with no local receipt is rebuilt from the
 pinned release commit and replaces the published asset.
 
 Never edit receipts manually. Use `plan <version> --reset` only before remote mutation when the pinned candidate must intentionally be replaced, and explain why first.
+
+## Preview channel
+
+A preview ships the current `origin/develop` to users of the `term-mesh@preview` cask. Run it through `scripts/release_preview.py`. It shares receipts, locks, and build checks with `scripts/release.py`.
+
+A preview has these properties:
+
+- The version is `X.Y.Z-preview.N`. `X.Y.Z` is the next stable version (default: the next minor). `N` counts up from the tags and receipts of that base.
+- The script adds one commit on top of the pinned develop SHA. The commit sets the Xcode and Cargo versions to the preview version. Only the tag points at it, so `develop` and `main` keep plain `X.Y.Z` versions. The tag is pushed after the DMG is built, because a public tag cannot be moved.
+- The GitHub Release is a prerelease with the DMG only. `release-linux.yml` skips `v*-preview*` tags, and `releases/latest` keeps pointing at stable.
+- Only `Casks/term-mesh@preview.rb` moves. `CHANGELOG.md`, `main`, and `develop` do not change.
+- A stable release also moves the preview cask to the stable version when preview is older. Preview users never sit below stable.
+
+Steps:
+
+1. Plan without remote mutation:
+
+   ```bash
+   python3 scripts/release_preview.py plan [<base>] --json
+   ```
+
+   If a preview of that base is unfinished, plan returns it instead of a new number. Add `--reset` to replace its pinned SHA. Reset refuses after a step has started.
+
+2. Write short user-facing notes for the prerelease body to a temporary file. Do not edit `CHANGELOG.md`. The stable release lists these changes later.
+
+3. Run the same daemon test suite and relay E2E as a stable release, on the pinned develop SHA. The relay E2E receipt is required when the change set since the latest stable tag touches the relay paths.
+
+4. Show the version, the pinned SHA, and the notes, and get approval. Then publish:
+
+   ```bash
+   python3 scripts/release_preview.py publish <version> --notes-file <temp-file> [--relay-e2e-receipt <receipt-path>] --yes --json
+   ```
+
+5. On failure, fix the blocker and rerun the same `publish` command. The receipt keeps the notes. `status`:
+
+   ```bash
+   python3 scripts/release_preview.py status <version> --json
+   ```
+
+Completion requires `state: complete`. The `verify` receipt must show a published prerelease and a `latest_stable` that is not the preview tag.
