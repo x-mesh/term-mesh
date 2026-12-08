@@ -65,6 +65,19 @@ enum UpdateChannel: String, CaseIterable {
         }
     }
 
+    static let tap = "x-mesh/tap"
+
+    /// The tap-qualified name, for brew commands that must not resolve a bare
+    /// token against another tap.
+    var fullCaskName: String { "\(Self.tap)/\(caskToken)" }
+
+    var displayName: String {
+        switch self {
+        case .stable: return "Stable"
+        case .preview: return "Preview"
+        }
+    }
+
     /// The channel the Caskroom says is installed, or nil when neither cask is.
     /// Both present means someone bypassed `conflicts_with`; stable wins
     /// because it is the cask every install had before the preview channel.
@@ -72,5 +85,35 @@ enum UpdateChannel: String, CaseIterable {
         if isCaskInstalled(UpdateChannel.stable.caskToken) { return .stable }
         if isCaskInstalled(UpdateChannel.preview.caskToken) { return .preview }
         return nil
+    }
+}
+
+/// What the updater does when the user's chosen channel is not the installed one.
+///
+/// Moving to preview happens at once: a stable release also moves the preview
+/// cask, so preview is never behind stable. Moving back to stable waits until a
+/// stable release reaches the installed preview version, so the app never
+/// installs an older build over data a newer one already wrote.
+enum ChannelSwitchPlan: Equatable {
+    case none
+    case switchNow(to: UpdateChannel)
+    /// Preview updates pause until stable reaches `installed`.
+    case waitForStable(installed: String)
+    case switchToStable(version: String)
+
+    static func make(
+        installed: UpdateChannel,
+        target: UpdateChannel,
+        installedVersion: String,
+        stableVersion: String?
+    ) -> ChannelSwitchPlan {
+        guard installed != target else { return .none }
+        guard target == .stable else { return .switchNow(to: target) }
+        guard let stableVersion,
+              let stable = ReleaseVersion(stableVersion),
+              let current = ReleaseVersion(installedVersion),
+              stable >= current
+        else { return .waitForStable(installed: installedVersion) }
+        return .switchToStable(version: stableVersion)
     }
 }

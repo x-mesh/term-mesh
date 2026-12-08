@@ -39,6 +39,37 @@ final class UpdateChannelTests: XCTestCase {
         XCTAssertNil(UpdateChannel.installed { _ in false })
     }
 
+    func testMovingToPreviewSwitchesAtOnce() {
+        XCTAssertEqual(
+            ChannelSwitchPlan.make(installed: .stable, target: .preview,
+                                   installedVersion: "0.315.0", stableVersion: nil),
+            .switchNow(to: .preview)
+        )
+        XCTAssertEqual(
+            ChannelSwitchPlan.make(installed: .preview, target: .preview,
+                                   installedVersion: "0.316.0-preview.1", stableVersion: "0.315.0"),
+            .none
+        )
+    }
+
+    /// Moving back to stable never installs a build older than the running preview.
+    func testMovingToStableWaitsUntilStableCatchesUp() {
+        let plan = { (stable: String?) in
+            ChannelSwitchPlan.make(installed: .preview, target: .stable,
+                                   installedVersion: "0.316.0-preview.2", stableVersion: stable)
+        }
+        XCTAssertEqual(plan("0.315.0"), .waitForStable(installed: "0.316.0-preview.2"))
+        XCTAssertEqual(plan(nil), .waitForStable(installed: "0.316.0-preview.2"))
+        XCTAssertEqual(plan("not-a-version"), .waitForStable(installed: "0.316.0-preview.2"))
+        XCTAssertEqual(plan("0.316.0"), .switchToStable(version: "0.316.0"))
+        XCTAssertEqual(plan("0.317.0"), .switchToStable(version: "0.317.0"))
+    }
+
+    func testFullCaskNamesAreTapQualified() {
+        XCTAssertEqual(UpdateChannel.stable.fullCaskName, "x-mesh/tap/term-mesh")
+        XCTAssertEqual(UpdateChannel.preview.fullCaskName, "x-mesh/tap/term-mesh@preview")
+    }
+
     /// A stable release after a preview of the same base must count as newer,
     /// or the bundled commands are not reinstalled when a preview user moves
     /// to stable.

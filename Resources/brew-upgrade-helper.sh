@@ -7,6 +7,13 @@
 # side does NOT wait for this script — it must finish on its own.
 #
 # Usage: brew-upgrade-helper.sh <brew_path> <cask_token> <app_path> <caller_pid>
+#            [<switch_to_cask> <switch_from_cask>]
+#
+# With the two optional arguments it switches update channels instead of
+# upgrading: the stable and preview casks install the same bundle and declare
+# conflicts_with on each other, so the installed one has to go before the other
+# can install. Both are full tap names (x-mesh/tap/term-mesh[@preview]); a failed
+# install reinstalls <switch_from_cask> so the user is not left without an app.
 #
 # All output is appended to ~/Library/Logs/term-mesh-brew-upgrade.log.
 # The log path is also echoed at startup so callers can find it.
@@ -24,8 +31,8 @@ mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log() { printf '[%s] %s\n' "$(ts)" "$*" >>"$LOG"; }
 
-if [[ $# -ne 4 ]]; then
-    echo "Usage: $0 <brew_path> <cask_token> <app_path> <caller_pid>" >&2
+if [[ $# -ne 4 && $# -ne 6 ]]; then
+    echo "Usage: $0 <brew_path> <cask_token> <app_path> <caller_pid> [<switch_to_cask> <switch_from_cask>]" >&2
     echo "Logs are written to: $LOG" >&2
     exit 64
 fi
@@ -34,6 +41,8 @@ BREW="$1"
 CASK="$2"
 APP="$3"
 CALLER_PID="$4"
+SWITCH_TO="${5:-}"
+SWITCH_FROM="${6:-}"
 
 # One helper at a time. Two `brew upgrade` runs of the same cask race on the
 # Caskroom: on 2026-12-02 a late run backed up the bundle an earlier run had
@@ -83,6 +92,14 @@ if [[ ! "$CALLER_PID" =~ ^[0-9]+$ ]]; then
     exit 64
 fi
 
+if [[ -n "$SWITCH_TO" ]]; then
+    CASK_NAME='^x-mesh/tap/term-mesh(@preview)?$'
+    if [[ ! "$SWITCH_TO" =~ $CASK_NAME || ! "$SWITCH_FROM" =~ $CASK_NAME || "$SWITCH_TO" == "$SWITCH_FROM" ]]; then
+        log "ERROR: invalid channel switch: from=$SWITCH_FROM to=$SWITCH_TO"
+        exit 64
+    fi
+fi
+
 if [[ ! -x "$BREW" ]]; then
     log "ERROR: brew binary not executable: $BREW"
     exit 1
@@ -120,18 +137,40 @@ else
     HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
         "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
 
-    log "running: $BREW upgrade --cask --force $CASK"
-    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-        "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
-    RC=$?
+    if [[ -n "$SWITCH_TO" ]]; then
+        log "switching channel: $BREW uninstall --cask $CASK, then install $SWITCH_TO"
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+            "$BREW" uninstall --cask "$CASK" >>"$LOG" 2>&1
+        RC=$?
+        if [[ $RC -ne 0 ]]; then
+            log "ERROR: uninstall of $CASK failed (exit=$RC); the installed channel is unchanged"
+        else
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+                "$BREW" install --cask "$SWITCH_TO" >>"$LOG" 2>&1
+            RC=$?
+            if [[ $RC -ne 0 ]]; then
+                log "ERROR: install of $SWITCH_TO failed (exit=$RC); reinstalling $SWITCH_FROM"
+                HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+                    "$BREW" install --cask "$SWITCH_FROM" >>"$LOG" 2>&1 \
+                    || log "ERROR: reinstall of $SWITCH_FROM failed; reinstall with: $BREW install --cask $SWITCH_FROM"
+            fi
+        fi
+    else
+        log "running: $BREW upgrade --cask --force $CASK"
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+            "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
+        RC=$?
+    fi
 fi
 
 if [[ -n "${SKIP_UPGRADE:-}" ]]; then
     log "upgrade skipped; relaunching the installed build at $APP"
 else
-    log "brew upgrade exit=$RC"
+    OPERATION="brew upgrade"
+    [[ -n "$SWITCH_TO" ]] && OPERATION="channel switch to $SWITCH_TO"
+    log "$OPERATION exit=$RC"
     if [[ $RC -ne 0 ]]; then
-        log "ERROR: brew upgrade failed; relaunching old build at $APP"
+        log "ERROR: $OPERATION failed; relaunching the installed build at $APP"
     fi
 fi
 

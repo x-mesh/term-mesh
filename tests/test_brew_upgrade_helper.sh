@@ -90,4 +90,38 @@ UPGRADES=$(grep -c '^upgrade$' "$CALLS" || true)
 grep -q "upgrade skipped; relaunching the installed build at $APP" "$LOG" \
   || fail "helper without a lock did not go on to the relaunch step"
 
-echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, and relaunches only a complete bundle"
+# 5. A channel switch removes the installed cask before installing the other
+# one, since conflicts_with refuses the install while both are present.
+rm -rf "$HOME/Library/Caches"
+mkdir -p "$HOME/Library/Caches"
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh || fail "channel switch exited non-zero"
+grep -v '^update$' "$CALLS" >"$WORK/switch-calls"
+printf 'uninstall --cask term-mesh\ninstall --cask x-mesh/tap/term-mesh@preview\n' >"$WORK/expected"
+diff -u "$WORK/expected" "$WORK/switch-calls" || fail "channel switch ran the wrong brew commands"
+
+# 6. A failed install puts the previous channel back.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$CALLS"
+if [[ "\$*" == "install --cask x-mesh/tap/term-mesh@preview" ]]; then exit 1; fi
+exit 0
+EOF
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" \
+  x-mesh/tap/term-mesh@preview x-mesh/tap/term-mesh && fail "failed switch exited zero"
+grep -qx 'install --cask x-mesh/tap/term-mesh' "$CALLS" || fail "failed switch did not reinstall the previous cask"
+
+# 7. Only the two term-mesh casks are accepted as switch targets.
+: >"$CALLS"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" evil/tap/thing x-mesh/tap/term-mesh \
+  && fail "foreign switch target was accepted"
+[[ ! -s "$CALLS" ]] || fail "foreign switch target reached brew"
+
+echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, relaunches only a complete bundle, and switches channels with a rollback"

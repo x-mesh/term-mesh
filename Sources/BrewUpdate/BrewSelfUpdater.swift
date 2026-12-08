@@ -38,6 +38,13 @@ final class BrewSelfUpdateViewModel: ObservableObject {
     @Published private(set) var caskToken: String = UpdateChannel.stable.caskToken
     /// The channel the installed cask belongs to; nil when no term-mesh cask is installed.
     @Published private(set) var channel: UpdateChannel?
+    /// The channel the user chose. Differs from `channel` only while a switch
+    /// back to stable waits for a stable release to catch up.
+    @Published private(set) var targetChannel: UpdateChannel?
+    /// The installed preview version a pending switch to stable is waiting for.
+    @Published private(set) var waitingForStable: String?
+    /// The stable version a pending switch is ready to install.
+    @Published private(set) var stableSwitchVersion: String?
 
     /// True for any state that reflects "an update has been detected" (outdated, downloading, ready).
     var hasPendingUpdate: Bool {
@@ -77,6 +84,11 @@ final class BrewSelfUpdateViewModel: ObservableObject {
         self.caskToken = caskToken
         self.channel = channel
     }
+    fileprivate func update(targetChannel: UpdateChannel?) { self.targetChannel = targetChannel }
+    fileprivate func update(waitingForStable: String?, stableSwitchVersion: String?) {
+        self.waitingForStable = waitingForStable
+        self.stableSwitchVersion = stableSwitchVersion
+    }
 }
 
 @MainActor
@@ -94,10 +106,13 @@ final class BrewSelfUpdater {
         static let enabled = "BrewSelfUpdateEnabled"
         static let outdatedInterval = "BrewSelfUpdateOutdatedInterval"
         static let refreshInterval = "BrewSelfUpdateRefreshInterval"
+        /// Raw `UpdateChannel` the user chose; absent means the installed one.
+        static let targetChannel = "BrewSelfUpdateTargetChannel"
     }
 
     let viewModel: BrewSelfUpdateViewModel
     private let caskToken: String
+    private let installedChannel: UpdateChannel?
     /// Optional bridge into the UpdateViewModel pill — when set, all brew states
     /// are mirrored into UpdateState so the pill UI surfaces them.
     private weak var bridgedPillModel: UpdateViewModel?
@@ -113,6 +128,9 @@ final class BrewSelfUpdater {
     /// second helper would run its own `brew upgrade` against the same
     /// Caskroom, and the two remove each other's install.
     private var helperSpawned = false
+    /// Set while the ready-to-install pill stands for a channel switch rather
+    /// than an upgrade of the installed cask.
+    private var pendingSwitch: UpdateChannel?
     private let pathMonitor = NWPathMonitor()
     private var isOnline = true
     /// Cached brew binary path captured once at init; reused on background tasks
@@ -122,14 +140,27 @@ final class BrewSelfUpdater {
     /// `caskToken` nil means: follow the cask the Caskroom says is installed.
     init(caskToken: String? = nil,
          viewModel: BrewSelfUpdateViewModel? = nil) {
-        let channel = UpdateChannel.installed { Self.caskroomPath(for: $0) != nil }
+        var channel = UpdateChannel.installed { Self.caskroomPath(for: $0) != nil }
+#if DEBUG
+        // Shows the channel UI of a brew install in a DerivedData build.
+        if let forced = ProcessInfo.processInfo.environment["TERMMESH_BREW_FORCE_CHANNEL"] {
+            channel = UpdateChannel(rawValue: forced)
+        }
+#endif
         let token = caskToken ?? (channel ?? .stable).caskToken
         self.caskToken = token
+        self.installedChannel = channel
         self.viewModel = viewModel ?? BrewSelfUpdateViewModel()
         let path = Self.locateBrewBinary()
         self.cachedBrewPath = path
         self.viewModel.update(brewBinaryPath: path)
         self.viewModel.update(caskToken: token, channel: channel)
+        // A finished switch leaves the stored choice equal to the installed
+        // channel; drop it so "absent" keeps meaning "follow the install".
+        if Self.storedTargetChannel == channel {
+            UserDefaults.standard.removeObject(forKey: Defaults.targetChannel)
+        }
+        self.viewModel.update(targetChannel: Self.storedTargetChannel ?? channel)
         if channel == .stable, Self.caskroomPath(for: UpdateChannel.preview.caskToken) != nil {
             UpdateLogStore.shared.append(
                 "brew self-update: both term-mesh casks are installed; following \(token)"
@@ -316,6 +347,104 @@ final class BrewSelfUpdater {
         }
     }
 
+    // MARK: - Channel
+
+    private static var storedTargetChannel: UpdateChannel? {
+        UserDefaults.standard.string(forKey: Defaults.targetChannel).flatMap(UpdateChannel.init(rawValue:))
+    }
+
+    private static var runningVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
+    }
+
+    /// True when a switch back to stable is chosen and the updater has stopped
+    /// offering preview builds until stable catches up.
+    private var awaitsStableSwitch: Bool {
+        installedChannel == .preview && Self.storedTargetChannel == .stable
+    }
+
+    /// Apply the channel picked in Settings.
+    func selectChannel(_ target: UpdateChannel) {
+        guard let installed = installedChannel else { return }
+        let plan = ChannelSwitchPlan.make(
+            installed: installed, target: target,
+            installedVersion: Self.runningVersion, stableVersion: nil
+        )
+        UpdateLogStore.shared.append("brew self-update: channel \(installed.rawValue) → \(target.rawValue) plan=\(plan)")
+        switch plan {
+        case .none:
+            UserDefaults.standard.removeObject(forKey: Defaults.targetChannel)
+            viewModel.update(targetChannel: installed)
+            viewModel.update(waitingForStable: nil, stableSwitchVersion: nil)
+            if case .readyToInstall = viewModel.state, pendingSwitch != nil {
+                pendingSwitch = nil
+                viewModel.update(state: .idle)
+            }
+            runOutdatedCheck()
+        case .switchNow(let channel):
+            confirmAndSwitch(to: channel)
+        case .waitForStable, .switchToStable:
+            UserDefaults.standard.set(target.rawValue, forKey: Defaults.targetChannel)
+            viewModel.update(targetChannel: target)
+            runOutdatedCheck()
+        }
+    }
+
+    private func confirmAndSwitch(to channel: UpdateChannel) {
+        guard let installed = installedChannel, isApplicationsInstall, cachedBrewPath != nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Switch term-mesh to the \(channel.displayName) channel?"
+        alert.informativeText = "term-mesh will quit, replace the \(installed.caskToken) cask with \(channel.caskToken) via Homebrew, and relaunch automatically."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Restart and Switch")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            UpdateLogStore.shared.append("brew self-update: user cancelled channel switch to \(channel.rawValue)")
+            return
+        }
+        spawnHelper(switchTo: channel, description: "switch \(installed.caskToken) → \(channel.caskToken)")
+    }
+
+    /// Instead of `brew outdated`: read the stable cask's version and offer the
+    /// switch once it reaches the installed preview.
+    private func runStableCatchUpCheck(brew: String) {
+        isRunningCheck = true
+        viewModel.update(state: .checking)
+        let installedVersion = Self.runningVersion
+        Task.detached(priority: .utility) { [weak self] in
+            let result = Self.runBrewCaskVersion(brew: brew, cask: UpdateChannel.stable.fullCaskName)
+            await self?.applyStableCatchUp(result, installedVersion: installedVersion)
+        }
+    }
+
+    private func applyStableCatchUp(_ result: Result<String, BrewRunError>, installedVersion: String) {
+        isRunningCheck = false
+        viewModel.recordCheck(at: Date())
+        switch result {
+        case .failure(let err):
+            viewModel.update(state: .error(message: err.message))
+            UpdateLogStore.shared.append("brew self-update: stable version check failed — \(err.message)")
+        case .success(let stable):
+            let plan = ChannelSwitchPlan.make(
+                installed: .preview, target: .stable,
+                installedVersion: installedVersion, stableVersion: stable
+            )
+            switch plan {
+            case .switchToStable(let version):
+                pendingSwitch = .stable
+                viewModel.update(waitingForStable: nil, stableSwitchVersion: version)
+                viewModel.update(state: .readyToInstall(installed: installedVersion, latest: version))
+                UpdateLogStore.shared.append("brew self-update: stable \(version) reached preview \(installedVersion) — switch ready")
+                prefetchReleaseNotes(for: version)
+            default:
+                pendingSwitch = nil
+                viewModel.update(waitingForStable: installedVersion, stableSwitchVersion: nil)
+                viewModel.update(state: .upToDate)
+                UpdateLogStore.shared.append("brew self-update: waiting for stable to reach \(installedVersion) (stable=\(stable))")
+            }
+        }
+    }
+
     /// True only when the running app bundle lives under `/Applications/` —
     /// prevents wrecking a DerivedData / DEV install with a `brew upgrade`.
     var isApplicationsInstall: Bool { Self.isApplicationsInstall }
@@ -355,16 +484,15 @@ final class BrewSelfUpdater {
             return false
         }
         guard case let .readyToInstall(installed, latest) = viewModel.state else { return false }
-        guard let helper = Self.bundledHelperPath() else {
-            UpdateLogStore.shared.append("brew self-update: helper script missing from bundle")
-            viewModel.update(state: .error(message: "Update helper not found in app bundle."))
-            return false
-        }
-        guard let brew = cachedBrewPath else { return false }
 
         let alert = NSAlert()
-        alert.messageText = "Update term-mesh from \(installed) to \(latest)?"
-        alert.informativeText = "term-mesh will quit, install the update via Homebrew, and relaunch automatically."
+        if let target = pendingSwitch {
+            alert.messageText = "Switch term-mesh to \(target.displayName) \(latest)?"
+            alert.informativeText = "term-mesh will quit, replace the \(caskToken) cask (\(installed)) with \(target.caskToken) via Homebrew, and relaunch automatically."
+        } else {
+            alert.messageText = "Update term-mesh from \(installed) to \(latest)?"
+            alert.informativeText = "term-mesh will quit, install the update via Homebrew, and relaunch automatically."
+        }
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Restart and Update")
         alert.addButton(withTitle: "Later")
@@ -385,22 +513,38 @@ final class BrewSelfUpdater {
             UpdateLogStore.shared.append("brew self-update: user cancelled restart-and-update")
             return false
         }
+        return spawnHelper(switchTo: pendingSwitch, description: "\(installed) → \(latest)")
+    }
 
+    /// Spawn the detached helper and quit. `switchTo` nil upgrades the
+    /// installed cask; otherwise the helper replaces it with that channel's cask.
+    @discardableResult
+    private func spawnHelper(switchTo target: UpdateChannel?, description: String) -> Bool {
+        guard let helper = Self.bundledHelperPath() else {
+            UpdateLogStore.shared.append("brew self-update: helper script missing from bundle")
+            viewModel.update(state: .error(message: "Update helper not found in app bundle."))
+            return false
+        }
+        guard let brew = cachedBrewPath else { return false }
         let appPath = Bundle.main.bundlePath
         let callerPid = String(ProcessInfo.processInfo.processIdentifier)
+        var arguments = [helper, brew, caskToken, appPath, callerPid]
+        if let target, let installed = installedChannel {
+            arguments += [target.fullCaskName, installed.fullCaskName]
+        }
 
 #if DEBUG
         if ProcessInfo.processInfo.environment["TERMMESH_BREW_DRY_RUN"] == "1" {
-            UpdateLogStore.shared.append("brew self-update: DRY_RUN — would spawn /bin/bash \(helper) \(brew) \(caskToken) \(appPath) \(callerPid); skipping spawn and terminate")
+            UpdateLogStore.shared.append("brew self-update: DRY_RUN — would spawn /bin/bash \(arguments.joined(separator: " ")); skipping spawn and terminate")
             return true
         }
 #endif
 
-        UpdateLogStore.shared.append("brew self-update: spawning helper to upgrade \(installed) → \(latest) (caller pid=\(callerPid))")
+        UpdateLogStore.shared.append("brew self-update: spawning helper for \(description) (caller pid=\(callerPid))")
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [helper, brew, caskToken, appPath, callerPid]
+        process.arguments = arguments
         // Detach by giving the child a fresh stdio + no pipes back to us.
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -482,6 +626,10 @@ final class BrewSelfUpdater {
         if shouldRefreshTapBeforeCheck() {
             UpdateLogStore.shared.append("brew self-update: tap stale before outdated check — refreshing first")
             Task.detached(priority: .utility) { [weak self] in await self?.runTapRefresh() }
+            return
+        }
+        if awaitsStableSwitch {
+            runStableCatchUpCheck(brew: brew)
             return
         }
         let cask = caskToken
@@ -712,6 +860,21 @@ final class BrewSelfUpdater {
             } catch {
                 return .failure(BrewRunError(message: "json parse: \(error.localizedDescription)"))
             }
+        }
+    }
+
+    /// Runs `brew info --cask --json=v2 <cask>` and returns the version the tap offers.
+    fileprivate nonisolated static func runBrewCaskVersion(brew: String, cask: String) -> Result<String, BrewRunError> {
+        switch runProcess(executable: brew, arguments: ["info", "--cask", "--json=v2", cask], timeout: 30) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let output):
+            guard let data = output.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let casks = root["casks"] as? [[String: Any]],
+                  let version = casks.first?["version"] as? String
+            else { return .failure(BrewRunError(message: "unexpected brew info output for \(cask)")) }
+            return .success(version)
         }
     }
 
