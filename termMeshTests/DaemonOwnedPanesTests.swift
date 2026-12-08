@@ -57,7 +57,7 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertTrue(DaemonOwnedPanes.specsToRestore(for: saved, from: ["z": spec("kz")]).isEmpty)
     }
 
-    func test_aSessionSavedWhileARestoreWaitsStillNamesEveryShellOfThePane() {
+    func test_aSessionSavedWhileARestoreWaitsStillNamesEveryShellOfThePane() throws {
         let tabs = TabManager(persistsSessionState: false)
         let workspace = tabs.addWorkspace(select: false)
         defer { tabs.closeWorkspace(workspace) }
@@ -74,6 +74,12 @@ final class DaemonOwnedPanesTests: XCTestCase {
         )
         let placeholder = workspace.panels[restoring[0].placeholderID] as? TerminalPanel
         XCTAssertEqual(placeholder?.daemonOwnedSurfaceSpec?.key, "kb")
+        let paneID = try XCTUnwrap(workspace.paneId(forPanelId: restoring[0].placeholderID))
+        XCTAssertEqual(
+            workspace.bonsplitController.selectedTab(inPane: paneID).flatMap { workspace.panelIdFromSurfaceId($0.id) },
+            restoring[0].placeholderID,
+            "the tab the user was looking at stays selected"
+        )
     }
 
     func test_leavesAreReadLeftToRight() {
