@@ -54,6 +54,13 @@ class PreviewVersionTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.normalize_version("0.315.0-preview.2")
 
+    def test_the_tag_goes_public_only_after_the_dmg_exists(self):
+        order = preview.PREVIEW_STEP_ORDER
+        self.assertLess(order.index("dmg"), order.index("tag"))
+        self.assertLess(order.index("tag"), order.index("github_release"))
+        body = (ROOT / "scripts/release_preview.py").read_text()
+        self.assertLess(body.index('completed(state, "dmg")'), body.index('completed(state, "tag")'))
+
     def test_latest_stable_tag_skips_preview_tags(self):
         with unittest.mock.patch.object(release, "git", return_value="v0.314.0") as fake:
             self.assertEqual(release.latest_stable_tag(), "v0.314.0")

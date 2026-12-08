@@ -154,7 +154,7 @@ A preview ships the current `origin/develop` to users of the `term-mesh@preview`
 A preview has these properties:
 
 - The version is `X.Y.Z-preview.N`. `X.Y.Z` is the next stable version (default: the next minor). `N` counts up from the tags and receipts of that base.
-- The script adds one commit on top of the pinned develop SHA. The commit sets the Xcode and Cargo versions to the preview version. Only the tag points at it, so `develop` and `main` keep plain `X.Y.Z` versions.
+- The script adds one commit on top of the pinned develop SHA. The commit sets the Xcode and Cargo versions to the preview version. Only the tag points at it, so `develop` and `main` keep plain `X.Y.Z` versions. The tag is pushed after the DMG is built, because a public tag cannot be moved.
 - The GitHub Release is a prerelease with the DMG only. `release-linux.yml` skips `v*-preview*` tags, and `releases/latest` keeps pointing at stable.
 - Only `Casks/term-mesh@preview.rb` moves. `CHANGELOG.md`, `main`, and `develop` do not change.
 - A stable release also moves the preview cask to the stable version when preview is older. Preview users never sit below stable.

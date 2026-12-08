@@ -28,10 +28,10 @@ import release as R  # noqa: E402
 
 PREVIEW_STEP_ORDER = [
     "preview_commit",
-    "tag",
     "release_build",
     "dsym",
     "dmg",
+    "tag",
     "github_release",
     "homebrew",
     "verify",
@@ -225,20 +225,6 @@ def publish(args: argparse.Namespace) -> dict[str, Any]:
         R.mark(state, "preview_commit", commit=commit, worktree=str(wt))
     commit = state["steps"]["preview_commit"]["commit"]
 
-    if not R.completed(state, "tag"):
-        R.begin(state, "tag")
-        R.fetch()
-        if R.git("tag", "-l", tag) and R.git("rev-list", "-n1", tag) != commit:
-            raise R.ReleaseError(f"{tag} points at the wrong commit")
-        if not R.git("tag", "-l", tag):
-            R.run("git", "tag", "-a", tag, commit, "-m", f"term-mesh {tag}")
-        remote_tag = R.git("ls-remote", "origin", f"refs/tags/{tag}^{{}}")
-        if remote_tag and remote_tag.split()[0] != commit:
-            raise R.ReleaseError(f"origin/{tag} points at the wrong commit")
-        if not remote_tag:
-            R.run("git", "push", "origin", f"refs/tags/{tag}")
-        R.mark(state, "tag", tag=tag, commit=commit)
-
     if not R.completed(state, "release_build"):
         R.begin(state, "release_build")
         derived = Path("/tmp") / f"term-mesh-release-{version}"
@@ -271,6 +257,22 @@ def publish(args: argparse.Namespace) -> dict[str, Any]:
             raise R.ReleaseError(f"DMG missing: {dmg}")
         R.mark(state, "dmg", path=str(dmg), sha256=R.run("shasum", "-a", "256", str(dmg)).split()[0])
     dmg = state["steps"]["dmg"]["path"]
+
+    # The tag goes public only after the DMG exists: a pushed tag cannot be
+    # moved, and v0.247.0 published one before its macOS build failed.
+    if not R.completed(state, "tag"):
+        R.begin(state, "tag")
+        R.fetch()
+        if R.git("tag", "-l", tag) and R.git("rev-list", "-n1", tag) != commit:
+            raise R.ReleaseError(f"{tag} points at the wrong commit")
+        if not R.git("tag", "-l", tag):
+            R.run("git", "tag", "-a", tag, commit, "-m", f"term-mesh {tag}")
+        remote_tag = R.git("ls-remote", "origin", f"refs/tags/{tag}^{{}}")
+        if remote_tag and remote_tag.split()[0] != commit:
+            raise R.ReleaseError(f"origin/{tag} points at the wrong commit")
+        if not remote_tag:
+            R.run("git", "push", "origin", f"refs/tags/{tag}")
+        R.mark(state, "tag", tag=tag, commit=commit)
 
     if not R.completed(state, "github_release"):
         R.begin(state, "github_release")
