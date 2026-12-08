@@ -419,6 +419,10 @@ struct EmptyPanelView: View {
         dlog("emptyPane.newTerminal pane=\(paneId.id.uuidString.prefix(5))")
         #endif
         focusPane()
+        if DaemonOwnedPanes.applies(to: workspace) {
+            DaemonOwnedPanes.openTab(in: workspace, pane: paneId)
+            return
+        }
         _ = workspace.newTerminalSurface(inPane: paneId)
     }
 

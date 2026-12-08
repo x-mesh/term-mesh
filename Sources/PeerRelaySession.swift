@@ -3375,6 +3375,17 @@ final class PeerRelaySession {
                 throw RelayError.capabilityUnavailable(capability)
             }
         }
+        // A daemon from before terminal env refuses the whole ensure for a
+        // user's own shell. That shell then runs without it, as it did
+        // before: it works, but `tm-agent` inside cannot find the app. Any
+        // other terminal ensure keeps its env and the host's answer.
+        var environment = environment
+        if spec.key.hasPrefix(DaemonOwnedPanes.keyPrefix),
+           !environment.isEmpty,
+           !connection.hostCapabilities.has(PeerCapability.surfaceTerminalEnvV1) {
+            RemoteWorkLog.info("The background service predates terminal env; this shell starts without the app's socket")
+            environment = [:]
+        }
         await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
         let outcome: PeerEnsureSurfaceOutcome
         do {

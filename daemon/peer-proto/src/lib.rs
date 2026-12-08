@@ -73,6 +73,12 @@ pub mod capability {
     /// daemons silently discard unknown field 8, which would otherwise look
     /// like a successful ensure while launching with the wrong environment.
     pub const SURFACE_ENSURE_ENV_V1: &str = "surface.ensure-env.v1";
+    /// The HOST also applies `EnsureSurfaceRequest.env` to a terminal whose
+    /// key names a shell a user opened on the host's own machine
+    /// (`local-pane-`), and leaves that env out of the spec identity so a
+    /// reattach from a later app session is not a conflict. Without it a
+    /// host refuses a terminal ensure that carries env.
+    pub const SURFACE_TERMINAL_ENV_V1: &str = "surface.terminal-env.v1";
     /// Daemon-owned agent surfaces (`SurfaceInfo.surface_type == "agent"`):
     /// non-PTY `tm-agent-bridge` children whose byte stream is NDJSON
     /// events, not a terminal grid. Advertised by BOTH sides — a HOST
@@ -178,6 +184,7 @@ pub mod capability {
         SURFACE_ENSURE_V1,
         SURFACE_TERMINATE_V1,
         SURFACE_ENSURE_ENV_V1,
+        SURFACE_TERMINAL_ENV_V1,
         SURFACE_AGENT_V1,
         SURFACE_EXIT_V1,
         SURFACE_FOREGROUND_V1,

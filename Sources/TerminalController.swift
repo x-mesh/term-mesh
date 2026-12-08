@@ -2315,7 +2315,8 @@ class TerminalController {
            let id = v2UUIDByRef[.surface]?["surface:\(ordinal)"] {
             return id
         }
-        return nil
+        // What a shell the daemon owns calls its own pane.
+        return DaemonOwnedPanes.panelID(forSurfaceHandle: trimmed)
     }
 
     func v2Ref(kind: V2HandleKind, uuid: UUID?) -> Any {

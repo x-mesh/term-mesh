@@ -345,6 +345,8 @@ struct SettingsView: View {
     @AppStorage(TerminalSettingsOverride.unfocusedSplitOpacityKey) private var terminalUnfocusedOpacity: Double = -1
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
     @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+    @AppStorage(DaemonOwnedPaneSettings.enabledKey)
+    private var daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
     @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
     private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
     @AppStorage(PaneTransitionAnimationSettings.key) private var paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
@@ -389,6 +391,16 @@ struct SettingsView: View {
     @State private var daemonStatusInfo: TermMeshDaemon.DaemonStatus?
     @State private var isDaemonRestarting = false
     @State private var dashboardRestartWork: DispatchWorkItem?
+    /// Shells the daemon keeps that no pane shows, read when Settings shows
+    /// the Terminal section.
+    @State private var unshownShells: [TermMeshDaemon.UserShell] = []
+    @State private var showEndUnshownShellsConfirmation = false
+    /// A restart or stop waiting for the user, because shells and agents run
+    /// in the daemon, and how many it ends (nil: unknown).
+    @State private var pendingDaemonAction: (action: DaemonAction, liveSurfaces: Int?)?
+    /// Counts restart and stop requests, so the status read of an earlier
+    /// one that finishes late does not act over a later one.
+    @State private var daemonActionGeneration = 0
     @State private var daemonLogTail: AttributedString?
     @State private var shellHealthEntries: [ShellHealthEntry] = []
     @State private var shellFixCopied = false
@@ -637,6 +649,27 @@ struct SettingsView: View {
             }
         } message: {
             Text("This disables ancestry and password checks and opens the socket to all local users. Only enable when you understand the risk.")
+        }
+        .confirmationDialog(
+            pendingDaemonAction?.action == .stop
+                ? Text("Stop the background service?") : Text("Restart the background service?"),
+            isPresented: Binding(
+                get: { pendingDaemonAction != nil },
+                set: { if !$0 { pendingDaemonAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                if let action = pendingDaemonAction?.action { perform(action) }
+                pendingDaemonAction = nil
+            } label: {
+                pendingDaemonAction?.action == .stop ? Text("Stop") : Text("Restart")
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDaemonAction = nil
+            }
+        } message: {
+            Text(daemonRestartConfirmationMessage(pendingDaemonAction?.liveSurfaces))
         }
         .confirmationDialog(
             "Regenerate peer ID?",
@@ -1142,6 +1175,9 @@ struct SettingsView: View {
         let showsCursorEffect = settingsMatch("cursor", "effect", "trail", "pulse", "warp", "sweep", "tail", "ripple", "boom", "animation", "shader", "terminal")
         let showsCursorJump = settingsMatch("cursor", "jump", "pane", "focus", "effect", "animation", "lightning", "light", "beam", "rainbow", "comet", "elastic", "sparks", "card", "edge", "relay", "terminal")
         let showsScrollback = settingsMatch("scrollback", "limit", "history", "buffer", "terminal")
+        let showsKeepShells = settingsMatch(
+            "keep", "shell", "running", "quit", "restart", "background", "daemon", "session", "persist", "terminal"
+        )
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
         let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
         let showsDividerColor = settingsMatch("split", "divider", "color", "border", "separator", "terminal")
@@ -1151,7 +1187,8 @@ struct SettingsView: View {
             "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
         )
         let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
-        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback
+        let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump
+            || showsScrollback || showsKeepShells
         let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
         if showsTerminalAppearance {
@@ -1514,6 +1551,58 @@ struct SettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                }
+            }
+
+            if showsKeepShells {
+                if showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback {
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow(
+                    "Keep Shells Running After Quit",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        appSettingSource(isCustom: daemonOwnedPanes != DaemonOwnedPaneSettings.defaultEnabled),
+                        detail: LanguageSettings.localized(
+                            "New terminals run in the background service and come back when the app starts again. Terminals that are already open do not change."
+                        )
+                    )
+                ) {
+                    Toggle("", isOn: $daemonOwnedPanes)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .onAppear { refreshUnshownShells() }
+
+                if !unshownShells.isEmpty {
+                    SettingsCardDivider()
+
+                    SettingsCardRow(
+                        "Shells Without a Pane",
+                        verbatimSubtitle: String(
+                            format: LanguageSettings.localized(
+                                "%lld shells still run in the background service but no pane shows them."
+                            ),
+                            unshownShells.count
+                        )
+                    ) {
+                        HStack(spacing: 8) {
+                            Button("Open") { openUnshownShells() }
+                            Button("End Shells") { showEndUnshownShellsConfirmation = true }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .confirmationDialog(
+                        "End shells no pane shows?",
+                        isPresented: $showEndUnshownShellsConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button("End Shells", role: .destructive) { endUnshownShells() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Anything running in them ends too.")
+                    }
                 }
             }
         }
@@ -2709,11 +2798,7 @@ struct SettingsView: View {
 
                             if daemonStatusInfo?.connected == true {
                                 Button {
-                                    isDaemonRestarting = true
-                                    resolvedDaemon?.restartDaemon {
-                                        refreshDaemonStatus()
-                                        isDaemonRestarting = false
-                                    }
+                                    scheduleDaemonRestart(delay: 0)
                                 } label: {
                                     HStack(spacing: 4) {
                                         if isDaemonRestarting {
@@ -2729,10 +2814,7 @@ struct SettingsView: View {
                                 .disabled(isDaemonRestarting)
 
                                 Button("Stop") {
-                                    resolvedDaemon?.stopDaemon()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                                        refreshDaemonStatus()
-                                    }
+                                    confirmDaemonAction(.stop)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -3319,7 +3401,95 @@ struct SettingsView: View {
         daemonService ?? TermMeshDaemon.shared
     }
 
+    private enum DaemonAction: Equatable {
+        case restart(delay: TimeInterval)
+        case stop
+    }
+
     private func scheduleDaemonRestart(delay: TimeInterval) {
+        confirmDaemonAction(.restart(delay: delay))
+    }
+
+    /// Every restart and stop from Settings comes through here, the buttons
+    /// and the settings that only take effect in a new daemon alike. Either
+    /// ends the shells and agents the daemon runs, including the ones the
+    /// app keeps after quitting, so it is asked about first when there are any.
+    private func confirmDaemonAction(_ action: DaemonAction) {
+        dashboardRestartWork?.cancel()
+        daemonActionGeneration += 1
+        let generation = daemonActionGeneration
+        let daemon = resolvedDaemon
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = daemon?.daemonStatus()
+            DispatchQueue.main.async {
+                guard generation == daemonActionGeneration else { return }
+                if let status, TermMeshDaemon.restartNeedsConfirmation(status) {
+                    pendingDaemonAction = (action, status.liveSurfaces)
+                } else {
+                    perform(action)
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: DaemonAction) {
+        switch action {
+        case .restart(let delay):
+            performDaemonRestart(delay: delay)
+        case .stop:
+            resolvedDaemon?.stopDaemon()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                refreshDaemonStatus()
+            }
+        }
+    }
+
+    /// Read which shells no pane shows now, then `body` with them. Open and
+    /// End Shells act on this, not on the list shown: a pane may have taken
+    /// a shell since, or a restore may be attaching it, and two panes on one
+    /// shell end it when either closes.
+    private func withCurrentUnshownShells(_ body: @escaping ([TermMeshDaemon.UserShell]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let shells = TermMeshDaemon.shared.userShells() ?? []
+            DispatchQueue.main.async {
+                let unshown = DaemonOwnedPanes.unshown(shells, shown: DaemonOwnedPanes.shownKeys())
+                unshownShells = unshown
+                body(unshown)
+            }
+        }
+    }
+
+    private func refreshUnshownShells() {
+        withCurrentUnshownShells { _ in }
+    }
+
+    private func openUnshownShells() {
+        guard let workspace = AppDelegate.shared?.tabManager?.selectedWorkspace else { return }
+        unshownShells = []
+        withCurrentUnshownShells { shells in
+            DaemonOwnedPanes.reopen(shells, in: workspace)
+            refreshUnshownShells()
+        }
+    }
+
+    private func endUnshownShells() {
+        unshownShells = []
+        withCurrentUnshownShells { shells in
+            Task { @MainActor in
+                await DaemonOwnedPanes.end(shells)
+                refreshUnshownShells()
+            }
+        }
+    }
+
+    private func daemonRestartConfirmationMessage(_ liveSurfaces: Int?) -> String {
+        guard let liveSurfaces else {
+            return LanguageSettings.localized("Shells and agents running in it may end.")
+        }
+        return String(format: LanguageSettings.localized("%lld shells and agents running in it will end."), liveSurfaces)
+    }
+
+    private func performDaemonRestart(delay: TimeInterval) {
         dashboardRestartWork?.cancel()
         if delay <= 0 {
             isDaemonRestarting = true
@@ -3738,6 +3908,7 @@ struct SettingsView: View {
         panePaddingBottom = PanePaddingSettings.defaultBottom
         paneCardGap = PaneGapSettings.defaultValue
         paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
+        daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
         paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
         paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
         paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration

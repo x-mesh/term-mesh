@@ -1253,6 +1253,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// tidy exit is worth a second, not a quit that hangs because a peer
     /// stopped answering.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Quitting closes every pane on the way out, and that must not end
+        // the shells the daemon keeps for the next launch.
+        DaemonOwnedPanes.appIsQuitting = true
         let sweepingWorktrees = startQuitWorktreeCleanup()
         let releasingRemotes = TeamOrchestrator.shared.releaseAllRemoteAgentsForQuit()
         guard sweepingWorktrees || releasingRemotes else {
@@ -2054,7 +2057,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
            let window = context.window ?? windowForMainWindowId(context.windowId) {
             setActiveMainWindow(window)
             bringToFront(window)
-            _ = context.tabManager.addWorkspace(workingDirectory: workingDirectory)
+            _ = context.tabManager.addUserWorkspace(workingDirectory: workingDirectory)
             return
         }
         _ = createMainWindow(initialWorkingDirectory: workingDirectory)

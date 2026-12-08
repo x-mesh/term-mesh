@@ -690,6 +690,12 @@ enum CloseOutcome {
 /// instead of being re-derivable from (and therefore coupled to) the name.
 pub const DAEMON_WORKSPACE: &str = "term-meshd";
 
+/// The start of every key the Mac app ensures for a shell its user opened
+/// (`DaemonOwnedPanes.keyPrefix` in the app). Part of the contract between
+/// the two: changing one side alone hides these shells from the count the
+/// app reads before it replaces the daemon.
+pub(crate) const USER_SHELL_KEY_PREFIX: &str = "local-pane-";
+
 /// Outgoing handles of every connection that reached `Ready`, so a layout
 /// mutation made over one connection can push the new tree to all of
 /// them. Registration hands back an RAII guard; a dropped connection
@@ -1899,6 +1905,38 @@ impl PeerHost {
             .any(|surface| surface.info().attachable)
     }
 
+    /// Shells the app's user opened on this machine's daemon that still run.
+    /// The app ensures each under a key with this prefix. They belong to no
+    /// Project, and replacing the daemon ends them all the same.
+    /// The live shells users opened on this machine, for the app to find
+    /// the ones no pane shows. `(key, surface)`.
+    pub(crate) fn live_user_shells(&self) -> Vec<(String, Arc<PtySurface>)> {
+        let live: HashMap<Vec<u8>, Arc<PtySurface>> = self
+            .pty
+            .list()
+            .into_iter()
+            .filter(|surface| surface.info().attachable)
+            .map(|surface| (surface.surface_id.clone(), surface))
+            .collect();
+        let mut shells: Vec<(String, Arc<PtySurface>)> = self
+            .pty
+            .ensured_keys_with_prefix(USER_SHELL_KEY_PREFIX)
+            .into_iter()
+            .filter_map(|(surface_id, key)| live.get(&surface_id).map(|s| (key, s.clone())))
+            .collect();
+        shells.sort_by(|a, b| a.0.cmp(&b.0));
+        shells
+    }
+
+    pub(crate) fn live_user_shell_count(&self) -> usize {
+        let live = self.live_surface_ids();
+        self.pty
+            .ensured_ids_with_key_prefix(USER_SHELL_KEY_PREFIX)
+            .iter()
+            .filter(|surface_id| live.contains(*surface_id))
+            .count()
+    }
+
     pub(crate) fn live_project_surface_count(&self) -> usize {
         let live = self.live_surface_ids();
         let records = self.project_presentations.lock().unwrap();
@@ -2903,6 +2941,16 @@ impl PeerHost {
         key: &str,
         spec: &SurfaceSpec,
     ) -> Result<EnsureOutcome, EnsureError> {
+        self.ensure_surface_with_env(key, spec, &[])
+    }
+
+    /// [`Self::ensure_surface`], spawning the child with `env` added.
+    pub fn ensure_surface_with_env(
+        self: &Arc<Self>,
+        key: &str,
+        spec: &SurfaceSpec,
+        env: &[(String, String)],
+    ) -> Result<EnsureOutcome, EnsureError> {
         let admission_guard = self.surface_admission.lock().unwrap();
         if admission_guard.closed {
             return Err(EnsureError::Internal("daemon shutdown is committed"));
@@ -2912,7 +2960,7 @@ impl PeerHost {
         let _lifecycle_guard = lifecycle
             .lock()
             .map_err(|_| EnsureError::Internal("host surface lifecycle lock poisoned"))?;
-        let outcome = self.pty.ensure(key, spec)?;
+        let outcome = self.pty.ensure_with_env(key, spec, env)?;
         // An agent surface is ensured, attachable, and listed in
         // SurfaceList — but NEVER placed in a workspace tree. See
         // `with_workspaces` for why non-exposure is the contract. Skipping
@@ -5731,6 +5779,93 @@ mod tests {
             other => panic!("expected WorkspaceUpdate.workspace_removed, got {other:?}"),
         }
         drop(guard);
+    }
+
+    #[tokio::test]
+    async fn only_shells_the_user_opened_count_as_user_shells() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        assert_eq!(host.live_user_shell_count(), 0);
+        host.ensure_surface("workspace-runner", &spec)
+            .expect("ensure");
+        assert_eq!(host.live_user_shell_count(), 0);
+        let shell = host
+            .ensure_surface(&format!("{USER_SHELL_KEY_PREFIX}one"), &spec)
+            .expect("ensure");
+        assert_eq!(host.live_user_shell_count(), 1);
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+        assert_eq!(host.live_user_shell_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_user_shell_takes_env_and_a_later_session_reattaches_with_other_env() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}env");
+        let env =
+            |workspace: &str| vec![("TERMMESH_WORKSPACE_ID".to_string(), workspace.to_string())];
+        let first = host
+            .ensure_surface_with_env(&key, &spec, &env("a"))
+            .expect("ensure with env");
+        let again = host
+            .ensure_surface_with_env(&key, &spec, &env("b"))
+            .expect("a later session's env is not a conflict");
+        assert_eq!(first.pid, again.pid);
+        let bare = host
+            .ensure_surface(&key, &spec)
+            .expect("a shell saved before env was sent reattaches too");
+        assert_eq!(first.pid, bare.pid);
+        assert!(host.terminate_surface(&first.surface_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_user_shell_is_listed_and_found_again_by_its_key_alone() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = |cwd: &str| SurfaceSpec {
+            cwd: cwd.into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}lost");
+        let shell = host.ensure_surface(&key, &spec("/tmp")).expect("ensure");
+        host.ensure_surface("workspace-runner", &spec("/tmp"))
+            .expect("ensure");
+        let listed: Vec<String> = host
+            .live_user_shells()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(listed, vec![key.clone()]);
+        let found = host
+            .ensure_surface(&key, &spec("/"))
+            .expect("the key alone finds the shell");
+        assert_eq!(found.pid, shell.pid);
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+        assert!(host.live_user_shells().is_empty());
+        assert!(matches!(
+            host.ensure_surface("workspace-runner", &spec("/")),
+            Err(EnsureError::SpecConflict { .. })
+        ));
     }
 
     #[tokio::test]

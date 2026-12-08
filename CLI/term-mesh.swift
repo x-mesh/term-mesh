@@ -1580,6 +1580,12 @@ struct TermMeshCLI {
         throw CLIError(message: "Pane index not found")
     }
 
+    /// The id a daemon gives a shell it owns as `TERMMESH_SURFACE_ID`: 32
+    /// hex digits. The app maps it to the pane showing that shell.
+    private func isDaemonSurfaceID(_ text: String) -> Bool {
+        text.count == 32 && text.allSatisfy { $0.isHexDigit }
+    }
+
     private func normalizeSurfaceHandle(
         _ raw: String?,
         client: SocketClient,
@@ -1595,7 +1601,7 @@ struct TermMeshCLI {
 
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
-        if isUUID(trimmed) || isHandleRef(trimmed) {
+        if isUUID(trimmed) || isHandleRef(trimmed) || isDaemonSurfaceID(trimmed) {
             return trimmed
         }
         guard let wantedIndex = Int(trimmed) else {

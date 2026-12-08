@@ -3743,6 +3743,7 @@ final class Workspace: Identifiable {
     func openRemotePane(
         session: PeerPaneSession,
         orientation: SplitOrientation = .horizontal,
+        insertFirst: Bool = false,
         focus: Bool = true,
         from explicitSourcePanelId: UUID? = nil,
         lifetime: RemotePaneLifetime = .temporary,
@@ -3765,6 +3766,7 @@ final class Workspace: Identifiable {
               let panel = newTerminalSplit(
                   from: sourcePanelId,
                   orientation: orientation,
+                  insertFirst: insertFirst,
                   focus: focus,
                   command: session.relayLaunchCommand,
                   environment: session.relayEnvironment
@@ -4904,6 +4906,10 @@ final class Workspace: Identifiable {
 
     func createTerminalToRight(of anchorTabId: TabID, inPane paneId: PaneID) {
         let targetIndex = insertionIndexToRight(of: anchorTabId, inPane: paneId)
+        if DaemonOwnedPanes.applies(to: self) {
+            DaemonOwnedPanes.openTab(in: self, pane: paneId, at: targetIndex)
+            return
+        }
         guard let newPanel = newTerminalSurface(inPane: paneId, focus: true) else { return }
         _ = reorderSurface(panelId: newPanel.id, toIndex: targetIndex)
     }

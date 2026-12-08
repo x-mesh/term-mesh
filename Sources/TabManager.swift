@@ -172,7 +172,7 @@ class TabManager {
            let saved = Self.loadSavedSession() {
             restoreSession(saved)
         } else {
-            addWorkspace(workingDirectory: initialWorkingDirectory)
+            addUserWorkspace(workingDirectory: initialWorkingDirectory)
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: .ghosttyDidSetTitle,
@@ -496,7 +496,30 @@ class TabManager {
 
     // Keep addTab as convenience alias
     @discardableResult
-    func addTab(select: Bool = true) -> Workspace { addWorkspace(select: select) }
+    func addTab(select: Bool = true) -> Workspace {
+        addUserWorkspace(select: select)
+    }
+
+    /// A workspace the user asked for, whose first pane follows the setting
+    /// for new terminals. `addWorkspace` also builds workspaces for Projects,
+    /// teams and restores, whose first pane is theirs to decide.
+    @discardableResult
+    func addUserWorkspace(workingDirectory: String? = nil, select: Bool = true) -> Workspace {
+        guard DaemonOwnedPaneSettings.isEnabled else {
+            return addWorkspace(workingDirectory: workingDirectory, select: select)
+        }
+        let hold = DaemonOwnedPanes.InputHold()
+        let workspace = addWorkspace(
+            workingDirectory: workingDirectory,
+            select: select,
+            command: hold.command,
+            environment: hold.environment
+        )
+        if let first = workspace.focusedPanelId, let waiting = workspace.panels[first] as? TerminalPanel {
+            DaemonOwnedPanes.fill(waiting, startingIn: workspace.currentDirectory, hold: hold, in: workspace)
+        }
+        return workspace
+    }
 
     // MARK: - Session Save/Restore
 
@@ -505,6 +528,27 @@ class TabManager {
         label: "com.term-mesh.session-save",
         qos: .utility
     )
+
+    /// Whether `workspace` is one the saved session brings back, as opposed
+    /// to one rebuilt from a team or a peer's roster. Shared with the code
+    /// that opens daemon-owned shells: a shell opened where nothing records
+    /// its place would be unreachable after the next launch.
+    static func restoresFromSavedSession(
+        _ workspace: Workspace,
+        teamWorkspaceIDs: Set<UUID>
+    ) -> Bool {
+        !teamWorkspaceIDs.contains(workspace.id)
+            && !workspace.isPeerMirror
+            && !RemoteLiveProject.ownsWorkspace(workspace.id)
+            && WorkspaceProjectNames.shared.projectID(for: workspace.id) == nil
+            && workspace.customTitle != "Host Sessions"
+            && !(
+            WorkspaceProjectNames.shared.projectName(for: workspace.id) != nil
+            && SessionHostPanes.projectName(
+                fromWorkspaceTitle: workspace.customTitle
+            ) != nil
+            )
+    }
 
     /// The saved form of the current workspaces, split out from
     /// `saveSessionState` so a test can assert what gets written without
@@ -525,18 +569,8 @@ class TabManager {
         // A remote Project viewer declares no project, so it is named here:
         // it is rebuilt only from the roster, and restoring it as shells left
         // one dead duplicate per relaunch.
-        let nonTeamTabs = tabs.filter { workspace in
-            !teamWorkspaceIds.contains(workspace.id)
-                && !workspace.isPeerMirror
-                && !RemoteLiveProject.ownsWorkspace(workspace.id)
-                && WorkspaceProjectNames.shared.projectID(for: workspace.id) == nil
-                && workspace.customTitle != "Host Sessions"
-                && !(
-                    WorkspaceProjectNames.shared.projectName(for: workspace.id) != nil
-                        && SessionHostPanes.projectName(
-                            fromWorkspaceTitle: workspace.customTitle
-                        ) != nil
-                )
+        let nonTeamTabs = tabs.filter {
+            Self.restoresFromSavedSession($0, teamWorkspaceIDs: teamWorkspaceIds)
         }
 
         let encoder = JSONEncoder()
@@ -546,6 +580,7 @@ class TabManager {
                 return try? encoder.encode(snapshot)
             }()
             let paneDirs = Self.collectPaneDirectories(in: workspace)
+            let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
             return SavedWorkspaceState(
                 id: workspace.id,
                 title: workspace.title,
@@ -554,6 +589,7 @@ class TabManager {
                 isPinned: workspace.isPinned,
                 customColor: workspace.customColor,
                 paneDirectories: paneDirs.isEmpty ? nil : paneDirs,
+                daemonPanes: daemonPanes.isEmpty ? nil : daemonPanes,
                 splitTree: treeData,
                 focusedPaneId: workspace.bonsplitController.focusedPaneId?.id.uuidString
             )
@@ -730,6 +766,9 @@ class TabManager {
                     fallbackDirectory: fallbackDir,
                     paneDirectories: paneDirs
                 )
+                if let daemonPanes = saved.daemonPanes, !daemonPanes.isEmpty {
+                    DaemonOwnedPanes.restore(savedTree: tree, specs: daemonPanes, in: workspace)
+                }
             }
         }
 
@@ -1201,7 +1240,7 @@ class TabManager {
             // Last tab: the UI requires at least one workspace. Replace the old
             // workspace with a fresh blank one so all panels (now closed above)
             // are released while the window stays open.
-            let replacement = addWorkspace(select: true)
+            let replacement = addUserWorkspace(select: true)
             tabs.remove(at: tabs.firstIndex(where: { $0.id == workspace.id }) ?? index)
             selectedTabId = replacement.id
 
@@ -1251,7 +1290,7 @@ class TabManager {
 
         if tabs.isEmpty {
             // The UI assumes each window always has at least one workspace.
-            _ = addWorkspace()
+            _ = addUserWorkspace()
             return removed
         }
 
@@ -1470,7 +1509,11 @@ class TabManager {
                 // the workspace is never momentarily empty and the pane keeps
                 // its place in the layout.
                 notifications.clearNotifications(forTabId: tab.id, surfaceId: panelId)
-                _ = tab.newTerminalSurfaceInFocusedPane(focus: true)
+                if DaemonOwnedPanes.applies(to: tab), let paneID = tab.bonsplitController.focusedPaneId {
+                    DaemonOwnedPanes.openTab(in: tab, pane: paneID)
+                } else {
+                    _ = tab.newTerminalSurfaceInFocusedPane(focus: true)
+                }
                 _ = tab.closePanel(panelId, force: true)
             } else {
                 notifications.clearNotifications(forTabId: tab.id)
@@ -1479,6 +1522,7 @@ class TabManager {
             return
         }
 
+        if !bypassConfirmation { await DaemonOwnedPanes.refreshBusy(for: tab.terminalPanel(for: panelId)) }
         if !bypassConfirmation, let terminalPanel = tab.terminalPanel(for: panelId),
            terminalPanel.needsConfirmClose() {
             closeConfirmationsInFlight.insert(key)
@@ -1510,6 +1554,7 @@ class TabManager {
         Task { @MainActor in
             let key = CloseConfirmationKey(workspaceID: tab.id, panelID: surfaceId)
             guard !closeConfirmationsInFlight.contains(key) else { return }
+            await DaemonOwnedPanes.refreshBusy(for: tab.terminalPanel(for: surfaceId))
             if let terminalPanel = tab.terminalPanel(for: surfaceId),
                terminalPanel.needsConfirmClose() {
                 closeConfirmationsInFlight.insert(key)
@@ -2134,6 +2179,12 @@ class TabManager {
     /// Create a new terminal surface in the focused pane of the selected workspace
     func newSurface() {
         // Cmd+T should always focus the newly created surface.
+        if let workspace = selectedWorkspace,
+           let paneID = workspace.bonsplitController.focusedPaneId,
+           DaemonOwnedPanes.applies(to: workspace) {
+            DaemonOwnedPanes.openTab(in: workspace, pane: paneID)
+            return
+        }
         selectedWorkspace?.newTerminalSurfaceInFocusedPane(focus: true)
     }
 
@@ -2145,6 +2196,15 @@ class TabManager {
               let tab = tabs.first(where: { $0.id == selectedTabId }),
               let focusedPanelId = tab.focusedPanelId else { return }
         sentryBreadcrumb("split.create", data: ["direction": String(describing: direction)])
+        if DaemonOwnedPanes.applies(to: tab) {
+            DaemonOwnedPanes.openSplit(
+                in: tab,
+                from: focusedPanelId,
+                orientation: direction.orientation,
+                insertFirst: direction.insertFirst
+            )
+            return
+        }
         _ = newSplit(tabId: selectedTabId, surfaceId: focusedPanelId, direction: direction)
     }
 

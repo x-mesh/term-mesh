@@ -358,7 +358,10 @@ extension Workspace: BonsplitDelegate {
         // If confirmation is required, Bonsplit will call into this delegate and we must return false.
         // Show an app-level confirmation, then re-attempt the close with forceCloseTabIds to bypass
         // this gating on the second pass.
-        if terminalPanel.needsConfirmClose() {
+        // A daemon-owned shell is asked about first: only the daemon knows
+        // whether it is running something.
+        let asksDaemon = terminalPanel.daemonOwnedSurfaceSpec != nil
+        if asksDaemon || terminalPanel.needsConfirmClose() {
             clearStagedClosedBrowserRestoreSnapshot(for: tab.id)
             if pendingCloseConfirmTabIds.contains(tab.id) {
                 return false
@@ -374,8 +377,11 @@ extension Workspace: BonsplitDelegate {
                     // If the tab disappeared while we were scheduling, do nothing.
                     guard self.panelIdFromSurfaceId(tabId) != nil else { return }
 
-                    let confirmed = await self.confirmClosePanel(for: tabId)
-                    guard confirmed else { return }
+                    await DaemonOwnedPanes.refreshBusy(for: terminalPanel)
+                    if !asksDaemon || terminalPanel.needsConfirmClose() {
+                        let confirmed = await self.confirmClosePanel(for: tabId)
+                        guard confirmed else { return }
+                    }
 
                     self.forceCloseTabIds.insert(tabId)
                     self.bonsplitController.closeTab(tabId)
@@ -837,11 +843,14 @@ extension Workspace: BonsplitDelegate {
             inPane: originalPane
         )
 
+        let daemonHold = DaemonOwnedPanes.applies(to: self) ? DaemonOwnedPanes.InputHold() : nil
         let newPanel = TerminalPanel(
             workspaceId: id,
             context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
             configTemplate: inheritedConfig,
-            portOrdinal: portOrdinal
+            portOrdinal: portOrdinal,
+            command: daemonHold?.command,
+            environment: daemonHold?.environment ?? [:]
         )
         panels[newPanel.id] = newPanel
         panelTitles[newPanel.id] = newPanel.displayTitle
@@ -863,6 +872,14 @@ extension Workspace: BonsplitDelegate {
 
         surfaceIdToPanelId[newTabId] = newPanel.id
         normalizePinnedTabs(in: newPane)
+        if let daemonHold {
+            DaemonOwnedPanes.fill(
+                newPanel,
+                startingIn: DaemonOwnedPanes.startDirectory(in: self, nextTo: sourcePanelId),
+                hold: daemonHold,
+                in: self
+            )
+        }
 #if DEBUG
         dlog(
             "split.didSplit.autoCreate.done pane=\(newPane.id.uuidString.prefix(5)) " +
@@ -884,12 +901,14 @@ extension Workspace: BonsplitDelegate {
 
     func splitTabBar(_ controller: BonsplitController, didRequestNewTab kind: String, inPane pane: PaneID) {
         switch kind {
-        case "terminal":
-            _ = newTerminalSurface(inPane: pane)
         case "browser":
             _ = newBrowserSurface(inPane: pane)
         default:
-            _ = newTerminalSurface(inPane: pane)
+            if DaemonOwnedPanes.applies(to: self) {
+                DaemonOwnedPanes.openTab(in: self, pane: pane)
+            } else {
+                _ = newTerminalSurface(inPane: pane)
+            }
         }
     }
 

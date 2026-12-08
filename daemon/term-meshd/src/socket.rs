@@ -3139,6 +3139,28 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             .map(|plan| serde_json::to_value(plan).unwrap_or(serde_json::Value::Null)),
         "gc.sweep" => gc_sweep(ctx, req).await,
 
+        // The shells users opened on this machine (`local-pane-` keys), so
+        // the app can offer the ones no pane shows. Local control socket only.
+        "user_shells.list" => {
+            let shells = crate::peer::layout::PeerHost::active_host()
+                .map(|host| {
+                    host.live_user_shells()
+                        .into_iter()
+                        .map(|(key, surface)| {
+                            let info = surface.info();
+                            serde_json::json!({
+                                "key": key,
+                                "surface_id": surface.surface_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                                "cwd": info.cwd,
+                                "foreground_busy": info.foreground_busy,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Ok(serde_json::json!({ "shells": shells }))
+        }
+
         "daemon.status" => {
             let uptime_secs = crate::START_TIME
                 .get()
@@ -3149,8 +3171,11 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             let watched_count = ctx.watcher_handle.snapshot().watched_paths.len();
             let active_agents = ctx.agent_manager.list(false).len();
             let tracked_pids = ctx.monitor_handle.tracked_pids().len();
+            // What the app reads before it replaces a daemon older than
+            // itself. Shells the user opened here count too: they belong to
+            // no Project, and a replaced daemon ends them just the same.
             let live_project_surfaces = crate::peer::layout::PeerHost::active_host()
-                .map(|host| host.live_project_surface_count());
+                .map(|host| host.live_project_surface_count() + host.live_user_shell_count());
 
             let http_disabled = std::env::var("TERM_MESH_HTTP_DISABLED")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))

@@ -61,6 +61,12 @@ final class PeerHostProfileStore: ObservableObject {
            !name.isEmpty {
             return name
         }
+        // This machine's own daemon has no name to show but its socket
+        // file's, which says nothing to the person reading a tab.
+        if case .direct(let sockPath) = hostKey,
+           Workspace.isLocalSessionHost(.direct(sockPath: sockPath)) {
+            return LanguageSettings.localized("This Mac")
+        }
         return hostKey.shortLabel
     }
 

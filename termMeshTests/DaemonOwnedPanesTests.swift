@@ -1,0 +1,198 @@
+import Bonsplit
+import PeerProto
+import XCTest
+
+#if canImport(term_mesh_DEV)
+@testable import term_mesh_DEV
+#elseif canImport(term_mesh)
+@testable import term_mesh
+#endif
+
+/// A shell the daemon owns outlives the app. What the app has to get right is
+/// the bookkeeping around it: which shell a saved pane stands for, and that a
+/// session file it cannot fully read still restores everything else.
+@MainActor
+final class DaemonOwnedPanesTests: XCTestCase {
+    private func pane(_ id: String, tabs: [String], selected: String?) -> ExternalPaneNode {
+        ExternalPaneNode(
+            id: id,
+            frame: PixelRect(x: 0, y: 0, width: 1, height: 1),
+            tabs: tabs.map { ExternalTab(id: $0, title: "Terminal") },
+            selectedTabId: selected
+        )
+    }
+
+    private func spec(_ key: String) -> PeerRunnerSurfaceSpec {
+        PeerRunnerSurfaceSpec(key: key, cwd: "/tmp", executable: "/bin/zsh", args: ["-l"], restartPolicy: .never)
+    }
+
+    func test_aNewShellHasItsOwnKeyAndIsNotBroughtBackByTheDaemon() {
+        let first = DaemonOwnedPanes.newSurfaceSpec(startingIn: "/tmp")
+        let second = DaemonOwnedPanes.newSurfaceSpec(startingIn: "/tmp")
+        XCTAssertNotEqual(first.key, second.key)
+        XCTAssertTrue(first.key.hasPrefix(DaemonOwnedPanes.keyPrefix))
+        XCTAssertEqual(first.cwd, "/tmp")
+        XCTAssertEqual(first.restartPolicy, .never)
+        XCTAssertEqual(first.kind, "")
+    }
+
+    func test_theLoginShellIsAPath() {
+        XCTAssertEqual(DaemonOwnedPanes.loginShell(environment: ["SHELL": "/opt/bin/fish"]), "/opt/bin/fish")
+        // A name the daemon would have to search for is not what it is given.
+        XCTAssertTrue(DaemonOwnedPanes.loginShell(environment: ["SHELL": "zsh"]).hasPrefix("/"))
+        XCTAssertTrue(DaemonOwnedPanes.loginShell(environment: [:]).hasPrefix("/"))
+    }
+
+    func test_aPaneRestoresTheTabTheUserWasLookingAtFirst() {
+        let saved = pane("p", tabs: ["a", "b", "c", "d"], selected: "c")
+        let specs = ["a": spec("ka"), "c": spec("kc"), "d": spec("kd")]
+        XCTAssertEqual(
+            DaemonOwnedPanes.specsToRestore(for: saved, from: specs).map(\.key),
+            ["kc", "ka", "kd"]
+        )
+    }
+
+    func test_aPaneOfAppOwnedShellsRestoresNothingFromTheDaemon() {
+        let saved = pane("p", tabs: ["a", "b"], selected: "a")
+        XCTAssertTrue(DaemonOwnedPanes.specsToRestore(for: saved, from: ["z": spec("kz")]).isEmpty)
+    }
+
+    func test_leavesAreReadLeftToRight() {
+        let tree = ExternalTreeNode.split(ExternalSplitNode(
+            id: "s1",
+            orientation: "horizontal",
+            dividerPosition: 0.5,
+            first: .pane(pane("left", tabs: ["a"], selected: "a")),
+            second: .split(ExternalSplitNode(
+                id: "s2",
+                orientation: "vertical",
+                dividerPosition: 0.5,
+                first: .pane(pane("top", tabs: ["b"], selected: "b")),
+                second: .pane(pane("bottom", tabs: ["c"], selected: "c"))
+            ))
+        ))
+        XCTAssertEqual(DaemonOwnedPanes.leaves(of: tree).map(\.id), ["left", "top", "bottom"])
+    }
+
+    func test_theSavedSessionCarriesTheShellsAndReadsThemBack() throws {
+        let state = SavedWorkspaceState(
+            id: UUID(),
+            title: "Terminal 1",
+            customTitle: nil,
+            directory: "/tmp",
+            isPinned: false,
+            customColor: nil,
+            paneDirectories: nil,
+            daemonPanes: ["tab-1": spec("local-pane-1")],
+            splitTree: nil,
+            focusedPaneId: nil
+        )
+        let decoded = try JSONDecoder().decode(
+            SavedWorkspaceState.self, from: JSONEncoder().encode(state)
+        )
+        XCTAssertEqual(decoded.daemonPanes, ["tab-1": spec("local-pane-1")])
+    }
+
+    func test_aSessionWrittenBeforeTheFieldStillLoads() throws {
+        let json = #"{"title":"Terminal 1","directory":"/tmp","isPinned":false}"#
+        let decoded = try JSONDecoder().decode(SavedWorkspaceState.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.daemonPanes)
+        XCTAssertEqual(decoded.title, "Terminal 1")
+    }
+
+    func test_shellsItCannotReadCostOnlyThemselves() throws {
+        let json = #"{"title":"Terminal 1","directory":"/tmp","isPinned":true,"daemonPanes":{"tab-1":7}}"#
+        let decoded = try JSONDecoder().decode(SavedWorkspaceState.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.daemonPanes)
+        XCTAssertTrue(decoded.isPinned)
+    }
+
+    func test_aShellsOwnIdLeadsToThePaneShowingIt() {
+        let surfaceID = Data((0..<16).map { UInt8($0 + 0xa0) })
+        let handle = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        let panelID = UUID()
+        XCTAssertNil(DaemonOwnedPanes.panelID(forSurfaceHandle: handle))
+        DaemonOwnedPanes.remember(surfaceID: surfaceID, shownBy: panelID)
+        XCTAssertEqual(DaemonOwnedPanes.panelID(forSurfaceHandle: handle), panelID)
+        XCTAssertEqual(DaemonOwnedPanes.panelID(forSurfaceHandle: handle.uppercased()), panelID)
+        DaemonOwnedPanes.remember(surfaceID: surfaceID, shownBy: nil)
+        XCTAssertNil(DaemonOwnedPanes.panelID(forSurfaceHandle: handle))
+    }
+
+    func test_onlyADaemonSurfaceIdIsReadAsOne() {
+        XCTAssertTrue(DaemonOwnedPanes.isSurfaceHandle("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle("surface:1"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle(UUID().uuidString))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle("a0a1a2a3a4a5a6a7a8a9aaabacadaeag"))
+        XCTAssertFalse(DaemonOwnedPanes.isSurfaceHandle(""))
+    }
+
+    func test_aWaitingPaneRunsAScriptThatReadsNothingUntilToldWhatToBecome() throws {
+        let hold = DaemonOwnedPanes.InputHold()
+        let other = DaemonOwnedPanes.InputHold()
+        XCTAssertTrue(hold.command.hasPrefix("/bin/sh '"))
+        let file = try XCTUnwrap(hold.environment["TERMMESH_HOLD_FILE"])
+        XCTAssertNotEqual(file, other.environment["TERMMESH_HOLD_FILE"])
+
+        hold.fail("no daemon")
+        let shown = try String(contentsOfFile: file + ".failed", encoding: .utf8)
+        XCTAssertTrue(shown.hasPrefix("no daemon"))
+        try FileManager.default.removeItem(atPath: file + ".failed")
+    }
+
+    func test_aShellTheDaemonRunsIsToldHowToReachThisApp() throws {
+        let workspace = UUID()
+        let env = DaemonOwnedPanes.shellEnvironment(
+            workspaceID: workspace,
+            appSocketPath: "/tmp/app.sock",
+            daemonSocketPath: "/tmp/daemon.sock",
+            bundleIdentifier: "com.example",
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            claudeHooksEnabled: false,
+            inheritedPluginDirs: nil
+        )
+        XCTAssertEqual(env["TERMMESH_SOCKET_PATH"], "/tmp/app.sock")
+        XCTAssertEqual(env["TERMMESH_WORKSPACE_ID"], workspace.uuidString)
+        XCTAssertEqual(env["TERMMESH_DAEMON_UNIX_PATH"], "/tmp/daemon.sock")
+        XCTAssertEqual(env["TERMMESH_APP_BIN"], "/App/Resources/bin")
+        XCTAssertEqual(env["TERMMESH_CLAUDE_HOOKS_DISABLED"], "1")
+        // The daemon names the pane; the daemon socket must not shadow the app's.
+        XCTAssertNil(env["TERMMESH_SURFACE_ID"])
+        XCTAssertNil(env["TERMMESH_SOCKET"])
+        XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
+    }
+
+    func test_aRestartIsAskedAboutWhileTheDaemonRunsShells() {
+        func status(connected: Bool, liveSurfaces: Int?) -> TermMeshDaemon.DaemonStatus {
+            var status = TermMeshDaemon.DaemonStatus(
+                connected: connected, pid: 42, uptimeSecs: 10,
+                binaryPath: "/bin/term-meshd", binaryExists: true,
+                socketPath: "/tmp/d.sock", socketExists: true,
+                logPath: "/tmp/d.log", logExists: true,
+                appVariant: "Debug", bundleIdentifier: "com.example",
+                subsystems: []
+            )
+            status.liveSurfaces = liveSurfaces
+            return status
+        }
+        XCTAssertTrue(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: 2)))
+        XCTAssertFalse(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: 0)))
+        // A daemon that did not say may still run some.
+        XCTAssertTrue(TermMeshDaemon.restartNeedsConfirmation(status(connected: true, liveSurfaces: nil)))
+        XCTAssertFalse(TermMeshDaemon.restartNeedsConfirmation(status(connected: false, liveSurfaces: nil)))
+    }
+
+    func test_aShellNoPaneShowsIsOfferedAndItsIdReadBack() {
+        func shell(_ key: String) -> TermMeshDaemon.UserShell {
+            TermMeshDaemon.UserShell(key: key, surfaceID: String(repeating: "ab", count: 16), cwd: "/tmp", foregroundBusy: false)
+        }
+        let unshown = DaemonOwnedPanes.unshown([shell("local-pane-a"), shell("local-pane-b")], shown: ["local-pane-a"])
+        XCTAssertEqual(unshown.map(\.key), ["local-pane-b"])
+        XCTAssertEqual(DaemonOwnedPanes.surfaceID(hex: String(repeating: "ab", count: 16)), Data(repeating: 0xab, count: 16))
+        XCTAssertNil(DaemonOwnedPanes.surfaceID(hex: "abc"))
+    }
+
+    func test_theSettingIsOffUntilSomeoneTurnsItOn() {
+        XCTAssertFalse(DaemonOwnedPaneSettings.defaultEnabled)
+    }
+}
