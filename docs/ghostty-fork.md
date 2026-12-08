@@ -345,6 +345,7 @@ patches and merges `ghostty-org/main` in dated stages.
 | 3 | `cf5519b22f` (2026-11-08) | 0.17 | `2b65b2e243` |
 | 4 | `d4cf6ec225` (2026-11-16) | 0.17.1 | `f274207bd` |
 | 5 | `19da8d4c75` (2026-11-26) | 0.17.1 | `3c9f85e09` |
+| 6 | `67dd25c5bd` (2026-12-08) | 0.17.1 | `241d5f3ed` |
 
 Stage 1 resolution rules. Use the same rules in later stages.
 
@@ -495,6 +496,43 @@ Test reference for stage 5: `zig build test -Demit-macos-app=false` gives
 runs `xcodebuild test -scheme Ghostty`, which fails
 `KeyboardLayoutTests.characterAppliesModifiers` with the Korean 2-Set
 input source, as in stage 3. `zig build test-lib-vt` passes.
+
+Stage 6 adds these rules:
+
+- `src/datastruct/blocking_queue.zig`: upstream `a69f4562bc` makes a
+  `.forever` push wait until there is room, so a wakeup without room no
+  longer ends it. That stops the cmux `wakeWaiters` from releasing a
+  producer during surface teardown (item 5), and the merge has no text
+  conflict here. The queue now counts `wakeWaiters` calls in
+  `wake_generation`. A `.forever` push keeps waiting while the queue is
+  full and the count is unchanged, and returns 0 when it changed. The
+  cmux `termio/mailbox.zig` keeps its check for a failed forever push.
+- `src/App.zig`: use the upstream surface ID in `surface_message`
+  (`f842791021`) and free left-over messages in `deinit`. Upstream removed
+  the app messages it no longer sends. The fork keeps `open_config` (the
+  bounded drain tests queue it) and `redraw_surface` (the cmux renderer
+  sends it), and drops `close`, `quit` and `new_window`, which nothing
+  sends. The cmux bounded `drainMailbox` stays. The shared render device
+  stays out, as in stage 2.
+- `src/Surface.zig`: upstream added a private `clearSelection` that needs
+  the renderer mutex held. It is `clearSelectionLocked` here, because the
+  cmux `pub fn clearSelection` takes the lock itself and is called from
+  `src/apprt/embedded.zig`. The scroll path keeps the cmux copy-mode
+  check.
+- `src/termio/Termio.zig`: keep the cmux `clearScreen`, which calls
+  `Terminal.clearScreen`. That already erases the scrollback after the
+  screen (`431f5fea06`), the same fix as upstream `b3210e27a3`.
+- `src/renderer/OpenGL.zig`, `src/renderer/opengl/Frame.zig`: keep the
+  cmux files. The upstream DMABUF export and CPU readback work is part of
+  the OpenGL rework that stage 2 left out.
+- `src/apprt/embedded.zig`: keep the cmux IO mode and action lifetime
+  declarations and add the upstream `validateWorkingDirectory`.
+
+Test reference for stage 6: `zig build test -Demit-macos-app=false` gives
+4732 passed, 33 skipped, 1 failed (the same OpenGL test).
+`zig build test-lib-vt` passes. The cmux tmux `active_window` test in
+`src/termio/stream_handler.zig` now gives its surface mailbox a real
+surface, because the mailbox reads the surface ID on every push.
 
 ## Merge conflict notes
 
