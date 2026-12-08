@@ -295,6 +295,28 @@ echo "================================================"
 #   otherwise         verify the artifact only; changes nothing locally
 if [[ "${SMOKE_TEST:-1}" != "0" ]]; then
   echo ""
+  # Homebrew 7 refuses to load a cask from a tap the user has not trusted, so
+  # on a release Mac that never trusted this channel's cask the wait loop
+  # below spun out, the sha256 check read an empty value and skipped itself,
+  # and `brew fetch` failed (0.316.0-preview.1). Older brew has no `trust`.
+  # The default check changes nothing locally, so a cask trusted only for it
+  # is untrusted again on exit. SMOKE_TEST=full installs the cask, which
+  # trusts it anyway, so that trust stays.
+  CASK_REF="${TAP_OWNER}/tap/${TOKEN}"
+  if brew trust --help >/dev/null 2>&1; then
+    # A failed lookup must stop the script: read as "not trusted", it would
+    # untrust a cask the user had trusted before.
+    CASK_TRUSTED=$(brew trust --json v1 | /usr/bin/python3 -c 'import json,sys; print("yes" if sys.argv[1] in json.load(sys.stdin)["casks"] else "no")' "$CASK_REF")
+    if [[ "$CASK_TRUSTED" == "no" ]]; then
+      brew trust --cask "$CASK_REF" >/dev/null
+      if [[ "${SMOKE_TEST:-1}" != "full" ]]; then
+        trap 'rm -f "${TMP_DMG:-}"; brew untrust --cask "$CASK_REF" >/dev/null || echo "WARNING: could not untrust $CASK_REF" >&2' EXIT
+      fi
+    elif [[ "$CASK_TRUSTED" != "yes" ]]; then
+      echo "ERROR: could not read Homebrew's trust list" >&2
+      exit 1
+    fi
+  fi
   # The cask was pushed seconds ago; `brew update` can still serve the previous
   # revision, and then the checks below fail on a release that is actually
   # fine. Wait for the tap to report the version we just published.
