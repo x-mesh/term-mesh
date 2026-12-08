@@ -369,6 +369,77 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertTrue(arguments.contains("jw-server"))
         XCTAssertEqual(arguments.last, RemotePasteTransfer.serviceAccountCommand("true"))
     }
+
+    // MARK: - ssh typed into a local pane
+
+    func test_sshLogin_keepsConnectionOptionsAndDropsTheRest() throws {
+        let invocation = try XCTUnwrap(PaneSSHSession.parse(
+            arguments: [
+                "ssh", "-A", "-t", "-p", "2222", "-i", "keys/id", "-L", "8080:localhost:80",
+                "-oControlPath=~/.ssh/cm-%C", "-J", "bastion", "-4v", "root@jw-server", "tmux", "attach",
+            ],
+            workingDirectory: "/Users/me"
+        ))
+
+        XCTAssertEqual(invocation.target, "root@jw-server")
+        XCTAssertEqual(invocation.options, [
+            "-p", "2222", "-i", "/Users/me/keys/id", "-o", "ControlPath=~/.ssh/cm-%C", "-J", "bastion", "-4",
+        ])
+    }
+
+    func test_sshLogin_attachedValuesAndDoubleDash() throws {
+        let invocation = try XCTUnwrap(PaneSSHSession.parse(
+            arguments: ["ssh", "-p22", "-lroot", "--", "jw-server"],
+            workingDirectory: nil
+        ))
+
+        XCTAssertEqual(invocation.target, "jw-server")
+        XCTAssertEqual(invocation.options, ["-p", "22", "-l", "root"])
+    }
+
+    func test_sshLogin_rejectsInvocationsThatAreNotASession() {
+        for arguments in [
+            ["ssh", "-N", "-L", "1:h:2", "host"],
+            ["ssh", "-W", "h:22", "bastion"],
+            ["ssh", "-O", "exit", "host"],
+            ["ssh", "-G", "host"],
+            ["ssh", "-fN", "host"],
+            ["ssh", "-p"],
+            ["ssh", "-v"],
+            ["ssh", "ssh://host:22"],
+        ] {
+            XCTAssertNil(PaneSSHSession.parse(arguments: arguments, workingDirectory: nil), "\(arguments)")
+        }
+    }
+
+    func test_sshLoginDestination_putsSideChannelOptionsFirstAndRunsAsTheLoginAccount() throws {
+        let destination = RemotePasteTransfer.Destination(
+            sshTarget: "root@jw-server",
+            port: nil,
+            identityFile: nil,
+            options: PaneSSHSession.sideChannelOptions + ["-o", "BatchMode=no", "-p", "2222"],
+            authSocket: "/tmp/agent.sock",
+            usesServiceAccount: false
+        )
+
+        let process = try XCTUnwrap(PaneFileTransfer.process("true", on: .ssh(destination)))
+        let arguments = try XCTUnwrap(process.arguments)
+
+        // ssh keeps the first value of an option, so the side channel's
+        // BatchMode must precede the user's.
+        let batch = try XCTUnwrap(arguments.firstIndex(of: "BatchMode=yes"))
+        XCTAssertLessThan(batch, try XCTUnwrap(arguments.firstIndex(of: "BatchMode=no")))
+        XCTAssertTrue(arguments.contains("ControlMaster=no"))
+        XCTAssertEqual(Array(arguments.suffix(3)), [
+            "--", "root@jw-server", "exec /bin/sh -c " + RemotePasteTransfer.shellQuote("true"),
+        ])
+        XCTAssertEqual(process.environment?["SSH_AUTH_SOCK"], "/tmp/agent.sock")
+    }
+
+    func test_sshLoginDestination_nothingWhenTheForegroundIsNotSSH() {
+        XCTAssertNil(PaneSSHSession.destination(foregroundProcessGroup: 0))
+        XCTAssertNil(PaneSSHSession.destination(foregroundProcessGroup: UInt64(getpid())))
+    }
 }
 
 private extension Result {
