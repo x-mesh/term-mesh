@@ -2616,8 +2616,9 @@ final class PeerRelaySession {
     /// `.live` is the ordinary case AND the not-yet-started case: a session
     /// exists only because an attach succeeded, and a pane still arming its
     /// helper has nothing wrong with its transport. `.reconnecting` means the
-    /// owned retry loop has it; that loop is uncapped by design, so this state
-    /// can persist indefinitely. `.ended` is terminal.
+    /// owned retry loop has it, or the current transport is closed and the
+    /// pump has not started that loop; either can persist indefinitely, so a
+    /// reader must put a deadline on it. `.ended` is terminal.
     enum TransportLiveness: String {
         case live
         case reconnecting
@@ -2658,9 +2659,16 @@ final class PeerRelaySession {
     /// on every teardown path (`disconnect` funnels three of them) and the
     /// one that got missed would report a dead pane as live — the exact
     /// mistake this property exists to stop the mirror from making.
+    ///
+    /// A closed transport is never `.live`: a pane whose pump is wedged never
+    /// starts the reconnect loop, and reading only `reconnectInFlight` made
+    /// the mirror keep that pane forever. `transport` is the current
+    /// session's, so one a heal retired after installing its replacement is
+    /// not read here. A nil transport (shared-session panes) reads as open.
     var transportLiveness: TransportLiveness {
         if isTorndown { return .ended }
-        return reconnectInFlight ? .reconnecting : .live
+        if reconnectInFlight { return .reconnecting }
+        return transport?.isClosed == true ? .reconnecting : .live
     }
 
     var ioSnapshot: [String: Any] {
@@ -2778,6 +2786,22 @@ final class PeerRelaySession {
     /// distinguish those three states before it decides a pane needs no
     /// respawn, so the reconnect loop records its own presence here.
     private var reconnectInFlight = false
+    /// The session whose closed transport a failed key send already started
+    /// a wedged-pump check for. Every keystroke into a dead pane fails the
+    /// same way; without this latch each one would arm another check.
+    private weak var wedgedPumpCheckedSession: PeerSession?
+    /// The session whose receive failure the host-to-relay pump has reached.
+    /// From there the pump adopts a replacement, runs the owned reconnect, or
+    /// ends the relay, so a closed transport on this session is not a wedge.
+    private weak var pumpObservedFailureOfSession: PeerSession?
+    /// The relay ended because its transport closed and the pump never
+    /// reached its receive-failure path. A mirror asks for a reconcile pass
+    /// when it sees this, since a fresh attach is what gets a new pump.
+    private(set) var endedOnWedgedPump = false
+    #if DEBUG
+    private var ownedReconnectLoopStarts = 0
+    var debugHoldsHostToRelayFailure = false
+    #endif
     private var reconnectCircuit = PeerReconnectCircuit()
     // Stored (not just local to `startPumping`) so `performResumeHeal` can
     // read the live remote size and re-target its session after a swap.
@@ -4356,6 +4380,12 @@ final class PeerRelaySession {
                     do {
                         msg = try await currentSession.receiveNextMessage()
                     } catch {
+                        #if DEBUG
+                        while await self.debugHoldsHostToRelayFailure {
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                        }
+                        #endif
+                        await self.notePumpObservedReceiveFailure(of: currentSession)
                         let failedTag = Self.sessionTag(currentSession)
                         if let swapped = await self.session, swapped !== currentSession {
                             RemoteWorkLog.infoOffMain(
@@ -4816,6 +4846,7 @@ final class PeerRelaySession {
                                         "Peer key input dropped — send failed (\(inputSendFailures) total): \(error)"
                                     )
                                 }
+                                await self.noteKeySendFailure(on: current, error: error)
                             }
                             // A slow send is the input-path counterpart of the
                             // writer stall above: the wire, the remote session,
@@ -5172,6 +5203,63 @@ final class PeerRelaySession {
         #endif
     }
 
+    /// How long the pump gets to notice a closed transport by itself once a
+    /// key send has failed on it.
+    ///
+    /// A pump parked in `receiveNextMessage` fails as soon as the transport
+    /// closes. One that is delivering a frame gets back there once the relay
+    /// writer takes the frame, and `RelayFrameByteBudget` already logs a
+    /// 200ms wait for that as a stall (`RelayStallLogGate`'s default). 2s is
+    /// ten of those, and short enough that someone typing into a frozen pane
+    /// sees it replaced while still typing. A pump that is slower than this
+    /// without being stuck is ended too; its transport was closed either way,
+    /// so what it loses is the in-place reconnect, not a working pane.
+    nonisolated static let wedgedPumpGraceSeconds: Int64 = 2
+
+    /// Same reason as the mirror's `recoveringPaneGraceClock`: transports die
+    /// across system sleep, and a clock that ran through it would call a pump
+    /// wedged before it had run at all.
+    nonisolated static let wedgedPumpGraceClock = SuspendingClock()
+
+    private func notePumpObservedReceiveFailure(of failedSession: PeerSession) {
+        pumpObservedFailureOfSession = failedSession
+    }
+
+    /// A key send that failed on a closed transport proves the pane is dead,
+    /// and the pump is the only thing that recovers it. Reconnecting from
+    /// here would hand a new session to a pump that may never read it: input
+    /// would flow, the screen would stay frozen, and liveness would read
+    /// `.live` again. So this only checks, after a grace, that the pump got
+    /// there; if it did not, the relay ends and its owner replaces the pane,
+    /// which is the one way to get a new pump.
+    private func noteKeySendFailure(on failedSession: PeerSession, error: Error) {
+        guard !(error is CancellationError), ownsSession, !isTorndown,
+              session === failedSession,
+              wedgedPumpCheckedSession !== failedSession,
+              pumpObservedFailureOfSession !== failedSession,
+              transport?.isClosed == true
+        else { return }
+        wedgedPumpCheckedSession = failedSession
+        let failedTag = Self.sessionTag(failedSession)
+        let label = "host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12)) session=\(failedTag)"
+        RemoteWorkLog.warningOffMain(
+            "Peer key send found the transport closed \(label) error=\(error) — giving the pump \(Self.wedgedPumpGraceSeconds)s to notice"
+        )
+        Task { [weak self] in
+            try? await Task.sleep(
+                for: .seconds(Self.wedgedPumpGraceSeconds), clock: Self.wedgedPumpGraceClock
+            )
+            guard let self, !self.isTorndown, self.session === failedSession,
+                  self.pumpObservedFailureOfSession !== failedSession
+            else { return }
+            self.endedOnWedgedPump = true
+            RemoteWorkLog.warningOffMain(
+                "Peer pump wedged \(label) — it never noticed the closed transport; ending the relay so the pane is replaced"
+            )
+            self.disconnect(reason: "pump-wedged session=\(failedTag)")
+        }
+    }
+
     /// Recover an owned pane in place after its transport dies. The local
     /// relay helper and Ghostty surface remain alive while this retries, so
     /// the same pane resumes once the same remote surface is reachable.
@@ -5194,6 +5282,7 @@ final class PeerRelaySession {
         // retired lease: the mirror must watch such a pane, not respawn it.
         reconnectInFlight = true
         #if DEBUG
+        ownedReconnectLoopStarts += 1
         let reconnectStartedAt = Date()
         defer {
             dlog("peer.relay.reconnect.return elapsed=\(String(format: "%.3f", Date().timeIntervalSince(reconnectStartedAt))) swapped=\(session !== failedSession) failed=\(Self.sessionTag(failedSession))")
@@ -5672,6 +5761,22 @@ final class PeerRelaySession {
         return true
     }
 
+    /// The production zombie: the transport closes while the host-to-relay
+    /// pump is wedged and never runs its receive-failure path. The pump is
+    /// held short of that path until `debugReleaseHostToRelayFailure()`;
+    /// teardown does not free it, as it would not free a pump stuck outside
+    /// its transport and relay socket.
+    @discardableResult
+    func debugDropOwnedTransportWithWedgedPump() -> Bool {
+        guard ownsSession, !isTorndown, transport != nil else { return false }
+        debugHoldsHostToRelayFailure = true
+        return debugDropOwnedTransport()
+    }
+
+    func debugReleaseHostToRelayFailure() {
+        debugHoldsHostToRelayFailure = false
+    }
+
     func commitResumeTransitionForTesting(_ transition: RelayResumeTransitionGate.Transition) -> Bool {
         resumeTransitionGate.commit(transition)
     }
@@ -5698,6 +5803,21 @@ final class PeerRelaySession {
     /// Whether the owned reconnect loop is still running. A loop parked on a
     /// retired lease and never resumed would hold this true forever.
     var reconnectInFlightForTesting: Bool { reconnectInFlight }
+
+    var ownedReconnectLoopStartsForTesting: Int { ownedReconnectLoopStarts }
+
+    var transportIsClosedForTesting: Bool { transport?.isClosed == true }
+
+    var wedgedPumpCheckIsArmedForTesting: Bool {
+        session != nil && wedgedPumpCheckedSession === session
+    }
+
+    /// Feeds the key-send failure funnel the error a key send into this
+    /// pane's current session would throw, without a relay helper.
+    func noteKeySendFailureForTesting(_ error: Error) {
+        guard let session else { return }
+        noteKeySendFailure(on: session, error: error)
+    }
     #endif
 
     private func disconnect(reason: String, notifyDisconnect: Bool = true) {

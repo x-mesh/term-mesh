@@ -2752,12 +2752,19 @@ extension TerminalController {
         } else {
             requested = nil
         }
+        let modeName = v2String(params, "mode") ?? PeerWorkspaceMirrorController.DebugPaneTransportDrop.drop.rawValue
+        guard let mode = PeerWorkspaceMirrorController.DebugPaneTransportDrop(rawValue: modeName) else {
+            return .err(
+                code: "invalid_params", message: "mode must be drop or wedge_pump",
+                data: nil
+            )
+        }
         var droppedSurface: String?
         var failure: String?
         let ok = v2MainExec(timeout: 5) {
             MainActor.assumeIsolated {
                 let outcome = PeerClientCoordinator.shared
-                    .debugDropMirrorPaneTransport(surfaceID: requested)
+                    .debugDropMirrorPaneTransport(surfaceID: requested, mode: mode)
                 droppedSurface = outcome.surface
                 failure = outcome.error
             }

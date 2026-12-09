@@ -40,7 +40,7 @@ extension UnixSocketTransportError: LocalizedError {
 public actor UnixSocketTransport {
     private let connection: NWConnection
     private let queue: DispatchQueue
-    private var isClosed = false
+    private let closedFlag = TransportClosedFlag()
     private var readTimeoutSeconds: TimeInterval?
     private let writeWatchdog: WriteWatchdog
 
@@ -199,9 +199,13 @@ public actor UnixSocketTransport {
     }
 
     public func close() {
-        isClosed = true
+        closedFlag.set()
         connection.cancel()
     }
+
+    /// Nonisolated so a synchronous liveness check can ask without awaiting
+    /// the actor. Latches: a closed transport never reopens.
+    public nonisolated var isClosed: Bool { closedFlag.isSet }
 
     public func setReadTimeoutSeconds(_ seconds: TimeInterval?) {
         readTimeoutSeconds = seconds
@@ -269,6 +273,23 @@ final class WriteWatchdog: @unchecked Sendable {
         }
         lock.unlock()
         for entry in expired.values { entry.onTimeout() }
+    }
+}
+
+private final class TransportClosedFlag: @unchecked Sendable {
+    private var closed = false
+    private let lock = NSLock()
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    func set() {
+        lock.lock()
+        closed = true
+        lock.unlock()
     }
 }
 

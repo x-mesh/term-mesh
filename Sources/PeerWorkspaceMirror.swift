@@ -444,6 +444,7 @@ final class PeerWorkspaceMirrorController {
     /// duplicates, and a stale target could land after a newer one. The
     /// caller's own target supersedes whatever is in flight.
     private func reconcileExclusively(target: Termmesh_Peer_V1_WorkspaceLayout) async throws {
+        latestRequestedLayout = target
         let previous = applyTask
         previous?.cancel()
         let pass = Task { [weak self] in
@@ -472,6 +473,7 @@ final class PeerWorkspaceMirrorController {
         } else {
             generation = beginLayoutRecoveryGeneration()
         }
+        latestRequestedLayout = layout
         let previous = applyTask
         previous?.cancel()
         applyTask = Task { [weak self] in
@@ -1012,6 +1014,11 @@ final class PeerWorkspaceMirrorController {
     /// assert the net was needed and caught it rather than inferring from
     /// pane counts.
     private(set) var strandedPaneRespawnCount = 0
+    /// Reconcile passes requested because a mapped pane's relay ended on a
+    /// wedged pump, so an e2e can tell that path from the stranded deadline.
+    private(set) var wedgedPaneReplaceCount = 0
+    /// The target of the newest reconcile pass asked for, applied or not.
+    private var latestRequestedLayout: Termmesh_Peer_V1_WorkspaceLayout?
     /// Reconcile passes running now, and the most ever seen at once. Passes
     /// must not overlap, and only a counter can witness that: the debug log
     /// drops lines under the very burst a reconnect produces.
@@ -1092,6 +1099,23 @@ final class PeerWorkspaceMirrorController {
         // no-op fast path would match and return without spawning anything.
         dropDiagnosticsBaseline = layout
         lastAppliedLayout = nil
+        scheduleApply(layout)
+    }
+
+    /// A mapped pane's relay ended because its pump was wedged
+    /// (`PeerRelaySession.endedOnWedgedPump`). The host still reports the
+    /// surface, so no push is coming to run the reconcile whose sweep
+    /// replaces an ended pane; this asks for that pass.
+    ///
+    /// The newest requested target, not `lastAppliedLayout`: a pass for a
+    /// newer push may be queued or already past its sweep, and scheduling the
+    /// applied layout would supersede it with an older one.
+    func replacePaneWhoseRelayEnded(panelID: UUID) {
+        guard !isTornDown, panelBySurfaceID.values.contains(panelID),
+              let layout = latestRequestedLayout
+        else { return }
+        wedgedPaneReplaceCount += 1
+        RemoteWorkLog.infoOffMain("Mirror pane's relay ended on a wedged pump — replacing it")
         scheduleApply(layout)
     }
 
@@ -1582,12 +1606,22 @@ final class PeerWorkspaceMirrorController {
     }
 
     @discardableResult
-    func debugDropPaneTransport(surfaceID: Data) -> Bool {
+    func debugDropPaneTransport(surfaceID: Data, mode: DebugPaneTransportDrop = .drop) -> Bool {
         guard !isTornDown, let workspace,
               let panelID = panelBySurfaceID[surfaceID],
               let session = workspace.terminalPanel(for: panelID)?.peerPaneSession
         else { return false }
-        return session.relaySession.debugDropOwnedTransport()
+        switch mode {
+        case .drop:
+            return session.relaySession.debugDropOwnedTransport()
+        case .wedgePump:
+            return session.relaySession.debugDropOwnedTransportWithWedgedPump()
+        }
+    }
+
+    enum DebugPaneTransportDrop: String {
+        case drop
+        case wedgePump = "wedge_pump"
     }
 
     /// End one mirrored pane's relay WITHOUT tearing down its `PeerPaneSession`.

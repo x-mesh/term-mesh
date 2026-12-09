@@ -3924,13 +3924,13 @@ final class PeerPaneSessionTests: XCTestCase {
             case syscall(String, Int32)
             case unexpectedMessage(String)
             case timedOut(String)
+            case stopped(String)
         }
 
         let socketPath: String
         let surfaceID = Data(repeating: 0xA5, count: 16)
         private let lock = NSLock()
         private var listenerFD: Int32 = -1
-        private var clientFDs: Set<Int32> = []
         private var attachedSurfaceIDs: [Data] = []
         /// Set when the listener starts, not when this object is built, and
         /// generous on purpose. Its job is to stop a wedged test hanging
@@ -3941,6 +3941,9 @@ final class PeerPaneSessionTests: XCTestCase {
         /// closed the listener, which the client then saw as ENOTCONN.
         private var deadline: Date = .distantFuture
         private static let listenerBudget: TimeInterval = 120
+        private static let pollSliceMS: Double = 50
+        private var stopped = false
+        private var isStopped: Bool { lock.withLock { stopped } }
 
         init(socketPath: String) {
             self.socketPath = socketPath
@@ -3990,29 +3993,16 @@ final class PeerPaneSessionTests: XCTestCase {
                     try waitForEvent(fd: fd, event: Int16(POLLIN), operation: "accept")
                     let client = Darwin.accept(fd, nil, nil)
                     guard client >= 0 else { throw Failure.syscall("accept", errno) }
-                    registerClient(client)
-                    defer {
-                        unregisterClient(client)
-                        close(client)
-                    }
+                    defer { close(client) }
                     try handle(client: client, launchIndex: launchIndex)
                 }
             }
         }
 
+        /// Asks the serving task to end; it closes its own descriptors within
+        /// one poll slice (see `waitForEvent`).
         func stop() {
-            lock.lock()
-            let fd = listenerFD
-            listenerFD = -1
-            let clients = clientFDs
-            lock.unlock()
-            for client in clients {
-                Darwin.shutdown(client, SHUT_RDWR)
-            }
-            if fd >= 0 {
-                Darwin.shutdown(fd, SHUT_RDWR)
-                close(fd)
-            }
+            lock.withLock { stopped = true }
             unlink(socketPath)
         }
 
@@ -4035,28 +4025,23 @@ final class PeerPaneSessionTests: XCTestCase {
             UInt64(max(deadline.timeIntervalSinceNow, 0) * 1_000_000_000)
         }
 
-        private func registerClient(_ fd: Int32) {
-            lock.lock()
-            clientFDs.insert(fd)
-            lock.unlock()
-        }
-
-        private func unregisterClient(_ fd: Int32) {
-            lock.lock()
-            clientFDs.remove(fd)
-            lock.unlock()
-        }
-
+        /// Polls in slices and checks `isStopped` between them. On macOS neither
+        /// `shutdown` nor `close` wakes a thread already parked in `poll` on a
+        /// listening socket, so a single poll for the whole budget kept its
+        /// cooperative-pool thread until the budget ran out, long after `stop()`.
+        /// With a pool's worth of those parked, a later test's host did not get a
+        /// thread before its client timed out.
         private func waitForEvent(fd: Int32, event: Int16, operation: String) throws {
             while true {
+                guard !isStopped else { throw Failure.stopped(operation) }
                 let remaining = deadline.timeIntervalSinceNow
                 guard remaining > 0 else { throw Failure.timedOut(operation) }
                 var descriptor = pollfd(fd: fd, events: event, revents: 0)
-                let timeoutMS = Int32(min(remaining * 1_000, Double(Int32.max)))
+                let timeoutMS = Int32(min(remaining * 1_000, Self.pollSliceMS))
                 let result = Darwin.poll(&descriptor, 1, timeoutMS)
                 if result < 0 && errno == EINTR { continue }
+                if result == 0 { continue }
                 guard result > 0 else {
-                    if result == 0 { throw Failure.timedOut(operation) }
                     throw Failure.syscall("poll \(operation)", errno)
                 }
                 guard descriptor.revents & event != 0 else {
@@ -11525,6 +11510,165 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
         _ = hostTask
     }
 
+    /// Production zombie (0.315.0): the owned transport closed while the pump
+    /// was wedged short of its receive-failure path, so no reconnect loop ever
+    /// ran and liveness read only `reconnectInFlight`. The mirror kept the
+    /// pane as live for 11 hours.
+    @MainActor
+    func test_closedOwnedTransportWithAWedgedPumpIsNotReportedLive() async throws {
+        let socketPath = "/tmp/peer-zombie-live-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        let hostTask = try host.start()
+        defer { host.stop() }
+        let relay = try await attachedCallbackRelay(to: host)
+        defer { relay.debugReleaseHostToRelayFailure() }
+        try await relay.start()
+        XCTAssertEqual(relay.transportLiveness, .live)
+
+        try await dropTransportWithWedgedPump(relay)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(
+            relay.reconnectInFlightForTesting,
+            "the wedged pump started a reconnect, so this no longer reproduces the zombie"
+        )
+        XCTAssertEqual(
+            relay.transportLiveness, .reconnecting,
+            "a pane whose current transport is closed was reported live"
+        )
+
+        await relay.stop()
+        XCTAssertEqual(relay.transportLiveness, .ended)
+        _ = hostTask
+    }
+
+    /// Every keystroke into the zombie fails with `.closed`. None of them may
+    /// reconnect: a wedged pump would never read the new session. After the
+    /// grace the relay ends once, marked as a wedged pump, so its owner
+    /// replaces the pane.
+    @MainActor
+    func test_closedKeySendEndsTheRelayOfAWedgedPumpWithoutReconnecting() async throws {
+        let socketPath = "/tmp/peer-zombie-wedge-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        let hostTask = try host.start()
+        defer { host.stop() }
+        let relay = try await attachedCallbackRelay(to: host)
+        defer { relay.debugReleaseHostToRelayFailure() }
+        var disconnects = 0
+        var reconnects = 0
+        let ended = expectation(description: "relay ended")
+        ended.assertForOverFulfill = false
+        relay.onDisconnect = {
+            disconnects += 1
+            ended.fulfill()
+        }
+        relay.onReconnected = { reconnects += 1 }
+        try await relay.start()
+        try await dropTransportWithWedgedPump(relay)
+
+        relay.noteKeySendFailureForTesting(CancellationError())
+        XCTAssertFalse(
+            relay.wedgedPumpCheckIsArmedForTesting,
+            "a cancelled send is not evidence the transport is closed"
+        )
+
+        let firstFailureAt = Date()
+        for _ in 0..<5 {
+            relay.noteKeySendFailureForTesting(UnixSocketTransportError.closed)
+        }
+        XCTAssertTrue(relay.wedgedPumpCheckIsArmedForTesting)
+        XCTAssertEqual(relay.transportLiveness, .reconnecting, "the relay ended before the grace")
+        XCTAssertFalse(relay.endedOnWedgedPump)
+
+        await fulfillment(of: [ended], timeout: 10)
+        XCTAssertGreaterThanOrEqual(
+            Date().timeIntervalSince(firstFailureAt),
+            Double(PeerRelaySession.wedgedPumpGraceSeconds) - 0.1,
+            "the pump was given no time to notice the close by itself"
+        )
+        XCTAssertTrue(relay.endedOnWedgedPump)
+        XCTAssertEqual(relay.transportLiveness, .ended)
+        XCTAssertEqual(disconnects, 1)
+        XCTAssertEqual(reconnects, 0)
+        XCTAssertEqual(
+            relay.ownedReconnectLoopStartsForTesting, 0,
+            "the input path started a reconnect a wedged pump would never read"
+        )
+        _ = hostTask
+    }
+
+    /// The pump is slow, not wedged: it reaches its receive-failure path
+    /// inside the grace. The check a failed key send armed must then leave the
+    /// pane to the pump's own reconnect.
+    @MainActor
+    func test_closedKeySendLeavesAPumpThatNoticedTheCloseByItself() async throws {
+        let socketPath = "/tmp/peer-zombie-slow-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        let hostTask = try host.start()
+        defer { host.stop() }
+        let relay = try await attachedCallbackRelay(to: host)
+        var disconnects = 0
+        let reconnected = expectation(description: "reconnected")
+        reconnected.assertForOverFulfill = false
+        relay.onDisconnect = { disconnects += 1 }
+        relay.onReconnected = { reconnected.fulfill() }
+        // Parks the pump's reconnect past the grace, so the check expires
+        // while the dead session is still the current one.
+        let attachHeld = expectation(description: "reconnect attach parked on the host")
+        attachHeld.assertForOverFulfill = false
+        host.holdNextAttach { attachHeld.fulfill() }
+        try await relay.start()
+        try await dropTransportWithWedgedPump(relay)
+
+        relay.noteKeySendFailureForTesting(UnixSocketTransportError.closed)
+        XCTAssertTrue(relay.wedgedPumpCheckIsArmedForTesting)
+        relay.debugReleaseHostToRelayFailure()
+        await fulfillment(of: [attachHeld], timeout: 10)
+        try await Task.sleep(
+            nanoseconds: UInt64(PeerRelaySession.wedgedPumpGraceSeconds) * 1_000_000_000 + 500_000_000
+        )
+        XCTAssertEqual(disconnects, 0, "a pump that was already reconnecting was ended as wedged")
+        XCTAssertFalse(relay.endedOnWedgedPump)
+        XCTAssertEqual(relay.transportLiveness, .reconnecting)
+
+        host.releaseHeldAttach()
+        await fulfillment(of: [reconnected], timeout: 10)
+        XCTAssertEqual(relay.ownedReconnectLoopStartsForTesting, 1)
+        XCTAssertEqual(relay.transportLiveness, .live)
+
+        relay.noteKeySendFailureForTesting(UnixSocketTransportError.closed)
+        XCTAssertFalse(
+            relay.wedgedPumpCheckIsArmedForTesting,
+            "a failed send on an open transport armed the wedged-pump check"
+        )
+        await relay.stop()
+        XCTAssertEqual(disconnects, 1)
+        _ = hostTask
+    }
+
+    @MainActor
+    private func attachedCallbackRelay(to host: AgentSurfaceMockHost) async throws -> PeerRelaySession {
+        let connection = try await PeerRelaySession.connect(hostSockPath: host.socketPath)
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        return try await PeerRelaySession.attach(
+            connection, surface: surface, ptyDelivery: .callback
+        )
+    }
+
+    /// The caller releases the hold when it is done: teardown does not, and a
+    /// held pump would outlive the test.
+    @MainActor
+    private func dropTransportWithWedgedPump(_ relay: PeerRelaySession) async throws {
+        XCTAssertTrue(relay.debugDropOwnedTransportWithWedgedPump())
+        let deadline = Date().addingTimeInterval(5)
+        while !relay.transportIsClosedForTesting, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(relay.transportIsClosedForTesting)
+    }
+
     /// A restarted host that no longer has the surface ends the pane on the
     /// first attempt with the restart named, instead of spending the retry
     /// circuit on a shell that ended with the old process.
@@ -13093,11 +13237,13 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
 /// was asked for. Deliberately generic where `RunnerMockHost` is scripted:
 /// these tests care about the SHAPE of the requests, and one of them checks
 /// that a request never arrives at all.
+
 private final class AgentSurfaceMockHost: @unchecked Sendable {
     enum Failure: Error {
         case syscall(String, Int32)
         case unexpectedMessage(String)
         case timedOut(String)
+        case stopped(String)
     }
 
     let socketPath: String
@@ -13140,6 +13286,9 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
     private var attachResumes: [UInt64] = []
     private var deadline: Date = .distantFuture
     private static let listenerBudget: TimeInterval = 60
+    private static let pollSliceMS: Double = 50
+    private var stopped = false
+    private var isStopped: Bool { lock.withLock { stopped } }
 
     init(socketPath: String, capabilities: [String]) {
         self.socketPath = socketPath
@@ -13246,11 +13395,13 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
         }
     }
 
+    /// Asks the serving task to end; that task closes the listener and its
+    /// client itself, within one poll slice. Closing them here instead left
+    /// the task polling a descriptor number the next test's socket could be
+    /// given.
     func stop() {
         lock.lock()
-        let fd = listenerFD
-        listenerFD = -1
-        let clients = clientFDs
+        stopped = true
         // Drop the test's callbacks before the socket goes. A held attach
         // releases on its own timeout well after a failing test has returned,
         // and fulfilling that test's expectation then is an API violation that
@@ -13260,11 +13411,6 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
         lock.unlock()
         // Unpark anything still holding, so teardown does not wait out the cap.
         attachReleased.signal()
-        for client in clients { Darwin.shutdown(client, SHUT_RDWR) }
-        if fd >= 0 {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            close(fd)
-        }
         unlink(socketPath)
     }
 
@@ -13363,16 +13509,23 @@ private final class AgentSurfaceMockHost: @unchecked Sendable {
         }
     }
 
+    /// Polls in slices and checks `isStopped` between them. On macOS neither
+    /// `shutdown` nor `close` wakes a thread already parked in `poll` on a
+    /// listening socket, so a single poll for the whole budget kept its
+    /// cooperative-pool thread until the budget ran out, long after `stop()`.
+    /// With a pool's worth of those parked, a later test's host did not get a
+    /// thread before its client timed out.
     private func waitForEvent(fd: Int32, event: Int16, operation: String) throws {
         while true {
+            guard !isStopped else { throw Failure.stopped(operation) }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { throw Failure.timedOut(operation) }
             var descriptor = pollfd(fd: fd, events: event, revents: 0)
-            let timeoutMS = Int32(min(remaining * 1_000, Double(Int32.max)))
+            let timeoutMS = Int32(min(remaining * 1_000, Self.pollSliceMS))
             let result = Darwin.poll(&descriptor, 1, timeoutMS)
             if result < 0 && errno == EINTR { continue }
+            if result == 0 { continue }
             guard result > 0 else {
-                if result == 0 { throw Failure.timedOut(operation) }
                 throw Failure.syscall("poll \(operation)", errno)
             }
             guard descriptor.revents & event != 0 else {
