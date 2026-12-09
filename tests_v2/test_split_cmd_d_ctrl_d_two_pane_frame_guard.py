@@ -21,9 +21,15 @@ from termmesh import termmesh, termmeshError
 
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
-FUZZ_SEED = int(os.environ.get("TERMMESH_SPLIT_2PANE_SEED", "20260223"))
+# Each run draws a new seed unless one is given, so repeated runs try new
+# Cmd+D/Ctrl+D sequences instead of replaying one. The seed, workspace and
+# cycle counts are printed first as the environment that reruns the same
+# sequence: a failure past cycle 40 needs the cycle count too. The default 40 cycles
+# per workspace keeps the suite short; the release runs 220 (see
+# .claude/commands/release.md).
+FUZZ_SEED = int(os.environ.get("TERMMESH_SPLIT_2PANE_SEED") or random.SystemRandom().randrange(1, 2**31))
 WORKSPACES = int(os.environ.get("TERMMESH_SPLIT_2PANE_WORKSPACES", "3"))
-CYCLES_PER_WORKSPACE = int(os.environ.get("TERMMESH_SPLIT_2PANE_CYCLES", "220"))
+CYCLES_PER_WORKSPACE = int(os.environ.get("TERMMESH_SPLIT_2PANE_CYCLES", "40"))
 TRANSITION_TIMEOUT_S = float(os.environ.get("TERMMESH_SPLIT_2PANE_TIMEOUT_S", "2.0"))
 HOLD_MIN_S = float(os.environ.get("TERMMESH_SPLIT_2PANE_HOLD_MIN_S", "0.003"))
 HOLD_MAX_S = float(os.environ.get("TERMMESH_SPLIT_2PANE_HOLD_MAX_S", "0.018"))
@@ -383,6 +389,13 @@ def _wait_for_single_pane_after_ctrl_d(
 
 
 def main() -> int:
+    print(
+        f"seed={FUZZ_SEED} workspaces={WORKSPACES} cycles_per_workspace={CYCLES_PER_WORKSPACE} "
+        f"(rerun: TERMMESH_SPLIT_2PANE_SEED={FUZZ_SEED} "
+        f"TERMMESH_SPLIT_2PANE_WORKSPACES={WORKSPACES} "
+        f"TERMMESH_SPLIT_2PANE_CYCLES={CYCLES_PER_WORKSPACE})",
+        flush=True,
+    )
     rng = random.Random(FUZZ_SEED)
     recent_actions: deque[str] = deque(maxlen=max(8, TRACE_TAIL))
     total_samples = 0
