@@ -13837,3 +13837,84 @@ final class RelayColorResetPlacementTests: XCTestCase {
         }
     }
 }
+
+final class RelaySocketFdReuseTests: XCTestCase {
+    private func makeSocketPair(file: StaticString = #filePath, line: UInt = #line) -> (Int32, Int32) {
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0, file: file, line: line)
+        var on: Int32 = 1
+        for fd in fds {
+            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        }
+        return (fds[0], fds[1])
+    }
+
+    private func pendingBytes(_ fd: Int32) -> Int {
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let n = recv(fd, &buffer, buffer.count, MSG_PEEK | MSG_DONTWAIT)
+        return max(n, 0)
+    }
+
+    /// Closes a RelaySocket and hands its fd number to a fresh socket, the
+    /// way the kernel hands it to the next session's accepted relay socket.
+    /// The test host's own threads also open fds, so a staging attempt that
+    /// loses the number to one of them is retried rather than skipped.
+    private func closedRelayWithRecycledFd() -> (relay: RelaySocket, recycled: Int32, newPeer: Int32)? {
+        for _ in 0..<50 {
+            let (oldFd, oldPeer) = makeSocketPair()
+            let (newEnd, newPeer) = makeSocketPair()
+            let relay = RelaySocket(fd: oldFd)
+            relay.close()
+            let recycled = fcntl(newEnd, F_DUPFD, oldFd)
+            Darwin.close(newEnd)
+            Darwin.close(oldPeer)
+            if recycled == oldFd { return (relay, recycled, newPeer) }
+            if recycled >= 0 { Darwin.close(recycled) }
+            Darwin.close(newPeer)
+        }
+        return nil
+    }
+
+    func testClosedRelaySocketNeverTouchesItsRecycledFdNumber() throws {
+        guard let (relay, recycled, newPeer) = closedRelayWithRecycledFd() else {
+            return XCTFail("could not stage fd-number reuse in 50 attempts")
+        }
+        defer {
+            Darwin.close(recycled)
+            Darwin.close(newPeer)
+        }
+
+        let queuedFrame: [UInt8] = [0x01, 3, 0, 0, 0] + Array("abc".utf8)
+        XCTAssertEqual(write(newPeer, queuedFrame, queuedFrame.count), queuedFrame.count)
+
+        XCTAssertThrowsError(try relay.writeFrame(type: 0xFF, payload: Data("host-error".utf8)))
+        XCTAssertEqual(pendingBytes(newPeer), 0, "a closed RelaySocket wrote into the fd that now belongs to someone else")
+
+        XCTAssertThrowsError(try relay.readFrame())
+        XCTAssertEqual(pendingBytes(recycled), queuedFrame.count, "a closed RelaySocket read from the fd that now belongs to someone else")
+    }
+
+    func testCloseWakesABlockedReaderWithoutHanging() throws {
+        let (fd, peer) = makeSocketPair()
+        defer { Darwin.close(peer) }
+        let relay = RelaySocket(fd: fd)
+        let readerFinished = expectation(description: "blocked readFrame returns after close")
+        let readerThrew = OSAllocatedUnfairLock(initialState: false)
+        Thread.detachNewThread {
+            do {
+                _ = try relay.readFrame()
+            } catch {
+                readerThrew.withLock { $0 = true }
+            }
+            readerFinished.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        let closed = expectation(description: "close returns")
+        DispatchQueue.global().async {
+            relay.close()
+            closed.fulfill()
+        }
+        wait(for: [readerFinished, closed], timeout: 5)
+        XCTAssertTrue(readerThrew.withLock { $0 })
+    }
+}

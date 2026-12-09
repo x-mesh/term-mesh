@@ -118,6 +118,7 @@ struct PeerRelayConnection: Sendable {
 final class RelaySocket: @unchecked Sendable {
     let fd: Int32
     private let writeLock = NSLock()
+    private let readLock = NSLock()
     // Guards `isClosed` only; never held during a blocking write, so close()
     // can flip the flag without waiting on an in-flight writeFrame.
     private let closeStateLock = NSLock()
@@ -142,12 +143,16 @@ final class RelaySocket: @unchecked Sendable {
         withUnsafeBytes(of: len.littleEndian) { header.replaceSubrange(1..<5, with: $0) }
         writeLock.lock()
         defer { writeLock.unlock() }
+        try ensureOpen()
         try writeFull(fd: fd, data: header)
         try writeFull(fd: fd, data: payload)
     }
 
     // Blocking read of one frame.
     func readFrame() throws -> (type: UInt8, payload: Data) {
+        readLock.lock()
+        defer { readLock.unlock() }
+        try ensureOpen()
         var header = Data(count: 5)
         try readFull(fd: fd, into: &header)
         let type = header[0]
@@ -166,17 +171,29 @@ final class RelaySocket: @unchecked Sendable {
         // Flip the closed flag under a lock that is NEVER held during a
         // blocking write, so a stalled peer cannot make close() (and its
         // MainActor caller) block. shutdown() then wakes any in-flight
-        // writeFrame holding writeLock with an error, so the writeLock
-        // acquisition below cannot hang. shutdown/close run exactly once.
+        // writeFrame or readFrame with an error, so the lock acquisitions
+        // below cannot hang. shutdown/close run exactly once.
         closeStateLock.lock()
         let alreadyClosed = isClosed
         isClosed = true
         closeStateLock.unlock()
         guard !alreadyClosed else { return }
         Darwin.shutdown(fd, SHUT_RDWR)
+        // The kernel reuses a released fd number at once, for another
+        // session's relay socket or a PTY. Release it only while holding both
+        // I/O locks, and only after `isClosed` is set, so no read or write
+        // can still be inside, or later start on, a number that is no longer ours.
         writeLock.lock()
-        defer { writeLock.unlock() }
+        readLock.lock()
         Darwin.close(fd)
+        readLock.unlock()
+        writeLock.unlock()
+    }
+
+    private func ensureOpen() throws {
+        closeStateLock.lock()
+        defer { closeStateLock.unlock() }
+        if isClosed { throw RelayError.ioError("relay socket closed") }
     }
 }
 
@@ -4260,7 +4277,7 @@ final class PeerRelaySession {
                             gapCount = 0
                             continue pumpLoop
                         }
-                        if let writer {
+                        if let writer, !(await self.isTorndown) {
                             try? await writer.enqueue(type: kTypeGoodbye, payload: Data("host-error".utf8))
                         }
                         // Carry the error itself, not just the fact that one
@@ -5042,7 +5059,9 @@ final class PeerRelaySession {
         generation failedGeneration: UInt64
     ) async -> Bool {
         guard ownsSession, !isTorndown, session === failedSession else {
-            return session !== failedSession
+            // Teardown clears `session`; nil means this pane ended, not that a
+            // replacement took over.
+            return session != nil && session !== failedSession
         }
         guard resumeTransitionGate.currentGeneration() == failedGeneration else {
             return session !== failedSession
@@ -5580,9 +5599,12 @@ final class PeerRelaySession {
         // The reason is the whole value here: "heartbeat.dead" and
         // "user closed the pane" produce an identical empty pane, and which
         // one it was decides whether anything is wrong.
-        RemoteWorkLog.infoOffMain("Relay session ended: \(reason)")
+        RemoteWorkLog.infoOffMain(
+            "Relay session ended: \(reason) surface=\(surfaceID.base64EncodedString().prefix(12)) \(ioSummary)"
+        )
         pumpTask?.cancel()
         pumpTask = nil
+        relayFrameWriter?.stop()
         relayFrameWriter = nil
         relaySocket?.close()
         relaySocket = nil
