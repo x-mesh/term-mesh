@@ -609,3 +609,55 @@ private extension Result {
         return nil
     }
 }
+
+final class SSHRelaySuggestionTests: XCTestCase {
+    private typealias Login = SSHRelaySuggestion.Login
+
+    func testOnlyAnInteractiveLoginIsReported() {
+        XCTAssertEqual(
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-p", "2222", "-l", "deploy", "jw-server"]),
+            Login(target: "jw-server", loginUser: "deploy", port: 2222)
+        )
+        XCTAssertEqual(
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-A", "root@jw-server"]),
+            Login(target: "root@jw-server", loginUser: nil, port: nil)
+        )
+        // A remote command exits when it is done: there is no shell to keep.
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "jw-server", "uptime"]))
+        // Forwarding-only and control invocations are not logins.
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-N", "-L", "1:h:2", "jw-server"]))
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-O", "exit", "jw-server"]))
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh"]))
+    }
+
+    func testAMatchingProfileIsFoundByTargetThenByHost() {
+        let alias = PeerHostProfile(sshTarget: "jwserver69")
+        let root = PeerHostProfile(sshTarget: "root@build")
+        let deploy = PeerHostProfile(sshTarget: "deploy@build")
+        let ported = PeerHostProfile(sshTarget: "edge", sshPort: 2200)
+        let profiles = [alias, root, deploy, ported]
+        func match(_ login: Login) -> UUID? {
+            SSHRelaySuggestion.matchingProfile(for: login, in: profiles)?.id
+        }
+
+        XCTAssertEqual(match(Login(target: "root@build", loginUser: nil, port: nil)), root.id)
+        // A user the profile leaves to ssh-config still names that host.
+        XCTAssertEqual(match(Login(target: "root@JWServer69", loginUser: nil, port: nil)), alias.id)
+        XCTAssertEqual(match(Login(target: "build", loginUser: "deploy", port: nil)), deploy.id)
+        // Two accounts on one host and no user typed: pick neither.
+        XCTAssertNil(match(Login(target: "build", loginUser: nil, port: nil)))
+        XCTAssertNil(match(Login(target: "admin@build", loginUser: nil, port: nil)))
+        XCTAssertEqual(match(Login(target: "edge", loginUser: nil, port: nil)), ported.id)
+        XCTAssertNil(match(Login(target: "edge", loginUser: nil, port: 22)))
+        XCTAssertNil(match(Login(target: "elsewhere", loginUser: nil, port: nil)))
+    }
+
+    func testAnEndReportThatOvertookItsStartWins() {
+        let panel = UUID()
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 2))
+        XCTAssertFalse(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 1))
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 3))
+        // Another shell in the same pane (a nested one) has its own counter.
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "43", sequence: 1))
+    }
+}

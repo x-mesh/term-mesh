@@ -140,6 +140,31 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &!
 }
 
+# Tell the app which ssh this pane is running, so a login to a registered
+# host can offer a relay pane instead (`report_ssh_session`); no arguments
+# reports that it finished. Each argument is quoted for the app's tokenizer.
+# Sent in the background like the agent report, with the same pid and
+# counter so the app can order a start and an end that cross.
+typeset -g _TERMMESH_SSH_SESSION_SEQ=0
+_termmesh_report_ssh_session() {
+    local app_sock="${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}"
+    local panel="${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}"
+    local tab="${TERMMESH_TAB_ID:-$CMUX_TAB_ID}"
+    [[ -S "$app_sock" && -n "$tab" && -n "$panel" ]] || return 0
+    _TERMMESH_SSH_SESSION_SEQ=$(( _TERMMESH_SSH_SESSION_SEQ + 1 ))
+    local payload="report_ssh_session --shell=$$ --seq=${_TERMMESH_SSH_SESSION_SEQ} --tab=${tab} --panel=${panel} --"
+    local arg
+    for arg in "$@"; do
+        arg=${arg//\\/\\\\}
+        arg=${arg//\"/\\\"}
+        arg=${arg//$'\n'/\\n}
+        arg=${arg//$'\r'/\\r}
+        arg=${arg//$'\t'/\\t}
+        payload+=" \"${arg}\""
+    done
+    { _termmesh_send "$payload" } >/dev/null 2>&1 &!
+}
+
 # Tell the app which ssh-agent this shell uses. A file pasted into an ssh
 # login typed in this pane is copied over a second ssh the app starts, and
 # macOS hides /usr/bin/ssh's environment from the app, so this report is how
@@ -411,6 +436,10 @@ _termmesh_install_ssh_wrapper() {
     emulate -L zsh
     setopt local_options no_glob_subst
 
+    # First, so the pane can offer a relay pane while the terminfo step below
+    # still waits on the host. The end is reported after the login returns.
+    _termmesh_report_ssh_session "$@"
+
     local ssh_term="xterm-256color"
     local -a ssh_opts=()
 
@@ -469,6 +498,9 @@ _termmesh_install_ssh_wrapper() {
     # (`eval "$(ssh-agent)"; ssh host`), after the last prompt reported it.
     _termmesh_report_ssh_auth_sock
     TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@"
+    local ssh_status=$?
+    _termmesh_report_ssh_session
+    return $ssh_status
     }
 }
 add-zsh-hook precmd _termmesh_install_ssh_wrapper

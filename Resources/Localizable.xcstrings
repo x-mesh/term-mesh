@@ -8002,6 +8002,36 @@
           }
         }
       }
+    },
+    "%@ is a registered host. In a relay pane, its shell keeps running there.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@은(는) 등록된 호스트입니다. relay pane으로 열면 셸이 호스트에서 계속 실행됩니다."
+          }
+        }
+      }
+    },
+    "Open Relay Pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "relay pane 열기"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "닫기"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
