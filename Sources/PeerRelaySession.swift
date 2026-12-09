@@ -883,6 +883,86 @@ private final class RelayFrameReader: @unchecked Sendable {
     }
 }
 
+/// The views on this Mac of one host surface, so they ask the host for one
+/// size.
+///
+/// One Mac can show a host pane twice: in a workspace mirror and as a pane
+/// brought into a local workspace. Each view relays on its own connection and
+/// asked the host for its own size, so the host followed whichever was used
+/// last and the other view drew output laid out for a grid it did not have
+/// (wrapped lines, a TUI's status row on the wrong line). Views on one screen
+/// are read by one person, so here they all ask for the smallest of their
+/// sizes: the larger view leaves margin, and neither breaks. Views on other
+/// Macs and the host's own pane keep the host's rule (last used wins).
+///
+/// Keyed by the host instance as well as the surface: a daemon derives a
+/// surface ID from its name, so two hosts can share one. A host that sends no
+/// instance ID is not grouped.
+final class RelayLocalSurfaceViews: @unchecked Sendable {
+    struct Key: Hashable, Sendable {
+        let hostInstanceID: Data
+        let surfaceID: Data
+    }
+
+    static let shared = RelayLocalSurfaceViews()
+
+    private struct Member {
+        weak var coalescer: RelayResizeCoalescer?
+        var size: (cols: UInt32, rows: UInt32)?
+    }
+
+    private let lock = NSLock()
+    private var groups: [Key: [ObjectIdentifier: Member]] = [:]
+
+    /// Record a view's own size. Returns the other views of the surface when
+    /// the size the group asks for changed, so they can send it too.
+    func report(
+        _ key: Key, _ coalescer: RelayResizeCoalescer, cols: UInt32, rows: UInt32
+    ) -> [RelayResizeCoalescer] {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = Self.minimum(groups[key])
+        groups[key, default: [:]][ObjectIdentifier(coalescer)] =
+            Member(coalescer: coalescer, size: (cols, rows))
+        guard Self.minimum(groups[key]) != before else { return [] }
+        return others(in: key, excluding: coalescer)
+    }
+
+    /// A view went away. Returns the views left when the group's size grew.
+    func leave(_ key: Key, _ coalescer: RelayResizeCoalescer) -> [RelayResizeCoalescer] {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = Self.minimum(groups[key])
+        groups[key]?.removeValue(forKey: ObjectIdentifier(coalescer))
+        if groups[key]?.isEmpty == true { groups.removeValue(forKey: key) }
+        guard let after = Self.minimum(groups[key]), after != before else { return [] }
+        return others(in: key, excluding: coalescer)
+    }
+
+    /// The size to send for a view that wants `cols`×`rows`: the smallest
+    /// across the surface's views on this Mac, per axis.
+    func outgoing(_ key: Key, cols: UInt32, rows: UInt32) -> (cols: UInt32, rows: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let group = Self.minimum(groups[key]) else { return (cols, rows) }
+        return (min(cols, group.cols), min(rows, group.rows))
+    }
+
+    private struct Size: Equatable { let cols: UInt32; let rows: UInt32 }
+
+    private static func minimum(_ group: [ObjectIdentifier: Member]?) -> Size? {
+        let sizes = (group ?? [:]).values.compactMap { $0.coalescer == nil ? nil : $0.size }
+        guard let cols = sizes.map(\.cols).min(), let rows = sizes.map(\.rows).min() else { return nil }
+        return Size(cols: cols, rows: rows)
+    }
+
+    private func others(in key: Key, excluding coalescer: RelayResizeCoalescer) -> [RelayResizeCoalescer] {
+        (groups[key] ?? [:]).compactMap { id, member in
+            id == ObjectIdentifier(coalescer) ? nil : member.coalescer
+        }
+    }
+}
+
 // `internal` (not `private`) so `@testable import` can exercise the P9.2 gap
 // heal logic directly — the trailing-debounce/throttle timing is impractical
 // to verify through the flaky live workspace-mirror path.
@@ -892,6 +972,8 @@ actor RelayResizeCoalescer {
         case focusReassert
         case sessionAdopted
         case sizeRuleChanged
+        /// Another view of this surface on this Mac changed size or left.
+        case localViewsChanged
     }
 
     private struct PendingResize {
@@ -953,6 +1035,9 @@ actor RelayResizeCoalescer {
     private var sizeRuleObserver: RelaySizeRuleObserver?
     private let resizeHold: RelayResizeHold
     private var resizeHoldObserver: RelayResizeHold.Observer?
+    /// The other views of this surface on this Mac; nil when not grouped.
+    private let localViewsKey: RelayLocalSurfaceViews.Key?
+    private let localViews: RelayLocalSurfaceViews
 
     init(
         session: PeerSession,
@@ -965,8 +1050,12 @@ actor RelayResizeCoalescer {
         healMaxWaitSeconds: TimeInterval = 2.0,
         generationIsCurrent: @escaping @Sendable (UInt64) -> Bool = { _ in true },
         resizeHold: RelayResizeHold = .shared,
+        localViewsKey: RelayLocalSurfaceViews.Key? = nil,
+        localViews: RelayLocalSurfaceViews = .shared,
         onHeal: @escaping @Sendable (String, UInt64) async -> Void
     ) {
+        self.localViewsKey = localViewsKey
+        self.localViews = localViews
         self.session = session
         self.resizeHold = resizeHold
         self.surfaceID = surfaceID
@@ -1006,6 +1095,27 @@ actor RelayResizeCoalescer {
         guard !isCancelled, pending == nil, let size = lastHelperObservedSize else { return }
         pending = PendingResize(cols: size.cols, rows: size.rows, reason: .sizeRuleChanged)
         scheduleFlushIfNeeded()
+    }
+
+    /// Send this view's size again because the group's smallest size changed.
+    /// Passive, like a rule change: another view moving is not the person
+    /// moving to this one. A queued resize already sends the group's size.
+    func resendForLocalViewsChange() {
+        guard !isCancelled, pending == nil, let size = lastHelperObservedSize else { return }
+        pending = PendingResize(cols: size.cols, rows: size.rows, reason: .localViewsChanged)
+        scheduleFlushIfNeeded()
+    }
+
+    private func notifyLocalViews(_ views: [RelayResizeCoalescer]) {
+        for view in views {
+            Task { await view.resendForLocalViewsChange() }
+        }
+    }
+
+    /// What goes on the wire for a view that wants `size`.
+    private func outgoingSize(_ size: PendingResize) -> (cols: UInt32, rows: UInt32) {
+        guard let localViewsKey else { return (size.cols, size.rows) }
+        return localViews.outgoing(localViewsKey, cols: size.cols, rows: size.rows)
     }
 
     /// R3: re-target this actor's normal (non-heal) resize forwarding at a
@@ -1098,7 +1208,7 @@ actor RelayResizeCoalescer {
             return true
         case .sessionAdopted:
             return !hostKeepsSizeRecord
-        case .sizeRuleChanged:
+        case .sizeRuleChanged, .localViewsChanged:
             return false
         }
     }
@@ -1117,6 +1227,9 @@ actor RelayResizeCoalescer {
         reassertAfterInitialResize = false
         lastSize = size
         lastHelperObservedSize = size
+        if let localViewsKey {
+            notifyLocalViews(localViews.report(localViewsKey, self, cols: cols, rows: rows))
+        }
         scheduleFlushIfNeeded()
     }
 
@@ -1141,6 +1254,10 @@ actor RelayResizeCoalescer {
     func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
+        if let localViewsKey {
+            // The views left no longer have to fit this one.
+            notifyLocalViews(localViews.leave(localViewsKey, self))
+        }
         sizeRuleObserver = nil
         resizeHoldObserver = nil
         flushTask?.cancel()
@@ -1174,10 +1291,11 @@ actor RelayResizeCoalescer {
         dlog("peer.relay.resize.send cols=\(size.cols) rows=\(size.rows)")
         #endif
         do {
+            let sent = outgoingSize(size)
             try await session.sendResize(
                 surfaceID: surfaceID,
-                cols: size.cols,
-                rows: size.rows,
+                cols: sent.cols,
+                rows: sent.rows,
                 claimAuthority: claimAuthorityNow(size),
                 preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
@@ -1210,10 +1328,11 @@ actor RelayResizeCoalescer {
         pending = nil
         flushTask = nil
         do {
+            let sent = outgoingSize(size)
             try await session.sendResize(
                 surfaceID: surfaceID,
-                cols: size.cols,
-                rows: size.rows,
+                cols: sent.cols,
+                rows: sent.rows,
                 claimAuthority: claimAuthorityNow(size),
                 preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
@@ -4051,6 +4170,9 @@ final class PeerRelaySession {
                 generationIsCurrent: { generation in
                     resumeTransitionGate.currentGeneration() == generation
                 },
+                localViewsKey: hostInstanceID.isEmpty
+                    ? nil
+                    : RelayLocalSurfaceViews.Key(hostInstanceID: hostInstanceID, surfaceID: surfaceID),
                 onHeal: { [weak self] reason, generation in
                     await self?.performResumeHeal(
                         reason: reason, generation: generation
