@@ -82,10 +82,12 @@ After pulling a changed submodule pointer or `.gitmodules`, run
   untouched.
 - `e2e-remote.sh run` and `split` keep the test Mac's display on by default;
   do not pass `--no-awake` for GUI tests. Wrap any other GUI or E2E run on a
-  test Mac (v1 suite, `xcodebuild test`) in
-  `./scripts/awake-run.sh --sleep-after --`. The test Macs turn the display
-  off after 10 idle minutes and lock at once, which fails runs midway. A bare
-  `caffeinate -i` does not help: it keeps the system awake, not the display.
+  test Mac (v1 suite, `xcodebuild test`) in `./scripts/awake-run.sh --`.
+  The test Macs keep the screen lock off, but their display still turns off
+  after 10 idle minutes, which fails runs midway. Do not add `--sleep-after`
+  there: `pmset displaysleepnow` locks the screen even with the lock off. A
+  bare `caffeinate -i` does not help: it keeps the system awake, not the
+  display.
   If the run stops because the screen is locked, ask the user to unlock it
   over Screen Sharing (SSH cannot) instead of retrying.
 - Reserve XCUITest on `term-mesh-vm` for OS key routing, menu equivalents,

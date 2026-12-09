@@ -39,11 +39,12 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
          --hold   minutes after which another run may treat the lock as
                   stale (default: 120)
          --no-awake  do not wrap the runner in scripts/awake-run.sh. By
-                  default it keeps the display on while the runner runs and
-                  turns it off after: a test Mac turns its display off after
-                  10 idle minutes and locks at once, and the app is not
-                  drawn on a locked screen, so runs failed midway. A run
-                  refuses to start on a locked screen (exit 75).
+                  default it keeps the display on while the runner runs: the
+                  app is not drawn on a locked or dark screen, so runs failed
+                  midway. The display is left on after the run, since
+                  turning it off locks the test Mac even with its screen
+                  lock off. A run refuses to start on a locked screen
+                  (exit 75).
                   (--awake is still accepted and changes nothing.)
 
 split    Run one suite across several test Macs at once: the i-th of n hosts
@@ -258,7 +259,7 @@ runner=(./scripts/run-tests-v2.sh)
 if [ "$awake" = 1 ] && [ ! -x scripts/awake-run.sh ]; then
   echo "e2e-remote: ${sha:0:9} has no scripts/awake-run.sh; running without it, so the display may turn off" >&2
 elif [ "$awake" = 1 ]; then
-  runner=(./scripts/awake-run.sh --sleep-after -- ./scripts/run-tests-v2.sh)
+  runner=(./scripts/awake-run.sh -- ./scripts/run-tests-v2.sh)
 fi
 echo "== $(hostname -s) $slot at ${sha:0:9}; log: $run_dir/log =="
 # The runner writes only to the log; tail streams it over ssh. When the runner
