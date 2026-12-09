@@ -245,6 +245,7 @@ PY
       "tar -xf - -C '$remote_dir' && cd '$remote_dir' && git init -q && \
        git add -A && git -c user.name=term-mesh-e2e -c user.email=e2e@invalid \
        commit -qm candidate"
+  remote_fixture_claude_trust add
   # term-meshd links libghostty-vt. The fixture is a submodule-less archive,
   # so the script takes the SHA from daemon/ghostty-vt/GHOSTTY_SHA.
   ssh "$REMOTE_FIXTURE_SSH_TARGET" \
@@ -295,6 +296,60 @@ PY
   TERMMESH_E2E_REMOTE_LEADER_HOST_PROFILE_JSON="[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"displayName\":\"release-candidate-relay\",\"sshTarget\":\"$REMOTE_FIXTURE_SSH_TARGET\",\"remoteSocket\":\"$profile_socket\",\"createdAt\":0}]"
 }
 
+# Claude Code 2.1.341 asks whether to trust every folder it has not seen, even
+# with --dangerously-skip-permissions, and nobody answers that prompt in a
+# fixture. It decides by the Git repository root, so trust the fixture's source
+# checkout (the Project folder) alone, and remove the entry at cleanup.
+remote_fixture_claude_trust() {
+  ssh "$REMOTE_FIXTURE_SSH_TARGET" "python3 -I - '$1' '$REMOTE_FIXTURE_ROOT/src'" <<'PY'
+import json, os, sys, tempfile, time
+action, path = sys.argv[1], os.path.realpath(sys.argv[2])
+cfg = os.path.expanduser("~/.claude.json")
+if not os.path.exists(cfg):
+    if action == "remove":
+        sys.exit(0)
+    sys.exit("ERROR: no ~/.claude.json on the fixture host: run claude there once and sign in")
+
+def stamp():
+    st = os.stat(cfg)
+    return st.st_mtime_ns, st.st_size
+
+def apply_once():
+    """Change the file once; False when it changed under us and must be redone."""
+    before = stamp()
+    with open(cfg) as f:
+        data = json.load(f)
+    projects = data.setdefault("projects", {})
+    if action == "add":
+        projects.setdefault(path, {})["hasTrustDialogAccepted"] = True
+    elif projects.pop(path, None) is None:
+        return True
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg), prefix=".claude.json.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, os.stat(cfg).st_mode & 0o777)
+    # Claude Code rewrites this file without a lock. Replace it only if no one
+    # wrote it since it was read, so another session's change is not lost.
+    if stamp() != before:
+        os.unlink(tmp)
+        return False
+    os.replace(tmp, cfg)
+    return True
+
+# An agent that is still exiting writes its own copy of this file back, with
+# the entry in it, so removal checks again for a few seconds.
+for attempt in range(4 if action == "remove" else 1):
+    if attempt:
+        time.sleep(2)
+    for _ in range(10):
+        if apply_once():
+            break
+        time.sleep(0.2)
+    else:
+        sys.exit(f"ERROR: ~/.claude.json kept changing; could not {action} the fixture trust entry")
+PY
+}
+
 cleanup_remote_relay_fixture() {
   [ -n "$REMOTE_FIXTURE_SSH_TARGET" ] || return 0
   [ -n "$REMOTE_FIXTURE_ROOT" ] || return 0
@@ -319,6 +374,8 @@ cleanup_remote_relay_fixture() {
      esac; \
      rm -rf '$REMOTE_FIXTURE_ROOT' '$REMOTE_AGENT_CLI_BACKUP'" \
     >/dev/null 2>&1 || true
+  # After the fixture's processes are gone, so no agent writes the entry back.
+  remote_fixture_claude_trust remove >/dev/null 2>&1 || true
 }
 
 restart_remote_relay_fixture_for_repair() {
