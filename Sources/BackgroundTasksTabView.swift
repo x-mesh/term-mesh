@@ -347,7 +347,11 @@ struct BackgroundTasksTabView: View {
     private func statusText(_ task: AgentBackgroundTask) -> some View {
         switch task.status {
         case .running:
-            Text(task.startedAt, style: .timer).foregroundColor(.green)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(Self.duration(task, now: context.date))
+                    .monospacedDigit()
+                    .foregroundColor(.green)
+            }
         case .completed, .stopped:
             Text(Self.duration(task)).foregroundColor(.secondary)
         case .failed:
@@ -369,8 +373,9 @@ struct BackgroundTasksTabView: View {
         }
     }
 
-    private static func duration(_ task: AgentBackgroundTask) -> String {
-        let seconds = Int(max(0, (task.endedAt ?? task.startedAt).timeIntervalSince(task.startedAt)))
+    private static func duration(_ task: AgentBackgroundTask, now: Date? = nil) -> String {
+        let end = task.endedAt ?? now ?? task.startedAt
+        let seconds = Int(max(0, end.timeIntervalSince(task.startedAt)))
         if seconds >= 3600 { return "\(seconds / 3600)h \(seconds % 3600 / 60)m" }
         if seconds >= 60 { return "\(seconds / 60)m \(seconds % 60)s" }
         return "\(seconds)s"
