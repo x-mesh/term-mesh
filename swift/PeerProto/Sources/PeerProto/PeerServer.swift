@@ -2455,7 +2455,12 @@ actor PeerServerSession {
         case accepted, invalid, duplicate, exhausted
     }
     #if DEBUG
-    private static let testWriteDelayDeadline = ProcessInfo.processInfo.systemUptime + 1
+    // Starts at the first attach, and the backpressure test sends its burst a
+    // few seconds later. With a 1 s window the queue peaked at 252-253 of 256
+    // items in two of three runs, so no overflow happened to recover from.
+    // The window still ends, so the burst then drains and the test sees its
+    // completion marker.
+    private static let testWriteDelayDeadline = ProcessInfo.processInfo.systemUptime + 10
     #endif
 
     private let connection: AcceptedUnixConnection
