@@ -17,7 +17,7 @@
 #      can clean up, and this script waits for it to end;
 #   4. with --sleep-after, turns the display off when the command ends, so the
 #      normal lock delay starts at once. It leaves the display on when someone
-#      used the keyboard, mouse or Screen Sharing in the last minute, so a
+#      used the keyboard, mouse or Screen Sharing in the last 5 minutes, so a
 #      person working on the Mac is not locked out.
 #
 # Exits with the command's own status.
@@ -100,7 +100,7 @@ done
 trap - TERM INT HUP
 
 if [[ $sleep_after -eq 1 ]]; then
-  if idle=$(idle_seconds) && [[ $idle -lt 60 ]]; then
+  if idle=$(idle_seconds) && [[ $idle -lt 300 ]]; then
     echo "awake-run: input ${idle}s ago; leaving the display on for whoever is using this Mac" >&2
   else
     pmset displaysleepnow

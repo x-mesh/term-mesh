@@ -115,6 +115,13 @@ if grep -q '^pmset' "$work/calls" 2>/dev/null; then
 else
   echo "ok   --sleep-after, input 5s ago: leaves the display on"
 fi
+IDLE_NS=240000000000 run_case "--sleep-after, input 4 min ago" 0 0 yes --sleep-after -- bash -c "$mark_ran"
+if grep -q '^pmset' "$work/calls" 2>/dev/null; then
+  echo "FAIL --sleep-after, input 4 min ago: turned the display off on someone using the Mac"
+  failures=$((failures + 1))
+else
+  echo "ok   --sleep-after, input 4 min ago: leaves the display on"
+fi
 IDLE_NS=fail run_case "--sleep-after, idle time unreadable" 0 0 yes --sleep-after -- bash -c "$mark_ran"
 if grep -q '^pmset displaysleepnow$' "$work/calls"; then
   echo "ok   --sleep-after, idle time unreadable: turns the display off"
