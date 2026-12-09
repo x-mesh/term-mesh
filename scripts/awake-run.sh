@@ -86,17 +86,25 @@ done
 # reached the command, which kept running without its cleanup while the caller
 # took the run for ended. An asynchronous command ignores INT, so every signal
 # goes on as TERM. `<&0` keeps stdin, which `&` would replace with /dev/null.
+# The trap is set before the command starts: a signal that lands between the
+# two is kept and passed on as soon as the command's pid is known.
+child=
+signalled=0
+trap 'signalled=1; [[ -n "$child" ]] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
 "$@" <&0 &
 child=$!
+[[ $signalled -eq 1 ]] && kill -TERM "$child" 2>/dev/null
 caffeinate -d -i -w "$child" &
-trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
-# wait returns early when a trapped signal arrives; wait again until the
-# command has ended, for its own status.
-while :; do
+# wait returns early, with 128+signal, when a trapped signal arrives; wait
+# until the command has ended. Then wait once more: bash keeps the status of a
+# child it has reaped, so this returns the command's own status even when the
+# last wait was the one cut short.
+wait "$child"
+while kill -0 "$child" 2>/dev/null; do
   wait "$child"
-  status=$?
-  kill -0 "$child" 2>/dev/null || break
 done
+wait "$child"
+status=$?
 trap - TERM INT HUP
 
 if [[ $sleep_after -eq 1 ]]; then
