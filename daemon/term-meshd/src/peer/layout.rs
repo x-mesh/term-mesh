@@ -1665,6 +1665,9 @@ pub struct PeerHost {
     /// counts up, and the repair compares it under the same lock that removes.
     project_presentation_instances: Mutex<HashMap<String, u64>>,
     project_presentation_watchers: Mutex<HashSet<Vec<u8>>>,
+    /// Surfaces `watch_ephemeral` is waiting on, so a daemon image that
+    /// takes over from this one can watch the same ones and no others.
+    ephemeral_watched: Mutex<HashSet<SurfaceId>>,
 }
 
 struct SurfaceAdmission {
@@ -1799,6 +1802,217 @@ impl PeerHost {
             project_presentations_persistence: Mutex::new(()),
             project_presentation_instances: Mutex::new(HashMap::new()),
             project_presentation_watchers: Mutex::new(HashSet::new()),
+            ephemeral_watched: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Stop every surface's reader and return what a new daemon image needs
+    /// to carry this host on. No pane can be created until either `exec`
+    /// replaces this image or [`PeerHost::resume_after_handoff`] runs: one
+    /// created in between would belong to nobody.
+    pub async fn park_for_handoff(
+        &self,
+    ) -> Result<super::handoff::DaemonHandoff, super::surface::HandoffRefusal> {
+        {
+            let mut admission = self.surface_admission.lock().unwrap();
+            if std::mem::replace(&mut admission.closed, true) {
+                // Closed by a committed shutdown; that stays closed.
+                return Err(super::surface::HandoffRefusal::ShuttingDown);
+            }
+        }
+        match self.pty.park_for_handoff().await {
+            Ok(manager) => Ok(self.handoff_with(manager)),
+            Err(refusal) => {
+                self.surface_admission.lock().unwrap().closed = false;
+                Err(refusal)
+            }
+        }
+    }
+
+    /// Undo [`PeerHost::park_for_handoff`] for a handoff that did not happen.
+    pub fn resume_after_handoff(&self) {
+        self.pty.resume_after_handoff();
+        self.surface_admission.lock().unwrap().closed = false;
+    }
+
+    /// The handoff as it would be now, with every reader still running. See
+    /// [`PtyManager::handoff_trial`].
+    pub fn handoff_trial(
+        &self,
+    ) -> Result<super::handoff::DaemonHandoff, super::surface::HandoffRefusal> {
+        Ok(self.handoff_with(self.pty.handoff_trial()?))
+    }
+
+    fn handoff_with(
+        &self,
+        manager: super::handoff::ManagerHandoff,
+    ) -> super::handoff::DaemonHandoff {
+        fn node(node: &LayoutNode) -> super::handoff::NodeHandoff {
+            match node {
+                LayoutNode::Split {
+                    id,
+                    orientation,
+                    divider,
+                    first,
+                    second,
+                } => super::handoff::NodeHandoff::Split {
+                    id: *id,
+                    vertical: *orientation == Orientation::Vertical,
+                    divider: *divider,
+                    first: Box::new(node_handoff(first)),
+                    second: Box::new(node_handoff(second)),
+                },
+                LayoutNode::Pane { active, tabs } => super::handoff::NodeHandoff::Pane {
+                    active: active.clone(),
+                    tabs: tabs.clone(),
+                },
+            }
+        }
+        fn node_handoff(n: &LayoutNode) -> super::handoff::NodeHandoff {
+            node(n)
+        }
+        let workspaces = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| super::handoff::WorkspaceHandoff {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                is_default: entry.is_default,
+                allows_empty: entry.allows_empty,
+                next_split_id: entry.store.next_split_id,
+                root: entry.store.root.as_ref().map(node),
+            })
+            .collect();
+        super::handoff::DaemonHandoff {
+            manager,
+            workspaces,
+            ephemeral_counter: self.ephemeral_counter.load(Ordering::Relaxed),
+            watched: self
+                .ephemeral_watched
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect(),
+            presentation_instances: self
+                .project_presentation_instances
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(project_id, count)| (project_id.clone(), *count))
+                .collect(),
+        }
+    }
+
+    /// Arrange the surfaces this host's manager adopted the way the previous
+    /// daemon image had them. Call once, right after construction and before
+    /// `seed_empty_workspaces`.
+    ///
+    /// The workspace roster on disk stays the authority for which workspaces
+    /// exist; the handoff only says what is inside each. A pane naming a
+    /// surface that was not adopted and cannot be respawned is dropped, and a
+    /// workspace emptied that way is seeded like any restored one.
+    pub fn adopt_layout(
+        self: &Arc<Self>,
+        handoff_workspaces: Vec<super::handoff::WorkspaceHandoff>,
+        ephemeral_counter: u64,
+        watched: Vec<Vec<u8>>,
+        presentation_instances: Vec<(String, u64)>,
+    ) {
+        let watched: HashSet<SurfaceId> = watched.into_iter().collect();
+        {
+            let mut instances = self.project_presentation_instances.lock().unwrap();
+            for (project_id, count) in presentation_instances {
+                let current = instances.entry(project_id).or_insert(0);
+                *current = (*current).max(count);
+            }
+        }
+        fn node(node: super::handoff::NodeHandoff) -> LayoutNode {
+            match node {
+                super::handoff::NodeHandoff::Split {
+                    id,
+                    vertical,
+                    divider,
+                    first,
+                    second,
+                } => LayoutNode::Split {
+                    id,
+                    orientation: if vertical {
+                        Orientation::Vertical
+                    } else {
+                        Orientation::Horizontal
+                    },
+                    divider: divider.clamp(0.05, 0.95),
+                    first: Box::new(convert(*first)),
+                    second: Box::new(convert(*second)),
+                },
+                super::handoff::NodeHandoff::Pane { active, tabs } => {
+                    LayoutNode::Pane { active, tabs }
+                }
+            }
+        }
+        fn convert(n: super::handoff::NodeHandoff) -> LayoutNode {
+            node(n)
+        }
+        self.ephemeral_counter
+            .fetch_max(ephemeral_counter, Ordering::Relaxed);
+        let mut index = HashMap::new();
+        {
+            let mut workspaces = self.workspaces.lock().unwrap();
+            // `with_workspaces` put every surface in the default workspace.
+            for entry in workspaces.values_mut() {
+                entry.store = LayoutStore {
+                    root: None,
+                    next_split_id: 1,
+                };
+            }
+            for handed in handoff_workspaces {
+                let Some(entry) = workspaces.get_mut(&handed.id) else {
+                    tracing::warn!(
+                        "handoff names workspace {} that is not in the roster; its panes are unplaced",
+                        hex_prefix(&handed.id)
+                    );
+                    continue;
+                };
+                entry.allows_empty = handed.allows_empty;
+                let mut store = LayoutStore {
+                    root: handed.root.map(node),
+                    next_split_id: handed.next_split_id.max(1),
+                };
+                for surface_id in store.surface_ids() {
+                    if self.pty.registered_kind(&surface_id).is_some() {
+                        index.insert(surface_id, handed.id.clone());
+                    } else {
+                        tracing::warn!(
+                            "handoff pane {} has no surface behind it; dropped",
+                            hex_prefix(&surface_id)
+                        );
+                        store.remove_surface_allow_empty(&surface_id);
+                    }
+                }
+                entry.store = store;
+            }
+        }
+        *self.surface_workspace.lock().unwrap() = index.clone();
+        for surface in self.pty.list() {
+            let surface_id = surface.surface_id.clone();
+            if !index.contains_key(&surface_id) {
+                continue;
+            }
+            // A watched shell that exited during the handoff still has to
+            // leave the tree: watch_ephemeral removes a dead pane at once.
+            if watched.contains(&surface_id) {
+                self.watch_ephemeral(Arc::clone(&surface));
+            }
+            if !surface.is_live() {
+                continue;
+            }
+            // Whatever grace timer the previous image had running is gone.
+            // Nobody is attached yet, so start one; a viewer that reconnects
+            // inside it keeps the pane.
+            super::connection::reap_if_abandoned(self, &surface_id);
         }
     }
 
@@ -3706,6 +3920,7 @@ impl PeerHost {
     fn watch_ephemeral(self: &Arc<Self>, surface: Arc<PtySurface>) {
         let host = Arc::downgrade(self);
         let sid = surface.surface_id.clone();
+        self.ephemeral_watched.lock().unwrap().insert(sid.clone());
         tokio::spawn(async move {
             // Register interest before checking the flag: notify_waiters
             // only wakes CURRENT waiters, so the reverse order would miss
@@ -3715,6 +3930,7 @@ impl PeerHost {
                 notified.await;
             }
             let Some(host) = host.upgrade() else { return };
+            host.ephemeral_watched.lock().unwrap().remove(&sid);
             // Route the removal to whichever workspace's tree currently
             // holds this surface (the reverse index), not always the
             // default — a dead ephemeral pane can belong to any workspace.
@@ -7782,5 +7998,213 @@ mod tests {
                 format!("after-{index}")
             );
         }
+    }
+
+    /// A daemon image that takes over from another finds every pane where
+    /// the other had it: which workspace, which split, which tab is in
+    /// front, where the divider sits. None of that is on disk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_host_keeps_each_workspace_layout() {
+        let manager = Arc::new(PtyManager::new());
+        for name in ["hand-a", "hand-b", "hand-c", "hand-d"] {
+            let surface = PtySurface::spawn(sid(name), name.into(), "/bin/cat", &[], 80, 24, None)
+                .expect("spawn");
+            manager.insert_surface(surface);
+        }
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let default_id = host.default_id();
+        let second_id = surface_id_from_name("hand-second");
+        {
+            let mut workspaces = host.workspaces.lock().unwrap();
+            let mut first = LayoutStore {
+                root: None,
+                next_split_id: 1,
+            };
+            first.seed_first_pane(sid("hand-a"));
+            first
+                .split_pane(&sid("hand-a"), Orientation::Vertical, sid("hand-b"))
+                .unwrap();
+            first.add_tab(&sid("hand-b"), sid("hand-c")).unwrap();
+            first.activate_tab(&sid("hand-b"), &sid("hand-c")).unwrap();
+            let split = first.next_split_id - 1;
+            first.set_divider(&split_id_bytes(split), 0.3).unwrap();
+            workspaces.get_mut(&default_id).unwrap().store = first;
+            let mut second = LayoutStore {
+                root: None,
+                next_split_id: 1,
+            };
+            second.seed_first_pane(sid("hand-d"));
+            workspaces.insert(
+                second_id.clone(),
+                WorkspaceEntry {
+                    id: second_id.clone(),
+                    name: "second".into(),
+                    is_default: false,
+                    allows_empty: true,
+                    store: second,
+                },
+            );
+        }
+        let describe = |host: &PeerHost| {
+            let workspaces = host.workspaces.lock().unwrap();
+            let mut out: Vec<String> = workspaces
+                .values()
+                .map(|entry| {
+                    format!(
+                        "{} default={} empty_ok={} next={} {:?}",
+                        entry.name,
+                        entry.is_default,
+                        entry.allows_empty,
+                        entry.store.next_split_id,
+                        entry.store.root
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let before = describe(&host);
+        assert!(before[1].contains("divider: 0.3"), "{before:?}");
+        // What the old image holds in memory only: which panes it watches
+        // for their shell's exit, and how often each manifest changed.
+        host.ephemeral_watched.lock().unwrap().insert(sid("hand-d"));
+        host.bump_presentation_instance("hand-project");
+        host.bump_presentation_instance("hand-project");
+
+        let mut handoff = host.park_for_handoff().await.expect("handoff");
+        // A pane whose surface the next image does not get.
+        let lost = sid("hand-lost");
+        for workspace in &mut handoff.workspaces {
+            if let Some(crate::peer::handoff::NodeHandoff::Pane { tabs, .. }) = &mut workspace.root
+            {
+                tabs.push(lost.clone());
+            }
+        }
+        let handoff =
+            crate::peer::handoff::decode(&crate::peer::handoff::encode(&handoff)).expect("decode");
+        // As after an exec: the old image is gone and no destructor ran.
+        drop(manager);
+        std::mem::forget(host);
+
+        let manager = Arc::new(PtyManager::adopt(handoff.manager));
+        let entries = vec![
+            PersistedWorkspace {
+                id: default_id.clone(),
+                name: DAEMON_WORKSPACE.into(),
+                is_default: true,
+            },
+            PersistedWorkspace {
+                id: second_id.clone(),
+                name: "second".into(),
+                is_default: false,
+            },
+        ];
+        let adopted = Arc::new(PeerHost::with_workspaces(Arc::clone(&manager), entries));
+        adopted.adopt_layout(
+            handoff.workspaces,
+            handoff.ephemeral_counter,
+            handoff.watched,
+            handoff.presentation_instances,
+        );
+
+        assert_eq!(describe(&adopted), before);
+        assert_eq!(
+            adopted.workspace_id_for_surface(&sid("hand-c")),
+            Some(default_id)
+        );
+        assert_eq!(
+            adopted.workspace_id_for_surface(&sid("hand-d")),
+            Some(second_id)
+        );
+        assert_eq!(adopted.workspace_id_for_surface(&lost), None);
+        assert_eq!(
+            *adopted.ephemeral_watched.lock().unwrap(),
+            HashSet::from([sid("hand-d")]),
+            "the same panes are watched, and no others"
+        );
+        assert_eq!(adopted.presentation_instance("hand-project"), 2);
+        for name in ["hand-a", "hand-b", "hand-c", "hand-d"] {
+            assert!(manager.remove(&sid(name)));
+        }
+    }
+
+    /// A watched pane whose shell exits while the daemon is being replaced
+    /// leaves the tree in the new image, as it would have in the old one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watched_pane_that_exits_during_a_handoff_leaves_the_tree() {
+        let manager = Arc::new(PtyManager::new());
+        for name in ["exit-keep", "exit-gone"] {
+            let surface = PtySurface::spawn(sid(name), name.into(), "/bin/cat", &[], 80, 24, None)
+                .expect("spawn");
+            manager.insert_surface(surface);
+        }
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let default_id = host.default_id();
+        {
+            let mut workspaces = host.workspaces.lock().unwrap();
+            let mut store = LayoutStore {
+                root: None,
+                next_split_id: 1,
+            };
+            store.seed_first_pane(sid("exit-keep"));
+            store
+                .split_pane(&sid("exit-keep"), Orientation::Vertical, sid("exit-gone"))
+                .unwrap();
+            workspaces.get_mut(&default_id).unwrap().store = store;
+        }
+        host.ephemeral_watched
+            .lock()
+            .unwrap()
+            .insert(sid("exit-gone"));
+        let gone_pid = manager
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == sid("exit-gone"))
+            .expect("exit-gone")
+            .pid();
+
+        let handoff = host.park_for_handoff().await.expect("handoff");
+        let handoff =
+            crate::peer::handoff::decode(&crate::peer::handoff::encode(&handoff)).expect("decode");
+        drop(manager);
+        std::mem::forget(host);
+        // The shell exits between the old image stopping its readers and the
+        // new one starting them.
+        assert_eq!(unsafe { libc::kill(gone_pid, libc::SIGKILL) }, 0);
+        // Let the kill land, so the new image finds the shell already gone.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let manager = Arc::new(PtyManager::adopt(handoff.manager));
+        let adopted = Arc::new(PeerHost::with_workspaces(
+            Arc::clone(&manager),
+            vec![PersistedWorkspace {
+                id: default_id.clone(),
+                name: DAEMON_WORKSPACE.into(),
+                is_default: true,
+            }],
+        ));
+        adopted.adopt_layout(
+            handoff.workspaces,
+            handoff.ephemeral_counter,
+            handoff.watched,
+            handoff.presentation_instances,
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while adopted
+            .workspace_id_for_surface(&sid("exit-gone"))
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the exited pane is still in the tree"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            adopted.workspace_id_for_surface(&sid("exit-keep")),
+            Some(default_id)
+        );
+        assert!(manager.remove(&sid("exit-keep")));
     }
 }

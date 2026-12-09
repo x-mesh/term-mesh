@@ -720,6 +720,11 @@ impl MonitorHandle {
         self.auto_stop.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many processes this monitor has stopped and not yet resumed.
+    pub fn stopped_count(&self) -> usize {
+        self.stopped_pids.lock().unwrap().len()
+    }
+
     /// Resume all stopped processes (SIGCONT) and clear the stopped set.
     /// Used during graceful shutdown to avoid leaving orphaned stopped processes.
     pub fn resume_all_stopped(&self) -> usize {

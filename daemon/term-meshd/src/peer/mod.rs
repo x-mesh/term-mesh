@@ -8,6 +8,7 @@
 pub mod background_log;
 pub mod connection;
 pub mod framing;
+pub mod handoff;
 pub mod layout;
 pub mod persist;
 pub mod pty;

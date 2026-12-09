@@ -24,6 +24,7 @@ SHA="$(tr -d '[:space:]' < "$CRATE_DIR/GHOSTTY_SHA")"
 "$BINDGEN" "$PREFIX/include/ghostty/vt.h" \
     --allowlist-function 'ghostty_terminal_(new|free|set|get|vt_write|resize|compress|compression_activity|grid_ref)' \
     --allowlist-function 'ghostty_formatter_(terminal_new|set|format_alloc|free)' \
+    --allowlist-function 'ghostty_snapshot_(encode_alloc|decoder_new_buf|decoder_set|decoder_decode|decoder_free)' \
     --allowlist-function 'ghostty_free' \
     --allowlist-type 'GhosttySelection|GhosttyTerminalMemoryUsage|GhosttyTerminalModeConfig|GhosttyTerminalScreen|GhosttyPointTag|GhosttyFormatterFormat' \
     --allowlist-var 'GHOSTTY_FORMATTER_EXTRA.*' \

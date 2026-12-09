@@ -634,6 +634,52 @@ fn existing_pair_review_id(
         .map(|run| run.review_id.clone())
 }
 
+/// What this daemon runs that replacing its image would lose, because no
+/// handoff carries it yet. `None` when nothing does.
+///
+/// Never waits: it is asked a second time with every PTY reader stopped,
+/// just before the `exec`, and a lock it cannot take at once counts as work
+/// in progress.
+fn replace_blocker(ctx: &Context) -> Option<String> {
+    if crate::shutdown::stopping() {
+        return Some("the daemon is shutting down".into());
+    }
+    match ctx.headless.try_lock() {
+        Ok(headless) => {
+            let agents = headless.agent_count();
+            if agents > 0 {
+                return Some(format!("{agents} headless agent(s) are running"));
+            }
+        }
+        Err(_) => return Some("a headless agent operation is in progress".into()),
+    }
+    let sessions = ctx.agent_manager.list(false).len();
+    if sessions > 0 {
+        return Some(format!("{sessions} agent session(s) are active"));
+    }
+    let stopped = ctx.monitor_handle.stopped_count();
+    if stopped > 0 {
+        return Some(format!("{stopped} process(es) are stopped by the monitor"));
+    }
+    match ctx.pair_reviews.try_lock() {
+        Ok(reviews) => {
+            let running = reviews
+                .values()
+                .filter(|run| run.status == "running")
+                .count();
+            if running > 0 {
+                return Some(format!("{running} pair review(s) are running"));
+            }
+        }
+        Err(_) => return Some("a pair review is being recorded".into()),
+    }
+    let operations = ctx.operation_manager.in_flight();
+    if operations > 0 {
+        return Some(format!("{operations} sync operation(s) are in flight"));
+    }
+    None
+}
+
 fn prune_pair_reviews(reviews: &mut HashMap<String, PairReviewRun>, now_ms: u64) {
     reviews.retain(|_, run| {
         run.status == "running"
@@ -3188,6 +3234,9 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 "owner_pid": ctx.runtime_owner.owner_pid(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "live_project_surfaces": live_project_surfaces,
+                // Set when this image took over from a previous one in place.
+                "adopted_surfaces": crate::live_upgrade::adopted_surfaces(),
+                "image_started_at_ms": crate::IMAGE_STARTED_AT_MS.get(),
                 "uptime_secs": uptime_secs,
                 "subsystems": {
                     "socket": { "status": "running" },
@@ -3209,6 +3258,29 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                     },
                 },
             }))
+        }
+        // Replace this daemon with another binary in place, keeping its PTY
+        // surfaces. An answer always means it did not happen: when it does,
+        // this process becomes the new image and the connection closes.
+        "daemon.replace" => {
+            #[derive(Deserialize)]
+            struct P {
+                binary: std::path::PathBuf,
+            }
+            match serde_json::from_value::<P>(req.params.clone()) {
+                Ok(P { binary }) => {
+                    match replace_blocker(ctx) {
+                        Some(blocker) => Err(blocker),
+                        None => Err(crate::live_upgrade::replace_image(
+                            binary,
+                            ctx.runtime_owner.owner_pid(),
+                            || replace_blocker(ctx),
+                        )
+                        .await),
+                    }
+                }
+                Err(error) => Err(format!("invalid params: {error}")),
+            }
         }
         "daemon.owner.claim" => {
             #[derive(Deserialize)]
@@ -5293,6 +5365,13 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
         // What each PTY surface holds: screen-model memory (and how much of
         // it is compressed) plus the replay ring. Each surface's locks are
         // taken one at a time and released before the next surface.
+        "peer.surface_probe" => match crate::peer::layout::PeerHost::active_host() {
+            Some(host) => Ok(serde_json::json!({
+                "instance_id": hex::encode(host.pty.instance_id()),
+                "surfaces": host.pty.probe(),
+            })),
+            None => Err("peer host not running".to_string()),
+        },
         "peer.surface_memory" => match crate::peer::layout::PeerHost::active_host() {
             Some(host) => Ok(serde_json::json!({
                 "surfaces": host

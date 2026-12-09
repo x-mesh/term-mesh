@@ -14,6 +14,7 @@ mod headless;
 mod http;
 mod http_mobile;
 pub(crate) use http_mobile::cli_path;
+mod live_upgrade;
 mod monitor;
 mod pane_tracker;
 mod paste_cleanup;
@@ -50,6 +51,11 @@ use tracing_subscriber::EnvFilter;
 
 /// Global start time for uptime reporting.
 static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Wall-clock milliseconds at which this process image started. An in-place
+/// replacement keeps the pid, so this is what tells the new image from the
+/// old one (`tm-agent daemon replace` compares it).
+static IMAGE_STARTED_AT_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 /// How long the whole teardown may take before the watchdog exits the
 /// process. The sum of the per-step limits below stays under this.
@@ -222,7 +228,7 @@ async fn supervise_runtime_owner(owner: Arc<RuntimeOwner>) {
 }
 
 /// Running term-meshd *is* starting the daemon, so there are no subcommands
-/// and no flags beyond the two clap generates. The parser exists for what it
+/// and no flags a person would pass beyond the two clap generates. The parser exists for what it
 /// refuses: `args.iter().any(...)` used to ignore everything it did not
 /// recognize, so `term-meshd doctor` — or any typo — started a second daemon
 /// that shares this machine's peer state files with the first.
@@ -233,7 +239,13 @@ async fn supervise_runtime_owner(owner: Arc<RuntimeOwner>) {
     disable_version_flag = false,
     version
 )]
-struct Cli {}
+struct Cli {
+    /// Check that this binary can carry on from a running daemon's handoff
+    /// file, then exit. A daemon runs this against the binary it is about to
+    /// replace itself with.
+    #[arg(long, hide = true, value_name = "FILE")]
+    check_handoff: Option<std::path::PathBuf>,
+}
 
 /// `EX_USAGE` from sysexits.h. Deliberately not clap's default of 2: that is
 /// already `shutdown::FORCED_EXIT_CODE`, so reusing it would make "your
@@ -259,7 +271,24 @@ fn parse_args_or_exit() {
     use clap::error::ErrorKind;
     use clap::Parser;
 
-    let Err(error) = Cli::try_parse() else { return };
+    let error = match Cli::try_parse() {
+        Ok(Cli {
+            check_handoff: Some(file),
+        }) => match live_upgrade::check_file(&file) {
+            Ok(summary) => {
+                println!("{summary}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
+        Ok(Cli {
+            check_handoff: None,
+        }) => return,
+        Err(error) => error,
+    };
     let code = usage_exit_code(error.kind());
     if error.kind() == ErrorKind::DisplayVersion {
         // Printed here rather than left to clap: the app's host probe matches
@@ -300,6 +329,8 @@ fn limit_malloc_arenas() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // While this is still the only thread: it edits the environment.
+    live_upgrade::take_inherited_env();
     limit_malloc_arenas();
     async_main()
 }
@@ -318,6 +349,12 @@ async fn async_main() -> anyhow::Result<()> {
         .init();
 
     START_TIME.get_or_init(Instant::now);
+    IMAGE_STARTED_AT_MS.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0)
+    });
     tracing::info!("term-meshd starting");
 
     // Bound teardown ourselves. Every per-step limit below adds up to less
@@ -341,6 +378,9 @@ async fn async_main() -> anyhow::Result<()> {
     // a misspelled name would look like the requested one until it didn't.
     let screen_engine = peer::surface::init_screen_engine_from_env().map_err(anyhow::Error::msg)?;
     tracing::info!("peer screen engine: {screen_engine:?}");
+    // Set when a previous image of this daemon replaced itself with this one.
+    let mut inherited_handoff = live_upgrade::adopt_inherited();
+    live_upgrade::sweep_stale_files();
 
     // 1. Detect orphan worktrees from previous crashed sessions
     worktree::detect_orphan_worktrees();
@@ -734,8 +774,12 @@ async fn async_main() -> anyhow::Result<()> {
                     headless_manager.clone(),
                     agent_manager.clone(),
                     peer_started_tx.clone(),
+                    inherited_handoff.take(),
                 ))
             });
+    if let Some(handoff) = inherited_handoff.take() {
+        live_upgrade::discard(handoff);
+    }
     if peer_task.is_some() {
         tracing::info!("peer-federation server enabled");
     }

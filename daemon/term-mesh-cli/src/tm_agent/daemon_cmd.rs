@@ -639,6 +639,71 @@ pub(crate) fn cmd_daemon_reset_offline(scope: &str, apply: bool) -> ! {
     process::exit(exit_code);
 }
 
+/// `tm-agent daemon replace <binary>` — have the daemon become another
+/// binary in place (`daemon.replace` RPC).
+///
+/// The daemon answers only to refuse. When it goes through with it, the
+/// process becomes the new image and this connection closes unanswered, so
+/// the outcome is read back from `daemon.status`: the same pid, a new image
+/// start time, the new version, and how many surfaces the new image took over.
+/// The start time is what proves a replacement: a daemon that was replaced
+/// once still reports `adopted_surfaces` when this request never reached it.
+pub(crate) fn cmd_daemon_replace(sock: &PathBuf, binary: &std::path::Path) {
+    let status = |sock: &PathBuf| {
+        rpc_call(sock, "daemon.status", json!({}))
+            .ok()
+            .filter(|resp| resp["error"].is_null())
+            .map(|resp| resp["result"].clone())
+    };
+    let Some(before) = status(sock) else {
+        eprintln!("Error: the daemon does not answer daemon.status");
+        process::exit(1);
+    };
+    match rpc_call_timeout(sock, "daemon.replace", json!({ "binary": binary }), 120) {
+        Ok(resp) if !resp["error"].is_null() => {
+            let msg = resp["error"]["message"]
+                .as_str()
+                .unwrap_or("daemon.replace failed");
+            eprintln!("Not replaced: {msg}");
+            process::exit(1);
+        }
+        // No answer is the expected outcome; what happened is read below.
+        Ok(_) | Err(_) => {}
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let after = loop {
+        if let Some(after) = status(sock) {
+            break after;
+        }
+        if std::time::Instant::now() >= deadline {
+            eprintln!("Error: the daemon did not come back within 30s");
+            process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if after["image_started_at_ms"] == before["image_started_at_ms"] {
+        eprintln!(
+            "Error: the daemon (pid {}) is still the image that was running; it was not replaced",
+            after["pid"]
+        );
+        process::exit(1);
+    }
+    if after["pid"] != before["pid"] || after["adopted_surfaces"].is_null() {
+        eprintln!(
+            "Error: the daemon answering now (pid {}, version {}) did not take over from pid {}",
+            after["pid"], after["version"], before["pid"]
+        );
+        process::exit(1);
+    }
+    println!(
+        "replaced in place: pid {}, version {} -> {}, {} surface(s) kept",
+        after["pid"],
+        before["version"].as_str().unwrap_or("?"),
+        after["version"].as_str().unwrap_or("?"),
+        after["adopted_surfaces"]
+    );
+}
+
 /// `tm-agent daemon replay-capacity [--set <value>]` — get or set the peer
 /// PTY-surface replay buffer capacity via the `peer.replay_capacity` RPC.
 pub(crate) fn cmd_daemon_replay_capacity(sock: &PathBuf, set: Option<&str>) {

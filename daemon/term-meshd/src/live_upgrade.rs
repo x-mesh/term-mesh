@@ -1,0 +1,518 @@
+//! Replace this daemon's image with another binary and keep the shells.
+//!
+//! The daemon `exec`s the new binary in place. The pid does not change, so
+//! every shell stays its child; the PTY masters stay open because their
+//! close-on-exec flag is cleared for the moment of the `exec`; and what the
+//! shells print meanwhile waits in the kernel's PTY buffers. What lived in
+//! memory travels in a file (`peer::handoff`).
+//!
+//! The order is what makes it safe to try:
+//!
+//! 1. Write a trial handoff while everything still runs, and have the new
+//!    binary read it (`--check-handoff`). A binary that cannot read this
+//!    daemon's state is found out here, with nothing given up.
+//! 2. Stop the readers, write the real handoff, `exec`.
+//! 3. If the `exec` itself fails, start the readers again. The old image
+//!    carries on with no byte lost.
+//!
+//! After step 2 succeeds there is no old image to fall back to, which is why
+//! step 1 exists.
+
+use std::ffi::{CString, OsString};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::peer::handoff::{self, DaemonHandoff};
+use crate::peer::layout::PeerHost;
+use crate::peer::surface::PtyManager;
+
+/// Path of the handoff file, set by the image that `exec`ed this one.
+const FILE_ENV: &str = "TERMMESH_DAEMON_HANDOFF";
+/// The PTY master fds that image left open, comma separated. Separate from
+/// the file so they can be closed even when the file cannot be read.
+const FDS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_FDS";
+
+/// How long the new binary gets to read the trial handoff.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct Inherited {
+    path: PathBuf,
+    fds: Vec<i32>,
+}
+
+static INHERITED: OnceLock<Mutex<Option<Inherited>>> = OnceLock::new();
+static ADOPTED_SURFACES: OnceLock<usize> = OnceLock::new();
+
+/// Surfaces this image adopted from the one before it. `None` for a daemon
+/// that was started rather than `exec`ed into.
+pub fn adopted_surfaces() -> Option<usize> {
+    ADOPTED_SURFACES.get().copied()
+}
+
+/// Take the handoff out of the environment. Call first thing in `main`,
+/// while this is the only thread.
+///
+/// The variables are removed so the shells this daemon spawns do not inherit
+/// them, and the fds are made close-on-exec again so nothing this daemon
+/// forks inherits a pane's PTY master.
+pub fn take_inherited_env() {
+    let path = std::env::var_os(FILE_ENV);
+    let fds = std::env::var(FDS_ENV).ok();
+    std::env::remove_var(FILE_ENV);
+    std::env::remove_var(FDS_ENV);
+    let fds: Vec<i32> = fds
+        .iter()
+        .flat_map(|list| list.split(','))
+        .filter_map(|fd| fd.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    set_inheritable(&fds, false);
+    if let Some(path) = path.filter(|path| !path.is_empty()) {
+        let _ = INHERITED.set(Mutex::new(Some(Inherited {
+            path: PathBuf::from(path),
+            fds,
+        })));
+    }
+}
+
+/// The handoff the previous image left, if this image was `exec`ed by one.
+/// The file is removed whether or not it could be read.
+///
+/// When it cannot be read, the inherited PTY masters are closed. Their
+/// shells then get a hangup, which is what an ordinary restart does to them.
+/// Keeping the fds open would instead leave shells nobody can reach.
+pub fn adopt_inherited() -> Option<DaemonHandoff> {
+    let inherited = INHERITED.get()?.lock().ok()?.take()?;
+    let read = std::fs::read(&inherited.path);
+    let _ = std::fs::remove_file(&inherited.path);
+    let decoded = read
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| handoff::decode(&bytes).map_err(|error| error.to_string()));
+    match decoded {
+        Ok(handoff) => {
+            tracing::info!(
+                "carrying on from the previous daemon image: {} surface(s), {} workspace(s)",
+                handoff.manager.surfaces.len(),
+                handoff.workspaces.len()
+            );
+            Some(handoff)
+        }
+        Err(error) => {
+            tracing::error!(
+                "handoff {} is unusable ({error}); closing {} inherited PTY(s) and starting fresh",
+                inherited.path.display(),
+                inherited.fds.len()
+            );
+            for fd in inherited.fds {
+                // Safety: these numbers were PTY masters the previous image
+                // of this process left open for us, and nothing here has
+                // opened them as anything else: this runs before any surface
+                // is created.
+                unsafe { libc::close(fd) };
+            }
+            None
+        }
+    }
+}
+
+/// Close what [`adopt_inherited`] returned when this daemon has no peer
+/// server to give it to.
+pub fn discard(handoff: DaemonHandoff) {
+    tracing::error!(
+        "no peer server is configured; closing {} inherited PTY(s)",
+        handoff.manager.surfaces.len()
+    );
+    for surface in handoff.manager.surfaces {
+        // Safety: as in `adopt_inherited`.
+        unsafe { libc::close(surface.master_fd) };
+    }
+}
+
+pub fn note_adopted(surfaces: usize) {
+    let _ = ADOPTED_SURFACES.set(surfaces);
+}
+
+/// `term-meshd --check-handoff <file>`: can this binary carry on from that
+/// file? Reads only; starts nothing.
+pub fn check_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let handoff = handoff::decode(&bytes).map_err(|error| error.to_string())?;
+    crate::peer::surface::init_screen_engine_from_env()?;
+    PtyManager::check_handoff(&handoff.manager)?;
+    Ok(format!(
+        "{}{}: {} surface(s), {} workspace(s)",
+        handoff::CHECK_OK,
+        handoff::VERSION,
+        handoff.manager.surfaces.len(),
+        handoff.workspaces.len()
+    ))
+}
+
+fn set_inheritable(fds: &[i32], inheritable: bool) {
+    for fd in fds {
+        // Safety: fcntl on an integer; a closed fd fails harmlessly.
+        unsafe {
+            let flags = libc::fcntl(*fd, libc::F_GETFD, 0);
+            if flags >= 0 {
+                let flags = if inheritable {
+                    flags & !libc::FD_CLOEXEC
+                } else {
+                    flags | libc::FD_CLOEXEC
+                };
+                libc::fcntl(*fd, libc::F_SETFD, flags);
+            }
+        }
+    }
+}
+
+fn handoff_path() -> PathBuf {
+    crate::peer::persist::default_workspaces_path()
+        .with_file_name(format!("daemon-handoff-{}.bin", std::process::id()))
+}
+
+/// The file holds terminal contents, so it is the owner's alone.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// What tells one file at a path from another put there later: a rename
+/// over the path changes the inode, a rewrite in place the size or mtime.
+#[derive(Debug, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+fn file_identity(path: &Path) -> Result<FileIdentity, String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        size: meta.size(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
+}
+
+/// Whether the file at `binary` is still the one that passed the check.
+/// exec resolves the path again, and an update that writes the binary in
+/// the meantime would otherwise be run unchecked, with the readers already
+/// stopped.
+fn changed_since_check(binary: &Path, checked: &FileIdentity) -> Option<String> {
+    match file_identity(binary) {
+        Ok(now) if now == *checked => None,
+        Ok(_) => Some(format!(
+            "{} changed after it was checked; not replaced",
+            binary.display()
+        )),
+        Err(error) => Some(error),
+    }
+}
+
+async fn check_with(binary: &Path, file: &Path) -> Result<(), String> {
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .arg("--check-handoff")
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(CHECK_TIMEOUT, command.output())
+        .await
+        .map_err(|_| format!("{} did not answer --check-handoff", binary.display()))?
+        .map_err(|error| format!("{}: {error}", binary.display()))?;
+    if output.status.success() && confirms_this_format(&output.stdout) {
+        return Ok(());
+    }
+    let said = if output.status.success() {
+        "it did not confirm the handoff format".into()
+    } else {
+        String::from_utf8_lossy(&output.stderr)
+    };
+    Err(format!(
+        "{} cannot read this daemon's handoff ({}): {}",
+        binary.display(),
+        output.status,
+        said.trim()
+    ))
+}
+
+/// Whether `stdout` is `--check-handoff` saying it read a file of the format
+/// this daemon writes.
+fn confirms_this_format(stdout: &[u8]) -> bool {
+    let expected = format!("{}{}:", handoff::CHECK_OK, handoff::VERSION);
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line.starts_with(&expected))
+}
+
+/// Remove handoff files an earlier daemon left behind, for instance one
+/// killed between writing the file and the `exec`. They hold terminal
+/// contents and nothing will read them.
+pub fn sweep_stale_files() {
+    let ours = INHERITED
+        .get()
+        .and_then(|inherited| inherited.lock().ok()?.as_ref().map(|i| i.path.clone()));
+    let Some(dir) = handoff_path().parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("daemon-handoff-")
+            && name.ends_with(".bin")
+            && Some(entry.path()) != ours
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn c_string(value: OsString) -> Result<CString, String> {
+    CString::new(value.into_vec()).map_err(|_| "an argument contains a NUL byte".to_string())
+}
+
+/// `execve(binary)` with this process's arguments and environment plus
+/// `extra`. Returns only on failure.
+fn exec(binary: &Path, extra: &[(&str, OsString)]) -> std::io::Error {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TERMMESH_HANDOFF_FAIL_EXEC").is_some() {
+        // Fault injection for the test of step 3 above; a release build
+        // has no such switch.
+        return std::io::Error::from_raw_os_error(libc::ENOEXEC);
+    }
+    let prepared = (|| {
+        let path = c_string(binary.as_os_str().to_os_string())?;
+        let mut argv = vec![path.clone()];
+        for arg in std::env::args_os().skip(1) {
+            argv.push(c_string(arg)?);
+        }
+        let mut envp = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            if extra.iter().any(|(key, _)| name == *key) {
+                continue;
+            }
+            let mut pair = name;
+            pair.push("=");
+            pair.push(value);
+            envp.push(c_string(pair)?);
+        }
+        for (name, value) in extra {
+            let mut pair = OsString::from(name);
+            pair.push("=");
+            pair.push(value);
+            envp.push(c_string(pair)?);
+        }
+        Ok::<_, String>((path, argv, envp))
+    })();
+    let (path, argv, envp) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => return std::io::Error::other(error),
+    };
+    let mut argv: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    let mut envp: Vec<*const libc::c_char> = envp.iter().map(|pair| pair.as_ptr()).collect();
+    envp.push(std::ptr::null());
+    // Safety: the pointers outlive the call, and both arrays end in null.
+    // The signal mask is inherited across exec, so it is emptied first; the
+    // new image expects to start with none blocked.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        libc::execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr());
+    }
+    std::io::Error::last_os_error()
+}
+
+/// Replace this daemon with `binary`, keeping every PTY surface. Returns
+/// only when it did not happen; the daemon is then as it was.
+///
+/// `owner_pid` is the GUI process this daemon answers to. A claim made at
+/// run time is in memory only, so it is passed on the way a start passes it.
+///
+/// `blocker` names anything running that the replacement would lose. The
+/// caller has asked it once already; it is asked again here with the readers
+/// stopped, because reading the trial handoff can take the new binary a
+/// while and the answer may have changed.
+pub async fn replace_image(
+    binary: PathBuf,
+    owner_pid: Option<u32>,
+    blocker: impl Fn() -> Option<String>,
+) -> String {
+    let Some(host) = PeerHost::active_host() else {
+        return "this daemon runs no peer server, so it has no surfaces to hand over".into();
+    };
+    if !binary.is_absolute() {
+        return format!("{} is not an absolute path", binary.display());
+    }
+    let file = handoff_path();
+
+    let trial = match host.handoff_trial() {
+        Ok(trial) => trial,
+        Err(refusal) => return refusal.to_string(),
+    };
+    if let Err(error) = write_private(&file, &handoff::encode(&trial)) {
+        return format!("handoff file {}: {error}", file.display());
+    }
+    drop(trial);
+    let checked = match file_identity(&binary) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let _ = std::fs::remove_file(&file);
+            return error;
+        }
+    };
+    if let Err(error) = check_with(&binary, &file).await {
+        let _ = std::fs::remove_file(&file);
+        return error;
+    }
+
+    let handoff = match host.park_for_handoff().await {
+        Ok(handoff) => handoff,
+        Err(refusal) => {
+            let _ = std::fs::remove_file(&file);
+            return refusal.to_string();
+        }
+    };
+    let fds: Vec<i32> = handoff
+        .manager
+        .surfaces
+        .iter()
+        .map(|surface| surface.master_fd)
+        .collect();
+    let stopped_at = std::time::Instant::now();
+    let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
+        Some(blocker) => Err(blocker),
+        None => write_private(&file, &handoff::encode(&handoff))
+            .map_err(|error| format!("handoff file {}: {error}", file.display())),
+    };
+    let error = match written {
+        Err(error) => error,
+        Ok(()) => {
+            tracing::info!(
+                "replacing this daemon with {}: {} surface(s) handed over, readers stopped {:?} ago",
+                binary.display(),
+                fds.len(),
+                stopped_at.elapsed()
+            );
+            let mut extra = vec![
+                (FILE_ENV, file.clone().into_os_string()),
+                (
+                    FDS_ENV,
+                    fds.iter()
+                        .map(i32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                        .into(),
+                ),
+            ];
+            if let Some(pid) = owner_pid {
+                extra.push(("TERMMESH_OWNER_PID", pid.to_string().into()));
+            }
+            set_inheritable(&fds, true);
+            let error = exec(&binary, &extra);
+            set_inheritable(&fds, false);
+            format!("exec {}: {error}", binary.display())
+        }
+    };
+    let _ = std::fs::remove_file(&file);
+    host.resume_after_handoff();
+    tracing::error!("daemon replacement did not happen: {error}; carrying on unchanged");
+    error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_binary_put_over_the_checked_one_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("term-meshd");
+        std::fs::write(&binary, b"checked").unwrap();
+        let checked = file_identity(&binary).unwrap();
+        assert_eq!(changed_since_check(&binary, &checked), None);
+
+        // An update renames a new file over the path.
+        let update = dir.path().join("term-meshd.new");
+        std::fs::write(&update, b"checked").unwrap();
+        std::fs::rename(&update, &binary).unwrap();
+        assert!(changed_since_check(&binary, &checked).is_some());
+
+        std::fs::remove_file(&binary).unwrap();
+        assert!(changed_since_check(&binary, &checked).is_some(), "gone");
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_handoff_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handoff.bin");
+        assert!(check_file(&path).is_err(), "missing file");
+        std::fs::write(&path, b"not a handoff").unwrap();
+        assert!(check_file(&path).is_err());
+    }
+
+    #[test]
+    fn only_the_check_line_for_this_format_is_a_yes() {
+        let yes = format!(
+            "{}{}: 2 surface(s), 1 workspace(s)\n",
+            handoff::CHECK_OK,
+            handoff::VERSION
+        );
+        assert!(confirms_this_format(yes.as_bytes()));
+        let other = format!(
+            "{}{}: 2 surface(s)\n",
+            handoff::CHECK_OK,
+            handoff::VERSION + 1
+        );
+        assert!(!confirms_this_format(other.as_bytes()));
+        let longer = format!("{}{}0: 2 surface(s)\n", handoff::CHECK_OK, handoff::VERSION);
+        assert!(!confirms_this_format(longer.as_bytes()));
+        assert!(!confirms_this_format(b""));
+        assert!(!confirms_this_format(b"ok\n"));
+    }
+
+    #[test]
+    fn the_handoff_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("handoff.bin");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"left by an earlier attempt").unwrap();
+        write_private(&path, b"contents").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"contents");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn os_strings_with_a_nul_are_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        assert!(c_string(OsString::from("a\0b")).is_err());
+        assert_eq!(
+            c_string(OsString::from("abc")).unwrap().as_bytes(),
+            std::ffi::OsStr::new("abc").as_bytes()
+        );
+    }
+}

@@ -104,11 +104,11 @@ jobs:
           PY
           )"
           count="$(printf '%s\n' "$bins" | grep -c . || true)"
-          # The crate's unit tests plus tests/terminal.rs and
-          # tests/parity_vt100.rs. A missing binary would turn every later
+          # The crate's unit tests plus tests/terminal.rs,
+          # tests/parity_vt100.rs and tests/state_handoff.rs. A missing binary would turn every later
           # step into a silent no-op.
-          if [ "$count" != "3" ]; then
-            echo "ERROR: expected 3 test binaries, found $count:" >&2
+          if [ "$count" != "4" ]; then
+            echo "ERROR: expected 4 test binaries, found $count:" >&2
             printf '%s\n' "$bins" >&2
             exit 1
           fi
@@ -217,5 +217,5 @@ jobs:
                 --skip an_unterminated_string_sequence_does_not_grow_without_bound
               ran=$((ran + 1))
             done
-            [ "$ran" = 3 ] || { echo "ERROR: ran $ran test binaries, expected 3" >&2; exit 1; }
+            [ "$ran" = 4 ] || { echo "ERROR: ran $ran test binaries, expected 4" >&2; exit 1; }
           '

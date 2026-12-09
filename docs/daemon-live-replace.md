@@ -1,0 +1,90 @@
+# Replace the daemon in place
+
+`term-meshd` can become a different `term-meshd` binary and keep its shells.
+An ordinary restart ends each shell, because the daemon owns each PTY.
+
+## What stays
+
+- Each shell keeps its process ID and continues to run.
+- Each pane keeps its screen, its scrollback, and its replay buffer.
+- Output that a shell writes during the replacement is not lost. The kernel
+  holds it until the new image reads the PTY again.
+- Each workspace keeps its split layout, its tabs, and its divider positions.
+- The daemon keeps its process ID and its host instance ID. A viewer that
+  connects again continues from the sequence number that it holds.
+
+## What does not stay
+
+- Each viewer connection closes. The viewer connects again.
+- The mobile exposure registry and other state that only memory holds start
+  empty, as they do after a restart.
+
+## Use
+
+```sh
+tm-agent daemon replace /absolute/path/to/term-meshd
+```
+
+The command prints the process ID, the two versions, and the number of
+surfaces that the new image holds. If the daemon refuses, the command prints
+the reason, and the daemon continues without change.
+
+The control-socket method is `daemon.replace` with `{"binary": "<path>"}`.
+The daemon answers only when it refuses. After a replacement,
+`daemon.status` reports `adopted_surfaces` and a new `image_started_at_ms`.
+The process ID does not change, so the command compares
+`image_started_at_ms` to tell the new image from the old one.
+
+## When the daemon refuses
+
+The daemon refuses when a replacement can lose something:
+
+- The new binary cannot read the handoff of this daemon.
+- A headless agent runs, or an agent session is active.
+- The monitor holds a stopped process.
+- A pair review runs, or a sync operation is in flight.
+- The daemon received a stop request.
+- An agent surface is live.
+- The screen engine is `vt100` (`TERMMESH_PEER_SCREEN_ENGINE`).
+- The daemon has no peer server (`TERMMESH_PEER_SOCKET` is not set).
+
+## How it works
+
+1. The daemon writes a trial handoff file while all surfaces run.
+2. The daemon runs `<binary> --check-handoff <file>`. The binary must exit
+   with status 0 and print the handoff format version that this daemon
+   writes. If it does not, the daemon stops here.
+3. The daemon stops each PTY reader between two reads. It examines the
+   refusal conditions again, because step 2 can take time. It also compares
+   the file at the binary path with the file that step 2 ran. If an update
+   replaced or rewrote the file, the daemon stops here. Then it writes the
+   final handoff file.
+4. The daemon calls `execve` on the new binary. The PTY master descriptors
+   stay open across the call.
+5. The new image reads the file, deletes it, and starts a reader for each
+   PTY.
+
+If `execve` fails, the daemon starts the readers again and continues.
+
+The handoff file is in the peer state directory with mode `0600`. Its format
+has a version number, and a daemon reads only the version that it was built
+for. The screen state inside it is the libghostty-vt snapshot format, which
+has no compatibility guarantee between versions. Step 2 is the protection
+against a format difference.
+
+If the new image cannot read the file after `execve`, it closes the inherited
+PTY descriptors and starts as a new daemon. The shells then receive a hangup,
+as they do after a restart.
+
+## Limits
+
+- The app does not call `daemon.replace` yet. An app update still restarts
+  the daemon, or defers the restart while sessions exist.
+- A helper process that the daemon started and did not wait for before the
+  replacement stays a zombie until the daemon exits.
+- Between step 3 and step 4, the daemon continues to answer its connections.
+  A pane that a viewer closes in that interval can be open again in the new
+  image.
+- The readers do not run between step 3 and the start of the new image. With
+  four panes that each hold a 27 MiB replay buffer, a Debug build measured
+  1.1 seconds on an Apple M-series Mac.

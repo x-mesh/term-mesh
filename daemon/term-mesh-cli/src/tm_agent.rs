@@ -287,6 +287,13 @@ mod project_sync_cli_tests {
             ));
         }
 
+        let DaemonCommand::Replace { binary } =
+            daemon_command(["tm-agent", "daemon", "replace", "/opt/term-meshd"])
+        else {
+            panic!("expected replace");
+        };
+        assert_eq!(binary, PathBuf::from("/opt/term-meshd"));
+
         let long = daemon_command(["tm-agent", "daemon", "replay-capacity", "--set", "2mb"]);
         let short = daemon_command(["tm-agent", "d", "replay", "2mb"]);
         for parsed in [long, short] {
@@ -2505,6 +2512,15 @@ enum DaemonCommand {
         #[arg(long)]
         set: Option<String>,
     },
+    /// Replace the running daemon with another term-meshd binary in place,
+    /// keeping its shells, their history and their screens (`daemon.replace`
+    /// RPC). The daemon refuses, and stays as it is, when the binary cannot
+    /// read its state or when it runs something a replacement would lose.
+    Replace {
+        /// Absolute path of the term-meshd binary to become.
+        #[arg(value_name = "BINARY")]
+        binary: PathBuf,
+    },
     /// Show what each peer PTY surface holds in memory: the screen model
     /// (and how much of it is compressed) and the replay buffer
     /// (`peer.surface_memory` RPC).
@@ -4142,6 +4158,16 @@ fn main() {
                 // parse time, so either one alone is the requested capacity.
                 let requested = capacity.as_deref().or(set.as_deref());
                 cmd_daemon_replay_capacity(&sock, requested);
+                return;
+            }
+            DaemonCommand::Replace { binary } => {
+                let sock = detect_daemon_socket()
+                    .or_else(detect_socket)
+                    .unwrap_or_else(|| {
+                        eprintln!("Error: no daemon socket found");
+                        process::exit(1);
+                    });
+                cmd_daemon_replace(&sock, binary);
                 return;
             }
             DaemonCommand::SurfaceMemory { json } => {
