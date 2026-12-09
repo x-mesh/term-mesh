@@ -561,12 +561,10 @@ launch_and_wait() {
   if [ "$preserve_state" != "1" ]; then
     reset_e2e_state
   fi
-  # Wait briefly for the previous instance to fully terminate; LaunchServices can flake if we
-  # relaunch too quickly.
-  for _ in {1..50}; do
-    pgrep -x "term-mesh DEV" >/dev/null 2>&1 || break
-    sleep 0.1
-  done
+  # cleanup has already waited for this run's previous app and daemon to exit,
+  # by PID. Do not wait on the process name: every tagged Debug app on the
+  # test Mac is also named "term-mesh DEV", so that wait ran its full 5 s on
+  # each launch whenever another session had one open.
 
   # Force socket mode for deterministic automation runs, independent of prior user settings.
   defaults write com.termmesh.app.debug socketControlMode -string full >/dev/null 2>&1 || true
@@ -817,9 +815,9 @@ run_test_with_retry() {
 # collects them in one pass instead. The exit status is unchanged: any
 # failure still exits non-zero.
 KEEP_GOING="${TERMMESH_E2E_KEEP_GOING:-0}"
-# --shard i/n runs every n-th test starting at the i-th, so n test Macs can
-# split one suite (scripts/e2e-remote.sh split). Files are taken in glob
-# order, which is the same on every Mac.
+# --shard i/n runs the i-th of n parts of the suite, so n test Macs can split
+# one suite (scripts/e2e-remote.sh split). The parts are balanced by the run
+# times in tests_v2/e2e-durations.tsv; scripts/e2e-shard.py explains how.
 SHARD=""
 positional=()
 expect_shard=0
@@ -871,14 +869,13 @@ if [ -n "$SHARD" ]; then
     exit 2
   fi
   shard_files=()
-  idx=0
-  for f in "${test_files[@]}"; do
-    if [ $((idx % shard_n)) -eq $((shard_i - 1)) ]; then
-      shard_files[${#shard_files[@]}]="$f"
-    fi
-    idx=$((idx + 1))
-  done
-  echo "shard $shard_i/$shard_n: ${#shard_files[@]} of ${#test_files[@]} tests"
+  shard_list=$("$SYSTEM_PYTHON" scripts/e2e-shard.py pick "$shard_i/$shard_n" \
+    tests_v2/e2e-durations.tsv "${test_files[@]}" 2>"$DERIVED_DATA_PATH/shard.err") \
+    || { cat "$DERIVED_DATA_PATH/shard.err" >&2; echo "ERROR: could not split the suite" >&2; exit 2; }
+  while IFS= read -r f; do
+    [ -n "$f" ] && shard_files[${#shard_files[@]}]="$f"
+  done <<< "$shard_list"
+  echo "shard $shard_i/$shard_n: ${#shard_files[@]} of ${#test_files[@]} tests, $(cat "$DERIVED_DATA_PATH/shard.err")"
   if [ "${#shard_files[@]}" -eq 0 ]; then
     echo "summary: nothing to run in this shard"
     exit 0
@@ -890,7 +887,20 @@ passed=0
 skipped=0
 failed_tests=()
 
+# `TIME <seconds> <file>` per test, launch and retries included, so
+# scripts/e2e-shard.py update can refresh tests_v2/e2e-durations.tsv.
+timed_test=""
+timed_since=0
+note_test_time() {
+  if [ -n "$timed_test" ]; then
+    echo "TIME $(( $(date +%s) - timed_since )) $timed_test"
+  fi
+  timed_test="${1:-}"
+  timed_since=$(date +%s)
+}
+
 for f in "${test_files[@]}"; do
+  note_test_time "$f"
   base=$(basename "$f")
   if [ "$base" = "test_ctrl_interactive.py" ]; then
     echo "SKIP $f"
@@ -1045,6 +1055,7 @@ for f in "${test_files[@]}"; do
     passed=$((passed + 1))
   fi
 done
+note_test_time
 
 echo "== summary =="
 echo "passed:  $passed"
