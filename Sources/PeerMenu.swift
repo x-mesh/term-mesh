@@ -2317,6 +2317,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "watching": mirror.lastResyncWatching,
                     "respawned": mirror.lastResyncRespawned,
                     "stranded_respawned": mirror.strandedPaneRespawnCount,
+                    "wedged_replaced": mirror.wedgedPaneReplaceCount,
                 ]
                 entry["ghost_pane_closes"] = mirror.ghostPaneCloseCount
                 entry["reconcile_passes_in_flight_peak"] = mirror.reconcilePassesInFlightPeak
@@ -2368,7 +2369,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     }
 
     func debugDropMirrorPaneTransport(
-        surfaceID: Data?
+        surfaceID: Data?,
+        mode: PeerWorkspaceMirrorController.DebugPaneTransportDrop = .drop
     ) -> (surface: String?, error: String?) {
         guard let mirror = openWorkspaceMirrors.first else {
             return (nil, "no live workspace mirror")
@@ -2376,7 +2378,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         guard let target = surfaceID ?? mirror.debugMirroredSurfaceIDs().first else {
             return (nil, "mirror has no mapped surface")
         }
-        guard mirror.debugDropPaneTransport(surfaceID: target) else {
+        guard mirror.debugDropPaneTransport(surfaceID: target, mode: mode) else {
             return (nil, "surface has no live owned pane transport")
         }
         return (target.base64EncodedString(), nil)

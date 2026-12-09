@@ -4006,8 +4006,14 @@ final class Workspace: Identifiable {
                 description: reason
             )
         }
-        session.relaySession.onDisconnect = { [weak session] in
+        session.relaySession.onDisconnect = { [weak self, weak session] in
             if recoverRemoteLeader("Remote leader relay disconnected") { return }
+            // The banner below stays the fallback: a plain remote pane has
+            // nothing else, and a mirror that cannot replace the pane now
+            // still offers Reconnect.
+            if session?.relaySession.endedOnWedgedPump == true {
+                self?.peerMirror?.replacePaneWhoseRelayEnded(panelID: panelId)
+            }
             // A pane the host refused stays on its banner; the banner's
             // Reconnect searches for its surface again when someone asks.
             if session?.relaySession.hostRestartEndedSurface == true {
