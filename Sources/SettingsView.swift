@@ -145,10 +145,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case dashboard = "dashboard"
     case mobileRemoteControl = "mobileRemoteControl"
     case services = "services"
+    case peerFederation = "peerFederation"
     case browser = "browser"
     case imeInputBar = "imeInputBar"
     case keyboardShortcuts = "keyboardShortcuts"
-    case peerFederation = "peerFederation"
     case projectSync = "projectSync"
     case reset = "reset"
 
@@ -723,14 +723,12 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     let sections = visibleSections
-                    var lastCategory: SettingsSectionCategory?
 
-                    ForEach(sections) { section in
-                        let showCategoryHeader = section.category != lastCategory
-                        let _ = { lastCategory = section.category }()
+                    ForEach(Array(sections.enumerated()), id: \.element) { index, section in
+                        let showCategoryHeader = index == 0 || sections[index - 1].category != section.category
 
                         if showCategoryHeader, section.category != .system {
-                            if section != sections.first {
+                            if index > 0 {
                                 Spacer().frame(height: 8)
                             }
                             Text(LocalizedStringKey(section.category.rawValue))
