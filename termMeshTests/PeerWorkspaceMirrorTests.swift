@@ -1993,6 +1993,129 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         func all() -> [String] { reasons }
     }
 
+    // MARK: Two views of one host surface on this Mac
+
+    private func makeView(
+        _ collector: ResizeColsCollector,
+        key: RelayLocalSurfaceViews.Key?,
+        views: RelayLocalSurfaceViews,
+        authorityEligible: Bool = false
+    ) -> RelayResizeCoalescer {
+        RelayResizeCoalescer(
+            session: makeSession(collector),
+            surfaceID: key?.surfaceID ?? Data(repeating: 0x5A, count: 16),
+            initialCols: 80,
+            initialRows: 24,
+            authorityEligible: authorityEligible,
+            delayMs: 1,
+            localViewsKey: key,
+            localViews: views,
+            onHeal: { _, _ in }
+        )
+    }
+
+    private func waitForSends(_ collector: ResizeColsCollector, count: Int) async throws {
+        for _ in 0..<200 {
+            if await collector.cols().count >= count { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+
+    private let sameSurface = RelayLocalSurfaceViews.Key(
+        hostInstanceID: Data(repeating: 0x11, count: 16),
+        surfaceID: Data(repeating: 0x22, count: 16)
+    )
+
+    /// The reproduced case: a mirror pane (wide) and a pane brought into a
+    /// local workspace (narrow) show one host surface. Both must ask the host
+    /// for the narrow size, or the narrow view draws output laid out wider.
+    func testTwoViewsOfOneSurfaceBothSendTheSmallerSize() async throws {
+        let views = RelayLocalSurfaceViews()
+        let narrowSent = ResizeColsCollector(), wideSent = ResizeColsCollector()
+        let narrow = makeView(narrowSent, key: sameSurface, views: views)
+        let wide = makeView(wideSent, key: sameSurface, views: views, authorityEligible: true)
+
+        await narrow.submit(cols: 59, rows: 18)
+        try await waitForSends(narrowSent, count: 1)
+        await wide.submit(cols: 121, rows: 40)
+        await wide.submit(cols: 121, rows: 40)
+        try await waitForSends(wideSent, count: 1)
+
+        let wideCols = await wideSent.cols()
+        let wideRows = await wideSent.rows()
+        XCTAssertEqual(wideCols.last, 59, "the wide view asks for the narrow view's width")
+        XCTAssertEqual(wideRows.last, 18)
+        let wideClaims = await wideSent.claims()
+        XCTAssertEqual(wideClaims.last, true, "a focused view still claims; only the size is shared")
+        await narrow.cancel()
+        await wide.cancel()
+    }
+
+    /// A view that grows narrower makes the other view resend, passively.
+    func testShrinkingOneViewMakesTheOtherResendPassively() async throws {
+        let views = RelayLocalSurfaceViews()
+        let firstSent = ResizeColsCollector(), secondSent = ResizeColsCollector()
+        let first = makeView(firstSent, key: sameSurface, views: views, authorityEligible: true)
+        let second = makeView(secondSent, key: sameSurface, views: views)
+
+        await first.submit(cols: 120, rows: 40)
+        try await waitForSends(firstSent, count: 1)
+        await second.submit(cols: 100, rows: 40)
+        try await waitForSends(firstSent, count: 2)
+        let firstCols = await firstSent.cols()
+        XCTAssertEqual(firstCols, [120, 100], "the first view resends at the new smallest size")
+        let firstClaims = await firstSent.claims()
+        XCTAssertEqual(firstClaims.last, false, "another view moving is not a claim")
+        await first.cancel()
+        await second.cancel()
+    }
+
+    /// When the narrow view goes away, the one left gets its own size back.
+    func testTheViewLeftGetsItsSizeBackWhenTheNarrowOneLeaves() async throws {
+        let views = RelayLocalSurfaceViews()
+        let narrowSent = ResizeColsCollector(), wideSent = ResizeColsCollector()
+        let narrow = makeView(narrowSent, key: sameSurface, views: views)
+        let wide = makeView(wideSent, key: sameSurface, views: views)
+
+        await narrow.submit(cols: 60, rows: 20)
+        await wide.submit(cols: 120, rows: 40)
+        try await waitForSends(wideSent, count: 1)
+        await narrow.cancel()
+        try await waitForSends(wideSent, count: 2)
+        let wideCols = await wideSent.cols()
+        let wideRows = await wideSent.rows()
+        XCTAssertEqual(wideCols, [60, 120])
+        XCTAssertEqual(wideRows, [20, 40])
+        await wide.cancel()
+    }
+
+    /// Views of different surfaces, and views of a host that sent no instance
+    /// ID, keep their own sizes.
+    func testOnlyViewsOfTheSameHostSurfaceAreGrouped() async throws {
+        let views = RelayLocalSurfaceViews()
+        let otherHost = RelayLocalSurfaceViews.Key(
+            hostInstanceID: Data(repeating: 0x33, count: 16), surfaceID: sameSurface.surfaceID
+        )
+        let aSent = ResizeColsCollector(), bSent = ResizeColsCollector(), cSent = ResizeColsCollector()
+        let a = makeView(aSent, key: sameSurface, views: views)
+        let b = makeView(bSent, key: otherHost, views: views)
+        let c = makeView(cSent, key: nil, views: views)
+
+        await a.submit(cols: 50, rows: 20)
+        await b.submit(cols: 120, rows: 40)
+        await c.submit(cols: 110, rows: 30)
+        try await waitForSends(bSent, count: 1)
+        try await waitForSends(cSent, count: 1)
+        let bCols = await bSent.cols()
+        let cCols = await cSent.cols()
+        XCTAssertEqual(bCols, [120], "same surface ID on another host is another surface")
+        XCTAssertEqual(cCols, [110], "an ungrouped view sends its own size")
+        await a.cancel()
+        await b.cancel()
+        await c.cancel()
+    }
+
     /// A `PeerSession` whose writes flow to `collector`; its read never
     /// completes (these tests only ever write, via `submit`/`flushNow`).
     private func makeSession(_ collector: ResizeColsCollector) -> PeerSession {

@@ -1377,6 +1377,74 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         XCTAssertNotEqual(movedPane, targetPane)
     }
 
+    private func makeBringHereFixture() throws -> (source: Workspace, destination: Workspace, window: NSWindow, app: AppDelegate, manager: TabManager) {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let windowId = UUID()
+        let window = makeMainWindow(id: windowId)
+        let manager = TabManager()
+        app.registerMainWindow(
+            window,
+            windowId: windowId,
+            tabManager: manager,
+            sidebarState: SidebarState(),
+            sidebarSelectionState: SidebarSelectionState()
+        )
+        let source = try XCTUnwrap(manager.tabs.first)
+        let destination = manager.addWorkspace(select: false)
+        return (source, destination, window, app, manager)
+    }
+
+    private func firstPanelId(in workspace: Workspace) throws -> UUID {
+        let pane = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
+        let tab = try XCTUnwrap(workspace.bonsplitController.tabs(inPane: pane).first)
+        return try XCTUnwrap(workspace.panelIdFromSurfaceId(tab.id))
+    }
+
+    func testBringPanelHereMovesPanelIntoNewSplit() throws {
+        let f = try makeBringHereFixture()
+        defer { f.window.orderOut(nil) }
+        let panelId = try firstPanelId(in: f.source)
+        let originalPane = try XCTUnwrap(f.destination.bonsplitController.allPaneIds.first)
+        let originalCount = f.destination.bonsplitController.allPaneIds.count
+        let panel = try XCTUnwrap(f.source.panels[panelId])
+
+        XCTAssertTrue(f.destination.bringPanelHere(from: f.source, panelId: panelId))
+
+        XCTAssertNil(f.source.panels[panelId])
+        XCTAssertTrue(f.destination.panels[panelId] === panel)
+        XCTAssertEqual(f.destination.bonsplitController.allPaneIds.count, originalCount + 1)
+        let movedPane = try XCTUnwrap(f.destination.paneId(forPanelId: panelId))
+        XCTAssertNotEqual(movedPane, originalPane)
+    }
+
+    func testBringPanelHereRejectsSameWorkspace() throws {
+        let f = try makeBringHereFixture()
+        defer { f.window.orderOut(nil) }
+        let panelId = try firstPanelId(in: f.destination)
+        let count = f.destination.bonsplitController.allPaneIds.count
+        let panelIds = Set(f.destination.panels.keys)
+
+        XCTAssertFalse(f.destination.bringPanelHere(from: f.destination, panelId: panelId))
+
+        XCTAssertEqual(f.destination.bonsplitController.allPaneIds.count, count)
+        XCTAssertEqual(Set(f.destination.panels.keys), panelIds)
+    }
+
+    func testBringPanelHereRejectsUnknownPanel() throws {
+        let f = try makeBringHereFixture()
+        defer { f.window.orderOut(nil) }
+        let count = f.destination.bonsplitController.allPaneIds.count
+        let destinationIds = Set(f.destination.panels.keys)
+        let sourceIds = Set(f.source.panels.keys)
+
+        XCTAssertFalse(f.destination.bringPanelHere(from: f.source, panelId: UUID()))
+
+        XCTAssertEqual(f.destination.bonsplitController.allPaneIds.count, count)
+        XCTAssertEqual(Set(f.destination.panels.keys), destinationIds)
+        XCTAssertEqual(Set(f.source.panels.keys), sourceIds)
+    }
+
     func testExternalDropPayloadRecoversSameWorkspacePaneMove() throws {
         _ = NSApplication.shared
         let app = AppDelegate()

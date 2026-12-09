@@ -2663,7 +2663,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 // Somebody is typing in the viewer, so the viewer's size wins
                 // the arbitration from here — see `resolvePixelSize`. Without
                 // this the viewer can never grow past the host pane's width.
-                terminalSurface.noteRemoteInput()
+                terminalSurface.noteRemoteInput(viewerKey: attachID)
                 // Track a weak surface ref so a deferred lone-Escape tail can be
                 // flushed later without capturing the raw (non-Sendable) pointer.
                 peerSurfaceRefForKey[UInt(bitPattern: ptr)] = weakTS
@@ -2698,14 +2698,15 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 let hubEmpty = hub.finish(attachID: attachID)
                 if let ts = weakTS.value {
                     GhosttyPaneSurfaceProvider.decrementPeerAttach(for: ts)
+                    // This view's size stops counting now, not when the last
+                    // view leaves: the views still attached decide the grid
+                    // from here, and with none left the local pane takes its
+                    // own size back.
+                    ts.clearRemoteViewerPixelSize(viewerKey: attachID)
                     if hubEmpty {
                         if let ptr = ts.surface {
                             ghostty_surface_clear_pty_data_callback_with_output_sequence(ptr)
                         }
-                        // Nobody is looking from elsewhere any more, so the
-                        // local pane stops accommodating a viewer that has
-                        // left and takes its own size back.
-                        ts.clearRemoteViewerPixelSize()
                         provider.value?.tapHubs.removeValue(forKey: ts.id)
                         provider.value?.telemetryRegistry.remove(ts.id)
                     }
@@ -2788,6 +2789,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                     // lose their view.
                     let columnsBeforeResize = curSz.columns
                     let sizeChanged = terminalSurface.applyRemoteViewerPixelSize(
+                        viewerKey: attachID,
                         width: w, height: h, claimsAttention: request.claimsAuthority,
                         viewerName: request.viewerName, viewerID: request.viewerPeerID,
                         prefersSmallestGrid: request.prefersSmallestGrid

@@ -409,8 +409,16 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// viewer is currently winning, so the surface can return to it the moment
     /// the viewer detaches.
     private var localPixelSize: (w: UInt32, h: UInt32)?
-    /// What an attached remote viewer asked for, nil when nobody is attached.
-    private var remoteViewerPixelSize: (w: UInt32, h: UInt32)?
+    /// What each attached remote view asked for, keyed by its attach. One
+    /// Mac can attach the same pane twice (a mirror pane and a pane brought
+    /// into a local workspace), and both carry that Mac's peer ID, so the
+    /// attach is the only thing that tells them apart.
+    private var remoteViewers = RemoteViewerSizeTable()
+    /// The size the remote side as a whole asks for, nil when nobody is
+    /// attached. See `RemoteViewerSizeTable.effectiveSize`.
+    private var remoteViewerPixelSize: (w: UInt32, h: UInt32)? {
+        remoteViewers.effectiveSize(smallestRule: smallestRuleInEffect)
+    }
     /// Which side typed most recently, nil until either does. The min rule
     /// alone locks the PTY at the smaller party's size with nothing the party
     /// actually working in it can do — enlarging just re-loses the min. Whoever
@@ -424,15 +432,14 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// The viewer that left while it held the grid; a different viewer
     /// attaching next does not inherit that.
     private var departedViewerID: Data?
-    private var remoteViewerID = Data()
-    /// The attached viewer's user chose the smallest-grid rule.
-    private var remoteViewerPrefersSmallest = false
+    /// An attached viewer's user chose the smallest-grid rule.
+    private var remoteViewerPrefersSmallest: Bool { remoteViewers.anyPrefersSmallest }
     /// Re-arbitrates when this Mac's own shared-size rule changes; held only
     /// while a remote viewer is attached.
     private var sizeRuleObserver: NSObjectProtocol?
-    /// The attached viewer's own name, for saying whose size this pane is
-    /// following when it has been shrunk to fit it.
-    private var remoteViewerName: String?
+    /// The name of the viewer whose size this pane is following, for saying
+    /// so when it has been shrunk to fit it.
+    private var remoteViewerName: String? { remoteViewers.ownerName }
     private var lastXScale: CGFloat = 0
     private var lastYScale: CGFloat = 0
     private var pendingTextQueue: [Data] = []
@@ -1391,11 +1398,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// two views drift apart silently.
     @discardableResult
     func applyRemoteViewerPixelSize(
+        viewerKey: UUID,
         width: UInt32, height: UInt32, claimsAttention: Bool, viewerName: String,
         viewerID: Data = Data(), prefersSmallestGrid: Bool = false
     ) -> Bool {
         guard let surface = surface, width > 0, height > 0 else { return false }
-        if remoteViewerPixelSize == nil {
+        if remoteViewers.isEmpty {
             remoteViewerTypedLast = Self.remoteTypistPreference(
                 remoteViewerTypedLast,
                 whenViewerAttaches: viewerID,
@@ -1403,14 +1411,18 @@ final class TerminalSurface: Identifiable, ObservableObject {
             )
             departedViewerID = nil
         }
-        remoteViewerID = viewerID
-        remoteViewerPixelSize = (width, height)
-        remoteViewerPrefersSmallest = prefersSmallestGrid
+        remoteViewers.set(
+            viewerKey, width: width, height: height, peerID: viewerID,
+            name: viewerName.isEmpty ? nil : viewerName,
+            prefersSmallest: prefersSmallestGrid
+        )
         observeSizeRuleChanges()
-        remoteViewerName = viewerName.isEmpty ? nil : viewerName
         // The viewer claims when its pane gains focus. That is the person
         // moving to that machine, which counts as much as a keystroke there.
-        if claimsAttention { remoteViewerTypedLast = true }
+        if claimsAttention {
+            remoteViewers.noteActivity(viewerKey)
+            remoteViewerTypedLast = true
+        }
         let resolved = resolvedPixelSize()
         guard resolved.w != lastPixelWidth || resolved.h != lastPixelHeight else {
             // The grid is unchanged, but the viewer it follows may not be.
@@ -1441,8 +1453,23 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// grid back from a remote viewer without waiting for a keystroke.
     func noteLocalFocus() { noteTypist(remote: false) }
 
-    /// Record that an attached remote viewer produced input, and re-arbitrate.
-    func noteRemoteInput() { noteTypist(remote: true) }
+    /// Record that an attached remote view produced input, and re-arbitrate.
+    /// That view's size now stands for the remote side, so typing in one of
+    /// two views of this pane on another Mac gives that view the grid.
+    func noteRemoteInput(viewerKey: UUID) {
+        guard remoteViewers.noteActivity(viewerKey) else {
+            noteTypist(remote: true)
+            return
+        }
+        remoteViewerTypedLast = true
+        guard let surface else { return }
+        let resolved = resolvedPixelSize()
+        guard resolved.w != lastPixelWidth || resolved.h != lastPixelHeight else {
+            refreshRemoteSizeIndicator()
+            return
+        }
+        applyResolvedSize(resolved, to: surface)
+    }
 
     /// Re-arbitrate the shared PTY size when the host pane enters or leaves
     /// the visible workspace. Visibility is one of `resolvedPixelSize`'s
@@ -1523,17 +1550,16 @@ final class TerminalSurface: Identifiable, ObservableObject {
         applyResolvedSize(resolved, to: surface)
     }
 
-    /// The viewer is gone; the local pane gets its own size back.
-    func clearRemoteViewerPixelSize() {
-        guard remoteViewerPixelSize != nil else { return }
-        remoteViewerPixelSize = nil
-        departedViewerID = remoteViewerID
-        remoteViewerID = Data()
-        remoteViewerName = nil
-        remoteViewerPrefersSmallest = false
-        if let sizeRuleObserver {
-            NotificationCenter.default.removeObserver(sizeRuleObserver)
-            self.sizeRuleObserver = nil
+    /// One view detached. The views still attached decide the remote size
+    /// from here; once none is left, the local pane gets its own size back.
+    func clearRemoteViewerPixelSize(viewerKey: UUID) {
+        guard let departed = remoteViewers.remove(viewerKey) else { return }
+        if remoteViewers.isEmpty {
+            departedViewerID = departed.peerID
+            if let sizeRuleObserver {
+                NotificationCenter.default.removeObserver(sizeRuleObserver)
+                self.sizeRuleObserver = nil
+            }
         }
         defer { refreshRemoteSizeIndicator() }
         guard let surface = surface else { return }
@@ -4702,6 +4728,24 @@ func pushTargetSurfaceSize(_ size: CGSize) {
                 getItem.representedObject = selectedPath
             }
         }
+        // A relay pane brought into an ordinary workspace: closing it only
+        // detaches this screen, so say so, and offer ending it on the host.
+        if let panelId = terminalSurface?.id,
+           PeerClientCoordinator.shared.remotePaneEndOnHostTarget(panelId: panelId) != nil {
+            menu.addItem(.separator())
+            let detachItem = menu.addItem(
+                withTitle: LanguageSettings.localized("Detach (Keep Running on Host)"),
+                action: #selector(detachRemotePane(_:)),
+                keyEquivalent: ""
+            )
+            detachItem.target = self
+            let endItem = menu.addItem(
+                withTitle: LanguageSettings.localized("End Shell on Host…"),
+                action: #selector(endRemoteShellOnHost(_:)),
+                keyEquivalent: ""
+            )
+            endItem.target = self
+        }
         if let surfaceId = terminalSurface?.id,
            let identity = TeamOrchestrator.shared.agentIdentity(forPanelId: surfaceId) {
             menu.addItem(.separator())
@@ -4811,6 +4855,54 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let self else { return }
             self.terminalSurface?.receiveFiles(panel.urls.map(\.path), fallbackText: nil)
+        }
+    }
+
+    @objc private func detachRemotePane(_ sender: NSMenuItem) {
+        guard let panelId = terminalSurface?.id else { return }
+        PeerClientCoordinator.shared.detachRemotePane(panelId: panelId)
+    }
+
+    @objc private func endRemoteShellOnHost(_ sender: NSMenuItem) {
+        guard let window, let panelId = terminalSurface?.id,
+              let target = PeerClientCoordinator.shared.remotePaneEndOnHostTarget(panelId: panelId)
+        else { return }
+        let hostLabel = PeerHostProfileStore.shared.displayLabel(for: target.session.lease.key)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(format: LanguageSettings.localized("End this shell on %@?"), hostLabel)
+        alert.informativeText = LanguageSettings.localized(
+            "The shell and everything running in it stop on the host, and other screens showing it lose it too. To keep it running, choose Detach instead."
+        )
+        alert.addButton(withTitle: LanguageSettings.localized("End Shell"))
+        alert.addButton(withTitle: LanguageSettings.localized("Cancel"))
+        alert.beginSheetModal(for: window) { [weak window] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                let outcome = await PeerClientCoordinator.shared.endRemotePaneOnHost(panelId: panelId)
+                let detail: String
+                switch outcome {
+                case .ended, .alreadyGone:
+                    return
+                case .unsupported:
+                    detail = String(
+                        format: LanguageSettings.localized(
+                            "The term-mesh on %@ is too old to end a shell for another machine. Update term-mesh on the host."
+                        ),
+                        hostLabel
+                    )
+                case .failed(let reason):
+                    detail = String(format: LanguageSettings.localized("%@ did not end the shell: %@"), hostLabel, reason)
+                }
+                let failure = NSAlert()
+                failure.messageText = LanguageSettings.localized("Could Not End the Shell")
+                failure.informativeText = detail
+                if let window {
+                    failure.beginSheetModal(for: window, completionHandler: nil)
+                } else {
+                    failure.runModal()
+                }
+            }
         }
     }
 
@@ -5419,6 +5511,88 @@ struct GhosttyTerminalView: NSViewRepresentable {
         coordinator.hostedView = nil
 
         nsView.subviews.forEach { $0.removeFromSuperview() }
+    }
+}
+
+/// The sizes the remote views of one host pane ask for, one entry per attach.
+///
+/// The host pane used to keep a single remote size, so with two views
+/// attached whichever resized last silently replaced the other: the view
+/// that lost rendered output drawn for a grid it did not have, and the
+/// smallest-grid rule compared the host pane with one view only. This is the
+/// same rule the Rust peer host applies per connection (`SizeArbiter` in
+/// `daemon/term-meshd/src/peer/surface.rs`): the most recently used view
+/// stands for the remote side, and when no view has been used, or the
+/// smallest-grid rule is on, the per-axis minimum over all views does.
+struct RemoteViewerSizeTable {
+    struct Entry: Equatable {
+        var width: UInt32
+        var height: UInt32
+        var peerID: Data
+        var name: String?
+        var prefersSmallest: Bool
+        /// When this view was last focused or typed in; 0 when never.
+        var activity: UInt64 = 0
+    }
+
+    private(set) var entries: [UUID: Entry] = [:]
+    private var nextStamp: UInt64 = 1
+    /// The view used most recently, while it stays attached.
+    private var latestActive: UUID?
+
+    var isEmpty: Bool { entries.isEmpty }
+    var anyPrefersSmallest: Bool { entries.values.contains { $0.prefersSmallest } }
+
+    /// Record a view's requested size. Its activity record survives a resize.
+    mutating func set(
+        _ key: UUID, width: UInt32, height: UInt32, peerID: Data,
+        name: String?, prefersSmallest: Bool
+    ) {
+        let activity = entries[key]?.activity ?? 0
+        entries[key] = Entry(
+            width: width, height: height, peerID: peerID, name: name,
+            prefersSmallest: prefersSmallest, activity: activity
+        )
+    }
+
+    /// Mark a view as the one being used. Returns whether that changed which
+    /// view is the most recent, so a keystroke in the view already in use
+    /// costs one comparison. An attach that has not sent a size yet is
+    /// ignored: it has no size to stand for.
+    @discardableResult
+    mutating func noteActivity(_ key: UUID) -> Bool {
+        guard latestActive != key, entries[key] != nil else { return false }
+        entries[key]?.activity = nextStamp
+        nextStamp += 1
+        latestActive = key
+        return true
+    }
+
+    @discardableResult
+    mutating func remove(_ key: UUID) -> Entry? {
+        let removed = entries.removeValue(forKey: key)
+        if latestActive == key {
+            latestActive = entries.max { $0.value.activity < $1.value.activity }
+                .flatMap { $0.value.activity > 0 ? $0.key : nil }
+        }
+        return removed
+    }
+
+    /// The size the remote side asks for as a whole, nil with no view attached.
+    func effectiveSize(smallestRule: Bool) -> (w: UInt32, h: UInt32)? {
+        if !smallestRule, let key = latestActive, let entry = entries[key] {
+            return (entry.width, entry.height)
+        }
+        guard let w = entries.values.map(\.width).min(),
+              let h = entries.values.map(\.height).min() else { return nil }
+        return (w, h)
+    }
+
+    /// The name of the view whose size stands: the one in use, else the
+    /// narrowest.
+    var ownerName: String? {
+        if let key = latestActive, let entry = entries[key] { return entry.name }
+        return entries.values.min { $0.width < $1.width }?.name
     }
 }
 

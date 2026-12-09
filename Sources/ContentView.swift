@@ -2369,6 +2369,7 @@ struct ContentView: View {
             case .left: result = handleCommandPaletteSwitcherHorizontalKey(forward: false)
             case .right: result = handleCommandPaletteSwitcherHorizontalKey(forward: true)
             case .deleteBackward: result = handleCommandPaletteSwitcherDeleteKey()
+            case .bringHere: result = handleCommandPaletteBringHereKey()
             }
             request.handled = result == .handled
         })
@@ -3325,6 +3326,10 @@ struct ContentView: View {
         }
 
         guard commandPaletteListScope == .switcher else { return nil }
+        if command.id.hasPrefix(CommandPaletteSwitcherModel.remoteWorkspacePrefix)
+            || command.id.hasPrefix(CommandPaletteSwitcherModel.remoteSurfacePrefix) {
+            return CommandPaletteTrailingLabel(text: "Remote", style: .kind)
+        }
         if command.id.hasPrefix("switcher.workspace.") {
             return CommandPaletteTrailingLabel(text: "Workspace", style: .kind)
         }
@@ -3607,7 +3612,119 @@ struct ContentView: View {
             }
         }
 
+        for source in commandPaletteRemoteWorkspaceSources() {
+            let workspaceName = source.title.isEmpty ? "Workspace" : source.title
+            let hostName = source.host.label
+            let hostID = source.hostID
+            let workspaceID = source.workspaceID
+            entries.append(
+                CommandPaletteCommand(
+                    id: CommandPaletteSwitcherModel.remoteWorkspaceCommandId(hostID: hostID, workspaceID: workspaceID),
+                    rank: nextRank,
+                    title: "\(hostName) › \(workspaceName)",
+                    subtitle: "Workspace • \(hostName)",
+                    shortcutHint: nil,
+                    keywords: ["workspace", "remote", "peer", "mirror", "switch", "go", workspaceName, hostName],
+                    dismissOnRun: true,
+                    action: {
+                        Self.openCommandPaletteRemoteWorkspace(hostID: hostID, workspaceID: workspaceID)
+                    }
+                )
+            )
+            nextRank += 1
+            for pane in source.panes {
+                let surfaceID = pane.surfaceID
+                entries.append(
+                    CommandPaletteCommand(
+                        id: CommandPaletteSwitcherModel.remoteSurfaceCommandId(
+                            hostID: hostID, workspaceID: workspaceID, surfaceID: surfaceID
+                        ),
+                        rank: nextRank,
+                        title: pane.title,
+                        subtitle: "Terminal • \(hostName) › \(workspaceName)",
+                        shortcutHint: nil,
+                        keywords: ["tab", "surface", "panel", "terminal", "remote", "peer", "switch", "go",
+                                   workspaceName, hostName, pane.title] + [pane.directory].compactMap { $0 },
+                        dismissOnRun: true,
+                        action: {
+                            Self.openCommandPaletteRemotePane(hostID: hostID, workspaceID: workspaceID, surfaceID: surfaceID)
+                        }
+                    )
+                )
+                nextRank += 1
+            }
+        }
+
         return entries
+    }
+
+    /// Workspaces on connected hosts that no local workspace mirrors yet. A
+    /// mirrored one is already listed as a local workspace, so it is left
+    /// out here. Disconnected hosts are left out too: their panes are not
+    /// known until a connection lands, and the `@` list connects them.
+    private func commandPaletteRemoteWorkspaceSources() -> [CommandPaletteRemoteWorkspaceSource] {
+        let coordinator = PeerClientCoordinator.shared
+        var sources: [CommandPaletteRemoteWorkspaceSource] = []
+        for host in RemoteHostStore.shared.sortedHosts where host.isConnected {
+            let spec = host.paneHostSpec
+            guard !spec.targetsLocalPeerServer else { continue }
+            let switcherHost = Self.commandPaletteSwitcherHost(for: spec.hostKey)
+            for workspace in host.workspaces
+            where coordinator.mirroredWorkspace(forHostKey: spec.hostKey, hostWorkspaceID: workspace.id) == nil {
+                let panes = workspace.panes.filter { !$0.id.isEmpty }.map {
+                    CommandPaletteRemotePaneSource(
+                        surfaceID: $0.id,
+                        title: $0.title,
+                        directory: $0.workingDirectoryPath
+                    )
+                }
+                guard !panes.isEmpty else { continue }
+                sources.append(
+                    CommandPaletteRemoteWorkspaceSource(
+                        hostID: host.id,
+                        host: switcherHost,
+                        workspaceID: workspace.id,
+                        title: workspace.title,
+                        panes: panes
+                    )
+                )
+            }
+        }
+        return sources
+    }
+
+    /// The host entry and workspace a remote palette row named, if the host
+    /// is still connected and still lists that workspace.
+    private static func commandPaletteRemoteWorkspace(
+        hostID: String,
+        workspaceID: Data
+    ) -> (host: HostEntry, workspace: WorkspaceSummary)? {
+        guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostID }),
+              host.isConnected,
+              let workspace = host.workspaces.first(where: { $0.id == workspaceID })
+        else { return nil }
+        return (host, workspace)
+    }
+
+    private static func openCommandPaletteRemoteWorkspace(hostID: String, workspaceID: Data) {
+        guard let target = commandPaletteRemoteWorkspace(hostID: hostID, workspaceID: workspaceID) else {
+            NSSound.beep()
+            return
+        }
+        RemoteHostStore.shared.openWorkspaceAsMirror(target.workspace, host: target.host, live: true)
+    }
+
+    private static func openCommandPaletteRemotePane(hostID: String, workspaceID: Data, surfaceID: Data) {
+        guard let target = commandPaletteRemoteWorkspace(hostID: hostID, workspaceID: workspaceID) else {
+            NSSound.beep()
+            return
+        }
+        let spec = target.host.paneHostSpec
+        Task {
+            await PeerClientCoordinator.shared.openRemoteWorkspaceMirrorFocusing(
+                spec: spec, workspaceID: workspaceID, surfaceID: surfaceID
+            )
+        }
     }
 
     private var commandPaletteSwitcherConfiguredStyle: CommandPaletteSwitcherStyle {
@@ -3773,6 +3890,7 @@ struct ContentView: View {
                 )
             }
         }
+        inputs += CommandPaletteSwitcherModel.remoteWorkspaceInputs(commandPaletteRemoteWorkspaceSources())
         return inputs
     }
 
@@ -3915,6 +4033,7 @@ struct ContentView: View {
                 CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
             ]
         }
+        hints.append(CommandPaletteFooterHint(keys: ["⌥", "↵"], label: "Bring here"))
         if commandPaletteSwitcherHostScope != nil, switcherState.style != .hostScopes {
             hints.append(CommandPaletteFooterHint(keys: ["⌫"], label: "All hosts"))
         }
@@ -4057,6 +4176,58 @@ struct ContentView: View {
               commandPaletteQuery.isEmpty,
               commandPaletteSwitcherHostScope != nil else { return .ignored }
         setCommandPaletteSwitcherHostScope(nil)
+        return .handled
+    }
+
+    // Option+Return: reuse the tab-drop path (Workspace.bringPanelHere) to move the
+    // selected pane into this window's selected workspace as a split. Always handled
+    // so the key never reaches the text field or the plain-Return activation.
+    private func handleCommandPaletteBringHereKey() -> BackportKeyPressResult {
+        guard isCommandPalettePresented,
+              case .commands = commandPaletteMode,
+              commandPaletteListScope == .switcher,
+              !commandPaletteSearchHasMarkedText else { return .ignored }
+
+        let commandId: String?
+        if commandPaletteUsesSwitcherView {
+            let state = commandPaletteSwitcherViewState()
+            commandId = state.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: state) }
+        } else {
+            let results = Array(commandPaletteResults)
+            commandId = results.isEmpty
+                ? nil
+                : results[commandPaletteSelectedIndex(resultCount: results.count)].command.id
+        }
+
+        // A pane on a host workspace that no local workspace mirrors: attach
+        // it beside the focused pane here, leaving the host layout alone.
+        if let commandId,
+           let remote = CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: commandId) {
+            guard let destination = tabManager.selectedWorkspace,
+                  destination.peerMirror == nil,
+                  let target = Self.commandPaletteRemoteWorkspace(hostID: remote.hostID, workspaceID: remote.workspaceID),
+                  let pane = target.workspace.panes.first(where: { $0.id == remote.surfaceID }) else {
+                NSSound.beep()
+                return .handled
+            }
+            RemoteHostStore.shared.openPaneInCurrentWorkspace(pane, workspace: target.workspace, host: target.host)
+            recordCommandPaletteUsage(commandId)
+            dismissCommandPalette(restoreFocus: false)
+            return .handled
+        }
+
+        guard let commandId,
+              let target = CommandPaletteSwitcherModel.surfaceTarget(commandId: commandId),
+              let destination = tabManager.selectedWorkspace,
+              let sourceManager = AppDelegate.shared?.tabManagerFor(tabId: target.workspaceId) ?? Optional(tabManager),
+              let source = sourceManager.tabs.first(where: { $0.id == target.workspaceId }),
+              source.id != destination.id,
+              destination.bringPanelHere(from: source, panelId: target.panelId) else {
+            NSSound.beep()
+            return .handled
+        }
+        recordCommandPaletteUsage(commandId)
+        dismissCommandPalette(restoreFocus: false)
         return .handled
     }
 

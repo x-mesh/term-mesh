@@ -188,9 +188,10 @@ class termmesh:
         Quits through AppleScript rather than a signal: `applicationWillTerminate`
         is where the session is written, and `pkill`'s SIGTERM does not run it,
         so a signal-killed app restores whatever the debounced periodic save
-        happened to catch. Requires `TERMMESH_APP_BIN` and
-        `TERMMESH_E2E_STATE_DIR` from the runner — without the state dir the app
-        would be saving over the developer's real session.
+        happened to catch. Requires `TERMMESH_APP_BIN`,
+        `TERMMESH_E2E_APP_PID_FILE` and `TERMMESH_E2E_STATE_DIR` from the
+        runner — without the state dir the app would be saving over the
+        developer's real session.
         """
         import subprocess
 
@@ -198,6 +199,12 @@ class termmesh:
         if not app_bin:
             raise termmeshError(
                 "relaunch needs TERMMESH_APP_BIN; run through scripts/run-tests-v2.sh"
+            )
+        pid_file = os.environ.get("TERMMESH_E2E_APP_PID_FILE")
+        if not pid_file:
+            raise termmeshError(
+                "relaunch needs TERMMESH_E2E_APP_PID_FILE to quit this run's app; "
+                "run through scripts/run-tests-v2.sh"
             )
         if not os.environ.get("TERMMESH_E2E_STATE_DIR"):
             raise termmeshError(
@@ -231,27 +238,42 @@ class termmesh:
             )
         self.close()
 
-        app_name = os.path.basename(app_bin)
+        # Quit and wait by PID, never by name: every tagged Debug app on a test
+        # Mac is named "term-mesh DEV", so `quit app` could quit another
+        # session's app and `pgrep -x` kept seeing them after this one exited.
+        # NSRunningApplication.terminate sends the quit Apple Event, so
+        # applicationWillTerminate still runs.
+        app_pid = int(Path(pid_file).read_text().strip())
+        quit_script = (
+            'ObjC.import("AppKit"); '
+            f"var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({app_pid}); "
+            'app.isNil() ? "gone" : (app.terminate ? "quit" : "refused")'
+        )
         subprocess.run(
-            ["osascript", "-e", f'quit app "{app_name}"'],
+            ["osascript", "-l", "JavaScript", "-e", quit_script],
             capture_output=True, timeout=60,
         )
+        # An app this method relaunched is this process's child and stays a
+        # zombie after it exits until it is reaped; kill(pid, 0) still finds a
+        # zombie, so read the state and count Z as gone.
         deadline = time.time() + 30.0
         while time.time() < deadline:
-            if subprocess.run(["pgrep", "-x", app_name], capture_output=True).returncode != 0:
+            stat = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(app_pid)],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            if not stat or stat.startswith("Z"):
                 break
             time.sleep(0.25)
         else:
-            raise termmeshError(f"{app_name} did not quit")
+            raise termmeshError(f"term-mesh DEV (pid {app_pid}) did not quit")
 
         relaunched = subprocess.Popen(
             [app_bin], env=dict(os.environ),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        pid_file = os.environ.get("TERMMESH_E2E_APP_PID_FILE")
-        if pid_file:
-            Path(pid_file).write_text(f"{relaunched.pid}\n")
+        Path(pid_file).write_text(f"{relaunched.pid}\n")
 
         deadline = time.time() + timeout_s
         last: Optional[Exception] = None

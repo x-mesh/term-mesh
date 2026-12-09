@@ -2582,6 +2582,36 @@ extension TerminalController {
         return .ok(["showing": result.showing, "pressed": result.pressed])
     }
 
+    /// Test-only: what the terminal menu's "Detach (Keep Running on Host)"
+    /// (`action: "detach"`) and "End Shell on Host…" (`action: "end"`, after
+    /// the confirmation) do for the pane `surface_id`. A pane that does not
+    /// offer them (local, mirror, keep-alive) is left alone, as the menu
+    /// would not show the items. Runs asynchronously; the test observes the
+    /// pane list here and the surface on the host.
+    func v2DebugPeerEndRemotePane(params: [String: Any]) -> V2CallResult {
+        guard let panelId = v2UUID(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
+        }
+        let action = v2String(params, "action") ?? "end"
+        guard action == "end" || action == "detach" else {
+            return .err(code: "invalid_params", message: "action must be end or detach", data: nil)
+        }
+        let run: @MainActor () -> Void = {
+            let coordinator = PeerClientCoordinator.shared
+            if action == "detach" {
+                coordinator.detachRemotePane(panelId: panelId)
+            } else {
+                Task { await coordinator.endRemotePaneOnHost(panelId: panelId) }
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { run() }
+        } else {
+            DispatchQueue.main.async { run() }
+        }
+        return .ok(["ok": true, "started": true])
+    }
+
     /// Test-only: what the Settings picker does, so a socket test can switch
     /// the shared-size rule and have open relays and hosted panes re-arbitrate.
     func v2DebugPeerSetSharedSizeRule(params: [String: Any]) -> V2CallResult {

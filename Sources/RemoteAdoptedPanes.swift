@@ -1,0 +1,388 @@
+import Bonsplit
+import Foundation
+import PeerProto
+
+/// Where a remote pane's host is, in a form a session file can hold.
+/// `PeerPaneHostSpec` is not `Codable`.
+enum SavedRemoteHost: Codable, Equatable, Sendable {
+    case direct(sockPath: String)
+    case ssh(target: String, remoteSockPath: String, port: Int?, identityFile: String?)
+
+    init(_ spec: PeerPaneHostSpec) {
+        switch spec {
+        case .direct(let sockPath):
+            self = .direct(sockPath: sockPath)
+        case .ssh(let target, let remoteSockPath, let port, let identityFile):
+            self = .ssh(target: target, remoteSockPath: remoteSockPath, port: port, identityFile: identityFile)
+        }
+    }
+
+    var spec: PeerPaneHostSpec {
+        switch self {
+        case .direct(let sockPath):
+            return .direct(sockPath: sockPath)
+        case .ssh(let target, let remoteSockPath, let port, let identityFile):
+            return .ssh(target: target, remoteSockPath: remoteSockPath, port: port, identityFile: identityFile)
+        }
+    }
+}
+
+/// The surface on another machine that a pane shows, enough to find it again.
+/// A lifetime label keeps the shell running on its host but does not bring the
+/// pane back after a relaunch; this reference does.
+struct SavedRemotePane: Codable, Equatable, Sendable {
+    var host: SavedRemoteHost
+    var surfaceIDHex: String
+    var hostInstanceIDHex: String
+    var title: String
+    var lifetime: RemotePaneLifetime
+}
+
+@MainActor
+enum RemoteAdoptedPanes {
+    /// The reference a save writes for `panel`, or nil when the pane is not a
+    /// remote one a restore should reattach (local, daemon-owned, torn down).
+    static func reference(for panel: TerminalPanel) -> SavedRemotePane? {
+        if let pending = panel.pendingRemotePane { return pending }
+        guard panel.daemonOwnedSurfaceSpec == nil,
+              let session = panel.peerPaneSession,
+              !session.isTorndown,
+              !session.originSpec.targetsLocalPeerServer
+        else { return nil }
+        return SavedRemotePane(
+            host: SavedRemoteHost(session.originSpec),
+            surfaceIDHex: hex(session.originSurface.surfaceID),
+            hostInstanceIDHex: hex(session.relaySession.hostInstanceID),
+            title: session.surfaceTitle,
+            lifetime: panel.remotePaneLifetime
+        )
+    }
+
+    /// References keyed by bonsplit tab id, like `DaemonOwnedPanes.savedSpecs`.
+    static func savedReferences(in workspace: Workspace) -> [String: SavedRemotePane] {
+        var references: [String: SavedRemotePane] = [:]
+        for pane in DaemonOwnedPanes.leaves(of: workspace.bonsplitController.treeSnapshot()) {
+            for tab in pane.tabs {
+                guard let tabUUID = UUID(uuidString: tab.id),
+                      let panelID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
+                      let panel = workspace.panels[panelID] as? TerminalPanel,
+                      let reference = reference(for: panel)
+                else { continue }
+                references[tab.id] = reference
+            }
+        }
+        return references
+    }
+
+    nonisolated static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func data(hex: String) -> Data? {
+        let chars = Array(hex.utf8)
+        guard chars.count % 2 == 0 else { return nil }
+        func nibble(_ c: UInt8) -> UInt8? {
+            switch c {
+            case 48...57: return c - 48
+            case 97...102: return c - 87
+            case 65...70: return c - 55
+            default: return nil
+            }
+        }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(chars.count / 2)
+        var i = 0
+        while i < chars.count {
+            guard let high = nibble(chars[i]), let low = nibble(chars[i + 1]) else { return nil }
+            bytes.append(high << 4 | low)
+            i += 2
+        }
+        return Data(bytes)
+    }
+
+    // MARK: - Across a restart of the app
+
+    /// What a saved reference finds on its host.
+    enum RemoteAttachCheck: Equatable {
+        case attach(index: Int)
+        /// The host's service restarted since the save; its shells are gone.
+        case hostRestarted
+        case surfaceGone
+    }
+
+    /// A host that cannot say which run it is (either id empty) is not
+    /// taken to have restarted: the surface list decides.
+    nonisolated static func check(
+        saved: SavedRemotePane,
+        surfaceIDs: [Data],
+        hostInstanceID: Data
+    ) -> RemoteAttachCheck {
+        if !saved.hostInstanceIDHex.isEmpty,
+           !hostInstanceID.isEmpty,
+           saved.hostInstanceIDHex != hex(hostInstanceID) {
+            return .hostRestarted
+        }
+        guard let savedID = data(hex: saved.surfaceIDHex),
+              let index = surfaceIDs.firstIndex(of: savedID)
+        else { return .surfaceGone }
+        return .attach(index: index)
+    }
+
+    /// The references of one pane, the tab the user was looking at first, and
+    /// whether the pane's placeholder shell must stay for tabs that are not
+    /// remote ones.
+    nonisolated static func restorePlan(
+        for savedPane: ExternalPaneNode,
+        refs: [String: SavedRemotePane]
+    ) -> (refs: [(tabID: String, ref: SavedRemotePane)], keepsPlaceholder: Bool) {
+        let ids = savedPane.tabs.map(\.id)
+        let ordered = ids.filter { $0 == savedPane.selectedTabId } + ids.filter { $0 != savedPane.selectedTabId }
+        let planned = ordered.compactMap { id in refs[id].map { (tabID: id, ref: $0) } }
+        let keeps = planned.isEmpty || ids.contains { refs[$0] == nil }
+        return (planned, keeps)
+    }
+
+    /// What runs in a pane until its remote shell is attached. Like
+    /// `DaemonOwnedPanes.InputHold`, it reads nothing while it waits, so what
+    /// is typed stays queued for the relay helper. A failure is shown in the
+    /// pane, and one key asks for another try: the host may only be slow.
+    struct RemotePaneHold {
+        static let script = """
+        stty raw -echo 2>/dev/null
+        while :; do
+          while [ ! -e "$TERMMESH_HOLD_FILE.ready" ] && [ ! -e "$TERMMESH_HOLD_FILE.failed" ]; do sleep 0.02; done
+          if [ -e "$TERMMESH_HOLD_FILE.ready" ]; then
+            next=$(cat "$TERMMESH_HOLD_FILE.ready")
+            rm -f "$TERMMESH_HOLD_FILE.ready"
+            eval "$next"
+          fi
+          stty sane 2>/dev/null
+          cat "$TERMMESH_HOLD_FILE.failed"
+          rm -f "$TERMMESH_HOLD_FILE.failed"
+          stty -icanon -echo 2>/dev/null
+          key=$(dd bs=1 count=1 2>/dev/null)
+          stty sane 2>/dev/null
+          case "$key" in
+            r|R)
+              : > "$TERMMESH_HOLD_FILE.retry"
+              printf 'retrying...\\r\\n'
+              stty raw -echo 2>/dev/null
+              ;;
+            *) exit 0 ;;
+          esac
+        done
+        """
+
+        private static let directory: URL = {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("term-mesh-remote-hold-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            // The hand-over file carries the relay's secret.
+            try? FileManager.default.createDirectory(
+                at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            try? Data(script.utf8).write(to: url.appendingPathComponent("remote-hold.sh"))
+            return url
+        }()
+
+        private let file: URL
+
+        init() {
+            file = Self.directory.appendingPathComponent(UUID().uuidString)
+        }
+
+        private static func quoted(_ value: String) -> String {
+            "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+
+        var command: String {
+            "/bin/sh " + Self.quoted(Self.directory.appendingPathComponent("remote-hold.sh").path)
+        }
+
+        var environment: [String: String] { ["TERMMESH_HOLD_FILE": file.path] }
+
+        var retryPath: String { file.path + ".retry" }
+
+        /// Have the waiting pane become `session`'s relay helper.
+        @MainActor func handOver(to session: PeerPaneSession) {
+            let exports = session.relayEnvironment
+                .sorted { $0.key < $1.key }
+                .map { "export \($0.key)=\(Self.quoted($0.value))" }
+            let next = (exports + ["exec \(session.relayLaunchCommand)"]).joined(separator: "\n")
+            write(next, as: "ready")
+        }
+
+        /// Show `message` in the waiting pane, which then waits for a key.
+        func fail(_ message: String) {
+            write(message + "\r\n", as: "failed")
+        }
+
+        /// Written whole or not at all: the script acts on the file the
+        /// moment it exists.
+        private func write(_ text: String, as suffix: String) {
+            let staged = file.appendingPathExtension("tmp")
+            try? Data(text.utf8).write(to: staged)
+            try? FileManager.default.moveItem(at: staged, to: file.appendingPathExtension(suffix))
+        }
+    }
+
+    /// One waiting pane and the shell it stands for.
+    private final class Waiting {
+        let panel: TerminalPanel
+        let ref: SavedRemotePane
+        let hold: RemotePaneHold
+        var inFlight = false
+
+        init(panel: TerminalPanel, ref: SavedRemotePane, hold: RemotePaneHold) {
+            self.panel = panel
+            self.ref = ref
+            self.hold = hold
+        }
+    }
+
+    /// Put the saved remote shells back. `workspace` has just been rebuilt
+    /// from `savedTree`, one app-owned shell per pane; each pane that showed
+    /// remote shells gets a waiting tab for each, and the reattach runs
+    /// without blocking the launch. A shell that cannot be reached is said so
+    /// in its pane: never a local shell in its place.
+    static func restore(
+        savedTree: ExternalTreeNode,
+        refs: [String: SavedRemotePane],
+        in workspace: Workspace
+    ) {
+        let saved = DaemonOwnedPanes.leaves(of: savedTree)
+        let live = DaemonOwnedPanes.leaves(of: workspace.bonsplitController.treeSnapshot())
+        guard saved.count == live.count else { return }
+        var all: [Waiting] = []
+        for (savedPane, livePane) in zip(saved, live) {
+            let plan = restorePlan(for: savedPane, refs: refs)
+            guard !plan.refs.isEmpty,
+                  let tabUUID = livePane.tabs.first.flatMap({ UUID(uuidString: $0.id) }),
+                  let placeholderID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
+                  let paneID = workspace.paneId(forPanelId: placeholderID)
+            else { continue }
+            var waiting: [(tabID: String, waiting: Waiting)] = []
+            for (tabID, ref) in plan.refs {
+                let hold = RemotePaneHold()
+                guard let panel = workspace.newRemoteTerminalTab(
+                    inPane: paneID, command: hold.command, environment: hold.environment
+                ) else { continue }
+                panel.pendingRemotePane = ref
+                waiting.append((tabID, Waiting(panel: panel, ref: ref, hold: hold)))
+            }
+            guard !waiting.isEmpty else { continue }
+            let placeholder = workspace.panels[placeholderID] as? TerminalPanel
+            let closesPlaceholder = !plan.keepsPlaceholder && placeholder?.daemonOwnedSurfaceSpec == nil
+            // Each new tab took the selection; put it back on the tab the
+            // user was looking at.
+            if let selected = savedPane.selectedTabId,
+               let stand = waiting.first(where: { $0.tabID == selected }),
+               let standID = workspace.surfaceIdFromPanelId(stand.waiting.panel.id) {
+                workspace.bonsplitController.reselectTabQuietly(standID)
+            } else {
+                workspace.bonsplitController.reselectTabQuietly(TabID(uuid: tabUUID))
+            }
+            if closesPlaceholder {
+                _ = workspace.closePanel(placeholderID, force: true)
+            }
+            all += waiting.map(\.waiting)
+        }
+        for waiting in all {
+            Task { @MainActor [weak workspace] in
+                guard let workspace else { return }
+                await attach(waiting, in: workspace)
+            }
+        }
+    }
+
+    private static func failureText(_ message: String, cause: Error?, ref: SavedRemotePane) -> String {
+        let host = String(describing: ref.host.spec.hostKey)
+        let title = ref.title.isEmpty ? "" : " (\(ref.title))"
+        return LanguageSettings.localized(message) + "\r\n"
+            + (cause.map { "\($0)\r\n" } ?? "")
+            + host + title + "\r\n\r\n"
+            + LanguageSettings.localized("r: retry / Return: close")
+    }
+
+    private static func attach(_ waiting: Waiting, in workspace: Workspace) async {
+        guard !waiting.inFlight else { return }
+        waiting.inFlight = true
+        defer { waiting.inFlight = false }
+        let panel = waiting.panel
+        let ref = waiting.ref
+        let spec = ref.host.spec
+        func fail(_ message: String, _ error: Error? = nil) {
+            RemoteWorkLog.error("Could not reattach a remote shell on \(spec.hostKey): \(message) \(error.map { "\($0)" } ?? "")")
+            waiting.hold.fail(failureText(message, cause: error, ref: ref))
+            watchForRetry(waiting, in: workspace)
+        }
+        let registry = PeerPaneHostRegistry.shared
+        let lease: PeerPaneHostLease
+        do {
+            lease = try await registry.acquire(spec)
+        } catch {
+            fail("Could not reach the host.", error)
+            return
+        }
+        let listed: (surfaces: [Termmesh_Peer_V1_SurfaceInfo], hostInstanceID: Data)
+        do {
+            listed = try await PeerPaneSession.listSurfacesAndHostInstance(on: lease)
+        } catch {
+            registry.release(lease)
+            fail("Could not reach the host.", error)
+            return
+        }
+        let surface: Termmesh_Peer_V1_SurfaceInfo
+        switch check(saved: ref, surfaceIDs: listed.surfaces.map(\.surfaceID), hostInstanceID: listed.hostInstanceID) {
+        case .hostRestarted:
+            registry.release(lease)
+            fail("The host's background service restarted; this shell is gone.")
+            return
+        case .surfaceGone:
+            registry.release(lease)
+            fail("This shell is no longer running on the host.")
+            return
+        case .attach(let index):
+            surface = listed.surfaces[index]
+        }
+        guard !SessionHostPanes.isAgentSurfaceType(surface.surfaceType) else {
+            registry.release(lease)
+            fail("Agent panes are not restored here.")
+            return
+        }
+        let session: PeerPaneSession
+        do {
+            session = try await PeerPaneSession.attach(lease: lease, surface: surface, title: ref.title, spec: spec)
+        } catch {
+            registry.release(lease)
+            fail("Could not attach to the shell on the host.", error)
+            return
+        }
+        // The session holds its own ref now.
+        registry.release(lease)
+        guard (workspace.panels[panel.id] as? TerminalPanel) === panel else {
+            // Closed while attaching. The shell stays on its host.
+            session.teardown()
+            return
+        }
+        workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
+        panel.pendingRemotePane = nil
+        waiting.hold.handOver(to: session)
+    }
+
+    /// After a failure, run the attach again when the pane's key asks for it,
+    /// for as long as the pane exists and has not attached.
+    private static func watchForRetry(_ waiting: Waiting, in workspace: Workspace) {
+        Task { @MainActor [weak workspace] in
+            while let workspace,
+                  (workspace.panels[waiting.panel.id] as? TerminalPanel) === waiting.panel,
+                  waiting.panel.pendingRemotePane != nil {
+                if FileManager.default.fileExists(atPath: waiting.hold.retryPath) {
+                    try? FileManager.default.removeItem(atPath: waiting.hold.retryPath)
+                    await attach(waiting, in: workspace)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}

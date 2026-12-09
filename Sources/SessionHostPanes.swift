@@ -563,6 +563,13 @@ enum SessionHostPanes {
         for manager in managers {
             for workspace in manager.tabs {
                 for panel in workspace.panels.values {
+                    // A surface a restore is still reattaching, or failed to,
+                    // must not be auto-opened a second time.
+                    if let terminal = panel as? TerminalPanel,
+                       let pending = terminal.pendingRemotePane,
+                       let id = RemoteAdoptedPanes.data(hex: pending.surfaceIDHex) {
+                        shown.insert(id)
+                    }
                     guard let terminal = panel as? TerminalPanel,
                           let session = terminal.peerPaneSession,
                           !session.isTorndown

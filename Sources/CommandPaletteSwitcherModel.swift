@@ -1,3 +1,5 @@
+import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 
@@ -39,6 +41,20 @@ final class CommandPaletteSwitcherKeyRequest {
         case left
         case right
         case deleteBackward
+        case bringHere
+    }
+
+    static func key(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Key? {
+        let modifiers = flags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        switch Int(keyCode) {
+        case kVK_LeftArrow: return modifiers.isEmpty ? .left : nil
+        case kVK_RightArrow: return modifiers.isEmpty ? .right : nil
+        case kVK_Delete: return modifiers.isEmpty ? .deleteBackward : nil
+        case kVK_Return, kVK_ANSI_KeypadEnter: return modifiers == [.option] ? .bringHere : nil
+        default: return nil
+        }
     }
 
     let key: Key
@@ -235,6 +251,15 @@ struct CommandPaletteSwitcherRowOptions {
 
 enum CommandPaletteSwitcherModel {
     private static let genericTitles: Set<String> = ["", "terminal", "tab", "zsh", "-zsh", "bash", "-bash", "fish", "sh", "login"]
+
+    /// Parses `switcher.surface.<workspaceUUID>.<panelUUID>`.
+    static func surfaceTarget(commandId: String) -> (workspaceId: UUID, panelId: UUID)? {
+        let parts = commandId.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "switcher", parts[1] == "surface",
+              let workspaceId = UUID(uuidString: String(parts[2])),
+              let panelId = UUID(uuidString: String(parts[3])) else { return nil }
+        return (workspaceId, panelId)
+    }
 
     static func previewPaneId(
         for kind: CommandPaletteSwitcherRowKind,
@@ -531,5 +556,138 @@ enum CommandPaletteSwitcherModel {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return [] }
         return Set(hosts.filter { $0.label.lowercased().contains(needle) || $0.key.lowercased().contains(needle) }.map(\.key))
+    }
+}
+
+// MARK: - Panes on connected hosts that this app does not show yet
+
+/// One pane of a host workspace that no local workspace mirrors.
+struct CommandPaletteRemotePaneSource: Equatable {
+    let surfaceID: Data
+    let title: String
+    let directory: String?
+}
+
+/// A workspace on a connected host that no local workspace mirrors. The
+/// palette lists it beside the local workspaces, so a pane on another
+/// machine can be found without opening that machine's workspace first.
+struct CommandPaletteRemoteWorkspaceSource: Equatable {
+    /// `HostEntry.id` in `RemoteHostStore`, used to find the host again
+    /// when a row is chosen.
+    let hostID: String
+    let host: CommandPaletteSwitcherHost
+    let workspaceID: Data
+    let title: String
+    let panes: [CommandPaletteRemotePaneSource]
+}
+
+extension CommandPaletteSwitcherModel {
+    static let remoteSurfacePrefix = "switcher.remote."
+    static let remoteWorkspacePrefix = "switcher.remotews."
+
+    /// `switcher.remote.<hostHex>.<workspaceHex>.<surfaceHex>`. Each part is
+    /// hex, because a host id can itself contain dots (an ssh target or a
+    /// socket path).
+    static func remoteSurfaceCommandId(hostID: String, workspaceID: Data, surfaceID: Data) -> String {
+        remoteSurfacePrefix + [hex(Data(hostID.utf8)), hex(workspaceID), hex(surfaceID)].joined(separator: ".")
+    }
+
+    /// `switcher.remotews.<hostHex>.<workspaceHex>`.
+    static func remoteWorkspaceCommandId(hostID: String, workspaceID: Data) -> String {
+        remoteWorkspacePrefix + [hex(Data(hostID.utf8)), hex(workspaceID)].joined(separator: ".")
+    }
+
+    static func remoteSurfaceTarget(commandId: String) -> (hostID: String, workspaceID: Data, surfaceID: Data)? {
+        guard commandId.hasPrefix(remoteSurfacePrefix) else { return nil }
+        let parts = commandId.dropFirst(remoteSurfacePrefix.count)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              let host = unhex(parts[0]).flatMap({ String(data: $0, encoding: .utf8) }),
+              let workspace = unhex(parts[1]),
+              let surface = unhex(parts[2]) else { return nil }
+        return (host, workspace, surface)
+    }
+
+    static func remoteWorkspaceTarget(commandId: String) -> (hostID: String, workspaceID: Data)? {
+        guard commandId.hasPrefix(remoteWorkspacePrefix) else { return nil }
+        let parts = commandId.dropFirst(remoteWorkspacePrefix.count)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let host = unhex(parts[0]).flatMap({ String(data: $0, encoding: .utf8) }),
+              let workspace = unhex(parts[1]) else { return nil }
+        return (host, workspace)
+    }
+
+    /// The switcher keys rows and pane cursors by UUID. A remote workspace or
+    /// pane has no local id, so it gets one derived from its host and host
+    /// ids: the same pane keeps the same id across palette refreshes, which
+    /// keeps the selection on it while the roster updates.
+    static func remoteSyntheticID(_ parts: [Data]) -> UUID {
+        // FNV-1a over the length-prefixed parts, widened to 128 bits by
+        // running two lanes with different offsets.
+        var lanes: [UInt64] = [0xcbf2_9ce4_8422_2325, 0x8422_2325_cbf2_9ce4]
+        for index in lanes.indices {
+            for part in parts {
+                for byte in withUnsafeBytes(of: UInt32(part.count).littleEndian, Array.init) + Array(part) {
+                    lanes[index] ^= UInt64(byte)
+                    lanes[index] &*= 0x0000_0100_0000_01b3
+                }
+            }
+        }
+        var bytes = withUnsafeBytes(of: lanes[0].littleEndian, Array.init)
+            + withUnsafeBytes(of: lanes[1].littleEndian, Array.init)
+        bytes[6] = (bytes[6] & 0x0f) | 0x80 // custom version (8)
+        bytes[8] = (bytes[8] & 0x3f) | 0x80 // RFC 4122 variant
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    static func remoteWorkspaceInputs(_ sources: [CommandPaletteRemoteWorkspaceSource]) -> [CommandPaletteSwitcherWorkspaceInput] {
+        sources.map { source in
+            let hostData = Data(source.hostID.utf8)
+            let panes = source.panes.map { pane in
+                CommandPaletteSwitcherPaneInput(
+                    panelId: remoteSyntheticID([hostData, source.workspaceID, pane.surfaceID]),
+                    commandId: remoteSurfaceCommandId(
+                        hostID: source.hostID, workspaceID: source.workspaceID, surfaceID: pane.surfaceID
+                    ),
+                    title: pane.title,
+                    directory: pane.directory,
+                    branch: nil,
+                    ports: [],
+                    host: source.host,
+                    isBrowser: false
+                )
+            }
+            return CommandPaletteSwitcherWorkspaceInput(
+                workspaceId: remoteSyntheticID([hostData, source.workspaceID]),
+                commandId: remoteWorkspaceCommandId(hostID: source.hostID, workspaceID: source.workspaceID),
+                name: source.title.isEmpty ? "Workspace" : source.title,
+                isCurrent: false,
+                windowLabel: nil,
+                mirrorHost: source.host,
+                panes: panes,
+                layout: nil
+            )
+        }
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func unhex(_ text: Substring) -> Data? {
+        guard !text.isEmpty, text.count.isMultiple(of: 2) else { return nil }
+        var data = Data(capacity: text.count / 2)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
     }
 }

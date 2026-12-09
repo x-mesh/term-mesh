@@ -8003,6 +8003,86 @@
         }
       }
     },
+    "Detach (Keep Running on Host)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "떼기 (호스트에서 계속 실행)"
+          }
+        }
+      }
+    },
+    "End Shell on Host…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트에서 셸 끝내기…"
+          }
+        }
+      }
+    },
+    "End this shell on %@?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에서 이 셸을 끝낼까요?"
+          }
+        }
+      }
+    },
+    "The shell and everything running in it stop on the host, and other screens showing it lose it too. To keep it running, choose Detach instead.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트에서 셸과 그 안에서 실행 중인 프로그램이 모두 종료되고, 이 셸을 보던 다른 화면에서도 사라집니다. 계속 실행하려면 대신 떼기를 고르세요."
+          }
+        }
+      }
+    },
+    "End Shell": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸 끝내기"
+          }
+        }
+      }
+    },
+    "The term-mesh on %@ is too old to end a shell for another machine. Update term-mesh on the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 term-mesh가 오래되어 다른 머신의 요청으로 셸을 끝낼 수 없습니다. 호스트의 term-mesh를 업데이트하세요."
+          }
+        }
+      }
+    },
+    "%@ did not end the shell: %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에서 셸을 끝내지 못했습니다: %@"
+          }
+        }
+      }
+    },
+    "Could Not End the Shell": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 끝내지 못했습니다"
+          }
+        }
+      }
+    },
     "%@ is a registered host. In a relay pane, its shell keeps running there.": {
       "localizations": {
         "ko": {
