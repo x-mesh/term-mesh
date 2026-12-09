@@ -847,6 +847,11 @@ for arg in "$@"; do
   esac
 done
 
+if [ "$expect_shard" = 1 ]; then
+  echo "ERROR: --shard needs i/n" >&2
+  exit 2
+fi
+
 echo "== tests (v2) =="
 fail=0
 if [ "${#positional[@]}" -gt 0 ]; then
@@ -857,9 +862,10 @@ fi
 if [ -n "$SHARD" ]; then
   shard_i="${SHARD%/*}"
   shard_n="${SHARD#*/}"
-  case "$shard_i/$shard_n" in
-    *[!0-9/]*|/*|*/) echo "ERROR: --shard needs i/n, got '$SHARD'" >&2; exit 2 ;;
-  esac
+  if ! [[ "$SHARD" =~ ^[0-9]+/[0-9]+$ ]]; then
+    echo "ERROR: --shard needs i/n, got '$SHARD'" >&2
+    exit 2
+  fi
   if [ "$shard_n" -lt 1 ] || [ "$shard_i" -lt 1 ] || [ "$shard_i" -gt "$shard_n" ]; then
     echo "ERROR: --shard needs 1 <= i <= n, got '$SHARD'" >&2
     exit 2

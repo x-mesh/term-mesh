@@ -655,7 +655,9 @@ seed_tag_cargo_target() {
   [[ -n "$TAG" && -z "${TERMMESH_CARGO_TARGET_DIR:-}" ]] || return 0
   [[ -d "$SHARED_CARGO_TARGET" && -z "$(ls -A "$SHARED_CARGO_TARGET" 2>/dev/null)" ]] || return 0
   local seed
-  seed="$(ls -1td "$CARGO_TARGET_ROOT"/*/release 2>/dev/null | grep -v "^${SHARED_CARGO_TARGET}/" | head -n 1)"
+  # No earlier tag yet is the normal case for a first reload: grep then
+  # finds nothing, which pipefail would turn into an exit of the whole script.
+  seed="$(ls -1td "$CARGO_TARGET_ROOT"/*/release 2>/dev/null | grep -v "^${SHARED_CARGO_TARGET}/" | head -n 1 || true)"
   [[ -n "$seed" ]] || return 0
   seed="$(dirname "$seed")"
   if cp -c -Rp "$seed/." "$SHARED_CARGO_TARGET/" 2>/dev/null; then

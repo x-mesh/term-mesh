@@ -96,8 +96,12 @@ sync_caches() {
     fi
     if [ -d "$HOME/$dir" ]; then
       echo "== copy $kind $ghostty_sha to $host =="
+      # The copy lands under another name and is renamed when complete, so
+      # an interrupted copy is never taken for the cache on the next run.
+      remote "$host" rm -rf "$dir.partial"
       remote "$host" mkdir -p ".cache/term-mesh/$kind"
-      rsync -a "$HOME/$dir" "$host:.cache/term-mesh/$kind/"
+      rsync -a "$HOME/$dir/" "$host:$dir.partial/"
+      remote "$host" mv "$dir.partial" "$dir"
     elif [ "$kind" = ghosttykit ]; then
       die "no GhosttyKit for ghostty $ghostty_sha here or on $host; run ./scripts/setup.sh at that commit first"
     fi
@@ -143,7 +147,7 @@ cmd_run() {
   git push -q "$host:$ROOT/term-mesh.git" "$sha:refs/e2e/$run_id"
   sync_caches "$host" "$ghostty_sha"
   if [ "$prebuilt" = 1 ]; then
-    [ -n "$built" ] || { build_here; built="$BUILT_DD"; }
+    [ -n "$built" ] || { build_here "$sha"; built="$BUILT_DD"; }
     send_build "$host" "$run_id" "$built"
   fi
 
@@ -254,9 +258,19 @@ REMOTE
 }
 
 # --prebuilt builds the files on disk, so they must be exactly the commit.
+# Paths whose untracked files a --dirty build would compile or run but
+# `git stash create` leaves out of the commit the test Mac checks out.
+BUILD_PATHS=(Sources Resources daemon vendor scripts tests_v2 GhosttyTabs.xcodeproj)
+
 check_buildable() {
   local sha="$1" dirty="$2"
-  [ "$dirty" = 1 ] && return 0
+  if [ "$dirty" = 1 ]; then
+    local untracked
+    untracked=$(git ls-files --others --exclude-standard -- "${BUILD_PATHS[@]}")
+    [ -z "$untracked" ] || die "--dirty --prebuilt: these untracked files would be built here but are not in the commit sent; add or remove them:
+$untracked"
+    return 0
+  fi
   [ "$sha" = "$(git rev-parse HEAD)" ] || die "--prebuilt builds this checkout; it cannot build another --rev"
   # xcodebuild rewrites Package.resolved on every build, here and on the test
   # Mac alike, and the file is never committed.
@@ -269,7 +283,7 @@ check_buildable() {
 # Max takes 48 s, and the build here stays warm across runs to any test Mac.
 # Sets BUILT_DD.
 build_here() {
-  local key dd status scheme
+  local sha="$1" key dd status scheme
   key=$(pwd | shasum | cut -c1-12)
   dd="$HOME/Library/Caches/term-mesh/e2e-prebuilt/$key"
   mkdir -p "$dd"
@@ -287,6 +301,10 @@ build_here() {
   done
   wait "$cargo_pid" || { tail -n 20 "$dd.cargo.log" >&2; die "daemon build failed (log: $dd.cargo.log)"; }
   [ "$status" = 0 ] || { grep -E 'error:' "$dd.$scheme.log" | head -n 20 >&2; die "xcodebuild $scheme failed (log: $dd.$scheme.log)"; }
+  # A file edited while the build ran would make the build differ from the
+  # commit the test Mac checks out.
+  git diff --quiet "$sha" -- . ':(exclude)GhosttyTabs.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' \
+    || die "the checkout changed during the build; run again"
   BUILT_DD="$dd"
 }
 
@@ -335,7 +353,7 @@ cmd_split() {
   fi
   if [ "$prebuilt" = 1 ]; then
     check_buildable "$sha" "$dirty"
-    build_here
+    build_here "$sha"
     pass+=(--built "$BUILT_DD")
   fi
 
