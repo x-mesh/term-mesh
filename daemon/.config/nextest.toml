@@ -1,0 +1,13 @@
+# cargo-nextest runs each test in its own process and does not read the
+# RUST_TEST_THREADS cap in the repository's .cargo/config.toml, so the cap
+# for nextest lives here.
+#
+# PTY tests with wall-clock deadlines fail when too many tests fork at once;
+# which ones fail changes from run to run (see .cargo/config.toml). On mac-sub
+# (M1 Pro, 10 cores) the whole workspace passed at 4 threads. At its default of
+# one thread per core it finished in 59 s instead of 100 s but failed a test.
+[profile.default]
+test-threads = 4
+# Report every failing test, not only the first: the release procedure names
+# each failure and reruns it alone.
+fail-fast = false
