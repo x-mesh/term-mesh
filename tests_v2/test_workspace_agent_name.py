@@ -8,6 +8,7 @@ terminal title, and a name the user set always wins.
 """
 
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Callable, Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 from termmesh import termmesh, termmeshError
+from test_rename_window_workspace_parity import _find_cli_binary
 
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
@@ -137,7 +139,28 @@ def main() -> int:
             _wait(lambda: _workspace_row(c, ws2).get("title") == back_title,
                   "a cleared workspace to follow the OSC title again")
 
-            # 5. Malformed requests are refused.
+            # 5. The CLI sets and clears the agent's name the same way.
+            cli = _find_cli_binary()
+            cli_name = f"cli-agent-{stamp}"
+            env = dict(os.environ)
+            env.pop("TERMMESH_WORKSPACE_ID", None)
+
+            def run_cli(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run([cli, "--socket", SOCKET_PATH, *args],
+                                      capture_output=True, text=True, check=False, env=env)
+
+            proc = run_cli("rename-workspace", "--workspace", ws2, "--by-agent", cli_name)
+            _must(proc.returncode == 0, f"rename-workspace --by-agent failed: {proc.stdout}{proc.stderr}")
+            row = _workspace_row(c, ws2)
+            _must(row.get("agent_title") == cli_name and row.get("custom_title") is None,
+                  f"--by-agent must set only the agent's name: {row}")
+            proc = run_cli("rename-workspace", "--workspace", ws2, "--by-agent", "--clear")
+            _must(proc.returncode == 0, f"--by-agent --clear failed: {proc.stdout}{proc.stderr}")
+            _must(_workspace_row(c, ws2).get("agent_title") is None, "--clear left the agent's name")
+            proc = run_cli("rename-workspace", "--workspace", ws2, "--clear")
+            _must(proc.returncode != 0, "--clear without --by-agent must fail")
+
+            # 6. Malformed requests are refused.
             _expect_error(c, {"workspace_id": ws2, "clear": True}, "clear without source agent")
             _expect_error(c, {"workspace_id": ws2, "source": "agent", "clear": True, "title": "x"}, "clear with a title")
             _expect_error(c, {"workspace_id": ws2, "source": "robot", "title": "x"}, "an unknown source")
