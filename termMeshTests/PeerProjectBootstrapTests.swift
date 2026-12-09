@@ -2014,13 +2014,19 @@ final class PeerProjectBootstrapTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: root) }
 
         // A source repo with enough objects that clone/checkout chatter is
-        // real rather than a single quiet line.
+        // real rather than a single quiet line. Automatic gc/maintenance stays
+        // off: Apple Git 2.54 starts it after the commit, and it rewrites the
+        // loose objects while the local clone copies them, so the clone fails
+        // ("failed to copy file … No such file or directory") and, under the
+        // test host, hangs in its exit path until the timeout.
         let seed = """
         set -e
         cd \(source)
         git init -q .
         git config user.email t@example.com
         git config user.name t
+        git config gc.auto 0
+        git config maintenance.auto false
         for i in $(seq 1 400); do
           mkdir -p "dir$((i % 20))"
           printf 'content %s\\n' "$i" > "dir$((i % 20))/file$i.txt"
