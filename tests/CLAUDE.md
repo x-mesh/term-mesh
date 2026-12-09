@@ -63,13 +63,15 @@ python3 scripts/e2e-shard.py update tests_v2/e2e-durations.tsv <run log>...
 v1 스위트는 아직 실행 머신의 clone에서 직접 돌린다.
 
 ```bash
-ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && ./scripts/awake-run.sh --sleep-after -- ./scripts/run-tests-v1.sh'
+ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && ./scripts/awake-run.sh -- ./scripts/run-tests-v1.sh'
 ```
 
-`e2e-remote.sh run`과 `split`에는 항상 `--awake`를 붙인다. 픽셀이나 렌더링 부하를 재는 실행만이 아니다. 이 옵션은 러너를 `scripts/awake-run.sh --sleep-after`로 감싼다. 그 밖에 실행 머신에서 돌리는 GUI·E2E(v1 스위트, `xcodebuild test`)도 같은 스크립트로 감싼다. 실행 머신은 10분 무입력이면 화면이 꺼지고 바로 잠긴다. 잠긴 화면에서는 앱 창이 합성되지 않아 실행이 중간에 실패하거나 결과가 무효가 된다. `caffeinate -i`만 따로 띄우는 것으로는 막지 못한다. 시스템 잠자기만 막고 화면 꺼짐은 막지 않는다. 스크립트는 명령이 도는 동안 `caffeinate -d -i`로 화면을 켜 두고, `--sleep-after`면 끝난 직후 화면을 꺼서 잠금이 곧바로 걸리게 한다. 시작 전에 화면을 깨우고, 잠금 유예가 지나 잠겨 있으면 실행하지 않고 75로 끝낸다. `run`도 E2E 잠금을 잡지 못하면 75로 끝나니 출력으로 구분한다. 화면 잠금이면 SSH로는 풀 수 없으니 재시도하지 말고 사용자에게 화면 공유로 풀어 달라고 요청한다.
+`e2e-remote.sh run`과 `split`은 기본으로 러너를 `scripts/awake-run.sh`로 감싼다. GUI 테스트에는 `--no-awake`를 쓰지 않는다. 그 밖에 실행 머신에서 돌리는 GUI·E2E(v1 스위트, `xcodebuild test`)도 같은 스크립트로 감싼다. 실행 머신은 화면 잠금을 꺼 두었지만, 10분 무입력이면 화면은 여전히 꺼진다. 꺼지거나 잠긴 화면에서는 앱 창이 합성되지 않아 실행이 중간에 실패하거나 결과가 무효가 된다. `caffeinate -i`만 따로 띄우는 것으로는 막지 못한다. 시스템 잠자기만 막고 화면 꺼짐은 막지 않는다.
+
+스크립트는 명령이 도는 동안 `caffeinate -d -i -w`로 화면을 켜 두고, 스크립트가 받은 TERM·INT·HUP은 명령에 TERM으로 넘겨 정리를 기다린다. 실행 머신에는 `--sleep-after`를 쓰지 않는다. `pmset displaysleepnow`는 잠금을 꺼 둔 Mac도 잠그므로, 다음 실행이 75로 거부된다. `--sleep-after`는 끝난 직후 화면을 끄되, 최근 5분 안에 키보드·마우스·화면 공유 입력이 있었으면 쓰는 사람이 있다고 보고 화면을 그대로 둔다. 시작 전에 화면을 깨우고, 잠금 유예가 지나 잠겨 있으면 실행하지 않고 75로 끝낸다. `run`도 E2E 잠금을 잡지 못하면 75로 끝나니 출력으로 구분한다. 화면 잠금이면 SSH로는 풀 수 없으니 재시도하지 말고 사용자에게 화면 공유로 풀어 달라고 요청한다.
 
 ```bash
-./scripts/e2e-remote.sh run mac-sub --awake -- tests_v2/test_trigger_flash.py
+./scripts/e2e-remote.sh run mac-sub -- tests_v2/test_trigger_flash.py
 ```
 
 러너는 launch 시 `socketControlMode full`(레거시 alias; `migrateMode`가 변환) + `TERMMESH_UI_TEST_MODE=1`(결정론적 startup)로 socket 접근을 강제하고, 신선한 workspace 하나로 부트스트랩한다. 단일 실행 시 socket을 켜려면 launch에 `--env TERMMESH_SOCKET_MODE=allowAll`를 준다. socket 경로는 `TERMMESH_SOCKET`/`TERMMESH_SOCKET_PATH`로 주입(레거시 `CMUX_*`도 허용되나 **새 코드에서 쓰지 않는다**).
