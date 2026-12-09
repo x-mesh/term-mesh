@@ -306,27 +306,47 @@ import json, os, sys, tempfile, time
 action, path = sys.argv[1], os.path.realpath(sys.argv[2])
 cfg = os.path.expanduser("~/.claude.json")
 if not os.path.exists(cfg):
-    print("WARN: no ~/.claude.json on the fixture host; agents may stop at the trust prompt", file=sys.stderr)
-    sys.exit(0)
-with open(cfg) as f:
-    data = json.load(f)
+    if action == "remove":
+        sys.exit(0)
+    sys.exit("ERROR: no ~/.claude.json on the fixture host: run claude there once and sign in")
+
+def stamp():
+    st = os.stat(cfg)
+    return st.st_mtime_ns, st.st_size
+
+def apply_once():
+    """Change the file once; False when it changed under us and must be redone."""
+    before = stamp()
+    with open(cfg) as f:
+        data = json.load(f)
+    projects = data.setdefault("projects", {})
+    if action == "add":
+        projects.setdefault(path, {})["hasTrustDialogAccepted"] = True
+    elif projects.pop(path, None) is None:
+        return True
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg), prefix=".claude.json.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, os.stat(cfg).st_mode & 0o777)
+    # Claude Code rewrites this file without a lock. Replace it only if no one
+    # wrote it since it was read, so another session's change is not lost.
+    if stamp() != before:
+        os.unlink(tmp)
+        return False
+    os.replace(tmp, cfg)
+    return True
+
 # An agent that is still exiting writes its own copy of this file back, with
 # the entry in it, so removal checks again for a few seconds.
 for attempt in range(4 if action == "remove" else 1):
     if attempt:
         time.sleep(2)
-        with open(cfg) as f:
-            data = json.load(f)
-    projects = data.setdefault("projects", {})
-    if action == "add":
-        projects.setdefault(path, {})["hasTrustDialogAccepted"] = True
-    elif projects.pop(path, None) is None:
-        continue
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg), prefix=".claude.json.")
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-    os.chmod(tmp, os.stat(cfg).st_mode & 0o777)
-    os.replace(tmp, cfg)
+    for _ in range(10):
+        if apply_once():
+            break
+        time.sleep(0.2)
+    else:
+        sys.exit(f"ERROR: ~/.claude.json kept changing; could not {action} the fixture trust entry")
 PY
 }
 
