@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import screen_is_locked, termmesh, termmeshError
 
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
@@ -77,6 +77,11 @@ def _ratio(changed_pixels: int, width: int, height: int) -> float:
 
 
 def main() -> int:
+    if screen_is_locked():
+        # Typed input needs a key window; under the lock screen this test used
+        # to pass on a fallback that typed nothing.
+        print("SKIP: the screen is locked, so no window can take typed input; unlock it and rerun")
+        return 0
     with termmesh(SOCKET_PATH) as c:
         c.activate_app()
         time.sleep(0.2)
@@ -144,31 +149,14 @@ def main() -> int:
 
         threshold = max(0.01, noise * 4.0)
         if change <= threshold:
-            # Fallback path for v2 in headless VM: inject command directly to surface
-            # and re-check visual delta once more before deciding this is a failure.
-            c.send_surface(new_id, draw_cmd + "\n")
-            time.sleep(0.45)
-            s3 = _panel_snapshot_retry(c, new_id, "newtab_after_fallback")
-            change2_px = int(s3.get("changed_pixels") or 0)
-            change2 = _ratio(change2_px, w1, h1) if change2_px >= 0 else 0.0
-            if change2 <= threshold:
-                try:
-                    stats = c.render_stats(new_id)
-                    if not bool(stats.get("appIsActive", True)):
-                        print(
-                            "WARN: new tab render delta below threshold with app inactive; "
-                            "continuing in v2 VM mode"
-                        )
-                    else:
-                        raise termmeshError(
-                            "New tab did not render output immediately after typing.\n"
-                            f"  noise_ratio={noise:.5f}\n"
-                            f"  change_ratio={change:.5f} (threshold={threshold:.5f})\n"
-                            f"  fallback_change_ratio={change2:.5f}\n"
-                            f"  snapshots: {s0.get('path')} {s1.get('path')} {s2.get('path')} {s3.get('path')}"
-                        )
-                except Exception:
-                    raise
+            stats = c.render_stats(new_id)
+            raise termmeshError(
+                "New tab did not render output immediately after typing.\n"
+                f"  noise_ratio={noise:.5f}\n"
+                f"  change_ratio={change:.5f} (threshold={threshold:.5f})\n"
+                f"  appIsActive={stats.get('appIsActive')}\n"
+                f"  snapshots: {s0.get('path')} {s1.get('path')} {s2.get('path')}"
+            )
 
     print("PASS: new tab renders immediately after many splits")
     return 0
