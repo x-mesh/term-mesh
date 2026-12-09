@@ -330,4 +330,101 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.surface.\(w)"))
         XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.surface.\(w).\(p).extra"))
     }
+
+    // MARK: Panes on connected hosts
+
+    private func remoteSource(hostID: String = "ssh:root@jwserver69:/run/tm.sock") -> CommandPaletteRemoteWorkspaceSource {
+        CommandPaletteRemoteWorkspaceSource(
+            hostID: hostID,
+            host: server,
+            workspaceID: Data([0x01, 0xab, 0x00]),
+            title: "deploy",
+            panes: [
+                CommandPaletteRemotePaneSource(surfaceID: Data([0x10, 0x20]), title: "htop", directory: "/srv/app"),
+                CommandPaletteRemotePaneSource(surfaceID: Data([0x30]), title: "logs", directory: nil),
+            ]
+        )
+    }
+
+    func testRemoteCommandIdsRoundTripHostIdsWithDots() {
+        let hostID = "ssh:root@jw.server.69:/tmp/term-mesh.peer.sock"
+        let workspaceID = Data([0x00, 0xff, 0x7f])
+        let surfaceID = Data((0..<16).map { UInt8($0) })
+
+        let paneId = CommandPaletteSwitcherModel.remoteSurfaceCommandId(hostID: hostID, workspaceID: workspaceID, surfaceID: surfaceID)
+        let pane = CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: paneId)
+        XCTAssertEqual(pane?.hostID, hostID)
+        XCTAssertEqual(pane?.workspaceID, workspaceID)
+        XCTAssertEqual(pane?.surfaceID, surfaceID)
+
+        let workspaceCommandId = CommandPaletteSwitcherModel.remoteWorkspaceCommandId(hostID: hostID, workspaceID: workspaceID)
+        let workspace = CommandPaletteSwitcherModel.remoteWorkspaceTarget(commandId: workspaceCommandId)
+        XCTAssertEqual(workspace?.hostID, hostID)
+        XCTAssertEqual(workspace?.workspaceID, workspaceID)
+
+        // Neither parser accepts the other's id, and the local parser takes neither.
+        XCTAssertNil(CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: workspaceCommandId))
+        XCTAssertNil(CommandPaletteSwitcherModel.remoteWorkspaceTarget(commandId: paneId))
+        XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: paneId))
+    }
+
+    func testRemoteSurfaceTargetRejectsMalformedIds() {
+        let prefix = CommandPaletteSwitcherModel.remoteSurfacePrefix
+        for id in [prefix + "aa.bb", prefix + "aa.bb.cc.dd", prefix + "aa..cc", prefix + "a.bb.cc", prefix + "zz.bb.cc",
+                   "switcher.surface.aa.bb.cc"] {
+            XCTAssertNil(CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: id), id)
+        }
+    }
+
+    func testRemoteSyntheticIdsAreStableAndDistinct() {
+        let a = CommandPaletteSwitcherModel.remoteSyntheticID([Data("h".utf8), Data([1]), Data([2])])
+        XCTAssertEqual(a, CommandPaletteSwitcherModel.remoteSyntheticID([Data("h".utf8), Data([1]), Data([2])]))
+        // Moving a byte across a part boundary must not collide.
+        XCTAssertNotEqual(a, CommandPaletteSwitcherModel.remoteSyntheticID([Data("h".utf8), Data([1, 2])]))
+        XCTAssertNotEqual(a, CommandPaletteSwitcherModel.remoteSyntheticID([Data("h".utf8), Data([1]), Data([3])]))
+        XCTAssertNotEqual(a, CommandPaletteSwitcherModel.remoteSyntheticID([Data("g".utf8), Data([1]), Data([2])]))
+    }
+
+    func testRemoteWorkspaceInputsCarryHostAndPaneCommands() {
+        let source = remoteSource()
+        let inputs = CommandPaletteSwitcherModel.remoteWorkspaceInputs([source])
+        XCTAssertEqual(inputs.count, 1)
+        let input = inputs[0]
+        XCTAssertEqual(input.name, "deploy")
+        XCTAssertEqual(input.mirrorHost, server)
+        XCTAssertFalse(input.isCurrent)
+        XCTAssertEqual(input.panes.map(\.title), ["htop", "logs"])
+        XCTAssertEqual(input.panes.map(\.host), [server, server])
+        XCTAssertEqual(Set(input.panes.map(\.panelId)).count, 2)
+        XCTAssertEqual(
+            CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: input.panes[0].commandId)?.surfaceID,
+            Data([0x10, 0x20])
+        )
+        XCTAssertEqual(
+            CommandPaletteSwitcherModel.remoteWorkspaceTarget(commandId: input.commandId)?.workspaceID,
+            source.workspaceID
+        )
+        // Rebuilt from the same roster, the ids stay put, so a palette
+        // refresh keeps the selection on the same row.
+        let again = CommandPaletteSwitcherModel.remoteWorkspaceInputs([source])[0]
+        XCTAssertEqual(again.workspaceId, input.workspaceId)
+        XCTAssertEqual(again.panes.map(\.panelId), input.panes.map(\.panelId))
+    }
+
+    func testRemoteWorkspaceGroupsUnderItsHostAndMatchesPaneSearch() {
+        let inputs = CommandPaletteSwitcherModel.remoteWorkspaceInputs([remoteSource()])
+        XCTAssertEqual(CommandPaletteSwitcherModel.hosts(in: inputs).map(\.key), [server.key])
+
+        let paneCommandId = inputs[0].panes[1].commandId
+        let groups = CommandPaletteSwitcherModel.groups(
+            workspaces: inputs,
+            rankedCommandIds: [paneCommandId],
+            queryIsEmpty: false,
+            homeDirectory: "/Users/me"
+        )
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].host, server)
+        XCTAssertEqual(groups[0].bestPaneId, inputs[0].panes[1].panelId)
+        XCTAssertEqual(groups[0].panes.filter(\.isMatch).map(\.commandId), [paneCommandId])
+    }
 }
