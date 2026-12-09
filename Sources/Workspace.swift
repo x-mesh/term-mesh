@@ -3335,6 +3335,30 @@ final class Workspace: Identifiable {
 
     // MARK: - Remote peer panes (Phase 1 remote pane primitive)
 
+    /// Moves a pane from another workspace into this one as a split right of
+    /// the focused pane. Returns false, with no side effects, when it cannot.
+    @discardableResult
+    func bringPanelHere(from source: Workspace, panelId: UUID) -> Bool {
+        guard source !== self,
+              !mirrorForwardsLocalActions,
+              let tabId = source.surfaceIdFromPanelId(panelId),
+              let sourcePane = source.paneId(forPanelId: panelId),
+              let targetPane = bonsplitController.focusedPaneId
+                  ?? bonsplitController.allPaneIds.first
+        else { return false }
+        return handleExternalTabDrop(
+            .init(
+                tabId: tabId,
+                sourcePaneId: sourcePane,
+                destination: .split(
+                    targetPane: targetPane,
+                    orientation: .horizontal,
+                    insertFirst: false
+                )
+            )
+        )
+    }
+
     /// Handle a tab dragged from another Bonsplit controller.
     ///
     /// A mirrored relay pane is a viewer of a host-owned surface. Dragging it

@@ -2369,6 +2369,7 @@ struct ContentView: View {
             case .left: result = handleCommandPaletteSwitcherHorizontalKey(forward: false)
             case .right: result = handleCommandPaletteSwitcherHorizontalKey(forward: true)
             case .deleteBackward: result = handleCommandPaletteSwitcherDeleteKey()
+            case .bringHere: result = handleCommandPaletteBringHereKey()
             }
             request.handled = result == .handled
         })
@@ -3915,6 +3916,7 @@ struct ContentView: View {
                 CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
             ]
         }
+        hints.append(CommandPaletteFooterHint(keys: ["⌥", "↵"], label: "Bring here"))
         if commandPaletteSwitcherHostScope != nil, switcherState.style != .hostScopes {
             hints.append(CommandPaletteFooterHint(keys: ["⌫"], label: "All hosts"))
         }
@@ -4057,6 +4059,41 @@ struct ContentView: View {
               commandPaletteQuery.isEmpty,
               commandPaletteSwitcherHostScope != nil else { return .ignored }
         setCommandPaletteSwitcherHostScope(nil)
+        return .handled
+    }
+
+    // Option+Return: reuse the tab-drop path (Workspace.bringPanelHere) to move the
+    // selected pane into this window's selected workspace as a split. Always handled
+    // so the key never reaches the text field or the plain-Return activation.
+    private func handleCommandPaletteBringHereKey() -> BackportKeyPressResult {
+        guard isCommandPalettePresented,
+              case .commands = commandPaletteMode,
+              commandPaletteListScope == .switcher,
+              !commandPaletteSearchHasMarkedText else { return .ignored }
+
+        let commandId: String?
+        if commandPaletteUsesSwitcherView {
+            let state = commandPaletteSwitcherViewState()
+            commandId = state.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: state) }
+        } else {
+            let results = Array(commandPaletteResults)
+            commandId = results.isEmpty
+                ? nil
+                : results[commandPaletteSelectedIndex(resultCount: results.count)].command.id
+        }
+
+        guard let commandId,
+              let target = CommandPaletteSwitcherModel.surfaceTarget(commandId: commandId),
+              let destination = tabManager.selectedWorkspace,
+              let sourceManager = AppDelegate.shared?.tabManagerFor(tabId: target.workspaceId) ?? Optional(tabManager),
+              let source = sourceManager.tabs.first(where: { $0.id == target.workspaceId }),
+              source.id != destination.id,
+              destination.bringPanelHere(from: source, panelId: target.panelId) else {
+            NSSound.beep()
+            return .handled
+        }
+        recordCommandPaletteUsage(commandId)
+        dismissCommandPalette(restoreFocus: false)
         return .handled
     }
 
