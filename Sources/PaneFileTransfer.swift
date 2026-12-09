@@ -538,8 +538,11 @@ enum PaneFileTransfer {
                 let outcome = run("pwd -P", on: endpoint)
                 let directory = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard outcome.status == 0 else {
+                    // ssh's own line ends in a period; the hint adds its own.
+                    var detail = transportDetail(outcome, host: endpoint)
+                    while detail.hasSuffix(".") { detail.removeLast() }
                     continuation.resume(returning: .failure(.transport(
-                        "Could not reach \(destination.sshTarget) without a prompt: \(transportDetail(outcome, host: endpoint)). "
+                        "Could not reach \(destination.sshTarget) without a prompt: \(detail). "
                             + "Load the key into ssh-agent or enable ControlMaster for this host."
                     )))
                     return

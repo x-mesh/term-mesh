@@ -17,6 +17,13 @@ import Foundation
 /// only when keys or the agent can authenticate, and fails instead of
 /// prompting where nobody can answer.
 ///
+/// The agent is one the app can see: its own `SSH_AUTH_SOCK`, or an
+/// `IdentityAgent` in the ssh config. An agent known only to the pane's shell
+/// (`eval "$(ssh-agent)"`, or `SSH_AUTH_SOCK` exported in a shell rc) is not
+/// reachable: macOS hides the environment of platform binaries such as
+/// `/usr/bin/ssh` from other processes. A non-platform ssh (Homebrew OpenSSH)
+/// exposes it, and then it is used.
+///
 /// A second hop typed inside the remote shell is out of reach: this Mac only
 /// sees the first ssh process.
 enum PaneSSHSession {
