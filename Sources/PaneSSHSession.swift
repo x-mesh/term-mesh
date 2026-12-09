@@ -277,6 +277,76 @@ enum SSHRelaySuggestion {
         let loginUser: String?
         /// `-p port`.
         let port: Int?
+        /// Where ssh-config sends this login (`ssh -G`), as the shell
+        /// resolved it with the user's own options. nil when not reported.
+        var resolved: Resolved? = nil
+    }
+
+    /// The account an ssh destination resolves to after ssh-config: what
+    /// `ssh -G` prints as `hostname`, `user` and `port`. Two aliases for the
+    /// same machine resolve alike.
+    struct Resolved: Equatable, Sendable {
+        let host: String
+        let user: String
+        let port: Int
+    }
+
+    /// `hostname`, `user` and `port` from `ssh -G` output, or nil when one is
+    /// missing.
+    static func resolved(fromSSHConfigDump dump: String) -> Resolved? {
+        var host: String?
+        var user: String?
+        var port: Int?
+        for line in dump.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let value = String(parts[1])
+            switch parts[0] {
+            case "hostname": host = value
+            case "user": user = value
+            case "port": port = Int(value)
+            default: break
+            }
+        }
+        guard let host, !host.isEmpty, let user, !user.isEmpty, let port else { return nil }
+        return Resolved(host: host, user: user, port: port)
+    }
+
+    /// Resolve a saved profile's target the way ssh would, or nil when ssh
+    /// cannot (a target ssh rejects, or no answer within two seconds).
+    /// Blocking: call off the main thread.
+    static func resolve(sshTarget: String, port: Int?) -> Resolved? {
+        guard RemotePasteTransfer.validTarget(sshTarget) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = ["-G"] + (port.map { ["-p", String($0)] } ?? []) + ["--", sshTarget]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return nil }
+        // The dump is a few KB, well inside the pipe buffer, so waiting
+        // before reading cannot block ssh. A `Match exec` that hangs can.
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            process.terminate()
+            return nil
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else { return nil }
+        return resolved(fromSSHConfigDump: String(decoding: data, as: UTF8.self))
+    }
+
+    /// The one profile whose resolved account equals the login's, or nil.
+    /// Used when the typed name matched nothing: an alias and the saved
+    /// target can name the same machine.
+    static func matchingProfile(
+        resolved: Resolved,
+        in profiles: [(profile: PeerHostProfile, resolved: Resolved?)]
+    ) -> PeerHostProfile? {
+        let matches = profiles.filter { $0.resolved == resolved }
+        return matches.count == 1 ? matches[0].profile : nil
     }
 
     /// The interactive login an ssh argv opens, or nil when it opens none.

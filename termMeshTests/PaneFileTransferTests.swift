@@ -652,6 +652,37 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertNil(match(Login(target: "elsewhere", loginUser: nil, port: nil)))
     }
 
+    func testSSHConfigDumpGivesTheResolvedAccount() {
+        let dump = "user deploy\nhostname 10.0.0.9\nport 2200\nidentityfile ~/.ssh/id\n"
+        XCTAssertEqual(
+            SSHRelaySuggestion.resolved(fromSSHConfigDump: dump),
+            SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "deploy", port: 2200)
+        )
+        XCTAssertNil(SSHRelaySuggestion.resolved(fromSSHConfigDump: "hostname h\nport 22\n"))
+
+        // The real ssh, with no connection made.
+        let resolved = SSHRelaySuggestion.resolve(sshTarget: "someone@relay-unit.invalid", port: 2222)
+        XCTAssertEqual(resolved?.host, "relay-unit.invalid")
+        XCTAssertEqual(resolved?.user, "someone")
+        XCTAssertEqual(resolved?.port, 2222)
+        XCTAssertNil(SSHRelaySuggestion.resolve(sshTarget: "-oProxyCommand=x", port: nil))
+    }
+
+    func testAnAliasFindsTheProfileForTheSameAccount() {
+        let account = SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "deploy", port: 22)
+        let saved = PeerHostProfile(sshTarget: "build")
+        let other = PeerHostProfile(sshTarget: "edge")
+        XCTAssertEqual(
+            SSHRelaySuggestion.matchingProfile(resolved: account, in: [(saved, account), (other, nil)])?.id,
+            saved.id
+        )
+        // Another user on the same machine is another account.
+        let root = SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "root", port: 22)
+        XCTAssertNil(SSHRelaySuggestion.matchingProfile(resolved: root, in: [(saved, account)]))
+        // Two profiles for one account: pick neither.
+        XCTAssertNil(SSHRelaySuggestion.matchingProfile(resolved: account, in: [(saved, account), (other, account)]))
+    }
+
     func testAnEndReportThatOvertookItsStartWins() {
         let panel = UUID()
         XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 2))

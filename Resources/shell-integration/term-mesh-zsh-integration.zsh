@@ -152,17 +152,35 @@ _termmesh_report_ssh_session() {
     local tab="${TERMMESH_TAB_ID:-$CMUX_TAB_ID}"
     [[ -S "$app_sock" && -n "$tab" && -n "$panel" ]] || return 0
     _TERMMESH_SSH_SESSION_SEQ=$(( _TERMMESH_SSH_SESSION_SEQ + 1 ))
-    local payload="report_ssh_session --shell=$$ --seq=${_TERMMESH_SSH_SESSION_SEQ} --tab=${tab} --panel=${panel} --"
-    local arg
+    local head="report_ssh_session --shell=$$ --seq=${_TERMMESH_SSH_SESSION_SEQ} --tab=${tab} --panel=${panel}"
+    local args="" arg
     for arg in "$@"; do
         arg=${arg//\\/\\\\}
         arg=${arg//\"/\\\"}
         arg=${arg//$'\n'/\\n}
         arg=${arg//$'\r'/\\r}
         arg=${arg//$'\t'/\\t}
-        payload+=" \"${arg}\""
+        args+=" \"${arg}\""
     done
-    { _termmesh_send "$payload" } >/dev/null 2>&1 &!
+    {
+        # What ssh-config makes of the destination, so an alias still finds
+        # the host saved under another name. No connection is made.
+        local resolved="" key value
+        if (( $# )); then
+            local host="" user="" port=""
+            while read -r key value; do
+                case "$key" in
+                    hostname) host="$value" ;;
+                    user) user="$value" ;;
+                    port) port="$value" ;;
+                esac
+            done < <(command ssh -G "$@" 2>/dev/null)
+            if [[ -n "$host" && -n "$user" && "$port" == <-> ]]; then
+                resolved=" --host=\"${host//\"/}\" --user=\"${user//\"/}\" --port=${port}"
+            fi
+        fi
+        _termmesh_send "${head}${resolved} --${args}"
+    } >/dev/null 2>&1 &!
 }
 
 # Tell the app which ssh-agent this shell uses. A file pasted into an ssh

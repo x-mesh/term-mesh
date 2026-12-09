@@ -575,10 +575,12 @@ extension TerminalController {
         }
     }
 
-    /// `report_ssh_session --tab=X --panel=Y [--shell=PID --seq=N] -- [<ssh arg>...]`:
-    /// the pane's shell started `ssh` with these arguments, or finished it
-    /// when none follow `--`. A login to a registered host offers a relay
-    /// pane in its place (`SSHRelaySuggestion`).
+    /// `report_ssh_session --tab=X --panel=Y [--shell=PID --seq=N]
+    /// [--host=H --user=U --port=P] -- [<ssh arg>...]`: the pane's shell
+    /// started `ssh` with these arguments, or finished it when none follow
+    /// `--`. `--host/--user/--port` are what `ssh -G` resolved them to. A
+    /// login to a registered host offers a relay pane in its place
+    /// (`SSHRelaySuggestion`).
     ///
     /// Parsed and ordered off-main; only the banner change is scheduled on
     /// main.
@@ -592,9 +594,14 @@ extension TerminalController {
         if parsed.options["seq"] != nil, sequence == nil {
             return "ERROR: Invalid seq"
         }
-        let login = parsed.positional.isEmpty
+        var login = parsed.positional.isEmpty
             ? nil
             : SSHRelaySuggestion.login(fromSSHArguments: ["ssh"] + parsed.positional)
+        if let host = parsed.options["host"], !host.isEmpty,
+           let user = parsed.options["user"], !user.isEmpty,
+           let port = parsed.options["port"].flatMap({ Int($0) }) {
+            login?.resolved = SSHRelaySuggestion.Resolved(host: host, user: user, port: port)
+        }
         guard SSHRelaySuggestion.acceptReport(panelId: scope.panelId, shell: shell, sequence: sequence) else {
             return "OK"
         }

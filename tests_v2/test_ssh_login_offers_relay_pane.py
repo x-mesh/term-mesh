@@ -9,7 +9,9 @@ nobody registered shows nothing.
 No real host is involved: `ProxyCommand sleep N` keeps ssh waiting for the
 server for N seconds, then fails, which is all the offer needs.
 """
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -43,8 +45,8 @@ def _showing(c, sid: str) -> bool:
     return bool(c._call("debug.ssh_relay_suggestion", {"surface_id": sid})["showing"])
 
 
-def _ssh(c, sid: str, seconds: int, target: str, *rest: str) -> None:
-    command = " ".join(["ssh", "-o", f"ProxyCommand='sleep {seconds}'", target, *rest])
+def _ssh(c, sid: str, seconds: int, *args: str) -> None:
+    command = " ".join(["ssh", "-o", f"ProxyCommand='sleep {seconds}'", *args])
     c.send_surface(sid, command + "\n")
 
 
@@ -98,6 +100,18 @@ def main() -> int:
                 raise termmeshError(f"dismiss did not hide the offer: {pressed}")
             if _until_shell_returns(c, pane, watch=lambda: _showing(c, pane)):
                 raise termmeshError("a dismissed offer came back during the same ssh")
+
+            # An ssh-config alias for the same account finds the profile
+            # saved under the real name.
+            with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as config:
+                config.write(f"Host e2e-alias\n  HostName {HOST}\n")
+            try:
+                _ssh(c, pane, 3, "-F", config.name, "e2e-alias")
+                if not _wait(lambda: _showing(c, pane), SHOW_TIMEOUT_S):
+                    raise termmeshError("an ssh-config alias of a registered host showed no offer")
+                _until_shell_returns(c, pane)
+            finally:
+                os.unlink(config.name)
 
             # A remote command and an unregistered host show nothing.
             _ssh(c, pane, 2, HOST, "true")

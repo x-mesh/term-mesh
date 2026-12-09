@@ -8032,6 +8032,16 @@
           }
         }
       }
+    },
+    "%@ did not open a new shell.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에서 새 셸이 열리지 않았습니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
