@@ -5,11 +5,15 @@ The pane is a shell on another Mac, reached over SSH: the staged GUI fixture on
 `TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET` hosts it. The test reads the remote
 shell's PID through the pane, then restarts the local app twice.
 
-1. Reattach: after the restart the pane runs the same remote shell (the same
-   PID answers), and no local shell took its place.
-2. Shell gone: the remote shell is ended while the app is stopped. After the
-   restart the pane says the shell is no longer running, and still no local
+1. Reattach: after the restart the remote pane's tab runs the same remote
+   shell (the same PID answers), and it is the only tab in that pane: no local
    shell took its place.
+2. Shell gone: the remote shell is ended while the app is stopped. After the
+   restart that pane says the shell is no longer running, and still holds that
+   one tab.
+
+A restart keeps the panes but brings back one local shell per pane, so local
+tabs beyond the first are not compared.
 
 Run it with the staged remote fixture and its GUI host:
 
@@ -127,8 +131,10 @@ def main() -> int:
             raise termmeshError(f"a shell did not answer: remote={remote_pid} local={local_pid}")
         if not _remote_alive(target, remote_pid):
             raise termmeshError(f"PID {remote_pid} is not a process on {target}")
-        pane_count = len(_surfaces(c))
         layout_before = _layout(c)
+        remote_pane = next(i for i, tabs in enumerate(layout_before) if any(s == remote for s, _ in tabs))
+        if len(layout_before[remote_pane]) != 1:
+            raise termmeshError(f"the remote pane should hold one tab: {layout_before!r}")
         print(f"remote shell pid={remote_pid} on {target}; local shell pid={local_pid}")
         print(f"layout before restart: {layout_before!r} (remote={remote}, local={local})")
 
@@ -153,10 +159,15 @@ def main() -> int:
             if pid is not None:
                 answered[sid] = pid
         print(f"layout after restart: {layout_after!r}; shells answering: {answered!r}")
-        if len(after) != pane_count:
+        if len(layout_after) != len(layout_before):
             raise termmeshError(
-                f"the restart changed the pane count: {pane_count} -> {len(after)}; "
-                f"before={layout_before!r} after={layout_after!r} answered={answered!r}"
+                f"the restart changed the panes: before={layout_before!r} after={layout_after!r}"
+            )
+        restored_tabs = [s for s, _ in layout_after[remote_pane]]
+        if len(restored_tabs) != 1 or answered.get(restored_tabs[0]) != remote_pid:
+            raise termmeshError(
+                f"the remote pane does not hold remote shell {remote_pid} alone: "
+                f"after={layout_after!r} answered={answered!r}"
             )
         if remote_pid not in answered.values():
             raise termmeshError(
@@ -174,7 +185,6 @@ def main() -> int:
                 raise termmeshError(f"remote shell {remote_pid} did not exit")
 
         c.relaunch(while_stopped=_end_remote_shell)
-        after = _surfaces(c)
         gone = _wait(
             lambda: next((sid for sid in _surfaces(c) if GONE_TEXT in _text(c, sid)), None),
             timeout_s=90, interval_s=0.5,
@@ -182,9 +192,10 @@ def main() -> int:
         if gone is None:
             texts = {sid: _text(c, sid)[-300:] for sid in _surfaces(c)}
             raise termmeshError(f"no pane said the shell is gone: {texts!r}")
-        if len(_surfaces(c)) != pane_count:
+        layout_gone = _layout(c)
+        if len(layout_gone) != len(layout_before) or [s for s, _ in layout_gone[remote_pane]] != [gone]:
             raise termmeshError(
-                f"the restart changed the pane count: {pane_count} -> {len(_surfaces(c))}"
+                f"the gone shell's pane is not alone in its place: {layout_gone!r} (gone={gone})"
             )
         live = [s for s in c.peer_pane_status().get("pane_sessions") or [] if s.get("healthy")]
         if live:
