@@ -1534,6 +1534,14 @@ class termmesh:
         params = {"surface_id": surface_id} if surface_id else {}
         return dict(self._call("debug.peer.mirror_end_pane_relay", params) or {})
 
+    def peer_mirror_reconcile_attach_delay(self, seconds: float, respawn_all: bool = False) -> dict:
+        """Hold each reconcile Phase A attach open for `seconds`, and optionally
+        respawn every mirrored pane through the scheduled-apply chain the way
+        the stranded-pane deadline does
+        (`debug.peer.mirror_reconcile_attach_delay`, DEBUG-only)."""
+        params = {"seconds": seconds, "respawn_all": respawn_all}
+        return dict(self._call("debug.peer.mirror_reconcile_attach_delay", params) or {})
+
     def peer_mirror_teardown_pane_session(self, surface_id: Optional[str] = None) -> dict:
         """Tear down one mirrored pane's SESSION while its panel stays in the
         tree (`debug.peer.mirror_teardown_pane_session`, DEBUG-only).

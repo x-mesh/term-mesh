@@ -902,6 +902,15 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         XCTAssertLessThan(PeerWorkspaceMirrorController.recoveringPaneGraceSeconds, 30)
     }
 
+    func test_recoveringPaneGraceDoesNotCountSystemSleep() {
+        // A continuous clock let a Mac that slept inside the window wake with
+        // the deadline already past and respawn six panes 13s before their own
+        // reconnects landed.
+        XCTAssertTrue(
+            type(of: PeerWorkspaceMirrorController.recoveringPaneGraceClock) == SuspendingClock.self
+        )
+    }
+
     // MARK: - orphan sweep
 
     func test_orphanedSurfaceIDs_reportsMappingsWhoseRelayEnded() {

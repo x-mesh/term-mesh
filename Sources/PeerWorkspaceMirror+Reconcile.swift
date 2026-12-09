@@ -51,6 +51,9 @@ extension PeerWorkspaceMirrorController {
 
     func reconcile(target: Termmesh_Peer_V1_WorkspaceLayout) async throws {
         guard let workspace, !isTornDown else { return }
+        reconcilePassesInFlight += 1
+        reconcilePassesInFlightPeak = max(reconcilePassesInFlightPeak, reconcilePassesInFlight)
+        defer { reconcilePassesInFlight -= 1 }
 
         // Drop mappings whose local panel is gone before anything reads them.
         //
@@ -201,6 +204,13 @@ extension PeerWorkspaceMirrorController {
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
         for tab in missing {
+            #if DEBUG
+            if Self.debugReconcileAttachDelaySeconds > 0 {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(Self.debugReconcileAttachDelaySeconds * 1_000_000_000)
+                )
+            }
+            #endif
             do {
                 let session = try await PeerPaneSession.attach(
                     lease: lease,
@@ -248,10 +258,9 @@ extension PeerWorkspaceMirrorController {
             // B2 — spawn missing tabs as remote-pane tabs in the anchor.
             for tab in missing {
                 guard let session = newSessions[tab.surfaceID] else { continue }
-                // `start()`, `forceResync` and `reconnectLoop` call reconcile
-                // directly, outside `scheduleApply`'s chain, so another pass
-                // can map this tab while ours awaited its attach. Overwriting
-                // that mapping would leave its panel owned by nothing.
+                // Passes are serialized (`reconcileExclusively`), so this
+                // should not fire; if a mapping appeared anyway, overwriting it
+                // would leave its panel owned by nothing.
                 guard panelBySurfaceID[tab.surfaceID] == nil else {
                     session.teardown()
                     continue
