@@ -24,7 +24,7 @@ CURRENT_USER="$(id -un)"
 CURRENT_HOST="$(hostname 2>/dev/null || true)"
 CURRENT_HOST_SHORT="$(hostname -s 2>/dev/null || printf '%s' "$CURRENT_HOST")"
 ALLOWED_USERS="${TERMMESH_E2E_ALLOWED_USERS:-term-mesh}"
-ALLOWED_HOSTS="${TERMMESH_E2E_ALLOWED_HOSTS:-term-mesh-vm,mac-sub,jinwooui-MacBookPro,jinwooui-MacBookPro.local}"
+ALLOWED_HOSTS="${TERMMESH_E2E_ALLOWED_HOSTS:-term-mesh-vm,mac-sub,jinwooui-MacBookPro,jinwooui-MacBookPro.local,mac-sub2,mac-sub2.local}"
 
 if ! csv_contains "$ALLOWED_USERS" "$CURRENT_USER" \
   && ! csv_contains "$ALLOWED_HOSTS" "$CURRENT_HOST" \
@@ -33,7 +33,7 @@ if ! csv_contains "$ALLOWED_USERS" "$CURRENT_USER" \
   echo "Current: user=$CURRENT_USER host=$CURRENT_HOST short=$CURRENT_HOST_SHORT" >&2
   echo "Allowed users: $ALLOWED_USERS" >&2
   echo "Allowed hosts: $ALLOWED_HOSTS" >&2
-  echo "Run via: ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && ./scripts/run-tests-v2.sh'" >&2
+  echo "Run via: ./scripts/e2e-remote.sh run mac-sub -- <tests>" >&2
   echo "Or set TERMMESH_E2E_ALLOWED_HOSTS/USERS explicitly for a dedicated runner." >&2
   exit 2
 fi
@@ -99,7 +99,9 @@ verify_runner_checkout() {
 
 verify_runner_checkout
 
-DERIVED_DATA_PATH="$HOME/Library/Developer/Xcode/DerivedData/term-mesh-tests-v2"
+# scripts/e2e-remote.sh gives each runner slot its own DerivedData next to
+# its fixed checkout, so a run rebuilds only what changed since the last one.
+DERIVED_DATA_PATH="${TERMMESH_E2E_DERIVED_DATA_PATH:-$HOME/Library/Developer/Xcode/DerivedData/term-mesh-tests-v2}"
 APP="$DERIVED_DATA_PATH/Build/Products/Debug/term-mesh DEV.app"
 CLI="$DERIVED_DATA_PATH/Build/Products/Debug/term-mesh"
 DAEMON_BIN="$PWD/daemon/target/release/term-meshd"

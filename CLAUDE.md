@@ -75,8 +75,11 @@ After pulling a changed submodule pointer or `.gitmodules`, run
 ## Testing
 
 - Default to socket E2E for app behavior. New tests go in `tests_v2/`.
-- Run socket E2E only through the `mac-sub` runner, never on the development
-  host. The runner can terminate locally running term-mesh apps.
+- Run socket E2E only on `mac-sub` or `mac-sub2` through
+  `scripts/e2e-remote.sh run <host>`, never on the development host. The
+  runner can terminate locally running term-mesh apps. It uses the dedicated
+  `~/work/e2e` checkout, so a clone someone develops in on that Mac stays
+  untouched.
 - Reserve XCUITest on `term-mesh-vm` for OS key routing, menu equivalents,
   system dialogs, Accessibility interaction, and pixels the socket cannot test.
 - Reproduce UI bugs with a tagged Debug app and verify both socket state and a
