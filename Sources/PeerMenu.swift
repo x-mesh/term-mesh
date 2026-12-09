@@ -1570,6 +1570,27 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// in the same shape (orientation + divider ratios). Layout is
     /// local-owned afterwards — this is the snapshot model; live
     /// host↔local layout sync is Phase 2B.
+    /// Command palette pane row on a host workspace: go to that pane. Opens
+    /// the workspace as a live mirror (or selects the mirror that is already
+    /// open) and focuses the mirror pane showing `surfaceID`. When the pane
+    /// is gone from the host by the time the mirror opens, the workspace
+    /// stays selected and nothing else happens.
+    func openRemoteWorkspaceMirrorFocusing(
+        spec: PeerPaneHostSpec,
+        workspaceID: Data,
+        surfaceID: Data
+    ) async {
+        await openRemoteWorkspaceMirror(spec: spec, workspaceID: workspaceID, live: true, select: true)
+        guard let workspace = mirroredWorkspace(forHostKey: spec.hostKey, hostWorkspaceID: workspaceID),
+              let panelID = workspace.peerMirror?.panelBySurfaceID[surfaceID],
+              let manager = AppDelegate.shared?.tabManagerFor(tabId: workspace.id)
+        else {
+            RemoteWorkLog.info("Palette: pane not in the mirrored workspace; selected the workspace only")
+            return
+        }
+        manager.focusTab(workspace.id, surfaceId: panelID, suppressFlash: true)
+    }
+
     func openRemoteWorkspaceMirror(
         spec: PeerPaneHostSpec,
         workspaceID: Data?,
