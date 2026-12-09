@@ -18,7 +18,8 @@ harness = false
 tokio = { version = "1", features = ["full"] }
 
 # Git worktree orchestration (F-01)
-git2 = { version = "0.19", features = ["vendored-openssl", "vendored-libgit2"] }
+# Remote git operations go through the git CLI; git2 only touches local repositories, so the https/ssh transports (OpenSSL, libssh2) are not built.
+git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
 flate2 = "1"
 sha1 = "0.10"
 memmap2 = "0.9"
