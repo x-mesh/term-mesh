@@ -3265,15 +3265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return true
         }
 
-        let switcherKey: CommandPaletteSwitcherKeyRequest.Key? = {
-            guard normalizedFlags.isEmpty else { return nil }
-            switch Int(event.keyCode) {
-            case kVK_LeftArrow: return .left
-            case kVK_RightArrow: return .right
-            case kVK_Delete: return .deleteBackward
-            default: return nil
-            }
-        }()
+        let switcherKey = CommandPaletteSwitcherKeyRequest.key(keyCode: event.keyCode, flags: flags)
         if let switcherKey, let paletteWindow = activeCommandPaletteWindow() {
             let request = CommandPaletteSwitcherKeyRequest(key: switcherKey)
             NotificationCenter.default.post(

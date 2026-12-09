@@ -293,4 +293,41 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
             XCTAssertLessThanOrEqual(run.start + run.length, 3)
         }
     }
+
+    func testSwitcherKeyMapsOptionReturnToBringHere() {
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: [.option]), .bringHere)
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 76, flags: [.option]), .bringHere)
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: [.option, .capsLock]), .bringHere)
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: [.option, .numericPad]), .bringHere)
+        XCTAssertNil(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: []))
+        XCTAssertNil(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: [.command]))
+        XCTAssertNil(CommandPaletteSwitcherKeyRequest.key(keyCode: 36, flags: [.option, .shift]))
+    }
+
+    func testSwitcherKeyKeepsPlainArrowsAndDelete() {
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 123, flags: []), .left)
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 124, flags: [.numericPad, .function]), .right)
+        XCTAssertEqual(CommandPaletteSwitcherKeyRequest.key(keyCode: 51, flags: []), .deleteBackward)
+        XCTAssertNil(CommandPaletteSwitcherKeyRequest.key(keyCode: 123, flags: [.option]))
+    }
+
+    func testSurfaceTargetParsesSurfaceCommandIds() {
+        let workspaceId = UUID()
+        let panelId = UUID()
+        let lower = "switcher.surface.\(workspaceId.uuidString.lowercased()).\(panelId.uuidString.lowercased())"
+        let upper = "switcher.surface.\(workspaceId.uuidString.uppercased()).\(panelId.uuidString.uppercased())"
+        for id in [lower, upper] {
+            let target = CommandPaletteSwitcherModel.surfaceTarget(commandId: id)
+            XCTAssertEqual(target?.workspaceId, workspaceId)
+            XCTAssertEqual(target?.panelId, panelId)
+        }
+    }
+
+    func testSurfaceTargetRejectsOtherCommandIds() {
+        let w = UUID().uuidString, p = UUID().uuidString
+        XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.workspace.\(w)"))
+        XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.surface.nope.\(p)"))
+        XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.surface.\(w)"))
+        XCTAssertNil(CommandPaletteSwitcherModel.surfaceTarget(commandId: "switcher.surface.\(w).\(p).extra"))
+    }
 }

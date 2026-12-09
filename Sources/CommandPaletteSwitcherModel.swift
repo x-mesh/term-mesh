@@ -1,3 +1,5 @@
+import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 
@@ -39,6 +41,20 @@ final class CommandPaletteSwitcherKeyRequest {
         case left
         case right
         case deleteBackward
+        case bringHere
+    }
+
+    static func key(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Key? {
+        let modifiers = flags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        switch Int(keyCode) {
+        case kVK_LeftArrow: return modifiers.isEmpty ? .left : nil
+        case kVK_RightArrow: return modifiers.isEmpty ? .right : nil
+        case kVK_Delete: return modifiers.isEmpty ? .deleteBackward : nil
+        case kVK_Return, kVK_ANSI_KeypadEnter: return modifiers == [.option] ? .bringHere : nil
+        default: return nil
+        }
     }
 
     let key: Key
@@ -235,6 +251,15 @@ struct CommandPaletteSwitcherRowOptions {
 
 enum CommandPaletteSwitcherModel {
     private static let genericTitles: Set<String> = ["", "terminal", "tab", "zsh", "-zsh", "bash", "-bash", "fish", "sh", "login"]
+
+    /// Parses `switcher.surface.<workspaceUUID>.<panelUUID>`.
+    static func surfaceTarget(commandId: String) -> (workspaceId: UUID, panelId: UUID)? {
+        let parts = commandId.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "switcher", parts[1] == "surface",
+              let workspaceId = UUID(uuidString: String(parts[2])),
+              let panelId = UUID(uuidString: String(parts[3])) else { return nil }
+        return (workspaceId, panelId)
+    }
 
     static func previewPaneId(
         for kind: CommandPaletteSwitcherRowKind,
