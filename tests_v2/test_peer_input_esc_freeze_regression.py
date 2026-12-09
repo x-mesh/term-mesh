@@ -88,10 +88,13 @@ def main() -> int:
                     f"failed). screen:\n{_tail(c.read_terminal_text(sid))}"
                 )
 
-            # THE REGRESSION: ESC then MARKER then Enter, as one peer Input frame
-            # (bytes 1b ... 0d). Before the fix the leading ESC strands the whole
-            # run in peerPendingInputTail and cat receives nothing.
-            c.inject_peer_input(sid, b"\x1b" + marker.encode() + b"\r")
+            # THE REGRESSION: ESC then ':' then MARKER then Enter, as one peer
+            # Input frame (bytes 1b 3a ... 0d), the vim ":wq!" case. Before the
+            # fix the leading ESC strands the whole run in peerPendingInputTail
+            # and cat receives nothing. The byte after ESC must not be one that
+            # opens a string sequence (P X ^ _ ]): the host defers those on
+            # purpose until ST, so ESC + "PEERFIX" would test that path instead.
+            c.inject_peer_input(sid, b"\x1b:" + marker.encode() + b"\r")
             # Ctrl-D (0x04): EOF so cat flushes its stdio buffer to the file and exits.
             c.inject_peer_input(sid, b"\x04")
 
