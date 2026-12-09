@@ -258,7 +258,10 @@ check_buildable() {
   local sha="$1" dirty="$2"
   [ "$dirty" = 1 ] && return 0
   [ "$sha" = "$(git rev-parse HEAD)" ] || die "--prebuilt builds this checkout; it cannot build another --rev"
-  git diff --quiet HEAD -- || die "--prebuilt: the checkout has uncommitted changes; commit them or add --dirty"
+  # xcodebuild rewrites Package.resolved on every build, here and on the test
+  # Mac alike, and the file is never committed.
+  git diff --quiet HEAD -- . ':(exclude)GhosttyTabs.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' \
+    || die "--prebuilt: the checkout has uncommitted changes; commit them or add --dirty"
 }
 
 # Build the app, CLI and daemon from this checkout. The test Mac then spends
