@@ -13,6 +13,7 @@ shell's PID through the pane, then restarts the local app twice.
 
 Run it with the staged remote fixture and its GUI host:
 
+  TERMMESH_E2E_REATTACH_PHASE=full TERMMESH_E2E_REQUIRE_REMOTE_PROJECT=1 \\
   TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 TERMMESH_E2E_GUI_SESSION_OWNER_FIXTURE=1 \\
   TERMMESH_E2E_REQUIRE_SESSION_OWNER_REDIRECT=1 \\
   TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET=<host> TERMMESH_E2E_CANDIDATE_SHA=<HEAD> \\
@@ -60,6 +61,14 @@ def _remote_alive(target: str, pid: int) -> bool:
 
 def _surfaces(c) -> list[str]:
     return [sid for _, sid, _ in c.list_surfaces()]
+
+
+def _layout(c) -> list[list[tuple[str, str]]]:
+    """Each pane's tabs as (surface id, title), in pane order."""
+    return [
+        [(sid, title) for _, sid, title, _ in c.list_pane_surfaces(pane_id)]
+        for _, pane_id, _, _ in c.list_panes()
+    ]
 
 
 def _text(c, sid: str) -> str:
@@ -119,7 +128,9 @@ def main() -> int:
         if not _remote_alive(target, remote_pid):
             raise termmeshError(f"PID {remote_pid} is not a process on {target}")
         pane_count = len(_surfaces(c))
+        layout_before = _layout(c)
         print(f"remote shell pid={remote_pid} on {target}; local shell pid={local_pid}")
+        print(f"layout before restart: {layout_before!r} (remote={remote}, local={local})")
 
         # --- 1. the same remote shell comes back
         c.relaunch()
@@ -135,15 +146,18 @@ def main() -> int:
                 f"no live remote pane after the restart: {c.peer_pane_status()!r}"
             )
         after = _surfaces(c)
-        if len(after) != pane_count:
-            raise termmeshError(
-                f"the restart changed the pane count: {pane_count} -> {len(after)}"
-            )
+        layout_after = _layout(c)
         answered = {}
         for sid in after:
             pid = _shell_pid(c, sid, f"AFTER{token}")
             if pid is not None:
                 answered[sid] = pid
+        print(f"layout after restart: {layout_after!r}; shells answering: {answered!r}")
+        if len(after) != pane_count:
+            raise termmeshError(
+                f"the restart changed the pane count: {pane_count} -> {len(after)}; "
+                f"before={layout_before!r} after={layout_after!r} answered={answered!r}"
+            )
         if remote_pid not in answered.values():
             raise termmeshError(
                 f"no pane runs remote shell {remote_pid} after the restart: {answered!r}"
