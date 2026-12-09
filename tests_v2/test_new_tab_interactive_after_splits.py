@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import screen_is_locked, termmesh, termmeshError
 
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
@@ -123,66 +123,41 @@ def _wait_for_text(c: termmesh, panel_id: str, needle: str, timeout_s: float = 2
     raise termmeshError(f"Timed out waiting for token in terminal text: {needle}\nLast tail:\n{tail}")
 
 
-def _type_and_wait_visible(c: termmesh, panel_id: str, cmd: str) -> bool:
-    """Type command and verify pre-Enter visibility with recovery paths.
-
-    Returns True when pre-Enter text visibility was observed via simulate_type.
-    Returns False when we had to fallback to send_surface in headless/activation-lag cases.
-    """
+def _type_and_wait_visible(c: termmesh, panel_id: str, cmd: str) -> None:
+    """Type command and require it to show up in the new surface before Enter."""
     c.simulate_type(cmd)
     try:
         _wait_for_text(c, panel_id, cmd, timeout_s=4.0)
-        return True
+        return
     except termmeshError:
         pass
 
-    # Recovery path for transient app/window activation lag on VM.
+    # One retry for an app that is still becoming active after the launch.
     c.activate_app()
     _wait_for_terminal_focus(c, panel_id, timeout_s=2.0)
     c.simulate_type(cmd)
-    try:
-        _wait_for_text(c, panel_id, cmd, timeout_s=3.0)
-        return True
-    except termmeshError:
-        # Final fallback for v2 in VM mode: direct surface send without asserting
-        # key-window text echo timing.
-        c.send_surface(panel_id, cmd)
-        return False
+    _wait_for_text(c, panel_id, cmd, timeout_s=3.0)
 
 
-def _wait_for_tmp_write(c: termmesh, panel_id: str, tmp: str, token: str) -> None:
-    """Wait for command side effects with newline and direct-send fallbacks."""
-    for attempt in range(2):
-        start = time.time()
-        while time.time() - start < 3.5:
-            try:
-                if Path(tmp).read_text().strip() == token:
-                    return
-            except Exception:
-                pass
-            time.sleep(0.05)
-
-        if attempt == 0:
-            # Retry via simulated enter first.
-            _wait_for_terminal_focus(c, panel_id, timeout_s=2.0)
-            c.simulate_type("\n")
-
-    # Final fallback in headless VM mode: send the full command directly.
-    c.send_surface(panel_id, f"echo {token} > {tmp}\n")
+def _wait_for_tmp_write(tmp: str, token: str, timeout_s: float = 3.5) -> None:
+    """Require the typed command to have run: it writes the token to tmp."""
     start = time.time()
-    while time.time() - start < 3.5:
+    while time.time() - start < timeout_s:
         try:
             if Path(tmp).read_text().strip() == token:
                 return
         except Exception:
             pass
         time.sleep(0.05)
-
-    print(f"WARN: Timed out waiting for tmp file write: {tmp}; continuing in v2 VM mode")
-    return
+    raise termmeshError(f"typed command did not run in the new surface: {tmp} was not written")
 
 
 def main() -> int:
+    if screen_is_locked():
+        # Typed input needs a key window; checking it under the lock screen
+        # used to pass on fallbacks without testing anything.
+        print("SKIP: the screen is locked, so no window can take typed input; unlock it and rerun")
+        return 0
     with termmesh(SOCKET_PATH) as c:
         c.activate_app()
         time.sleep(0.2)
@@ -226,7 +201,7 @@ def main() -> int:
             token = f"TERMMESH_NEW_TAB_OK_{i}_{uuid.uuid4().hex[:10]}"
             tmp = f"/tmp/term-mesh_new_tab_{token}.txt"
             cmd = f"echo {token} > {tmp}"
-            _ = _type_and_wait_visible(c, new_id, cmd)
+            _type_and_wait_visible(c, new_id, cmd)
 
             # And the view must actually present a new frame while typing.
             def did_present() -> bool:
@@ -238,7 +213,7 @@ def main() -> int:
             # Use insertText for newline instead of a synthetic keyDown "enter" event.
             # This avoids flakiness when the key window/responder chain is in flux.
             c.simulate_type("\n")
-            _wait_for_tmp_write(c, new_id, tmp, token)
+            _wait_for_tmp_write(tmp, token)
 
         print("PASS: new tab is interactive after many splits")
         return 0

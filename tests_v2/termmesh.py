@@ -1867,6 +1867,25 @@ def main() -> None:
         print(json.dumps(c._call(args.method, params), indent=2, sort_keys=True))
 
 
+def screen_is_locked() -> bool:
+    """True while this Mac's login session shows the lock screen.
+
+    A locked session keeps every app inactive, so no window becomes key and
+    typed input never reaches a terminal. A test that types or checks focus
+    cannot verify anything then and should skip instead of passing on a
+    fallback. Same check as scripts/awake-run.sh.
+    """
+    import subprocess
+
+    try:
+        registry = subprocess.run(
+            ["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=10
+        ).stdout
+    except Exception:
+        return False
+    return '"CGSSessionScreenIsLocked"=Yes' in registry
+
+
 def _default_daemon_socket_path() -> str:
     """Return the daemon socket path for watch.* and headless RPCs.
 
