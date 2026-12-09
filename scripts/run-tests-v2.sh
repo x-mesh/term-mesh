@@ -561,12 +561,10 @@ launch_and_wait() {
   if [ "$preserve_state" != "1" ]; then
     reset_e2e_state
   fi
-  # Wait briefly for the previous instance to fully terminate; LaunchServices can flake if we
-  # relaunch too quickly.
-  for _ in {1..50}; do
-    pgrep -x "term-mesh DEV" >/dev/null 2>&1 || break
-    sleep 0.1
-  done
+  # cleanup has already waited for this run's previous app and daemon to exit,
+  # by PID. Do not wait on the process name: every tagged Debug app on the
+  # test Mac is also named "term-mesh DEV", so that wait ran its full 5 s on
+  # each launch whenever another session had one open.
 
   # Force socket mode for deterministic automation runs, independent of prior user settings.
   defaults write com.termmesh.app.debug socketControlMode -string full >/dev/null 2>&1 || true
