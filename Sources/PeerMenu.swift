@@ -3414,6 +3414,9 @@ final class PeerConsoleWindowController: NSWindowController, NSWindowDelegate {
 /// The latest report each pane's offer answers to. A slow alias resolution
 /// for one ssh must not show an offer after that ssh already ended.
 @MainActor private var sshSuggestionGenerations: [UUID: Int] = [:]
+/// Each pane's alias resolution in flight, cancelled when a newer report
+/// for that pane arrives.
+@MainActor private var sshSuggestionResolutions: [UUID: Task<Void, Never>] = [:]
 
 extension PeerClientCoordinator {
     /// Show or clear the relay-pane offer on a local pane after its shell
@@ -3425,11 +3428,13 @@ extension PeerClientCoordinator {
     ///
     /// The typed name is matched first. When it matches nothing and the shell
     /// sent what ssh-config resolved it to, the saved profiles are resolved
-    /// the same way (`ssh -G`, off main) and compared, so an alias finds the
-    /// profile saved under another name for the same account.
+    /// the same way (`ssh -G`, off main, all at once) and compared, so an
+    /// alias finds the profile saved under another name for the same
+    /// account. A newer report cancels that resolution.
     func updateSSHRelaySuggestion(_ login: SSHRelaySuggestion.Login?, workspaceId: UUID, panelId: UUID) {
         let generation = (sshSuggestionGenerations[panelId] ?? 0) + 1
         sshSuggestionGenerations[panelId] = generation
+        sshSuggestionResolutions.removeValue(forKey: panelId)?.cancel()
         guard let workspace = AppDelegate.shared?.tabManagerFor(tabId: workspaceId)?
                 .tabs.first(where: { $0.id == workspaceId }),
               let panel = workspace.panels[panelId] as? TerminalPanel
@@ -3447,12 +3452,26 @@ extension PeerClientCoordinator {
         hideSSHRelaySuggestion(on: hostedView, panelId: panelId)
         guard let resolved = login.resolved, !profiles.isEmpty else { return }
         let targets = profiles.map { (id: $0.id, target: $0.sshTarget, port: $0.sshPort) }
-        Task.detached(priority: .utility) {
-            let resolvedTargets = targets.map {
-                (id: $0.id, resolved: SSHRelaySuggestion.resolve(sshTarget: $0.target, port: $0.port))
+        sshSuggestionResolutions[panelId] = Task.detached(priority: .utility) {
+            // Each `ssh -G` can take up to its two-second limit, so they run
+            // side by side rather than one after another.
+            let resolvedTargets = await withTaskGroup(
+                of: (id: UUID, resolved: SSHRelaySuggestion.Resolved?).self
+            ) { group in
+                for target in targets {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (target.id, nil) }
+                        return (target.id, SSHRelaySuggestion.resolve(sshTarget: target.target, port: target.port))
+                    }
+                }
+                var results: [(id: UUID, resolved: SSHRelaySuggestion.Resolved?)] = []
+                for await result in group { results.append(result) }
+                return results
             }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard sshSuggestionGenerations[panelId] == generation else { return }
+                sshSuggestionResolutions.removeValue(forKey: panelId)
                 let current = PeerHostProfileStore.shared.profiles
                 let pairs = resolvedTargets.compactMap { entry in
                     current.first(where: { $0.id == entry.id }).map { (profile: $0, resolved: entry.resolved) }
@@ -3564,7 +3583,16 @@ extension PeerClientCoordinator {
         let opened = await openRemotePaneFlow(spec: spec, surfaceID: fresh.surfaceID, besidePanel: panelId)
         if opened {
             PeerHostProfileStore.shared.recordConnection(sshTarget: profile.sshTarget, resolvedSocket: socket)
+            return
         }
+        // The host made this shell for a pane that did not open here. End it,
+        // so it does not keep running on the host where nobody sees it.
+        guard let lease = try? await registry.acquire(spec) else {
+            RemoteWorkLog.info("Relay pane did not open; could not reach \(profile.sshTarget) to end its new shell")
+            return
+        }
+        await PeerPaneSession.terminateSurface(hostSockPath: lease.hostSockPath, surfaceID: fresh.surfaceID)
+        registry.release(lease)
     }
 }
 

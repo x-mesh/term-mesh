@@ -606,6 +606,9 @@ extension TerminalController {
             return "OK"
         }
         DispatchQueue.main.async {
+            guard SSHRelaySuggestion.isNewestReport(panelId: scope.panelId, shell: shell, sequence: sequence) else {
+                return
+            }
             PeerClientCoordinator.shared.updateSSHRelaySuggestion(
                 login, workspaceId: scope.workspaceId, panelId: scope.panelId
             )

@@ -140,6 +140,26 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &!
 }
 
+# `ssh -G` with a two-second limit. A `Match exec` or a name lookup in the
+# user's ssh config can hang, and the session report must not wait on it.
+# The output goes through a file: a command `Match exec` started can outlive
+# a killed ssh and would hold a pipe open. No step may fail under `set -e`
+# before the file is removed.
+_termmesh_ssh_config() {
+    local out pid watchdog rc
+    out=$(command mktemp "${TMPDIR:-/tmp}/term-mesh-ssh-config.XXXXXX") || return 0
+    command ssh -G "$@" >"$out" 2>/dev/null &
+    pid=$!
+    { sleep 2; kill "$pid" 2>/dev/null; } >/dev/null 2>&1 &
+    watchdog=$!
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    kill "$watchdog" 2>/dev/null || true
+    (( rc == 0 )) && command cat "$out"
+    command rm -f "$out"
+    return 0
+}
+
 # Tell the app which ssh this pane is running, so a login to a registered
 # host can offer a relay pane instead (`report_ssh_session`); no arguments
 # reports that it finished. Each argument is quoted for the app's tokenizer.
@@ -174,7 +194,7 @@ _termmesh_report_ssh_session() {
                     user) user="$value" ;;
                     port) port="$value" ;;
                 esac
-            done < <(command ssh -G "$@" 2>/dev/null)
+            done < <(_termmesh_ssh_config "$@")
             if [[ -n "$host" && -n "$user" && "$port" == <-> ]]; then
                 resolved=" --host=\"${host//\"/}\" --user=\"${user//\"/}\" --port=${port}"
             fi
@@ -515,8 +535,10 @@ _termmesh_install_ssh_wrapper() {
     # The agent may have been set on this same command line
     # (`eval "$(ssh-agent)"; ssh host`), after the last prompt reported it.
     _termmesh_report_ssh_auth_sock
-    TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@"
-    local ssh_status=$?
+    # `|| ssh_status=$?` keeps a failed ssh from ending this function under
+    # `set -e` before the end report goes out.
+    local ssh_status=0
+    TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@" || ssh_status=$?
     _termmesh_report_ssh_session
     return $ssh_status
     }

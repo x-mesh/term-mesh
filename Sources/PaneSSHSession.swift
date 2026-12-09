@@ -273,9 +273,10 @@ enum SSHRelaySuggestion {
     struct Login: Equatable {
         /// The destination as typed: `user@host` or an ssh-config alias.
         let target: String
-        /// `-l user`, which `user@` in the target overrides.
+        /// `-l user` or `-o User=user`, whichever comes first, as ssh keeps
+        /// the first value. It overrides `user@` in the target.
         let loginUser: String?
-        /// `-p port`.
+        /// `-p port` or `-o Port=port`, whichever comes first.
         let port: Int?
         /// Where ssh-config sends this login (`ssh -G`), as the shell
         /// resolved it with the user's own options. nil when not reported.
@@ -359,14 +360,36 @@ enum SSHRelaySuggestion {
         var port: Int?
         var index = 0
         while index + 1 < invocation.options.count {
+            let value = invocation.options[index + 1]
             switch invocation.options[index] {
-            case "-l": loginUser = invocation.options[index + 1]
-            case "-p": port = Int(invocation.options[index + 1])
+            case "-l": loginUser = loginUser ?? value
+            case "-p": port = port ?? Int(value)
+            case "-o":
+                guard let (key, setting) = configOption(value) else { break }
+                switch key {
+                case "user": loginUser = loginUser ?? setting
+                case "port": port = port ?? Int(setting)
+                default: break
+                }
             default: break
             }
             index += 1
         }
         return Login(target: invocation.target, loginUser: loginUser, port: port)
+    }
+
+    /// An `-o` value split into its lowercased keyword and its setting:
+    /// `User=deploy`, `user deploy` and `Port = 22` all parse.
+    static func configOption(_ value: String) -> (key: String, setting: String)? {
+        guard let separator = value.firstIndex(where: { $0 == "=" || $0 == " " || $0 == "\t" }) else {
+            return nil
+        }
+        let key = value[..<separator].lowercased()
+        var setting = value[value.index(after: separator)...].drop(while: { $0 == " " || $0 == "\t" })
+        if value[separator] != "=", setting.first == "=" {
+            setting = setting.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+        }
+        return key.isEmpty || setting.isEmpty ? nil : (key, String(setting))
     }
 
     /// `user@host` split at the last `@`, as ssh does.
@@ -379,26 +402,24 @@ enum SSHRelaySuggestion {
     /// The saved profile this login reached, or nil when none matches or the
     /// match is ambiguous.
     ///
-    /// A port that both sides state must agree. Then a profile with the exact
-    /// target wins; otherwise the host names must be equal, and a user that
-    /// both sides state must agree: one side leaving a user or port out is
-    /// ssh-config's default, which this cannot see. Two
-    /// candidates that still disagree (root@h and deploy@h for a bare `h`)
-    /// pick nothing rather than the wrong account.
+    /// The host names must be equal, and a user or port that both sides
+    /// state must agree: one side leaving a user or port out is ssh-config's
+    /// default, which this cannot see. Among those, a profile with the exact
+    /// target wins. Two candidates that still disagree (root@h and deploy@h
+    /// for a bare `h`, or one target saved twice with different ports) pick
+    /// nothing rather than the wrong account.
     static func matchingProfile(for login: Login, in profiles: [PeerHostProfile]) -> PeerHostProfile? {
         let typed = split(login.target)
-        let typedUser = typed.user ?? login.loginUser
+        let typedUser = login.loginUser ?? typed.user
         let candidates = profiles.filter { profile in
             if let savedPort = profile.sshPort, let port = login.port, savedPort != port { return false }
-            if profile.sshTarget == login.target { return true }
             let saved = split(profile.sshTarget)
             guard saved.host.caseInsensitiveCompare(typed.host) == .orderedSame else { return false }
             if let savedUser = saved.user, let typedUser, savedUser != typedUser { return false }
             return true
         }
-        if let exact = candidates.first(where: { $0.sshTarget == login.target }) {
-            return exact
-        }
+        let exact = candidates.filter { $0.sshTarget == login.target }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
         if candidates.count == 1 { return candidates[0] }
         guard let typedUser else { return nil }
         let sameUser = candidates.filter { split($0.sshTarget).user == typedUser }
@@ -409,6 +430,16 @@ enum SSHRelaySuggestion {
     /// the shell sends in the background, so an end report can overtake the
     /// start of a login that failed at once.
     private static let lastReports = OSAllocatedUnfairLock<[UUID: PaneSSHSession.ReportedAgent]>(initialState: [:])
+
+    /// Whether this report is still the pane's newest accepted one. The
+    /// banner change is applied on main after the report was accepted, so an
+    /// end report accepted in between must win over a start report applied
+    /// after it.
+    static func isNewestReport(panelId: UUID, shell: String?, sequence: UInt64?) -> Bool {
+        lastReports.withLock { table in
+            table[panelId] == PaneSSHSession.ReportedAgent(path: nil, shell: shell, sequence: sequence)
+        }
+    }
 
     /// False when a newer report from the same shell was already accepted.
     static func acceptReport(panelId: UUID, shell: String?, sequence: UInt64?) -> Bool {
