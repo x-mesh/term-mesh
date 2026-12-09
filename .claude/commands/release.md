@@ -96,8 +96,9 @@ Accepted forms:
    from the echoed command. The leader pane runs an agent CLI, so do not send shell commands to it.
 
    Run the split churn fuzz test at its full length on the same checkout. The regular suite runs
-   it at 40 cycles per workspace with a new seed each time; the release runs 220. A failure
-   prints the seed first: rerun it with `TERMMESH_SPLIT_2PANE_SEED=<seed>` before you classify it.
+   it at 40 cycles per workspace with a new seed each time; the release runs 220. Its first
+   line ends with `(rerun: ...)`, the seed, workspace and cycle settings of that run: set all three
+   to rerun a failure before you classify it. The seed alone reruns only the default 40 cycles.
 
    ```bash
    ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && \
