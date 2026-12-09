@@ -112,6 +112,10 @@ sync_caches() {
       local partial
       partial="$dir.partial.$(hostname -s).$$"
       remote "$host" mkdir -p ".cache/term-mesh/$kind"
+      # A copy cut short leaves its directory behind under a name no later
+      # run reuses. One untouched for a day belongs to no running copy.
+      remote "$host" find ".cache/term-mesh/$kind" -maxdepth 1 -type d \
+        -name '*.partial.*' -mtime +0 -exec rm -rf {} +
       rsync -a "$HOME/$dir/" "$host:$partial/"
       # Another run may finish its copy first; then its cache stands and
       # this copy is dropped. Only a cache without its last file is removed.
