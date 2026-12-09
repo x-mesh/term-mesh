@@ -65,7 +65,11 @@ def update(durations_path: Path, logs: list) -> None:
             seen += 1
     lines = ["# seconds\tfile — measured by scripts/run-tests-v2.sh; refresh with e2e-shard.py update"]
     lines += [f"{durations[f]:.0f}\t{f}" for f in sorted(durations)]
-    durations_path.write_text("\n".join(lines) + "\n")
+    # Write beside it and rename, so an update cut short leaves the old file
+    # whole instead of a partial one that every Mac would split by.
+    tmp = durations_path.with_name(durations_path.name + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    tmp.replace(durations_path)
     print(f"updated {seen} measurements; {len(durations)} files in {durations_path}")
 
 
