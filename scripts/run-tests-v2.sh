@@ -345,12 +345,26 @@ trap 'cleanup_remote_relay_fixture' EXIT
 stage_remote_relay_fixture
 preflight_remote_project_fixture
 
+# TERMMESH_E2E_PREBUILT=1: scripts/e2e-remote.sh --prebuilt built the app, CLI
+# and daemon on the development Mac and placed them where the build below would
+# have. They must come from this exact checkout, or the run would test other
+# code under this commit's name.
+PREBUILT="${TERMMESH_E2E_PREBUILT:-0}"
+if [ "$PREBUILT" = "1" ]; then
+  prebuilt_sha=$(cat "$DERIVED_DATA_PATH/prebuilt-sha" 2>/dev/null || true)
+  if [ "$prebuilt_sha" != "$(git rev-parse HEAD)" ]; then
+    echo "ERROR: prebuilt artifacts are for '${prebuilt_sha:-none}', not $(git rev-parse HEAD)" >&2
+    exit 1
+  fi
+  echo "== prebuilt ${prebuilt_sha:0:9} =="
+else
 echo "== build =="
 ./scripts/generate-build-info.sh
 command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found" >&2; exit 1; }
 # term-meshd links the prebuilt libghostty-vt; cargo stops without it.
 ./scripts/fetch-libghostty-vt.sh >/dev/null
 (cd daemon && cargo build --release)
+fi
 if [ ! -x "$PYTHON" ] \
   || ! grep -q '^home = /usr/bin$' "$PYTHON_VENV/pyvenv.cfg" 2>/dev/null; then
   rm -rf "$PYTHON_VENV"
@@ -360,6 +374,7 @@ fi
 # Work around stale explicit-module cache artifacts (notably Sentry headers) that can
 # intermittently break incremental VM builds with "file ... has been modified since the
 # module file ... was built".
+if [ "$PREBUILT" != "1" ]; then
 rm -rf "$DERIVED_DATA_PATH/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules" || true
 xcodebuild \
   -project GhosttyTabs.xcodeproj \
@@ -375,6 +390,7 @@ xcodebuild \
   -destination "platform=macOS" \
   -derivedDataPath "$DERIVED_DATA_PATH" \
   build >/dev/null
+fi
 
 if [ ! -d "$APP" ]; then
   echo "ERROR: term-mesh DEV.app not found at expected path: $APP" >&2
