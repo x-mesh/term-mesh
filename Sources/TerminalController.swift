@@ -686,6 +686,9 @@ class TerminalController {
         case "report_pwd":
             return reportPwd(args)
 
+        case "report_ssh_auth_sock":
+            return reportSSHAuthSock(args)
+
         case "shell_integration_status":
             return shellIntegrationStatus(args)
 

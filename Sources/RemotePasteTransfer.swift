@@ -19,6 +19,36 @@ enum RemotePasteTransfer {
         let sshTarget: String
         let port: Int?
         let identityFile: String?
+        /// Extra ssh options placed before the target. Empty for a peer
+        /// pane; a login typed into a local pane carries its own
+        /// (`PaneSSHSession`).
+        var options: [String] = []
+        /// The agent socket of the user's own ssh: read from the ssh process
+        /// when macOS allows it, else reported by the pane's shell
+        /// integration (`PaneSSHSession`). Nil uses the app's own
+        /// `SSH_AUTH_SOCK` or an `IdentityAgent` from the user's ssh config.
+        var authSocket: String? = nil
+        /// Whether file operations switch to the account a system
+        /// term-meshd service names. True for a peer pane, which that
+        /// service hosts; a plain ssh login owns its files as the login
+        /// account.
+        var usesServiceAccount: Bool = true
+    }
+
+    /// `script` as the remote command for `destination`.
+    static func remoteCommand(_ script: String, for destination: Destination) -> String {
+        destination.usesServiceAccount
+            ? serviceAccountCommand(script)
+            : "exec /bin/sh -c \(shellQuote(script))"
+    }
+
+    /// The environment for an ssh child dialing `destination`, or nil to
+    /// inherit the app's.
+    static func environment(for destination: Destination) -> [String: String]? {
+        guard let socket = destination.authSocket, !socket.isEmpty else { return nil }
+        var environment = ProcessInfo.processInfo.environment
+        environment["SSH_AUTH_SOCK"] = socket
+        return environment
     }
 
     /// Resolve a scratch directory that both the SSH login and the peer pane
@@ -28,10 +58,9 @@ enum RemotePasteTransfer {
     /// shared across both processes when the installer keeps their identities
     /// aligned. `serviceAccountCommand` also switches a root SSH login
     /// to an explicitly selected system-service account before touching it.
-    static let remoteDirectoryCommand =
-        serviceAccountCommand(
-            #"umask 077; d="${XDG_CACHE_HOME:-$HOME/.cache}/term-mesh/paste"; mkdir -p "$d" && chmod 700 "$d" && printf %s "$d""#
-        )
+    static let remoteDirectoryScript =
+        #"umask 077; d="${XDG_CACHE_HOME:-$HOME/.cache}/term-mesh/paste"; mkdir -p "$d" && chmod 700 "$d" && printf %s "$d""#
+    static let remoteDirectoryCommand = serviceAccountCommand(remoteDirectoryScript)
 
     /// The peer to send a paste to, or nil when the pane is local.
     ///
@@ -54,13 +83,18 @@ enum RemotePasteTransfer {
             if window.windowController is PeerRelayWindowController { return nil }
         }
 
-        guard let tunnel = terminalPanel(for: context)?.peerPaneSession?.lease.tunnel,
-              !tunnel.sshTarget.isEmpty else { return nil }
-        return Destination(
-            sshTarget: tunnel.sshTarget,
-            port: tunnel.port,
-            identityFile: tunnel.identityFile
-        )
+        let panel = terminalPanel(for: context)
+        if let session = panel?.peerPaneSession {
+            guard let tunnel = session.lease.tunnel, !tunnel.sshTarget.isEmpty else { return nil }
+            return Destination(
+                sshTarget: tunnel.sshTarget,
+                port: tunnel.port,
+                identityFile: tunnel.identityFile
+            )
+        }
+        // A local pane whose foreground is an ssh login the user typed:
+        // the paste follows that login to its host.
+        return PaneSSHSession.destination(for: panel?.surface ?? context.terminalSurface)
     }
 
     @MainActor
@@ -117,17 +151,22 @@ enum RemotePasteTransfer {
         }
         guard let directoryArguments = sshArguments(
             to: destination,
-            command: remoteDirectoryCommand
+            command: remoteCommand(remoteDirectoryScript, for: destination)
         ) else { return nil }
         let name = uniqueName(for: localPath)
         let label = (localPath as NSString).lastPathComponent
         let started = Date()
         RemoteWorkLog.debugOffMain("Sending \(label) (\(describeSize(of: localPath))) → \(sshTarget)")
 
-        guard let remoteDirectory = capture("/usr/bin/ssh", directoryArguments),
+        guard let remoteDirectory = capture(
+            "/usr/bin/ssh", directoryArguments, environment: environment(for: destination)
+        ),
               validRemoteDirectory(remoteDirectory) else {
             log("mkdir failed on \(sshTarget)")
-            RemoteWorkLog.infoOffMain("Paste failed: could not create a shared cache on \(sshTarget)")
+            RemoteWorkLog.infoOffMain(destination.usesServiceAccount
+                ? "Paste failed: could not create a shared cache on \(sshTarget)"
+                : "Paste failed: could not reach \(sshTarget) without a prompt. "
+                    + "Load the key into ssh-agent or enable ControlMaster for this host.")
             return nil
         }
         let remotePath = "\(remoteDirectory)/\(name)"
@@ -192,23 +231,47 @@ enum RemotePasteTransfer {
         value.hasPrefix("/") && !value.contains("\n") && !value.contains("\0")
     }
 
+    /// Reads exactly `bytes` from stdin and places them at `remotePath`.
+    ///
+    /// The bytes land in a `mktemp` file beside the final path and are moved
+    /// there only once all of them arrived, so a dropped connection or a
+    /// failed write never leaves a truncated file under the name that gets
+    /// pasted. Any other exit, a signal included, removes the temp file.
+    static func receiveScript(remotePath: String, bytes: Int64) -> String {
+        """
+        umask 077
+        p=\(shellQuote(remotePath)); want=\(bytes)
+        t=$(mktemp "$p.XXXXXX") || exit 1
+        trap 'rm -f -- "$t"' 0
+        trap 'exit 1' 1 2 13 15
+        cat > "$t" || exit 1
+        got=$(wc -c < "$t" | tr -d ' ')
+        [ "$got" -eq "$want" ] || exit 1
+        mv -f -- "$t" "$p" || exit 1
+        trap - 0
+        """
+    }
+
     /// Stream over ssh instead of handing a quoted remote path to scp. Modern
     /// scp switches between legacy shell parsing and SFTP across OS versions;
-    /// stdin + `cat > quoted-path` has one meaning on all supported peers.
+    /// stdin + a shell script has one meaning on all supported peers.
     private static func sendFile(
         _ localPath: String,
         to remotePath: String,
         using destination: Destination
     ) -> Bool {
-        guard let input = FileHandle(forReadingAtPath: localPath) else { return false }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: localPath),
+              let bytes = (attributes[.size] as? NSNumber)?.int64Value,
+              let input = FileHandle(forReadingAtPath: localPath) else { return false }
         defer { try? input.close() }
         guard let arguments = sshArguments(
             to: destination,
-            command: serviceAccountCommand("umask 077; cat > \(shellQuote(remotePath))")
+            command: remoteCommand(receiveScript(remotePath: remotePath, bytes: bytes), for: destination)
         ) else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         process.arguments = arguments
+        if let environment = environment(for: destination) { process.environment = environment }
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -226,7 +289,7 @@ enum RemotePasteTransfer {
     static func sshArguments(to destination: Destination, command: String) -> [String]? {
         guard settingsProblem(in: destination) == nil else { return nil }
 
-        var arguments: [String] = []
+        var arguments = destination.options
         if let port = destination.port {
             arguments += ["-p", String(port)]
         }
@@ -262,11 +325,16 @@ enum RemotePasteTransfer {
         return nil
     }
 
-    private static func capture(_ executable: String, _ arguments: [String]) -> String? {
+    private static func capture(
+        _ executable: String,
+        _ arguments: [String],
+        environment: [String: String]? = nil
+    ) -> String? {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let environment { process.environment = environment }
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do {

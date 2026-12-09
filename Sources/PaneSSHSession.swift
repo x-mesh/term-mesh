@@ -1,0 +1,254 @@
+import Darwin
+import Foundation
+import os
+
+/// The SSH login a local pane is running in its foreground, so a file pasted
+/// or dropped into it can follow to that host.
+///
+/// A pane opened on this Mac stays a local pane after the user types
+/// `ssh host` in it: the app has no tunnel of its own to that host, and the
+/// remote shell's OSC 7 is refused as untrusted. The pane's foreground process
+/// is the one piece of ground truth left, and its argv says where it went.
+///
+/// The copy runs as a second, separate `/usr/bin/ssh` built from that argv,
+/// never through the user's terminal stream. It reads the same ssh config, so
+/// a running ControlMaster is reused (with `ControlMaster=no` the client
+/// attaches to an existing master and never becomes one, so a password or 2FA
+/// login is not asked for again). Without a master, `BatchMode=yes` connects
+/// only when keys or the agent can authenticate, and fails instead of
+/// prompting where nobody can answer.
+///
+/// The agent is the pane's: macOS hides the environment of platform binaries
+/// such as `/usr/bin/ssh` from other processes, so the pane's shell
+/// integration reports its `SSH_AUTH_SOCK` (`report_ssh_auth_sock`). A
+/// non-platform ssh (Homebrew OpenSSH) exposes its own, which wins. With
+/// neither, the copy uses the app's own `SSH_AUTH_SOCK` or an `IdentityAgent`
+/// from the ssh config.
+///
+/// A second hop typed inside the remote shell is out of reach: this Mac only
+/// sees the first ssh process.
+enum PaneSSHSession {
+    /// Options with a value, per ssh(1). `-o` and friends take the next
+    /// argument or the rest of the same one (`-p22`).
+    private static let optionsWithValue: Set<Character> = Set("BbcDEeFIiJLlmOoPpQRSWw")
+    /// Connection options worth keeping: they decide which host, account,
+    /// key, config and jump route the user's login used.
+    private static let keptOptionsWithValue: Set<Character> = Set("BbcFIiJlmoPpS")
+    private static let keptFlags: Set<Character> = Set("46CKk")
+    /// Paths ssh resolves against its own working directory.
+    private static let pathOptions: Set<Character> = Set("FIiS")
+    /// Invocations that are not a login session: a stdio proxy, a control
+    /// command, a config or version query, a forwarding-only connection, or
+    /// one that went to the background.
+    private static let notASession: Set<Character> = Set("NWOGVQf")
+
+    /// Set first because ssh keeps the first value it gets for an option, so
+    /// these win over the user's own `-o` and config. They make the copy a
+    /// quiet, non-interactive side channel: no prompt, no new master, no
+    /// forwards that would collide with the login's, no TTY and no
+    /// RemoteCommand that would replace the transfer command.
+    static let sideChannelOptions: [String] = [
+        "-o", "BatchMode=yes",
+        "-o", "ControlMaster=no",
+        "-o", "ConnectTimeout=15",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=4",
+        "-o", "ClearAllForwardings=yes",
+        "-o", "RequestTTY=no",
+        "-o", "RemoteCommand=none",
+        "-o", "PermitLocalCommand=no",
+        "-o", "ForwardX11=no",
+        "-o", "ForwardAgent=no",
+    ]
+
+    struct Invocation: Equatable {
+        let target: String
+        /// The user's connection options, relative paths made absolute.
+        let options: [String]
+    }
+
+    /// The host and connection options of an ssh argv, or nil when it is not
+    /// an interactive login this Mac can reach again. `arguments[0]` is the
+    /// program name.
+    static func parse(arguments: [String], workingDirectory: String?) -> Invocation? {
+        var options: [String] = []
+        var index = 1
+        while index < arguments.count {
+            let argument = arguments[index]
+            if argument == "--" {
+                index += 1
+                break
+            }
+            guard argument.hasPrefix("-"), argument.count > 1 else { break }
+            let letters = Array(argument.dropFirst())
+            var position = 0
+            while position < letters.count {
+                let letter = letters[position]
+                if notASession.contains(letter) { return nil }
+                guard optionsWithValue.contains(letter) else {
+                    if keptFlags.contains(letter) { options.append("-\(letter)") }
+                    position += 1
+                    continue
+                }
+                var value: String
+                if position + 1 < letters.count {
+                    value = String(letters[(position + 1)...])
+                } else {
+                    index += 1
+                    guard index < arguments.count else { return nil }
+                    value = arguments[index]
+                }
+                if keptOptionsWithValue.contains(letter) {
+                    if pathOptions.contains(letter) {
+                        value = absolutePath(value, in: workingDirectory)
+                    }
+                    options += ["-\(letter)", value]
+                }
+                break
+            }
+            index += 1
+        }
+        guard index < arguments.count else { return nil }
+        let target = arguments[index]
+        guard RemotePasteTransfer.validTarget(target) else { return nil }
+        return Invocation(target: target, options: options)
+    }
+
+    private static func absolutePath(_ value: String, in directory: String?) -> String {
+        guard !value.hasPrefix("/"), !value.hasPrefix("~"), value != "none",
+              let directory, directory.hasPrefix("/") else { return value }
+        return directory.hasSuffix("/") ? directory + value : directory + "/" + value
+    }
+
+    /// Where a file for this pane should go, from the pane's foreground
+    /// process group, or nil when that is not an ssh login.
+    ///
+    /// The agent socket comes from the ssh process when macOS shows its
+    /// environment, else from `reportedAgentSocket`, the value the pane's
+    /// shell integration last reported. Neither means the app's own agent.
+    static func destination(
+        foregroundProcessGroup: UInt64,
+        reportedAgentSocket: String? = nil
+    ) -> RemotePasteTransfer.Destination? {
+        guard let pid = PeerAttachRedraw.signalTarget(foregroundProcessGroup: foregroundProcessGroup),
+              let executable = CodexLeaderThreadLocator.executablePath(pid: pid),
+              (executable as NSString).lastPathComponent == "ssh",
+              let image = CodexLeaderThreadLocator.processImage(pid: pid),
+              let invocation = parse(arguments: image.arguments, workingDirectory: workingDirectory(pid: pid))
+        else { return nil }
+        return RemotePasteTransfer.Destination(
+            sshTarget: invocation.target,
+            port: nil,
+            identityFile: nil,
+            options: sideChannelOptions + invocation.options,
+            authSocket: agentSocket(processEnvironment: image.environment, reported: reportedAgentSocket),
+            usesServiceAccount: false
+        )
+    }
+
+    /// The agent socket for the side channel: the ssh process's own when it
+    /// is readable, else the shell's report. An empty value in the process
+    /// environment means the user unset the agent for that ssh on purpose.
+    static func agentSocket(processEnvironment: [String: String], reported: String?) -> String? {
+        if let own = processEnvironment["SSH_AUTH_SOCK"] { return own.isEmpty ? nil : own }
+        return reported
+    }
+
+    /// The destination for a pane's live surface, or nil.
+    @MainActor
+    static func destination(for surface: TerminalSurface?) -> RemotePasteTransfer.Destination? {
+        guard let surface, let runtime = surface.surface else { return nil }
+        return destination(
+            foregroundProcessGroup: ghostty_surface_foreground_pid(runtime),
+            reportedAgentSocket: reportedAgentSocket(panelId: surface.id)
+        )
+    }
+
+    // MARK: - Agent sockets reported by shell integration
+
+    /// The last `SSH_AUTH_SOCK` each pane's shell reported. macOS hides the
+    /// environment of `/usr/bin/ssh`, so for an agent started or exported in
+    /// the pane's shell this report is the only way the app learns it. Written
+    /// from socket threads and read on the main actor, so it is locked rather
+    /// than main-actor state: recording a report never waits for the UI.
+    private static let reportedAgents = OSAllocatedUnfairLock<[UUID: ReportedAgent]>(initialState: [:])
+
+    /// One pane's last accepted report. A cleared agent stays as an entry
+    /// with no path, so a stale report that arrives later cannot bring the
+    /// old socket back.
+    struct ReportedAgent: Equatable {
+        var path: String?
+        /// Which shell sent it (its pid) and that shell's report counter.
+        /// Shell integration sends reports in the background, so two of
+        /// them can arrive out of order; the counter says which is newer.
+        var shell: String?
+        var sequence: UInt64?
+    }
+
+    enum RecordOutcome: Equatable {
+        case recorded
+        /// Older than the report already accepted from the same shell.
+        case stale
+        case invalidPath
+    }
+
+    /// A bound on the table, so a shell that reports for made-up panel ids
+    /// cannot grow it without limit. Far above any real pane count.
+    static let reportedAgentLimit = 512
+
+    /// Record `path` as the agent socket of `panelId`'s shell; nil or empty
+    /// clears it.
+    ///
+    /// A report carrying the same `shell` as the accepted one must also carry
+    /// a higher `sequence`, or it is stale and ignored. A different shell (a
+    /// new shell in the pane, or one nested in it) is accepted as is: its
+    /// counter starts over and cannot be compared with the old one's.
+    @discardableResult
+    static func recordAgentSocket(
+        _ path: String?,
+        panelId: UUID,
+        shell: String? = nil,
+        sequence: UInt64? = nil
+    ) -> RecordOutcome {
+        let value = (path?.isEmpty ?? true) ? nil : path
+        if let value, !validAgentSocketPath(value) { return .invalidPath }
+        let report = ReportedAgent(path: value, shell: shell, sequence: sequence)
+        return reportedAgents.withLock { table in
+            if let current = table[panelId], isStale(report, comparedWith: current) { return .stale }
+            if table[panelId] == nil, table.count >= reportedAgentLimit {
+                table.removeAll()
+            }
+            table[panelId] = report
+            return .recorded
+        }
+    }
+
+    static func isStale(_ report: ReportedAgent, comparedWith current: ReportedAgent) -> Bool {
+        guard let shell = report.shell, shell == current.shell,
+              let sequence = report.sequence, let currentSequence = current.sequence
+        else { return false }
+        return sequence <= currentSequence
+    }
+
+    static func reportedAgentSocket(panelId: UUID) -> String? {
+        reportedAgents.withLock { $0[panelId]?.path }
+    }
+
+    /// An absolute path without control characters, within the Unix socket
+    /// path limit's neighbourhood. The socket itself is checked by ssh.
+    static func validAgentSocketPath(_ path: String) -> Bool {
+        path.hasPrefix("/")
+            && path.utf8.count <= 1024
+            && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+
+    private static func workingDirectory(pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        return path.isEmpty ? nil : path
+    }
+}

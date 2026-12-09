@@ -2,14 +2,20 @@
 # Injected automatically — do not source manually
 
 _termmesh_send() {
+    # All callers but one are fire-and-forget telemetry (report_pwd,
+    # report_git_branch, etc.) where the app response (including "Tab not
+    # found") is irrelevant to the shell, so this never reports a failure.
+    _termmesh_send_checked "$1" || true
+}
+
+# Send one command; fails when it could not be handed to the app's socket.
+# The app's reply is not read: success means delivered, not accepted.
+_termmesh_send_checked() {
     local payload="$1"
-    # All transports suppress responses and errors — these are fire-and-forget
-    # telemetry commands (report_pwd, report_git_branch, etc.) where the app
-    # response (including "Tab not found") is irrelevant to the shell.
     if command -v ncat >/dev/null 2>&1; then
-        print -r -- "$payload" | ncat -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" --send-only 2>/dev/null || true
+        print -r -- "$payload" | ncat -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" --send-only 2>/dev/null
     elif command -v socat >/dev/null 2>&1; then
-        print -r -- "$payload" | socat - "UNIX-CONNECT:${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" >/dev/null 2>&1 || true
+        print -r -- "$payload" | socat - "UNIX-CONNECT:${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" >/dev/null 2>&1
     elif command -v nc >/dev/null 2>&1; then
         # Some nc builds don't support unix sockets, but keep as a last-ditch fallback.
         #
@@ -22,8 +28,10 @@ _termmesh_send() {
         if print -r -- "$payload" | nc -N -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" >/dev/null 2>&1; then
             :
         else
-            print -r -- "$payload" | nc -w 1 -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" >/dev/null 2>&1 || true
+            print -r -- "$payload" | nc -w 1 -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" >/dev/null 2>&1
         fi
+    else
+        return 1
     fi
 }
 
@@ -132,6 +140,44 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &!
 }
 
+# Tell the app which ssh-agent this shell uses. A file pasted into an ssh
+# login typed in this pane is copied over a second ssh the app starts, and
+# macOS hides /usr/bin/ssh's environment from the app, so this report is how
+# that copy reaches an agent started or exported in this shell. An empty
+# value clears the app's copy.
+#
+# The report runs in the background, so only it knows whether it got
+# through. A delivered report writes the value to a per-pane file; the shell
+# sends again whenever that file disagrees with SSH_AUTH_SOCK, is missing, or
+# is older than the app's socket (an app restarted since), so a failed report
+# is retried at the next prompt. The file is per pane, not per shell: a
+# nested shell that reported its own agent leaves a value the outer shell
+# sees as different, and the outer shell reports its own again on return.
+# Each report carries this shell's pid and a counter, so the app can drop
+# one that arrives after a newer report from the same shell.
+typeset -g _TERMMESH_SSH_AUTH_SEQ=0
+_termmesh_report_ssh_auth_sock() {
+    local app_sock="${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}"
+    local panel="${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}"
+    [[ -S "$app_sock" ]] || return 0
+    [[ -n "${TERMMESH_TAB_ID:-$CMUX_TAB_ID}" ]] || return 0
+    [[ -n "$panel" ]] || return 0
+    local sock="${SSH_AUTH_SOCK-}"
+    local ack="${XDG_CACHE_HOME:-$HOME/.cache}/term-mesh/ssh-auth-sock/${panel//\//_}"
+    local confirmed=""
+    if [[ -r "$ack" && ! "$app_sock" -nt "$ack" ]] && IFS= read -r confirmed < "$ack"; then
+        [[ "$confirmed" == "v:$sock" ]] && return 0
+    fi
+    _TERMMESH_SSH_AUTH_SEQ=$(( _TERMMESH_SSH_AUTH_SEQ + 1 ))
+    local seq=$_TERMMESH_SSH_AUTH_SEQ
+    {
+        local qsock="${sock//\"/\\\"}"
+        if _termmesh_send_checked "report_ssh_auth_sock \"${qsock}\" --shell=$$ --seq=${seq} --tab=${TERMMESH_TAB_ID:-$CMUX_TAB_ID} --panel=${panel}"; then
+            mkdir -p "${ack:h}" && print -r -- "v:$sock" >| "$ack"
+        fi
+    } >/dev/null 2>&1 &!
+}
+
 _termmesh_preexec() {
     if [[ -z "$_TERMMESH_TTY_NAME" ]]; then
         local t
@@ -177,6 +223,7 @@ _termmesh_precmd() {
     fi
 
     _termmesh_report_tty_once
+    _termmesh_report_ssh_auth_sock
 
     local now=$EPOCHSECONDS
     local pwd="$PWD"
@@ -418,6 +465,9 @@ _termmesh_install_ssh_wrapper() {
         fi
     fi
 
+    # The agent may have been set on this same command line
+    # (`eval "$(ssh-agent)"; ssh host`), after the last prompt reported it.
+    _termmesh_report_ssh_auth_sock
     TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@"
     }
 }

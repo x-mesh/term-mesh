@@ -369,6 +369,238 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertTrue(arguments.contains("jw-server"))
         XCTAssertEqual(arguments.last, RemotePasteTransfer.serviceAccountCommand("true"))
     }
+
+    // MARK: - ssh typed into a local pane
+
+    func test_sshLogin_keepsConnectionOptionsAndDropsTheRest() throws {
+        let invocation = try XCTUnwrap(PaneSSHSession.parse(
+            arguments: [
+                "ssh", "-A", "-t", "-p", "2222", "-i", "keys/id", "-L", "8080:localhost:80",
+                "-oControlPath=~/.ssh/cm-%C", "-J", "bastion", "-4v", "root@jw-server", "tmux", "attach",
+            ],
+            workingDirectory: "/Users/me"
+        ))
+
+        XCTAssertEqual(invocation.target, "root@jw-server")
+        XCTAssertEqual(invocation.options, [
+            "-p", "2222", "-i", "/Users/me/keys/id", "-o", "ControlPath=~/.ssh/cm-%C", "-J", "bastion", "-4",
+        ])
+    }
+
+    func test_sshLogin_attachedValuesAndDoubleDash() throws {
+        let invocation = try XCTUnwrap(PaneSSHSession.parse(
+            arguments: ["ssh", "-p22", "-lroot", "--", "jw-server"],
+            workingDirectory: nil
+        ))
+
+        XCTAssertEqual(invocation.target, "jw-server")
+        XCTAssertEqual(invocation.options, ["-p", "22", "-l", "root"])
+    }
+
+    func test_sshLogin_rejectsInvocationsThatAreNotASession() {
+        for arguments in [
+            ["ssh", "-N", "-L", "1:h:2", "host"],
+            ["ssh", "-W", "h:22", "bastion"],
+            ["ssh", "-O", "exit", "host"],
+            ["ssh", "-G", "host"],
+            ["ssh", "-fN", "host"],
+            ["ssh", "-p"],
+            ["ssh", "-v"],
+            ["ssh", "ssh://host:22"],
+        ] {
+            XCTAssertNil(PaneSSHSession.parse(arguments: arguments, workingDirectory: nil), "\(arguments)")
+        }
+    }
+
+    func test_agentSocket_prefersTheSSHProcessAndFallsBackToTheShellReport() {
+        XCTAssertEqual(
+            PaneSSHSession.agentSocket(processEnvironment: ["SSH_AUTH_SOCK": "/own"], reported: "/shell"),
+            "/own"
+        )
+        // /usr/bin/ssh's environment reads as empty: the shell's report is used.
+        XCTAssertEqual(PaneSSHSession.agentSocket(processEnvironment: [:], reported: "/shell"), "/shell")
+        XCTAssertNil(PaneSSHSession.agentSocket(processEnvironment: [:], reported: nil))
+        // An ssh started with the agent unset keeps it unset.
+        XCTAssertNil(PaneSSHSession.agentSocket(processEnvironment: ["SSH_AUTH_SOCK": ""], reported: "/shell"))
+    }
+
+    func test_reportedAgentSocket_recordsClearsAndRefusesNonPaths() {
+        let panel = UUID()
+        defer { PaneSSHSession.recordAgentSocket(nil, panelId: panel) }
+
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/tmp/ssh-x/agent.1", panelId: panel), .recorded)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
+
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("relative/agent", panelId: panel), .invalidPath)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/tmp/a\nb", panelId: panel), .invalidPath)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
+
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("", panelId: panel), .recorded)
+        XCTAssertNil(PaneSSHSession.reportedAgentSocket(panelId: panel))
+    }
+
+    // L4: shell integration reports in the background, so they can arrive
+    // out of order.
+    func test_reportedAgentSocket_ignoresAnOlderReportFromTheSameShell() {
+        let panel = UUID()
+        defer { PaneSSHSession.recordAgentSocket(nil, panelId: panel) }
+
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/new", panelId: panel, shell: "100", sequence: 2), .recorded)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/old", panelId: panel, shell: "100", sequence: 1), .stale)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/old", panelId: panel, shell: "100", sequence: 2), .stale)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/new")
+
+        // A clear is ordered too: a late report cannot bring the socket back.
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("", panelId: panel, shell: "100", sequence: 3), .recorded)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/new", panelId: panel, shell: "100", sequence: 2), .stale)
+        XCTAssertNil(PaneSSHSession.reportedAgentSocket(panelId: panel))
+
+        // Another shell in the pane counts from its own start.
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/other", panelId: panel, shell: "200", sequence: 1), .recorded)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/other")
+    }
+
+    // L3: a report that did not get through is sent again at the next
+    // prompt, and one that did is not repeated until the value changes.
+    func test_shellIntegration_resendsUntilAReportIsDeliveredThenOnlyOnChange() throws {
+        let integrations = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/shell-integration")
+        // Short: a Unix socket path is limited to 104 bytes.
+        let dir = URL(fileURLWithPath: "/tmp/tm-l3-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // The integration only reports when the app socket exists.
+        XCTAssertEqual(try runShell("/bin/zsh", ["-fc", "zmodload zsh/net/socket; zsocket -l \(dir.path)/app.sock"]).status, 0)
+
+        let driver = """
+        . "$1"
+        D="$2"
+        export TERMMESH_SOCKET_PATH="$D/app.sock" TERMMESH_TAB_ID=T TERMMESH_PANEL_ID=P XDG_CACHE_HOME="$D/cache"
+        : > "$D/log"
+        _termmesh_send_checked() { printf '%s\\n' "$1" >> "$D/log"; [ ! -e "$D/fail" ]; }
+        report() { _termmesh_report_ssh_auth_sock; sleep 0.3; }
+        count() { grep -c report_ssh_auth_sock "$D/log"; }
+        export SSH_AUTH_SOCK=/tmp/agent.a
+        touch "$D/fail"; report; report; echo "failed=$(count)"
+        rm -f "$D/fail"; report; report; echo "delivered=$(count)"
+        export SSH_AUTH_SOCK=/tmp/agent.b; report; report; echo "changed=$(count)"
+        grep report_ssh_auth_sock "$D/log" | sed 's/.*--seq=\\([0-9]*\\).*/seq=\\1/'
+        """
+        for (shell, file) in [("/bin/zsh", "term-mesh-zsh-integration.zsh"), ("/bin/bash", "term-mesh-bash-integration.bash")] {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("cache"))
+            let flags = shell == "/bin/zsh" ? ["-f"] : ["--norc", "--noprofile"]
+            let result = try runShell(shell, flags + ["-c", driver, "driver", integrations.appendingPathComponent(file).path, dir.path])
+            XCTAssertEqual(result.output.split(separator: "\n").map(String.init), [
+                "failed=2", "delivered=3", "changed=4", "seq=1", "seq=2", "seq=3", "seq=4",
+            ], "\(shell): \(result.output)")
+        }
+    }
+
+    private func runShell(_ shell: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    // L2: a paste lands under its final name only when every byte arrived.
+    func test_receiveScript_placesTheFileOnlyWhenEveryByteArrived() throws {
+        let path = target.appendingPathComponent("shot.png").path
+
+        XCTAssertEqual(try receive(Data("abcdefghij".utf8), at: path, expecting: 10), 0)
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "abcdefghij")
+        XCTAssertEqual(try targetNames(), ["shot.png"])
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func test_receiveScript_leavesNothingWhenTheStreamIsShort() throws {
+        let path = target.appendingPathComponent("shot.png").path
+
+        XCTAssertNotEqual(try receive(Data("abc".utf8), at: path, expecting: 10), 0)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    func test_receiveScript_leavesNothingWhenTheDirectoryIsGone() throws {
+        let path = target.appendingPathComponent("missing/shot.png").path
+
+        XCTAssertNotEqual(try receive(Data("abc".utf8), at: path, expecting: 3), 0)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    // The script reaches the host wrapped once more, for a peer pane (service
+    // account switch) and for an ssh login typed in a pane alike; its quotes
+    // must survive both.
+    func test_receiveScript_survivesBothRemoteCommandWrappers() throws {
+        for usesServiceAccount in [true, false] {
+            let path = target.appendingPathComponent("wrapped-\(usesServiceAccount).png").path
+            let destination = RemotePasteTransfer.Destination(
+                sshTarget: "host", port: nil, identityFile: nil, usesServiceAccount: usesServiceAccount
+            )
+            let command = RemotePasteTransfer.remoteCommand(
+                RemotePasteTransfer.receiveScript(remotePath: path, bytes: 4), for: destination
+            )
+            XCTAssertEqual(try receive(Data("abcd".utf8), at: path, expecting: 4, command: command), 0)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "abcd")
+        }
+        XCTAssertEqual(try targetNames(), ["wrapped-false.png", "wrapped-true.png"])
+    }
+
+    private func receive(
+        _ data: Data,
+        at path: String,
+        expecting bytes: Int64,
+        command: String? = nil
+    ) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command ?? RemotePasteTransfer.receiveScript(remotePath: path, bytes: bytes)]
+        let input = Pipe()
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        input.fileHandleForWriting.write(data)
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    func test_sshLoginDestination_putsSideChannelOptionsFirstAndRunsAsTheLoginAccount() throws {
+        let destination = RemotePasteTransfer.Destination(
+            sshTarget: "root@jw-server",
+            port: nil,
+            identityFile: nil,
+            options: PaneSSHSession.sideChannelOptions + ["-o", "BatchMode=no", "-p", "2222"],
+            authSocket: "/tmp/agent.sock",
+            usesServiceAccount: false
+        )
+
+        let process = try XCTUnwrap(PaneFileTransfer.process("true", on: .ssh(destination)))
+        let arguments = try XCTUnwrap(process.arguments)
+
+        // ssh keeps the first value of an option, so the side channel's
+        // BatchMode must precede the user's.
+        let batch = try XCTUnwrap(arguments.firstIndex(of: "BatchMode=yes"))
+        XCTAssertLessThan(batch, try XCTUnwrap(arguments.firstIndex(of: "BatchMode=no")))
+        XCTAssertTrue(arguments.contains("ControlMaster=no"))
+        XCTAssertEqual(Array(arguments.suffix(3)), [
+            "--", "root@jw-server", "exec /bin/sh -c " + RemotePasteTransfer.shellQuote("true"),
+        ])
+        XCTAssertEqual(process.environment?["SSH_AUTH_SOCK"], "/tmp/agent.sock")
+    }
+
+    func test_sshLoginDestination_nothingWhenTheForegroundIsNotSSH() {
+        XCTAssertNil(PaneSSHSession.destination(foregroundProcessGroup: 0))
+        XCTAssertNil(PaneSSHSession.destination(foregroundProcessGroup: UInt64(getpid())))
+    }
 }
 
 private extension Result {

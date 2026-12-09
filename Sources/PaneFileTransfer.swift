@@ -365,9 +365,12 @@ enum PaneFileTransfer {
         case .ssh(let destination):
             guard let arguments = RemotePasteTransfer.sshArguments(
                 to: destination,
-                command: RemotePasteTransfer.serviceAccountCommand(script)
+                command: RemotePasteTransfer.remoteCommand(script, for: destination)
             ) else { return nil }
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            if let environment = RemotePasteTransfer.environment(for: destination) {
+                process.environment = environment
+            }
             // ServerAlive ends a copy whose connection died without a reset,
             // which would otherwise wait for the transfer timeout.
             process.arguments = [
@@ -495,6 +498,9 @@ enum PaneFileTransfer {
         guard let found = terminalPanel(id: panelId) else { return .failure(.paneNotFound) }
         let (workspace, panel) = found
         guard let session = panel.peerPaneSession else {
+            if let destination = PaneSSHSession.destination(for: panel.surface) {
+                return await loginDirectory(of: destination)
+            }
             guard let directory = workspace.panelDirectories[panelId], directory.hasPrefix("/") else {
                 return .failure(.noDirectory)
             }
@@ -516,6 +522,37 @@ enum PaneFileTransfer {
             return .success(Location(endpoint: .ssh(destination), directory: directory))
         } catch {
             return .failure(.transport("Could not ask \(tunnel.sshTarget) for the pane's directory: \(error.localizedDescription)"))
+        }
+    }
+
+    /// The login directory of an ssh session typed into a local pane.
+    ///
+    /// The remote shell's own directory is not knowable from here: its OSC 7
+    /// is refused as untrusted, and this Mac cannot see processes on the
+    /// host. A side-channel command starts where a login does, so files land
+    /// in the account's home and are pasted as absolute paths.
+    static func loginDirectory(of destination: RemotePasteTransfer.Destination) async -> Result<Location, Failure> {
+        let endpoint = Endpoint.ssh(destination)
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = run("pwd -P", on: endpoint)
+                let directory = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard outcome.status == 0 else {
+                    // ssh's own line ends in a period; the hint adds its own.
+                    var detail = transportDetail(outcome, host: endpoint)
+                    while detail.hasSuffix(".") { detail.removeLast() }
+                    continuation.resume(returning: .failure(.transport(
+                        "Could not reach \(destination.sshTarget) without a prompt: \(detail). "
+                            + "Load the key into ssh-agent or enable ControlMaster for this host."
+                    )))
+                    return
+                }
+                guard directory.hasPrefix("/"), !directory.contains("\n") else {
+                    continuation.resume(returning: .failure(.noDirectory))
+                    return
+                }
+                continuation.resume(returning: .success(Location(endpoint: endpoint, directory: directory)))
+            }
         }
     }
 
