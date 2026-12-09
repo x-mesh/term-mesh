@@ -90,6 +90,8 @@ struct SavedWorkspaceState: Codable {
     /// attaches to these instead of starting a shell. Optional for the same
     /// reason `id` is, and decoded as leniently.
     let daemonPanes: [String: PeerRunnerSurfaceSpec]?
+    /// Remote panes adopted into this workspace, keyed like `daemonPanes` and decoded as leniently.
+    let remotePanes: [String: SavedRemotePane]?
     /// v2: Serialized bonsplit split tree (ExternalTreeNode JSON).
     let splitTree: Data?
     /// v2: Focused pane UUID string.
@@ -117,6 +119,9 @@ struct SavedWorkspaceState: Codable {
         daemonPanes = try? container.decodeIfPresent(
             [String: PeerRunnerSurfaceSpec].self, forKey: .daemonPanes
         )
+        remotePanes = try? container.decodeIfPresent(
+            [String: SavedRemotePane].self, forKey: .remotePanes
+        )
         splitTree = try container.decodeIfPresent(Data.self, forKey: .splitTree)
         focusedPaneId = try container.decodeIfPresent(String.self, forKey: .focusedPaneId)
     }
@@ -130,6 +135,7 @@ struct SavedWorkspaceState: Codable {
         customColor: String?,
         paneDirectories: [String: String]?,
         daemonPanes: [String: PeerRunnerSurfaceSpec]? = nil,
+        remotePanes: [String: SavedRemotePane]? = nil,
         splitTree: Data?,
         focusedPaneId: String?
     ) {
@@ -141,6 +147,7 @@ struct SavedWorkspaceState: Codable {
         self.customColor = customColor
         self.paneDirectories = paneDirectories
         self.daemonPanes = daemonPanes
+        self.remotePanes = remotePanes
         self.splitTree = splitTree
         self.focusedPaneId = focusedPaneId
     }

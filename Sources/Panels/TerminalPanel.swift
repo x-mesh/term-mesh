@@ -41,6 +41,8 @@ final class TerminalPanel: Panel, ObservableObject {
     /// machine's daemon owns. Closing the pane then ends the shell, where a
     /// remote pane's close only stops watching it.
     var daemonOwnedSurfaceSpec: PeerRunnerSurfaceSpec?
+    /// The remote surface a restore is waiting to reattach, or could not; a save keeps writing it.
+    var pendingRemotePane: SavedRemotePane?
     /// Whether that shell was running something when the daemon was last
     /// asked. See `DaemonOwnedPanes.refreshBusy`.
     var daemonShellBusy = false
