@@ -4728,6 +4728,24 @@ func pushTargetSurfaceSize(_ size: CGSize) {
                 getItem.representedObject = selectedPath
             }
         }
+        // A relay pane brought into an ordinary workspace: closing it only
+        // detaches this screen, so say so, and offer ending it on the host.
+        if let panelId = terminalSurface?.id,
+           PeerClientCoordinator.shared.remotePaneEndOnHostTarget(panelId: panelId) != nil {
+            menu.addItem(.separator())
+            let detachItem = menu.addItem(
+                withTitle: LanguageSettings.localized("Detach (Keep Running on Host)"),
+                action: #selector(detachRemotePane(_:)),
+                keyEquivalent: ""
+            )
+            detachItem.target = self
+            let endItem = menu.addItem(
+                withTitle: LanguageSettings.localized("End Shell on Host…"),
+                action: #selector(endRemoteShellOnHost(_:)),
+                keyEquivalent: ""
+            )
+            endItem.target = self
+        }
         if let surfaceId = terminalSurface?.id,
            let identity = TeamOrchestrator.shared.agentIdentity(forPanelId: surfaceId) {
             menu.addItem(.separator())
@@ -4837,6 +4855,54 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let self else { return }
             self.terminalSurface?.receiveFiles(panel.urls.map(\.path), fallbackText: nil)
+        }
+    }
+
+    @objc private func detachRemotePane(_ sender: NSMenuItem) {
+        guard let panelId = terminalSurface?.id else { return }
+        PeerClientCoordinator.shared.detachRemotePane(panelId: panelId)
+    }
+
+    @objc private func endRemoteShellOnHost(_ sender: NSMenuItem) {
+        guard let window, let panelId = terminalSurface?.id,
+              let target = PeerClientCoordinator.shared.remotePaneEndOnHostTarget(panelId: panelId)
+        else { return }
+        let hostLabel = PeerHostProfileStore.shared.displayLabel(for: target.session.lease.key)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(format: LanguageSettings.localized("End this shell on %@?"), hostLabel)
+        alert.informativeText = LanguageSettings.localized(
+            "The shell and everything running in it stop on the host, and other screens showing it lose it too. To keep it running, choose Detach instead."
+        )
+        alert.addButton(withTitle: LanguageSettings.localized("End Shell"))
+        alert.addButton(withTitle: LanguageSettings.localized("Cancel"))
+        alert.beginSheetModal(for: window) { [weak window] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                let outcome = await PeerClientCoordinator.shared.endRemotePaneOnHost(panelId: panelId)
+                let detail: String
+                switch outcome {
+                case .ended, .alreadyGone:
+                    return
+                case .unsupported:
+                    detail = String(
+                        format: LanguageSettings.localized(
+                            "The term-mesh on %@ is too old to end a shell for another machine. Update term-mesh on the host."
+                        ),
+                        hostLabel
+                    )
+                case .failed(let reason):
+                    detail = String(format: LanguageSettings.localized("%@ did not end the shell: %@"), hostLabel, reason)
+                }
+                let failure = NSAlert()
+                failure.messageText = LanguageSettings.localized("Could Not End the Shell")
+                failure.informativeText = detail
+                if let window {
+                    failure.beginSheetModal(for: window, completionHandler: nil)
+                } else {
+                    failure.runModal()
+                }
+            }
         }
     }
 

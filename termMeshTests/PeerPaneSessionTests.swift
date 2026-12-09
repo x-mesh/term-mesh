@@ -14011,3 +14011,30 @@ final class RelaySocketFdReuseTests: XCTestCase {
         XCTAssertTrue(readerThrew.withLock { $0 })
     }
 }
+
+final class RemotePaneEndOnHostTests: XCTestCase {
+    func testOnlyBroughtInTemporaryRemotePanesOfferEnding() {
+        XCTAssertTrue(RemotePaneEndOnHost.isEligible(hasRemoteSession: true, inMirror: false, lifetime: .temporary))
+        // Closing a mirror pane already ends it on the host.
+        XCTAssertFalse(RemotePaneEndOnHost.isEligible(hasRemoteSession: true, inMirror: true, lifetime: .temporary))
+        // A team, Project, or local daemon pane owns its own life.
+        XCTAssertFalse(RemotePaneEndOnHost.isEligible(hasRemoteSession: true, inMirror: false, lifetime: .keepAlive))
+        // A local pane has nothing on a host to end.
+        XCTAssertFalse(RemotePaneEndOnHost.isEligible(hasRemoteSession: false, inMirror: false, lifetime: .temporary))
+    }
+
+    func testHostResultsMapToWhetherThePaneCloses() {
+        XCTAssertEqual(RemotePaneEndOnHost.outcome(for: .terminated), .ended)
+        XCTAssertEqual(RemotePaneEndOnHost.outcome(for: .notFound), .alreadyGone)
+        XCTAssertTrue(RemotePaneEndOnHost.Outcome.ended.closesPane)
+        XCTAssertTrue(RemotePaneEndOnHost.Outcome.alreadyGone.closesPane)
+
+        for result: Termmesh_Peer_V1_TerminateSurfaceResult in [.failed, .unspecified] {
+            let outcome = RemotePaneEndOnHost.outcome(for: result)
+            guard case .failed = outcome else { return XCTFail("\(result) -> \(outcome)") }
+            // A shell the host may still be running stays on screen.
+            XCTAssertFalse(outcome.closesPane)
+        }
+        XCTAssertFalse(RemotePaneEndOnHost.Outcome.unsupported.closesPane)
+    }
+}

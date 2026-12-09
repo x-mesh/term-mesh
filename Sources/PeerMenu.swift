@@ -3370,3 +3370,109 @@ final class PeerConsoleWindowController: NSWindowController, NSWindowDelegate {
         NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     }
 }
+
+// MARK: - Detach or end a remote pane brought into a workspace
+
+/// A relay pane brought into an ordinary workspace has two ways to go away.
+/// Closing it (⌘W, Detach) only removes it from this screen: the shell keeps
+/// running on its host, and Cmd+P or the sidebar can bring it back. Ending
+/// it stops the shell on the host as well.
+enum RemotePaneEndOnHost {
+    /// Panes that offer "End Shell on Host…". A mirror pane is left out
+    /// because closing it already ends it on the host. A keep-alive pane is
+    /// left out because a team, a Project, or a local daemon pane owns its
+    /// life, and ending it from a menu would pull it out from under them.
+    static func isEligible(
+        hasRemoteSession: Bool,
+        inMirror: Bool,
+        lifetime: RemotePaneLifetime
+    ) -> Bool {
+        hasRemoteSession && !inMirror && lifetime == .temporary
+    }
+
+    enum Outcome: Equatable {
+        /// The host ended the shell.
+        case ended
+        /// The host no longer had it, which is what ending asked for.
+        case alreadyGone
+        /// The host's term-mesh cannot end a surface for a peer.
+        case unsupported
+        case failed(String)
+
+        /// Whether the local pane should close: the shell is gone either way.
+        var closesPane: Bool { self == .ended || self == .alreadyGone }
+    }
+
+    static func outcome(for result: Termmesh_Peer_V1_TerminateSurfaceResult) -> Outcome {
+        switch result {
+        case .terminated: return .ended
+        case .notFound: return .alreadyGone
+        default: return .failed("the host refused (\(result))")
+        }
+    }
+}
+
+extension PeerClientCoordinator {
+    /// The pane for `panelId` when it offers "End Shell on Host…".
+    func remotePaneEndOnHostTarget(
+        panelId: UUID
+    ) -> (workspace: Workspace, panel: TerminalPanel, session: PeerPaneSession)? {
+        guard let app = AppDelegate.shared else { return nil }
+        for context in app.mainWindowContexts.values {
+            for workspace in context.tabManager.tabs {
+                guard let panel = workspace.panels[panelId] as? TerminalPanel else { continue }
+                guard let session = panel.peerPaneSession, !session.isTorndown,
+                      RemotePaneEndOnHost.isEligible(
+                          hasRemoteSession: true,
+                          inMirror: workspace.peerMirror != nil,
+                          lifetime: panel.remotePaneLifetime
+                      )
+                else { return nil }
+                return (workspace, panel, session)
+            }
+        }
+        return nil
+    }
+
+    /// Close the pane on this screen only. The ordinary close path already
+    /// detaches a brought-in relay pane without touching the host.
+    func detachRemotePane(panelId: UUID) {
+        guard let target = remotePaneEndOnHostTarget(panelId: panelId) else { return }
+        _ = target.workspace.closePanel(panelId)
+    }
+
+    /// Ask the pane's host to end its shell, then close the pane here. The
+    /// pane stays open when the host could not end it, so the shell is not
+    /// lost from view while it is still running.
+    @discardableResult
+    func endRemotePaneOnHost(panelId: UUID) async -> RemotePaneEndOnHost.Outcome {
+        guard let target = remotePaneEndOnHostTarget(panelId: panelId) else {
+            return .failed("the pane is no longer a remote pane in this window")
+        }
+        let session = target.session
+        let hostLabel = PeerHostProfileStore.shared.displayLabel(for: session.lease.key)
+        let outcome: RemotePaneEndOnHost.Outcome
+        do {
+            let connection = try await PeerRelaySession.connect(hostSockPath: session.lease.hostSockPath)
+            do {
+                let result = try await connection.session.terminateSurface(
+                    surfaceID: session.originSurface.surfaceID
+                )
+                outcome = RemotePaneEndOnHost.outcome(for: result)
+            } catch PeerSessionError.capabilityNotNegotiated {
+                outcome = .unsupported
+            } catch {
+                outcome = .failed(String(describing: error))
+            }
+            await connection.cancel()
+        } catch {
+            outcome = .failed(String(describing: error))
+        }
+        RemoteWorkLog.info("End shell on \(hostLabel): \(outcome)")
+        if outcome.closesPane,
+           let workspace = remotePaneEndOnHostTarget(panelId: panelId)?.workspace {
+            _ = workspace.closePanel(panelId, force: true)
+        }
+        return outcome
+    }
+}
