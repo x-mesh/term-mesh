@@ -38,6 +38,12 @@ v2 E2E는 개발 Mac에서 `scripts/e2e-remote.sh`로 실행한다. 테스트할
 # 다른 commit
 ./scripts/e2e-remote.sh run mac-sub2 --rev origin/develop -- tests_v2/test_trigger_flash.py
 
+# 빌드는 이 Mac에서 하고 결과만 보낸다(실행 머신은 테스트만 돌림)
+./scripts/e2e-remote.sh run mac-sub --dirty --prebuilt -- tests_v2/test_trigger_flash.py
+
+# 한 스위트를 두 Mac에 나눠 실행. i번째 Mac이 러너를 --shard i/n으로 돌린다
+./scripts/e2e-remote.sh split mac-sub,mac-sub2 --prebuilt -- --keep-going
+
 # 잠금·슬롯·최근 실행 확인, 끝난 실행이 남긴 잠금 해제, 7일 지난 실행 정리
 ./scripts/e2e-remote.sh status mac-sub
 ./scripts/e2e-remote.sh unlock mac-sub <run-id>
@@ -45,6 +51,8 @@ v2 E2E는 개발 Mac에서 `scripts/e2e-remote.sh`로 실행한다. 테스트할
 ```
 
 한 실행 머신에서는 한 번에 한 실행만 돈다. 러너가 bundle id `com.termmesh.app.debug`를 쓰기 때문이다. `run`은 `~/work/e2e/lock`을 잡지 못하면 75로 끝나고 잠금을 가진 실행을 출력한다. 실행 머신에서 기능 개발을 할 때는 태그 앱(`reload.sh --tag <이름>`)만 띄운다. 태그 없는 Debug 앱은 E2E 앱과 bundle id가 같아 서로 방해한다.
+
+로컬에서 실행을 끊어도(Ctrl-C, 연결 끊김) 실행 머신의 러너는 다음 출력을 쓰는 순간 TERM을 받아 앱을 정리하고 잠금을 푼다. 그 전까지는 `status`에 실행 중으로 보인다.
 
 v1 스위트는 아직 실행 머신의 clone에서 직접 돌린다.
 

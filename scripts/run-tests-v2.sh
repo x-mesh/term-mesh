@@ -817,11 +817,27 @@ run_test_with_retry() {
 # collects them in one pass instead. The exit status is unchanged: any
 # failure still exits non-zero.
 KEEP_GOING="${TERMMESH_E2E_KEEP_GOING:-0}"
+# --shard i/n runs every n-th test starting at the i-th, so n test Macs can
+# split one suite (scripts/e2e-remote.sh split). Files are taken in glob
+# order, which is the same on every Mac.
+SHARD=""
 positional=()
+expect_shard=0
 for arg in "$@"; do
+  if [ "$expect_shard" = 1 ]; then
+    SHARD="$arg"
+    expect_shard=0
+    continue
+  fi
   case "$arg" in
     --keep-going)
       KEEP_GOING=1
+      ;;
+    --shard)
+      expect_shard=1
+      ;;
+    --shard=*)
+      SHARD="${arg#--shard=}"
       ;;
     *)
       # bash 3.2 (the macOS system bash) has no `+=` on empty arrays under
@@ -837,6 +853,31 @@ if [ "${#positional[@]}" -gt 0 ]; then
   test_files=("${positional[@]}")
 else
   test_files=(tests_v2/test_*.py)
+fi
+if [ -n "$SHARD" ]; then
+  shard_i="${SHARD%/*}"
+  shard_n="${SHARD#*/}"
+  case "$shard_i/$shard_n" in
+    *[!0-9/]*|/*|*/) echo "ERROR: --shard needs i/n, got '$SHARD'" >&2; exit 2 ;;
+  esac
+  if [ "$shard_n" -lt 1 ] || [ "$shard_i" -lt 1 ] || [ "$shard_i" -gt "$shard_n" ]; then
+    echo "ERROR: --shard needs 1 <= i <= n, got '$SHARD'" >&2
+    exit 2
+  fi
+  shard_files=()
+  idx=0
+  for f in "${test_files[@]}"; do
+    if [ $((idx % shard_n)) -eq $((shard_i - 1)) ]; then
+      shard_files[${#shard_files[@]}]="$f"
+    fi
+    idx=$((idx + 1))
+  done
+  echo "shard $shard_i/$shard_n: ${#shard_files[@]} of ${#test_files[@]} tests"
+  if [ "${#shard_files[@]}" -eq 0 ]; then
+    echo "summary: nothing to run in this shard"
+    exit 0
+  fi
+  test_files=("${shard_files[@]}")
 fi
 
 passed=0

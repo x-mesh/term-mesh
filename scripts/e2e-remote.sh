@@ -23,6 +23,7 @@ usage() {
 Usage:
   scripts/e2e-remote.sh setup  <host>
   scripts/e2e-remote.sh run    <host> [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--awake] [-- <runner args>]
+  scripts/e2e-remote.sh split  <host>,<host>[,...] [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [-- <runner args>]
   scripts/e2e-remote.sh status <host>
   scripts/e2e-remote.sh unlock <host> <run-id>
   scripts/e2e-remote.sh clean  <host> [--days <n>]
@@ -38,6 +39,12 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
          --hold   minutes after which another run may treat the lock as
                   stale (default: 120)
          --awake  wrap the runner in scripts/awake-run.sh (pixel tests)
+
+split    Run one suite across several test Macs at once: the i-th of n hosts
+         runs the runner with --shard i/n. With --prebuilt the build happens
+         once here and goes to every host. Each host's output goes to its
+         own log; the exit status is non-zero when any host failed. Add
+         --keep-going to the runner args to see every failure.
 unlock   Remove the lock of <run-id>, after checking that run has ended.
 clean    Delete runs and refs/e2e/* older than <n> days (default: 7).
 EOF
@@ -51,7 +58,9 @@ die() { echo "e2e-remote: $*" >&2; exit 1; }
 remote() {
   local host="$1"
   shift
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$@"
+  # ssh joins its arguments with spaces into one remote command line, so an
+  # argument holding spaces (the runner args) would split and shift the rest.
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$(printf '%q ' "$@")"
 }
 
 cmd_setup() {
@@ -98,7 +107,7 @@ sync_caches() {
 cmd_run() {
   local host="$1"
   shift
-  local rev="HEAD" dirty=0 hold=120 awake=0 prebuilt=0
+  local rev="HEAD" dirty=0 hold=120 awake=0 prebuilt=0 built=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev="${2:?--rev needs a value}"; shift 2 ;;
@@ -106,6 +115,8 @@ cmd_run() {
       --hold) hold="${2:?--hold needs minutes}"; shift 2 ;;
       --awake) awake=1; shift ;;
       --prebuilt) prebuilt=1; shift ;;
+      # Internal, from `split`: a build of --rev already made by build_here.
+      --built) built="${2:?}"; prebuilt=1; shift 2 ;;
       --) shift; break ;;
       *) die "unknown option: $1" ;;
     esac
@@ -123,10 +134,8 @@ cmd_run() {
   ghostty_sha=$(git rev-parse "$sha:ghostty")
   run_id="$(date +%Y%m%d-%H%M%S)-${sha:0:9}"
 
-  if [ "$prebuilt" = 1 ] && [ "$dirty" = 0 ]; then
-    # The build uses the files on disk; they must be exactly the commit.
-    [ "$sha" = "$(git rev-parse HEAD)" ] || die "--prebuilt builds this checkout; it cannot build --rev $rev"
-    git diff --quiet HEAD -- || die "--prebuilt: the checkout has uncommitted changes; commit them or add --dirty"
+  if [ "$prebuilt" = 1 ] && [ -z "$built" ]; then
+    check_buildable "$sha" "$dirty"
   fi
 
   remote "$host" test -d "$ROOT/term-mesh.git" || die "$host has no $ROOT; run: $0 setup $host"
@@ -134,7 +143,8 @@ cmd_run() {
   git push -q "$host:$ROOT/term-mesh.git" "$sha:refs/e2e/$run_id"
   sync_caches "$host" "$ghostty_sha"
   if [ "$prebuilt" = 1 ]; then
-    build_and_send "$host" "$run_id"
+    [ -n "$built" ] || { build_here; built="$BUILT_DD"; }
+    send_build "$host" "$run_id" "$built"
   fi
 
   local runner_args=""
@@ -212,9 +222,30 @@ if [ "$awake" = 1 ]; then
   runner=(./scripts/awake-run.sh --sleep-after -- ./scripts/run-tests-v2.sh)
 fi
 echo "== $(hostname -s) $slot at ${sha:0:9}; log: $run_dir/log =="
+# The runner writes only to the log; tail streams it over ssh. When the runner
+# wrote to the ssh pipe itself, a dropped connection killed it with SIGPIPE in
+# the middle of a test, before its cleanup, and left its app running. Now a
+# dropped connection ends tail, and the runner gets TERM, which it cleans up
+# after.
 set +e
-eval "\"\${runner[@]}\" $runner_args" 2>&1 | tee "$run_dir/log"
-status=${PIPESTATUS[0]}
+: > "$run_dir/log"
+# stdin is this script (bash -s); neither child may read it.
+eval "set -- $runner_args"
+"${runner[@]}" "$@" > "$run_dir/log" 2>&1 < /dev/null &
+runner_pid=$!
+tail -n +1 -f "$run_dir/log" < /dev/null &
+tail_pid=$!
+trap 'kill -TERM "$runner_pid" 2>/dev/null' HUP INT TERM
+while kill -0 "$runner_pid" 2>/dev/null; do
+  if ! kill -0 "$tail_pid" 2>/dev/null; then
+    kill -TERM "$runner_pid" 2>/dev/null
+  fi
+  sleep 2
+done
+wait "$runner_pid"
+status=$?
+sleep 1
+kill "$tail_pid" 2>/dev/null
 set -e
 echo "status=$status" >> "$run_dir/meta"
 echo "== $run_id finished with status $status =="
@@ -222,16 +253,22 @@ exit "$status"
 REMOTE
 }
 
-# Build the app, CLI and daemon from this checkout and send them into the
-# run's directory on <host>. The test Mac then spends no time compiling: an
-# M1 Pro takes 72 s for a cold app build where this Mac takes 48 s, and the
-# build here stays warm across runs to either test Mac.
-build_and_send() {
-  local host="$1" run_id="$2"
-  local key dd products status
+# --prebuilt builds the files on disk, so they must be exactly the commit.
+check_buildable() {
+  local sha="$1" dirty="$2"
+  [ "$dirty" = 1 ] && return 0
+  [ "$sha" = "$(git rev-parse HEAD)" ] || die "--prebuilt builds this checkout; it cannot build another --rev"
+  git diff --quiet HEAD -- || die "--prebuilt: the checkout has uncommitted changes; commit them or add --dirty"
+}
+
+# Build the app, CLI and daemon from this checkout. The test Mac then spends
+# no time compiling: an M1 Pro takes 72 s for a cold app build where an M4
+# Max takes 48 s, and the build here stays warm across runs to any test Mac.
+# Sets BUILT_DD.
+build_here() {
+  local key dd status scheme
   key=$(pwd | shasum | cut -c1-12)
   dd="$HOME/Library/Caches/term-mesh/e2e-prebuilt/$key"
-  products="$dd/Build/Products/Debug"
   mkdir -p "$dd"
   echo "== build here (DerivedData $dd) =="
   ./scripts/generate-build-info.sh
@@ -247,7 +284,14 @@ build_and_send() {
   done
   wait "$cargo_pid" || { tail -n 20 "$dd.cargo.log" >&2; die "daemon build failed (log: $dd.cargo.log)"; }
   [ "$status" = 0 ] || { grep -E 'error:' "$dd.$scheme.log" | head -n 20 >&2; die "xcodebuild $scheme failed (log: $dd.$scheme.log)"; }
+  BUILT_DD="$dd"
+}
 
+# Send a build_here result into the run's directory on <host>. The remote
+# side moves it into the slot only after it holds the lock.
+send_build() {
+  local host="$1" run_id="$2" dd="$3"
+  local products="$dd/Build/Products/Debug"
   local bins=() bin
   for bin in term-meshd term-mesh-run tm-agent term-mesh-peer-relay tm-agent-bridge term-mesh-cli; do
     [ -x "daemon/target/release/$bin" ] && bins+=("daemon/target/release/$bin")
@@ -257,6 +301,61 @@ build_and_send() {
   remote "$host" mkdir -p "$dest/bin"
   rsync -a -s "$products/term-mesh DEV.app" "$products/term-mesh" "$host:$dest/"
   rsync -a "${bins[@]}" "$host:$dest/bin/"
+}
+
+cmd_split() {
+  local hosts_csv="$1"
+  shift
+  local rev="HEAD" dirty=0 prebuilt=0 pass=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rev) rev="${2:?--rev needs a value}"; shift 2 ;;
+      --dirty) dirty=1; shift ;;
+      --prebuilt) prebuilt=1; shift ;;
+      --hold) pass+=(--hold "${2:?--hold needs minutes}"); shift 2 ;;
+      --awake) pass+=(--awake); shift ;;
+      --) shift; break ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  local hosts=()
+  IFS=',' read -r -a hosts <<< "$hosts_csv"
+  local n=${#hosts[@]}
+  [ "$n" -ge 2 ] || die "split needs at least two hosts, comma-separated"
+
+  local sha
+  if [ "$dirty" = 1 ]; then
+    sha=$(git stash create)
+    [ -n "$sha" ] || sha=$(git rev-parse HEAD)
+  else
+    sha=$(git rev-parse --verify "$rev^{commit}")
+  fi
+  if [ "$prebuilt" = 1 ]; then
+    check_buildable "$sha" "$dirty"
+    build_here
+    pass+=(--built "$BUILT_DD")
+  fi
+
+  local logs
+  logs=$(mktemp -d "${TMPDIR:-/tmp}/e2e-split.XXXXXX")
+  echo "== split ${sha:0:9} across ${hosts[*]}; logs in $logs =="
+  local pids=() i=0 host
+  for host in "${hosts[@]}"; do
+    i=$((i + 1))
+    "$0" run "$host" --rev "$sha" ${pass[@]+"${pass[@]}"} -- "$@" --shard "$i/$n" > "$logs/$host.log" 2>&1 &
+    pids+=($!)
+  done
+  local rc=0 st
+  i=0
+  for host in "${hosts[@]}"; do
+    st=0
+    wait "${pids[$i]}" || st=$?
+    i=$((i + 1))
+    [ "$st" = 0 ] || rc=1
+    echo "-- $host: status $st"
+    grep -E '^(shard |passed:|failed:|skipped:)|^FAIL' "$logs/$host.log" | sed 's/^/   /' || true
+  done
+  return "$rc"
 }
 
 cmd_status() {
@@ -330,6 +429,7 @@ sub="$1"; shift
 case "$sub" in
   setup) cmd_setup "$@" ;;
   run) cmd_run "$@" ;;
+  split) cmd_split "$@" ;;
   status) cmd_status "$@" ;;
   unlock) cmd_unlock "$@" ;;
   clean) cmd_clean "$@" ;;
