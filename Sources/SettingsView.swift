@@ -345,7 +345,7 @@ struct SettingsView: View {
     @AppStorage(TerminalSettingsOverride.unfocusedSplitOpacityKey) private var terminalUnfocusedOpacity: Double = -1
     @AppStorage(PaneGapSettings.key) private var paneCardGap = PaneGapSettings.defaultValue
     @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
-    @AppStorage(DaemonOwnedPaneSettings.enabledKey)
+    @StableAppStorage(DaemonOwnedPaneSettings.enabledKey)
     private var daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
     @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
     private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
