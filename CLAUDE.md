@@ -80,8 +80,9 @@ After pulling a changed submodule pointer or `.gitmodules`, run
   runner can terminate locally running term-mesh apps. It uses the dedicated
   `~/work/e2e` checkout, so a clone someone develops in on that Mac stays
   untouched.
-- Pass `--awake` to every `e2e-remote.sh run` and `split`, and wrap any other
-  GUI or E2E run on a test Mac (v1 suite, `xcodebuild test`) in
+- `e2e-remote.sh run` and `split` keep the test Mac's display on by default;
+  do not pass `--no-awake` for GUI tests. Wrap any other GUI or E2E run on a
+  test Mac (v1 suite, `xcodebuild test`) in
   `./scripts/awake-run.sh --sleep-after --`. The test Macs turn the display
   off after 10 idle minutes and lock at once, which fails runs midway. A bare
   `caffeinate -i` does not help: it keeps the system awake, not the display.

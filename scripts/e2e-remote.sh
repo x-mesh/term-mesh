@@ -22,8 +22,8 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/e2e-remote.sh setup  <host>
-  scripts/e2e-remote.sh run    <host> [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--awake] [-- <runner args>]
-  scripts/e2e-remote.sh split  <host>,<host>[,...] [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [-- <runner args>]
+  scripts/e2e-remote.sh run    <host> [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--no-awake] [-- <runner args>]
+  scripts/e2e-remote.sh split  <host>,<host>[,...] [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--no-awake] [-- <runner args>]
   scripts/e2e-remote.sh status <host>
   scripts/e2e-remote.sh unlock <host> <run-id>
   scripts/e2e-remote.sh clean  <host> [--days <n>]
@@ -38,7 +38,13 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
                   tests. Works for HEAD (clean) or --dirty.
          --hold   minutes after which another run may treat the lock as
                   stale (default: 120)
-         --awake  wrap the runner in scripts/awake-run.sh (pixel tests)
+         --no-awake  do not wrap the runner in scripts/awake-run.sh. By
+                  default it keeps the display on while the runner runs and
+                  turns it off after: a test Mac turns its display off after
+                  10 idle minutes and locks at once, and the app is not
+                  drawn on a locked screen, so runs failed midway. A run
+                  refuses to start on a locked screen (exit 75).
+                  (--awake is still accepted and changes nothing.)
 
 split    Run one suite across several test Macs at once: the i-th of n hosts
          runs the runner with --shard i/n. With --prebuilt the build happens
@@ -137,13 +143,14 @@ sync_caches() {
 cmd_run() {
   local host="$1"
   shift
-  local rev="HEAD" dirty=0 hold=120 awake=0 prebuilt=0 built=""
+  local rev="HEAD" dirty=0 hold=120 awake=1 prebuilt=0 built=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev="${2:?--rev needs a value}"; shift 2 ;;
       --dirty) dirty=1; shift ;;
       --hold) hold="${2:?--hold needs minutes}"; shift 2 ;;
       --awake) awake=1; shift ;;
+      --no-awake) awake=0; shift ;;
       --prebuilt) prebuilt=1; shift ;;
       # Internal, from `split`: a build of --rev already made by build_here.
       --built) built="${2:?}"; prebuilt=1; shift 2 ;;
@@ -248,7 +255,9 @@ fi
 cd "$slot_dir"
 export TERMMESH_E2E_DERIVED_DATA_PATH="$dd"
 runner=(./scripts/run-tests-v2.sh)
-if [ "$awake" = 1 ]; then
+if [ "$awake" = 1 ] && [ ! -x scripts/awake-run.sh ]; then
+  echo "e2e-remote: ${sha:0:9} has no scripts/awake-run.sh; running without it, so the display may turn off" >&2
+elif [ "$awake" = 1 ]; then
   runner=(./scripts/awake-run.sh --sleep-after -- ./scripts/run-tests-v2.sh)
 fi
 echo "== $(hostname -s) $slot at ${sha:0:9}; log: $run_dir/log =="
@@ -364,6 +373,7 @@ cmd_split() {
       --prebuilt) prebuilt=1; shift ;;
       --hold) pass+=(--hold "${2:?--hold needs minutes}"); shift 2 ;;
       --awake) pass+=(--awake); shift ;;
+      --no-awake) pass+=(--no-awake); shift ;;
       --) shift; break ;;
       *) die "unknown option: $1" ;;
     esac
