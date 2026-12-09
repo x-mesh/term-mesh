@@ -202,6 +202,8 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
     let host = Host::start(&[]);
     let before = host.wait_for_output(30_000);
     let daemon_pid = host.status()["pid"].clone();
+    let image_started = host.status()["image_started_at_ms"].clone();
+    assert!(image_started.as_u64().is_some(), "{image_started}");
     assert_eq!(host.status()["adopted_surfaces"], Value::Null);
 
     let reply = host.replace_with(OWN_BINARY);
@@ -210,6 +212,8 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
 
     let status = host.status();
     assert_eq!(status["pid"], daemon_pid, "same process");
+    // The pid stays, so the start time is what tells the new image apart.
+    assert_ne!(status["image_started_at_ms"], image_started, "a new image");
     assert_eq!(status["adopted_surfaces"], 1, "{}", host.journal());
     let after = host.surface().expect("probe");
     assert_eq!(after["pid"], before["pid"], "same shell");
@@ -313,11 +317,17 @@ fn a_failed_exec_resumes_where_the_readers_stopped() {
     let undisturbed = Host::start(&[]);
     let host = Host::start(&[("TERMMESH_HANDOFF_FAIL_EXEC", "1")]);
     host.wait_for_output(30_000);
+    let image_started = host.status()["image_started_at_ms"].clone();
 
     let reply = host.replace_with(OWN_BINARY).expect("the daemon answers");
     let message = reply["error"]["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("exec "), "{reply}");
 
     assert_eq!(host.status()["adopted_surfaces"], Value::Null);
+    assert_eq!(
+        host.status()["image_started_at_ms"],
+        image_started,
+        "the same image"
+    );
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }

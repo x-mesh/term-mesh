@@ -644,8 +644,10 @@ pub(crate) fn cmd_daemon_reset_offline(scope: &str, apply: bool) -> ! {
 ///
 /// The daemon answers only to refuse. When it goes through with it, the
 /// process becomes the new image and this connection closes unanswered, so
-/// the outcome is read back from `daemon.status`: the same pid, the new
-/// version, and how many surfaces the new image took over.
+/// the outcome is read back from `daemon.status`: the same pid, a new image
+/// start time, the new version, and how many surfaces the new image took over.
+/// The start time is what proves a replacement: a daemon that was replaced
+/// once still reports `adopted_surfaces` when this request never reached it.
 pub(crate) fn cmd_daemon_replace(sock: &PathBuf, binary: &std::path::Path) {
     let status = |sock: &PathBuf| {
         rpc_call(sock, "daemon.status", json!({}))
@@ -679,6 +681,13 @@ pub(crate) fn cmd_daemon_replace(sock: &PathBuf, binary: &std::path::Path) {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    if after["image_started_at_ms"] == before["image_started_at_ms"] {
+        eprintln!(
+            "Error: the daemon (pid {}) is still the image that was running; it was not replaced",
+            after["pid"]
+        );
+        process::exit(1);
+    }
     if after["pid"] != before["pid"] || after["adopted_surfaces"].is_null() {
         eprintln!(
             "Error: the daemon answering now (pid {}, version {}) did not take over from pid {}",

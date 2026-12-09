@@ -1992,11 +1992,16 @@ impl PeerHost {
         *self.surface_workspace.lock().unwrap() = index.clone();
         for surface in self.pty.list() {
             let surface_id = surface.surface_id.clone();
-            if !index.contains_key(&surface_id) || !surface.is_live() {
+            if !index.contains_key(&surface_id) {
                 continue;
             }
+            // A watched shell that exited during the handoff still has to
+            // leave the tree: watch_ephemeral removes a dead pane at once.
             if watched.contains(&surface_id) {
-                self.watch_ephemeral(surface);
+                self.watch_ephemeral(Arc::clone(&surface));
+            }
+            if !surface.is_live() {
+                continue;
             }
             // Whatever grace timer the previous image had running is gone.
             // Nobody is attached yet, so start one; a viewer that reconnects
@@ -7986,5 +7991,85 @@ mod tests {
         for name in ["hand-a", "hand-b", "hand-c", "hand-d"] {
             assert!(manager.remove(&sid(name)));
         }
+    }
+
+    /// A watched pane whose shell exits while the daemon is being replaced
+    /// leaves the tree in the new image, as it would have in the old one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watched_pane_that_exits_during_a_handoff_leaves_the_tree() {
+        let manager = Arc::new(PtyManager::new());
+        for name in ["exit-keep", "exit-gone"] {
+            let surface = PtySurface::spawn(sid(name), name.into(), "/bin/cat", &[], 80, 24, None)
+                .expect("spawn");
+            manager.insert_surface(surface);
+        }
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let default_id = host.default_id();
+        {
+            let mut workspaces = host.workspaces.lock().unwrap();
+            let mut store = LayoutStore {
+                root: None,
+                next_split_id: 1,
+            };
+            store.seed_first_pane(sid("exit-keep"));
+            store
+                .split_pane(&sid("exit-keep"), Orientation::Vertical, sid("exit-gone"))
+                .unwrap();
+            workspaces.get_mut(&default_id).unwrap().store = store;
+        }
+        host.ephemeral_watched
+            .lock()
+            .unwrap()
+            .insert(sid("exit-gone"));
+        let gone_pid = manager
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == sid("exit-gone"))
+            .expect("exit-gone")
+            .pid();
+
+        let handoff = host.park_for_handoff().await.expect("handoff");
+        let handoff =
+            crate::peer::handoff::decode(&crate::peer::handoff::encode(&handoff)).expect("decode");
+        drop(manager);
+        std::mem::forget(host);
+        // The shell exits between the old image stopping its readers and the
+        // new one starting them.
+        assert_eq!(unsafe { libc::kill(gone_pid, libc::SIGKILL) }, 0);
+        // Let the kill land, so the new image finds the shell already gone.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let manager = Arc::new(PtyManager::adopt(handoff.manager));
+        let adopted = Arc::new(PeerHost::with_workspaces(
+            Arc::clone(&manager),
+            vec![PersistedWorkspace {
+                id: default_id.clone(),
+                name: DAEMON_WORKSPACE.into(),
+                is_default: true,
+            }],
+        ));
+        adopted.adopt_layout(
+            handoff.workspaces,
+            handoff.ephemeral_counter,
+            handoff.watched,
+            handoff.presentation_instances,
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while adopted
+            .workspace_id_for_surface(&sid("exit-gone"))
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the exited pane is still in the tree"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            adopted.workspace_id_for_surface(&sid("exit-keep")),
+            Some(default_id)
+        );
+        assert!(manager.remove(&sid("exit-keep")));
     }
 }

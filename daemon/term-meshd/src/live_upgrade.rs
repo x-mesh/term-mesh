@@ -189,6 +189,44 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// What tells one file at a path from another put there later: a rename
+/// over the path changes the inode, a rewrite in place the size or mtime.
+#[derive(Debug, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+fn file_identity(path: &Path) -> Result<FileIdentity, String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        size: meta.size(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
+}
+
+/// Whether the file at `binary` is still the one that passed the check.
+/// exec resolves the path again, and an update that writes the binary in
+/// the meantime would otherwise be run unchecked, with the readers already
+/// stopped.
+fn changed_since_check(binary: &Path, checked: &FileIdentity) -> Option<String> {
+    match file_identity(binary) {
+        Ok(now) if now == *checked => None,
+        Ok(_) => Some(format!(
+            "{} changed after it was checked; not replaced",
+            binary.display()
+        )),
+        Err(error) => Some(error),
+    }
+}
+
 async fn check_with(binary: &Path, file: &Path) -> Result<(), String> {
     let mut command = tokio::process::Command::new(binary);
     command
@@ -338,6 +376,13 @@ pub async fn replace_image(
         return format!("handoff file {}: {error}", file.display());
     }
     drop(trial);
+    let checked = match file_identity(&binary) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let _ = std::fs::remove_file(&file);
+            return error;
+        }
+    };
     if let Err(error) = check_with(&binary, &file).await {
         let _ = std::fs::remove_file(&file);
         return error;
@@ -357,7 +402,7 @@ pub async fn replace_image(
         .map(|surface| surface.master_fd)
         .collect();
     let stopped_at = std::time::Instant::now();
-    let written = match blocker() {
+    let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
         Some(blocker) => Err(blocker),
         None => write_private(&file, &handoff::encode(&handoff))
             .map_err(|error| format!("handoff file {}: {error}", file.display())),
@@ -400,6 +445,24 @@ pub async fn replace_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_binary_put_over_the_checked_one_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("term-meshd");
+        std::fs::write(&binary, b"checked").unwrap();
+        let checked = file_identity(&binary).unwrap();
+        assert_eq!(changed_since_check(&binary, &checked), None);
+
+        // An update renames a new file over the path.
+        let update = dir.path().join("term-meshd.new");
+        std::fs::write(&update, b"checked").unwrap();
+        std::fs::rename(&update, &binary).unwrap();
+        assert!(changed_since_check(&binary, &checked).is_some());
+
+        std::fs::remove_file(&binary).unwrap();
+        assert!(changed_since_check(&binary, &checked).is_some(), "gone");
+    }
 
     #[test]
     fn a_file_that_is_not_a_handoff_fails_the_check() {

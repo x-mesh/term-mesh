@@ -52,6 +52,11 @@ use tracing_subscriber::EnvFilter;
 /// Global start time for uptime reporting.
 static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// Wall-clock milliseconds at which this process image started. An in-place
+/// replacement keeps the pid, so this is what tells the new image from the
+/// old one (`tm-agent daemon replace` compares it).
+static IMAGE_STARTED_AT_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
 /// How long the whole teardown may take before the watchdog exits the
 /// process. The sum of the per-step limits below stays under this.
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(30);
@@ -344,6 +349,12 @@ async fn async_main() -> anyhow::Result<()> {
         .init();
 
     START_TIME.get_or_init(Instant::now);
+    IMAGE_STARTED_AT_MS.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0)
+    });
     tracing::info!("term-meshd starting");
 
     // Bound teardown ourselves. Every per-step limit below adds up to less

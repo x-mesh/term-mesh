@@ -2487,7 +2487,7 @@ impl PtySurface {
         }
     }
 
-    fn pid(&self) -> libc::pid_t {
+    pub(crate) fn pid(&self) -> libc::pid_t {
         self.child.lock().map(|child| child.pid).unwrap_or(-1)
     }
 

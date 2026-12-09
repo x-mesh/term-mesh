@@ -3211,6 +3211,7 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 "live_project_surfaces": live_project_surfaces,
                 // Set when this image took over from a previous one in place.
                 "adopted_surfaces": crate::live_upgrade::adopted_surfaces(),
+                "image_started_at_ms": crate::IMAGE_STARTED_AT_MS.get(),
                 "uptime_secs": uptime_secs,
                 "subsystems": {
                     "socket": { "status": "running" },

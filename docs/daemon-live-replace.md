@@ -31,7 +31,9 @@ the reason, and the daemon continues without change.
 
 The control-socket method is `daemon.replace` with `{"binary": "<path>"}`.
 The daemon answers only when it refuses. After a replacement,
-`daemon.status` reports `adopted_surfaces`.
+`daemon.status` reports `adopted_surfaces` and a new `image_started_at_ms`.
+The process ID does not change, so the command compares
+`image_started_at_ms` to tell the new image from the old one.
 
 ## When the daemon refuses
 
@@ -53,7 +55,9 @@ The daemon refuses when a replacement can lose something:
    with status 0 and print the handoff format version that this daemon
    writes. If it does not, the daemon stops here.
 3. The daemon stops each PTY reader between two reads. It examines the
-   refusal conditions again, because step 2 can take time. Then it writes the
+   refusal conditions again, because step 2 can take time. It also compares
+   the file at the binary path with the file that step 2 ran. If an update
+   replaced or rewrote the file, the daemon stops here. Then it writes the
    final handoff file.
 4. The daemon calls `execve` on the new binary. The PTY master descriptors
    stay open across the call.
