@@ -549,9 +549,12 @@ extension TerminalController {
         return "OK"
     }
 
-    /// `report_ssh_auth_sock [<path>] --tab=X --panel=Y`: the pane shell's
-    /// `SSH_AUTH_SOCK`, so a file sent through an ssh login in that pane can
-    /// use the same agent (`PaneSSHSession`). No path clears it.
+    /// `report_ssh_auth_sock [<path>] --tab=X --panel=Y [--shell=PID --seq=N]`:
+    /// the pane shell's `SSH_AUTH_SOCK`, so a file sent through an ssh login
+    /// in that pane can use the same agent (`PaneSSHSession`). No path clears
+    /// it. `--shell`/`--seq` order one shell's reports, which it sends in the
+    /// background; an older one than already accepted answers OK and changes
+    /// nothing, so the shell does not retry it.
     ///
     /// Off-main end to end: the value lands in a locked table and nothing on
     /// screen depends on it, so there is no UI mutation to schedule.
@@ -561,10 +564,15 @@ extension TerminalController {
             return "ERROR: Missing tab/panel — usage: report_ssh_auth_sock [<path>] --tab=X --panel=Y"
         }
         let path = parsed.positional.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PaneSSHSession.recordAgentSocket(path, panelId: scope.panelId) else {
-            return "ERROR: Invalid agent socket path"
+        let shell = parsed.options["shell"].flatMap { $0.isEmpty ? nil : $0 }
+        let sequence = parsed.options["seq"].flatMap { UInt64($0) }
+        if parsed.options["seq"] != nil, sequence == nil {
+            return "ERROR: Invalid seq"
         }
-        return "OK"
+        switch PaneSSHSession.recordAgentSocket(path, panelId: scope.panelId, shell: shell, sequence: sequence) {
+        case .recorded, .stale: return "OK"
+        case .invalidPath: return "ERROR: Invalid agent socket path"
+        }
     }
 
     func clearPorts(_ args: String) -> String {

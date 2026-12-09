@@ -3342,7 +3342,7 @@ extension TerminalController {
           report_tty <tty_name> [--tab=X] [--panel=Y] - Register TTY for batched port scanning
           ports_kick [--tab=X] [--panel=Y] - Request batched port scan for panel
           report_pwd <path> [--tab=X] [--panel=Y] - Report current working directory
-          report_ssh_auth_sock [<path>] --tab=X --panel=Y - Report the shell's SSH_AUTH_SOCK (empty clears)
+          report_ssh_auth_sock [<path>] --tab=X --panel=Y [--shell=PID --seq=N] - Report the shell's SSH_AUTH_SOCK (empty clears; older seq from the same shell is ignored)
           clear_ports [--tab=X] [--panel=Y] - Clear listening ports
           sidebar_state [--tab=X] - Dump sidebar metadata
           reset_sidebar [--tab=X] - Clear sidebar metadata

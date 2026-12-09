@@ -171,33 +171,67 @@ enum PaneSSHSession {
     /// the pane's shell this report is the only way the app learns it. Written
     /// from socket threads and read on the main actor, so it is locked rather
     /// than main-actor state: recording a report never waits for the UI.
-    private static let reportedAgents = OSAllocatedUnfairLock<[UUID: String]>(initialState: [:])
+    private static let reportedAgents = OSAllocatedUnfairLock<[UUID: ReportedAgent]>(initialState: [:])
+
+    /// One pane's last accepted report. A cleared agent stays as an entry
+    /// with no path, so a stale report that arrives later cannot bring the
+    /// old socket back.
+    struct ReportedAgent: Equatable {
+        var path: String?
+        /// Which shell sent it (its pid) and that shell's report counter.
+        /// Shell integration sends reports in the background, so two of
+        /// them can arrive out of order; the counter says which is newer.
+        var shell: String?
+        var sequence: UInt64?
+    }
+
+    enum RecordOutcome: Equatable {
+        case recorded
+        /// Older than the report already accepted from the same shell.
+        case stale
+        case invalidPath
+    }
 
     /// A bound on the table, so a shell that reports for made-up panel ids
     /// cannot grow it without limit. Far above any real pane count.
     static let reportedAgentLimit = 512
 
     /// Record `path` as the agent socket of `panelId`'s shell; nil or empty
-    /// clears it. Returns false for a value that cannot be an agent socket
-    /// path, which is ignored.
+    /// clears it.
+    ///
+    /// A report carrying the same `shell` as the accepted one must also carry
+    /// a higher `sequence`, or it is stale and ignored. A different shell (a
+    /// new shell in the pane, or one nested in it) is accepted as is: its
+    /// counter starts over and cannot be compared with the old one's.
     @discardableResult
-    static func recordAgentSocket(_ path: String?, panelId: UUID) -> Bool {
-        guard let path, !path.isEmpty else {
-            reportedAgents.withLock { _ = $0.removeValue(forKey: panelId) }
-            return true
-        }
-        guard validAgentSocketPath(path) else { return false }
-        reportedAgents.withLock { table in
+    static func recordAgentSocket(
+        _ path: String?,
+        panelId: UUID,
+        shell: String? = nil,
+        sequence: UInt64? = nil
+    ) -> RecordOutcome {
+        let value = (path?.isEmpty ?? true) ? nil : path
+        if let value, !validAgentSocketPath(value) { return .invalidPath }
+        let report = ReportedAgent(path: value, shell: shell, sequence: sequence)
+        return reportedAgents.withLock { table in
+            if let current = table[panelId], isStale(report, comparedWith: current) { return .stale }
             if table[panelId] == nil, table.count >= reportedAgentLimit {
                 table.removeAll()
             }
-            table[panelId] = path
+            table[panelId] = report
+            return .recorded
         }
-        return true
+    }
+
+    static func isStale(_ report: ReportedAgent, comparedWith current: ReportedAgent) -> Bool {
+        guard let shell = report.shell, shell == current.shell,
+              let sequence = report.sequence, let currentSequence = current.sequence
+        else { return false }
+        return sequence <= currentSequence
     }
 
     static func reportedAgentSocket(panelId: UUID) -> String? {
-        reportedAgents.withLock { $0[panelId] }
+        reportedAgents.withLock { $0[panelId]?.path }
     }
 
     /// An absolute path without control characters, within the Unix socket

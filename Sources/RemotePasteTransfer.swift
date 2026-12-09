@@ -231,19 +231,42 @@ enum RemotePasteTransfer {
         value.hasPrefix("/") && !value.contains("\n") && !value.contains("\0")
     }
 
+    /// Reads exactly `bytes` from stdin and places them at `remotePath`.
+    ///
+    /// The bytes land in a `mktemp` file beside the final path and are moved
+    /// there only once all of them arrived, so a dropped connection or a
+    /// failed write never leaves a truncated file under the name that gets
+    /// pasted. Any other exit, a signal included, removes the temp file.
+    static func receiveScript(remotePath: String, bytes: Int64) -> String {
+        """
+        umask 077
+        p=\(shellQuote(remotePath)); want=\(bytes)
+        t=$(mktemp "$p.XXXXXX") || exit 1
+        trap 'rm -f -- "$t"' 0
+        trap 'exit 1' 1 2 13 15
+        cat > "$t" || exit 1
+        got=$(wc -c < "$t" | tr -d ' ')
+        [ "$got" -eq "$want" ] || exit 1
+        mv -f -- "$t" "$p" || exit 1
+        trap - 0
+        """
+    }
+
     /// Stream over ssh instead of handing a quoted remote path to scp. Modern
     /// scp switches between legacy shell parsing and SFTP across OS versions;
-    /// stdin + `cat > quoted-path` has one meaning on all supported peers.
+    /// stdin + a shell script has one meaning on all supported peers.
     private static func sendFile(
         _ localPath: String,
         to remotePath: String,
         using destination: Destination
     ) -> Bool {
-        guard let input = FileHandle(forReadingAtPath: localPath) else { return false }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: localPath),
+              let bytes = (attributes[.size] as? NSNumber)?.int64Value,
+              let input = FileHandle(forReadingAtPath: localPath) else { return false }
         defer { try? input.close() }
         guard let arguments = sshArguments(
             to: destination,
-            command: remoteCommand("umask 077; cat > \(shellQuote(remotePath))", for: destination)
+            command: remoteCommand(receiveScript(remotePath: remotePath, bytes: bytes), for: destination)
         ) else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")

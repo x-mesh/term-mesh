@@ -428,15 +428,149 @@ final class PaneFileTransferTests: XCTestCase {
         let panel = UUID()
         defer { PaneSSHSession.recordAgentSocket(nil, panelId: panel) }
 
-        XCTAssertTrue(PaneSSHSession.recordAgentSocket("/tmp/ssh-x/agent.1", panelId: panel))
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/tmp/ssh-x/agent.1", panelId: panel), .recorded)
         XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
 
-        XCTAssertFalse(PaneSSHSession.recordAgentSocket("relative/agent", panelId: panel))
-        XCTAssertFalse(PaneSSHSession.recordAgentSocket("/tmp/a\nb", panelId: panel))
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("relative/agent", panelId: panel), .invalidPath)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/tmp/a\nb", panelId: panel), .invalidPath)
         XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
 
-        XCTAssertTrue(PaneSSHSession.recordAgentSocket("", panelId: panel))
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("", panelId: panel), .recorded)
         XCTAssertNil(PaneSSHSession.reportedAgentSocket(panelId: panel))
+    }
+
+    // L4: shell integration reports in the background, so they can arrive
+    // out of order.
+    func test_reportedAgentSocket_ignoresAnOlderReportFromTheSameShell() {
+        let panel = UUID()
+        defer { PaneSSHSession.recordAgentSocket(nil, panelId: panel) }
+
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/new", panelId: panel, shell: "100", sequence: 2), .recorded)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/old", panelId: panel, shell: "100", sequence: 1), .stale)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/old", panelId: panel, shell: "100", sequence: 2), .stale)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/new")
+
+        // A clear is ordered too: a late report cannot bring the socket back.
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("", panelId: panel, shell: "100", sequence: 3), .recorded)
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/new", panelId: panel, shell: "100", sequence: 2), .stale)
+        XCTAssertNil(PaneSSHSession.reportedAgentSocket(panelId: panel))
+
+        // Another shell in the pane counts from its own start.
+        XCTAssertEqual(PaneSSHSession.recordAgentSocket("/other", panelId: panel, shell: "200", sequence: 1), .recorded)
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/other")
+    }
+
+    // L3: a report that did not get through is sent again at the next
+    // prompt, and one that did is not repeated until the value changes.
+    func test_shellIntegration_resendsUntilAReportIsDeliveredThenOnlyOnChange() throws {
+        let integrations = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/shell-integration")
+        // Short: a Unix socket path is limited to 104 bytes.
+        let dir = URL(fileURLWithPath: "/tmp/tm-l3-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // The integration only reports when the app socket exists.
+        XCTAssertEqual(try runShell("/bin/zsh", ["-fc", "zmodload zsh/net/socket; zsocket -l \(dir.path)/app.sock"]).status, 0)
+
+        let driver = """
+        . "$1"
+        D="$2"
+        export TERMMESH_SOCKET_PATH="$D/app.sock" TERMMESH_TAB_ID=T TERMMESH_PANEL_ID=P XDG_CACHE_HOME="$D/cache"
+        : > "$D/log"
+        _termmesh_send_checked() { printf '%s\\n' "$1" >> "$D/log"; [ ! -e "$D/fail" ]; }
+        report() { _termmesh_report_ssh_auth_sock; sleep 0.3; }
+        count() { grep -c report_ssh_auth_sock "$D/log"; }
+        export SSH_AUTH_SOCK=/tmp/agent.a
+        touch "$D/fail"; report; report; echo "failed=$(count)"
+        rm -f "$D/fail"; report; report; echo "delivered=$(count)"
+        export SSH_AUTH_SOCK=/tmp/agent.b; report; report; echo "changed=$(count)"
+        grep report_ssh_auth_sock "$D/log" | sed 's/.*--seq=\\([0-9]*\\).*/seq=\\1/'
+        """
+        for (shell, file) in [("/bin/zsh", "term-mesh-zsh-integration.zsh"), ("/bin/bash", "term-mesh-bash-integration.bash")] {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("cache"))
+            let flags = shell == "/bin/zsh" ? ["-f"] : ["--norc", "--noprofile"]
+            let result = try runShell(shell, flags + ["-c", driver, "driver", integrations.appendingPathComponent(file).path, dir.path])
+            XCTAssertEqual(result.output.split(separator: "\n").map(String.init), [
+                "failed=2", "delivered=3", "changed=4", "seq=1", "seq=2", "seq=3", "seq=4",
+            ], "\(shell): \(result.output)")
+        }
+    }
+
+    private func runShell(_ shell: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    // L2: a paste lands under its final name only when every byte arrived.
+    func test_receiveScript_placesTheFileOnlyWhenEveryByteArrived() throws {
+        let path = target.appendingPathComponent("shot.png").path
+
+        XCTAssertEqual(try receive(Data("abcdefghij".utf8), at: path, expecting: 10), 0)
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "abcdefghij")
+        XCTAssertEqual(try targetNames(), ["shot.png"])
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func test_receiveScript_leavesNothingWhenTheStreamIsShort() throws {
+        let path = target.appendingPathComponent("shot.png").path
+
+        XCTAssertNotEqual(try receive(Data("abc".utf8), at: path, expecting: 10), 0)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    func test_receiveScript_leavesNothingWhenTheDirectoryIsGone() throws {
+        let path = target.appendingPathComponent("missing/shot.png").path
+
+        XCTAssertNotEqual(try receive(Data("abc".utf8), at: path, expecting: 3), 0)
+        XCTAssertEqual(try targetNames(), [])
+    }
+
+    // The script reaches the host wrapped once more, for a peer pane (service
+    // account switch) and for an ssh login typed in a pane alike; its quotes
+    // must survive both.
+    func test_receiveScript_survivesBothRemoteCommandWrappers() throws {
+        for usesServiceAccount in [true, false] {
+            let path = target.appendingPathComponent("wrapped-\(usesServiceAccount).png").path
+            let destination = RemotePasteTransfer.Destination(
+                sshTarget: "host", port: nil, identityFile: nil, usesServiceAccount: usesServiceAccount
+            )
+            let command = RemotePasteTransfer.remoteCommand(
+                RemotePasteTransfer.receiveScript(remotePath: path, bytes: 4), for: destination
+            )
+            XCTAssertEqual(try receive(Data("abcd".utf8), at: path, expecting: 4, command: command), 0)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "abcd")
+        }
+        XCTAssertEqual(try targetNames(), ["wrapped-false.png", "wrapped-true.png"])
+    }
+
+    private func receive(
+        _ data: Data,
+        at path: String,
+        expecting bytes: Int64,
+        command: String? = nil
+    ) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command ?? RemotePasteTransfer.receiveScript(remotePath: path, bytes: bytes)]
+        let input = Pipe()
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        input.fileHandleForWriting.write(data)
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        return process.terminationStatus
     }
 
     func test_sshLoginDestination_putsSideChannelOptionsFirstAndRunsAsTheLoginAccount() throws {
