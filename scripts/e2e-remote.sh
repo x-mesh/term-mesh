@@ -87,21 +87,43 @@ REMOTE
 # the runner stops without it. Copy this Mac's build when the test Mac lacks
 # it. libghostty-vt is fetched by the runner itself; a SHA that CI has not
 # published yet is copied here the same way.
+# The file a complete cache of each kind holds last; a directory without it
+# is a copy or a build that stopped early.
+cache_marker() {
+  case "$1" in
+    ghosttykit) echo "GhosttyKit.xcframework/macos-arm64_x86_64/ghostty-internal.a" ;;
+    libghostty-vt) echo "aarch64-macos/lib/libghostty-vt.a" ;;
+  esac
+}
+
 sync_caches() {
   local host="$1" ghostty_sha="$2" kind
   for kind in ghosttykit libghostty-vt; do
-    local dir=".cache/term-mesh/$kind/$ghostty_sha"
-    if remote "$host" test -d "$dir"; then
+    local dir=".cache/term-mesh/$kind/$ghostty_sha" marker
+    marker=$(cache_marker "$kind")
+    if remote "$host" test -f "$dir/$marker"; then
       continue
     fi
-    if [ -d "$HOME/$dir" ]; then
+    if [ -f "$HOME/$dir/$marker" ]; then
       echo "== copy $kind $ghostty_sha to $host =="
-      # The copy lands under another name and is renamed when complete, so
-      # an interrupted copy is never taken for the cache on the next run.
-      remote "$host" rm -rf "$dir.partial"
+      # The copy lands under a name of its own and replaces the cache only
+      # when complete: a copy cut short is never taken for the cache, and two
+      # runs copying at once do not delete each other's copy.
+      local partial
+      partial="$dir.partial.$(hostname -s).$$"
       remote "$host" mkdir -p ".cache/term-mesh/$kind"
-      rsync -a "$HOME/$dir/" "$host:$dir.partial/"
-      remote "$host" mv "$dir.partial" "$dir"
+      rsync -a "$HOME/$dir/" "$host:$partial/"
+      # Another run may finish its copy first; then its cache stands and
+      # this copy is dropped. Only a cache without its last file is removed.
+      remote "$host" bash -c '
+        if [ ! -f "$1/$3" ]; then
+          rm -rf "$1"
+          mv "$2" "$1" 2>/dev/null || true
+        fi
+        # mv moves into a directory that another run put there meanwhile.
+        rm -rf "$2" "$1/${2##*/}"
+        [ -f "$1/$3" ]
+      ' _ "$dir" "$partial" "$marker"
     elif [ "$kind" = ghosttykit ]; then
       die "no GhosttyKit for ghostty $ghostty_sha here or on $host; run ./scripts/setup.sh at that commit first"
     fi
@@ -262,15 +284,17 @@ REMOTE
 # `git stash create` leaves out of the commit the test Mac checks out.
 BUILD_PATHS=(Sources Resources daemon vendor scripts tests_v2 GhosttyTabs.xcodeproj)
 
+check_no_untracked_inputs() {
+  local untracked
+  untracked=$(git ls-files --others --exclude-standard -- "${BUILD_PATHS[@]}")
+  [ -z "$untracked" ] || die "--prebuilt: these untracked files would be built here but are not in the commit sent; add or remove them:
+$untracked"
+}
+
 check_buildable() {
   local sha="$1" dirty="$2"
-  if [ "$dirty" = 1 ]; then
-    local untracked
-    untracked=$(git ls-files --others --exclude-standard -- "${BUILD_PATHS[@]}")
-    [ -z "$untracked" ] || die "--dirty --prebuilt: these untracked files would be built here but are not in the commit sent; add or remove them:
-$untracked"
-    return 0
-  fi
+  check_no_untracked_inputs
+  [ "$dirty" = 1 ] && return 0
   [ "$sha" = "$(git rev-parse HEAD)" ] || die "--prebuilt builds this checkout; it cannot build another --rev"
   # xcodebuild rewrites Package.resolved on every build, here and on the test
   # Mac alike, and the file is never committed.
@@ -305,6 +329,7 @@ build_here() {
   # commit the test Mac checks out.
   git diff --quiet "$sha" -- . ':(exclude)GhosttyTabs.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' \
     || die "the checkout changed during the build; run again"
+  check_no_untracked_inputs
   BUILT_DD="$dd"
 }
 
