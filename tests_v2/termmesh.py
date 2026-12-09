@@ -26,7 +26,7 @@ import socket
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypedDict, Union
 
 
 class ProjectLayout(TypedDict):
@@ -177,7 +177,13 @@ class termmesh:
             finally:
                 self._socket = None
 
-    def relaunch(self, *, settle_s: float = 1.5, timeout_s: float = 60.0) -> None:
+    def relaunch(
+        self,
+        *,
+        settle_s: float = 1.5,
+        timeout_s: float = 60.0,
+        while_stopped: Optional[Callable[[], None]] = None,
+    ) -> None:
         """Quit the app and start it again, keeping the state it saved.
 
         Some defects are only visible across a restart — a workspace losing the
@@ -192,6 +198,9 @@ class termmesh:
         `TERMMESH_E2E_APP_PID_FILE` and `TERMMESH_E2E_STATE_DIR` from the
         runner — without the state dir the app would be saving over the
         developer's real session.
+
+        `while_stopped` runs after the app has quit and before it starts again,
+        for a test that changes what the saved session points at.
         """
         import subprocess
 
@@ -267,6 +276,14 @@ class termmesh:
             time.sleep(0.25)
         else:
             raise termmeshError(f"term-mesh DEV (pid {app_pid}) did not quit")
+        # Start the app again even if the callback fails, so a failed test does
+        # not leave the next one without an app; its error is raised after.
+        stopped_error: Optional[BaseException] = None
+        if while_stopped is not None:
+            try:
+                while_stopped()
+            except BaseException as exc:
+                stopped_error = exc
 
         relaunched = subprocess.Popen(
             [app_bin], env=dict(os.environ),
@@ -281,12 +298,17 @@ class termmesh:
             try:
                 self.connect()
                 self.current_workspace()
-                return
             except Exception as e:  # socket not up yet, or no workspace yet
                 last = e
                 self.close()
                 time.sleep(0.25)
-        raise termmeshError(f"{app_name} did not come back: {last}")
+                continue
+            if stopped_error is not None:
+                raise stopped_error
+            return
+        raise termmeshError(
+            f"term-mesh DEV (pid {relaunched.pid}) did not come back: {last}"
+        ) from stopped_error
 
     def __enter__(self):
         self.connect()
