@@ -2000,6 +2000,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
         return ghostty_surface_needs_confirm_quit(surface)
     }
 
+    func childProcessExited() -> Bool {
+        guard let surface = surface else { return false }
+        return ghostty_surface_process_exited(surface)
+    }
+
     @MainActor func closeGhosttySurface() {
         permanentlyClosed = true
         // Invalidate creation work queued while the panel was still mounted.

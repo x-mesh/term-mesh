@@ -1007,17 +1007,11 @@ class GhosttyApp {
                           surfaceId: callbackSurfaceId,
                           cachedTabId: callbackTabId
                       ) else { return }
-                if needsConfirmClose {
-                    owner.tabManager.closeRuntimeSurfaceWithConfirmation(
-                        tabId: owner.workspace.id,
-                        surfaceId: callbackSurfaceId
-                    )
-                } else {
-                    owner.tabManager.closeRuntimeSurface(
-                        tabId: owner.workspace.id,
-                        surfaceId: callbackSurfaceId
-                    )
-                }
+                owner.tabManager.closeSurfaceRequestedByGhostty(
+                    tabId: owner.workspace.id,
+                    surfaceId: callbackSurfaceId,
+                    needsConfirmClose: needsConfirmClose
+                )
             }
         }
         var runtimeConfig = ghostty_runtime_config_s(

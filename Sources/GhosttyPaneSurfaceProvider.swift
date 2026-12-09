@@ -3074,7 +3074,9 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     }
 
     private func performClose(paneIDBytes: Data) {
-        _ = performTerminate(surfaceIDBytes: paneIDBytes)
+        let marker = paneIDBytes.prefix(4).map { String(format: "%02x", $0) }.joined()
+        let result = performTerminate(surfaceIDBytes: paneIDBytes)
+        RemoteWorkLog.info("An attached peer closed pane surface \(marker): \(result)")
     }
 
     private func performTerminate(

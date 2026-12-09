@@ -1545,6 +1545,41 @@ class TabManager {
         }
     }
 
+    /// Entry point for Ghostty's `close_surface_cb`.
+    ///
+    /// A remote pane's child is the relay helper. Once it has exited, Ghostty
+    /// closes the surface on the next key or text input ("press any key to
+    /// close"), and in a live mirror `closePanel` forwards that close to the
+    /// host, which ends the LIVE host pane the dead view was showing. A
+    /// keystroke in a disconnected pane is not a request to end remote work,
+    /// so it gets the same answer as the child exit itself: keep the slot and
+    /// its Reconnect / Close banner.
+    func closeSurfaceRequestedByGhostty(tabId: UUID, surfaceId: UUID, needsConfirmClose: Bool) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        if let panel = tab.terminalPanel(for: surfaceId),
+           Self.ghosttyCloseKeepsPanel(
+               isRemoteRelay: panel.isRemoteOrigin,
+               childProcessExited: panel.surface.childProcessExited()
+           ) {
+#if DEBUG
+            dlog(
+                "surface.close.ghostty.preservedRemote tab=\(tabId.uuidString.prefix(5)) " +
+                "surface=\(surfaceId.uuidString.prefix(5))"
+            )
+#endif
+            return
+        }
+        if needsConfirmClose {
+            closeRuntimeSurfaceWithConfirmation(tabId: tabId, surfaceId: surfaceId)
+        } else {
+            closeRuntimeSurface(tabId: tabId, surfaceId: surfaceId)
+        }
+    }
+
+    nonisolated static func ghosttyCloseKeepsPanel(isRemoteRelay: Bool, childProcessExited: Bool) -> Bool {
+        isRemoteRelay && childProcessExited
+    }
+
     /// Runtime close requests from Ghostty should only ever target the specific surface.
     /// They must not escalate into workspace/window-close semantics for "last tab".
     func closeRuntimeSurfaceWithConfirmation(tabId: UUID, surfaceId: UUID) {
