@@ -154,7 +154,7 @@
 2	tests_v2/test_signals_auto.py
 75	tests_v2/test_socket_access.py
 26	tests_v2/test_split_cmd_d_ctrl_d_geometry_fuzz.py
-344	tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py
+56	tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py
 7	tests_v2/test_split_flash_and_layout.py
 4	tests_v2/test_surface_move_reorder_api.py
 5	tests_v2/test_surface_send_turn_before_surface_starts_regression.py

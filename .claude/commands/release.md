@@ -95,6 +95,16 @@ Accepted forms:
    and 15 seconds of exact remote Project leader stability. The completion marker is absent
    from the echoed command. The leader pane runs an agent CLI, so do not send shell commands to it.
 
+   Run the split churn fuzz test at its full length on the same checkout. The regular suite runs
+   it at 40 cycles per workspace with a new seed each time; the release runs 220. A failure
+   prints the seed first: rerun it with `TERMMESH_SPLIT_2PANE_SEED=<seed>` before you classify it.
+
+   ```bash
+   ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && \
+     TERMMESH_SPLIT_2PANE_CYCLES=220 \
+     ./scripts/run-tests-v2.sh tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py'
+   ```
+
    The runner's checkout must be detached at the pinned SHA with `daemon` and `Proto` clean,
    or the fixture refuses to stage. The peer host needs the agent CLI already installed.
 
