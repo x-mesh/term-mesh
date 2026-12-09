@@ -276,8 +276,14 @@ class termmesh:
             time.sleep(0.25)
         else:
             raise termmeshError(f"term-mesh DEV (pid {app_pid}) did not quit")
+        # Start the app again even if the callback fails, so a failed test does
+        # not leave the next one without an app; its error is raised after.
+        stopped_error: Optional[BaseException] = None
         if while_stopped is not None:
-            while_stopped()
+            try:
+                while_stopped()
+            except BaseException as exc:
+                stopped_error = exc
 
         relaunched = subprocess.Popen(
             [app_bin], env=dict(os.environ),
@@ -292,12 +298,17 @@ class termmesh:
             try:
                 self.connect()
                 self.current_workspace()
-                return
             except Exception as e:  # socket not up yet, or no workspace yet
                 last = e
                 self.close()
                 time.sleep(0.25)
-        raise termmeshError(f"{app_name} did not come back: {last}")
+                continue
+            if stopped_error is not None:
+                raise stopped_error
+            return
+        raise termmeshError(
+            f"term-mesh DEV (pid {relaunched.pid}) did not come back: {last}"
+        ) from stopped_error
 
     def __enter__(self):
         self.connect()

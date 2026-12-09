@@ -82,12 +82,15 @@ def _text(c, sid: str) -> str:
         return ""
 
 
-def _shell_pid(c, sid: str, label: str) -> int | None:
-    """Ask the shell behind `sid` for its PID; None if it does not answer."""
-    c.send_surface(sid, f"echo {label}:$$\n")
-    pattern = re.compile(rf"{label}:(\d+)")
+def _shell_id(c, sid: str, label: str) -> tuple[str, int] | None:
+    """Ask the shell behind `sid` for its host and PID; None if it does not answer.
+
+    A PID alone could match a local shell that happens to get the same number.
+    """
+    c.send_surface(sid, f"echo {label}:$(uname -n):$$\n")
+    pattern = re.compile(rf"{label}:([^\s:]+):(\d+)")
     match = _wait(lambda: pattern.search(_text(c, sid)), timeout_s=10)
-    return int(match.group(1)) if match else None
+    return (match.group(1), int(match.group(2))) if match else None
 
 
 def main() -> int:
@@ -125,17 +128,24 @@ def main() -> int:
         if not _wait(lambda: _text(c, remote).strip(), timeout_s=30):
             raise termmeshError("the remote pane never showed its shell")
 
-        remote_pid = _shell_pid(c, remote, f"BEFORE{token}")
-        local_pid = _shell_pid(c, local, f"LOCAL{token}")
-        if remote_pid is None or local_pid is None:
-            raise termmeshError(f"a shell did not answer: remote={remote_pid} local={local_pid}")
+        remote_host = _remote(target, "uname -n").stdout.strip()
+        remote_id = _shell_id(c, remote, f"BEFORE{token}")
+        local_id = _shell_id(c, local, f"LOCAL{token}")
+        if remote_id is None or local_id is None:
+            raise termmeshError(f"a shell did not answer: remote={remote_id} local={local_id}")
+        if not remote_host or remote_id[0] != remote_host or local_id[0] == remote_host:
+            raise termmeshError(
+                f"the shells do not run where expected: remote={remote_id} "
+                f"local={local_id} {target}={remote_host!r}"
+            )
+        remote_pid = remote_id[1]
         if not _remote_alive(target, remote_pid):
             raise termmeshError(f"PID {remote_pid} is not a process on {target}")
         layout_before = _layout(c)
         remote_pane = next(i for i, tabs in enumerate(layout_before) if any(s == remote for s, _ in tabs))
         if len(layout_before[remote_pane]) != 1:
             raise termmeshError(f"the remote pane should hold one tab: {layout_before!r}")
-        print(f"remote shell pid={remote_pid} on {target}; local shell pid={local_pid}")
+        print(f"remote shell {remote_id} on {target}; local shell {local_id}")
         print(f"layout before restart: {layout_before!r} (remote={remote}, local={local})")
 
         # --- 1. the same remote shell comes back
@@ -155,28 +165,28 @@ def main() -> int:
         layout_after = _layout(c)
         answered = {}
         for sid in after:
-            pid = _shell_pid(c, sid, f"AFTER{token}")
-            if pid is not None:
-                answered[sid] = pid
+            shell = _shell_id(c, sid, f"AFTER{token}")
+            if shell is not None:
+                answered[sid] = shell
         print(f"layout after restart: {layout_after!r}; shells answering: {answered!r}")
         if len(layout_after) != len(layout_before):
             raise termmeshError(
                 f"the restart changed the panes: before={layout_before!r} after={layout_after!r}"
             )
         restored_tabs = [s for s, _ in layout_after[remote_pane]]
-        if len(restored_tabs) != 1 or answered.get(restored_tabs[0]) != remote_pid:
+        if len(restored_tabs) != 1 or answered.get(restored_tabs[0]) != remote_id:
             raise termmeshError(
-                f"the remote pane does not hold remote shell {remote_pid} alone: "
+                f"the remote pane does not hold remote shell {remote_id} alone: "
                 f"after={layout_after!r} answered={answered!r}"
             )
-        if remote_pid not in answered.values():
+        if remote_id not in answered.values():
             raise termmeshError(
-                f"no pane runs remote shell {remote_pid} after the restart: {answered!r}"
+                f"no pane runs remote shell {remote_id} after the restart: {answered!r}"
             )
         if not _remote_alive(target, remote_pid):
             raise termmeshError(f"remote shell {remote_pid} died across the restart")
-        print(f"PASS reattach: pane {next(s for s, p in answered.items() if p == remote_pid)} "
-              f"runs remote pid {remote_pid}")
+        print(f"PASS reattach: pane {next(s for s, p in answered.items() if p == remote_id)} "
+              f"runs remote shell {remote_id}")
 
         # --- 2. the remote shell ended while the app was stopped
         def _end_remote_shell():
