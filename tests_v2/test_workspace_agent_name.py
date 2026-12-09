@@ -61,10 +61,11 @@ def _wait(pred: Callable[[], bool], what: str, timeout_s: float = 4.0) -> None:
 def _emit_title(c: termmesh, sid: str, title: str) -> None:
     # Raw text so the backslashes reach printf, which turns them into the
     # escape. The sleep keeps the shell from replacing the title at its next
-    # prompt before the assertions read it.
+    # prompt before the assertions read it; input sent meanwhile waits in the
+    # pty and runs after it.
     c._call("surface.send_text", {
         "surface_id": sid,
-        "text": f"printf '\\033]2;%s\\007' {title}; sleep 5\n",
+        "text": f"printf '\\033]2;%s\\007' {title}; sleep 3\n",
     })
 
 
@@ -108,10 +109,9 @@ def main() -> int:
             _must(res.get("custom_title") is None, f"agent rename must not set custom_title: {res}")
 
             held_title = f"osc-held-{stamp}"
-            time.sleep(5.5)  # let the first sleep finish so the shell takes input
             _emit_title(c, sid, held_title)
             _wait(lambda: _pane_title(c, ws_id, sid) == held_title,
-                  "the pane's own title to take the new OSC title")
+                  "the pane's own title to take the new OSC title", timeout_s=10.0)
             row = _workspace_row(c, ws_id)
             _must(row.get("title") == agent_name,
                   f"an OSC title replaced the agent's name: {row}")
