@@ -689,6 +689,9 @@ class TerminalController {
         case "report_ssh_auth_sock":
             return reportSSHAuthSock(args)
 
+        case "report_ssh_session":
+            return reportSSHSession(args)
+
         case "shell_integration_status":
             return shellIntegrationStatus(args)
 
@@ -1581,6 +1584,10 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugPeerRouteProbeStatus(params: params))
         case "debug.peer.open_remote_pane":
             return v2Result(id: id, self.v2DebugPeerOpenRemotePane(params: params))
+        case "debug.peer.profile.set":
+            return v2Result(id: id, self.v2DebugPeerProfileSet(params: params))
+        case "debug.ssh_relay_suggestion":
+            return v2Result(id: id, self.v2DebugSSHRelaySuggestion(params: params))
         case "debug.peer.end_remote_pane":
             return v2Result(id: id, self.v2DebugPeerEndRemotePane(params: params))
         case "debug.peer.set_shared_size_rule":

@@ -609,3 +609,141 @@ private extension Result {
         return nil
     }
 }
+
+final class SSHRelaySuggestionTests: XCTestCase {
+    private typealias Login = SSHRelaySuggestion.Login
+
+    func testOnlyAnInteractiveLoginIsReported() {
+        XCTAssertEqual(
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-p", "2222", "-l", "deploy", "jw-server"]),
+            Login(target: "jw-server", loginUser: "deploy", port: 2222)
+        )
+        XCTAssertEqual(
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-A", "root@jw-server"]),
+            Login(target: "root@jw-server", loginUser: nil, port: nil)
+        )
+        // A remote command exits when it is done: there is no shell to keep.
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "jw-server", "uptime"]))
+        // Forwarding-only and control invocations are not logins.
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-N", "-L", "1:h:2", "jw-server"]))
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-O", "exit", "jw-server"]))
+        XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh"]))
+    }
+
+    /// ssh keeps the first user and port it gets, from `-l`/`-p` or `-o`,
+    /// and either beats `user@` in the target (OpenSSH 10.5, `ssh -G`).
+    func testTheUserAndPortAreTheOnesSSHUses() {
+        func login(_ arguments: String...) -> Login? {
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh"] + arguments)
+        }
+        XCTAssertEqual(login("-o", "User=deploy", "-o", "Port=2222", "build"),
+                       Login(target: "build", loginUser: "deploy", port: 2222))
+        XCTAssertEqual(login("-oUser=deploy", "-oport 2222", "build"),
+                       Login(target: "build", loginUser: "deploy", port: 2222))
+        XCTAssertEqual(login("-l", "a", "-o", "User=b", "-p", "1", "-o", "Port=2", "build"),
+                       Login(target: "build", loginUser: "a", port: 1))
+        XCTAssertEqual(login("-o", "User=b", "-l", "a", "-o", "Port=2", "-p", "1", "build"),
+                       Login(target: "build", loginUser: "b", port: 2))
+        XCTAssertEqual(login("-l", "a", "-l", "b", "build")?.loginUser, "a")
+        XCTAssertNil(login("-o", "ForwardAgent=yes", "build")?.loginUser)
+
+        let root = PeerHostProfile(sshTarget: "root@build")
+        let edge = PeerHostProfile(sshTarget: "edge", sshPort: 22)
+        func match(_ arguments: String...) -> UUID? {
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh"] + arguments)
+                .flatMap { SSHRelaySuggestion.matchingProfile(for: $0, in: [root, edge]) }?.id
+        }
+        XCTAssertEqual(match("build"), root.id)
+        // The login is deploy's, not root's, so root's profile is not it.
+        XCTAssertNil(match("-o", "User=deploy", "build"))
+        XCTAssertNil(match("-l", "deploy", "root@build"))
+        XCTAssertNil(match("-o", "Port=2222", "edge"))
+        XCTAssertEqual(match("-o", "Port=22", "edge"), edge.id)
+    }
+
+    func testOneTargetSavedTwiceIsAmbiguous() {
+        let first = PeerHostProfile(sshTarget: "build", sshPort: 22)
+        let second = PeerHostProfile(sshTarget: "build", sshPort: 2222)
+        let profiles = [first, second]
+        XCTAssertNil(SSHRelaySuggestion.matchingProfile(
+            for: Login(target: "build", loginUser: nil, port: nil), in: profiles
+        ))
+        XCTAssertEqual(SSHRelaySuggestion.matchingProfile(
+            for: Login(target: "build", loginUser: nil, port: 2222), in: profiles
+        )?.id, second.id)
+    }
+
+    func testAMatchingProfileIsFoundByTargetThenByHost() {
+        let alias = PeerHostProfile(sshTarget: "jwserver69")
+        let root = PeerHostProfile(sshTarget: "root@build")
+        let deploy = PeerHostProfile(sshTarget: "deploy@build")
+        let ported = PeerHostProfile(sshTarget: "edge", sshPort: 2200)
+        let profiles = [alias, root, deploy, ported]
+        func match(_ login: Login) -> UUID? {
+            SSHRelaySuggestion.matchingProfile(for: login, in: profiles)?.id
+        }
+
+        XCTAssertEqual(match(Login(target: "root@build", loginUser: nil, port: nil)), root.id)
+        // A user the profile leaves to ssh-config still names that host.
+        XCTAssertEqual(match(Login(target: "root@JWServer69", loginUser: nil, port: nil)), alias.id)
+        XCTAssertEqual(match(Login(target: "build", loginUser: "deploy", port: nil)), deploy.id)
+        // Two accounts on one host and no user typed: pick neither.
+        XCTAssertNil(match(Login(target: "build", loginUser: nil, port: nil)))
+        XCTAssertNil(match(Login(target: "admin@build", loginUser: nil, port: nil)))
+        XCTAssertEqual(match(Login(target: "edge", loginUser: nil, port: nil)), ported.id)
+        XCTAssertNil(match(Login(target: "edge", loginUser: nil, port: 22)))
+        XCTAssertNil(match(Login(target: "elsewhere", loginUser: nil, port: nil)))
+    }
+
+    func testSSHConfigDumpGivesTheResolvedAccount() {
+        let dump = "user deploy\nhostname 10.0.0.9\nport 2200\nidentityfile ~/.ssh/id\n"
+        XCTAssertEqual(
+            SSHRelaySuggestion.resolved(fromSSHConfigDump: dump),
+            SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "deploy", port: 2200)
+        )
+        XCTAssertNil(SSHRelaySuggestion.resolved(fromSSHConfigDump: "hostname h\nport 22\n"))
+
+        // The real ssh, with no connection made.
+        let resolved = SSHRelaySuggestion.resolve(sshTarget: "someone@relay-unit.invalid", port: 2222)
+        XCTAssertEqual(resolved?.host, "relay-unit.invalid")
+        XCTAssertEqual(resolved?.user, "someone")
+        XCTAssertEqual(resolved?.port, 2222)
+        XCTAssertNil(SSHRelaySuggestion.resolve(sshTarget: "-oProxyCommand=x", port: nil))
+    }
+
+    func testAnAliasFindsTheProfileForTheSameAccount() {
+        let account = SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "deploy", port: 22)
+        let saved = PeerHostProfile(sshTarget: "build")
+        let other = PeerHostProfile(sshTarget: "edge")
+        XCTAssertEqual(
+            SSHRelaySuggestion.matchingProfile(resolved: account, in: [(saved, account), (other, nil)])?.id,
+            saved.id
+        )
+        // Another user on the same machine is another account.
+        let root = SSHRelaySuggestion.Resolved(host: "10.0.0.9", user: "root", port: 22)
+        XCTAssertNil(SSHRelaySuggestion.matchingProfile(resolved: root, in: [(saved, account)]))
+        // Two profiles for one account: pick neither.
+        XCTAssertNil(SSHRelaySuggestion.matchingProfile(resolved: account, in: [(saved, account), (other, account)]))
+    }
+
+    func testAnEndReportThatOvertookItsStartWins() {
+        let panel = UUID()
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 2))
+        XCTAssertFalse(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 1))
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 3))
+        // Another shell in the same pane (a nested one) has its own counter.
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "43", sequence: 1))
+    }
+
+    /// A start report accepted first but applied on main after the end report
+    /// that followed it must not bring the banner back.
+    func testOnlyTheNewestAcceptedReportIsApplied() {
+        let panel = UUID()
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 1))
+        XCTAssertTrue(SSHRelaySuggestion.isNewestReport(panelId: panel, shell: "42", sequence: 1))
+        XCTAssertTrue(SSHRelaySuggestion.acceptReport(panelId: panel, shell: "42", sequence: 2))
+        XCTAssertFalse(SSHRelaySuggestion.isNewestReport(panelId: panel, shell: "42", sequence: 1))
+        XCTAssertTrue(SSHRelaySuggestion.isNewestReport(panelId: panel, shell: "42", sequence: 2))
+        XCTAssertFalse(SSHRelaySuggestion.isNewestReport(panelId: UUID(), shell: "42", sequence: 2))
+    }
+}

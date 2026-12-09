@@ -1314,7 +1314,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     private func openRemotePaneFlow(
         spec: PeerPaneHostSpec,
         workspaceID: Data? = nil,
-        surfaceID: Data? = nil
+        surfaceID: Data? = nil,
+        besidePanel sourcePanelId: UUID? = nil
     ) async -> Bool {
         // A direct connection back into this app is not a remote pane.  Apart
         // from wasting a relay, it creates a self-attach loop whose output is
@@ -1427,7 +1428,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // option, not as a question on every single open.
         let lifetime: RemotePaneLifetime = .temporary
 
-        guard let workspace = Self.currentWorkspaceForPaneOpen() else {
+        guard let workspace = sourcePanelId.flatMap(Self.workspaceContaining(panelId:))
+            ?? Self.currentWorkspaceForPaneOpen()
+        else {
             registry.release(lease)
             self.showAlert(
                 title: LanguageSettings.localized("No Active Workspace"),
@@ -1472,7 +1475,11 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // surfaceType, which is what `openRemoteAgentPane` requires.
         let openedPane = SessionHostPanes.isAgentSurfaceType(chosen.surfaceType)
             ? workspace.openRemoteAgentPane(session: session) != nil
-            : workspace.openRemotePane(session: session, lifetime: lifetime) != nil
+            : workspace.openRemotePane(
+                session: session,
+                from: sourcePanelId.flatMap { workspace.panels[$0] == nil ? nil : $0 },
+                lifetime: lifetime
+            ) != nil
         guard openedPane else {
             session.teardown()
             self.showAlert(
@@ -1551,6 +1558,16 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             #endif
             return [:]
         }
+    }
+
+    /// The workspace that holds `panelId`, in any main window.
+    private static func workspaceContaining(panelId: UUID) -> Workspace? {
+        for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
+            if let workspace = context.tabManager.tabs.first(where: { $0.panels[panelId] != nil }) {
+                return workspace
+            }
+        }
+        return nil
     }
 
     private static func currentWorkspaceForPaneOpen() -> Workspace? {
@@ -3389,6 +3406,193 @@ final class PeerConsoleWindowController: NSWindowController, NSWindowDelegate {
 
     private static var monospaceFont: NSFont {
         NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    }
+}
+
+// MARK: - ssh typed into a local pane → offer a relay pane
+
+/// The latest report each pane's offer answers to. A slow alias resolution
+/// for one ssh must not show an offer after that ssh already ended.
+@MainActor private var sshSuggestionGenerations: [UUID: Int] = [:]
+/// Each pane's alias resolution in flight, cancelled when a newer report
+/// for that pane arrives.
+@MainActor private var sshSuggestionResolutions: [UUID: Task<Void, Never>] = [:]
+
+extension PeerClientCoordinator {
+    /// Show or clear the relay-pane offer on a local pane after its shell
+    /// reported an ssh login (`login`) or the end of one (nil).
+    ///
+    /// Only a local terminal pane gets the offer: a relay pane's shell is
+    /// already on a host, and its ssh would be a second hop this Mac cannot
+    /// reach. Dismissing hides the banner until the next ssh in that pane.
+    ///
+    /// The typed name is matched first. When it matches nothing and the shell
+    /// sent what ssh-config resolved it to, the saved profiles are resolved
+    /// the same way (`ssh -G`, off main, all at once) and compared, so an
+    /// alias finds the profile saved under another name for the same
+    /// account. A newer report cancels that resolution.
+    func updateSSHRelaySuggestion(_ login: SSHRelaySuggestion.Login?, workspaceId: UUID, panelId: UUID) {
+        let generation = (sshSuggestionGenerations[panelId] ?? 0) + 1
+        sshSuggestionGenerations[panelId] = generation
+        sshSuggestionResolutions.removeValue(forKey: panelId)?.cancel()
+        guard let workspace = AppDelegate.shared?.tabManagerFor(tabId: workspaceId)?
+                .tabs.first(where: { $0.id == workspaceId }),
+              let panel = workspace.panels[panelId] as? TerminalPanel
+        else { return }
+        let hostedView = panel.hostedView
+        guard let login, panel.remoteHostKey == nil, workspace.peerMirror == nil else {
+            hideSSHRelaySuggestion(on: hostedView, panelId: panelId)
+            return
+        }
+        let profiles = PeerHostProfileStore.shared.profiles
+        if let profile = SSHRelaySuggestion.matchingProfile(for: login, in: profiles) {
+            showSSHRelaySuggestion(profile, on: hostedView, panelId: panelId)
+            return
+        }
+        hideSSHRelaySuggestion(on: hostedView, panelId: panelId)
+        guard let resolved = login.resolved, !profiles.isEmpty else { return }
+        let targets = profiles.map { (id: $0.id, target: $0.sshTarget, port: $0.sshPort) }
+        sshSuggestionResolutions[panelId] = Task.detached(priority: .utility) {
+            // Each `ssh -G` can take up to its two-second limit, so they run
+            // side by side rather than one after another.
+            let resolvedTargets = await withTaskGroup(
+                of: (id: UUID, resolved: SSHRelaySuggestion.Resolved?).self
+            ) { group in
+                for target in targets {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (target.id, nil) }
+                        return (target.id, SSHRelaySuggestion.resolve(sshTarget: target.target, port: target.port))
+                    }
+                }
+                var results: [(id: UUID, resolved: SSHRelaySuggestion.Resolved?)] = []
+                for await result in group { results.append(result) }
+                return results
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard sshSuggestionGenerations[panelId] == generation else { return }
+                sshSuggestionResolutions.removeValue(forKey: panelId)
+                let current = PeerHostProfileStore.shared.profiles
+                let pairs = resolvedTargets.compactMap { entry in
+                    current.first(where: { $0.id == entry.id }).map { (profile: $0, resolved: entry.resolved) }
+                }
+                guard let profile = SSHRelaySuggestion.matchingProfile(resolved: resolved, in: pairs) else {
+                    return
+                }
+                PeerClientCoordinator.shared.showSSHRelaySuggestion(profile, on: hostedView, panelId: panelId)
+            }
+        }
+    }
+
+    private func showSSHRelaySuggestion(_ profile: PeerHostProfile, on hostedView: GhosttySurfaceScrollView, panelId: UUID) {
+        let profileID = profile.id
+        hostedView.showSSHRelaySuggestion(
+            hostName: profile.effectiveDisplayName,
+            onOpen: { [weak hostedView] in
+                hostedView?.hideSSHRelaySuggestion()
+                Task { @MainActor in
+                    await PeerClientCoordinator.shared.openRelayPane(profileID: profileID, besidePanel: panelId)
+                }
+            },
+            onDismiss: { [weak hostedView] in hostedView?.hideSSHRelaySuggestion() }
+        )
+        #if DEBUG
+        dlog("peer.sshSuggestion show panel=\(panelId.uuidString.prefix(8)) host=\(profile.sshTarget)")
+        #endif
+    }
+
+    private func hideSSHRelaySuggestion(on hostedView: GhosttySurfaceScrollView, panelId: UUID) {
+        #if DEBUG
+        if hostedView.isShowingSSHRelaySuggestion {
+            dlog("peer.sshSuggestion hide panel=\(panelId.uuidString.prefix(8))")
+        }
+        #endif
+        hostedView.hideSSHRelaySuggestion()
+    }
+
+    /// Open a NEW shell on a saved host as a relay pane beside `panelId`.
+    ///
+    /// The offer stands in for the ssh login the user typed, so it asks the
+    /// host for a fresh shell instead of attaching to one already running
+    /// there (that one may be busy, and its input would be shared). The host
+    /// makes it by splitting one of its terminal panes, the way a person adds
+    /// a pane from a mirrored window, so a Mac host shows the new pane in its
+    /// own window too. The socket comes from the profile, its last
+    /// detection, or a fresh probe.
+    func openRelayPane(profileID: UUID, besidePanel panelId: UUID) async {
+        guard let profile = PeerHostProfileStore.shared.profile(id: profileID) else { return }
+        var socket = profile.remoteSocket.isEmpty ? (profile.lastResolvedSocket ?? "") : profile.remoteSocket
+        if socket.isEmpty {
+            do {
+                socket = try await PeerSocketProber.probe(
+                    sshTarget: profile.sshTarget,
+                    port: profile.sshPort,
+                    identityFile: profile.identityFile
+                )
+            } catch {
+                showAlert(
+                    title: LanguageSettings.localized("Socket Auto-Detect Failed"),
+                    body: Self.probeFailureBody(error, target: profile.sshTarget)
+                )
+                return
+            }
+        }
+        let spec = PeerPaneHostSpec.ssh(
+            target: profile.sshTarget,
+            remoteSockPath: socket,
+            port: profile.sshPort,
+            identityFile: profile.identityFile
+        )
+        guard !spec.targetsLocalPeerServer else {
+            showAlert(
+                title: LanguageSettings.localized("Cannot Attach Local Peer"),
+                body: LanguageSettings.localized("Choose a different peer host; a terminal cannot be attached to itself.")
+            )
+            return
+        }
+        let registry = PeerPaneHostRegistry.shared
+        let fresh: Termmesh_Peer_V1_SurfaceInfo?
+        do {
+            let lease = try await registry.acquire(spec)
+            defer { registry.release(lease) }
+            let surfaces = try await PeerPaneSession.listSurfaces(on: lease)
+            guard let source = surfaces.first(where: {
+                $0.attachable && !SessionHostPanes.isAgentSurfaceType($0.surfaceType)
+            }) else {
+                showAlert(
+                    title: LanguageSettings.localized("No Attachable Surfaces"),
+                    body: LanguageSettings.localized("The host reports no surfaces that allow per-surface attach.")
+                )
+                return
+            }
+            fresh = try await PeerPaneSession.spawnSurface(on: lease, splitting: source.surfaceID)
+        } catch {
+            showAlert(title: LanguageSettings.localized("Peer Connection Failed"), body: String(describing: error))
+            return
+        }
+        guard let fresh else {
+            showAlert(
+                title: LanguageSettings.localized("Pane Open Failed"),
+                body: String(
+                    format: LanguageSettings.localized("%@ did not open a new shell."),
+                    profile.effectiveDisplayName
+                )
+            )
+            return
+        }
+        let opened = await openRemotePaneFlow(spec: spec, surfaceID: fresh.surfaceID, besidePanel: panelId)
+        if opened {
+            PeerHostProfileStore.shared.recordConnection(sshTarget: profile.sshTarget, resolvedSocket: socket)
+            return
+        }
+        // The host made this shell for a pane that did not open here. End it,
+        // so it does not keep running on the host where nobody sees it.
+        guard let lease = try? await registry.acquire(spec) else {
+            RemoteWorkLog.info("Relay pane did not open; could not reach \(profile.sshTarget) to end its new shell")
+            return
+        }
+        await PeerPaneSession.terminateSurface(hostSockPath: lease.hostSockPath, surfaceID: fresh.surfaceID)
+        registry.release(lease)
     }
 }
 

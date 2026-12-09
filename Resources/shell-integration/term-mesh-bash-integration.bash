@@ -70,6 +70,80 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &
 }
 
+# A process and every process below it, deepest first. Collected before any
+# of them is killed: a child whose parent died moves to launchd and can no
+# longer be found from the parent.
+_termmesh_process_tree() {
+    local child
+    for child in $(command pgrep -P "$1" 2>/dev/null); do
+        _termmesh_process_tree "$child"
+    done
+    printf '%s\n' "$1"
+}
+
+# `ssh -G` with a two-second limit. A `Match exec` or a name lookup in the
+# user's ssh config can hang, and the session report must not wait on it.
+# At the limit ssh is killed with the commands its `Match exec` started.
+# The output goes through a file, so nothing waits on a pipe one of those
+# commands holds. No step may fail under `set -e` before the file is removed.
+_termmesh_ssh_config() {
+    local out pid watchdog rc
+    out=$(command mktemp "${TMPDIR:-/tmp}/term-mesh-ssh-config.XXXXXX") || return 0
+    command ssh -G "$@" >"$out" 2>/dev/null &
+    pid=$!
+    { sleep 2; kill $(_termmesh_process_tree "$pid") 2>/dev/null; } >/dev/null 2>&1 &
+    watchdog=$!
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    kill "$watchdog" 2>/dev/null || true
+    (( rc == 0 )) && command cat "$out"
+    command rm -f "$out"
+    return 0
+}
+
+# Tell the app which ssh this pane is running, so a login to a registered
+# host can offer a relay pane instead (`report_ssh_session`); no arguments
+# reports that it finished. Each argument is quoted for the app's tokenizer.
+# Sent in the background like the agent report, with the same pid and
+# counter so the app can order a start and an end that cross.
+_TERMMESH_SSH_SESSION_SEQ="${_TERMMESH_SSH_SESSION_SEQ:-0}"
+_termmesh_report_ssh_session() {
+    local app_sock="${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}"
+    local panel="${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}"
+    local tab="${TERMMESH_TAB_ID:-$CMUX_TAB_ID}"
+    [[ -S "$app_sock" && -n "$tab" && -n "$panel" ]] || return 0
+    _TERMMESH_SSH_SESSION_SEQ=$(( _TERMMESH_SSH_SESSION_SEQ + 1 ))
+    local head="report_ssh_session --shell=$$ --seq=${_TERMMESH_SSH_SESSION_SEQ} --tab=${tab} --panel=${panel}"
+    local args="" arg
+    for arg in "$@"; do
+        arg=${arg//\\/\\\\}
+        arg=${arg//\"/\\\"}
+        arg=${arg//$'\n'/\\n}
+        arg=${arg//$'\r'/\\r}
+        arg=${arg//$'\t'/\\t}
+        args+=" \"${arg}\""
+    done
+    {
+        # What ssh-config makes of the destination, so an alias still finds
+        # the host saved under another name. No connection is made.
+        local resolved="" key value
+        if (( $# )); then
+            local host="" user="" port=""
+            while read -r key value; do
+                case "$key" in
+                    hostname) host="$value" ;;
+                    user) user="$value" ;;
+                    port) port="$value" ;;
+                esac
+            done < <(_termmesh_ssh_config "$@")
+            if [[ -n "$host" && -n "$user" && "$port" =~ ^[0-9]+$ ]]; then
+                resolved=" --host=\"${host//\"/}\" --user=\"${user//\"/}\" --port=${port}"
+            fi
+        fi
+        _termmesh_send "${head}${resolved} --${args}"
+    } >/dev/null 2>&1 &
+}
+
 # Tell the app which ssh-agent this shell uses. A file pasted into an ssh
 # login typed in this pane is copied over a second ssh the app starts, and
 # macOS hides /usr/bin/ssh's environment from the app, so this report is how
@@ -270,6 +344,10 @@ _termmesh_ssh_split() {
 }
 
 ssh() {
+    # First, so the pane can offer a relay pane while the terminfo step below
+    # still waits on the host. The end is reported after the login returns.
+    _termmesh_report_ssh_session "$@"
+
     local ssh_term="xterm-256color"
     local -a ssh_opts=()
 
@@ -322,5 +400,10 @@ ssh() {
     # The agent may have been set on this same command line
     # (`eval "$(ssh-agent)"; ssh host`), after the last prompt reported it.
     _termmesh_report_ssh_auth_sock
-    TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@"
+    # `|| ssh_status=$?` keeps a failed ssh from ending this function under
+    # `set -e` before the end report goes out.
+    local ssh_status=0
+    TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@" || ssh_status=$?
+    _termmesh_report_ssh_session
+    return $ssh_status
 }

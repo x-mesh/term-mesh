@@ -2533,6 +2533,55 @@ extension TerminalController {
         return .ok(["ok": true, "started": true])
     }
 
+    /// Test-only: save (`ssh_target`, optional `display_name`, `ssh_port`) as
+    /// a host profile, as the host editor does, or delete every profile for
+    /// that target with `delete: true`. Returns the saved profile's id.
+    func v2DebugPeerProfileSet(params: [String: Any]) -> V2CallResult {
+        guard let target = v2String(params, "ssh_target"), !target.isEmpty else {
+            return .err(code: "invalid_params", message: "Missing ssh_target", data: nil)
+        }
+        let delete = (params["delete"] as? Bool) ?? false
+        let displayName = v2String(params, "display_name") ?? ""
+        let port = (params["ssh_port"] as? NSNumber)?.intValue
+        let id: UUID? = v2MainSync {
+            let store = PeerHostProfileStore.shared
+            store.deleteAll(forSSHTarget: target)
+            guard !delete else { return nil }
+            let profile = PeerHostProfile(displayName: displayName, sshTarget: target, sshPort: port)
+            store.upsert(profile)
+            return profile.id
+        }
+        return .ok(["profile_id": id.map { $0.uuidString as Any } ?? NSNull()])
+    }
+
+    /// Test-only: the relay-pane offer an ssh login put on pane `surface_id`.
+    /// `action: "state"` (default) reports whether it shows; `"open"` and
+    /// `"dismiss"` click that button, as a person would. Clicking runs the
+    /// same flow as the button, including its surface picker.
+    func v2DebugSSHRelaySuggestion(params: [String: Any]) -> V2CallResult {
+        guard let surfaceId = v2UUID(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
+        }
+        let action = v2String(params, "action") ?? "state"
+        guard ["state", "open", "dismiss"].contains(action) else {
+            return .err(code: "invalid_params", message: "action must be state, open or dismiss", data: nil)
+        }
+        let result: (found: Bool, showing: Bool, pressed: Bool) = v2MainSync {
+            guard let located = AppDelegate.shared?.locateSurface(surfaceId: surfaceId),
+                  let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId }),
+                  let panel = workspace.panels[surfaceId] as? TerminalPanel
+            else { return (false, false, false) }
+            let view = panel.hostedView
+            let showing = view.isShowingSSHRelaySuggestion
+            guard action != "state" else { return (true, showing, false) }
+            return (true, showing, view.pressSSHRelaySuggestion(open: action == "open"))
+        }
+        guard result.found else {
+            return .err(code: "not_found", message: "No terminal pane \(surfaceId)", data: nil)
+        }
+        return .ok(["showing": result.showing, "pressed": result.pressed])
+    }
+
     /// Test-only: what the terminal menu's "Detach (Keep Running on Host)"
     /// (`action: "detach"`) and "End Shell on Host…" (`action: "end"`, after
     /// the confirmation) do for the pane `surface_id`. A pane that does not

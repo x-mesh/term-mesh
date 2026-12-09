@@ -575,6 +575,47 @@ extension TerminalController {
         }
     }
 
+    /// `report_ssh_session --tab=X --panel=Y [--shell=PID --seq=N]
+    /// [--host=H --user=U --port=P] -- [<ssh arg>...]`: the pane's shell
+    /// started `ssh` with these arguments, or finished it when none follow
+    /// `--`. `--host/--user/--port` are what `ssh -G` resolved them to. A
+    /// login to a registered host offers a relay pane in its place
+    /// (`SSHRelaySuggestion`).
+    ///
+    /// Parsed and ordered off-main; only the banner change is scheduled on
+    /// main.
+    func reportSSHSession(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let scope = Self.explicitSocketScope(options: parsed.options) else {
+            return "ERROR: Missing tab/panel — usage: report_ssh_session --tab=X --panel=Y -- [<ssh arg>...]"
+        }
+        let shell = parsed.options["shell"].flatMap { $0.isEmpty ? nil : $0 }
+        let sequence = parsed.options["seq"].flatMap { UInt64($0) }
+        if parsed.options["seq"] != nil, sequence == nil {
+            return "ERROR: Invalid seq"
+        }
+        var login = parsed.positional.isEmpty
+            ? nil
+            : SSHRelaySuggestion.login(fromSSHArguments: ["ssh"] + parsed.positional)
+        if let host = parsed.options["host"], !host.isEmpty,
+           let user = parsed.options["user"], !user.isEmpty,
+           let port = parsed.options["port"].flatMap({ Int($0) }) {
+            login?.resolved = SSHRelaySuggestion.Resolved(host: host, user: user, port: port)
+        }
+        guard SSHRelaySuggestion.acceptReport(panelId: scope.panelId, shell: shell, sequence: sequence) else {
+            return "OK"
+        }
+        DispatchQueue.main.async {
+            guard SSHRelaySuggestion.isNewestReport(panelId: scope.panelId, shell: shell, sequence: sequence) else {
+                return
+            }
+            PeerClientCoordinator.shared.updateSSHRelaySuggestion(
+                login, workspaceId: scope.workspaceId, panelId: scope.panelId
+            )
+        }
+        return "OK"
+    }
+
     func clearPorts(_ args: String) -> String {
         let parsed = parseOptions(args)
         let panelArgRaw = parsed.options["panel"] ?? parsed.options["surface"]

@@ -194,6 +194,71 @@ private final class PeerPaneDisconnectBanner: NSVisualEffectView {
     @objc private func closePressed() { onClosePane?() }
 }
 
+/// Offer shown across the top of a local pane while an ssh login to a
+/// registered host runs in it: open that host as a relay pane instead, whose
+/// shell keeps running on the host when the connection drops. Portal-layer
+/// hosted like `PeerPaneDisconnectBanner`, for the same layering reason.
+private final class SSHRelaySuggestionBanner: NSVisualEffectView {
+    private let onOpen: () -> Void
+    private let onDismiss: () -> Void
+    private var openButton: NSButton?
+    private var dismissButton: NSButton?
+
+    init(hostName: String, onOpen: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+        self.onOpen = onOpen
+        self.onDismiss = onDismiss
+        super.init(frame: .zero)
+        blendingMode = .withinWindow
+        material = .hudWindow
+        state = .active
+
+        let label = NSTextField(labelWithString: String(
+            format: LanguageSettings.localized("%@ is a registered host. In a relay pane, its shell keeps running there."),
+            hostName
+        ))
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let openButton = NSButton(
+            title: LanguageSettings.localized("Open Relay Pane"), target: self, action: #selector(openPressed)
+        )
+        openButton.bezelStyle = .rounded
+        openButton.controlSize = .small
+        let dismissButton = NSButton(
+            title: LanguageSettings.localized("Dismiss"), target: self, action: #selector(dismissPressed)
+        )
+        dismissButton.bezelStyle = .rounded
+        dismissButton.controlSize = .small
+        self.openButton = openButton
+        self.dismissButton = dismissButton
+
+        let stack = NSStackView(views: [label, NSView(), openButton, dismissButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func openPressed() { onOpen() }
+    @objc private func dismissPressed() { onDismiss() }
+
+    /// Click a button the way a person does, through its target-action.
+    func press(open: Bool) {
+        (open ? openButton : dismissButton)?.performClick(nil)
+    }
+}
+
 private final class GhosttyFlashOverlayView: NSView {
     override var acceptsFirstResponder: Bool { false }
 
@@ -727,6 +792,15 @@ final class GhosttySurfaceScrollView: NSView {
         surfaceView.frame.size = terminalSize
         documentView.frame.size.width = terminalSize.width
         inactiveOverlayView.frame = terminalBounds
+        if let banner = sshRelaySuggestionView {
+            let height: CGFloat = 32
+            banner.frame = NSRect(
+                x: terminalBounds.minX,
+                y: terminalBounds.maxY - height,
+                width: terminalBounds.width,
+                height: height
+            )
+        }
         if let banner = peerDisconnectBannerView {
             let height: CGFloat = 32
             banner.frame = NSRect(
@@ -908,6 +982,39 @@ final class GhosttySurfaceScrollView: NSView {
     func hidePeerDisconnectBanner() {
         peerDisconnectBannerView?.removeFromSuperview()
         peerDisconnectBannerView = nil
+    }
+
+    // MARK: - Relay pane offer for an ssh login (local panes)
+
+    private var sshRelaySuggestionView: NSView?
+
+    /// Whether the relay pane offer is on screen; for socket tests.
+    var isShowingSSHRelaySuggestion: Bool { sshRelaySuggestionView != nil }
+
+    /// Show (or replace) the offer to open `hostName` as a relay pane.
+    func showSSHRelaySuggestion(
+        hostName: String,
+        onOpen: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        hideSSHRelaySuggestion()
+        let banner = SSHRelaySuggestionBanner(hostName: hostName, onOpen: onOpen, onDismiss: onDismiss)
+        addSubview(banner, positioned: .above, relativeTo: nil)
+        sshRelaySuggestionView = banner
+        needsLayout = true
+    }
+
+    /// Test hook: click the banner's open (`open: true`) or dismiss button.
+    /// False when no banner is showing.
+    func pressSSHRelaySuggestion(open: Bool) -> Bool {
+        guard let banner = sshRelaySuggestionView as? SSHRelaySuggestionBanner else { return false }
+        banner.press(open: open)
+        return true
+    }
+
+    func hideSSHRelaySuggestion() {
+        sshRelaySuggestionView?.removeFromSuperview()
+        sshRelaySuggestionView = nil
     }
 
     func setInactiveOverlay(color: NSColor, opacity: CGFloat, visible: Bool) {

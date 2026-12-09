@@ -65,6 +65,9 @@ enum PaneSSHSession {
         let target: String
         /// The user's connection options, relative paths made absolute.
         let options: [String]
+        /// Arguments follow the destination: ssh runs them as a command and
+        /// exits instead of opening a shell.
+        var hasRemoteCommand = false
     }
 
     /// The host and connection options of an ssh argv, or nil when it is not
@@ -111,7 +114,11 @@ enum PaneSSHSession {
         guard index < arguments.count else { return nil }
         let target = arguments[index]
         guard RemotePasteTransfer.validTarget(target) else { return nil }
-        return Invocation(target: target, options: options)
+        return Invocation(
+            target: target,
+            options: options,
+            hasRemoteCommand: index + 1 < arguments.count
+        )
     }
 
     private static func absolutePath(_ value: String, in directory: String?) -> String {
@@ -250,5 +257,202 @@ enum PaneSSHSession {
             String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
         return path.isEmpty ? nil : path
+    }
+}
+
+/// Which registered host an ssh login typed into a local pane went to, so the
+/// pane can offer to open that host as a relay pane instead.
+///
+/// A plain ssh session ends with its connection; a relay pane's shell runs on
+/// the host and survives one. The pane's shell integration reports each ssh it
+/// starts and finishes (`report_ssh_session`); this decides whether the login
+/// is a host the user registered. Only a saved profile counts, and only an
+/// interactive login: a remote command or a forwarding-only connection is not
+/// a shell to keep.
+enum SSHRelaySuggestion {
+    struct Login: Equatable {
+        /// The destination as typed: `user@host` or an ssh-config alias.
+        let target: String
+        /// `-l user` or `-o User=user`, whichever comes first, as ssh keeps
+        /// the first value. It overrides `user@` in the target.
+        let loginUser: String?
+        /// `-p port` or `-o Port=port`, whichever comes first.
+        let port: Int?
+        /// Where ssh-config sends this login (`ssh -G`), as the shell
+        /// resolved it with the user's own options. nil when not reported.
+        var resolved: Resolved? = nil
+    }
+
+    /// The account an ssh destination resolves to after ssh-config: what
+    /// `ssh -G` prints as `hostname`, `user` and `port`. Two aliases for the
+    /// same machine resolve alike.
+    struct Resolved: Equatable, Sendable {
+        let host: String
+        let user: String
+        let port: Int
+    }
+
+    /// `hostname`, `user` and `port` from `ssh -G` output, or nil when one is
+    /// missing.
+    static func resolved(fromSSHConfigDump dump: String) -> Resolved? {
+        var host: String?
+        var user: String?
+        var port: Int?
+        for line in dump.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let value = String(parts[1])
+            switch parts[0] {
+            case "hostname": host = value
+            case "user": user = value
+            case "port": port = Int(value)
+            default: break
+            }
+        }
+        guard let host, !host.isEmpty, let user, !user.isEmpty, let port else { return nil }
+        return Resolved(host: host, user: user, port: port)
+    }
+
+    /// Resolve a saved profile's target the way ssh would, or nil when ssh
+    /// cannot (a target ssh rejects, or no answer within two seconds).
+    /// Blocking: call off the main thread.
+    static func resolve(sshTarget: String, port: Int?) -> Resolved? {
+        guard RemotePasteTransfer.validTarget(sshTarget) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = ["-G"] + (port.map { ["-p", String($0)] } ?? []) + ["--", sshTarget]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return nil }
+        // The dump is a few KB, well inside the pipe buffer, so waiting
+        // before reading cannot block ssh. A `Match exec` that hangs can.
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            process.terminate()
+            return nil
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else { return nil }
+        return resolved(fromSSHConfigDump: String(decoding: data, as: UTF8.self))
+    }
+
+    /// The one profile whose resolved account equals the login's, or nil.
+    /// Used when the typed name matched nothing: an alias and the saved
+    /// target can name the same machine.
+    static func matchingProfile(
+        resolved: Resolved,
+        in profiles: [(profile: PeerHostProfile, resolved: Resolved?)]
+    ) -> PeerHostProfile? {
+        let matches = profiles.filter { $0.resolved == resolved }
+        return matches.count == 1 ? matches[0].profile : nil
+    }
+
+    /// The interactive login an ssh argv opens, or nil when it opens none.
+    /// `arguments[0]` is the program name.
+    static func login(fromSSHArguments arguments: [String]) -> Login? {
+        guard let invocation = PaneSSHSession.parse(arguments: arguments, workingDirectory: nil),
+              !invocation.hasRemoteCommand
+        else { return nil }
+        var loginUser: String?
+        var port: Int?
+        var index = 0
+        while index + 1 < invocation.options.count {
+            let value = invocation.options[index + 1]
+            switch invocation.options[index] {
+            case "-l": loginUser = loginUser ?? value
+            case "-p": port = port ?? Int(value)
+            case "-o":
+                guard let (key, setting) = configOption(value) else { break }
+                switch key {
+                case "user": loginUser = loginUser ?? setting
+                case "port": port = port ?? Int(setting)
+                default: break
+                }
+            default: break
+            }
+            index += 1
+        }
+        return Login(target: invocation.target, loginUser: loginUser, port: port)
+    }
+
+    /// An `-o` value split into its lowercased keyword and its setting:
+    /// `User=deploy`, `user deploy` and `Port = 22` all parse.
+    static func configOption(_ value: String) -> (key: String, setting: String)? {
+        guard let separator = value.firstIndex(where: { $0 == "=" || $0 == " " || $0 == "\t" }) else {
+            return nil
+        }
+        let key = value[..<separator].lowercased()
+        var setting = value[value.index(after: separator)...].drop(while: { $0 == " " || $0 == "\t" })
+        if value[separator] != "=", setting.first == "=" {
+            setting = setting.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+        }
+        return key.isEmpty || setting.isEmpty ? nil : (key, String(setting))
+    }
+
+    /// `user@host` split at the last `@`, as ssh does.
+    static func split(_ target: String) -> (user: String?, host: String) {
+        guard let at = target.lastIndex(of: "@") else { return (nil, target) }
+        let user = String(target[..<at])
+        return (user.isEmpty ? nil : user, String(target[target.index(after: at)...]))
+    }
+
+    /// The saved profile this login reached, or nil when none matches or the
+    /// match is ambiguous.
+    ///
+    /// The host names must be equal, and a user or port that both sides
+    /// state must agree: one side leaving a user or port out is ssh-config's
+    /// default, which this cannot see. Among those, a profile with the exact
+    /// target wins. Two candidates that still disagree (root@h and deploy@h
+    /// for a bare `h`, or one target saved twice with different ports) pick
+    /// nothing rather than the wrong account.
+    static func matchingProfile(for login: Login, in profiles: [PeerHostProfile]) -> PeerHostProfile? {
+        let typed = split(login.target)
+        let typedUser = login.loginUser ?? typed.user
+        let candidates = profiles.filter { profile in
+            if let savedPort = profile.sshPort, let port = login.port, savedPort != port { return false }
+            let saved = split(profile.sshTarget)
+            guard saved.host.caseInsensitiveCompare(typed.host) == .orderedSame else { return false }
+            if let savedUser = saved.user, let typedUser, savedUser != typedUser { return false }
+            return true
+        }
+        let exact = candidates.filter { $0.sshTarget == login.target }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        if candidates.count == 1 { return candidates[0] }
+        guard let typedUser else { return nil }
+        let sameUser = candidates.filter { split($0.sshTarget).user == typedUser }
+        return sameUser.count == 1 ? sameUser[0] : nil
+    }
+
+    /// One pane's last accepted report, ordered like `report_ssh_auth_sock`:
+    /// the shell sends in the background, so an end report can overtake the
+    /// start of a login that failed at once.
+    private static let lastReports = OSAllocatedUnfairLock<[UUID: PaneSSHSession.ReportedAgent]>(initialState: [:])
+
+    /// Whether this report is still the pane's newest accepted one. The
+    /// banner change is applied on main after the report was accepted, so an
+    /// end report accepted in between must win over a start report applied
+    /// after it.
+    static func isNewestReport(panelId: UUID, shell: String?, sequence: UInt64?) -> Bool {
+        lastReports.withLock { table in
+            table[panelId] == PaneSSHSession.ReportedAgent(path: nil, shell: shell, sequence: sequence)
+        }
+    }
+
+    /// False when a newer report from the same shell was already accepted.
+    static func acceptReport(panelId: UUID, shell: String?, sequence: UInt64?) -> Bool {
+        let report = PaneSSHSession.ReportedAgent(path: nil, shell: shell, sequence: sequence)
+        return lastReports.withLock { table in
+            if let current = table[panelId], PaneSSHSession.isStale(report, comparedWith: current) {
+                return false
+            }
+            if table[panelId] == nil, table.count >= PaneSSHSession.reportedAgentLimit {
+                table.removeAll()
+            }
+            table[panelId] = report
+            return true
+        }
     }
 }
