@@ -2640,6 +2640,23 @@ extension TerminalController {
         return .ok(["ok": true, "dropped": true, "hold_reconnect_s": hold])
     }
 
+    func v2DebugPeerMirrorReconcileAttachDelay(params: [String: Any]) -> V2CallResult {
+        let seconds = max(0, (params["seconds"] as? NSNumber)?.doubleValue ?? 0)
+        var respawned = false
+        let ok = v2MainExec(timeout: 5) {
+            MainActor.assumeIsolated {
+                PeerWorkspaceMirrorController.debugReconcileAttachDelaySeconds = seconds
+                if (params["respawn_all"] as? Bool) == true {
+                    respawned = PeerClientCoordinator.shared.debugRespawnAllMirrorPanes()
+                }
+            }
+        }
+        guard ok else {
+            return .err(code: "internal_error", message: "set attach delay timed out", data: nil)
+        }
+        return .ok(["ok": true, "seconds": seconds, "respawned": respawned])
+    }
+
     /// Test-only: close one mirror pane's owned host transport while keeping
     /// its panel/helper alive. This drives the production unexpected-EOF
     /// reconnect path rather than the layout-subscription-only path.

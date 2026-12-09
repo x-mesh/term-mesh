@@ -2281,6 +2281,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "stranded_respawned": mirror.strandedPaneRespawnCount,
                 ]
                 entry["ghost_pane_closes"] = mirror.ghostPaneCloseCount
+                entry["reconcile_passes_in_flight_peak"] = mirror.reconcilePassesInFlightPeak
                 entry["dropped_pane_names"] = mirror.lastDroppedPaneNames
                 entry["dropped_pane_reports"] = mirror.droppedPaneReportCount
                 entry["dropped_pane_reports_after_reconnect"] =
@@ -2291,9 +2292,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 entry["panes"] = mirror.panelBySurfaceID
                     .sorted { $0.key.lexicographicallyPrecedes($1.key) }
                     .map { surfaceID, panelId -> [String: Any] in
-                        let session = mirror.workspace?
-                            .terminalPanel(for: panelId)?.peerPaneSession
+                        let panel = mirror.workspace?.terminalPanel(for: panelId)
+                        let session = panel?.peerPaneSession
                         var row: [String: Any] = [
+                            "child_process_exited": panel?.surface.childProcessExited() ?? false,
                             "surface_id": surfaceID.base64EncodedString(),
                             "panel_id": panelId.uuidString,
                             "relay_startup_state": session?.relayStartupState.rawValue ?? "none",
@@ -2317,6 +2319,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// Drop the first live mirror's layout subscription and nothing else.
     /// `openWorkspaceMirrors` stays private: the socket layer gets the two
     /// verbs it needs, not the collection.
+    func debugRespawnAllMirrorPanes() -> Bool {
+        openWorkspaceMirrors.first?.debugRespawnAllLikeStrandedDeadline() ?? false
+    }
+
     func debugDropMirrorSubscription(holdReconnectSeconds: TimeInterval = 0) -> Bool {
         guard let mirror = openWorkspaceMirrors.first else { return false }
         mirror.debugDropSubscription(holdReconnectSeconds: holdReconnectSeconds)

@@ -315,7 +315,7 @@ final class PeerWorkspaceMirrorController {
             throw RelayError.ioError("host workspace not found")
         }
         let recoveryGeneration = beginLayoutRecoveryGeneration()
-        try await reconcile(target: target.layout)
+        try await reconcileExclusively(target: target.layout)
         // Re-checked after the last awaits: `startReceiveLoop` CANCELS the
         // current receive task, so a superseded attempt reaching it would
         // kill the replacement's loop even though its own session is no
@@ -434,6 +434,29 @@ final class PeerWorkspaceMirrorController {
             } else if let reason = lostReason {
                 self.handleConnectionLost(reason: reason)
             }
+        }
+    }
+
+    /// Every reconcile pass runs in `applyTask`'s chain. `start`,
+    /// `forceResync` and `reconnectLoop` need the pass's outcome, so they used
+    /// to call `reconcile` directly and could overlap a pass already in Phase
+    /// A: both attached every missing pane, the later one discarded its
+    /// duplicates, and a stale target could land after a newer one. The
+    /// caller's own target supersedes whatever is in flight.
+    private func reconcileExclusively(target: Termmesh_Peer_V1_WorkspaceLayout) async throws {
+        let previous = applyTask
+        previous?.cancel()
+        let pass = Task { [weak self] in
+            await previous?.value
+            try Task.checkCancellation()
+            guard let self else { return }
+            try await self.reconcile(target: target)
+        }
+        applyTask = Task { _ = try? await pass.value }
+        try await withTaskCancellationHandler {
+            try await pass.value
+        } onCancel: {
+            pass.cancel()
         }
     }
 
@@ -590,6 +613,7 @@ final class PeerWorkspaceMirrorController {
         #if DEBUG
         dlog("peer.mirror.forward close panel=\(panelId.uuidString.prefix(5))")
         #endif
+        RemoteWorkLog.infoOffMain("Asking the host to close mirrored pane surface \(Self.surfaceMarker(sid))")
         Task { try? await session.requestClosePane(paneID: sid) }
     }
 
@@ -725,7 +749,7 @@ final class PeerWorkspaceMirrorController {
             markAllPanesStale()
             let recoveryGeneration = beginLayoutRecoveryGeneration()
             startedRecovery = (target.layout, recoveryGeneration)
-            try await reconcile(target: target.layout)
+            try await reconcileExclusively(target: target.layout)
             guard PeerMirrorLayoutRecoveryPolicy.mayContinue(
                 expectedGeneration: recoveryGeneration,
                 currentGeneration: layoutRecoveryGeneration,
@@ -970,12 +994,29 @@ final class PeerWorkspaceMirrorController {
     /// flapping cannot starve this.
     nonisolated static let recoveringPaneGraceSeconds: UInt64 = 20
 
+    /// The grace must count only time the panes could spend reconnecting. On
+    /// a clock that runs through system sleep, a Mac that sleeps inside the
+    /// window wakes with the deadline already past and respawns every kept
+    /// pane while its own reconnect is seconds from landing — seen in the
+    /// field as six panes discarded 13s before all six recovered.
+    nonisolated static let recoveringPaneGraceClock = SuspendingClock()
+
+    #if DEBUG
+    /// Holds each Phase A attach open so a test can overlap two reconcile passes.
+    static var debugReconcileAttachDelaySeconds: Double = 0
+    #endif
+
     /// Panes kept mid-reconnect by the last resync, awaiting the deadline.
     private var recoveringPaneWatchdog: Task<Void, Never>?
     /// Set once the deadline actually respawned something, so an e2e can
     /// assert the net was needed and caught it rather than inferring from
     /// pane counts.
     private(set) var strandedPaneRespawnCount = 0
+    /// Reconcile passes running now, and the most ever seen at once. Passes
+    /// must not overlap, and only a counter can witness that: the debug log
+    /// drops lines under the very burst a reconnect produces.
+    var reconcilePassesInFlight = 0
+    var reconcilePassesInFlightPeak = 0
     /// Ghost panels B3c has closed over this mirror's lifetime.
     var ghostPaneCloseCount = 0
 
@@ -1009,9 +1050,11 @@ final class PeerWorkspaceMirrorController {
         recoveringPaneWatchdog?.cancel()
         recoveringPaneWatchdog = nil
         guard !watched.isEmpty else { return }
-        let graceNs = Self.recoveringPaneGraceSeconds * 1_000_000_000
         recoveringPaneWatchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: graceNs)
+            try? await Task.sleep(
+                for: .seconds(Self.recoveringPaneGraceSeconds),
+                clock: Self.recoveringPaneGraceClock
+            )
             guard let self, !Task.isCancelled, !self.isTornDown else { return }
             self.respawnPanesThatNeverRecovered(watched, fallbackLayout: fallbackLayout)
         }
@@ -1321,7 +1364,7 @@ final class PeerWorkspaceMirrorController {
                 markPanesStaleKeepingRecovered()
                 let recoveryGeneration = beginLayoutRecoveryGeneration()
                 do {
-                    try await reconcile(target: target.layout)
+                    try await reconcileExclusively(target: target.layout)
                 } catch {
                     _ = await retractReconnectSubscription(session: session, transport: transport)
                     throw error
@@ -1554,6 +1597,16 @@ final class PeerWorkspaceMirrorController {
     /// behind, and it is the state in which `relayStartupState` still reads
     /// `.started`. No production path can be asked for it on demand, so the
     /// regression it causes was only ever visible in the field.
+    func debugRespawnAllLikeStrandedDeadline() -> Bool {
+        guard let layout = lastAppliedLayout else { return false }
+        pendingStalePanelIds.append(contentsOf: panelBySurfaceID.values)
+        panelBySurfaceID.removeAll()
+        dropDiagnosticsBaseline = layout
+        lastAppliedLayout = nil
+        scheduleApply(layout)
+        return true
+    }
+
     @discardableResult
     func debugEndPaneRelay(surfaceID: Data) -> Bool {
         guard let workspace, let panelId = panelBySurfaceID[surfaceID],

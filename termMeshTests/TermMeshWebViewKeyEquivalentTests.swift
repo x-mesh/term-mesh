@@ -3679,6 +3679,19 @@ final class TabManagerChildExitCloseTests: XCTestCase {
         )
     }
 
+    func testGhosttyCloseAfterRelayHelperExitKeepsRemotePanel() {
+        XCTAssertTrue(
+            TabManager.ghosttyCloseKeepsPanel(isRemoteRelay: true, childProcessExited: true),
+            "A keystroke in a pane whose relay helper exited must not close it: in a live mirror the close reaches the host and ends the live host pane."
+        )
+    }
+
+    func testGhosttyCloseStillClosesLiveRemotePanelAndExitedLocalPanel() {
+        XCTAssertFalse(TabManager.ghosttyCloseKeepsPanel(isRemoteRelay: true, childProcessExited: false))
+        XCTAssertFalse(TabManager.ghosttyCloseKeepsPanel(isRemoteRelay: false, childProcessExited: true))
+        XCTAssertFalse(TabManager.ghosttyCloseKeepsPanel(isRemoteRelay: false, childProcessExited: false))
+    }
+
     func testChildExitOnLastPanelClosesSelectedWorkspaceAndKeepsIndexStable() {
         let manager = TabManager()
         let first = manager.tabs[0]
