@@ -26,7 +26,7 @@ import socket
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypedDict, Union
 
 
 class ProjectLayout(TypedDict):
@@ -177,7 +177,13 @@ class termmesh:
             finally:
                 self._socket = None
 
-    def relaunch(self, *, settle_s: float = 1.5, timeout_s: float = 60.0) -> None:
+    def relaunch(
+        self,
+        *,
+        settle_s: float = 1.5,
+        timeout_s: float = 60.0,
+        while_stopped: Optional[Callable[[], None]] = None,
+    ) -> None:
         """Quit the app and start it again, keeping the state it saved.
 
         Some defects are only visible across a restart — a workspace losing the
@@ -192,6 +198,9 @@ class termmesh:
         `TERMMESH_E2E_APP_PID_FILE` and `TERMMESH_E2E_STATE_DIR` from the
         runner — without the state dir the app would be saving over the
         developer's real session.
+
+        `while_stopped` runs after the app has quit and before it starts again,
+        for a test that changes what the saved session points at.
         """
         import subprocess
 
@@ -267,6 +276,8 @@ class termmesh:
             time.sleep(0.25)
         else:
             raise termmeshError(f"term-mesh DEV (pid {app_pid}) did not quit")
+        if while_stopped is not None:
+            while_stopped()
 
         relaunched = subprocess.Popen(
             [app_bin], env=dict(os.environ),
