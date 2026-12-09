@@ -52,6 +52,12 @@ v2 E2E는 개발 Mac에서 `scripts/e2e-remote.sh`로 실행한다. 테스트할
 
 한 실행 머신에서는 한 번에 한 실행만 돈다. 러너가 bundle id `com.termmesh.app.debug`를 쓰기 때문이다. `run`은 `~/work/e2e/lock`을 잡지 못하면 75로 끝나고 잠금을 가진 실행을 출력한다. 실행 머신에서 기능 개발을 할 때는 태그 앱(`reload.sh --tag <이름>`)만 띄운다. 태그 없는 Debug 앱은 E2E 앱과 bundle id가 같아 서로 방해한다.
 
+`split`은 `tests_v2/e2e-durations.tsv`에 기록된 테스트별 실행 시간으로 Mac마다 걸리는 시간이 비슷해지게 나눈다. 측정값이 없는 새 테스트는 측정된 테스트들의 중앙값으로 친다. 러너는 테스트마다 `TIME <초> <파일>`을 출력하므로, 테스트 구성이 크게 바뀌면 전체 실행 로그로 측정값을 갱신해 함께 commit한다.
+
+```bash
+python3 scripts/e2e-shard.py update tests_v2/e2e-durations.tsv <run log>...
+```
+
 로컬에서 실행을 끊어도(Ctrl-C, 연결 끊김) 실행 머신의 러너는 다음 출력을 쓰는 순간 TERM을 받아 앱을 정리하고 잠금을 푼다. 그 전까지는 `status`에 실행 중으로 보인다.
 
 v1 스위트는 아직 실행 머신의 clone에서 직접 돌린다.
