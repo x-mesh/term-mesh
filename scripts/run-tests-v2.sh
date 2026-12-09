@@ -24,7 +24,7 @@ CURRENT_USER="$(id -un)"
 CURRENT_HOST="$(hostname 2>/dev/null || true)"
 CURRENT_HOST_SHORT="$(hostname -s 2>/dev/null || printf '%s' "$CURRENT_HOST")"
 ALLOWED_USERS="${TERMMESH_E2E_ALLOWED_USERS:-term-mesh}"
-ALLOWED_HOSTS="${TERMMESH_E2E_ALLOWED_HOSTS:-term-mesh-vm,mac-sub,jinwooui-MacBookPro,jinwooui-MacBookPro.local}"
+ALLOWED_HOSTS="${TERMMESH_E2E_ALLOWED_HOSTS:-term-mesh-vm,mac-sub,jinwooui-MacBookPro,jinwooui-MacBookPro.local,mac-sub2,mac-sub2.local}"
 
 if ! csv_contains "$ALLOWED_USERS" "$CURRENT_USER" \
   && ! csv_contains "$ALLOWED_HOSTS" "$CURRENT_HOST" \
@@ -33,7 +33,7 @@ if ! csv_contains "$ALLOWED_USERS" "$CURRENT_USER" \
   echo "Current: user=$CURRENT_USER host=$CURRENT_HOST short=$CURRENT_HOST_SHORT" >&2
   echo "Allowed users: $ALLOWED_USERS" >&2
   echo "Allowed hosts: $ALLOWED_HOSTS" >&2
-  echo "Run via: ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && ./scripts/run-tests-v2.sh'" >&2
+  echo "Run via: ./scripts/e2e-remote.sh run mac-sub -- <tests>" >&2
   echo "Or set TERMMESH_E2E_ALLOWED_HOSTS/USERS explicitly for a dedicated runner." >&2
   exit 2
 fi
@@ -99,7 +99,9 @@ verify_runner_checkout() {
 
 verify_runner_checkout
 
-DERIVED_DATA_PATH="$HOME/Library/Developer/Xcode/DerivedData/term-mesh-tests-v2"
+# scripts/e2e-remote.sh gives each runner slot its own DerivedData next to
+# its fixed checkout, so a run rebuilds only what changed since the last one.
+DERIVED_DATA_PATH="${TERMMESH_E2E_DERIVED_DATA_PATH:-$HOME/Library/Developer/Xcode/DerivedData/term-mesh-tests-v2}"
 APP="$DERIVED_DATA_PATH/Build/Products/Debug/term-mesh DEV.app"
 CLI="$DERIVED_DATA_PATH/Build/Products/Debug/term-mesh"
 DAEMON_BIN="$PWD/daemon/target/release/term-meshd"
@@ -343,12 +345,26 @@ trap 'cleanup_remote_relay_fixture' EXIT
 stage_remote_relay_fixture
 preflight_remote_project_fixture
 
+# TERMMESH_E2E_PREBUILT=1: scripts/e2e-remote.sh --prebuilt built the app, CLI
+# and daemon on the development Mac and placed them where the build below would
+# have. They must come from this exact checkout, or the run would test other
+# code under this commit's name.
+PREBUILT="${TERMMESH_E2E_PREBUILT:-0}"
+if [ "$PREBUILT" = "1" ]; then
+  prebuilt_sha=$(cat "$DERIVED_DATA_PATH/prebuilt-sha" 2>/dev/null || true)
+  if [ "$prebuilt_sha" != "$(git rev-parse HEAD)" ]; then
+    echo "ERROR: prebuilt artifacts are for '${prebuilt_sha:-none}', not $(git rev-parse HEAD)" >&2
+    exit 1
+  fi
+  echo "== prebuilt ${prebuilt_sha:0:9} =="
+else
 echo "== build =="
 ./scripts/generate-build-info.sh
 command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found" >&2; exit 1; }
 # term-meshd links the prebuilt libghostty-vt; cargo stops without it.
 ./scripts/fetch-libghostty-vt.sh >/dev/null
 (cd daemon && cargo build --release)
+fi
 if [ ! -x "$PYTHON" ] \
   || ! grep -q '^home = /usr/bin$' "$PYTHON_VENV/pyvenv.cfg" 2>/dev/null; then
   rm -rf "$PYTHON_VENV"
@@ -358,6 +374,7 @@ fi
 # Work around stale explicit-module cache artifacts (notably Sentry headers) that can
 # intermittently break incremental VM builds with "file ... has been modified since the
 # module file ... was built".
+if [ "$PREBUILT" != "1" ]; then
 rm -rf "$DERIVED_DATA_PATH/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules" || true
 xcodebuild \
   -project GhosttyTabs.xcodeproj \
@@ -373,6 +390,7 @@ xcodebuild \
   -destination "platform=macOS" \
   -derivedDataPath "$DERIVED_DATA_PATH" \
   build >/dev/null
+fi
 
 if [ ! -d "$APP" ]; then
   echo "ERROR: term-mesh DEV.app not found at expected path: $APP" >&2
@@ -799,11 +817,27 @@ run_test_with_retry() {
 # collects them in one pass instead. The exit status is unchanged: any
 # failure still exits non-zero.
 KEEP_GOING="${TERMMESH_E2E_KEEP_GOING:-0}"
+# --shard i/n runs every n-th test starting at the i-th, so n test Macs can
+# split one suite (scripts/e2e-remote.sh split). Files are taken in glob
+# order, which is the same on every Mac.
+SHARD=""
 positional=()
+expect_shard=0
 for arg in "$@"; do
+  if [ "$expect_shard" = 1 ]; then
+    SHARD="$arg"
+    expect_shard=0
+    continue
+  fi
   case "$arg" in
     --keep-going)
       KEEP_GOING=1
+      ;;
+    --shard)
+      expect_shard=1
+      ;;
+    --shard=*)
+      SHARD="${arg#--shard=}"
       ;;
     *)
       # bash 3.2 (the macOS system bash) has no `+=` on empty arrays under
@@ -813,12 +847,43 @@ for arg in "$@"; do
   esac
 done
 
+if [ "$expect_shard" = 1 ]; then
+  echo "ERROR: --shard needs i/n" >&2
+  exit 2
+fi
+
 echo "== tests (v2) =="
 fail=0
 if [ "${#positional[@]}" -gt 0 ]; then
   test_files=("${positional[@]}")
 else
   test_files=(tests_v2/test_*.py)
+fi
+if [ -n "$SHARD" ]; then
+  shard_i="${SHARD%/*}"
+  shard_n="${SHARD#*/}"
+  if ! [[ "$SHARD" =~ ^[0-9]+/[0-9]+$ ]]; then
+    echo "ERROR: --shard needs i/n, got '$SHARD'" >&2
+    exit 2
+  fi
+  if [ "$shard_n" -lt 1 ] || [ "$shard_i" -lt 1 ] || [ "$shard_i" -gt "$shard_n" ]; then
+    echo "ERROR: --shard needs 1 <= i <= n, got '$SHARD'" >&2
+    exit 2
+  fi
+  shard_files=()
+  idx=0
+  for f in "${test_files[@]}"; do
+    if [ $((idx % shard_n)) -eq $((shard_i - 1)) ]; then
+      shard_files[${#shard_files[@]}]="$f"
+    fi
+    idx=$((idx + 1))
+  done
+  echo "shard $shard_i/$shard_n: ${#shard_files[@]} of ${#test_files[@]} tests"
+  if [ "${#shard_files[@]}" -eq 0 ]; then
+    echo "summary: nothing to run in this shard"
+    exit 0
+  fi
+  test_files=("${shard_files[@]}")
 fi
 
 passed=0

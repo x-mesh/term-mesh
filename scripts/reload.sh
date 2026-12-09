@@ -620,6 +620,12 @@ if ! ghostty_kit_is_consistent "$RELOAD_PROJECT_DIR"; then
   echo "==> GhosttyKit repaired; continuing build"
 fi
 
+# Xcode checks that every source exists while it plans the build, before the
+# Run Script phase that generates BuildInfo.swift: a checkout that never ran
+# setup.sh or a worktree init failed with "Build input file cannot be found".
+# The script leaves the file alone when its content is current.
+"$RELOAD_SCRIPT_DIR/generate-build-info.sh"
+
 XCODEBUILD_ARGS=(
   -project GhosttyTabs.xcodeproj
   -scheme term-mesh
@@ -639,11 +645,67 @@ if [[ -z "$TAG" ]]; then
 fi
 XCODEBUILD_ARGS+=(build)
 
+# A new tag starts from a copy of the most recently used tag's cargo target.
+# The copy keeps every tag's output its own (see CARGO_TARGET_ROOT), while
+# cargo reuses the third-party crates instead of building them all again: on
+# an M1 Pro that cold build is 86 s of a 154 s first reload. `cp -c` makes an
+# APFS clone, so the copy takes no time and no space until cargo writes. Times
+# are kept (-p) so cargo's freshness checks see the original build times.
+seed_tag_cargo_target() {
+  [[ -n "$TAG" && -z "${TERMMESH_CARGO_TARGET_DIR:-}" ]] || return 0
+  [[ -d "$SHARED_CARGO_TARGET" && -z "$(ls -A "$SHARED_CARGO_TARGET" 2>/dev/null)" ]] || return 0
+  local seed
+  # No earlier tag yet is the normal case for a first reload: grep then
+  # finds nothing, which pipefail would turn into an exit of the whole script.
+  seed="$(ls -1td "$CARGO_TARGET_ROOT"/*/release 2>/dev/null | grep -v "^${SHARED_CARGO_TARGET}/" | head -n 1 || true)"
+  [[ -n "$seed" ]] || return 0
+  seed="$(dirname "$seed")"
+  if cp -c -Rp "$seed/." "$SHARED_CARGO_TARGET/" 2>/dev/null; then
+    echo "==> cargo target seeded from $(basename "$seed")"
+  else
+    # A partial copy is only a slower build, never a wrong one: cargo checks
+    # every artifact. Start clean rather than reason about what was copied.
+    rm -rf "${SHARED_CARGO_TARGET:?}/"* 2>/dev/null || true
+  fi
+}
+
+# The daemon build runs alongside xcodebuild; the two share nothing until the
+# daemon binaries are copied into the bundle below. Its result is still fatal
+# when it fails, exactly as when it ran after xcodebuild.
+CARGO_JOB_PID=""
+CARGO_JOB_STATUS=""
+CARGO_LOG="/tmp/term-mesh-cargo-${TAG_SLUG:-default}.log"
+if [[ -d "$PWD/daemon" && -f "$PWD/daemon/Cargo.toml" ]]; then
+  if ! resolve_cargo; then
+    echo "warning: cargo not found — no daemon binaries will be copied into the bundle" >&2
+  else
+    seed_tag_cargo_target
+    (
+      if ! "$PWD/scripts/fetch-libghostty-vt.sh" --build-if-missing >/dev/null; then
+        echo "error: libghostty-vt is not available — the daemon links it and cannot be built without it" >&2
+        exit 3
+      fi
+      cd "$PWD/daemon" && CARGO_TARGET_DIR="$SHARED_CARGO_TARGET" "$CARGO_BIN" build --release
+    ) > "$CARGO_LOG" 2>&1 &
+    CARGO_JOB_PID=$!
+  fi
+fi
+wait_cargo_job() {
+  [[ -n "$CARGO_JOB_PID" && -z "$CARGO_JOB_STATUS" ]] || return 0
+  set +e
+  wait "$CARGO_JOB_PID"
+  CARGO_JOB_STATUS=$?
+  set -e
+}
+
 XCODE_LOG="/tmp/term-mesh-xcodebuild-${TAG_SLUG}.log"
 xcodebuild "${XCODEBUILD_ARGS[@]}" 2>&1 | tee "$XCODE_LOG" | grep -E '(warning:|error:|fatal:|BUILD FAILED|BUILD SUCCEEDED|\*\* BUILD)' || true
 XCODE_EXIT="${PIPESTATUS[0]}"
 echo "Full build log: $XCODE_LOG"
 if [[ "$XCODE_EXIT" -ne 0 ]]; then
+  # Let the daemon build finish so it does not keep writing this tag's target
+  # after the script has gone.
+  wait_cargo_job
   echo "error: xcodebuild failed with exit code $XCODE_EXIT" >&2
   exit "$XCODE_EXIT"
 fi
@@ -755,16 +817,11 @@ fi
 # binary an earlier build or another branch had left there, and said nothing.
 # Distinguish the two cases that were conflated: a machine that cannot build the
 # daemon at all is a warning; a daemon build that failed is fatal.
-if [[ -d "$PWD/daemon" && -f "$PWD/daemon/Cargo.toml" ]]; then
-  if ! resolve_cargo; then
-    echo "warning: cargo not found — no daemon binaries will be copied into the bundle" >&2
-  elif ! "$PWD/scripts/fetch-libghostty-vt.sh" --build-if-missing >/dev/null; then
-    echo "error: libghostty-vt is not available — the daemon links it and cannot be built without it" >&2
-    exit 1
-  elif ! (cd "$PWD/daemon" && CARGO_TARGET_DIR="$SHARED_CARGO_TARGET" "$CARGO_BIN" build --release); then
-    echo "error: daemon build failed — refusing to launch with a daemon this build did not produce" >&2
-    exit 1
-  fi
+wait_cargo_job
+if [[ -n "$CARGO_JOB_PID" && "$CARGO_JOB_STATUS" -ne 0 ]]; then
+  tail -n 30 "$CARGO_LOG" >&2
+  echo "error: daemon build failed — refusing to launch with a daemon this build did not produce (log: $CARGO_LOG)" >&2
+  exit 1
 fi
 BIN_DIR="$APP_PATH/Contents/Resources/bin"
 mkdir -p "$BIN_DIR"
