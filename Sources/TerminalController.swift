@@ -1581,6 +1581,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugPeerRouteProbeStatus(params: params))
         case "debug.peer.open_remote_pane":
             return v2Result(id: id, self.v2DebugPeerOpenRemotePane(params: params))
+        case "debug.peer.end_remote_pane":
+            return v2Result(id: id, self.v2DebugPeerEndRemotePane(params: params))
         case "debug.peer.set_shared_size_rule":
             return v2Result(id: id, self.v2DebugPeerSetSharedSizeRule(params: params))
         case "debug.session_host.reconcile":
