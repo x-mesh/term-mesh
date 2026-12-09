@@ -581,6 +581,7 @@ class TabManager {
             }()
             let paneDirs = Self.collectPaneDirectories(in: workspace)
             let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
+            let remotePanes = RemoteAdoptedPanes.savedReferences(in: workspace)
             return SavedWorkspaceState(
                 id: workspace.id,
                 title: workspace.title,
@@ -590,6 +591,7 @@ class TabManager {
                 customColor: workspace.customColor,
                 paneDirectories: paneDirs.isEmpty ? nil : paneDirs,
                 daemonPanes: daemonPanes.isEmpty ? nil : daemonPanes,
+                remotePanes: remotePanes.isEmpty ? nil : remotePanes,
                 splitTree: treeData,
                 focusedPaneId: workspace.bonsplitController.focusedPaneId?.id.uuidString
             )
@@ -768,6 +770,9 @@ class TabManager {
                 )
                 if let daemonPanes = saved.daemonPanes, !daemonPanes.isEmpty {
                     DaemonOwnedPanes.restore(savedTree: tree, specs: daemonPanes, in: workspace)
+                }
+                if let remotePanes = saved.remotePanes, !remotePanes.isEmpty {
+                    RemoteAdoptedPanes.restore(savedTree: tree, refs: remotePanes, in: workspace)
                 }
             }
         }
