@@ -132,6 +132,24 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &!
 }
 
+# Tell the app which ssh-agent this shell uses. A file pasted into an ssh
+# login typed in this pane is copied over a second ssh the app starts, and
+# macOS hides /usr/bin/ssh's environment from the app, so this report is how
+# that copy reaches an agent started or exported in this shell. Sent only
+# when the value changes; an empty value clears the app's copy.
+_termmesh_report_ssh_auth_sock() {
+    [[ -S "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" ]] || return 0
+    [[ -n "${TERMMESH_TAB_ID:-$CMUX_TAB_ID}" ]] || return 0
+    [[ -n "${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}" ]] || return 0
+    local sock="${SSH_AUTH_SOCK-}"
+    [[ -n "${_TERMMESH_SSH_AUTH_SOCK_SENT+x}" && "$sock" == "$_TERMMESH_SSH_AUTH_SOCK_SENT" ]] && return 0
+    _TERMMESH_SSH_AUTH_SOCK_SENT="$sock"
+    {
+        local qsock="${sock//\"/\\\"}"
+        _termmesh_send "report_ssh_auth_sock \"${qsock}\" --tab=${TERMMESH_TAB_ID:-$CMUX_TAB_ID} --panel=${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}"
+    } >/dev/null 2>&1 &!
+}
+
 _termmesh_preexec() {
     if [[ -z "$_TERMMESH_TTY_NAME" ]]; then
         local t
@@ -177,6 +195,7 @@ _termmesh_precmd() {
     fi
 
     _termmesh_report_tty_once
+    _termmesh_report_ssh_auth_sock
 
     local now=$EPOCHSECONDS
     local pwd="$PWD"
@@ -418,6 +437,9 @@ _termmesh_install_ssh_wrapper() {
         fi
     fi
 
+    # The agent may have been set on this same command line
+    # (`eval "$(ssh-agent)"; ssh host`), after the last prompt reported it.
+    _termmesh_report_ssh_auth_sock
     TERM="$ssh_term" COLORTERM=truecolor command ssh "${ssh_opts[@]}" "$@"
     }
 }

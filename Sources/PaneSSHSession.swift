@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// The SSH login a local pane is running in its foreground, so a file pasted
 /// or dropped into it can follow to that host.
@@ -17,12 +18,12 @@ import Foundation
 /// only when keys or the agent can authenticate, and fails instead of
 /// prompting where nobody can answer.
 ///
-/// The agent is one the app can see: its own `SSH_AUTH_SOCK`, or an
-/// `IdentityAgent` in the ssh config. An agent known only to the pane's shell
-/// (`eval "$(ssh-agent)"`, or `SSH_AUTH_SOCK` exported in a shell rc) is not
-/// reachable: macOS hides the environment of platform binaries such as
-/// `/usr/bin/ssh` from other processes. A non-platform ssh (Homebrew OpenSSH)
-/// exposes it, and then it is used.
+/// The agent is the pane's: macOS hides the environment of platform binaries
+/// such as `/usr/bin/ssh` from other processes, so the pane's shell
+/// integration reports its `SSH_AUTH_SOCK` (`report_ssh_auth_sock`). A
+/// non-platform ssh (Homebrew OpenSSH) exposes its own, which wins. With
+/// neither, the copy uses the app's own `SSH_AUTH_SOCK` or an `IdentityAgent`
+/// from the ssh config.
 ///
 /// A second hop typed inside the remote shell is out of reach: this Mac only
 /// sees the first ssh process.
@@ -121,7 +122,14 @@ enum PaneSSHSession {
 
     /// Where a file for this pane should go, from the pane's foreground
     /// process group, or nil when that is not an ssh login.
-    static func destination(foregroundProcessGroup: UInt64) -> RemotePasteTransfer.Destination? {
+    ///
+    /// The agent socket comes from the ssh process when macOS shows its
+    /// environment, else from `reportedAgentSocket`, the value the pane's
+    /// shell integration last reported. Neither means the app's own agent.
+    static func destination(
+        foregroundProcessGroup: UInt64,
+        reportedAgentSocket: String? = nil
+    ) -> RemotePasteTransfer.Destination? {
         guard let pid = PeerAttachRedraw.signalTarget(foregroundProcessGroup: foregroundProcessGroup),
               let executable = CodexLeaderThreadLocator.executablePath(pid: pid),
               (executable as NSString).lastPathComponent == "ssh",
@@ -133,16 +141,71 @@ enum PaneSSHSession {
             port: nil,
             identityFile: nil,
             options: sideChannelOptions + invocation.options,
-            authSocket: image.environment["SSH_AUTH_SOCK"],
+            authSocket: agentSocket(processEnvironment: image.environment, reported: reportedAgentSocket),
             usesServiceAccount: false
         )
+    }
+
+    /// The agent socket for the side channel: the ssh process's own when it
+    /// is readable, else the shell's report. An empty value in the process
+    /// environment means the user unset the agent for that ssh on purpose.
+    static func agentSocket(processEnvironment: [String: String], reported: String?) -> String? {
+        if let own = processEnvironment["SSH_AUTH_SOCK"] { return own.isEmpty ? nil : own }
+        return reported
     }
 
     /// The destination for a pane's live surface, or nil.
     @MainActor
     static func destination(for surface: TerminalSurface?) -> RemotePasteTransfer.Destination? {
-        guard let runtime = surface?.surface else { return nil }
-        return destination(foregroundProcessGroup: ghostty_surface_foreground_pid(runtime))
+        guard let surface, let runtime = surface.surface else { return nil }
+        return destination(
+            foregroundProcessGroup: ghostty_surface_foreground_pid(runtime),
+            reportedAgentSocket: reportedAgentSocket(panelId: surface.id)
+        )
+    }
+
+    // MARK: - Agent sockets reported by shell integration
+
+    /// The last `SSH_AUTH_SOCK` each pane's shell reported. macOS hides the
+    /// environment of `/usr/bin/ssh`, so for an agent started or exported in
+    /// the pane's shell this report is the only way the app learns it. Written
+    /// from socket threads and read on the main actor, so it is locked rather
+    /// than main-actor state: recording a report never waits for the UI.
+    private static let reportedAgents = OSAllocatedUnfairLock<[UUID: String]>(initialState: [:])
+
+    /// A bound on the table, so a shell that reports for made-up panel ids
+    /// cannot grow it without limit. Far above any real pane count.
+    static let reportedAgentLimit = 512
+
+    /// Record `path` as the agent socket of `panelId`'s shell; nil or empty
+    /// clears it. Returns false for a value that cannot be an agent socket
+    /// path, which is ignored.
+    @discardableResult
+    static func recordAgentSocket(_ path: String?, panelId: UUID) -> Bool {
+        guard let path, !path.isEmpty else {
+            reportedAgents.withLock { _ = $0.removeValue(forKey: panelId) }
+            return true
+        }
+        guard validAgentSocketPath(path) else { return false }
+        reportedAgents.withLock { table in
+            if table[panelId] == nil, table.count >= reportedAgentLimit {
+                table.removeAll()
+            }
+            table[panelId] = path
+        }
+        return true
+    }
+
+    static func reportedAgentSocket(panelId: UUID) -> String? {
+        reportedAgents.withLock { $0[panelId] }
+    }
+
+    /// An absolute path without control characters, within the Unix socket
+    /// path limit's neighbourhood. The socket itself is checked by ssh.
+    static func validAgentSocketPath(_ path: String) -> Bool {
+        path.hasPrefix("/")
+            && path.utf8.count <= 1024
+            && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
 
     private static func workingDirectory(pid: pid_t) -> String? {

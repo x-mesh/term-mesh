@@ -23,11 +23,10 @@ enum RemotePasteTransfer {
         /// pane; a login typed into a local pane carries its own
         /// (`PaneSSHSession`).
         var options: [String] = []
-        /// The agent socket the user's own ssh used, when macOS lets this
-        /// app read it. It hides the environment of platform binaries such
-        /// as `/usr/bin/ssh`, so this is nil for the system ssh and the copy
-        /// uses the app's own `SSH_AUTH_SOCK` or an `IdentityAgent` from the
-        /// user's ssh config.
+        /// The agent socket of the user's own ssh: read from the ssh process
+        /// when macOS allows it, else reported by the pane's shell
+        /// integration (`PaneSSHSession`). Nil uses the app's own
+        /// `SSH_AUTH_SOCK` or an `IdentityAgent` from the user's ssh config.
         var authSocket: String? = nil
         /// Whether file operations switch to the account a system
         /// term-meshd service names. True for a peer pane, which that

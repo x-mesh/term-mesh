@@ -412,6 +412,33 @@ final class PaneFileTransferTests: XCTestCase {
         }
     }
 
+    func test_agentSocket_prefersTheSSHProcessAndFallsBackToTheShellReport() {
+        XCTAssertEqual(
+            PaneSSHSession.agentSocket(processEnvironment: ["SSH_AUTH_SOCK": "/own"], reported: "/shell"),
+            "/own"
+        )
+        // /usr/bin/ssh's environment reads as empty: the shell's report is used.
+        XCTAssertEqual(PaneSSHSession.agentSocket(processEnvironment: [:], reported: "/shell"), "/shell")
+        XCTAssertNil(PaneSSHSession.agentSocket(processEnvironment: [:], reported: nil))
+        // An ssh started with the agent unset keeps it unset.
+        XCTAssertNil(PaneSSHSession.agentSocket(processEnvironment: ["SSH_AUTH_SOCK": ""], reported: "/shell"))
+    }
+
+    func test_reportedAgentSocket_recordsClearsAndRefusesNonPaths() {
+        let panel = UUID()
+        defer { PaneSSHSession.recordAgentSocket(nil, panelId: panel) }
+
+        XCTAssertTrue(PaneSSHSession.recordAgentSocket("/tmp/ssh-x/agent.1", panelId: panel))
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
+
+        XCTAssertFalse(PaneSSHSession.recordAgentSocket("relative/agent", panelId: panel))
+        XCTAssertFalse(PaneSSHSession.recordAgentSocket("/tmp/a\nb", panelId: panel))
+        XCTAssertEqual(PaneSSHSession.reportedAgentSocket(panelId: panel), "/tmp/ssh-x/agent.1")
+
+        XCTAssertTrue(PaneSSHSession.recordAgentSocket("", panelId: panel))
+        XCTAssertNil(PaneSSHSession.reportedAgentSocket(panelId: panel))
+    }
+
     func test_sshLoginDestination_putsSideChannelOptionsFirstAndRunsAsTheLoginAccount() throws {
         let destination = RemotePasteTransfer.Destination(
             sshTarget: "root@jw-server",

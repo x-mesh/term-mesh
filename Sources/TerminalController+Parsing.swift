@@ -549,6 +549,24 @@ extension TerminalController {
         return "OK"
     }
 
+    /// `report_ssh_auth_sock [<path>] --tab=X --panel=Y`: the pane shell's
+    /// `SSH_AUTH_SOCK`, so a file sent through an ssh login in that pane can
+    /// use the same agent (`PaneSSHSession`). No path clears it.
+    ///
+    /// Off-main end to end: the value lands in a locked table and nothing on
+    /// screen depends on it, so there is no UI mutation to schedule.
+    func reportSSHAuthSock(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let scope = Self.explicitSocketScope(options: parsed.options) else {
+            return "ERROR: Missing tab/panel — usage: report_ssh_auth_sock [<path>] --tab=X --panel=Y"
+        }
+        let path = parsed.positional.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PaneSSHSession.recordAgentSocket(path, panelId: scope.panelId) else {
+            return "ERROR: Invalid agent socket path"
+        }
+        return "OK"
+    }
+
     func clearPorts(_ args: String) -> String {
         let parsed = parseOptions(args)
         let panelArgRaw = parsed.options["panel"] ?? parsed.options["surface"]
