@@ -253,11 +253,16 @@ class termmesh:
             ["osascript", "-l", "JavaScript", "-e", quit_script],
             capture_output=True, timeout=60,
         )
+        # An app this method relaunched is this process's child and stays a
+        # zombie after it exits until it is reaped; kill(pid, 0) still finds a
+        # zombie, so read the state and count Z as gone.
         deadline = time.time() + 30.0
         while time.time() < deadline:
-            try:
-                os.kill(app_pid, 0)
-            except ProcessLookupError:
+            stat = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(app_pid)],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            if not stat or stat.startswith("Z"):
                 break
             time.sleep(0.25)
         else:
