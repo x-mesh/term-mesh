@@ -140,17 +140,28 @@ _termmesh_ports_kick() {
     } >/dev/null 2>&1 &!
 }
 
+# A process and every process below it, deepest first. Collected before any
+# of them is killed: a child whose parent died moves to launchd and can no
+# longer be found from the parent.
+_termmesh_process_tree() {
+    local child
+    for child in $(command pgrep -P "$1" 2>/dev/null); do
+        _termmesh_process_tree "$child"
+    done
+    printf '%s\n' "$1"
+}
+
 # `ssh -G` with a two-second limit. A `Match exec` or a name lookup in the
 # user's ssh config can hang, and the session report must not wait on it.
-# The output goes through a file: a command `Match exec` started can outlive
-# a killed ssh and would hold a pipe open. No step may fail under `set -e`
-# before the file is removed.
+# At the limit ssh is killed with the commands its `Match exec` started.
+# The output goes through a file, so nothing waits on a pipe one of those
+# commands holds. No step may fail under `set -e` before the file is removed.
 _termmesh_ssh_config() {
     local out pid watchdog rc
     out=$(command mktemp "${TMPDIR:-/tmp}/term-mesh-ssh-config.XXXXXX") || return 0
     command ssh -G "$@" >"$out" 2>/dev/null &
     pid=$!
-    { sleep 2; kill "$pid" 2>/dev/null; } >/dev/null 2>&1 &
+    { sleep 2; kill $(_termmesh_process_tree "$pid") 2>/dev/null; } >/dev/null 2>&1 &
     watchdog=$!
     rc=0
     wait "$pid" 2>/dev/null || rc=$?
