@@ -7453,6 +7453,99 @@ final class RemoteViewerSizeArbitrationTests: XCTestCase {
         XCTAssertNil(afterAttach(true, Data(), left: Data()), "a viewer without an ID cannot be recognised")
     }
 
+    // MARK: Several views of one host pane
+
+    private let sameMac = Data(repeating: 0xC3, count: 16)
+
+    /// The reproduced case: one Mac shows the pane in a mirror (wide) and in
+    /// a local workspace (narrow). Both carry that Mac's peer ID. The second
+    /// resize used to replace the first, so the narrow view's size was lost.
+    func test_two_views_from_one_mac_keep_separate_sizes() {
+        var table = RemoteViewerSizeTable()
+        let narrow = UUID(), wide = UUID()
+        table.set(narrow, width: 590, height: 400, peerID: sameMac, name: "studio", prefersSmallest: false)
+        table.set(wide, width: 1210, height: 400, peerID: sameMac, name: "studio", prefersSmallest: false)
+        XCTAssertEqual(table.entries.count, 2)
+        let unused = table.effectiveSize(smallestRule: false)
+        XCTAssertEqual(unused?.w, 590, "no view used yet: the smaller one fits both")
+        let smallest = table.effectiveSize(smallestRule: true)
+        XCTAssertEqual(smallest?.w, 590, "the smallest-grid rule sees every view")
+    }
+
+    func test_the_view_used_last_takes_the_grid_and_hands_it_back() {
+        var table = RemoteViewerSizeTable()
+        let narrow = UUID(), wide = UUID()
+        table.set(narrow, width: 590, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        table.set(wide, width: 1210, height: 500, peerID: sameMac, name: nil, prefersSmallest: false)
+
+        XCTAssertTrue(table.noteActivity(wide))
+        XCTAssertEqual(table.effectiveSize(smallestRule: false)?.w, 1210)
+        XCTAssertFalse(table.noteActivity(wide), "typing on in the view in use changes nothing")
+        XCTAssertTrue(table.noteActivity(narrow))
+        XCTAssertEqual(table.effectiveSize(smallestRule: false)?.w, 590)
+        XCTAssertEqual(table.effectiveSize(smallestRule: true)?.h, 400, "the rule overrides who was used")
+    }
+
+    /// A resize from a view in use must not wipe its record of being used,
+    /// or the next window drag would hand the grid back to the min.
+    func test_a_resize_keeps_the_view_in_use() {
+        var table = RemoteViewerSizeTable()
+        let narrow = UUID(), wide = UUID()
+        table.set(narrow, width: 590, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        table.set(wide, width: 1210, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        table.noteActivity(wide)
+        table.set(wide, width: 1100, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        XCTAssertEqual(table.effectiveSize(smallestRule: false)?.w, 1100)
+    }
+
+    /// One view leaving returns the grid to the views still attached, not to
+    /// the size the departed one asked for.
+    func test_a_view_that_leaves_stops_counting() {
+        var table = RemoteViewerSizeTable()
+        let narrow = UUID(), wide = UUID(), other = UUID()
+        table.set(narrow, width: 590, height: 400, peerID: sameMac, name: "narrow", prefersSmallest: false)
+        table.set(wide, width: 1210, height: 400, peerID: sameMac, name: "wide", prefersSmallest: false)
+        table.set(other, width: 900, height: 400, peerID: sameMac, name: "other", prefersSmallest: true)
+        table.noteActivity(wide)
+        table.noteActivity(narrow)
+
+        XCTAssertEqual(table.remove(narrow)?.width, 590)
+        XCTAssertEqual(table.effectiveSize(smallestRule: false)?.w, 1210, "the view used before it stands again")
+        XCTAssertEqual(table.ownerName, "wide")
+        XCTAssertTrue(table.anyPrefersSmallest)
+
+        table.remove(wide)
+        XCTAssertEqual(table.effectiveSize(smallestRule: false)?.w, 900, "never used: falls back to the min")
+        table.remove(other)
+        XCTAssertNil(table.effectiveSize(smallestRule: false))
+        XCTAssertFalse(table.anyPrefersSmallest)
+        XCTAssertNil(table.remove(other), "a second detach of the same view is a no-op")
+    }
+
+    func test_activity_from_an_attach_without_a_size_is_ignored() {
+        var table = RemoteViewerSizeTable()
+        XCTAssertFalse(table.noteActivity(UUID()))
+        XCTAssertNil(table.effectiveSize(smallestRule: false))
+    }
+
+    /// End to end with the local pane: two remote views, the host pane on
+    /// screen and the smallest-grid rule on, gives the narrowest of all three.
+    func test_smallest_rule_with_two_views_and_the_host_pane() {
+        var table = RemoteViewerSizeTable()
+        table.set(UUID(), width: 590, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        table.set(UUID(), width: 1210, height: 400, peerID: sameMac, name: nil, prefersSmallest: false)
+        let size = TerminalSurface.resolvePixelSize(
+            local: (w: 1210, h: 380),
+            remote: table.effectiveSize(smallestRule: true),
+            localOnScreen: true,
+            remoteTypedLast: true,
+            smallestRule: true,
+            fallback: (w: 0, h: 0)
+        )
+        XCTAssertEqual(size.w, 590)
+        XCTAssertEqual(size.h, 380)
+    }
+
     func test_indicator_reason_separates_the_rule_from_who_was_used_last() {
         XCTAssertEqual(RemoteSizeIndicator.reason(owner: .remote, smallestRule: false), .viewerUsedLast)
         XCTAssertEqual(RemoteSizeIndicator.reason(owner: .smallest, smallestRule: false), .unused)
