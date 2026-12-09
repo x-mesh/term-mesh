@@ -340,6 +340,13 @@ struct CommandPaletteDebugSwitcherState {
 }
 
 struct CommandPaletteDebugSnapshot {
+    /// The most rows `debug.command_palette.results` returns. The snapshot
+    /// keeps that many, so a caller's `limit` is what bounds the reply. It once
+    /// kept 20 whatever the limit: with no query, usage history orders the
+    /// rows, and a test looking for a command passed only on a Mac whose
+    /// history had pushed that command into the first 20.
+    static let maxResults = 100
+
     let query: String
     let mode: String
     let results: [CommandPaletteDebugResultRow]

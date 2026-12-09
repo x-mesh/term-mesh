@@ -730,7 +730,7 @@ extension TerminalController {
             return .err(code: "invalid_params", message: "Missing or invalid window_id", data: nil)
         }
         let requestedLimit = params["limit"] as? Int
-        let limit = max(1, min(100, requestedLimit ?? 20))
+        let limit = max(1, min(CommandPaletteDebugSnapshot.maxResults, requestedLimit ?? 20))
 
         var visible = false
         var selectedIndex = 0

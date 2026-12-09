@@ -5722,7 +5722,7 @@ struct ContentView: View {
             mode = "rename_confirm"
         }
 
-        let rows = Array(results.prefix(20)).map { result in
+        let rows = Array(results.prefix(CommandPaletteDebugSnapshot.maxResults)).map { result in
             CommandPaletteDebugResultRow(
                 commandId: result.command.id,
                 title: result.command.title,
