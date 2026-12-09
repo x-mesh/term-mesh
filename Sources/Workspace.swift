@@ -34,6 +34,11 @@ final class Workspace: Identifiable {
     @ObservationIgnored lazy var retrievalStore = WorkspaceRetrievalStore(workspaceID: id)
     var title: String
     var customTitle: String?
+    /// A name an agent gave this workspace (`workspace.rename` with
+    /// `source: "agent"`). It ranks below `customTitle`, so a name the user
+    /// typed always wins, and above the focused pane's terminal title, so the
+    /// agent's name is not replaced by every title the pane sets.
+    var agentTitle: String?
     var isPinned: Bool = false
     var customColor: String?  // hex string, e.g. "#C0392B"
     /// Injected config provider (defaults to singleton for backward compatibility).
@@ -1375,9 +1380,17 @@ final class Workspace: Identifiable {
         return !trimmed.isEmpty
     }
 
+    var hasAssignedName: Bool {
+        hasCustomTitle || agentTitle != nil
+    }
+
+    private var resolvedTitle: String {
+        customTitle ?? agentTitle ?? processTitle
+    }
+
     func applyProcessTitle(_ title: String) {
         processTitle = title
-        guard customTitle == nil else { return }
+        guard customTitle == nil, agentTitle == nil else { return }
         self.title = title
     }
 
@@ -1387,13 +1400,14 @@ final class Workspace: Identifiable {
 
     func setCustomTitle(_ title: String?) {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            customTitle = nil
-            self.title = processTitle
-        } else {
-            customTitle = trimmed
-            self.title = trimmed
-        }
+        customTitle = trimmed.isEmpty ? nil : trimmed
+        self.title = resolvedTitle
+    }
+
+    func setAgentTitle(_ title: String?) {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        agentTitle = trimmed.isEmpty ? nil : trimmed
+        self.title = resolvedTitle
     }
 
     // MARK: - Directory Updates
@@ -1521,9 +1535,9 @@ final class Workspace: Identifiable {
             )
         }
 
-        // If this is the only panel and no custom title, update workspace title
+        // If this is the only panel and no assigned name, update workspace title
         if panels.count == 1, customTitle == nil {
-            if self.title != trimmed {
+            if agentTitle == nil, self.title != trimmed {
                 self.title = trimmed
                 didMutate = true
             }

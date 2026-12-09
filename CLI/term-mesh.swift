@@ -1028,13 +1028,24 @@ struct TermMeshCLI {
         case "rename-workspace", "rename-window":
             let (wsArg, rem0) = parseOption(commandArgs, name: "--workspace")
             let workspaceArg = wsArg ?? (windowId == nil ? (ProcessInfo.processInfo.environment["TERMMESH_WORKSPACE_ID"] ?? ProcessInfo.processInfo.environment["CMUX_WORKSPACE_ID"]) : nil)
-            let titleArgs = rem0.dropFirst(rem0.first == "--" ? 1 : 0)
+            let terminator = rem0.firstIndex(of: "--") ?? rem0.count
+            let leading = Array(rem0[..<terminator])
+            let byAgent = leading.contains("--by-agent")
+            let clear = leading.contains("--clear")
+            let titleArgs = leading.filter { $0 != "--by-agent" && $0 != "--clear" }
+                + rem0[min(terminator + 1, rem0.count)...]
             let title = titleArgs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else {
+            if clear {
+                guard byAgent else { throw CLIError(message: "--clear requires --by-agent") }
+                guard title.isEmpty else { throw CLIError(message: "--clear takes no title") }
+            } else if title.isEmpty {
                 throw CLIError(message: "\(command) requires a title")
             }
             let wsId = try resolveWorkspaceId(workspaceArg, client: client)
-            let params: [String: Any] = ["title": title, "workspace_id": wsId]
+            var params: [String: Any] = ["workspace_id": wsId]
+            if !clear { params["title"] = title }
+            if byAgent { params["source"] = "agent" }
+            if clear { params["clear"] = true }
             let payload = try client.sendV2(method: "workspace.rename", params: params)
             printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: v2OKSummary(payload, idFormat: idFormat, kinds: ["workspace"]))
 
@@ -3580,17 +3591,25 @@ struct TermMeshCLI {
             """
         case "rename-workspace", "rename-window":
             return """
-            Usage: term-mesh rename-workspace [--workspace <id|ref>] [--] <title>
+            Usage: term-mesh rename-workspace [--workspace <id|ref>] [--by-agent] [--] <title>
+                   term-mesh rename-workspace [--workspace <id|ref>] --by-agent --clear
 
             Rename a workspace. Defaults to the current workspace.
             tmux-compatible alias: rename-window
 
+            A name set with --by-agent is kept apart from a name the user set:
+            the user's name wins while it exists, and the agent's name wins over
+            the terminal title of the focused pane.
+
             Flags:
               --workspace <id|ref>   Workspace to rename (default: current workspace)
+              --by-agent             Set the agent's name instead of the user's
+              --clear                With --by-agent, remove the agent's name
 
             Example:
               term-mesh rename-workspace "backend logs"
               term-mesh rename-window --workspace workspace:2 "agent run"
+              term-mesh rename-workspace --by-agent "fix-login-redirect"
             """
         case "capture-pane":
             return """
@@ -5195,7 +5214,7 @@ struct TermMeshCLI {
           focus-panel --panel <id|ref> [--workspace <id|ref>]
           close-workspace --workspace <id|ref>
           select-workspace --workspace <id|ref>
-          rename-workspace [--workspace <id|ref>] <title>
+          rename-workspace [--workspace <id|ref>] [--by-agent] <title>
           rename-window [--workspace <id|ref>] <title>
           current-workspace
           read-screen [--workspace <id|ref>] [--surface <id|ref>] [--scrollback] [--lines <n>]

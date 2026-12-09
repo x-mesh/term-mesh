@@ -34,6 +34,7 @@
 		DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */; };
 		RAPT00000000000000003 /* RemoteAdoptedPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RAPT00000000000000006 /* RemoteAdoptedPanesTests.swift */; };
 		SRIT00000000000000003 /* SessionRestoreIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = SRIT00000000000000006 /* SessionRestoreIdentityTests.swift */; };
+		WATT00000000000000003 /* WorkspaceAgentTitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = WATT00000000000000006 /* WorkspaceAgentTitleTests.swift */; };
 		DLTT00000000000000003 /* DaemonLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DLTT00000000000000006 /* DaemonLifetimeTests.swift */; };
 		RLBT00000000000000003 /* RemoteLeaderBriefingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RLBT00000000000000006 /* RemoteLeaderBriefingTests.swift */; };
 		WSRP00000000000000003 /* WorkspaceSurfaceRealizationPinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = WSRP00000000000000006 /* WorkspaceSurfaceRealizationPinTests.swift */; };
@@ -519,6 +520,7 @@
 			DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanesTests.swift; sourceTree = "<group>"; };
 			RAPT00000000000000006 /* RemoteAdoptedPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAdoptedPanesTests.swift; sourceTree = "<group>"; };
 		SRIT00000000000000006 /* SessionRestoreIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRestoreIdentityTests.swift; sourceTree = "<group>"; };
+		WATT00000000000000006 /* WorkspaceAgentTitleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceAgentTitleTests.swift; sourceTree = "<group>"; };
 			DLTT00000000000000006 /* DaemonLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonLifetimeTests.swift; sourceTree = "<group>"; };
 			RLBT00000000000000006 /* RemoteLeaderBriefingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLeaderBriefingTests.swift; sourceTree = "<group>"; };
 			WSRP00000000000000006 /* WorkspaceSurfaceRealizationPinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSurfaceRealizationPinTests.swift; sourceTree = "<group>"; };
@@ -1469,6 +1471,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */,
 				RAPT00000000000000006 /* RemoteAdoptedPanesTests.swift */,
 				SRIT00000000000000006 /* SessionRestoreIdentityTests.swift */,
+				WATT00000000000000006 /* WorkspaceAgentTitleTests.swift */,
 				DLTT00000000000000006 /* DaemonLifetimeTests.swift */,
 				RLBT00000000000000006 /* RemoteLeaderBriefingTests.swift */,
 				WSRP00000000000000006 /* WorkspaceSurfaceRealizationPinTests.swift */,
@@ -2040,6 +2043,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */,
 				RAPT00000000000000003 /* RemoteAdoptedPanesTests.swift in Sources */,
 				SRIT00000000000000003 /* SessionRestoreIdentityTests.swift in Sources */,
+				WATT00000000000000003 /* WorkspaceAgentTitleTests.swift in Sources */,
 				DLTT00000000000000003 /* DaemonLifetimeTests.swift in Sources */,
 				RLBT00000000000000003 /* RemoteLeaderBriefingTests.swift in Sources */,
 				WSRP00000000000000003 /* WorkspaceSurfaceRealizationPinTests.swift in Sources */,

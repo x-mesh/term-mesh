@@ -586,6 +586,7 @@ class TabManager {
                 id: workspace.id,
                 title: workspace.title,
                 customTitle: workspace.customTitle,
+                agentTitle: workspace.agentTitle,
                 directory: workspace.currentDirectory,
                 isPinned: workspace.isPinned,
                 customColor: workspace.customColor,
@@ -754,6 +755,9 @@ class TabManager {
             let workspace = addWorkspace(
                 workingDirectory: rootDir, select: false, id: restoredID
             )
+            if let agentTitle = saved.agentTitle {
+                workspace.setAgentTitle(agentTitle)
+            }
             if let customTitle = saved.customTitle {
                 workspace.customTitle = customTitle
                 workspace.title = customTitle
@@ -1116,7 +1120,18 @@ class TabManager {
         }
     }
 
+    func setAgentTitle(tabId: UUID, title: String?) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        tabs[index].setAgentTitle(title)
+        if selectedTabId == tabId {
+            updateWindowTitle(for: tabs[index])
+        }
+    }
+
+    /// The user's "remove the name" action returns the workspace to its
+    /// automatic title, so it drops an agent's name as well as their own.
     func clearCustomTitle(tabId: UUID) {
+        tabs.first(where: { $0.id == tabId })?.setAgentTitle(nil)
         setCustomTitle(tabId: tabId, title: nil)
     }
 
