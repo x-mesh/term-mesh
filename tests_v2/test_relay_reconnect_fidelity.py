@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -287,6 +288,21 @@ def relay_generation(c, sid: str) -> int:
     return int(res["generation"])
 
 
+def check_relay_refusals(c) -> None:
+    """`debug.peer.pane_relay` answers ok: false for a pane without a relay
+    and refuses an unknown action, so the drop below cannot pass vacuously."""
+    res = c._call("debug.peer.pane_relay", {"surface_id": str(uuid.uuid4())}) or {}
+    if res.get("ok") is not False or res.get("error") != "no_relay":
+        fail(f"pane_relay without a relay: {res!r}")
+    try:
+        res = c._call("debug.peer.pane_relay", {"surface_id": str(uuid.uuid4()), "action": "cut"})
+    except termmeshError as error:
+        if "action must be status or drop" not in str(error):
+            fail(f"pane_relay refused an unknown action with: {error}")
+    else:
+        fail(f"pane_relay accepted an unknown action: {res!r}")
+
+
 def check_same(c, sid: str, reference: list, when: str) -> None:
     def matches():
         snap = fixture_snapshot(read_vt(c, sid))
@@ -376,6 +392,7 @@ def restore_image(daemon_pid: int, old_image: str, new_image: Path, scratch: Pat
 
 
 def run(c, ws: str, daemon_pid: int, fixture: Path, new_image: Path) -> None:
+    check_relay_refusals(c)
     count0 = daemon_surfaces()
     ids0 = {sid for _i, sid, _f in c.list_surfaces(ws)}
     c.activate_app()
