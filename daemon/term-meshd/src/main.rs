@@ -409,6 +409,7 @@ async fn async_main() -> anyhow::Result<()> {
             .expect("failed to initialize agent session DB"),
     );
     tracing::info!("agent session manager initialized");
+    agent_manager.watch_worktrees(&watcher_handle);
 
     // Wave 1 D5: startup sweep — force-block any `assigned` tasks older than
     // the conservative 360s bound (the codex/kiro/gemini watcher window).

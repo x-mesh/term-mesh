@@ -205,6 +205,29 @@ private final class PanelEventLogCache: @unchecked Sendable {
     }
 }
 
+/// Which daemon image the tracking state was sent to. `daemon.status`
+/// reports when the running image started; a replacement keeps the pid and
+/// changes it, and so does a restart.
+struct DaemonImageWatch: Equatable {
+    private(set) var imageStartedAtMs: Int64?
+
+    /// Whether `current` is a different image from the last one seen. An
+    /// unread status, or a daemon too old to report the field, changes
+    /// nothing.
+    mutating func replaced(by current: Int64?) -> Bool {
+        guard let current else { return false }
+        defer { imageStartedAtMs = current }
+        return imageStartedAtMs != nil && imageStartedAtMs != current
+    }
+
+    static func imageStartedAtMs(statusJSON: String?) -> Int64? {
+        guard let data = statusJSON?.data(using: .utf8),
+              let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return TermMeshDaemon.daemonStatusSnapshot(from: status).imageStartedAtMs
+    }
+}
+
 /// Manages the term-mesh monitoring dashboard in a separate window.
 ///
 /// Watch criteria: each terminal tab's **project root** (detected by .git, Cargo.toml, etc.)
@@ -225,6 +248,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
     private var uiFetchGeneration = 0
     private var trackingTimer: Timer?
     private var trackedPIDs: Set<Int32> = []
+    private var daemonImage = DaemonImageWatch()
     private var trackingSyncInFlight = false
     private var alertPollInFlight = false
     private var messageHandler: DashboardMessageHandler?
@@ -412,11 +436,21 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         guard !trackingSyncInFlight else { return }
         trackingSyncInFlight = true
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        DispatchQueue.global(qos: .utility).async { [weak self, daemon = self.daemon] in
             let descendants = Self.discoverDescendantPIDs()
+            let image = DaemonImageWatch.imageStartedAtMs(statusJSON: daemon.rpcCallRaw(
+                method: "daemon.status", params: [:] as [String: Any]
+            ))
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.trackingSyncInFlight = false
+                if self.daemonImage.replaced(by: image) {
+                    // A new daemon image, a replacement or a restart, starts
+                    // with no watched pids or paths, and both sets below send
+                    // only what they have not sent. Emptying them resends all.
+                    self.trackedPIDs.removeAll()
+                    self.watchedProjects.removeAll()
+                }
                 if let descendants {
                     self.reconcileTrackedPIDs(descendants)
                 }

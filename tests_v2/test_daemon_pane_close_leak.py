@@ -183,10 +183,11 @@ def main() -> int:
     try:
         subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "true"], check=True)
         with termmesh(SOCKET_PATH) as c:
-            c.new_workspace()
-            time.sleep(0.5)
-            ws = c.current_workspace()
+            ws = c.new_workspace()
             try:
+                time.sleep(0.5)
+                if c.current_workspace() != ws:
+                    fail(f"the new workspace {ws} is not the selected one")
                 run(c, ws, pid)
             finally:
                 try:
