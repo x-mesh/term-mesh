@@ -328,11 +328,37 @@ async fn writer_loop(
     mut rx: mpsc::Receiver<Envelope>,
     connection_id: u64,
 ) {
-    while let Some(env) = rx.recv().await {
+    // One debug line per burst of frames: how long the writer waited for
+    // a frame and how long the socket took each one.
+    let mut timing = super::burst_timing::BurstTiming::new(["wait", "write"]);
+    loop {
+        let waiting_since = std::time::Instant::now();
+        let env = match timing.ends_at() {
+            Some(ends_at) => match tokio::time::timeout_at(ends_at.into(), rx.recv()).await {
+                Ok(env) => env,
+                Err(_) => {
+                    if let Some(line) = timing.take_ended(std::time::Instant::now()) {
+                        tracing::debug!(connection_id, "peer writer burst: {line}");
+                    }
+                    continue;
+                }
+            },
+            None => rx.recv().await,
+        };
+        let Some(env) = env else { break };
+        let writing = std::time::Instant::now();
+        timing.add_wait(0, writing - waiting_since);
         if let Err(e) = write_envelope(&mut writer, &env).await {
             tracing::warn!(connection_id, error = %e, "peer writer failed");
             break;
         }
+        let written = std::time::Instant::now();
+        timing.add(1, written - writing);
+        let bytes = match &env.payload {
+            Some(Payload::PtyData(data)) => data.payload.len(),
+            _ => 0,
+        };
+        timing.event(bytes, writing, written);
     }
 }
 
@@ -2036,7 +2062,11 @@ fn spawn_attach_relay(
         // `None` once the reader finished: nothing more can arrive.
         let mut drain_budget: Option<usize> = None;
         let mut observed_exit = false;
+        // One debug line per burst of output: where this relay's time went
+        // between the broadcast and the connection's writer.
+        let mut timing = super::burst_timing::BurstTiming::new(["wait", "build", "send"]);
         loop {
+            let waiting_since = std::time::Instant::now();
             // Read the flag on every pass. While output keeps arriving,
             // `recv()` is ready each time, so the 100 ms re-check below never
             // elapses, and a `dead_notify` sent while this task is busy sending
@@ -2105,11 +2135,18 @@ fn spawn_attach_relay(
                         if surface_for_task.dead.load(Ordering::Acquire) {
                             surface_dead = true;
                         }
+                        if let Some(line) = timing.take_ended(std::time::Instant::now()) {
+                            tracing::debug!(
+                                "attach relay burst on surface {}: {line}",
+                                super::surface::hex_short(&surface_for_task.surface_id)
+                            );
+                        }
                         continue;
                     }
                     res = subscriber.recv() => res,
                 }
             };
+            timing.add_wait(0, waiting_since.elapsed());
             {
                 {
                     match res {
@@ -2123,6 +2160,7 @@ fn spawn_attach_relay(
                             if chunk.seq > last_abs_end {
                                 attach_seq += chunk.seq - last_abs_end;
                             }
+                            let building = std::time::Instant::now();
                             let len = chunk.bytes.len() as u64;
                             let env = Envelope {
                                 seq: seq_counter.fetch_add(1, Ordering::Relaxed) + 1,
@@ -2143,11 +2181,17 @@ fn spawn_attach_relay(
                             };
                             attach_seq += len;
                             last_abs_end = chunk.seq + len;
+                            let sending = std::time::Instant::now();
+                            timing.add(1, sending - building);
                             if outgoing_tx.send(env).await.is_err() {
                                 break;
                             }
+                            let sent = std::time::Instant::now();
+                            timing.add(2, sent - sending);
+                            timing.event(len as usize, building, sent);
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
+                            timing.dropped(n);
                             tracing::warn!("attach relay lagged, missed {n} chunks");
                             // The dropped bytes are accounted for on the next
                             // delivered chunk via its absolute `seq` (see
