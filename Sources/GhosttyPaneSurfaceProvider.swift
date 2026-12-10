@@ -511,6 +511,9 @@ final class PtyTapHub: @unchecked Sendable {
 
     private let lock = NSLock()
     private let rawDrainLock = NSLock()
+    /// Held while one drain step takes and consumes its batch, so `shutdown()`
+    /// flushes what is left only after a batch already in flight, in order.
+    private let rawDrainOrderLock = NSLock()
     /// Serializes the stateful query filter without extending the shared hub
     /// lock across a scan/allocation of every PTY chunk. The handoff in
     /// `broadcast(_:)` acquires `lock` before releasing this lock, preserving
@@ -581,10 +584,20 @@ final class PtyTapHub: @unchecked Sendable {
     /// Call when the backing panel closes (not on normal peer detach).
     /// Finishes all streams and drops the TerminalSurface strong reference.
     func shutdown() {
+        // The shell's last output may still sit in the drain buffer. It goes
+        // out before the streams finish, so a viewer sees it before
+        // `SurfaceExited`. An overflowed buffer already lost bytes and gets no
+        // tail.
+        rawDrainOrderLock.lock()
         rawDrainLock.lock()
+        let tail = rawDrainOverflowed ? nil : rawDrainBuffer.take()
         rawDrainClosed = true
         rawDrainBuffer.discard()
         rawDrainLock.unlock()
+        if let tail {
+            consumeRawBatch(tail)
+        }
+        rawDrainOrderLock.unlock()
         // Closing the panel ends its shell either way. Without Ghostty's
         // child-exit report the host knows no status, which the proto calls
         // "unknown".
@@ -891,32 +904,38 @@ final class PtyTapHub: @unchecked Sendable {
             } catch {
                 return
             }
-            switch nextRawOutputDrainStep() {
+            rawDrainOrderLock.lock()
+            let step = nextRawOutputDrainStep()
+            if case .batch(let batch) = step {
+                consumeRawBatch(batch)
+            }
+            rawDrainOrderLock.unlock()
+            switch step {
             case .closed, .idle:
                 return
             case .overflowed:
                 finishAll()
-                continue
-            case .batch(let batch):
-                if batch.events.isEmpty {
-                    consumeRawOutput(
-                        batch.bytes,
-                        rawEnd: batch.rawEnd
-                    )
-                    continue
-                }
-                var offset = 0
-                for event in batch.events {
-                    let end = offset + event.byteCount
-                    let part = batch.bytes.subdata(in: offset..<end)
-                    consumeRawOutput(
-                        part,
-                        rawEnd: event.rawEnd,
-                        callbackEvents: event.callback.map { [$0] } ?? []
-                    )
-                    offset = end
-                }
+            case .batch:
+                break
             }
+        }
+    }
+
+    private func consumeRawBatch(_ batch: RawOutputDrainBatch) {
+        if batch.events.isEmpty {
+            consumeRawOutput(batch.bytes, rawEnd: batch.rawEnd)
+            return
+        }
+        var offset = 0
+        for event in batch.events {
+            let end = offset + event.byteCount
+            let part = batch.bytes.subdata(in: offset..<end)
+            consumeRawOutput(
+                part,
+                rawEnd: event.rawEnd,
+                callbackEvents: event.callback.map { [$0] } ?? []
+            )
+            offset = end
         }
     }
 
