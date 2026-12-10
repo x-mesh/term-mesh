@@ -1273,6 +1273,91 @@ async fn mesh_chat_binds_the_exposed_pane_to_its_exact_address() {
 }
 
 #[tokio::test]
+async fn mesh_chat_refuses_two_status_members_on_the_same_exposed_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let pane = "48bf430a-b42e-46d8-8177-de2a979a1302";
+    app.reply(
+        "team.status",
+        json!({"agents": [
+            {"name":"worker-1","panel_id":pane,"agent_instance_id":"first"},
+            {"name":"worker-1","panel_id":pane.to_uppercase(),"agent_instance_id":"second"},
+        ]}),
+    );
+    app.reply(
+        "team.recipients",
+        json!({"recipients": [
+            {"role":"member","team_name":"live-team","agent_name":"worker-1","agent_id":"first",
+             "host":"owner","host_key":null,"can_receive":true},
+        ]}),
+    );
+    let h = start_tailscale().await;
+    expose(&h, &app, pane, TargetKind::Agent, KeysPolicy::Safe).await;
+
+    let reply = post(
+        &h,
+        &format!("/api/targets/{pane}/mesh-send"),
+        json!({"text":"hello"}),
+    )
+    .await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(reply.error_code(), "mesh_recipient_unavailable");
+    assert!(app
+        .calls()
+        .iter()
+        .all(|(method, _)| matches!(method.as_str(), "team.status" | "team.recipients")));
+}
+
+#[tokio::test]
+async fn mesh_chat_keeps_an_uncertain_transport_attempt_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let pane = "48bf430a-b42e-46d8-8177-de2a979a1302";
+    app.reply(
+        "team.status",
+        json!({"agents": [
+            {"name":"worker-1","panel_id":pane,"agent_instance_id":"exact"},
+        ]}),
+    );
+    app.reply(
+        "team.recipients",
+        json!({"recipients": [
+            {"role":"member","team_name":"live-team","agent_name":"worker-1","agent_id":"exact",
+             "host":"owner","host_key":"peer-key","can_receive":true},
+        ]}),
+    );
+    app.fail(
+        "team.mesh.send",
+        "mesh_send_failed",
+        "mesh_transport_unavailable",
+    );
+    let h = start_tailscale().await;
+    expose(&h, &app, pane, TargetKind::Agent, KeysPolicy::Safe).await;
+    let url = format!("/api/targets/{pane}/mesh-send");
+    let body = json!({"text":"hello","request_id":"23ec5d44-6b1f-4aea-9ec8-96ceef04b86c"});
+
+    let first = post(&h, &url, body.clone()).await;
+    assert_eq!(first.status, 502, "{}", first.body);
+    assert!(first.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("mesh_transport_unavailable"));
+    let calls = app.calls();
+    assert_eq!(calls.last().unwrap().0, "team.mesh.send");
+
+    app.reply("team.mesh.send", json!({"state":"submitted"}));
+    let retry = post(&h, &url, body).await;
+    assert_eq!(retry.status, 502, "{}", retry.body);
+    assert_eq!(retry.error_code(), "text_submission_failed");
+    assert_eq!(retry.json()["state"], "failed");
+    assert_eq!(
+        app.calls(),
+        calls,
+        "an uncertain result must suppress a second attempt"
+    );
+}
+
+#[tokio::test]
 async fn agent_targets_take_turns_and_show_the_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let app = FakeApp::spawn(dir.path());
