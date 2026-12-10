@@ -482,6 +482,85 @@ fn a_replaced_daemon_keeps_its_agent_surface_and_its_io() {
     );
 }
 
+/// An agent child that keeps running after its pipes close: nothing but a
+/// signal ends it.
+const DEAF_AGENT_SCRIPT: &str = "printf 'ready\\n'; exec sleep 600";
+
+/// A stand-in for a new binary: it answers the check as the real one does,
+/// then runs `before_exec` and becomes the real one. `exec` keeps the pid,
+/// so the daemon is still the agent's parent.
+fn wrapped_binary(host: &Host, name: &str, before_exec: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = host.root.join(name);
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --check-handoff ]; then exec '{OWN_BINARY}' \"$@\"; fi\n\
+             {before_exec}\n"
+        ),
+    )
+    .expect("write wrapper");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path.to_str().expect("utf-8 path").to_string()
+}
+
+/// Whether any process of `group` is left.
+fn group_alive(group: i64) -> bool {
+    // Safety: signal 0 only checks that the group exists.
+    unsafe { libc::kill(-(group as libc::pid_t), 0) == 0 }
+}
+
+/// Replace `host` through `binary` while a deaf agent runs, and require that
+/// the new image, which cannot carry the agent on, leaves none of it behind.
+fn assert_no_agent_is_orphaned(host: &Host, binary: &str, journal_line: &str) {
+    host.wait_for_output(1);
+    let mut viewer = Peer::connect(host);
+    let surface_id = viewer.ensure_agent(&host.root, DEAF_AGENT_SCRIPT);
+    viewer.attach(&surface_id, 0);
+    viewer.read_until(&surface_id, b"ready\n");
+    let group = host.probe(&surface_id).expect("probe")["pid"]
+        .as_i64()
+        .expect("agent pid");
+    assert!(group > 1 && group_alive(group));
+
+    assert_eq!(host.replace_with(binary), None, "{}", host.journal());
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+    host.wait("the agent's process group to end", || !group_alive(group));
+    let journal = host.journal();
+    assert!(journal.contains(journal_line), "{journal}");
+    assert!(
+        journal.contains("ending 1 agent child(ren) that no daemon image will run"),
+        "{journal}"
+    );
+}
+
+/// The new image cannot read the handoff. It closes what it inherited and
+/// ends the agent child, which closed pipes alone would leave running.
+#[test]
+fn an_unreadable_handoff_leaves_no_agent_behind() {
+    let host = Host::start(&[]);
+    let binary = wrapped_binary(
+        &host,
+        "corrupting-term-meshd",
+        &format!(": > \"$TERMMESH_DAEMON_HANDOFF\"; exec '{OWN_BINARY}' \"$@\""),
+    );
+    assert_no_agent_is_orphaned(&host, &binary, "is unusable");
+}
+
+/// The new image has no peer server to give the handoff to. It ends the
+/// agent child as well.
+#[test]
+fn a_new_image_without_a_peer_server_leaves_no_agent_behind() {
+    let host = Host::start(&[]);
+    let binary = wrapped_binary(
+        &host,
+        "serverless-term-meshd",
+        &format!("exec /usr/bin/env -u TERMMESH_PEER_SOCKET '{OWN_BINARY}' \"$@\""),
+    );
+    assert_no_agent_is_orphaned(&host, &binary, "no peer server is configured");
+}
+
 /// A daemon from before agent handoff writes version 1. This binary still
 /// says yes to it, naming version 1, which is the only answer the older
 /// daemon accepts.

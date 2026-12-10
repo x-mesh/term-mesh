@@ -34,6 +34,10 @@ const FILE_ENV: &str = "TERMMESH_DAEMON_HANDOFF";
 /// The PTY master fds that image left open, comma separated. Separate from
 /// the file so they can be closed even when the file cannot be read.
 const FDS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_FDS";
+/// `pid:process group` of each agent child that image handed over, comma
+/// separated. Separate from the file for the same reason: an image that
+/// cannot use the handoff still has to end them.
+const AGENTS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_AGENTS";
 /// Headless teams whose agents were all parked, as a JSON list of
 /// `[team name, team uuid]`. Their state is on disk; the next image only
 /// needs to know to take them over.
@@ -44,10 +48,14 @@ const RESUME_AGENTS_ENV: &str = "TERMMESH_DAEMON_RESUME_AGENTS";
 
 /// How long the new binary gets to read the trial handoff.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an agent child that no image will run gets to exit on SIGTERM
+/// before its process group is killed.
+const ORPHAN_AGENT_GRACE: Duration = Duration::from_secs(2);
 
 struct Inherited {
     path: PathBuf,
     fds: Vec<i32>,
+    agents: Vec<(libc::pid_t, libc::pid_t)>,
 }
 
 static INHERITED: OnceLock<Mutex<Option<Inherited>>> = OnceLock::new();
@@ -76,6 +84,68 @@ fn encode_parked_teams(teams: &[(String, String)]) -> String {
     serde_json::to_string(teams).unwrap_or_else(|_| "[]".into())
 }
 
+fn encode_agents(agents: &[(libc::pid_t, libc::pid_t)]) -> String {
+    agents
+        .iter()
+        .map(|(pid, group)| format!("{pid}:{group}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn decode_agents(raw: &str) -> Vec<(libc::pid_t, libc::pid_t)> {
+    raw.split(',')
+        .filter_map(|pair| {
+            let (pid, group) = pair.split_once(':')?;
+            Some((pid.parse().ok()?, group.parse().ok()?))
+        })
+        .collect()
+}
+
+/// End agent children that a handoff named and that no image will run.
+/// A shell gets a hangup when its PTY master closes; an agent child on
+/// pipes need not notice that its pipes closed, and nothing would reach or
+/// reap it again. SIGTERM to its process group, then SIGKILL after
+/// [`ORPHAN_AGENT_GRACE`].
+pub(crate) fn end_orphaned_agents(agents: &[(libc::pid_t, libc::pid_t)]) {
+    // `waitpid` answers only for this process's own children, so a number
+    // that is no longer one of them is never signalled; it also reaps a
+    // child that has exited. A group of 0 or 1 would signal far more than
+    // one agent.
+    let running = |pid: libc::pid_t| {
+        let mut status = 0;
+        // Safety: waitpid on a pid into a local status word.
+        unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) == 0 }
+    };
+    let mut left: Vec<_> = agents
+        .iter()
+        .copied()
+        .filter(|&(pid, group)| pid > 1 && group > 1 && running(pid))
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        "ending {} agent child(ren) that no daemon image will run",
+        left.len()
+    );
+    for &(_, group) in &left {
+        // Safety: kill on a process group checked above.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+    let deadline = std::time::Instant::now() + ORPHAN_AGENT_GRACE;
+    while !left.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        left.retain(|&(pid, _)| running(pid));
+    }
+    for &(pid, group) in &left {
+        // Safety: as above; the blocking waitpid reaps the child it killed.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+    }
+}
+
 fn decode_parked_teams(raw: &str) -> Vec<(String, String)> {
     serde_json::from_str(raw).unwrap_or_else(|error| {
         tracing::error!("parked teams from the previous image are unreadable: {error}");
@@ -98,10 +168,12 @@ pub fn adopted_surfaces() -> Option<usize> {
 pub fn take_inherited_env() {
     let path = std::env::var_os(FILE_ENV);
     let fds = std::env::var(FDS_ENV).ok();
+    let agents = std::env::var(AGENTS_ENV).ok();
     let parked = std::env::var(PARKED_TEAMS_ENV).ok();
     let resume = std::env::var(RESUME_AGENTS_ENV).ok();
     std::env::remove_var(FILE_ENV);
     std::env::remove_var(FDS_ENV);
+    std::env::remove_var(AGENTS_ENV);
     std::env::remove_var(PARKED_TEAMS_ENV);
     std::env::remove_var(RESUME_AGENTS_ENV);
     if let (Some(raw), Ok(mut teams)) = (parked, PARKED_TEAMS.lock()) {
@@ -121,6 +193,7 @@ pub fn take_inherited_env() {
         let _ = INHERITED.set(Mutex::new(Some(Inherited {
             path: PathBuf::from(path),
             fds,
+            agents: agents.as_deref().map(decode_agents).unwrap_or_default(),
         })));
     }
 }
@@ -128,9 +201,10 @@ pub fn take_inherited_env() {
 /// The handoff the previous image left, if this image was `exec`ed by one.
 /// The file is removed whether or not it could be read.
 ///
-/// When it cannot be read, the inherited PTY masters are closed. Their
-/// shells then get a hangup, which is what an ordinary restart does to them.
-/// Keeping the fds open would instead leave shells nobody can reach.
+/// When it cannot be read, the inherited PTY masters and agent pipes are
+/// closed and the agent children ended. The shells then get a hangup, which
+/// is what an ordinary restart does to them. Keeping them would instead
+/// leave shells and agents nobody can reach.
 pub fn adopt_inherited() -> Option<DaemonHandoff> {
     let inherited = INHERITED.get()?.lock().ok()?.take()?;
     let read = std::fs::read(&inherited.path);
@@ -161,6 +235,7 @@ pub fn adopt_inherited() -> Option<DaemonHandoff> {
                 // is created.
                 unsafe { libc::close(fd) };
             }
+            end_orphaned_agents(&inherited.agents);
             None
         }
     }
@@ -178,6 +253,16 @@ pub fn discard(handoff: DaemonHandoff) {
         // Safety: as in `adopt_inherited`.
         unsafe { libc::close(fd) };
     }
+    end_orphaned_agents(&agent_groups(&handoff));
+}
+
+fn agent_groups(handoff: &DaemonHandoff) -> Vec<(libc::pid_t, libc::pid_t)> {
+    handoff
+        .manager
+        .agents
+        .iter()
+        .map(|agent| (agent.pid, agent.process_group))
+        .collect()
 }
 
 pub fn note_adopted(surfaces: usize) {
@@ -510,6 +595,7 @@ pub async fn replace_image(
                         .join(",")
                         .into(),
                 ),
+                (AGENTS_ENV, encode_agents(&agent_groups(&handoff)).into()),
             ];
             if let Some(pid) = owner_pid {
                 extra.push(("TERMMESH_OWNER_PID", pid.to_string().into()));
@@ -572,6 +658,40 @@ mod tests {
         assert!(check_file(&path).is_err(), "missing file");
         std::fs::write(&path, b"not a handoff").unwrap();
         assert!(check_file(&path).is_err());
+    }
+
+    #[test]
+    fn the_agent_list_reads_back_and_skips_damage() {
+        let agents = [(4242, 4242), (77, 70)];
+        assert_eq!(decode_agents(&encode_agents(&agents)), agents);
+        assert_eq!(decode_agents(""), []);
+        assert_eq!(decode_agents("12:12,x:3,9,5:5"), [(12, 12), (5, 5)]);
+    }
+
+    #[test]
+    fn only_this_process_s_own_children_are_ended() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; echo ready; sleep 30"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        // Not a child of this process: never signalled.
+        end_orphaned_agents(&[(1, 1), (std::process::id() as libc::pid_t, 0)]);
+        let started = std::time::Instant::now();
+        end_orphaned_agents(&[(pid, pid)]);
+        assert!(
+            started.elapsed() >= ORPHAN_AGENT_GRACE,
+            "SIGTERM was ignored, so SIGKILL ended it"
+        );
+        assert!(child.try_wait().is_err(), "ended and already reaped");
     }
 
     #[test]

@@ -193,7 +193,11 @@ against a format difference.
 
 If the new image cannot read the file after `execve`, it closes the inherited
 PTY descriptors and agent pipes and starts as a new daemon. The shells then
-receive a hangup, as they do after a restart.
+receive a hangup, as they do after a restart. The new image also sends
+SIGTERM to the process group of each agent child, and SIGKILL after 2
+seconds. A closed pipe does not always stop an agent child, and no daemon
+can reach it after this point. The new image does the same when it has no
+peer server, or when it cannot adopt one agent surface.
 
 ## Limits
 

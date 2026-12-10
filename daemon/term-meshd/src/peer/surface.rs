@@ -4167,9 +4167,10 @@ impl PtyManager {
     /// A manager that carries on from the previous image of this process:
     /// same instance id, same surfaces, same children.
     ///
-    /// A surface that cannot be adopted is logged and left out. Its fd stays
-    /// open and its child keeps running until this daemon exits; closing a
-    /// number that might not be what the handoff says it is would be worse.
+    /// A surface that cannot be adopted is logged and left out. Its fds stay
+    /// open, because closing a number that might not be what the handoff says
+    /// it is would be worse. A shell keeps running until this daemon exits;
+    /// an agent child, which nothing could reach again, is ended.
     /// Must be called inside the runtime: each surface starts its reader.
     pub fn adopt(handoff: super::handoff::ManagerHandoff) -> Self {
         let mut manager = Self::new();
@@ -4181,6 +4182,7 @@ impl PtyManager {
                 surface.surface_id.clone(),
                 surface.spec.clone(),
                 surface.lifetime,
+                None,
                 PtySurface::adopt(surface),
             )
         });
@@ -4189,10 +4191,11 @@ impl PtyManager {
                 agent.surface_id.clone(),
                 agent.spec.clone(),
                 agent.lifetime,
+                Some((agent.pid, agent.process_group)),
                 PtySurface::adopt_agent(agent),
             )
         });
-        for (surface_id, spec, lifetime, adopted) in pty.chain(agents) {
+        for (surface_id, spec, lifetime, agent_child, adopted) in pty.chain(agents) {
             match adopted {
                 Ok(adopted) => {
                     manager
@@ -4215,10 +4218,17 @@ impl PtyManager {
                             .insert(surface_id, lifetime);
                     }
                 }
-                Err(error) => tracing::error!(
-                    "surface {} was not adopted from the previous daemon image: {error}",
-                    hex_short(&surface_id)
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "surface {} was not adopted from the previous daemon image: {error}",
+                        hex_short(&surface_id)
+                    );
+                    // An agent child is this process's child either way,
+                    // so ending it needs none of the numbers in doubt.
+                    if let Some(child) = agent_child {
+                        crate::live_upgrade::end_orphaned_agents(&[child]);
+                    }
+                }
             }
         }
         for (surface_id, spec, lifetime) in handoff.exited {
