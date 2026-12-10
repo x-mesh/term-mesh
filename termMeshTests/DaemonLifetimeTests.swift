@@ -1124,4 +1124,48 @@ final class DaemonImageWatchTests: XCTestCase {
         XCTAssertNil(DaemonImageWatch.imageStartedAtMs(statusJSON: nil))
         XCTAssertNil(DaemonImageWatch.imageStartedAtMs(statusJSON: "not json"))
     }
+
+    /// The pids and paths a tracking pass sent, sorted, once the sends that
+    /// run off the main thread have arrived.
+    private func sent(
+        to daemon: ScriptedDaemon,
+        count: Int,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async -> [String] {
+        let deadline = Date().addingTimeInterval(5)
+        while daemon.calls.count < count, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(daemon.calls.count, count, file: file, line: line)
+        return daemon.calls.map { call in
+            "\(call.method) \(call.params["pid"].map { "\($0)" } ?? call.params["path"] as? String ?? "")"
+        }.sorted()
+    }
+
+    @MainActor
+    func test_aNewDaemonImageGetsEveryPidAndPathAgain() async {
+        let daemon = ScriptedDaemon()
+        daemon.acceptsTrackedPIDs = true
+        let controller = DashboardController()
+        controller.daemon = daemon
+        let roots = [UUID(): "/Users/test/project-a"]
+        let everything = ["trackPID 41", "trackPID 42", "watchPath /Users/test/project-a"]
+
+        controller.sendTracking(image: 100, descendants: [41, 42], projectRoots: roots)
+        let first = await sent(to: daemon, count: 3)
+        XCTAssertEqual(first, everything)
+
+        controller.sendTracking(image: 100, descendants: [41, 42], projectRoots: roots)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(daemon.calls.count, 3, "the same image already has them")
+
+        controller.sendTracking(image: 200, descendants: [41, 42], projectRoots: roots)
+        let all = await sent(to: daemon, count: 6)
+        XCTAssertEqual(all, (everything + everything).sorted(), "a new image gets them again")
+
+        controller.sendTracking(image: nil, descendants: [41, 42], projectRoots: roots)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(daemon.calls.count, 6, "an unread status is not a new image")
+    }
 }
