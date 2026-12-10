@@ -246,17 +246,17 @@ struct TeamAgentComposer: View {
                    let onMaxCost, let onBalanced, let onMinCost {
                     HStack(spacing: 4) {
                         Button(action: onMaxCost) {
-                            Label("최대 성능", systemImage: "diamond.fill")
+                            Label("Max Performance", systemImage: "diamond.fill")
                                 .font(.caption)
                         }
                         .help("All agents → opus tier (highest cost, best quality)")
                         Button(action: onBalanced) {
-                            Label("균형", systemImage: "scale.3d")
+                            Label("Balanced Cost", systemImage: "scale.3d")
                                 .font(.caption)
                         }
                         .help("Restore per-role tiers from current Smart Preset (or sonnet for all if none active)")
                         Button(action: onMinCost) {
-                            Label("최소 비용", systemImage: "leaf.fill")
+                            Label("Min Cost", systemImage: "leaf.fill")
                                 .font(.caption)
                         }
                         .help("All agents → haiku tier (lowest cost)")

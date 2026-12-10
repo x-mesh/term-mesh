@@ -3342,7 +3342,8 @@ struct ContentView: View {
         if command.id.hasPrefix(CommandPaletteSwitcherModel.agentCommandPrefix) {
             let reach = commandPaletteAgentPlacement().paneless
                 .first { CommandPaletteSwitcherModel.agentCommandId($0.key) == command.id }?.agent.reach
-            return CommandPaletteTrailingLabel(text: reach?.label ?? "Agent", style: .kind)
+            // A trailing label is drawn as a plain string, so it is looked up here.
+            return CommandPaletteTrailingLabel(text: LanguageSettings.localized(reach?.label ?? "Agent"), style: .kind)
         }
         if command.id.hasPrefix(CommandPaletteSwitcherModel.remoteWorkspacePrefix)
             || command.id.hasPrefix(CommandPaletteSwitcherModel.remoteSurfacePrefix) {
@@ -4111,7 +4112,7 @@ struct ContentView: View {
         inputs += CommandPaletteSwitcherModel.remoteWorkspaceInputs(commandPaletteRemoteWorkspaceSources())
         inputs += CommandPaletteSwitcherModel.panelessAgentInputs(
             placement.paneless,
-            groupName: String(localized: "Agents without a pane")
+            groupName: LanguageSettings.localized("Agents without a pane")
         )
         return inputs
     }

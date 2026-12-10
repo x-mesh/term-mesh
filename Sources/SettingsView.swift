@@ -2053,8 +2053,8 @@ struct SettingsView: View {
                         SettingsCardRow(
                             "Default Leader Mode",
                             subtitle: teamDefaultLeaderMode == "claude"
-                                ? "Leader runs Claude automatically. (핀이 없을 때만 사용)"
-                                : "Leader provides a manual REPL console. (핀이 없을 때만 사용)",
+                                ? "Leader runs Claude automatically. Used only when no template is pinned."
+                                : "Leader provides a manual REPL console. Used only when no template is pinned.",
                             controlWidth: pickerColumnWidth
                         ) {
                             Picker("", selection: $teamDefaultLeaderMode) {

@@ -3571,26 +3571,6 @@
         }
       }
     },
-    "Leader provides a manual REPL console. (핀이 없을 때만 사용)": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "리더가 수동 REPL 콘솔을 엽니다. 핀이 없을 때만 사용합니다."
-          }
-        }
-      }
-    },
-    "Leader runs Claude automatically. (핀이 없을 때만 사용)": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "리더가 Claude를 자동으로 실행합니다. 핀이 없을 때만 사용합니다."
-          }
-        }
-      }
-    },
     "Left Rail": {
       "localizations": {
         "ko": {
@@ -8399,6 +8379,216 @@
           "stringUnit": {
             "state": "translated",
             "value": "업데이트 적용 안 됨"
+          }
+        }
+      }
+    },
+    "Max Performance": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최대 성능"
+          }
+        }
+      }
+    },
+    "Balanced Cost": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "균형"
+          }
+        }
+      }
+    },
+    "Min Cost": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최소 비용"
+          }
+        }
+      }
+    },
+    "Built-in": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본 제공"
+          }
+        }
+      }
+    },
+    "Custom": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용자 정의"
+          }
+        }
+      }
+    },
+    "Open Mirror": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미러 열기"
+          }
+        }
+      }
+    },
+    "Viewing": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고 있음"
+          }
+        }
+      }
+    },
+    "Other Window": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 창"
+          }
+        }
+      }
+    },
+    "Other Window · %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 창 · %@"
+          }
+        }
+      }
+    },
+    "Not open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "열리지 않음"
+          }
+        }
+      }
+    },
+    "Mirroring, selected": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미러링 중, 선택됨"
+          }
+        }
+      }
+    },
+    "Mirroring": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미러링 중"
+          }
+        }
+      }
+    },
+    "This mirror workspace is open.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 mirror workspace가 열려 있습니다."
+          }
+        }
+      }
+    },
+    "Selects the mirror workspace that is already open.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 열린 mirror workspace를 선택합니다."
+          }
+        }
+      }
+    },
+    "Opens the peer workspace as a live mirror in this window.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peer workspace를 이 창에서 live mirror로 엽니다."
+          }
+        }
+      }
+    },
+    "Leader runs Claude automatically. Used only when no template is pinned.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더가 Claude를 자동으로 실행합니다. 고정한 템플릿이 없을 때만 사용합니다."
+          }
+        }
+      }
+    },
+    "Leader provides a manual REPL console. Used only when no template is pinned.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더가 수동 REPL 콘솔을 엽니다. 고정한 템플릿이 없을 때만 사용합니다."
+          }
+        }
+      }
+    },
+    "Agents without a pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 없는 에이전트"
+          }
+        }
+      }
+    },
+    "No pane here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac에 pane 없음"
+          }
+        }
+      }
+    },
+    "This agent has no pane on this Mac, so there is nothing to show or focus.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 에이전트는 이 Mac에 pane이 없어 보여 주거나 포커스할 내용이 없습니다."
+          }
+        }
+      }
+    },
+    "Agent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트"
           }
         }
       }

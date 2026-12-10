@@ -3809,13 +3809,13 @@ struct RemoteWorkspaceRowView: View {
 
     private var mirrorActionTitle: String {
         switch mirrorVisualState {
-        case .closed: return "미러 열기"
-        case .connected: return "연결됨"
-        case .working: return "작업 중"
-        case .viewing: return "보고 있음"
+        case .closed: return LanguageSettings.localized("Open Mirror")
+        case .connected: return LanguageSettings.localized("Connected")
+        case .working: return LanguageSettings.localized("Working")
+        case .viewing: return LanguageSettings.localized("Viewing")
         case .elsewhere:
-            guard let label = mirrorHomeWindowLabel else { return "다른 창" }
-            return "다른 창 · \(label)"
+            guard let label = mirrorHomeWindowLabel else { return LanguageSettings.localized("Other Window") }
+            return String(format: LanguageSettings.localized("Other Window · %@"), label)
         }
     }
 
@@ -3899,18 +3899,18 @@ struct RemoteWorkspaceRowView: View {
     }
 
     private var mirrorAccessibilityValue: String {
-        guard isMirrorOpen else { return "열리지 않음" }
-        return isMirrorSelected ? "미러링 중, 선택됨" : "미러링 중"
+        guard isMirrorOpen else { return LanguageSettings.localized("Not open") }
+        return LanguageSettings.localized(isMirrorSelected ? "Mirroring, selected" : "Mirroring")
     }
 
     private var mirrorAccessibilityHint: String {
         if isMirrorSelected {
-            return "현재 mirror workspace가 열려 있습니다."
+            return LanguageSettings.localized("This mirror workspace is open.")
         }
         if isMirrorOpen {
-            return "이미 열린 mirror workspace를 선택합니다."
+            return LanguageSettings.localized("Selects the mirror workspace that is already open.")
         }
-        return "Peer workspace를 현재 window에서 live mirror로 엽니다."
+        return LanguageSettings.localized("Opens the peer workspace as a live mirror in this window.")
     }
 
     /// Row fill: an accent wash while renaming (so the mode reads at a
