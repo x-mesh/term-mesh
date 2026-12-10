@@ -4433,12 +4433,13 @@ extension TerminalController {
                 return
             }
 
-            if let newPanelId = tabManager.newSplit(
-                tabId: tabId,
-                surfaceId: targetSurface,
-                direction: direction,
+            if let newPanelId = DaemonOwnedPanes.terminalSplit(
+                in: tab,
+                from: targetSurface,
+                orientation: direction.orientation,
+                insertFirst: direction.insertFirst,
                 focus: self.socketCommandAllowsInAppFocusMutations()
-            ) {
+            )?.id {
                 result = "OK \(newPanelId.uuidString)"
             }
         }

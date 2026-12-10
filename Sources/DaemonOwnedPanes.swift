@@ -367,13 +367,14 @@ enum DaemonOwnedPanes {
     /// the app owns in its place would look the same and die with the app,
     /// which is the one thing the person who turned this on asked not to
     /// happen.
+    @discardableResult
     static func openSplit(
         in workspace: Workspace,
         from sourcePanelID: UUID,
         orientation: SplitOrientation,
         insertFirst: Bool = false,
         focus: Bool = true
-    ) {
+    ) -> TerminalPanel? {
         let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: sourcePanelID))
         let hold = InputHold()
         guard let waiting = workspace.newTerminalSplit(
@@ -383,19 +384,21 @@ enum DaemonOwnedPanes {
             focus: focus,
             command: hold.command,
             environment: hold.environment
-        ) else { return }
+        ) else { return nil }
         fill(waiting, with: spec, isNew: true, hold: hold, in: workspace)
+        return waiting
     }
 
     /// Add a tab to `paneID` with a shell the daemon owns. `index` places it
     /// among the pane's tabs; nil leaves it where a new tab goes.
+    @discardableResult
     static func openTab(
         in workspace: Workspace,
         pane paneID: PaneID,
         at index: Int? = nil,
         focus: Bool = true,
         showing existing: PeerRunnerSurfaceSpec? = nil
-    ) {
+    ) -> TerminalPanel? {
         let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
             .flatMap { workspace.panelIdFromSurfaceId($0.id) }
         let directory = neighbour.map { startDirectory(in: workspace, nextTo: $0) } ?? NSHomeDirectory()
@@ -404,7 +407,7 @@ enum DaemonOwnedPanes {
             inPane: paneID,
             command: hold.command,
             environment: hold.environment
-        ) else { return }
+        ) else { return nil }
         if let index {
             _ = workspace.reorderSurface(panelId: waiting.id, toIndex: index)
         }
@@ -421,6 +424,32 @@ enum DaemonOwnedPanes {
             hold: hold,
             in: workspace
         )
+        return waiting
+    }
+
+    /// A terminal split that a socket or CLI command asks for. It follows the
+    /// setting the way the menu, Cmd+D and Cmd+T do.
+    @discardableResult
+    static func terminalSplit(
+        in workspace: Workspace,
+        from sourcePanelID: UUID,
+        orientation: SplitOrientation,
+        insertFirst: Bool = false,
+        focus: Bool = true
+    ) -> TerminalPanel? {
+        if applies(to: workspace) {
+            return openSplit(in: workspace, from: sourcePanelID, orientation: orientation, insertFirst: insertFirst, focus: focus)
+        }
+        return workspace.newTerminalSplit(from: sourcePanelID, orientation: orientation, insertFirst: insertFirst, focus: focus)
+    }
+
+    /// A terminal tab that a socket or CLI command asks for; see `terminalSplit`.
+    @discardableResult
+    static func terminalTab(in workspace: Workspace, pane paneID: PaneID, focus: Bool = true) -> TerminalPanel? {
+        if applies(to: workspace) {
+            return openTab(in: workspace, pane: paneID, focus: focus)
+        }
+        return workspace.newTerminalSurface(inPane: paneID, focus: focus)
     }
 
     // MARK: - Shells no pane shows

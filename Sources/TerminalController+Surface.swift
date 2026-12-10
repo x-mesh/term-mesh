@@ -179,7 +179,7 @@ extension TerminalController {
                 return
             }
 
-            // Branch on panel type: browser splits use newBrowserSplit, terminal uses tabManager.newSplit.
+            // Branch on panel type: browser splits use newBrowserSplit, terminal uses DaemonOwnedPanes.terminalSplit.
             let newIdOpt: UUID?
             if panelType == .browser {
                 newIdOpt = ws.newBrowserSplit(
@@ -190,12 +190,13 @@ extension TerminalController {
                     focus: self.v2FocusAllowed()
                 )?.id
             } else {
-                newIdOpt = tabManager.newSplit(
-                    tabId: ws.id,
-                    surfaceId: targetSurfaceId,
-                    direction: direction,
+                newIdOpt = DaemonOwnedPanes.terminalSplit(
+                    in: ws,
+                    from: targetSurfaceId,
+                    orientation: direction.orientation,
+                    insertFirst: direction.insertFirst,
                     focus: self.v2FocusAllowed()
-                )
+                )?.id
             }
             if let newId = newIdOpt {
                 let paneUUID = ws.paneId(forPanelId: newId)?.id
@@ -253,7 +254,7 @@ extension TerminalController {
             if panelType == .browser {
                 newPanelId = ws.newBrowserSurface(inPane: paneId, url: url, focus: self.v2FocusAllowed())?.id
             } else {
-                newPanelId = ws.newTerminalSurface(inPane: paneId, focus: self.v2FocusAllowed())?.id
+                newPanelId = DaemonOwnedPanes.terminalTab(in: ws, pane: paneId, focus: self.v2FocusAllowed())?.id
             }
 
             guard let newPanelId else {

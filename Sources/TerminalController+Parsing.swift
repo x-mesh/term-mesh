@@ -994,7 +994,7 @@ extension TerminalController {
             if panelType == .browser {
                 newPanelId = tab.newBrowserSurface(inPane: targetPaneId, url: url, focus: shouldFocus)?.id
             } else {
-                newPanelId = tab.newTerminalSurface(inPane: targetPaneId, focus: shouldFocus)?.id
+                newPanelId = DaemonOwnedPanes.terminalTab(in: tab, pane: targetPaneId, focus: shouldFocus)?.id
             }
 
             if let id = newPanelId {
