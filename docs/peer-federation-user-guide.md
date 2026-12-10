@@ -261,6 +261,20 @@ recipient, use the `host_key` or the exact display name in `host`. Use
 `local` for a recipient with a null `host_key`. Check `can_receive`
 and `unavailable_reason`. For `query_owning_host`, the owner checks the recipient when you send.
 
+### Scope of mesh sends
+
+Use mesh only for a team that a remote host owns. The recipient host
+accepts a mesh message only for a team in its own team list. A managed
+agent on a remote host cannot send a mesh message: it has no local
+control connection.
+
+Do not use mesh between a leader and the agents it runs on another Mac.
+Use the team path for leader-to-agent work: `tm-agent send` and
+`tm-agent delegate`. The agent returns its result with `tm-agent reply`.
+The reply goes back through the route that the leader app gave the
+agent. The app accepts that report only for the agent's own team and
+its own name.
+
 ### Send from the CLI
 
 Connect to the remote host before you send. Use a qualified address in
@@ -294,9 +308,12 @@ send. If a send fails, the page keeps your draft.
 
 | State | Meaning |
 |---|---|
-| `submitted` | The recipient transport accepted the request. |
-| `delivered` | The transport reported confirmation from the recipient. |
+| `submitted` | The recipient host wrote the message to the managed input of the agent. |
 | `failed` | The route refused the request or could not confirm its outcome. Read the failure reason. |
+
+`submitted` is the full guarantee. It does not tell you that the agent
+started a turn for the message. To get an answer, ask for a reply in
+the message and wait for that reply.
 
 For a published session, request `team.recipients` with `scope` set to
 `published` on the peer connection. Use the public recipient ID and host

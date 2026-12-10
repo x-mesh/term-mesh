@@ -14831,3 +14831,171 @@ final class RemotePaneEndOnHostTests: XCTestCase {
         XCTAssertFalse(RemotePaneEndOnHost.Outcome.unsupported.closesPane)
     }
 }
+
+/// A remote worker's `tm-agent reply` reaches the owning Mac as `team.report`
+/// over the grant minted for that worker. These pin who may author it.
+final class RemoteAgentReportBindingTests: XCTestCase {
+    private let author = TeamOrchestrator.RemoteAgentReportAuthor(
+        teamName: "lane", agentName: "executor", agentInstanceID: "exec-1"
+    )
+
+    private func bind(
+        _ params: [String: Any],
+        requested: [String]? = nil,
+        author: TeamOrchestrator.RemoteAgentReportAuthor?
+    ) -> Result<[String: Any], PeerTeamCallFailure> {
+        // scopedLeaderParameters has already overwritten the team scope.
+        var scoped = params
+        scoped["team_name"] = "lane"
+        scoped["team"] = "lane"
+        return GhosttyPaneSurfaceProvider.bindRemoteAgentReport(
+            scoped,
+            requestedTeamNames: requested
+                ?? ["team_name", "team"].compactMap { params[$0] as? String },
+            author: author
+        )
+    }
+
+    private func failureCode(_ result: Result<[String: Any], PeerTeamCallFailure>) -> String? {
+        if case .failure(let failure) = result { return failure.code }
+        return nil
+    }
+
+    func testOwnReportIsAcceptedAndAuthoredByTheRouteAgent() throws {
+        let result = bind([
+            "team_name": "lane", "agent_name": "executor", "agent_instance_id": "exec-1",
+            "content": "done", "task_id": "t1", "result_path": "/Users/worker/result.md",
+        ], author: author)
+        guard case .success(let bound) = result else {
+            return XCTFail("own report refused: \(result)")
+        }
+        XCTAssertEqual(bound["agent_name"] as? String, "executor")
+        XCTAssertEqual(bound["agent_instance_id"] as? String, "exec-1")
+        XCTAssertEqual(bound["task_id"] as? String, "t1")
+        XCTAssertNil(bound["result_path"], "a worker-side path must not reach this Mac")
+    }
+
+    func testMissingIdentityIsFilledFromTheRoute() {
+        guard case .success(let bound) = bind(
+            ["team_name": "lane", "content": "done", "agent_instance_id": NSNull(), "agent_name": ""],
+            author: author
+        ) else { return XCTFail("report without identity refused") }
+        XCTAssertEqual(bound["agent_name"] as? String, "executor")
+        XCTAssertEqual(bound["agent_instance_id"] as? String, "exec-1")
+    }
+
+    func testAnotherTeamIsRefusedNotRedirected() {
+        XCTAssertEqual(failureCode(bind(
+            ["team_name": "other", "agent_name": "executor", "content": "x"], author: author
+        )), "forged_team")
+        XCTAssertEqual(failureCode(bind(
+            ["team_name": "lane", "team": "other", "agent_name": "executor", "content": "x"],
+            author: author
+        )), "forged_team")
+    }
+
+    func testAnotherAgentNameOrInstanceIsRefused() {
+        XCTAssertEqual(failureCode(bind(
+            ["team_name": "lane", "agent_name": "reviewer", "content": "x"], author: author
+        )), "forged_agent")
+        XCTAssertEqual(failureCode(bind(
+            ["team_name": "lane", "agent_name": "executor", "agent_instance_id": "exec-2",
+             "content": "x"], author: author
+        )), "forged_agent")
+    }
+
+    func testAGrantThatBelongsToNoRemoteAgentCannotReport() {
+        XCTAssertEqual(failureCode(bind(
+            ["team_name": "lane", "agent_name": "executor", "content": "x"], author: nil
+        )), "report_requires_agent_route")
+    }
+
+    func testRequestedTeamNamesReadTheRequestsOwnJSON() {
+        XCTAssertEqual(
+            GhosttyPaneSurfaceProvider.requestedTeamNames(#"{"team_name":"a","team":"b"}"#),
+            ["a", "b"]
+        )
+        XCTAssertEqual(GhosttyPaneSurfaceProvider.requestedTeamNames("not json"), [])
+    }
+
+    @MainActor
+    func testAuthorIsTheAgentTheGrantWasMintedFor() {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "report-route-\(UUID().uuidString)"
+        let grantID = Data(repeating: 7, count: PeerTeamLeader.grantIDBytes)
+        let otherGrant = Data(repeating: 9, count: PeerTeamLeader.grantIDBytes)
+        orchestrator.installTeamForTests(name: teamName, agents: [
+            TeamOrchestrator.AgentMember(
+                id: "executor@\(teamName)", agentInstanceId: "exec-1",
+                name: "executor", teamName: teamName, cli: "claude",
+                launchCommand: "claude", model: "sonnet", agentType: "executor",
+                color: "green", instructions: "", workspaceId: UUID(),
+                panelId: UUID(), createdAt: Date()
+            ),
+        ])
+        orchestrator.remoteAgentRouteLeases["exec-1"] = TeamOrchestrator.RemoteAgentRouteLease(
+            teamName: teamName, grantID: grantID
+        )
+        defer {
+            orchestrator.remoteAgentRouteLeases.removeValue(forKey: "exec-1")
+            orchestrator.forgetTeamForTests(teamName)
+        }
+
+        XCTAssertEqual(
+            orchestrator.remoteAgentReportAuthor(grantID: grantID),
+            TeamOrchestrator.RemoteAgentReportAuthor(
+                teamName: teamName, agentName: "executor", agentInstanceID: "exec-1"
+            )
+        )
+        XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: otherGrant))
+    }
+
+    /// A lease can outlive what it pointed at: the keepalive revokes it
+    /// asynchronously after the member or team goes. Until then the grant
+    /// still validates, so the author lookup itself must refuse it.
+    @MainActor
+    func testALeaseWhoseAgentOrTeamIsGoneAuthorsNothing() {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "report-route-gone-\(UUID().uuidString)"
+        let grantID = Data(repeating: 5, count: PeerTeamLeader.grantIDBytes)
+        orchestrator.installTeamForTests(name: teamName, agents: [
+            TeamOrchestrator.AgentMember(
+                id: "reviewer@\(teamName)", agentInstanceId: "other-1",
+                name: "reviewer", teamName: teamName, cli: "claude",
+                launchCommand: "claude", model: "sonnet", agentType: "reviewer",
+                color: "blue", instructions: "", workspaceId: UUID(),
+                panelId: UUID(), createdAt: Date()
+            ),
+        ])
+        orchestrator.remoteAgentRouteLeases["removed-1"] = TeamOrchestrator.RemoteAgentRouteLease(
+            teamName: teamName, grantID: grantID
+        )
+        defer {
+            orchestrator.remoteAgentRouteLeases.removeValue(forKey: "removed-1")
+            orchestrator.forgetTeamForTests(teamName)
+        }
+
+        // The agent left the roster; another member of the same team must
+        // not inherit its grant.
+        XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
+
+        // The team itself is gone.
+        orchestrator.forgetTeamForTests(teamName)
+        XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
+        XCTAssertEqual(
+            GhosttyPaneSurfaceProvider.bindRemoteAgentReport(
+                ["team_name": teamName, "content": "x"],
+                requestedTeamNames: [teamName],
+                author: orchestrator.remoteAgentReportAuthor(grantID: grantID)
+            ).failureCode,
+            "report_requires_agent_route"
+        )
+    }
+}
+
+private extension Result where Failure == PeerTeamCallFailure {
+    var failureCode: String? {
+        if case .failure(let failure) = self { return failure.code }
+        return nil
+    }
+}

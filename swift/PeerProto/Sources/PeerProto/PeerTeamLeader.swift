@@ -36,6 +36,9 @@ public enum PeerTeamLeader {
         // A read-only wake hint bound to the grant's team; no leader request
         // token, because it reveals only that the team's task events moved.
         "team.events.wait",
+        // A remote worker's `tm-agent reply`. Served only to a grant minted
+        // for one remote agent, which the owning app makes the author.
+        "team.report",
     ]
 
     public static func isAllowed(_ method: String) -> Bool {

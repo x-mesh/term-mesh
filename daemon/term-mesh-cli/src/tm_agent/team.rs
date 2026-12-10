@@ -1167,6 +1167,7 @@ mod auto_watch_tests {
             "team.leader.request.take",
             "team.leader.request.complete",
             "team.delegation.configure",
+            "team.report",
         ] {
             assert!(remote_leader_method_allowed(method), "{method}");
         }

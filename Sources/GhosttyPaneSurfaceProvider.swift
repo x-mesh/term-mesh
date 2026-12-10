@@ -2515,7 +2515,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     ) async -> Result<String, PeerTeamCallFailure>? {
         // PeerServer awaits this inside its serial frame loop; a held long-poll
         // would stall every frame on that connection, so the caller polls.
-        if method == TeamEventWakeSignal.method {
+        if method == TeamEventWakeSignal.method || method == Self.remoteAgentReportMethod {
             return .failure(PeerTeamCallFailure(
                 code: PeerTeamCall.ErrorCode.methodNotAllowed,
                 message: "\(method) is served only on the reverse leader route"
@@ -2545,12 +2545,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     ) async -> Termmesh_Peer_V1_TeamLeaderCommandResponse {
         let encodedBytes = (try? request.serializedData().count)
             ?? (PeerTeamLeader.maxCommandPayloadBytes + 1)
+        let grantID = request.grant.grantID
         return await PeerTeamLeaderControlPlane.shared.execute(
             request,
             encodedBytes: encodedBytes,
             audiencePeerID: PeerIdentity.defaultPeerID()
         ) { method, paramsJSON, teamUUID in
-            let params: [String: Any]
+            var params: [String: Any]
             switch await scopedLeaderParameters(
                 method: method,
                 paramsJSON: paramsJSON,
@@ -2558,6 +2559,19 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             ) {
             case .success(let resolved): params = resolved
             case .failure(let failure): return .failure(failure)
+            }
+            if method == remoteAgentReportMethod {
+                let author = await MainActor.run {
+                    TeamOrchestrator.shared.remoteAgentReportAuthor(grantID: grantID)
+                }
+                switch bindRemoteAgentReport(
+                    params,
+                    requestedTeamNames: requestedTeamNames(paramsJSON),
+                    author: author
+                ) {
+                case .success(let bound): params = bound
+                case .failure(let failure): return .failure(failure)
+                }
             }
             if method == TeamEventWakeSignal.method {
                 return await TeamEventWakeSignal.shared.respond(params: params)
@@ -2568,6 +2582,69 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             )
             return unwrapTeamDispatcherResponse(response)
         }
+    }
+
+    nonisolated static let remoteAgentReportMethod = "team.report"
+
+    /// A remote worker's `tm-agent reply` files its report through the grant
+    /// this app minted for that one agent. The grant names a team, not an
+    /// agent, so the author is taken from the agent the grant belongs to:
+    /// a request that names another team or another agent is refused rather
+    /// than rewritten, and a grant that belongs to no remote agent (a remote
+    /// leader's) cannot report at all.
+    ///
+    /// `result_path` is dropped. It names a file on the worker's machine,
+    /// which this Mac cannot open, and keeping it would let a peer choose a
+    /// path on this Mac that a later reader of the report might open.
+    ///
+    /// `requestedTeamNames` are the team names the request itself carried,
+    /// read before `scopedLeaderParameters` overwrote them with the granted
+    /// team: a report that named another team is refused, not redirected.
+    nonisolated static func bindRemoteAgentReport(
+        _ params: [String: Any],
+        requestedTeamNames: [String],
+        author: TeamOrchestrator.RemoteAgentReportAuthor?
+    ) -> Result<[String: Any], PeerTeamCallFailure> {
+        guard let author else {
+            return .failure(PeerTeamCallFailure(
+                code: "report_requires_agent_route",
+                message: "team.report is served only to a remote agent's own route"
+            ))
+        }
+        guard params["team_name"] as? String == author.teamName,
+              requestedTeamNames.allSatisfy({ $0 == author.teamName }) else {
+            return .failure(PeerTeamCallFailure(
+                code: "forged_team",
+                message: "the report names a team its route does not belong to"
+            ))
+        }
+        if let named = params["agent_name"] as? String, !named.isEmpty, named != author.agentName {
+            return .failure(PeerTeamCallFailure(
+                code: "forged_agent",
+                message: "the report names an agent its route does not belong to"
+            ))
+        }
+        if let named = params["agent_instance_id"] as? String, !named.isEmpty,
+           named != author.agentInstanceID {
+            return .failure(PeerTeamCallFailure(
+                code: "forged_agent",
+                message: "the report names an agent instance its route does not belong to"
+            ))
+        }
+        var bound = params
+        bound["agent_name"] = author.agentName
+        bound["agent_instance_id"] = author.agentInstanceID
+        bound.removeValue(forKey: "result_path")
+        return .success(bound)
+    }
+
+    /// The `team_name` and `team` values a request's own JSON carried.
+    nonisolated static func requestedTeamNames(_ paramsJSON: String) -> [String] {
+        guard let data = paramsJSON.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        return ["team_name", "team"].compactMap { object[$0] as? String }
     }
 
     nonisolated static func unwrapTeamDispatcherResponse(
