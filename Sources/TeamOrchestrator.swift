@@ -7597,7 +7597,7 @@ final class TeamOrchestrator: ObservableObject {
         let operation = agentOperationKey(teamName: member.teamName, agentInstanceId: member.agentInstanceId)
         if migratingAgents.contains(operation) { return .unavailable("migration_in_flight") }
         guard let panelID = member.panelId else { return .unavailable("no_managed_input_transport") }
-        if let session = nativeAgentPanel(workspaceId: member.workspaceId, panelId: panelID)?.session {
+        if let session = meshNativeSession(member: member, panelID: panelID) {
             if session.isRemoteSession { return .unavailable("query_owning_host") }
             return session.isRunning ? .native(session) : .unavailable("session_not_running")
         }
@@ -7606,6 +7606,13 @@ final class TeamOrchestrator: ObservableObject {
             return .unavailable("worker_inbox_requires_team_authority")
         }
         return .unavailable("no_managed_input_transport")
+    }
+
+    private func meshNativeSession(member: AgentMember, panelID: UUID) -> AgentSession? {
+        #if DEBUG
+        if let override = meshNativeSessionOverrideForTests { return override(member) }
+        #endif
+        return nativeAgentPanel(workspaceId: member.workspaceId, panelId: panelID)?.session
     }
 
     private func meshLeaderRoute(_ team: Team) -> MeshRoute {
@@ -8311,6 +8318,10 @@ final class TeamOrchestrator: ObservableObject {
     }
 
 #if DEBUG
+    /// Stands in for the agent pane lookup of a mesh send, so a test can hand
+    /// a running session to the route without a window to hold its pane.
+    var meshNativeSessionOverrideForTests: ((AgentMember) -> AgentSession?)?
+
     /// Test seam. `teams` is `private(set)` so the roster cannot drift from
     /// the paths that maintain it, but a test asserting a guard still needs a
     /// member on the roster to guard. Everything not named here is a filler
