@@ -27,6 +27,7 @@ of the scrollback; that is allowed. The visible screen must match the host.
 
 import base64
 import binascii
+import contextlib
 import os
 import re
 import signal
@@ -60,6 +61,26 @@ DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
 
 def fail(msg: str) -> None:
     raise termmeshError(msg)
+
+
+@contextlib.contextmanager
+def app_stopped(pid: int):
+    """Stop the app for the body and always resume it. A stopped app left
+    behind fails every later test on the Mac, and Python's default SIGTERM
+    (the runner's timeout) ends the process without running finally, so
+    SIGTERM and SIGHUP resume the app before exiting. SIGKILL cannot be
+    caught."""
+    def resume_and_exit(signum, _frame):
+        os.kill(pid, signal.SIGCONT)
+        raise SystemExit(128 + signum)
+    previous = {s: signal.signal(s, resume_and_exit) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        os.kill(pid, signal.SIGSTOP)
+        yield
+    finally:
+        os.kill(pid, signal.SIGCONT)
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def wait_for(pred, timeout_s: float, what: str, step_s: float = 0.2):
@@ -197,14 +218,11 @@ def main() -> int:
                     c.send_surface(panel, generator(tag, lines, marker))
                     if stop:
                         time.sleep(0.3)
-                        os.kill(app_pid, signal.SIGSTOP)
-                        try:
+                        with app_stopped(app_pid):
                             deadline = time.time() + OUTPUT_TIMEOUT_S
                             while time.time() < deadline and not os.path.exists(f"{marker}.{stop}"):
                                 time.sleep(0.05)
                             reached = os.path.exists(f"{marker}.{stop}")
-                        finally:
-                            os.kill(app_pid, signal.SIGCONT)
                         if not reached:
                             fail(f"{tag}: the shell did not reach {stop} in {OUTPUT_TIMEOUT_S}s while the app was stopped")
                     wait_for(lambda: os.path.exists(f"{marker}.done"), OUTPUT_TIMEOUT_S, f"{tag} to finish printing")

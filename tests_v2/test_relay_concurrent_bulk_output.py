@@ -32,11 +32,13 @@ After every round it records the RSS of the app (the daemon's owner) and the
 daemon. The daemon's RSS climbs while each surface fills its replay ring and
 scrollback (a 90 s run on mac-sub2 rose from 46 MB to 352 MB and stayed there
 from about round 50), so growth is judged over the second half of the run:
-it must stay under APP_RSS_SLACK_MB and DAEMON_RSS_SLACK_MB.
+the highest RSS sampled after half time, less the RSS at half time, must stay
+under APP_RSS_SLACK_MB and DAEMON_RSS_SLACK_MB.
 """
 
 import base64
 import binascii
+import contextlib
 import os
 import re
 import signal
@@ -72,6 +74,26 @@ DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
 
 def fail(msg: str) -> None:
     raise termmeshError(msg)
+
+
+@contextlib.contextmanager
+def app_stopped(pid: int):
+    """Stop the app for the body and always resume it. A stopped app left
+    behind fails every later test on the Mac, and Python's default SIGTERM
+    (the runner's timeout) ends the process without running finally, so
+    SIGTERM and SIGHUP resume the app before exiting. SIGKILL cannot be
+    caught."""
+    def resume_and_exit(signum, _frame):
+        os.kill(pid, signal.SIGCONT)
+        raise SystemExit(128 + signum)
+    previous = {s: signal.signal(s, resume_and_exit) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        os.kill(pid, signal.SIGSTOP)
+        yield
+    finally:
+        os.kill(pid, signal.SIGCONT)
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def wait_for(pred, timeout_s: float, what: str, step_s: float = 0.2):
@@ -233,11 +255,8 @@ def main() -> int:
                         c.send_surface(p["panel"], generator(p["tag"], p["lines"]))
                     if stopped:
                         time.sleep(STOP_AFTER_S)
-                        os.kill(app_pid, signal.SIGSTOP)
-                        try:
+                        with app_stopped(app_pid):
                             time.sleep(STOP_S)
-                        finally:
-                            os.kill(app_pid, signal.SIGCONT)
                     for p in panes:
                         try:
                             wait_for(lambda: f"END {p['tag']} {p['lines']}" in c.read_terminal_text(p["panel"]),
@@ -290,10 +309,12 @@ def main() -> int:
                 end_rss = {"app": rss_mb(app_pid), "daemon": rss_mb(daemon_pid)}
                 half = history[-1][0] / 2
                 mid_rss = next(r for t, r in history if t >= half)
-                growth = {k: round(end_rss[k] - mid_rss[k], 1) for k in end_rss}
+                second_half = [r for t, r in history if t >= half] + [end_rss]
+                top = {k: max(r[k] for r in second_half) for k in end_rss}
+                growth = {k: round(top[k] - mid_rss[k], 1) for k in end_rss}
                 memory = (dcall("peer.surface_memory") or {}).get("surfaces") or []
                 print(f"daemon surface memory: {memory}")
-                print(f"RSS after round 1 {history[0][1]}, at half time {mid_rss}, end {end_rss}, "
+                print(f"RSS after round 1 {history[0][1]}, at half time {mid_rss}, end {end_rss}, second-half top {top}, "
                       f"peak {peak}, second-half growth {growth} "
                       f"(allowed app +{APP_RSS_SLACK_MB} MB, daemon +{DAEMON_RSS_SLACK_MB} MB); "
                       f"{rnd} rounds in {time.time() - started:.0f}s; "
