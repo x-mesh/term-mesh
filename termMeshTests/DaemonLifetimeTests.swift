@@ -1031,6 +1031,55 @@ final class DaemonCompatibilityTests: XCTestCase {
         XCTAssertTrue(DaemonCompatibility.unavailable(status: withoutField).map(\.id).contains("update refusal cause"))
     }
 
+    /// The three forms of `replace_blocker` read apart: a reason waits, `null`
+    /// reports the field with nothing blocking, and a missing field is a
+    /// daemon that cannot say. A value that is not a string still counts as
+    /// the field being there.
+    func test_eachFormOfTheBlockerFieldReadsApart() {
+        let base: [String: Any] = ["version": "0.316.0", "pid": 7]
+        let reason = TermMeshDaemon.daemonStatusSnapshot(
+            from: base.merging(["replace_blocker": "1 headless agent(s) are running"]) { $1 }
+        )
+        let null = TermMeshDaemon.daemonStatusSnapshot(from: base.merging(["replace_blocker": NSNull()]) { $1 })
+        let missing = TermMeshDaemon.daemonStatusSnapshot(from: base)
+        let number = TermMeshDaemon.daemonStatusSnapshot(from: base.merging(["replace_blocker": 3]) { $1 })
+
+        XCTAssertEqual(reason.replaceBlocker, "1 headless agent(s) are running")
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(reason))
+
+        XCTAssertNil(null.replaceBlocker)
+        XCTAssertTrue(null.reportsReplaceBlocker)
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(null))
+
+        XCTAssertNil(missing.replaceBlocker)
+        XCTAssertFalse(missing.reportsReplaceBlocker)
+        XCTAssertFalse(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(missing))
+
+        XCTAssertNil(number.replaceBlocker)
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(number))
+    }
+
+    /// A daemon that answers with a pid but no version still answered: what
+    /// its status leaves out is listed. One that sent neither did not.
+    func test_aDaemonThatAnsweredWithoutAVersionIsStillJudged() {
+        let pidOnly = TermMeshDaemon.daemonStatusSnapshot(from: ["pid": 7])
+        XCTAssertNil(pidOnly.version)
+        XCTAssertFalse(TermMeshDaemon.supportsInPlaceReplacement(pidOnly))
+        XCTAssertEqual(
+            DaemonCompatibility.unavailable(status: pidOnly).map(\.id),
+            ["in-place update", "update refusal cause"]
+        )
+
+        let pidAndImage = TermMeshDaemon.daemonStatusSnapshot(
+            from: ["pid": 7, "image_started_at_ms": 1, "replace_blocker": NSNull()]
+        )
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(pidAndImage))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: pidAndImage).isEmpty)
+
+        let neither = TermMeshDaemon.daemonStatusSnapshot(from: ["uptime_secs": 3])
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: neither).isEmpty)
+    }
+
     /// A daemon that did not answer says nothing about what it lacks.
     func test_noAnswerListsNothing() {
         let none = TermMeshDaemon.daemonStatusSnapshot(from: nil)
