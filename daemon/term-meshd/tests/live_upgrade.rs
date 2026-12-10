@@ -447,6 +447,104 @@ fn a_replacement_parks_and_resumes_agents_between_turns() {
     assert_eq!(unparked["result"]["status"], "running", "{unparked}");
 }
 
+/// An agent session lives in the session database, so a replacement keeps
+/// it: the new image lists the same session and its process, terminates the
+/// process group it recorded, and watches the session's worktree again.
+#[test]
+fn a_replacement_keeps_agent_sessions() {
+    let host = Host::start(&[]);
+    let repo = host.root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .env("HOME", &host.root)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    }
+    let spawned = host
+        .call(
+            "agent.spawn",
+            json!({"repo_path": repo.to_string_lossy(), "name": "kept"}),
+        )
+        .expect("spawn");
+    let session = spawned["result"][0].clone();
+    let id = session["id"].as_str().expect("session id").to_string();
+    let worktree = session["worktree_path"]
+        .as_str()
+        .expect("worktree")
+        .to_string();
+
+    let mut process = {
+        use std::os::unix::process::CommandExt;
+        Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .expect("sleep")
+    };
+    let added = host
+        .call(
+            "agent.add_pid",
+            json!({"session_id": id, "pid": process.id()}),
+        )
+        .expect("add_pid");
+    assert!(added.get("result").is_some(), "{added}");
+    assert!(
+        host.status()["replace_blocker"].is_null(),
+        "{}",
+        host.status()
+    );
+
+    let image_started = host.status()["image_started_at_ms"].clone();
+    assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
+    host.wait("the new image", || {
+        host.call("daemon.status", json!({}))
+            .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
+    });
+
+    let listed = host.call("agent.list", json!({})).expect("list");
+    let kept = listed["result"]
+        .as_array()
+        .and_then(|sessions| sessions.iter().find(|s| s["id"] == id.as_str()))
+        .cloned()
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(kept["tracked_pids"], json!([process.id()]), "{kept}");
+    let watched = host.call("watcher.snapshot", json!({})).expect("snapshot");
+    assert!(
+        watched["result"]["watched_paths"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|p| p
+                .as_str()
+                .is_some_and(|p| Path::new(p).canonicalize().ok()
+                    == Path::new(&worktree).canonicalize().ok()))),
+        "{watched}"
+    );
+
+    let terminated = host
+        .call("agent.terminate", json!({"id": id, "force": true}))
+        .expect("terminate");
+    assert!(terminated.get("result").is_some(), "{terminated}");
+    host.wait("the session's process to end", || {
+        process.try_wait().ok().flatten().is_some()
+    });
+}
+
 /// A replacement that does not happen gives back the agents it parked.
 #[test]
 fn a_failed_replacement_resumes_the_agents_it_parked() {
