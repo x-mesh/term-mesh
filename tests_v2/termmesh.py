@@ -36,6 +36,11 @@ class ProjectLayout(TypedDict):
     focusedSurfaceID: Optional[str]
 
 
+# Matches the runner's launch: tests match English UI text, and the app
+# otherwise follows the test Mac's system language.
+E2E_APP_LANGUAGE_ARGS = ("-AppleLanguages", "(en)")
+
+
 class termmeshError(Exception):
     """Exception raised for term-mesh errors.
 
@@ -286,7 +291,7 @@ class termmesh:
                 stopped_error = exc
 
         relaunched = subprocess.Popen(
-            [app_bin], env=dict(os.environ),
+            [app_bin, *E2E_APP_LANGUAGE_ARGS], env=dict(os.environ),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )

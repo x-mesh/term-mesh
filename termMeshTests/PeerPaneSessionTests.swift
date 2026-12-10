@@ -12179,6 +12179,90 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 /// pre-existing branch treated those as mutually exclusive.
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
+    /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge
+    /// with `mesh_send_requires_async_peer_route`. It now reaches the same
+    /// mesh dispatcher as the local socket, which answers with the
+    /// recipient's real outcome. Each refusal returns before any input path:
+    /// the worker's inbox registration stays untouched, and nothing is typed.
+    @MainActor
+    func testGUIPeerMeshSendReachesTheMeshDispatcherAndRefusesWithoutInput() async throws {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "mesh-peer-\(UUID().uuidString)"
+        let bare = UUID()
+        let inboxPanel = UUID()
+        func member(_ name: String, _ id: String, panel: UUID) -> TeamOrchestrator.AgentMember {
+            TeamOrchestrator.AgentMember(
+                id: "\(name)@\(teamName)", agentInstanceId: id,
+                name: name, teamName: teamName, cli: "claude",
+                launchCommand: "claude", model: "sonnet", agentType: "executor",
+                color: "green", instructions: "", workspaceId: UUID(),
+                panelId: panel, createdAt: Date()
+            )
+        }
+        orchestrator.installTeamForTests(name: teamName, agents: [
+            member("bare", "bare-id", panel: bare),
+            member("inboxed", "inboxed-id", panel: inboxPanel),
+        ])
+        let defaults = UserDefaults.standard
+        let savedEnabled = defaults.object(forKey: ClaudeInboxDelivery.enabledKey)
+        defaults.set(true, forKey: ClaudeInboxDelivery.enabledKey)
+        let registry = ClaudeInboxRegistry.shared
+        registry.register(ClaudeInboxRecord(
+            surfaceId: inboxPanel, socketPath: "/tmp/unused-mesh-peer-inbox", token: "fixture",
+            sessionId: UUID().uuidString, claudePid: nil, transcriptPath: nil
+        ))
+        defer {
+            defaults.set(savedEnabled, forKey: ClaudeInboxDelivery.enabledKey)
+            registry.remove(surfaceId: inboxPanel)
+            orchestrator.forgetTeamForTests(teamName)
+        }
+
+        let mesh: [String: Any] = ["team_name": teamName, "delivery_mode": "mesh", "text": "message"]
+        XCTAssertTrue(GhosttyPaneSurfaceProvider.isMeshSend(method: "team.send", params: mesh))
+        XCTAssertFalse(GhosttyPaneSurfaceProvider.isMeshSend(
+            method: "team.send", params: ["team_name": teamName, "agent_name": "bare", "text": "x"]
+        ))
+        XCTAssertFalse(GhosttyPaneSurfaceProvider.isMeshSend(method: "team.status", params: mesh))
+        // The synchronous bridge still refuses, so a caller that reaches it
+        // fails instead of blocking; the peer route no longer goes there.
+        XCTAssertTrue(
+            TerminalController.shared.peerTeamCommand(method: "team.send", params: mesh)
+                .contains("mesh_send_requires_async_peer_route")
+        )
+
+        let provider = GhosttyPaneSurfaceProvider()
+        func send(_ extra: [String: Any]) async throws -> PeerTeamCallFailure? {
+            let params = mesh.merging(extra) { _, new in new }
+            let json = try XCTUnwrap(String(
+                data: JSONSerialization.data(withJSONObject: params), encoding: .utf8
+            ))
+            switch await provider.callTeamMethod("team.send", paramsJSON: json) {
+            case .failure(let failure): return failure
+            case .success(let body): XCTFail("a mesh send without a transport succeeded: \(body)")
+            case nil: XCTFail("the host reported no team subsystem")
+            }
+            return nil
+        }
+
+        var failure = try await send(["agent_id": "bare-id"])
+        XCTAssertEqual(failure, PeerTeamCallFailure(code: "mesh_send_failed", message: "no_managed_input_transport"))
+        failure = try await send(["agent_id": "bare"])
+        XCTAssertEqual(failure, PeerTeamCallFailure(code: "mesh_send_failed", message: "recipient_not_found"))
+        failure = try await send(["agent_id": "bare-id", "text": "TASK_ID: forged"])
+        XCTAssertEqual(
+            failure,
+            PeerTeamCallFailure(code: "mesh_send_failed", message: "task_capsule_requires_team_authority")
+        )
+        failure = try await send(["agent_id": "inboxed-id"])
+        XCTAssertEqual(
+            failure,
+            PeerTeamCallFailure(code: "mesh_send_failed", message: "worker_inbox_requires_team_authority")
+        )
+        XCTAssertNotNil(registry.record(for: inboxPanel), "a refused send must not touch the inbox")
+        failure = try await send(["agent_id": "bare-id", "delivery_mode": "unknown"])
+        XCTAssertEqual(failure?.code, "invalid_params")
+    }
+
     @MainActor
     func testMeshRouteDoesNotSendToAPeerWithOnlyLegacyTeamCall() async throws {
         actor Wire {

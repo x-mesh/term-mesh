@@ -2599,6 +2599,8 @@ class TerminalController {
     /// methods get here lives in `PeerTeamCall` and is enforced by the peer
     /// server before this is called.
     func peerTeamCommand(method: String, params: [String: Any]) -> String {
+        // `GhosttyPaneSurfaceProvider.callTeamMethod` sends mesh sends to
+        // `peerTeamCommandAsync`; this refusal guards any other sync caller.
         if method == "team.send", params["delivery_mode"] != nil {
             return v2Error(id: 1, code: "unavailable", message: "mesh_send_requires_async_peer_route")
         }
