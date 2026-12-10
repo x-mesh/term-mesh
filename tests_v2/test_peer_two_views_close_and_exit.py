@@ -186,18 +186,24 @@ def main() -> int:
         if not _wait(lambda: _adopted_live(c, host_b64), 20):
             raise termmeshError(f"second adopted view never went live: {c.peer_pane_status()!r}")
 
-        c.send_surface(host, "exit\n")
+        # A burst and then a marker right before exit: the marker is the shell's
+        # last output, so the host must deliver it before it reports the exit.
+        # printf splits it so the typed command line never contains it.
+        end_marker = f"L3T3END{token}"
+        c.send_surface(host, f"seq 1 3000; printf 'L3T3%s\\n' END{token}; exit\n")
         if not _wait(lambda: not _pid_alive(pid), 15):
             raise termmeshError(f"host shell {pid} did not exit")
 
+        # A view ends only when its panel is gone or it reports ended/failed. A
+        # status row that vanished while the panel stays is not an end.
         def adopted_ended() -> bool:
-            return _text(c, adopted2) is None or _adopted_health(c, host_b64) in ENDED + (None,)
+            return _text(c, adopted2) is None or _adopted_health(c, host_b64) in ENDED
 
         def mirror_ended() -> bool:
             if _text(c, mirror) is None:
                 return True
             v = _mirror_view(c, host_b64)
-            return v is None or v.get("pane_health") in ENDED
+            return v is not None and v.get("pane_health") in ENDED
 
         ended = _wait(lambda: adopted_ended() and mirror_ended(), 60)
         if not ended:
@@ -205,6 +211,14 @@ def main() -> int:
                 f"the host shell exited but a view did not end within 60s "
                 f"(adopted_ended={adopted_ended()} mirror_ended={mirror_ended()}): "
                 f"{_states(c, host, host_b64, adopted2, mirror)}"
+            )
+        adopted_text = _text(c, adopted2)
+        if adopted_text is None:
+            print("NOTE: the adopted view's panel closed, so its final output was not checked")
+        elif end_marker not in adopted_text:
+            raise termmeshError(
+                f"the adopted view ended without the shell's last line {end_marker!r}: "
+                f"tail={adopted_text[-300:]!r}"
             )
         print(f"PASS 2: the shell's exit reached both views: {_states(c, host, host_b64, adopted2, mirror)}")
 

@@ -44,6 +44,11 @@ private actor ExitingSurfaceProvider: PeerSurfaceProvider {
     }
 }
 
+private actor WatchdogFlag {
+    private(set) var fired = false
+    func fire() { fired = true }
+}
+
 final class PeerServerSurfaceExitTests: XCTestCase {
     private struct Observed {
         var output = Data()
@@ -79,9 +84,12 @@ final class PeerServerSurfaceExitTests: XCTestCase {
         _ = try await session.attachSurface(
             id: provider.surfaceID, mode: .coWrite, cols: 80, rows: 24
         )
-        // Bounds a host that never closes; the read below then fails.
+        // Bounds a host that never closes. The host must close on its own: an
+        // end forced here would let every test pass with nothing received.
+        let flag = WatchdogFlag()
         let watchdog = Task {
             try await Task.sleep(nanoseconds: 5_000_000_000)
+            await flag.fire()
             await transport.close()
         }
         defer { watchdog.cancel() }
@@ -92,6 +100,8 @@ final class PeerServerSurfaceExitTests: XCTestCase {
             do {
                 message = try await session.receiveNextMessage()
             } catch {
+                let forced = await flag.fired
+                XCTAssertFalse(forced, "the host never closed the connection")
                 return observed
             }
             switch message {
