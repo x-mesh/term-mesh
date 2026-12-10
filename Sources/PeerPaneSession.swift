@@ -228,6 +228,21 @@ final class PeerPaneHostLease {
     /// refuses is in flight, not dead: ssh just exited and the `.down` emit
     /// has not landed yet, or the socket file is a ghost, and the restart the
     /// tunnel is about to run settles both.
+    /// Whether a lease is beyond saving: the `.dead` verdict alone.
+    ///
+    /// It needs no socket probe, because the local socket only decides between
+    /// `.usable` and `.waitForRestart`. A connect-only probe of an
+    /// ssh-forwarded socket reaches the host as a connection that ends without
+    /// a hello, so a caller that only asks "is it dead?" must use this and not
+    /// `leaseVerdict` with a probed `localSocketAccepts`.
+    nonisolated static func leaseIsDead(state: PeerSSHTunnelState?, isTornDown: Bool) -> Bool {
+        if isTornDown { return true }
+        switch state {
+        case .failed, .stopped: return true
+        case nil, .starting, .up, .down, .reconnecting: return false
+        }
+    }
+
     nonisolated static func leaseVerdict(
         state: PeerSSHTunnelState?,
         isTornDown: Bool,
@@ -457,6 +472,22 @@ final class PeerPaneHostRegistry {
             && TermMeshDaemon.isListening(atUnixSocketPath: lease.hostSockPath)
         return PeerPaneHostLease.leaseVerdict(
             state: state, isTornDown: lease.isTornDown, localSocketAccepts: accepts
+        )
+    }
+
+    /// `liveness(of:) == .dead` without dialing the host.
+    ///
+    /// The automatic reconnect pass asks this of every connected host's
+    /// sidebar lease every 15 seconds, twice. Through `liveness(of:)` each ask
+    /// connected to the ssh-forwarded socket and closed it at once, and the
+    /// host's peer server logged two sessions per host that ended without a
+    /// hello every 15 seconds.
+    func isDead(_ lease: PeerPaneHostLease) -> Bool {
+        #if DEBUG
+        if let override = livenessOverrideForTests { return override(lease) == .dead }
+        #endif
+        return PeerPaneHostLease.leaseIsDead(
+            state: lease.tunnel?.currentState, isTornDown: lease.isTornDown
         )
     }
 

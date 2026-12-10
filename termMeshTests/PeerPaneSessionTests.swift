@@ -4375,6 +4375,50 @@ final class PeerPaneSessionTests: XCTestCase {
         }
     }
 
+    /// The 15-second reconnect pass asks only "is it dead?", and must not dial
+    /// the host to find out: a connect-only probe of an ssh-forwarded socket
+    /// reaches the host as a session that ends without a hello. That is safe
+    /// only if the socket never changes the `.dead` answer, so check that for
+    /// every state.
+    func test_leaseIsDead_matchesTheDeadVerdictWhateverTheSocketSays() {
+        let states: [PeerSSHTunnelState?] = [
+            nil, .stopped, .starting, .up, .down(reason: "eof"),
+            .reconnecting(attempt: 3), .failed(reason: "gave up"),
+        ]
+        for state in states {
+            for tornDown in [false, true] {
+                let dead = PeerPaneHostLease.leaseIsDead(state: state, isTornDown: tornDown)
+                for accepts in [false, true] {
+                    XCTAssertEqual(
+                        dead,
+                        PeerPaneHostLease.leaseVerdict(
+                            state: state, isTornDown: tornDown, localSocketAccepts: accepts
+                        ) == .dead,
+                        "\(String(describing: state)) tornDown=\(tornDown) accepts=\(accepts)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// The reconnect pass's tests steer leases through the liveness override;
+    /// the probe-free check must answer from the same override.
+    @MainActor
+    func test_registry_isDeadFollowsTheLivenessOverride() async throws {
+        let registry = PeerPaneHostRegistry.shared
+        let spec = PeerPaneHostSpec.direct(sockPath: "/tmp/psp-unit-\(getpid())-isdead.sock")
+        let lease = try await registry.acquire(spec)
+        defer {
+            registry.livenessOverrideForTests = nil
+            registry.release(lease)
+        }
+        XCTAssertFalse(registry.isDead(lease), "a direct lease has no tunnel to give up")
+        registry.livenessOverrideForTests = { _ in .dead }
+        XCTAssertTrue(registry.isDead(lease))
+        registry.livenessOverrideForTests = { _ in .waitForRestart }
+        XCTAssertFalse(registry.isDead(lease))
+    }
+
     func test_leaseVerdict_upTunnelNeedsAnAcceptingSocket() {
         XCTAssertEqual(
             PeerPaneHostLease.leaseVerdict(state: .up, isTornDown: false, localSocketAccepts: true),
