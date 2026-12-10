@@ -105,6 +105,16 @@ def main() -> int:
         )
         return 0
 
+    # The test tells the remote shell from a local one by host name. A fixture
+    # on this Mac (localhost) runs both on one host, so it cannot decide.
+    fixture_host = _remote(target, "uname -n").stdout.strip()
+    if fixture_host and fixture_host == os.uname().nodename:
+        print(
+            f"SKIP: the fixture host {target} is this Mac ({fixture_host}), so a remote "
+            "shell cannot be told from a local one by host name"
+        )
+        return 0
+
     token = uuid.uuid4().hex[:8]
     with termmesh() as c:
         local = c.new_surface(panel_type="terminal")
