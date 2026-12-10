@@ -114,6 +114,11 @@ public enum PeerCapability {
     /// Advertised by the HOST. Unlike the roster, this CHANGES things, so
     /// the allow-list — not the capability — is what bounds it.
     public static let teamCallV1 = "team.call.v1"
+    /// The host takes `team.send` with `delivery_mode: "mesh"` over
+    /// `team.call.v1` and answers with `state` and `request_id`. Advertised by
+    /// the HOST only, and only beside `team.call.v1`: it is not in `supported`,
+    /// which the client Hello also sends.
+    public static let teamMeshSendV1 = "team.mesh_send.v1"
     /// The host answers `surface.transcript` over `team.call.v1`'s envelope.
     /// Separate because that capability is withheld from a host with no teams,
     /// and reading a pane's transcript has nothing to do with teams.

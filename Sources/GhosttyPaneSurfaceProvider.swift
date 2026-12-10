@@ -2296,6 +2296,10 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     }
 
     func supportsSurfaceBackground() async -> Bool { true }
+    /// `callTeamMethod` sends a mesh `team.send` to the app's own async
+    /// dispatcher, which delivers it through the recipient's native session
+    /// or Claude inbox, or fails without typing into a pane.
+    func supportsMeshSend() async -> Bool { true }
 
     func readClaudeBackground(
         surfaceID: Data,

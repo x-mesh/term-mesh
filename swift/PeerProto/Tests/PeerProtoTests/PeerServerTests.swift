@@ -1595,6 +1595,50 @@ final class PeerServerTests: XCTestCase {
         XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.surfaceBackgroundV1))
     }
 
+    /// A client sends a mesh `team.send` only to a host that advertised
+    /// `team.mesh_send.v1`. The host advertises it only when its provider
+    /// delivers mesh sends, and a client never offers it.
+    func testMeshSendIsAdvertisedOnlyWhenTheProviderDeliversIt() async throws {
+        for delivers in [false, true] {
+            let socket = "/tmp/tm-peer-meshcap-\(UUID().uuidString.prefix(8)).sock"
+            defer { try? FileManager.default.removeItem(atPath: socket) }
+            let provider = MeshSendProvider(delivers: delivers)
+            let server = PeerServer(socketPath: socket, provider: provider)
+            try await server.start()
+            let transport = try await UnixSocketTransport.connect(socketPath: socket)
+            let session = PeerSession(transport: transport)
+            let info = try await session.handshake()
+            XCTAssertTrue(info.hostCapabilities.has(PeerCapability.teamCallV1))
+            XCTAssertEqual(info.hostCapabilities.has(PeerCapability.teamMeshSendV1), delivers)
+            if delivers {
+                let response = try await session.callTeam(
+                    method: "team.send",
+                    paramsJSON: #"{"delivery_mode":"mesh","team_name":"t","agent_id":"a","text":"x"}"#,
+                    requiring: PeerCapability.teamMeshSendV1
+                )
+                XCTAssertTrue(response.ok)
+                let call = await provider.lastCall
+                XCTAssertEqual(call?.method, "team.send")
+            } else {
+                do {
+                    _ = try await session.callTeam(
+                        method: "team.send",
+                        paramsJSON: #"{"delivery_mode":"mesh"}"#,
+                        requiring: PeerCapability.teamMeshSendV1
+                    )
+                    XCTFail("a host that did not advertise mesh send took one")
+                } catch PeerSessionError.capabilityNotNegotiated(_) {
+                }
+                let call = await provider.lastCall
+                XCTAssertNil(call)
+            }
+            try await session.sendGoodbye(reason: "mesh capability test done")
+            await transport.close()
+            await server.stop()
+        }
+        XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.teamMeshSendV1))
+    }
+
     func testSurfaceBackgroundCallsRequireAttachmentAndReachTheProvider() async throws {
         let socket = "/tmp/tm-peer-bg-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socket) }
@@ -2488,6 +2532,32 @@ private actor TeamCallProvider: PeerSurfaceProvider {
     ) async -> Result<String, PeerTeamCallFailure>? {
         lastCall = (method, paramsJSON)
         return .success(#"{"sent":true}"#)
+    }
+}
+
+private actor MeshSendProvider: PeerSurfaceProvider {
+    let delivers: Bool
+    private(set) var lastCall: (method: String, paramsJSON: String)?
+
+    init(delivers: Bool) { self.delivers = delivers }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
+
+    func attach(
+        surfaceID: Data,
+        clientCols: UInt32,
+        clientRows: UInt32,
+        resumeFromSeq: UInt64
+    ) async -> PeerSurfaceAttachment? { nil }
+
+    func supportsMeshSend() async -> Bool { delivers }
+
+    func callTeamMethod(
+        _ method: String,
+        paramsJSON: String
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        lastCall = (method, paramsJSON)
+        return .success(#"{"state":"submitted"}"#)
     }
 }
 

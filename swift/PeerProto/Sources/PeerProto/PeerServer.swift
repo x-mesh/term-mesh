@@ -390,6 +390,11 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
     /// client Hello also sends.
     func supportsSurfaceBackground() async -> Bool
 
+    /// Whether this host delivers a mesh `team.send` (`delivery_mode: "mesh"`)
+    /// itself. True adds `team.mesh_send.v1` to the host Hello, but only while
+    /// `team.call.v1` is advertised, because the send travels in that call.
+    func supportsMeshSend() async -> Bool
+
     /// The transcript lines of the Claude session in `surfaceID` that report
     /// background jobs, continuing `sessionID`'s transcript at `offset`.
     /// Answers the daemon's JSON shape: `{"session_id", "started_at",
@@ -539,6 +544,7 @@ public extension PeerSurfaceProvider {
         limit: Int
     ) async -> Result<String, PeerTeamCallFailure>? { nil }
     func supportsSurfaceBackground() async -> Bool { false }
+    func supportsMeshSend() async -> Bool { false }
     func readClaudeBackground(
         surfaceID: Data,
         sessionID: String?,
@@ -2908,6 +2914,10 @@ actor PeerServerSession {
             }
             if await provider.supportsSurfaceBackground() {
                 advertisedCapabilities.append(PeerCapability.surfaceBackgroundV1)
+            }
+            if advertisedCapabilities.contains(PeerCapability.teamCallV1),
+               await provider.supportsMeshSend() {
+                advertisedCapabilities.append(PeerCapability.teamMeshSendV1)
             }
             if await provider.supportsAgentBackground() {
                 advertisedCapabilities.append(PeerCapability.surfaceAgentBackgroundV1)
