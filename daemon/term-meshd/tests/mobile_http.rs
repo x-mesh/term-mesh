@@ -1204,6 +1204,75 @@ fn config_from_env_defaults_to_tailscale_and_rejects_bad_modes() {
 }
 
 #[tokio::test]
+async fn mesh_chat_binds_the_exposed_pane_to_its_exact_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let pane = "48bf430a-b42e-46d8-8177-de2a979a1302";
+    app.reply("team.status", json!({"agents": [
+        {"name":"worker-1","panel_id":"931940f8-5f47-4db8-8278-398557810547","agent_instance_id":"decoy"},
+        {"name":"worker-1","panel_id":pane.to_uppercase(),"agent_instance_id":"exact"},
+    ]}));
+    app.reply("team.recipients", json!({"recipients": [
+        {"role":"member","team_name":"live-team","agent_name":"worker-1","agent_id":"decoy","host":"wrong","host_key":null},
+        {"role":"member","team_name":"live-team","agent_name":"worker-1","agent_id":"exact","host":"owner","host_key":"owner-key","can_receive":true},
+    ]}));
+    app.reply(
+        "team.mesh.send",
+        json!({"state":"submitted","delivered":true}),
+    );
+    let h = start_tailscale().await;
+    expose(&h, &app, pane, TargetKind::Agent, KeysPolicy::Safe).await;
+
+    let address = get(&h, &format!("/api/targets/{pane}/recipient")).await;
+    assert_eq!(address.status, 200, "{}", address.body);
+    assert_eq!(address.json()["host"], "owner");
+    assert!(address.json().get("host_key").is_none());
+
+    let url = format!("/api/targets/{pane}/mesh-send");
+    let request_id = "23ec5d44-6b1f-4aea-9ec8-96ceef04b86c";
+    let sent = post(
+        &h,
+        &url,
+        json!({
+            "text":"hello","request_id":request_id,"agent_id":"decoy","host_key":"wrong-key",
+        }),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", sent.body);
+    assert_eq!(sent.json()["state"], "submitted");
+    assert_eq!(sent.json()["delivered"], false);
+    assert_eq!(
+        app.calls().last().unwrap(),
+        &(
+            "team.mesh.send".into(),
+            json!({"text":"hello","request_id":request_id,"team_name":"live-team",
+               "agent_id":"exact","host_key":"owner-key"}),
+        )
+    );
+    let before = app.calls().len();
+    let replay = post(&h, &url, json!({"text":"hello","request_id":request_id})).await;
+    assert_eq!(replay.json()["deduplicated"], true);
+    assert_eq!(app.calls().len(), before);
+
+    app.fail(
+        "team.mesh.send",
+        "mesh_send_failed",
+        "mesh_send_unsupported",
+    );
+    let failed = post(&h, &url, json!({"text":"no fallback"})).await;
+    assert_eq!(failed.status, 502, "{}", failed.body);
+    assert_eq!(failed.json()["state"], "failed");
+    assert!(failed.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("mesh_send_unsupported"));
+    assert!(!app
+        .calls()
+        .iter()
+        .any(|(method, _)| method == "team.send" || method.starts_with("surface.send")));
+}
+
+#[tokio::test]
 async fn agent_targets_take_turns_and_show_the_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let app = FakeApp::spawn(dir.path());

@@ -51,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"running": False, "in_flight": False, "entries": []})
         if path.endswith("/requests"):
             return self.json({"requests": []})
+        if path == "/api/targets/agent-1/recipient":
+            return self.json({"host": "mesh fixture owner", "agent_name": "worker", "can_receive": True})
         self.send_error(404)
 
     def do_POST(self):
@@ -64,6 +66,13 @@ class Handler(BaseHTTPRequestHandler):
                 "surface_id": "pane-1", "kind": "pane", "mode": body.get("mode"),
                 "delivered": True, "deduplicated": False, "request_id": body.get("request_id"),
             })
+        if path == "/api/targets/agent-1/mesh-send":
+            if body.get("text") == "mesh refused":
+                return self.json({
+                    "state": "failed", "delivered": False,
+                    "error": {"code": "mesh_send_failed", "message": "mesh_send_unsupported"},
+                }, status=502)
+            return self.json({"state": "submitted", "delivered": False, "request_id": body.get("request_id")})
         if path.endswith("/key"):
             return self.json({"key": body.get("key"), "delivered": True})
         self.send_error(404)
@@ -76,9 +85,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def json(self, value):
+    def json(self, value, status=200):
         data = json.dumps(value).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -185,6 +194,20 @@ def main() -> int:
 
             select_target(c, browser, "agent-1")
             wait(c, browser, "document.querySelector('#keys-toggle').hidden", True, "no key toggle for a native agent")
+            wait(c, browser, "document.querySelector('#relay-origin').textContent",
+                 "수신 호스트: mesh fixture owner", "mesh recipient host from address lookup")
+            click_send(c, browser, "mesh hello")
+            sent_mesh = wait_for_post("/mesh-send", "managed agent mesh send")
+            if sent_mesh.get("text") != "mesh hello" or not sent_mesh.get("request_id"):
+                raise termmeshError(f"mesh send must preserve the draft text and request ID: {sent_mesh}")
+            wait(c, browser, "document.querySelector('#send-status').textContent", "submitted", "mesh submission")
+
+            click_send(c, browser, "mesh refused")
+            wait_for_post("/mesh-send", "unsupported mesh host")
+            wait(c, browser, "document.querySelector('#send-status').textContent",
+                 "mesh_send_failed: mesh_send_unsupported", "mesh refusal reason")
+            wait(c, browser, "document.querySelector('#text').value", "mesh refused", "draft retained after refusal")
+            assert_no_post(("/text", "/key"), "mesh send must not fall back to terminal input")
 
             c.close_surface(browser)
             browser = None
