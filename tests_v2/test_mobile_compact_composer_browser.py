@@ -72,7 +72,8 @@ class Handler(BaseHTTPRequestHandler):
                     "state": "failed", "delivered": False,
                     "error": {"code": "mesh_send_failed", "message": "mesh_send_unsupported"},
                 }, status=502)
-            return self.json({"state": "submitted", "delivered": False, "request_id": body.get("request_id")})
+            state = "delivered" if body.get("text") == "mesh confirmed" else "submitted"
+            return self.json({"state": state, "delivered": state == "delivered", "request_id": body.get("request_id")})
         if path.endswith("/key"):
             return self.json({"key": body.get("key"), "delivered": True})
         self.send_error(404)
@@ -195,12 +196,16 @@ def main() -> int:
             select_target(c, browser, "agent-1")
             wait(c, browser, "document.querySelector('#keys-toggle').hidden", True, "no key toggle for a native agent")
             wait(c, browser, "document.querySelector('#relay-origin').textContent",
-                 "수신 호스트: mesh fixture owner", "mesh recipient host from address lookup")
+                 "Recipient host: mesh fixture owner", "mesh recipient host from address lookup")
             click_send(c, browser, "mesh hello")
             sent_mesh = wait_for_post("/mesh-send", "managed agent mesh send")
             if sent_mesh.get("text") != "mesh hello" or not sent_mesh.get("request_id"):
                 raise termmeshError(f"mesh send must preserve the draft text and request ID: {sent_mesh}")
             wait(c, browser, "document.querySelector('#send-status').textContent", "submitted", "mesh submission")
+
+            click_send(c, browser, "mesh confirmed")
+            wait_for_post("/mesh-send", "mesh receipt with receiver confirmation")
+            wait(c, browser, "document.querySelector('#send-status').textContent", "delivered", "confirmed mesh delivery")
 
             click_send(c, browser, "mesh refused")
             wait_for_post("/mesh-send", "unsupported mesh host")

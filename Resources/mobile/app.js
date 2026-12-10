@@ -397,7 +397,7 @@
   function renderRelayOrigin(t) {
     var recipient = state.meshRecipient;
     if (isAgent(t) && recipient && recipient.surface_id === t.surface_id) {
-      el.relayOrigin.textContent = '수신 호스트: ' + recipient.host;
+      el.relayOrigin.textContent = 'Recipient host: ' + recipient.host;
       el.relayOrigin.hidden = false;
     } else if (t && t.remote_pane) {
       el.relayOrigin.textContent = '모바일 gateway: ' + window.location.hostname + ' · 실제 terminal: ' + (t.relay_host || '다른 Mac') + ' (relay)';
