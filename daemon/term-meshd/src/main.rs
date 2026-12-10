@@ -507,6 +507,8 @@ async fn async_main() -> anyhow::Result<()> {
                 // socket layer owns; the periodic pass sticks to the age gate
                 // plus the on-disk headless snapshot check.
                 active_team_uuids: Default::default(),
+                // The periodic pass never covers the opt-in peer surfaces.
+                peer_surfaces: None,
             };
             match gc::periodic_safe_sweep(&paths, &refs) {
                 Ok(summary) if summary.removed > 0 => tracing::info!(

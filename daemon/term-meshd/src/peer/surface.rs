@@ -68,6 +68,12 @@ fn monotonic_now_nanos() -> u64 {
         .min(u64::MAX as u128 - 1) as u64
         + 1
 }
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
 /// Upper bound on one AGENT-surface chunk. The PTY path is structurally
 /// bounded by `READ_BUF_SIZE`; an agent line has no such physics — a single
 /// NDJSON event (a huge tool_result) can exceed the wire's
@@ -1158,6 +1164,11 @@ pub struct PtySurface {
     /// bytes against live broadcast bytes at attach time.
     byte_seq: AtomicU64,
     last_interactive_input_nanos: AtomicU64,
+    /// Wall clock of the last output and the last viewer input, 0 for none
+    /// since this image started. `tm-agent gc` reads them to tell an idle
+    /// shell from one that is working with nobody watching.
+    last_output_unix_ms: AtomicU64,
+    last_input_unix_ms: AtomicU64,
     replay: Mutex<ReplayBuffer>,
     /// Kind-specific state — see [`SurfaceIo`].
     io: SurfaceIo,
@@ -1625,6 +1636,8 @@ impl PtySurface {
             output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
+            last_output_unix_ms: AtomicU64::new(0),
+            last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
             io: SurfaceIo::Pty(PtyIo {
                 master_fd: child.master_fd,
@@ -1826,6 +1839,9 @@ impl PtySurface {
                         let seq = reader_surface
                             .byte_seq
                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                        reader_surface
+                            .last_output_unix_ms
+                            .store(unix_now_ms(), Ordering::Relaxed);
                         // Feed the screen model BEFORE the broadcast: the
                         // attach handler captures its subscriber and then
                         // reads the snapshot, so any chunk a subscriber can
@@ -2006,6 +2022,8 @@ impl PtySurface {
             output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(0),
             last_interactive_input_nanos: AtomicU64::new(0),
+            last_output_unix_ms: AtomicU64::new(0),
+            last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
             io: SurfaceIo::Agent(AgentIo {
                 agent_cli,
@@ -2067,6 +2085,9 @@ impl PtySurface {
                 let seq = reader_surface
                     .byte_seq
                     .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                reader_surface
+                    .last_output_unix_ms
+                    .store(unix_now_ms(), Ordering::Relaxed);
                 let chunk = PtyChunk { seq, bytes };
                 if let Ok(mut replay) = reader_surface.replay.lock() {
                     replay.push(chunk.clone());
@@ -2841,6 +2862,24 @@ impl PtySurface {
     pub fn note_interactive_input(&self) {
         self.last_interactive_input_nanos
             .store(monotonic_now_nanos(), Ordering::Release);
+        self.last_input_unix_ms
+            .store(unix_now_ms(), Ordering::Relaxed);
+    }
+
+    pub fn is_agent(&self) -> bool {
+        matches!(self.io, SurfaceIo::Agent(_))
+    }
+
+    /// Wall clock of the last output, `None` when there was none since this
+    /// image started.
+    pub fn last_output_unix_ms(&self) -> Option<u64> {
+        Some(self.last_output_unix_ms.load(Ordering::Relaxed)).filter(|ms| *ms != 0)
+    }
+
+    /// Wall clock of the last input a viewer typed, `None` when there was
+    /// none since this image started.
+    pub fn last_input_unix_ms(&self) -> Option<u64> {
+        Some(self.last_input_unix_ms.load(Ordering::Relaxed)).filter(|ms| *ms != 0)
     }
 
     fn has_recent_interactive_input(&self) -> bool {
@@ -3559,6 +3598,8 @@ impl PtySurface {
             output_finished: watch::channel(false).0,
             byte_seq: AtomicU64::new(handoff.byte_seq),
             last_interactive_input_nanos: AtomicU64::new(0),
+            last_output_unix_ms: AtomicU64::new(0),
+            last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(replay),
             io: SurfaceIo::Pty(PtyIo {
                 master_fd: fd,
@@ -4050,6 +4091,10 @@ pub struct PtyManager {
     /// Declared surfaces are not counted against: the operator published those
     /// for anyone to attach to, and an empty one is simply idle.
     attachers: Mutex<HashMap<Vec<u8>, usize>>,
+    /// When the last viewer of a surface left, by surface. Absent while one
+    /// is attached and for a surface nobody attached to since this image
+    /// started.
+    detached_at_ms: Mutex<HashMap<Vec<u8>, u64>>,
     /// Desired-state metadata for surfaces created by `ensure`. Lifecycle
     /// persistence/registration is intentionally left to the next layer.
     ensured: RwLock<HashMap<Vec<u8>, EnsuredRecord>>,
@@ -4263,6 +4308,7 @@ impl PtyManager {
             specs: RwLock::new(HashMap::new()),
             lifetimes: RwLock::new(HashMap::new()),
             attachers: Mutex::new(HashMap::new()),
+            detached_at_ms: Mutex::new(HashMap::new()),
             ensured: RwLock::new(HashMap::new()),
             ensured_persist_path: RwLock::new(None),
             ensured_persist_lock: Mutex::new(()),
@@ -4666,6 +4712,9 @@ impl PtyManager {
         if let Ok(mut map) = self.attachers.lock() {
             *map.entry(surface_id.to_vec()).or_insert(0) += 1;
         }
+        if let Ok(mut map) = self.detached_at_ms.lock() {
+            map.remove(surface_id);
+        }
     }
 
     /// Record that a peer detached, and report how many remain. Saturating at
@@ -4678,10 +4727,28 @@ impl PtyManager {
         let remaining = map.get(surface_id).copied().unwrap_or(0).saturating_sub(1);
         if remaining == 0 {
             map.remove(surface_id);
+            if let Ok(mut detached) = self.detached_at_ms.lock() {
+                detached.insert(surface_id.to_vec(), unix_now_ms());
+            }
         } else {
             map.insert(surface_id.to_vec(), remaining);
         }
         remaining
+    }
+
+    /// When the last viewer left `surface_id`, while none is attached.
+    pub fn detached_at_ms(&self, surface_id: &[u8]) -> Option<u64> {
+        self.detached_at_ms
+            .lock()
+            .ok()
+            .and_then(|map| map.get(surface_id).copied())
+    }
+
+    /// Forget detach times of surfaces that are gone.
+    pub fn prune_detach_times(&self, live: &std::collections::HashSet<Vec<u8>>) {
+        if let Ok(mut map) = self.detached_at_ms.lock() {
+            map.retain(|surface_id, _| live.contains(surface_id));
+        }
     }
 
     /// How many peers are attached right now.
