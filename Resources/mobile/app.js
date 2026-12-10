@@ -1639,6 +1639,12 @@
     if (!chatInput && t.kind === 'pane') { body.submit = true; }
     api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + '/text', body, SEND_TIMEOUT_MS)
       .then(function (data) {
+        if (!data || data.state === 'failed') {
+          var failure = data && data.error;
+          var error = new Error(failure && failure.message || 'text submission failed');
+          if (failure) { error.code = failure.code; }
+          throw error;
+        }
         state.pendingSend = null;
         state.terminalAfterSend = null;
         if (el.text.value === text) {
@@ -1649,20 +1655,20 @@
           setSendStatus('');
           return;
         }
-        if (chatInput) {
-          setSendStatus(data.deduplicated ? 'already sent' : 'turn sent');
-        } else if (t.kind === 'leader') {
+        if (t.kind === 'leader') {
           var bits = ['queued ' + String(data.request_id || id).slice(0, 8)];
           if (data.wake_dispatched) { bits.push('leader woken'); }
           if (data.request_replayed) { bits.push('replayed'); }
           setSendStatus(bits.join(' · '));
         } else {
-          setSendStatus(data.deduplicated ? 'already delivered' : 'submitted');
+          // Older servers set delivered on every successful Chat request.
+          var receipt = data.state || 'submitted';
+          setSendStatus((data.deduplicated ? 'already ' : '') +
+            (receipt === 'delivered' ? 'delivered' : 'submitted'));
         }
         var opensTerminal = terminalCommand && chatInput && text.indexOf(terminalCommand) === 0;
         if (opensTerminal) {
           setMode('terminal');
-          setSendStatus('터미널에서 열었어요 · 채팅으로 돌아가려면 Chat 탭');
         }
         refreshNow();
       })
