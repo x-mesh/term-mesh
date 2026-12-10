@@ -505,7 +505,11 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
             "%lld result": "결과 %lld개", "%lld results": "결과 %lld개",
             "%lld workspace": "워크스페이스 %lld개", "%lld workspaces": "워크스페이스 %lld개",
             "%lld pane": "pane %lld개", "%lld panes": "pane %lld개",
-            "Not running": "실행 중 아님", "Can't receive messages": "메시지를 받을 수 없음",        ]
+            "Not running": "실행 중 아님", "Can't receive messages": "메시지를 받을 수 없음",
+            "Agents without a pane": "pane 없는 에이전트", "No pane here": "이 Mac에 pane 없음", "Agent": "에이전트",
+            "This agent has no pane on this Mac, so there is nothing to show or focus.":
+                "이 에이전트는 이 Mac에 pane이 없어 보여 주거나 포커스할 내용이 없습니다.",
+        ]
         for (key, korean) in expected {
             XCTAssertEqual(LanguageSettings.localized(key, defaults: defaults), korean, key)
         }

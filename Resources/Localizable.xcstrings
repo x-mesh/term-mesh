@@ -8553,6 +8553,46 @@
         }
       }
     },
+    "Agents without a pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 없는 에이전트"
+          }
+        }
+      }
+    },
+    "No pane here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac에 pane 없음"
+          }
+        }
+      }
+    },
+    "This agent has no pane on this Mac, so there is nothing to show or focus.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 에이전트는 이 Mac에 pane이 없어 보여 주거나 포커스할 내용이 없습니다."
+          }
+        }
+      }
+    },
+    "Agent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트"
+          }
+        }
+      }
+    },
     "Restart Now": {
       "localizations": {
         "ko": {
