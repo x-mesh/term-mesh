@@ -40,14 +40,21 @@ The process ID does not change, so the command compares
 The daemon refuses when a replacement can lose something:
 
 - The new binary cannot read the handoff of this daemon.
-- A headless agent is in a turn, a headless agent is not a `claude` agent,
-  or an agent session is active.
+- A headless agent is in a turn, or a headless agent is not a `claude`
+  agent.
 - The monitor holds a stopped process.
 - A pair review runs, or a sync operation is in flight.
 - The daemon received a stop request.
 - An agent surface is live.
 - The screen engine is `vt100` (`TERMMESH_PEER_SCREEN_ENGINE`).
 - The daemon has no peer server (`TERMMESH_PEER_SOCKET` is not set).
+
+An agent session does not stop a replacement. The session database keeps
+each session, its tracked process groups, and its tasks, and the new image
+loads them at start. The replacement does not stop the session processes.
+The new image watches the worktree of each session again. Input that
+`POST /api/agents/{id}/input` queued and that nothing read yet is lost,
+because only the old image holds it in memory.
 
 A parked headless agent does not stop a replacement, because it has no
 process. The daemon gives the new image the teams whose agents are all

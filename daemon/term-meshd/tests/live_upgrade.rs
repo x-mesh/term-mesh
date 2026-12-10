@@ -447,12 +447,38 @@ fn a_replacement_parks_and_resumes_agents_between_turns() {
     assert_eq!(unparked["result"]["status"], "running", "{unparked}");
 }
 
+/// Kills the child if the test ends before the daemon does.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// How many descriptors `pid` holds on the agent session database, as
+/// `lsof` lists them; `None` where `lsof` does not run.
+fn open_session_databases(pid: u64) -> Option<usize> {
+    let output = Command::new("lsof")
+        .args(["-n", "-P", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| line.contains("agent_sessions.db"))
+            .count(),
+    )
+}
+
 /// An agent session lives in the session database, so a replacement keeps
 /// it: the new image lists the same session and its process, terminates the
 /// process group it recorded, and watches the session's worktree again.
 #[test]
 fn a_replacement_keeps_agent_sessions() {
     let host = Host::start(&[]);
+    host.wait_for_output(1);
     let repo = host.root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [
@@ -492,16 +518,20 @@ fn a_replacement_keeps_agent_sessions() {
 
     let mut process = {
         use std::os::unix::process::CommandExt;
-        Command::new("sleep")
-            .arg("600")
-            .process_group(0)
-            .spawn()
-            .expect("sleep")
+        KillOnDrop(
+            Command::new("sleep")
+                .arg("600")
+                .process_group(0)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("sleep"),
+        )
     };
     let added = host
         .call(
             "agent.add_pid",
-            json!({"session_id": id, "pid": process.id()}),
+            json!({"session_id": id, "pid": process.0.id()}),
         )
         .expect("add_pid");
     assert!(added.get("result").is_some(), "{added}");
@@ -511,12 +541,17 @@ fn a_replacement_keeps_agent_sessions() {
         host.status()
     );
 
+    let pid = host.status()["pid"].as_u64().expect("pid");
+    let databases_before = open_session_databases(pid);
+    assert_ne!(databases_before, Some(0), "lsof sees the database");
     let image_started = host.status()["image_started_at_ms"].clone();
     assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
     host.wait("the new image", || {
         host.call("daemon.status", json!({}))
             .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
     });
+    // SQLite opens with O_CLOEXEC, so the new image holds only what it opened.
+    assert_eq!(open_session_databases(pid), databases_before);
 
     let listed = host.call("agent.list", json!({})).expect("list");
     let kept = listed["result"]
@@ -524,7 +559,7 @@ fn a_replacement_keeps_agent_sessions() {
         .and_then(|sessions| sessions.iter().find(|s| s["id"] == id.as_str()))
         .cloned()
         .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(kept["tracked_pids"], json!([process.id()]), "{kept}");
+    assert_eq!(kept["tracked_pids"], json!([process.0.id()]), "{kept}");
     let watched = host.call("watcher.snapshot", json!({})).expect("snapshot");
     assert!(
         watched["result"]["watched_paths"]
@@ -541,7 +576,7 @@ fn a_replacement_keeps_agent_sessions() {
         .expect("terminate");
     assert!(terminated.get("result").is_some(), "{terminated}");
     host.wait("the session's process to end", || {
-        process.try_wait().ok().flatten().is_some()
+        process.0.try_wait().ok().flatten().is_some()
     });
 }
 
