@@ -365,6 +365,32 @@ final class DaemonOwnedPanesTests: XCTestCase {
         guard case .attached("shell") = outcome else { return XCTFail("got \(outcome)") }
     }
 
+    func test_theDeadlineStartsWhenAReplacementEnds() async {
+        // The replacement outlasts the deadline, and the new daemon is not
+        // listening yet when it ends.
+        let clock = ContinuousClock()
+        let start = clock.now
+        var replacedAt: ContinuousClock.Instant?
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .milliseconds(150),
+            replacementWait: .seconds(5),
+            pollInterval: .milliseconds(5),
+            isListening: {
+                guard let replacedAt else { return true }
+                return replacedAt.duration(to: clock.now) >= .milliseconds(40)
+            },
+            daemonIsBeingReplaced: {
+                if start.duration(to: clock.now) < .milliseconds(250) { return true }
+                if replacedAt == nil { replacedAt = clock.now }
+                return false
+            },
+            daemonIsWanted: { true },
+            attach: { () -> String in "shell" },
+            lateSuccess: { _ in XCTFail("attached in time") }
+        )
+        guard case .attached("shell") = outcome else { return XCTFail("got \(outcome)") }
+    }
+
     func test_aSocketThatOpensAfterTheDeadlineIsNotAsked() async {
         var calls = 0
         let clock = ContinuousClock()
