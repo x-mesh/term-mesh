@@ -87,7 +87,7 @@ The delay does not guarantee that the GUI output queue reaches capacity. Read th
 in the receipt before you claim overflow recovery.
 
 Set `TERMMESH_E2E_PEER_SERVER_WRITE_DELAY_MS=1000` for the Debug GUI loopback host.
-The peer server delays writes for the first second of output, then resumes normal writes.
+The peer server delays writes for 10 seconds after the first attach, then resumes normal writes.
 The gate requires an outbound queue watermark and output completion.
 The completion marker is absent from the echoed command.
 The gate also holds the exact remote Project leader attachment for 15 seconds.
