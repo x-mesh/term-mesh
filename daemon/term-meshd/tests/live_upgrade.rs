@@ -331,3 +331,75 @@ fn a_failed_exec_resumes_where_the_readers_stopped() {
     );
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }
+
+/// A parked headless agent has no process, so it no longer keeps the daemon
+/// from being replaced. The new image takes its team over from disk, still
+/// parked, and unparks it as the old image would have.
+#[test]
+fn a_parked_headless_team_survives_a_replacement() {
+    let host = Host::start(&[]);
+    host.wait_for_output(1);
+    let cli = host.root.join("fake-cli.sh");
+    std::fs::write(&cli, "#!/bin/sh\nexec cat >/dev/null 2>&1\n").expect("fake cli");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let agent = |name: &str| {
+        json!({"name": name, "agent_type": "executor", "cli": "claude", "model": "sonnet",
+               "cli_path": cli.to_string_lossy()})
+    };
+    let created = host
+        .call(
+            "headless.create_team",
+            json!({"team_name": "parked", "working_directory": host.root.to_string_lossy(),
+                   "agents": [agent("a"), agent("b")]}),
+        )
+        .expect("create_team");
+    assert!(created.get("result").is_some(), "{created}");
+
+    let refused = host
+        .replace_with(OWN_BINARY)
+        .expect("a refusal is answered");
+    assert!(
+        refused["error"]
+            .to_string()
+            .contains("headless agent(s) are running"),
+        "{refused}"
+    );
+
+    for name in ["a", "b"] {
+        let parked = host
+            .call(
+                "headless.park_agent",
+                json!({"team_name": "parked", "agent_name": name}),
+            )
+            .expect("park");
+        assert!(parked.get("result").is_some(), "{parked}");
+    }
+    let image_started = host.status()["image_started_at_ms"].clone();
+    assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
+    host.wait("the new image", || {
+        host.call("daemon.status", json!({}))
+            .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
+    });
+
+    let agents = host
+        .call("headless.list", json!({"team_name": "parked"}))
+        .expect("list")["result"]
+        .clone();
+    let agents = agents.as_array().expect("agents");
+    assert_eq!(agents.len(), 2, "{agents:?}\n{}", host.journal());
+    assert!(
+        agents.iter().all(|agent| agent["parked"] == true),
+        "{agents:?}"
+    );
+
+    let unparked = host
+        .call(
+            "headless.unpark_agent",
+            json!({"team_name": "parked", "agent_name": "a"}),
+        )
+        .expect("unpark");
+    assert_eq!(unparked["result"]["status"], "running", "{unparked}");
+}

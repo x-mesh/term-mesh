@@ -48,6 +48,13 @@ The daemon refuses when a replacement can lose something:
 - The screen engine is `vt100` (`TERMMESH_PEER_SCREEN_ENGINE`).
 - The daemon has no peer server (`TERMMESH_PEER_SOCKET` is not set).
 
+A parked headless agent does not stop a replacement, because it has no
+process. The daemon gives the new image the teams whose agents are all
+parked. The new image reads each team from its metadata directory and keeps
+every agent parked. `headless.unpark_agent` then resumes an agent as the old
+image would. If the new image cannot read a team, it logs the error and does
+not take the team over.
+
 ## How it works
 
 1. The daemon writes a trial handoff file while all surfaces run.

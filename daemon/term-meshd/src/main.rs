@@ -540,6 +540,21 @@ async fn async_main() -> anyhow::Result<()> {
     // Headless agent manager
     let headless_manager = Arc::new(tokio::sync::Mutex::new(headless::HeadlessManager::new()));
     tracing::info!("headless manager initialized");
+    // Teams the previous image of this process had parked. Unpark finds them
+    // here as it would have there.
+    {
+        let mut manager = headless_manager.lock().await;
+        for (team_name, team_uuid) in live_upgrade::take_parked_teams() {
+            match manager.adopt_parked_team(&team_name, &team_uuid) {
+                Ok(agents) => tracing::info!(
+                    "took over parked team {team_name} ({agents} agent(s)) from the previous image"
+                ),
+                Err(error) => tracing::error!(
+                    "could not take over parked team {team_name} ({team_uuid}): {error}"
+                ),
+            }
+        }
+    }
 
     // Phase 2: startup fixup for crashed-mid-destroy / crashed-mid-resume
     // teams, then run an initial GC sweep. Both are filesystem-only and run
