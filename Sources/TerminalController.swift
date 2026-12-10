@@ -2601,7 +2601,9 @@ class TerminalController {
     /// something the local caller cannot. The allow-list that decides which
     /// methods get here lives in `PeerTeamCall` and is enforced by the peer
     /// server before this is called.
-    func peerTeamCommand(method: String, params: [String: Any]) -> String {
+    func peerTeamCommand(
+        method: String, params: [String: Any], hostPrincipal _: PeerMeshHostPrincipal? = nil
+    ) -> String {
         // `GhosttyPaneSurfaceProvider.callTeamMethod` sends mesh sends to
         // `peerTeamCommandAsync`; this refusal guards any other sync caller.
         if method == "team.send", params["delivery_mode"] != nil {
@@ -2614,7 +2616,9 @@ class TerminalController {
     /// plane. Unlike the legacy synchronous bridge above, this never blocks
     /// MainActor on a semaphore: data-only work stays on `teamDataQueue`,
     /// and UI methods cooperatively hop only inside their existing handlers.
-    func peerTeamCommandAsync(method: String, params: [String: Any]) async -> String {
+    func peerTeamCommandAsync(
+        method: String, params: [String: Any], hostPrincipal _: PeerMeshHostPrincipal? = nil
+    ) async -> String {
         if method == "team.recipients" || method == "team.mesh.send" {
             return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
         }

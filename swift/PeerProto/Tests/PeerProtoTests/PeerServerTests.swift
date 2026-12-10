@@ -1528,6 +1528,43 @@ final class PeerServerTests: XCTestCase {
         XCTAssertEqual(afterRefusal?.method, "team.send")
     }
 
+    func testMeshPrincipalReachesTeamCallAndDoesNotCarryOverToLegacyPeer() async throws {
+        let socket = "/tmp/tm-peer-proof-\(UUID().uuidString.prefix(8)).sock"
+        let provider = TeamCallProvider()
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let signedTransport = try await UnixSocketTransport.connect(socketPath: socket)
+        let signedSession = PeerSession(transport: signedTransport)
+        _ = try await signedSession.handshake(options: PeerSessionOptions(
+            meshHostSigner: { recipient, nonce in
+                guard recipient == Data(repeating: 1, count: 32) else { return nil }
+                return PeerMeshHostProof(
+                    sender: Data(repeating: 2, count: 32), signature: nonce + nonce
+                )
+            }
+        ))
+        let signed = try await signedSession.callTeam(
+            method: "team.send", paramsJSON: #"{"delivery_mode":"mesh"}"#
+        )
+        XCTAssertTrue(signed.ok)
+        let signedPrincipal = await provider.lastPrincipal
+        XCTAssertEqual(signedPrincipal?.fingerprint, String(repeating: "a", count: 64))
+        await signedTransport.close()
+
+        let legacyTransport = try await UnixSocketTransport.connect(socketPath: socket)
+        let legacySession = PeerSession(transport: legacyTransport)
+        _ = try await legacySession.handshake()
+        let legacy = try await legacySession.callTeam(
+            method: "team.send", paramsJSON: #"{"delivery_mode":"mesh","host_principal":"forged"}"#
+        )
+        XCTAssertTrue(legacy.ok)
+        let legacyPrincipal = await provider.lastPrincipal
+        XCTAssertNil(legacyPrincipal)
+        await legacyTransport.close()
+    }
+
     func testTeamCallAllowListExcludesLifecycleAndSpawn() {
         for method in [
             "team.create", "team.destroy", "team.attach", "team.detach",
@@ -2510,6 +2547,25 @@ private actor TeamRosterProvider: PeerSurfaceProvider {
 
 private actor TeamCallProvider: PeerSurfaceProvider {
     private(set) var lastCall: (method: String, paramsJSON: String)?
+    private(set) var lastPrincipal: PeerMeshHostPrincipal?
+
+    func meshHostPublicKey() async -> Data? { Data(repeating: 1, count: 32) }
+
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? {
+        guard recipient == Data(repeating: 1, count: 32),
+              proof.sender == Data(repeating: 2, count: 32),
+              proof.signature == nonce + nonce else { return nil }
+        return PeerMeshHostPrincipal(fingerprint: String(repeating: "a", count: 64))
+    }
+
+    func callTeamMethod(
+        _ method: String, paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal?
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        lastPrincipal = hostPrincipal
+        return await callTeamMethod(method, paramsJSON: paramsJSON)
+    }
 
     func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
 

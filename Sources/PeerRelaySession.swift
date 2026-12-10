@@ -3414,7 +3414,11 @@ final class PeerRelaySession {
         let session = PeerSession(transport: transport)
         let info: PeerSessionInfo
         do {
-            info = try await session.handshake()
+            info = try await session.handshake(options: PeerSessionOptions(
+                meshHostSigner: { recipient, nonce in
+                    await MeshHostProofDaemon.sign(recipient: recipient, nonce: nonce)
+                }
+            ))
         } catch {
             await transport.close()
             throw error
@@ -5910,5 +5914,44 @@ extension PeerRelaySession: PeerScrollbackBrowseHandling {
             try? await session.requestScrollback(surfaceID: surfaceID, offsetRows: offset)
         }
         return true
+    }
+}
+
+enum MeshHostProofDaemon {
+    static func publicKey() async -> Data? {
+        let response = await call("mesh.host_proof.public_key", params: [:])
+        return response["public_key"].flatMap(RemoteAdoptedPanes.data(hex:))
+    }
+
+    static func sign(recipient: Data, nonce: Data) async -> PeerMeshHostProof? {
+        let response = await call("mesh.host_proof.sign", params: [
+            "recipient": RemoteAdoptedPanes.hex(recipient),
+            "nonce": RemoteAdoptedPanes.hex(nonce),
+        ])
+        guard let sender = response["sender"].flatMap(RemoteAdoptedPanes.data(hex:)),
+              let signature = response["signature"].flatMap(RemoteAdoptedPanes.data(hex:))
+        else { return nil }
+        return PeerMeshHostProof(sender: sender, signature: signature)
+    }
+
+    static func verify(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? {
+        let response = await call("mesh.host_proof.verify", params: [
+            "recipient": RemoteAdoptedPanes.hex(recipient),
+            "nonce": RemoteAdoptedPanes.hex(nonce),
+            "sender": RemoteAdoptedPanes.hex(proof.sender),
+            "signature": RemoteAdoptedPanes.hex(proof.signature),
+        ])
+        return response["fingerprint"].flatMap(PeerMeshHostPrincipal.init(fingerprint:))
+    }
+
+    private static func call(_ method: String, params: [String: String]) async -> [String: String] {
+        await Task.detached {
+            guard let raw = TermMeshDaemon.shared.rpcCallRaw(method: method, params: params, timeout: 2),
+                  let result = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+            else { return [:] }
+            return result
+        }.value
     }
 }
