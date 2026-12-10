@@ -63,7 +63,7 @@ def main() -> int:
     with termmesh() as client:
         source = client.new_surface(panel_type="terminal")
         client.focus_surface(source)
-        wait_for(lambda: client.read_terminal_text(source).strip(), 15, "source shell")
+        client.wait_for_terminal_text(source, timeout_s=15)
         started = client.peer_open_remote_pane()
         if not started.get("started"):
             raise termmeshError(f"remote pane did not start: {started!r}")
@@ -78,7 +78,7 @@ def main() -> int:
         relay = str(result.get("panel_id") or "")
         if not relay:
             raise termmeshError(f"relay pane has no panel id: {result!r}")
-        wait_for(lambda: client.read_terminal_text(relay).strip(), 20, "relay terminal output")
+        client.wait_for_terminal_text(relay, timeout_s=20)
 
         daemon_rpc("remote.on", {
             "surface_id": relay,
