@@ -5,13 +5,18 @@ The menu, Cmd+D and Cmd+T already asked DaemonOwnedPanes.applies; surface.split,
 surface.create and pane.create went straight to the app's own shell, so a script
 or CLI got an app shell with the setting on.
 
-With the setting on, a pane from each of the three commands must be
-daemon-owned: the shell sees the daemon's 32-hex surface id and the app gains
-one live relay session for it. With the setting off, surface.split must give
-an app shell (UUID surface id) and no new relay session. With the setting on
+The v1 text commands new_split, new_pane and new_surface and the v2
+tab.action new_terminal_right take the same path, so they are checked too.
+
+With the setting on, a pane from each command must be daemon-owned: the shell
+sees the daemon's 32-hex surface id and the app gains one live relay session
+for it. With the setting off, each command but pane.create must give an app
+shell (UUID surface id) and no new relay session. With the setting on
 and the daemon's peer socket path blocked by a plain file (as in
 test_daemon_fallback_new_terminal.py), surface.split must fall back to an app
-shell with the not_running banner, the same as Cmd+T.
+shell with the not_running banner, the same as Cmd+T. Once the blocker is
+gone, the daemon must listen on its peer socket again within 15s, or the test
+fails.
 
 The shell's id must match the new relay session's surface id, and each command
 must move focus with the setting on exactly as it does with the setting off.
@@ -80,7 +85,12 @@ def is_socket(path: str) -> bool:
         return False
 
 
-def unblock(peer: str) -> None:
+def unblock(peer: str) -> bool:
+    """Removes the blocker and waits for the daemon to listen on peer again.
+
+    Returns False when nothing accepts a connection on peer within 15s. The
+    caller fails the test on that: later tests on this daemon need it.
+    """
     try:
         if os.path.exists(peer) and not is_socket(peer):
             os.remove(peer)
@@ -92,13 +102,31 @@ def unblock(peer: str) -> None:
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 probe.connect(peer)
-                return
+                return True
             except OSError:
                 pass
             finally:
                 probe.close()
         time.sleep(0.2)
-    print(f"WARN: the daemon did not rebind {peer} within 15s")
+    return False
+
+
+def v1_created(c, line: str) -> str:
+    """Sends one v1 text command and returns the surface id from `OK <id>`."""
+    c._socket.sendall((line + "\n").encode())
+    reply = c._recv_line().strip()
+    parts = reply.split()
+    if len(parts) < 2 or parts[0] != "OK":
+        fail(f"v1 {line!r} answered {reply!r}")
+    return parts[1]
+
+
+def tab_right(c, ws: str) -> str:
+    res = c._call("tab.action", {"workspace_id": ws, "action": "new_terminal_right"}) or {}
+    sid = res.get("created_surface_id")
+    if not sid:
+        fail(f"tab.action new_terminal_right gave no surface: {res}")
+    return sid
 
 
 def live_sessions(c) -> set:
@@ -156,7 +184,20 @@ def main() -> int:
                     ("surface.split", lambda: c.new_split("right")),
                     ("surface.create", lambda: c.new_surface(panel_type="terminal")),
                     ("pane.create", lambda: c.new_pane("down")),
+                    ("v1 new_split", lambda: v1_created(c, "new_split right")),
+                    ("v1 new_pane", lambda: v1_created(c, "new_pane --type=terminal --direction=down")),
+                    ("v1 new_surface", lambda: v1_created(c, "new_surface --type=terminal")),
+                    ("tab.action new_terminal_right", lambda: tab_right(c, ws)),
                 ]
+                # Each check closes its pane afterwards. Splits do not move
+                # focus, so without that every split would halve the same pane.
+                def close_now(sid: str) -> None:
+                    try:
+                        c.close_surface(sid)
+                        opened.remove(sid)
+                    except termmeshError:
+                        pass
+
                 moved_on = {}
                 for name, make in commands:
                     before = live_sessions(c)
@@ -175,9 +216,10 @@ def main() -> int:
                     if banner(c, sid).get("showing"):
                         fail(f"{name}: a pane the daemon took shows the fallback banner")
                     print(f"on: {name} gave a daemon-owned pane, daemon surface id {daemon_id}")
+                    close_now(sid)
 
                 set_enabled(False)
-                for name, make in commands[:2]:
+                for name, make in [cmd for cmd in commands if cmd[0] != "pane.create"]:
                     before = live_sessions(c)
                     focus_before = focused(c, ws)
                     sid = make()
@@ -191,6 +233,7 @@ def main() -> int:
                     if live_sessions(c) - before:
                         fail(f"setting off: {name} started a relay session: {live_sessions(c) - before}")
                     print(f"off: {name} gave an app shell {app_id}")
+                    close_now(sid)
                 if moved_on["surface.split"] or moved_on["pane.create"]:
                     fail(f"a socket split moved focus: {moved_on}")
 
@@ -206,7 +249,7 @@ def main() -> int:
                     fail(f"fallback: wrong reason {state}")
                 print(f"blocked: surface.split fell back to app shell {app_id} with banner {state.get('text')!r}")
             finally:
-                unblock(peer)
+                rebound = unblock(peer)
                 for s in opened:
                     try:
                         c.close_surface(s)
@@ -217,8 +260,12 @@ def main() -> int:
                 except termmeshError:
                     pass
     finally:
-        unblock(peer)
+        if not unblock(peer):
+            print(f"the daemon did not rebind {peer} within 15s")
         defaults_restore(old_setting)
+    # Reached only when every check above passed; a failure there wins.
+    if not rebound:
+        fail(f"the daemon did not rebind its peer socket {peer} within 15s after the blocker went")
     print("PASS: socket-made panes follow the daemon-owned setting")
     return 0
 
