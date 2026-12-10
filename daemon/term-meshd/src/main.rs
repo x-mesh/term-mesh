@@ -497,47 +497,16 @@ async fn async_main() -> anyhow::Result<()> {
     {
         let mgr = Arc::clone(&agent_manager);
         let sweep = move || {
-            let Some(paths) = gc::default_paths() else {
-                return;
-            };
-            let refs = gc::GcRefs {
-                active_session_worktrees: mgr.active_worktree_paths(),
-                active_task_worktrees: mgr.active_task_worktree_paths(),
-                repo_paths: mgr.known_repo_paths(),
-                // Team liveness comes from the Swift-synced state, which the
-                // socket layer owns; the periodic pass sticks to the age gate
-                // plus the on-disk headless snapshot check.
-                active_team_uuids: Default::default(),
-                peer_surfaces: None,
-                peer_host: None,
-            };
-            let refs =
-                gc::periodic_refs(refs, &paths, crate::peer::layout::PeerHost::active_host());
-            match gc::periodic_safe_sweep(&paths, &refs) {
-                Ok(summary) if summary.removed > 0 => tracing::info!(
-                    "gc sweep: reclaimed {} item(s), {} bytes",
-                    summary.removed,
-                    summary.reclaimed_bytes
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::warn!("gc sweep failed: {error}"),
+            if let Some(paths) = gc::default_paths() {
+                periodic_gc_pass(&mgr, &paths, gc::periodic_safe_sweep);
             }
         };
 
-        let startup = sweep.clone();
-        tokio::task::spawn_blocking(startup);
-
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
-            interval.tick().await; // startup sweep above owns the first run
-            loop {
-                interval.tick().await;
-                let pass = sweep.clone();
-                if let Err(error) = tokio::task::spawn_blocking(pass).await {
-                    tracing::warn!("periodic gc sweep task failed: {error}");
-                }
-            }
-        });
+        tokio::task::spawn_blocking(sweep.clone());
+        tokio::spawn(periodic_gc_ticks(
+            std::time::Duration::from_secs(6 * 3600),
+            sweep,
+        ));
     }
 
     // Headless agent manager
@@ -1008,6 +977,122 @@ async fn sigterm() {
     use tokio::signal::unix::{signal, SignalKind};
     let mut sig = signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
     sig.recv().await;
+}
+
+fn periodic_gc_pass(
+    manager: &agent::AgentSessionManager,
+    paths: &gc::GcPaths,
+    sweep: impl FnOnce(&gc::GcPaths, &gc::GcRefs) -> Result<gc::SweepSummary, String>,
+) {
+    let refs = gc::GcRefs {
+        active_session_worktrees: manager.active_worktree_paths(),
+        active_task_worktrees: manager.active_task_worktree_paths(),
+        repo_paths: manager.known_repo_paths(),
+        // Team liveness is owned by the socket layer. The periodic pass uses
+        // the age gate and on-disk headless snapshots.
+        ..Default::default()
+    };
+    let refs = gc::periodic_refs(refs, paths, peer::layout::PeerHost::active_host());
+    match sweep(paths, &refs) {
+        Ok(summary) if summary.removed > 0 => tracing::info!(
+            "gc sweep: reclaimed {} item(s), {} bytes",
+            summary.removed,
+            summary.reclaimed_bytes
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("gc sweep failed: {error}"),
+    }
+}
+
+async fn periodic_gc_ticks(period: std::time::Duration, sweep: impl Fn() + Clone + Send + 'static) {
+    let mut interval = tokio::time::interval(period);
+    interval.tick().await; // startup sweep owns the first run
+    loop {
+        interval.tick().await;
+        if let Err(error) = tokio::task::spawn_blocking(sweep.clone()).await {
+            tracing::warn!("periodic gc sweep task failed: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod periodic_gc_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn periodic_tick_supplies_active_peer_surface_refs() {
+        // The production registry is process-wide. Isolate this fixture from
+        // the other daemon tests that start peer listeners in parallel.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "periodic_gc_tests::active_peer_tick_fixture",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[ignore = "run in isolation via periodic_tick_supplies_active_peer_surface_refs"]
+    async fn active_peer_tick_fixture() {
+        use peer::surface::{EnsureRestartPolicy, PtyManager, SurfaceKind, SurfaceSpec};
+
+        let temp = tempfile::tempdir().unwrap();
+        let manager =
+            Arc::new(agent::AgentSessionManager::new(temp.path().join("agents.db")).unwrap());
+        let mut paths = gc::GcPaths::from_home(temp.path());
+        paths.reclaim_idle_shells = true;
+        let host = Arc::new(peer::layout::PeerHost::new(Arc::new(PtyManager::new())));
+        let surface = host
+            .ensure_surface(
+                "periodic-gc-fixture",
+                &SurfaceSpec {
+                    cwd: temp.path().to_string_lossy().into_owned(),
+                    executable: "/bin/cat".into(),
+                    args: vec![],
+                    restart_policy: EnsureRestartPolicy::OnDaemonRestart,
+                    kind: SurfaceKind::Pty,
+                    agent_cli: String::new(),
+                },
+            )
+            .unwrap();
+        host.register_active_host();
+        let expected = hex::encode(&surface.surface_id);
+        let (seen, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let period = Duration::from_secs(6 * 3600);
+        let task = tokio::spawn(periodic_gc_ticks(period, move || {
+            periodic_gc_pass(&manager, &paths, |paths, refs| {
+                let host = refs.peer_host.as_ref().and_then(|host| host.upgrade());
+                let ids = refs.peer_surfaces.as_ref().map(|rows| {
+                    rows.iter()
+                        .map(|row| row.surface_id.clone())
+                        .collect::<Vec<_>>()
+                });
+                let _ = seen.send((paths.reclaim_idle_shells, host, ids));
+                Ok(gc::SweepSummary::default())
+            });
+        }));
+        tokio::task::yield_now().await;
+        assert!(observed.try_recv().is_err(), "startup tick must be skipped");
+        tokio::time::advance(period).await;
+        let (enabled, seen_host, ids) = tokio::time::timeout(period, observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        assert!(enabled);
+        assert!(Arc::ptr_eq(&seen_host.unwrap(), &host));
+        assert_eq!(ids.unwrap(), [expected]);
+        host.terminate_surface(&surface.surface_id).unwrap();
+    }
 }
 
 #[cfg(test)]
