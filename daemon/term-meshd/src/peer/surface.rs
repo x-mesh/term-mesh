@@ -590,6 +590,14 @@ pub fn init_screen_engine_from_env() -> Result<ScreenEngine, String> {
     Ok(*SCREEN_ENGINE.get_or_init(|| engine))
 }
 
+/// Whether this test process runs the engine that refuses every handoff
+/// (`TERMMESH_PEER_SCREEN_ENGINE=vt100`). Handoff tests check the refusal
+/// there instead of what a handoff carries.
+#[cfg(test)]
+pub(crate) fn engine_refuses_handoff() -> bool {
+    screen_engine() == ScreenEngine::Vt100
+}
+
 fn screen_engine() -> ScreenEngine {
     // Unit tests build surfaces without passing through `main`, so the first
     // surface reads the variable here. The daemon has validated it by then.
@@ -9400,9 +9408,10 @@ mod tests {
     }
 
     /// The surface's screen and every scrollback window, next to the same
-    /// from a screen that was fed the whole stream in one life.
+    /// from a screen of the same engine that was fed the whole stream in one
+    /// life.
     fn assert_screen_matches_an_uninterrupted_one(surface: &PtySurface) {
-        let mut witness = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let mut witness = ScreenModel::with_engine(screen_engine(), 80, 24).unwrap();
         let stream = ring_bytes(surface);
         witness.feed(&stream, stream.len() as u64);
         let (snapshot, _) = surface.screen_snapshot().expect("screen snapshot");
@@ -9461,6 +9470,13 @@ mod tests {
         let pid = surface.pid();
         handoff_wait("output under way", || surface.current_byte_seq() > 60_000).await;
 
+        if engine_refuses_handoff() {
+            assert_eq!(
+                manager.park_for_handoff().await.err(),
+                Some(HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let handoff = manager.park_for_handoff().await.expect("handoff");
         let exported = &handoff.surfaces[0];
         assert_eq!(exported.pid, pid);
@@ -9521,16 +9537,25 @@ mod tests {
         let (manager, surface) = handoff_manager("handoff-resume", &numbered_script());
         handoff_wait("output under way", || surface.current_byte_seq() > 60_000).await;
 
-        manager.park_for_handoff().await.expect("handoff");
-        let parked_at = surface.current_byte_seq();
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(
-            surface.current_byte_seq(),
-            parked_at,
-            "a parked reader reads nothing"
-        );
-        assert!(!*surface.output_finished.borrow());
-        manager.resume_after_handoff();
+        if engine_refuses_handoff() {
+            // This engine calls off every handoff itself, after the readers
+            // have parked: they must read on just the same.
+            assert_eq!(
+                manager.park_for_handoff().await.err(),
+                Some(HandoffRefusal::Vt100Screen)
+            );
+        } else {
+            manager.park_for_handoff().await.expect("handoff");
+            let parked_at = surface.current_byte_seq();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(
+                surface.current_byte_seq(),
+                parked_at,
+                "a parked reader reads nothing"
+            );
+            assert!(!*surface.output_finished.borrow());
+            manager.resume_after_handoff();
+        }
 
         let last = format!("#{:05}#", NUMBERED_LINES - 1);
         handoff_wait("the child's last line", || {
@@ -9685,6 +9710,13 @@ mod tests {
         .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
 
+        if engine_refuses_handoff() {
+            assert_eq!(
+                manager.park_for_handoff().await.err(),
+                Some(HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let handoff = manager.park_for_handoff().await.expect("handoff");
         assert_eq!(handoff.surfaces[0].filter_pending, b"\x1b[38;5;1");
         assert_ne!(handoff.surfaces[0].filter_state, 0);
@@ -9718,6 +9750,13 @@ mod tests {
             ring_bytes(&surface).ends_with(b"hello-from-before\r\n")
         })
         .await;
+        if engine_refuses_handoff() {
+            assert_eq!(
+                manager.park_for_handoff().await.err(),
+                Some(HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let mut handoff = manager.park_for_handoff().await.expect("handoff");
         handoff.surfaces[0]
             .screen

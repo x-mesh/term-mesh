@@ -8330,6 +8330,13 @@ mod tests {
         host.bump_presentation_instance("hand-project");
         host.bump_presentation_instance("hand-project");
 
+        if crate::peer::surface::engine_refuses_handoff() {
+            assert_eq!(
+                host.park_for_handoff().await.err(),
+                Some(crate::peer::surface::HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let mut handoff = host.park_for_handoff().await.expect("handoff");
         // A pane whose surface the next image does not get.
         let lost = sid("hand-lost");
@@ -8422,6 +8429,13 @@ mod tests {
             .expect("exit-gone")
             .pid();
 
+        if crate::peer::surface::engine_refuses_handoff() {
+            assert_eq!(
+                host.park_for_handoff().await.err(),
+                Some(crate::peer::surface::HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let handoff = host.park_for_handoff().await.expect("handoff");
         let handoff =
             crate::peer::handoff::decode(&crate::peer::handoff::encode(&handoff)).expect("decode");
