@@ -4174,6 +4174,10 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 Err(e) => Err(format!("invalid params: {e}")),
             }
         }
+        "team.recipients" => {
+            let host = crate::peer::layout::PeerHost::active_host();
+            crate::peer::connection::mesh_recipients(&ctx.headless, host.as_deref(), &req.params).await
+        }
         "headless.list" => {
             #[derive(Deserialize)]
             struct P {

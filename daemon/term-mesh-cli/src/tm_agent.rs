@@ -1780,6 +1780,15 @@ enum Commands {
         #[arg(long, default_value_t = 30)]
         interval: u64,
     },
+    /// List registered recipients on the local daemon or app
+    Recipients {
+        /// Select a published Project instead of the current team
+        #[arg(long)]
+        project: Option<String>,
+        /// Query sessions owned by the local GUI instead of the daemon
+        #[arg(long)]
+        app: bool,
+    },
     /// Show team status
     Status,
     /// Check agent inbox (pretty table by default on tty; pass --json for raw RPC output)
@@ -4414,6 +4423,29 @@ fn main() {
         return;
     }
 
+    if let Commands::Recipients { project, app } = &cli.command {
+        if remote_leader_route().is_some() {
+            print_result(Err(
+                "recipient lookup requires a local host connection".into()
+            ));
+            return;
+        }
+        let sock = if *app {
+            detect_socket()
+        } else {
+            detect_daemon_socket()
+        };
+        let params = match project {
+            Some(project_id) => json!({ "project_id": project_id }),
+            None => json!({ "team_name": resolve_team_name(cli.team.as_deref()) }),
+        };
+        print_result(
+            sock.ok_or_else(|| "recipient host socket not found".to_string())
+                .and_then(|sock| rpc_call(&sock, "team.recipients", params)),
+        );
+        return;
+    }
+
     let sock = match detect_socket() {
         Some(s) => s,
         None => {
@@ -5062,6 +5094,7 @@ fn main() {
         Commands::Daemon(_) => unreachable!("daemon command exits before detect_socket()"),
         Commands::Remote(_) => unreachable!("remote command exits before detect_socket()"),
         Commands::File(_) => unreachable!("file command exits before detect_socket()"),
+        Commands::Recipients { .. } => unreachable!("recipient lookup exits before team dispatch"),
         Commands::Status => {
             // Inject version info into the team.status response JSON
             let mut status = rpc_call(&sock, "team.status", json!({ "team_name": team }))
