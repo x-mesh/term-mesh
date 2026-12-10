@@ -2683,7 +2683,7 @@ private struct TeamTemplatePreviewPanel: View {
     }
 
     private var originBadge: some View {
-        Text(template.origin == .builtIn ? "기본 제공" : "사용자 정의")
+        (template.origin == .builtIn ? Text("Built-in") : Text("Custom"))
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6)

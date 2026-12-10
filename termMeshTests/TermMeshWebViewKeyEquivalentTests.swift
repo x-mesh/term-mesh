@@ -600,6 +600,25 @@ final class LanguageSettingsTests: XCTestCase {
         }
     }
 
+    /// The sidebar's mirror card builds these as plain strings, so a missing
+    /// entry shows the English source in a Korean window.
+    func testSidebarMirrorStringsAreTranslated() {
+        guard let defaults = isolatedDefaults("SidebarMirror", language: .korean) else { return }
+
+        for key in [
+            "Open Mirror", "Connected", "Working", "Viewing", "Other Window",
+            "Not open", "Mirroring", "Mirroring, selected",
+            "This mirror workspace is open.",
+            "Selects the mirror workspace that is already open.",
+            "Opens the peer workspace as a live mirror in this window.",
+        ] {
+            XCTAssertNotEqual(LanguageSettings.localized(key, defaults: defaults), key, "no ko entry for \(key)")
+        }
+        let format = LanguageSettings.localized("Other Window · %@", defaults: defaults)
+        XCTAssertNotEqual(format, "Other Window · %@")
+        XCTAssertTrue(format.contains("%@"), "lost its %@ specifier: \(format)")
+    }
+
     /// A description may only quote a label the user can actually find on screen.
     func testSettingsDescriptionsQuoteLabelsThatExist() {
         let ko = Locale(identifier: "ko")
