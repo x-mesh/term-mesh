@@ -25,6 +25,28 @@ def require_refusal(client, params, code, reason):
         raise AssertionError(f"mesh send reached a terminal: {params!r}")
 
 
+def start_raw_recorder(client, cleanup, captured):
+    ready = f"READY-{uuid.uuid4().hex[:8]}"
+    recorder = (
+        "import os, sys, tty\n"
+        "tty.setraw(0)\n"
+        "with open(sys.argv[1], 'wb', buffering=0) as output:\n"
+        " print(sys.argv[2], flush=True)\n"
+        " while data := os.read(0, 4096): output.write(data)\n"
+    )
+    surface = client.new_surface(panel_type="terminal")
+    cleanup.callback(client.close_surface, surface)
+    command = shlex.join(["/usr/bin/python3", "-c", recorder, str(captured), ready])
+    client.send_surface(surface, command)
+    client.send_key_surface(surface, "Enter")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if captured.exists() and ready in client.read_terminal_text(surface):
+            return surface
+        time.sleep(0.1)
+    raise AssertionError("terminal recorder did not start")
+
+
 def main() -> int:
     with ExitStack() as fixture:
         temp = fixture.enter_context(tempfile.TemporaryDirectory(prefix="mesh-no-keys-"))
@@ -37,29 +59,8 @@ def main() -> int:
         client = fixture.enter_context(termmesh())
         team = f"mesh-no-keys-{uuid.uuid4().hex[:8]}"
         captured = Path(temp) / team
-        ready = f"READY-{team}"
-        recorder = (
-            "import os, sys, tty\n"
-            "tty.setraw(0)\n"
-            "with open(sys.argv[1], 'wb', buffering=0) as output:\n"
-            " print(sys.argv[2], flush=True)\n"
-            " while data := os.read(0, 4096): output.write(data)\n"
-        )
         with ExitStack() as cleanup:
-            surface = client.new_surface(panel_type="terminal")
-            cleanup.callback(client.close_surface, surface)
-            # Start a reader in raw mode so even a standalone Return or a
-            # partial paste is observable without waiting for a newline.
-            command = shlex.join(["/usr/bin/python3", "-c", recorder, str(captured), ready])
-            client.send_surface(surface, command)
-            client.send_key_surface(surface, "Enter")
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if captured.exists() and ready in client.read_terminal_text(surface):
-                    break
-                time.sleep(0.1)
-            else:
-                raise AssertionError("terminal recorder did not start")
+            surface = start_raw_recorder(client, cleanup, captured)
 
             client._call("team.create", {
                 "team_name": team, "leader_mode": "adopted", "leader_cli": "codex",
