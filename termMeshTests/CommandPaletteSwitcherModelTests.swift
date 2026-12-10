@@ -802,6 +802,36 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
     }
 
     @MainActor
+    func testAgentDirectoryCancelsALookupWhenTheSameHostMovesOrItsTeamsChange() async {
+        let studio = { (sock: String, signature: [String]) in
+            CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: sock), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: signature)
+        }
+        for next in [studio("/moved", ["t"]), studio("/s", ["t", "t/m2"])] {
+            var release: CheckedContinuation<Void, Never>?
+            var cancelled: [String: Bool] = [:]
+            let directory = CommandPaletteAgentDirectory(readLocal: { CommandPaletteLocalAgents() }, fetchRemote: { snapshot in
+                let label = "\(snapshot.teamHost) \(snapshot.signature)"
+                if snapshot == studio("/s", ["t"]) {
+                    await withCheckedContinuation { release = $0 }
+                }
+                cancelled[label] = Task.isCancelled
+                return ["t": [CommandPaletteAgentRecipient(teamName: "t", agentID: label, name: "n", provider: "p", isLeader: false, unavailableReason: nil, hostKey: "studio")]]
+            })
+            directory.update(hosts: [studio("/s", ["t"])])
+            await waitUntil { release != nil }
+            directory.update(hosts: [next])
+            await waitUntil { directory.remoteRecipients["studio"] != nil }
+            release?.resume()
+            await waitUntil { cancelled.count == 2 }
+            for _ in 0..<20 { await Task.yield() }
+
+            let first = "\(studio("/s", ["t"]).teamHost) \(["t"])"
+            XCTAssertEqual(cancelled[first], true, "the lookup for the old snapshot is cancelled when it becomes \(next)")
+            XCTAssertEqual(directory.remoteRecipients["studio"]?["t"]?.map(\.agentID), ["\(next.teamHost) \(next.signature)"])
+        }
+    }
+
+    @MainActor
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<200 where !condition() {
             await Task.yield()

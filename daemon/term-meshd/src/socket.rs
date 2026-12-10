@@ -657,10 +657,6 @@ fn replace_blocker(ctx: &Context) -> Option<String> {
         }
         Err(_) => return Some("a headless agent operation is in progress".into()),
     }
-    let sessions = ctx.agent_manager.list(false).len();
-    if sessions > 0 {
-        return Some(format!("{sessions} agent session(s) are active"));
-    }
     let stopped = ctx.monitor_handle.stopped_count();
     if stopped > 0 {
         return Some(format!("{stopped} process(es) are stopped by the monitor"));

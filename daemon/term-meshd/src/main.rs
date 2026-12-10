@@ -409,6 +409,7 @@ async fn async_main() -> anyhow::Result<()> {
             .expect("failed to initialize agent session DB"),
     );
     tracing::info!("agent session manager initialized");
+    agent_manager.watch_worktrees(&watcher_handle);
 
     // Wave 1 D5: startup sweep — force-block any `assigned` tasks older than
     // the conservative 360s bound (the codex/kiro/gemini watcher window).
@@ -507,9 +508,17 @@ async fn async_main() -> anyhow::Result<()> {
                 // socket layer owns; the periodic pass sticks to the age gate
                 // plus the on-disk headless snapshot check.
                 active_team_uuids: Default::default(),
-                // The periodic pass never covers the opt-in peer surfaces.
                 peer_surfaces: None,
                 peer_host: None,
+            };
+            // Idle peer shells only when `gc.json` asks for it.
+            let refs = match crate::peer::layout::PeerHost::active_host() {
+                Some(host) if paths.reclaim_idle_shells => gc::GcRefs {
+                    peer_surfaces: Some(host.surface_activity()),
+                    peer_host: Some(std::sync::Arc::downgrade(&host)),
+                    ..refs
+                },
+                _ => refs,
             };
             match gc::periodic_safe_sweep(&paths, &refs) {
                 Ok(summary) if summary.removed > 0 => tracing::info!(

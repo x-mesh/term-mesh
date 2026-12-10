@@ -2047,6 +2047,26 @@ impl AgentSessionManager {
         false
     }
 
+    /// Watch the worktree of every session loaded from the database. The
+    /// watches belong to the process, so a new daemon image, a replacement
+    /// included, starts without them.
+    pub fn watch_worktrees(&self, watcher: &WatcherHandle) {
+        let paths: Vec<String> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .sessions
+                .values()
+                .map(|session| session.worktree_path.clone())
+                .collect()
+        };
+        for path in paths {
+            // Best effort, as at spawn: a missing worktree must not stop startup.
+            if let Err(error) = watcher.watch_path(&path) {
+                tracing::warn!("agent worktree not watched ({path}): {error}");
+            }
+        }
+    }
+
     /// Terminate all active sessions (called during graceful shutdown).
     pub fn terminate_all(&self, watcher: &WatcherHandle) {
         let ids: Vec<String> = {

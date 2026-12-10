@@ -151,6 +151,14 @@ current workspace. The footer tells you what ⌥↵ does for the selected row:
 The footer shows no ⌥↵ hint when the current workspace is a mirror
 workspace.
 
+### Two views of one shell
+
+When two views show the same remote shell (for example, after
+`⌥↵ Open here too` or **Link to Workspace**), you can type in each view.
+The host sends the keys of both views to the same shell, as tmux does for
+two clients of one session. No view is read-only, and no view must take
+control first.
+
 ### Link a remote agent pane
 
 To show a remote pane in a different workspace, open the row menu in

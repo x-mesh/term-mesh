@@ -4749,7 +4749,8 @@ mod tests {
         );
     }
 
-    /// When a held message cannot be written, the turn ends, the loss is
+    /// When the first of several held messages cannot be written, the turn
+    /// ends, the messages held behind it are dropped with it, the loss is
     /// written to the agent's output, and the next send fails visibly
     /// instead of being held behind a turn that never ends.
     #[tokio::test]
@@ -4783,6 +4784,8 @@ mod tests {
         mgr.send_message("a@closing", "TASK_ID: t9\nsecond")
             .await
             .expect("held");
+        mgr.send_message("a@closing", "third").await.expect("held");
+        assert_eq!(mgr.agents["a@closing"].turn.lock().unwrap().held(), 2);
         for _ in 0..250 {
             if mgr.agents_holding_a_replacement() == 0 {
                 break;
@@ -4794,7 +4797,7 @@ mod tests {
         assert!(
             output
                 .iter()
-                .any(|line| line.starts_with("[term-meshd] could not deliver 1 held message(s)")),
+                .any(|line| line.starts_with("[term-meshd] could not deliver 2 held message(s)")),
             "{output:?}"
         );
         assert_ne!(
@@ -4806,7 +4809,12 @@ mod tests {
             Some("t9"),
             "an undelivered task is not expected"
         );
-        assert!(mgr.send_message("a@closing", "third").await.is_err());
+        assert_eq!(
+            mgr.agents["a@closing"].turn.lock().unwrap().held(),
+            0,
+            "the message after the failed one is dropped with it"
+        );
+        assert!(mgr.send_message("a@closing", "fourth").await.is_err());
         let _ = mgr.destroy_team("closing").await;
     }
 
@@ -4981,6 +4989,18 @@ mod tests {
         );
         assert_eq!(mgr.agents["a@parked-team"].status, AgentStatus::Running);
         assert!(!mgr.agents["b@parked-team"].parked);
+
+        // The recovery leaves both agents as a replacement expects them.
+        let parked = mgr.park_for_replace().await.expect("both park now");
+        assert_eq!(
+            parked,
+            vec![
+                ("parked-team".to_string(), "a".to_string()),
+                ("parked-team".to_string(), "b".to_string()),
+            ]
+        );
+        mgr.resume_after_replace(&parked).await;
+        assert_eq!(mgr.running_agent_count(), 2);
         let _ = mgr.destroy_team("parked-team").await;
     }
 
