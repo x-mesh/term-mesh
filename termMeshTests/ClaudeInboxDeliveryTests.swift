@@ -237,16 +237,51 @@ final class ClaudeInboxDeliveryTests: XCTestCase {
         XCTAssertThrowsError(try ClaudeInboxDelivery.post(Data("x".utf8), toSocket: "/tmp/cib-missing-\(UUID().uuidString.prefix(8)).sock"))
     }
 
+    func testGuardedDeliveryWritesNoBytesAfterRegistrationChanges() throws {
+        let registry = ClaudeInboxRegistry.shared
+        defer { registry.remove(surfaceId: surface) }
+        for change in ["replace", "remove", "quarantine"] {
+            let inbox = try FakeInbox()
+            let transcript = try temporaryTranscript()
+            let original = try inboxRecord(socket: inbox.path, transcript: transcript.path)
+            registry.register(original)
+            XCTAssertTrue(registry.isCurrentAndUsable(original))
+            switch change {
+            case "replace":
+                // Even a new registration with the same metadata supersedes this one.
+                let replacement = try inboxRecord(socket: inbox.path, transcript: transcript.path)
+                registry.register(replacement)
+            case "remove":
+                registry.remove(surfaceId: surface)
+            default:
+                registry.quarantine(original)
+            }
+
+            let closed = expectation(description: "connection finished without input")
+            let received = inbox.readOnce { _ in closed.fulfill() }
+            let outcome = ClaudeInboxDelivery.deliverNow(
+                text: "mesh message", to: original, sessionsDirectory: try sessionsDirectory(),
+                confirmTimeout: 0, requireCurrentRegistration: true
+            )
+            XCTAssertEqual(outcome, .notDelivered("inbox_registration_unavailable"), change)
+            wait(for: [closed], timeout: 2)
+            XCTAssertTrue(received.wait().isEmpty, change)
+        }
+    }
+
     func testDeliveredOnlyWhenTheTranscriptRecordsTheEnqueue() throws {
         let inbox = try FakeInbox()
         let transcript = try temporaryTranscript()
         let record = try inboxRecord(socket: inbox.path, transcript: transcript.path)
+        ClaudeInboxRegistry.shared.register(record)
+        defer { ClaudeInboxRegistry.shared.removeIfCurrent(record) }
         let text = "TASK: build it\nsecond line"
         let received = inbox.readOnce { _ in
             Self.append(transcript, ["type": "queue-operation", "operation": "enqueue", "content": text])
         }
         let outcome = ClaudeInboxDelivery.deliverNow(
-            text: text, to: record, sessionsDirectory: try sessionsDirectory(), confirmTimeout: 2)
+            text: text, to: record, sessionsDirectory: try sessionsDirectory(), confirmTimeout: 2,
+            requireCurrentRegistration: true)
         XCTAssertEqual(outcome, .delivered)
         XCTAssertFalse(received.wait().isEmpty)
     }

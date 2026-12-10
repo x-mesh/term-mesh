@@ -71,6 +71,7 @@ enum ClaudeInboxDelivery {
     }
 
     enum PostError: Error, Equatable {
+        case registrationUnavailable
         case socketPathTooLong
         case syscall(String, Int32)
     }
@@ -97,9 +98,7 @@ enum ClaudeInboxDelivery {
         completion: @escaping @MainActor (Outcome) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = requireCurrentRegistration && !ClaudeInboxRegistry.shared.isCurrentAndUsable(record)
-                ? Outcome.notDelivered("inbox_registration_unavailable")
-                : deliverNow(text: text, to: record)
+            let outcome = deliverNow(text: text, to: record, requireCurrentRegistration: requireCurrentRegistration)
             Task { @MainActor in completion(outcome) }
         }
     }
@@ -113,7 +112,8 @@ enum ClaudeInboxDelivery {
         to record: ClaudeInboxRecord,
         sessionsDirectory: URL = sessionsDirectory,
         confirmTimeout: TimeInterval = enqueueConfirmTimeout,
-        firstMessageConfirmTimeout: TimeInterval = firstMessageConfirmTimeout
+        firstMessageConfirmTimeout: TimeInterval = firstMessageConfirmTimeout,
+        requireCurrentRegistration: Bool = false
     ) -> Outcome {
         if isStale(record, sessionsDirectory: sessionsDirectory) {
             return .notDelivered("stale_session")
@@ -126,7 +126,9 @@ enum ClaudeInboxDelivery {
         let offset = fileSize(atPath: transcriptPath)
         do {
             let payload = try messageLines(token: record.token, text: text, messageId: UUID().uuidString)
-            try post(payload, toSocket: record.socketPath)
+            try post(payload, toSocket: record.socketPath, requiring: requireCurrentRegistration ? record : nil)
+        } catch PostError.registrationUnavailable {
+            return .notDelivered("inbox_registration_unavailable")
         } catch {
             return .notDelivered("post: \(error)")
         }
@@ -163,7 +165,14 @@ enum ClaudeInboxDelivery {
         return sessionId != record.sessionId
     }
 
-    static func post(_ payload: Data, toSocket socketPath: String) throws {
+    static func post(
+        _ payload: Data,
+        toSocket socketPath: String,
+        requiring registration: ClaudeInboxRecord? = nil
+    ) throws {
+        if let registration, registration.socketPath != socketPath {
+            throw PostError.registrationUnavailable
+        }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw PostError.syscall("socket", errno) }
         defer { Darwin.close(fd) }
@@ -194,16 +203,46 @@ enum ClaudeInboxDelivery {
         try payload.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
             var sent = 0
+            let deadline = DispatchTime.now() + .seconds(2)
             while sent < buffer.count {
-                let written = Darwin.write(fd, base.advanced(by: sent), buffer.count - sent)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw PostError.syscall("write", errno)
+                let write = {
+                    let flags = registration == nil ? 0 : MSG_DONTWAIT
+                    let written = Darwin.send(fd, base.advanced(by: sent), buffer.count - sent, flags)
+                    if written < 0 {
+                        if errno == EINTR { return 0 }
+                        throw PostError.syscall("write", errno)
+                    }
+                    guard written > 0 else { throw PostError.syscall("write", EPIPE) }
+                    return written
+                }
+                let written: Int
+                do {
+                    if let registration {
+                        written = try ClaudeInboxRegistry.shared.writeIfCurrent(registration, write: write)
+                    } else {
+                        written = try write()
+                    }
+                } catch PostError.syscall("write", EAGAIN) where registration != nil {
+                    try waitForWritable(fd, until: deadline)
+                    continue
                 }
                 sent += written
             }
         }
         Darwin.shutdown(fd, SHUT_WR)
+    }
+
+    private static func waitForWritable(_ fd: Int32, until deadline: DispatchTime) throws {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        while DispatchTime.now() < deadline {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let remaining = deadline.uptimeNanoseconds - min(now, deadline.uptimeNanoseconds)
+            let milliseconds = Int32((remaining + 999_999) / 1_000_000)
+            let result = Darwin.poll(&descriptor, 1, milliseconds)
+            if result > 0 { return }
+            if result < 0, errno != EINTR { throw PostError.syscall("poll", errno) }
+        }
+        throw PostError.syscall("write", ETIMEDOUT)
     }
 
     static func fileSize(atPath path: String) -> UInt64 {
@@ -267,6 +306,8 @@ enum ClaudeInboxDelivery {
 /// The cross-session inbox of a Claude Code session running in a terminal pane,
 /// as that session's SessionStart hook reported it.
 struct ClaudeInboxRecord: Equatable {
+    // A new SessionStart report invalidates queued sends even if its fields match.
+    let generation = UUID()
     let surfaceId: UUID
     let socketPath: String
     let token: String
@@ -330,6 +371,17 @@ final class ClaudeInboxRegistry {
         lock.lock()
         defer { lock.unlock() }
         return records[record.surfaceId] == record && !quarantined.contains(record.surfaceId)
+    }
+
+    // Only a nonblocking socket write may run under this lock. Connecting and
+    // waiting for the transcript must remain independent of registration changes.
+    fileprivate func writeIfCurrent(_ record: ClaudeInboxRecord, write: () throws -> Int) throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard records[record.surfaceId] == record, !quarantined.contains(record.surfaceId) else {
+            throw ClaudeInboxDelivery.PostError.registrationUnavailable
+        }
+        return try write()
     }
 
     func record(for surfaceId: UUID) -> ClaudeInboxRecord? {
