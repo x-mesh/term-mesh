@@ -3466,7 +3466,7 @@ extension PeerClientCoordinator {
                 for target in targets {
                     group.addTask {
                         guard !Task.isCancelled else { return (target.id, nil) }
-                        return (target.id, SSHRelaySuggestion.resolve(sshTarget: target.target, port: target.port))
+                        return (target.id, await SSHRelaySuggestion.resolve(sshTarget: target.target, port: target.port))
                     }
                 }
                 var results: [(id: UUID, resolved: SSHRelaySuggestion.Resolved?)] = []
