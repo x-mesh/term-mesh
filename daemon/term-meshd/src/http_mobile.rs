@@ -399,6 +399,14 @@ pub fn router(state: SharedState) -> Router {
             post(interrupt_handler),
         )
         .route("/api/targets/{surface_id}/text", post(text_handler))
+        .route(
+            "/api/targets/{surface_id}/recipient",
+            get(mesh_recipient_handler),
+        )
+        .route(
+            "/api/targets/{surface_id}/mesh-send",
+            post(mesh_text_handler),
+        )
         .route("/api/targets/{surface_id}/key", post(key_handler))
         .fallback(not_found_handler)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -3979,13 +3987,131 @@ fn pane_text_state(chat_mode: bool, result: &Value) -> TextState {
     }
 }
 
+fn matching_mesh_recipient(
+    entry: &Entry,
+    team_status: &Value,
+    catalog: &Value,
+) -> Result<Value, ApiError> {
+    let unavailable = || {
+        ApiError::conflict(
+            "mesh_recipient_unavailable",
+            "exposed pane has no exact mesh recipient",
+        )
+    };
+    let surface_id = uuid::Uuid::parse_str(&entry.surface_id).map_err(|_| unavailable())?;
+    let Some(agent_name) = entry.agent_name.as_deref() else {
+        return Err(unavailable());
+    };
+    let Some(team_name) = entry.team_name.as_deref() else {
+        return Err(unavailable());
+    };
+    let mut members = team_status["agents"]
+        .as_array()
+        .ok_or_else(unavailable)?
+        .iter()
+        .filter(|member| {
+            member["name"] == agent_name
+                && member["panel_id"]
+                    .as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    == Some(surface_id)
+        });
+    let member = members.next().ok_or_else(unavailable)?;
+    if members.next().is_some() {
+        return Err(unavailable());
+    }
+    let agent_id = member["agent_instance_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(unavailable)?;
+    let mut recipients = catalog["recipients"]
+        .as_array()
+        .ok_or_else(unavailable)?
+        .iter()
+        .filter(|row| {
+            row["agent_id"] == agent_id
+                && row["team_name"] == team_name
+                && row["agent_name"] == agent_name
+                && row["role"] == "member"
+        });
+    let recipient = recipients.next().ok_or_else(unavailable)?;
+    if recipients.next().is_some()
+        || !recipient
+            .get("host_key")
+            .is_some_and(|key| key.is_null() || key.is_string())
+    {
+        return Err(unavailable());
+    }
+    Ok(recipient.clone())
+}
+
+async fn mesh_recipient(state: &MobileState, entry: &Entry) -> Result<Value, ApiError> {
+    if entry.kind != TargetKind::Agent || entry.app_socket.is_none() {
+        return Err(ApiError::conflict(
+            "mesh_recipient_unavailable",
+            "mesh requires an exposed managed agent",
+        ));
+    }
+    let params = json!({"team_name": entry.team_name});
+    let status = app_call(state, entry, "team.status", params.clone()).await?;
+    let catalog = app_call(state, entry, "team.recipients", params).await?;
+    let current = live_entry(state, &entry.surface_id).await?;
+    if current.created_at != entry.created_at
+        || current.kind != entry.kind
+        || current.app_socket != entry.app_socket
+        || current.team_name != entry.team_name
+        || current.agent_name != entry.agent_name
+    {
+        return Err(ApiError::conflict(
+            "mesh_recipient_unavailable",
+            "exposure changed during lookup",
+        ));
+    }
+    matching_mesh_recipient(&current, &status, &catalog)
+}
+
+async fn mesh_recipient_handler(
+    State(state): State<SharedState>,
+    Path(surface_id): Path<String>,
+) -> ApiResult {
+    let entry = live_entry(&state, &surface_id).await?;
+    let recipient = mesh_recipient(&state, &entry).await?;
+    Ok(Json(json!({
+        "host": recipient["host"], "agent_name": recipient["agent_name"],
+        "can_receive": recipient["can_receive"],
+        "unavailable_reason": recipient["unavailable_reason"],
+    }))
+    .into_response())
+}
+
+fn mesh_receipt_state(result: &Value) -> Result<TextState, ApiError> {
+    match result["state"].as_str() {
+        Some("submitted") => Ok(TextState::Submitted),
+        Some("delivered") => Ok(TextState::Delivered),
+        _ => Err(unconfirmed_text_error()),
+    }
+}
+
 async fn text_handler(
     State(state): State<SharedState>,
     Path(surface_id): Path<String>,
     axum::Extension(caller): axum::Extension<Caller>,
     Json(body): Json<TextBody>,
 ) -> Response {
-    match submit_text(state, surface_id, caller, body).await {
+    text_http_response(submit_text(state, surface_id, caller, body, false).await)
+}
+
+async fn mesh_text_handler(
+    State(state): State<SharedState>,
+    Path(surface_id): Path<String>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Json(body): Json<TextBody>,
+) -> Response {
+    text_http_response(submit_text(state, surface_id, caller, body, true).await)
+}
+
+fn text_http_response(result: ApiResult) -> Response {
+    match result {
         Ok(response) => response,
         Err(error) => (
             error.status,
@@ -4003,6 +4129,7 @@ async fn submit_text(
     surface_id: String,
     caller: Caller,
     body: TextBody,
+    mesh: bool,
 ) -> ApiResult {
     if body.text.trim().is_empty() {
         return Err(ApiError::bad_request(
@@ -4029,6 +4156,12 @@ async fn submit_text(
         }
     }
     let entry = live_entry(&state, &surface_id).await?;
+    if mesh && entry.kind != TargetKind::Agent {
+        return Err(ApiError::conflict(
+            "mesh_recipient_unavailable",
+            "mesh requires an exposed managed agent",
+        ));
+    }
     state.refuse_while_model_busy(&entry.surface_id)?;
     tracing::info!(
         "mobile: text by {} to {} ({:?}, {} bytes)",
@@ -4061,23 +4194,62 @@ async fn submit_text(
                     }
                 }
             }
-            let result = app_call(
-                &state,
-                &entry,
-                "team.send",
-                json!({ "team_name": entry.team_name, "agent_name": entry.agent_name, "text": body.text }),
-            )
-            .await;
+            let (method, params) = if mesh {
+                let address = match mesh_recipient(&state, &entry).await {
+                    Ok(address) => address,
+                    Err(error) => {
+                        if let Some(id) = request_id.as_deref() {
+                            state.forget_request(&entry.surface_id, id);
+                        }
+                        return Err(error);
+                    }
+                };
+                let mut params = json!({
+                    "team_name": address["team_name"], "agent_id": address["agent_id"],
+                    "host_key": address["host_key"], "text": body.text,
+                });
+                if let Some(id) = request_id
+                    .as_deref()
+                    .filter(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+                {
+                    params["request_id"] = json!(id);
+                }
+                ("team.mesh.send", params)
+            } else {
+                (
+                    "team.send",
+                    json!({
+                        "team_name": entry.team_name, "agent_name": entry.agent_name, "text": body.text,
+                    }),
+                )
+            };
+            let result = app_call(&state, &entry, method, params).await;
             let result = match result {
                 Ok(result) => result,
                 Err(error) => {
                     if let Some(id) = request_id.as_deref() {
-                        state.forget_request(&entry.surface_id, id);
+                        let unconfirmed_mesh = mesh
+                            && error.status == StatusCode::BAD_GATEWAY
+                            && (error.rpc_code.is_none()
+                                || matches!(
+                                    error.message.as_str(),
+                                    "mesh_send_failed: mesh_transport_unavailable"
+                                        | "mesh_send_failed: invalid_mesh_receipt"
+                                ));
+                        if unconfirmed_mesh {
+                            state.commit_request(&entry.surface_id, id, None);
+                        } else {
+                            state.forget_request(&entry.surface_id, id);
+                        }
                     }
                     return Err(error);
                 }
             };
-            let receipt = agent_text_state(&result);
+            let receipt = if mesh {
+                mesh_receipt_state(&result)
+            } else {
+                agent_text_state(&result)
+            };
             // An unconfirmed write can already be at the receiving host. Keep
             // the request id reserved for its original result on a retry.
             if let Some(id) = request_id.as_deref() {

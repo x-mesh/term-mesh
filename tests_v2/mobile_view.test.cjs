@@ -107,7 +107,8 @@ function page(initial, saved = {}, health = {}) {
       if (pendingCommands) return pendingCommands;
       return response({items:commands});
     }
-    if (url.endsWith('/text')) {
+    if (url.endsWith('/recipient')) return response({host:'peer owner', agent_name:'worker'});
+    if (url.endsWith('/text') || url.endsWith('/mesh-send')) {
       if (textError) { textError = false; throw new Error('response lost'); }
       if (pendingText) return pendingText;
       return response({delivered:true});
@@ -818,7 +819,9 @@ test('a native agent does not open the terminal model picker', async () => {
   app.nodes.get('send-form').dispatch('submit');
   await settle();
   assert.equal(app.nodes.get('model-picker').hidden, true);
-  assert.equal(app.bodies.filter(([url]) => url.endsWith('/text')).length, 1);
+  assert.equal(app.bodies.filter(([url]) => url.endsWith('/mesh-send')).length, 1);
+  assert.equal(app.bodies.filter(([url]) => url.endsWith('/text')).length, 0);
+  assert.match(app.nodes.get('relay-origin').textContent, /peer owner/);
 });
 
 
