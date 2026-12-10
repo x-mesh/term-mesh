@@ -566,6 +566,11 @@ final class PtyTapHub: @unchecked Sendable {
     // Strong reference prevents TerminalSurface.deinit during active relay.
     // Nulled by shutdown() when the panel closes to release the surface.
     private var surfaceRef: TerminalSurface?
+    /// Guarded by `lock`. `childExit` holds Ghostty's report until the panel
+    /// closes; `exit` is set by `shutdown()` before it finishes the streams,
+    /// so a pump that sees its stream end can read why.
+    private var childExit: PeerSurfaceExit?
+    private var exit: PeerSurfaceExit?
 
     init(surfaceID: UUID, surfacePtr: ghostty_surface_t, surfaceRef: TerminalSurface) {
         self.surfaceID = surfaceID
@@ -580,6 +585,12 @@ final class PtyTapHub: @unchecked Sendable {
         rawDrainClosed = true
         rawDrainBuffer.discard()
         rawDrainLock.unlock()
+        // Closing the panel ends its shell either way. Without Ghostty's
+        // child-exit report the host knows no status, which the proto calls
+        // "unknown".
+        lock.lock()
+        exit = childExit ?? PeerSurfaceExit(exitCode: 0, signal: 0, reason: "unknown")
+        lock.unlock()
         finishAll()
         surfaceRef = nil
     }
@@ -1085,6 +1096,21 @@ final class PtyTapHub: @unchecked Sendable {
         return (bytes, chunkCount, safe)
     }
 
+    func recordChildExit(exitCode: UInt32) {
+        lock.lock()
+        childExit = PeerSurfaceExit(
+            exitCode: Int32(truncatingIfNeeded: exitCode), signal: 0, reason: "exited"
+        )
+        lock.unlock()
+    }
+
+    /// `nil` until `shutdown()`: a stream an overflow finished is not an exit.
+    func exitStatus() -> PeerSurfaceExit? {
+        lock.lock()
+        defer { lock.unlock() }
+        return exit
+    }
+
     @discardableResult
     func finish(attachID: UUID) -> Bool {
         lock.lock()
@@ -1185,6 +1211,11 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
     /// Called when a terminal panel closes. Shuts down the hub (finishes all
     /// peer streams + drops TerminalSurface ref) without waiting for peer detach.
+    /// Ghostty reported the panel's shell exit; the panel closes next.
+    func recordChildExit(forSurfaceId surfaceId: UUID, exitCode: UInt32) {
+        tapHubs[surfaceId]?.recordChildExit(exitCode: exitCode)
+    }
+
     func invalidateTapHub(forSurfaceId surfaceId: UUID) {
         Task { await revokePortShares(forSurfaceID: surfaceIDBytes(surfaceId)) }
         guard let hub = tapHubs.removeValue(forKey: surfaceId) else { return }
@@ -2846,6 +2877,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 inputPathTracker.refresh(enabled: enabled)
                 return inputPathTracker.snapshot()
             },
+            exitStatus: { [hub] in hub.exitStatus() },
             detach: detach
         )
     }
