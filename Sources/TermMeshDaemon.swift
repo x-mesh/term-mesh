@@ -479,6 +479,11 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let version: String?
         let owner: DaemonOwner
         let liveProjectSurfaces: Int?
+        var pid: Int? = nil
+        /// When the running image started. Only a daemon that can replace
+        /// itself in place (`daemon.replace`) reports it, and a replacement
+        /// keeps the pid but changes this.
+        var imageStartedAtMs: Int64? = nil
     }
 
     /// One `daemon.status` answer, read once so the owner that authorizes a
@@ -489,8 +494,47 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         return DaemonStatusSnapshot(
             version: version,
             owner: daemonOwner(from: response),
-            liveProjectSurfaces: surfaces
+            liveProjectSurfaces: surfaces,
+            pid: (response?["pid"] as? NSNumber)?.intValue,
+            imageStartedAtMs: (response?["image_started_at_ms"] as? NSNumber)?.int64Value
         )
+    }
+
+    /// Whether the running daemon can take the bundled binary in place and
+    /// keep its shells, instead of the upgrade waiting for them to end.
+    static func supportsInPlaceReplacement(_ status: DaemonStatusSnapshot) -> Bool {
+        status.imageStartedAtMs != nil
+    }
+
+    enum InPlaceReplacementOutcome: Equatable {
+        case replaced
+        /// The daemon answered, which it does only to refuse.
+        case refused(String)
+        case notReplaced
+    }
+
+    /// Read what became of `daemon.replace` from `daemon.status` before and
+    /// after it. The daemon answers only to refuse; when it goes through,
+    /// this process becomes the new image and the connection closes
+    /// unanswered. The same pid with a new image start time is the proof,
+    /// as `tm-agent daemon replace` reads it.
+    static func inPlaceReplacementOutcome(
+        before: DaemonStatusSnapshot,
+        after: DaemonStatusSnapshot?,
+        refusal: String?,
+        appVersion: String?
+    ) -> InPlaceReplacementOutcome {
+        if let after, let started = after.imageStartedAtMs, started != before.imageStartedAtMs {
+            // A new image whose pid changed is a restart, not this request.
+            let replaced = after.pid != nil && after.pid == before.pid && after.version == appVersion
+            return replaced ? .replaced : .notReplaced
+        }
+        // The connection also fails when a replacement closes it, so a
+        // failure counts as a refusal only while the old image still runs.
+        if let after, after.imageStartedAtMs == before.imageStartedAtMs, let refusal {
+            return .refused(refusal)
+        }
+        return .notReplaced
     }
 
     static func daemonOwner(from response: [String: Any]?) -> DaemonOwner {
@@ -713,6 +757,40 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                    ) {
                     upgradeDecision = .preserveLiveOwner(ownerPID)
                 }
+                // Shells would keep the old daemon running. One that can
+                // become the bundled binary in place keeps them and still
+                // updates; claimed first for the same reason as a stop.
+                var replacedInPlace = false
+                if case .preserveLiveSurfaces(let count) = upgradeDecision,
+                   Self.supportsInPlaceReplacement(status),
+                   let binaryPath = self.daemonBinaryPath() {
+                    switch Self.replacementClaim(errorMessage: self.claimDaemonForReplacement()) {
+                    case .ownedBy(let ownerPID):
+                        upgradeDecision = .preserveLiveOwner(ownerPID)
+                    case .proceed:
+                        switch self.replaceDaemonInPlace(before: status, binaryPath: binaryPath) {
+                        case .replaced:
+                            replacedInPlace = true
+                            Logger.daemon.info(
+                                "replaced daemon \(runningVersion ?? "unknown", privacy: .public) with \(Self.appMarketingVersion ?? "unknown", privacy: .public) in place; \(count, privacy: .public) live surface(s) kept"
+                            )
+                            RemoteWorkLog.infoOffMain(
+                                "Updated this machine's daemon from \(runningVersion ?? "unknown") to \(Self.appMarketingVersion ?? "unknown") and kept its \(count) running shell(s)"
+                            )
+                        case .refused(let reason):
+                            Logger.daemon.warning(
+                                "daemon refused an in-place replacement: \(reason, privacy: .public)"
+                            )
+                            RemoteWorkLog.warningOffMain(
+                                "This machine's daemon \(runningVersion ?? "unknown") could not be updated in place: \(reason)"
+                            )
+                        case .notReplaced:
+                            Logger.daemon.error(
+                                "in-place daemon replacement did not happen; keeping the running daemon"
+                            )
+                        }
+                    }
+                }
                 if case .preserveLiveOwner(let ownerPID) = upgradeDecision {
                     let owner = NSRunningApplication(processIdentifier: ownerPID)?.bundleIdentifier
                         ?? "a process that is not an app"
@@ -738,7 +816,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     Thread.sleep(forTimeInterval: 0.3)
                 } else {
                     let deferredLiveProjectSurfaceCount: Int?
-                    if case .preserveLiveSurfaces(let count) = upgradeDecision {
+                    if replacedInPlace {
+                        deferredLiveProjectSurfaceCount = nil
+                    } else if case .preserveLiveSurfaces(let count) = upgradeDecision {
                         deferredLiveProjectSurfaceCount = count
                         Logger.daemon.warning(
                             "deferring daemon upgrade; \(count, privacy: .public) live peer surface(s) are still running"
@@ -965,6 +1045,36 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         case .failure(let error):
             return error.description
         }
+    }
+
+    /// Have the running daemon become `binaryPath` in place (`daemon.replace`)
+    /// and read back whether it did. The daemon checks the new binary against
+    /// its handoff first and may take up to two minutes to answer a refusal;
+    /// a replacement closes the connection, and the new image answers
+    /// `daemon.status` within seconds.
+    private func replaceDaemonInPlace(
+        before: DaemonStatusSnapshot,
+        binaryPath: String
+    ) -> InPlaceReplacementOutcome {
+        var refusal: String?
+        if case .failure(let error) = rpcCallResult(
+            method: "daemon.replace", params: ["binary": binaryPath], timeout: 125
+        ) {
+            refusal = error.description
+        }
+        var after: DaemonStatusSnapshot?
+        let deadline = Date().addingTimeInterval(30)
+        while after == nil, Date() < deadline {
+            if case .success(let response) = rpcCallResult(method: "daemon.status", params: [:], timeout: 2),
+               let response = response as? [String: Any] {
+                after = Self.daemonStatusSnapshot(from: response)
+            } else {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        return Self.inPlaceReplacementOutcome(
+            before: before, after: after, refusal: refusal, appVersion: Self.appMarketingVersion
+        )
     }
 
     private func claimDaemonOwner() -> Bool {
