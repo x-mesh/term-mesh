@@ -30,8 +30,8 @@ enum DaemonOwnedPanes {
 
     /// How long a restore waits for the daemon, which the app starts in
     /// parallel with restoring its windows.
-    static let restoreAttempts = 60
-    static let restoreRetryDelay: Duration = .milliseconds(500)
+    nonisolated static let restoreAttempts = 60
+    nonisolated static let restoreRetryDelay: Duration = .milliseconds(500)
 
     /// Whether a terminal the user opens in `workspace` is one of these. A
     /// mirror forwards the action to the machine it mirrors instead.
@@ -627,19 +627,51 @@ enum DaemonOwnedPanes {
         _ saved: PeerRunnerSurfaceSpec,
         workspaceID: UUID
     ) async throws -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec) {
+        let (session, spec) = try await retryingUntilDaemonIsUp(saved) { spec in
+            try await attach(spec, workspaceID: workspaceID)
+        }
+        return (session, spec)
+    }
+
+    /// The retry loop of `attachWhenDaemonIsUp`, with the attach and the
+    /// clock passed in. A failure while the daemon is being replaced in place
+    /// does not use up an attempt, since that can last longer than all of
+    /// them, but the wait it adds is capped at `replacementWaitLimit`: the
+    /// replacement gives up after 125 s and the status poll after it 30 s
+    /// more. A cancelled task stops at once.
+    static func retryingUntilDaemonIsUp<Attached>(
+        _ saved: PeerRunnerSurfaceSpec,
+        attempts: Int = restoreAttempts,
+        retryDelay: Duration = restoreRetryDelay,
+        replacementWaitLimit: Duration = .seconds(160),
+        daemonIsBeingReplaced: () -> Bool = { TermMeshDaemon.shared.isReplacingInPlace },
+        attach: (PeerRunnerSurfaceSpec) async throws -> Attached
+    ) async throws -> (Attached, PeerRunnerSurfaceSpec) {
+        let clock = ContinuousClock()
         var spec = saved
         var lastError: Error = CancellationError()
-        for _ in 0..<restoreAttempts {
+        var failures = 0
+        var replacementWaitStarted: ContinuousClock.Instant?
+        while failures < attempts {
+            try Task.checkCancellation()
             do {
-                return (try await attach(spec, workspaceID: workspaceID), spec)
+                return (try await attach(spec), spec)
             } catch RelayError.ensureRejected(_, _, let context)
                         where context == goneShellContext && spec.key == saved.key {
                 RemoteWorkLog.info("A shell kept in the background service is gone; starting a new one in \(saved.cwd)")
                 spec = newSurfaceSpec(startingIn: saved.cwd)
+                failures += 1
             } catch {
                 if case RelayError.ensureRejected = error { throw error }
                 lastError = error
-                try? await Task.sleep(for: restoreRetryDelay)
+                if daemonIsBeingReplaced() {
+                    let started = replacementWaitStarted ?? clock.now
+                    replacementWaitStarted = started
+                    if started.duration(to: clock.now) >= replacementWaitLimit { failures += 1 }
+                } else {
+                    failures += 1
+                }
+                try await Task.sleep(for: retryDelay)
             }
         }
         throw lastError

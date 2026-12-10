@@ -214,11 +214,94 @@ final class DaemonLifetimeTests: XCTestCase {
         )
         XCTAssertEqual(
             TermMeshDaemon.daemonStatusSnapshot(from: response),
-            TermMeshDaemon.DaemonStatusSnapshot(version: "0.259.0", owner: .pid(85764), liveProjectSurfaces: 0)
+            TermMeshDaemon.DaemonStatusSnapshot(
+                version: "0.259.0", owner: .pid(85764), liveProjectSurfaces: 0, pid: 29119
+            )
         )
         XCTAssertEqual(
             TermMeshDaemon.daemonStatusSnapshot(from: ["version": ""]),
             TermMeshDaemon.DaemonStatusSnapshot(version: nil, owner: .unreported, liveProjectSurfaces: nil)
+        )
+    }
+
+    // MARK: - Replacing a daemon in place (`daemon.replace`)
+
+    private func status(
+        version: String = "0.316.0",
+        pid: Int? = 29119,
+        imageStartedAtMs: Int64? = 1_765_000_000_000
+    ) -> TermMeshDaemon.DaemonStatusSnapshot {
+        TermMeshDaemon.DaemonStatusSnapshot(
+            version: version, owner: .nobody, liveProjectSurfaces: 3,
+            pid: pid, imageStartedAtMs: imageStartedAtMs
+        )
+    }
+
+    func test_statusSnapshotReadsTheImageStartTime() throws {
+        let json = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null, "live_project_surfaces": 3, "image_started_at_ms": 1765000000000}"#
+        let response = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(TermMeshDaemon.daemonStatusSnapshot(from: response), status())
+    }
+
+    /// Only a daemon that reports its image start time has `daemon.replace`;
+    /// an older one keeps the upgrade waiting for its shells, as before.
+    func test_onlyADaemonReportingItsImageStartIsReplacedInPlace() {
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(status()))
+        XCTAssertFalse(TermMeshDaemon.supportsInPlaceReplacement(status(imageStartedAtMs: nil)))
+    }
+
+    func test_theSamePidWithANewImageAtTheAppVersionIsAReplacement() {
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceReplacementOutcome(
+                before: status(),
+                after: status(version: "0.317.0", imageStartedAtMs: 1_765_000_060_000),
+                refusal: "daemon returned no valid JSON response",
+                appVersion: "0.317.0"
+            ),
+            .replaced,
+            "a replacement closes the connection unanswered"
+        )
+    }
+
+    func test_aNewImageThatIsNotThisReplacementIsNotOne() {
+        let before = status()
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceReplacementOutcome(
+                before: before,
+                after: status(version: "0.317.0", pid: 30001, imageStartedAtMs: 1_765_000_060_000),
+                refusal: nil, appVersion: "0.317.0"
+            ),
+            .notReplaced,
+            "a new pid is a restart, and the shells went with the old one"
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceReplacementOutcome(
+                before: before,
+                after: status(version: "0.318.0", imageStartedAtMs: 1_765_000_060_000),
+                refusal: nil, appVersion: "0.317.0"
+            ),
+            .notReplaced,
+            "another binary took over"
+        )
+    }
+
+    func test_anAnswerWhileTheOldImageRunsIsARefusal() {
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceReplacementOutcome(
+                before: status(), after: status(),
+                refusal: "2 headless agent(s) are running", appVersion: "0.317.0"
+            ),
+            .refused("2 headless agent(s) are running")
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceReplacementOutcome(
+                before: status(), after: nil,
+                refusal: "daemon returned no valid JSON response", appVersion: "0.317.0"
+            ),
+            .notReplaced,
+            "a daemon that never answered again is not known to have refused"
         )
     }
 
