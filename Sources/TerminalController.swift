@@ -2553,6 +2553,7 @@ class TerminalController {
         "team.create",
         "team.destroy",
         "team.send",
+        "team.mesh.send",
         "team.leader.send",
         "team.broadcast",
         "team.read",
@@ -2609,8 +2610,8 @@ class TerminalController {
     /// MainActor on a semaphore: data-only work stays on `teamDataQueue`,
     /// and UI methods cooperatively hop only inside their existing handlers.
     func peerTeamCommandAsync(method: String, params: [String: Any]) async -> String {
-        if method == "team.recipients" {
-            return v2Error(id: 1, code: "method_not_allowed", message: "Recipient lookup requires a host connection")
+        if method == "team.recipients" || method == "team.mesh.send" {
+            return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
         }
         if Self.teamDataCommands.contains(method) {
             return teamDataQueue.sync {
@@ -2746,6 +2747,7 @@ class TerminalController {
         method: String, agentCount: Int
     ) -> TimeInterval {
         if method == "team.repair_collaboration" { return 240 }
+        if method == "team.mesh.send" { return 90 }
         return max(5.0, 5.0 + Double(max(0, agentCount - 1)) * 0.5)
     }
 
@@ -2829,6 +2831,8 @@ class TerminalController {
             return await asyncTeamDestroy(params: params, id: id)
         case "team.send":
             return await asyncTeamSend(params: params, id: id)
+        case "team.mesh.send":
+            return await asyncTeamMeshRoute(params: params, id: id)
         case "team.leader.send":
             return await asyncTeamLeaderSend(params: params, id: id)
         case "team.broadcast":
@@ -3566,6 +3570,101 @@ class TerminalController {
                 message: "Agent name '\(agentName)' has multiple instances; pass agent_instance_id",
                 data: ["team_name": teamName, "agent_name": agentName, "candidates": candidates]
             ))
+        }
+    }
+
+    private static let meshSendCapability = "team.mesh_send.v1"
+
+    static func callMeshRecipient(
+        session: PeerSession,
+        paramsJSON: String
+    ) async throws -> Termmesh_Peer_V1_TeamCallResponse {
+        try Task.checkCancellation()
+        return try await session.callTeam(
+            method: "team.send",
+            paramsJSON: paramsJSON,
+            requiring: meshSendCapability,
+            timeoutSeconds: 20
+        )
+    }
+
+    func asyncTeamMeshRoute(params: [String: Any], id: Any?) async -> String {
+        let requestID: String
+        if let supplied = params["request_id"] {
+            guard let value = supplied as? String, UUID(uuidString: value) != nil else {
+                return v2Error(id: id, code: "invalid_params", message: "request_id must be a UUID")
+            }
+            requestID = value
+        } else {
+            requestID = UUID().uuidString
+        }
+        func failed(_ reason: String, code: String = "mesh_send_failed") -> String {
+            v2Error(id: id, code: code, message: reason, data: [
+                "request_id": requestID, "state": "failed", "delivered": false,
+            ])
+        }
+        guard let teamName = params["team_name"] as? String, !teamName.isEmpty,
+              let agentID = params["agent_id"] as? String, !agentID.isEmpty,
+              let text = params["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return failed("Expected nonempty team_name, agent_id, and text", code: "invalid_params") }
+        let hostKey = params["host_key"] as? String
+        let isLocal = params["host_key"] is NSNull
+        guard isLocal || hostKey.map({ !$0.isEmpty }) == true else {
+            return failed("Expected a host_key from recipient lookup", code: "invalid_params")
+        }
+        let backend = params["local_backend"] as? String ?? "app"
+        if params["local_backend"] != nil && (!isLocal || !["app", "daemon"].contains(params["local_backend"] as? String ?? "")) {
+            return failed("local_backend must be app or daemon and requires a local host_key", code: "invalid_params")
+        }
+
+        if isLocal, backend == "app" {
+            if let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text) {
+                return failed(reason)
+            }
+            return v2Ok(id: id, result: [
+                "request_id": requestID, "agent_id": agentID, "state": "submitted", "delivered": false,
+            ])
+        }
+
+        let hostSpec: PeerPaneHostSpec
+        if let hostKey {
+            guard let host = RemoteHostStore.shared.hosts[hostKey] else { return failed("host_key_not_found") }
+            guard let spec = host.teamHostSpec else { return failed("host_route_unavailable") }
+            hostSpec = spec
+        } else {
+            hostSpec = .direct(sockPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+        }
+        do {
+            let lease = try await PeerPaneHostRegistry.shared.acquire(hostSpec)
+            defer { PeerPaneHostRegistry.shared.release(lease) }
+            let connection = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
+            defer { Task { await connection.cancel() } }
+            if let hostKey, RemoteHostStore.shared.hosts[hostKey]?.teamHostSpec != hostSpec {
+                return failed("host_route_changed")
+            }
+            let payload = try JSONSerialization.data(withJSONObject: [
+                "team_name": teamName, "agent_id": agentID, "text": text,
+                "delivery_mode": "mesh", "request_id": requestID,
+            ])
+            let reply = try await Self.callMeshRecipient(
+                session: connection.session, paramsJSON: String(decoding: payload, as: UTF8.self)
+            )
+            guard reply.ok else { return failed(reply.errorMessage.isEmpty ? reply.errorCode : reply.errorMessage) }
+            guard let receipt = try? JSONSerialization.jsonObject(with: Data(reply.resultJson.utf8)) as? [String: Any],
+                  receipt["request_id"] as? String == requestID,
+                  receipt["agent_id"] as? String == agentID,
+                  let state = receipt["state"] as? String, ["submitted", "delivered"].contains(state)
+            else { return failed("invalid_mesh_receipt") }
+            return v2Ok(id: id, result: [
+                "request_id": requestID, "agent_id": agentID, "state": state,
+                "delivered": state == "delivered",
+            ])
+        } catch PeerSessionError.capabilityNotNegotiated(_) {
+            return failed("mesh_send_unsupported")
+        } catch is CancellationError {
+            return failed("request_cancelled")
+        } catch {
+            return failed("mesh_transport_unavailable")
         }
     }
 
