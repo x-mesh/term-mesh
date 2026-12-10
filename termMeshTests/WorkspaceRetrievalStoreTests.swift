@@ -108,3 +108,27 @@ final class WorkspaceRetrievalStoreTests: XCTestCase {
         )
     }
 }
+
+@MainActor
+final class RemotePaneLinkTargetTests: XCTestCase {
+    func testAMirrorNeverTakesALinkedPane() {
+        XCTAssertFalse(Workspace.acceptsLinkedRemotePane(isSource: false, isPeerMirror: true))
+        XCTAssertFalse(Workspace.acceptsLinkedRemotePane(isSource: true, isPeerMirror: true))
+    }
+
+    func testTheSourceWorkspaceIsNotItsOwnTarget() {
+        XCTAssertFalse(Workspace.acceptsLinkedRemotePane(isSource: true, isPeerMirror: false))
+    }
+
+    func testAnOrdinaryWorkspaceTakesALinkedPane() {
+        XCTAssertTrue(Workspace.acceptsLinkedRemotePane(isSource: false, isPeerMirror: false))
+    }
+
+    func testTargetsLeaveOutTheSource() {
+        let source = Workspace()
+        let other = Workspace()
+        let targets = source.remotePaneLinkTargets(among: [source, other])
+        XCTAssertEqual(targets.map(\.id), [other.id])
+    }
+}
+
