@@ -646,7 +646,9 @@ fn replace_blocker(ctx: &Context) -> Option<String> {
     }
     match ctx.headless.try_lock() {
         Ok(headless) => {
-            let agents = headless.agent_count();
+            // A parked agent has no process; the next image takes its team
+            // over from disk (`HeadlessManager::adopt_parked_team`).
+            let agents = headless.running_agent_count();
             if agents > 0 {
                 return Some(format!("{agents} headless agent(s) are running"));
             }
@@ -3277,6 +3279,14 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                             binary,
                             ctx.runtime_owner.owner_pid(),
                             || replace_blocker(ctx),
+                            // Read after the blocker found no running agent,
+                            // under the same lock it took.
+                            || {
+                                ctx.headless
+                                    .try_lock()
+                                    .map(|headless| headless.parked_teams())
+                                    .unwrap_or_default()
+                            },
                         )
                         .await),
                     }

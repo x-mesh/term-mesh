@@ -1067,9 +1067,108 @@ impl HeadlessManager {
         Ok(())
     }
 
-    /// Agent processes this manager holds, parked ones included.
-    pub fn agent_count(&self) -> usize {
-        self.agents.len()
+    /// Agents with a process. A parked agent has none: it lives on disk
+    /// until it is unparked.
+    pub fn running_agent_count(&self) -> usize {
+        self.agents
+            .values()
+            .filter(|agent| !agent.parked && agent.status != AgentStatus::Parked)
+            .count()
+    }
+
+    /// `(team name, team uuid)` of every team whose agents are all parked.
+    /// Everything such a team needs to be unparked is on disk, so a daemon
+    /// that replaces its image passes these on to the next one.
+    pub fn parked_teams(&self) -> Vec<(String, String)> {
+        let mut teams: Vec<(String, String)> = self
+            .teams
+            .values()
+            .filter(|team| {
+                team.agents.iter().all(|id| {
+                    self.agents
+                        .get(id)
+                        .is_some_and(|agent| agent.parked || agent.status == AgentStatus::Parked)
+                })
+            })
+            .map(|team| (team.name.clone(), team.team_uuid.clone()))
+            .collect();
+        teams.sort();
+        teams
+    }
+
+    /// Take over a team the previous image of this daemon had parked, from
+    /// its live metadata directory. Every agent comes back parked, as it
+    /// was, so `unpark` resumes it the same way. Returns how many agents.
+    pub fn adopt_parked_team(&mut self, team_name: &str, team_uuid: &str) -> Result<usize, String> {
+        let team_uuid = meta::parse_uuid(team_uuid)?;
+        if self.teams.contains_key(team_name) {
+            return Err(format!("team_name_in_use: {team_name}"));
+        }
+        let team_meta = meta::read_team_meta(&meta::team_dir(&team_uuid))?;
+        if team_meta.destroyed_at.is_some() {
+            return Err(format!("team {team_uuid} was destroyed"));
+        }
+        let mut agents = Vec::new();
+        for name in &team_meta.agents {
+            let agent_meta = meta::read_agent_meta(&team_uuid, name)?;
+            if !agent_meta.parked {
+                return Err(format!("agent {name} is not parked on disk"));
+            }
+            agents.push(agent_meta);
+        }
+        let mut ids = Vec::new();
+        for agent_meta in agents {
+            let id = format!("{}@{team_name}", agent_meta.name);
+            let usage = agent_meta
+                .usage_total
+                .as_ref()
+                .map(UsageCounters::from_persisted)
+                .unwrap_or_default();
+            self.agents.insert(
+                id.clone(),
+                HeadlessAgent {
+                    id: id.clone(),
+                    name: agent_meta.name.clone(),
+                    protocol: protocol::protocol_for(&agent_meta.cli),
+                    cli: agent_meta.cli,
+                    model: agent_meta.model,
+                    effort: agent_meta.effort,
+                    team_name: team_name.to_string(),
+                    team_uuid: team_uuid.clone(),
+                    working_directory: agent_meta
+                        .working_directory
+                        .unwrap_or_else(|| team_meta.working_directory.clone()),
+                    child: None,
+                    stdin: None,
+                    stdout_buffer: Arc::new(Mutex::new(OutputBuffer::new(100))),
+                    status: AgentStatus::Parked,
+                    pid: 0,
+                    created_at: agent_meta.created_at,
+                    session_id: agent_meta.session_id,
+                    last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(now_ms())),
+                    parked: true,
+                    usage,
+                    auto_recycle_every: agent_meta.auto_recycle_every,
+                    completed_task_count: agent_meta.completed_task_count,
+                    expected_task_id: Arc::new(std::sync::Mutex::new(None)),
+                },
+            );
+            ids.push(id);
+        }
+        let count = ids.len();
+        self.teams.insert(
+            team_name.to_string(),
+            HeadlessTeam {
+                name: team_name.to_string(),
+                team_uuid,
+                agents: ids,
+                working_directory: team_meta.working_directory,
+                leader_session_id: team_meta.leader.session_id.unwrap_or_default(),
+                leader_effort: team_meta.leader.effort,
+                created_at: team_meta.created_at,
+            },
+        );
+        Ok(count)
     }
 
     /// Whether `team_name` is a daemon-managed headless team. False means the
@@ -3842,6 +3941,90 @@ mod tests {
             _dir: dir,
             _lock: lock,
         }
+    }
+
+    fn fake_cli(root: &std::path::Path) -> String {
+        let path = root.join("fake-cli.sh");
+        std::fs::write(&path, "#!/bin/sh\nexec cat >/dev/null 2>&1\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.to_string_lossy().into_owned()
+    }
+
+    async fn two_agent_team(mgr: &mut HeadlessManager, root: &std::path::Path) -> String {
+        let cli = fake_cli(root);
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "parked-team",
+            "working_directory": root.to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+                {"name": "b", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+            ],
+        }))
+        .unwrap();
+        mgr.create_team(params)
+            .await
+            .expect("create_team")
+            .team_uuid
+    }
+
+    /// A parked agent has no process, so it does not hold a daemon to its
+    /// image; the next image takes its team over from disk, still parked,
+    /// and unparks it as the old one would have.
+    #[tokio::test]
+    async fn a_parked_team_is_taken_over_by_the_next_image() {
+        let root = scoped_root();
+        let mut old = HeadlessManager::new();
+        let uuid = two_agent_team(&mut old, root.path()).await;
+        assert_eq!(old.running_agent_count(), 2);
+        assert!(old.parked_teams().is_empty(), "a team with a running agent");
+
+        old.park_agent("parked-team", "a").await.expect("park a");
+        assert_eq!(old.running_agent_count(), 1);
+        assert!(old.parked_teams().is_empty(), "one agent still runs");
+        old.park_agent("parked-team", "b").await.expect("park b");
+        assert_eq!(old.running_agent_count(), 0);
+        assert_eq!(
+            old.parked_teams(),
+            vec![("parked-team".to_string(), uuid.clone())]
+        );
+
+        let mut next = HeadlessManager::new();
+        assert_eq!(next.adopt_parked_team("parked-team", &uuid), Ok(2));
+        assert_eq!(next.running_agent_count(), 0);
+        assert_eq!(next.parked_teams(), old.parked_teams());
+        assert_eq!(
+            next.adopt_parked_team("parked-team", &uuid),
+            Err("team_name_in_use: parked-team".to_string())
+        );
+
+        let info = next
+            .unpark_agent("parked-team", "a", None)
+            .await
+            .expect("unpark after the takeover");
+        assert_eq!(info.status, AgentStatus::Running);
+        assert_eq!(next.running_agent_count(), 1);
+        let _ = next.destroy_team("parked-team").await;
+    }
+
+    /// The disk is the authority: a team whose metadata says an agent runs
+    /// is not taken over as parked.
+    #[tokio::test]
+    async fn a_team_with_an_unparked_agent_on_disk_is_not_taken_over() {
+        let root = scoped_root();
+        let mut old = HeadlessManager::new();
+        let uuid = two_agent_team(&mut old, root.path()).await;
+        old.park_agent("parked-team", "a").await.expect("park a");
+
+        let mut next = HeadlessManager::new();
+        assert_eq!(
+            next.adopt_parked_team("parked-team", &uuid),
+            Err("agent b is not parked on disk".to_string())
+        );
+        assert!(next.parked_teams().is_empty());
+        let _ = old.destroy_team("parked-team").await;
     }
 
     #[test]

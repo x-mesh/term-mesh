@@ -34,6 +34,10 @@ const FILE_ENV: &str = "TERMMESH_DAEMON_HANDOFF";
 /// The PTY master fds that image left open, comma separated. Separate from
 /// the file so they can be closed even when the file cannot be read.
 const FDS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_FDS";
+/// Headless teams whose agents were all parked, as a JSON list of
+/// `[team name, team uuid]`. Their state is on disk; the next image only
+/// needs to know to take them over.
+const PARKED_TEAMS_ENV: &str = "TERMMESH_DAEMON_PARKED_TEAMS";
 
 /// How long the new binary gets to read the trial handoff.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -45,6 +49,27 @@ struct Inherited {
 
 static INHERITED: OnceLock<Mutex<Option<Inherited>>> = OnceLock::new();
 static ADOPTED_SURFACES: OnceLock<usize> = OnceLock::new();
+static PARKED_TEAMS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The parked teams the previous image handed over, once. Empty for a
+/// daemon that was started rather than `exec`ed into.
+pub fn take_parked_teams() -> Vec<(String, String)> {
+    PARKED_TEAMS
+        .lock()
+        .map(|mut teams| std::mem::take(&mut *teams))
+        .unwrap_or_default()
+}
+
+fn encode_parked_teams(teams: &[(String, String)]) -> String {
+    serde_json::to_string(teams).unwrap_or_else(|_| "[]".into())
+}
+
+fn decode_parked_teams(raw: &str) -> Vec<(String, String)> {
+    serde_json::from_str(raw).unwrap_or_else(|error| {
+        tracing::error!("parked teams from the previous image are unreadable: {error}");
+        Vec::new()
+    })
+}
 
 /// Surfaces this image adopted from the one before it. `None` for a daemon
 /// that was started rather than `exec`ed into.
@@ -61,8 +86,13 @@ pub fn adopted_surfaces() -> Option<usize> {
 pub fn take_inherited_env() {
     let path = std::env::var_os(FILE_ENV);
     let fds = std::env::var(FDS_ENV).ok();
+    let parked = std::env::var(PARKED_TEAMS_ENV).ok();
     std::env::remove_var(FILE_ENV);
     std::env::remove_var(FDS_ENV);
+    std::env::remove_var(PARKED_TEAMS_ENV);
+    if let (Some(raw), Ok(mut teams)) = (parked, PARKED_TEAMS.lock()) {
+        *teams = decode_parked_teams(&raw);
+    }
     let fds: Vec<i32> = fds
         .iter()
         .flat_map(|list| list.split(','))
@@ -359,6 +389,7 @@ pub async fn replace_image(
     binary: PathBuf,
     owner_pid: Option<u32>,
     blocker: impl Fn() -> Option<String>,
+    parked_teams: impl Fn() -> Vec<(String, String)>,
 ) -> String {
     let Some(host) = PeerHost::active_host() else {
         return "this daemon runs no peer server, so it has no surfaces to hand over".into();
@@ -429,6 +460,10 @@ pub async fn replace_image(
             ];
             if let Some(pid) = owner_pid {
                 extra.push(("TERMMESH_OWNER_PID", pid.to_string().into()));
+            }
+            let parked = parked_teams();
+            if !parked.is_empty() {
+                extra.push((PARKED_TEAMS_ENV, encode_parked_teams(&parked).into()));
             }
             set_inheritable(&fds, true);
             let error = exec(&binary, &extra);
@@ -504,6 +539,22 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"contents");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn parked_teams_survive_the_environment_round_trip() {
+        let teams = vec![
+            (
+                "alpha".to_string(),
+                "0b7c7f2e-0000-4000-8000-000000000001".to_string(),
+            ),
+            (
+                "팀 \"β\"".to_string(),
+                "0b7c7f2e-0000-4000-8000-000000000002".to_string(),
+            ),
+        ];
+        assert_eq!(decode_parked_teams(&encode_parked_teams(&teams)), teams);
+        assert!(decode_parked_teams("not json").is_empty());
     }
 
     #[test]
