@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -30,27 +30,27 @@
 
 <main id="main">
   <section id="empty" class="empty" hidden>
-    <p>노출된 pane이 없습니다.</p>
-    <p>폰에서 볼 pane 안에서 다음 중 하나를 실행하세요.</p>
+    <p data-i18n>No panes are exposed.</p>
+    <p data-i18n>In the pane you want on your phone, run one of these.</p>
     <ul>
-      <li>Claude·Codex 입력창: <code>/rc on</code></li>
-      <li>셸: <code>tm-agent remote on --terminal</code></li>
+      <li><span data-i18n>Claude·Codex input box:</span> <code>/rc on</code></li>
+      <li><span data-i18n>Shell:</span> <code>tm-agent remote on --terminal</code></li>
     </ul>
     <p id="empty-app" class="muted"></p>
   </section>
 
   <section id="screen-wrap" class="screen-wrap" hidden>
     <pre id="screen" class="screen" tabindex="0"></pre>
-    <button id="jump" type="button" class="jump" hidden>↓ 최신</button>
+    <button id="jump" type="button" class="jump" hidden data-i18n>↓ Latest</button>
   </section>
 
   <section id="chat" class="chat" hidden>
     <div id="chat-list" class="chat-list" role="log" aria-live="polite"></div>
-    <pre id="chat-live" class="chat-live" aria-label="터미널 미리보기" hidden></pre>
-    <button id="chat-jump" type="button" class="jump chat-jump" hidden>↓ 새 메시지</button>
+    <pre id="chat-live" class="chat-live" aria-label="Terminal preview" hidden></pre>
+    <button id="chat-jump" type="button" class="jump chat-jump" hidden data-i18n>↓ New messages</button>
     <div class="chat-foot">
       <span id="chat-state" class="muted"></span>
-      <button id="interrupt" type="button" class="danger" hidden>중단</button>
+      <button id="interrupt" type="button" class="danger" hidden data-i18n>Stop</button>
     </div>
   </section>
 
@@ -64,43 +64,43 @@
 </main>
 
 <footer id="composer" class="composer" hidden>
-  <section id="prompt-card" class="prompt-card" aria-label="승인 요청" aria-live="polite" hidden>
+  <section id="prompt-card" class="prompt-card" aria-label="Approval request" aria-live="polite" hidden>
     <strong id="prompt-question"></strong>
     <pre id="prompt-context"></pre>
     <div id="prompt-options" class="prompt-options"></div>
     <div id="prompt-status" class="command-status" role="status"></div>
   </section>
-  <section id="question-card" class="prompt-card" aria-label="질문" hidden>
+  <section id="question-card" class="prompt-card" aria-label="Question" hidden>
     <strong id="question-title"></strong>
     <div id="question-options" class="prompt-options"></div>
-    <button id="question-submit" type="button">확인</button>
+    <button id="question-submit" type="button" data-i18n>Submit</button>
     <div id="question-status" class="command-status"></div>
   </section>
-  <section id="command-picker" class="command-picker" aria-label="명령·스킬 선택" hidden>
+  <section id="command-picker" class="command-picker" aria-label="Choose a command or skill" hidden>
     <div class="command-picker-head">
-      <strong>명령·스킬</strong>
-      <button id="command-close" type="button">닫기</button>
+      <strong data-i18n>Commands &amp; skills</strong>
+      <button id="command-close" type="button" data-i18n>Close</button>
     </div>
-    <input id="command-search" type="search" placeholder="이름이나 설명으로 검색" aria-label="명령·스킬 검색" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-list" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <div class="command-filters" role="group" aria-label="목록 필터">
-      <button id="command-filter-all" type="button" aria-pressed="true">전체</button>
-      <button id="command-filter-commands" type="button" aria-pressed="false">명령</button>
-      <button id="command-filter-skills" type="button" aria-pressed="false">스킬</button>
+    <input id="command-search" type="search" placeholder="Search by name or description" aria-label="Search commands and skills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-list" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="command-filters" role="group" aria-label="List filter">
+      <button id="command-filter-all" type="button" aria-pressed="true" data-i18n>All</button>
+      <button id="command-filter-commands" type="button" aria-pressed="false" data-i18n>Commands</button>
+      <button id="command-filter-skills" type="button" aria-pressed="false" data-i18n>Skills</button>
     </div>
     <div id="command-status" class="command-status" role="status" aria-live="polite"></div>
-    <div id="command-list" class="command-list" role="listbox" aria-label="명령·스킬 목록"></div>
-    <div class="command-hint">선택하면 입력창에 추가됩니다.</div>
+    <div id="command-list" class="command-list" role="listbox" aria-label="Commands and skills"></div>
+    <div class="command-hint" data-i18n>Selecting one adds it to the message box.</div>
   </section>
-  <section id="model-picker" class="command-picker" aria-label="모델 선택" hidden>
+  <section id="model-picker" class="command-picker" aria-label="Choose a model" hidden>
     <div class="command-picker-head">
-      <strong id="model-title">모델 선택</strong>
-      <button id="model-close" type="button">닫기</button>
+      <strong id="model-title" data-i18n>Choose a model</strong>
+      <button id="model-close" type="button" data-i18n>Close</button>
     </div>
     <div id="model-status" class="command-status" role="status" aria-live="polite"></div>
-    <div id="model-list" class="command-list" role="listbox" aria-label="모델 목록"></div>
+    <div id="model-list" class="command-list" role="listbox" aria-label="Models"></div>
     <form id="model-custom" class="model-custom" hidden>
-      <input id="model-custom-id" type="text" placeholder="모델 id 직접 입력" aria-label="모델 id" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button type="submit">적용</button>
+      <input id="model-custom-id" type="text" placeholder="Enter a model id" aria-label="Model id" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="submit" data-i18n>Apply</button>
     </form>
   </section>
   <div id="keys" class="keys-row" aria-label="quick keys" hidden>
@@ -118,10 +118,10 @@
     <button type="button" data-key="C-c" class="danger">^C</button>
   </div>
   <form id="send-form" class="send-form">
-    <button id="commands-toggle" type="button" class="icon" aria-controls="command-picker" aria-expanded="false" aria-label="명령·스킬 목록" title="명령·스킬 목록" hidden>/</button>
-    <button id="keys-toggle" type="button" class="icon" aria-controls="keys" aria-expanded="false" aria-label="빠른 키" title="빠른 키" hidden>⌨</button>
-    <textarea id="text" rows="1" placeholder="메시지…" aria-label="메시지" aria-controls="command-list" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-    <button id="send" type="submit">보내기</button>
+    <button id="commands-toggle" type="button" class="icon" aria-controls="command-picker" aria-expanded="false" aria-label="Commands and skills" title="Commands and skills" hidden>/</button>
+    <button id="keys-toggle" type="button" class="icon" aria-controls="keys" aria-expanded="false" aria-label="Quick keys" title="Quick keys" hidden>⌨</button>
+    <textarea id="text" rows="1" placeholder="Message…" aria-label="Message" aria-controls="command-list" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+    <button id="send" type="submit" data-i18n>Send</button>
   </form>
   <div id="send-status" class="send-status muted"></div>
 </footer>

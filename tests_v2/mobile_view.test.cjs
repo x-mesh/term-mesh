@@ -22,6 +22,7 @@ function element() {
     },
     attributes: {},
     setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
     addEventListener(name, callback) { listeners.set(name, callback); },
     dispatch(name, event = {}) { listeners.get(name)?.({ preventDefault() {}, ...event }); },
     focus() {}, scrollIntoView() {}, removeAttribute() {},
@@ -35,8 +36,25 @@ function element() {
   };
 }
 
-function page(initial, saved = {}, health = {}) {
+// The elements of index.html that carry text or a translatable attribute,
+// so the startup lookup has something to translate.
+function staticNodes(html) {
+  const found = [];
+  for (const match of html.matchAll(/<(\w+)((?:\s[^>]*)?)>([^<]*)/g)) {
+    const node = element();
+    for (const attr of match[2].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      node.attributes[attr[1]] = (attr[2] ?? '').replace(/&amp;/g, '&');
+    }
+    node.textContent = match[3].replace(/&amp;/g, '&').trim();
+    found.push(node);
+  }
+  return found;
+}
+
+function page(initial, saved = {}, health = {}, options = {}) {
   const nodes = new Map();
+  const markup = options.html ? staticNodes(options.html) : [];
+  for (const node of markup) { if (node.attributes.id) nodes.set(node.attributes.id, node); }
   const intervals = new Map();
   const storage = new Map(Object.entries(saved));
   const requests = [];
@@ -75,12 +93,17 @@ function page(initial, saved = {}, health = {}) {
     createElement: element,
     createTextNode(text) { const node = element(); node.textContent = text; return node; },
     addEventListener() {},
+    documentElement: { lang: 'en' },
+    querySelectorAll(selector) {
+      const name = selector.match(/^\[([\w-]+)\]$/)[1];
+      return markup.filter(node => name in node.attributes);
+    },
   };
   const window = {
     location: { pathname: '/t/pane-1' },
     history: { replaceState() {} },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    navigator: { clipboard: { writeText: async text => { copied.push(text); } } },
+    navigator: { language: options.language ?? 'en-US', clipboard: { writeText: async text => { copied.push(text); } } },
     setInterval(callback, ms) { intervals.set(ms, callback); return ms; },
     clearInterval(ms) { intervals.delete(ms); },
     AbortController,
@@ -134,7 +157,7 @@ function page(initial, saved = {}, health = {}) {
   };
   vm.runInNewContext(source, { document, window, fetch, console, URL, Date, Promise, Map, Set });
   return {
-    nodes, requests, storage, bodies, document, copied,
+    nodes, requests, storage, bodies, document, copied, markup,
     failText() { textError = true; },
     expireReads(ms = 10000) { for (const timer of [...timers.values()]) { if (timer.ms === ms) timer.callback(); } },
     pauseModels() {
@@ -355,7 +378,7 @@ test('choosing /model opens the model sheet instead of typing the command', asyn
   await settle();
   assert.deepEqual(app.bodies.at(-1), ['/api/targets/pane-1/model', { model: 'GLM 5' }]);
   assert.equal(app.nodes.get('model-picker').hidden, true);
-  assert.match(app.nodes.get('send-status').textContent, /이 세션만/);
+  assert.match(app.nodes.get('send-status').textContent, /this session only/);
   assert.equal(app.requests.some(url => url.endsWith('/text')), false);
 });
 
@@ -391,11 +414,11 @@ test('a captured Claude question posts structured selections and shows stale sta
   await settle();
   assert.equal(app.nodes.get('question-card').hidden, false);
   assert.equal(app.nodes.get('question-title').textContent, 'Choose\nExtras');
-  const otherFields = app.nodes.get('question-options').children.filter(node => node.placeholder === 'Other 답변');
+  const otherFields = app.nodes.get('question-options').children.filter(node => node.placeholder === 'Other answer');
   otherFields[0].value = 'custom';
   app.nodes.get('question-submit').dispatch('click');
   await settle();
-  assert.match(app.nodes.get('question-status').textContent, /각 질문/);
+  assert.match(app.nodes.get('question-status').textContent, /each question/);
   const app2 = page([pane(true)]);
   app2.setQuestion({ id: 'question-2', fingerprint: 'question-fp-2', questions: [{ question: 'Choose', options: [{label:'Safe'}] }] });
   await settle(); app2.tick(); await settle(); await settle();
@@ -422,7 +445,7 @@ test('Other answers stay with their question and retain multiSelect choices', as
   };
   options.children[0].children[0].dispatch('change');
   options.children[3].children[0].dispatch('change');
-  const otherFields = options.children.filter(node => node.placeholder === 'Other 답변');
+  const otherFields = options.children.filter(node => node.placeholder === 'Other answer');
   otherFields[0].value = 'custom extras';
   otherFields[1].value = 'custom mode';
   app.nodes.get('question-submit').dispatch('click');
@@ -452,7 +475,7 @@ test('choosing /effort opens the effort sheet and posts the level', async () => 
   app.nodes.get('command-list').children[0].dispatch('click');
   await settle();
   assert.ok(app.requests.some(url => url.endsWith('/effort')));
-  assert.equal(app.nodes.get('model-title').textContent, '추론 강도');
+  assert.equal(app.nodes.get('model-title').textContent, 'Reasoning effort');
   const rows = app.nodes.get('model-list').children;
   assert.equal(rows.length, 3);
   rows[0].dispatch('click');
@@ -489,7 +512,7 @@ test('a fresh session reads as waiting for its first message, not as an error', 
   await settle();
   app.tick();
   await settle();
-  assert.match(app.nodes.get('status').textContent, /첫 메시지/);
+  assert.match(app.nodes.get('status').textContent, /first message/);
   assert.equal(app.nodes.get('status').classList.contains('error'), false);
 });
 
@@ -573,7 +596,7 @@ test('picker filters by kind and reports an empty search', async () => {
   app.nodes.get('command-search').value = 'missing';
   app.nodes.get('command-search').dispatch('input');
   assert.equal(app.nodes.get('command-list').children.length, 0);
-  assert.match(app.nodes.get('command-status').textContent, /없습니다/);
+  assert.match(app.nodes.get('command-status').textContent, /No results/);
 });
 
 test('picker keyboard selection and Escape do not submit the draft', async () => {
@@ -608,7 +631,7 @@ test('catalog errors are visible and retry loads the list', async () => {
   app.failCommands();
   app.nodes.get('commands-toggle').dispatch('click');
   await settle();
-  assert.match(app.nodes.get('command-status').textContent, /불러오지 못했습니다/);
+  assert.match(app.nodes.get('command-status').textContent, /Couldn't load the list/);
   app.nodes.get('command-status').children[0].dispatch('click');
   await settle();
   assert.equal(app.nodes.get('command-list').children.length, 3);
@@ -762,13 +785,13 @@ test('a stalled read times out and a later poll recovers', async () => {
   app.expireReads();
   await settle();
   assert.equal(app.nodes.get('refresh').disabled, false);
-  assert.match(app.nodes.get('status').textContent, /연결이 지연/);
+  assert.match(app.nodes.get('status').textContent, /connection is slow/);
   finish([pane(true)]);
   await settle();
   app.tick();
   await settle();
   assert.equal(app.nodes.get('refresh').disabled, false);
-  assert.doesNotMatch(app.nodes.get('status').textContent, /연결이 지연/);
+  assert.doesNotMatch(app.nodes.get('status').textContent, /connection is slow/);
 });
 
 
@@ -781,7 +804,7 @@ test('a stalled response body also times out', async () => {
   app.expireReads();
   await settle();
   assert.equal(app.nodes.get('refresh').disabled, false);
-  assert.match(app.nodes.get('status').textContent, /연결이 지연/);
+  assert.match(app.nodes.get('status').textContent, /connection is slow/);
   finish([pane(true)]);
   await settle();
 });
@@ -847,7 +870,7 @@ test('a slow menu read outlasts the ordinary read budget', async () => {
   app.nodes.get('send-form').dispatch('submit');
   app.expireReads();
   await settle();
-  assert.doesNotMatch(app.nodes.get('model-status').textContent, /지연/);
+  assert.doesNotMatch(app.nodes.get('model-status').textContent, /slow/);
   finish();
   await settle();
   assert.equal(app.nodes.get('model-list').children.length, 2);
@@ -861,7 +884,7 @@ test('a stalled menu read reports its own timeout', async () => {
   app.nodes.get('send-form').dispatch('submit');
   app.expireReads(30000);
   await settle();
-  assert.match(app.nodes.get('model-status').textContent, /지연/);
+  assert.match(app.nodes.get('model-status').textContent, /slow/);
   finish();
   await settle();
 });
@@ -877,7 +900,7 @@ test('a stalled send releases the composer and keeps the retry ID', async () => 
   await settle();
   assert.equal(app.nodes.get('send').disabled, false);
   assert.equal(app.nodes.get('text').value, 'retry after timeout');
-  assert.match(app.nodes.get('send-status').textContent, /전송 결과/);
+  assert.match(app.nodes.get('send-status').textContent, /Couldn't confirm the send/);
   app.nodes.get('send-form').dispatch('submit');
   const sent = app.bodies.filter(([url]) => url.endsWith('/text'));
   assert.equal(sent.length, 2);
@@ -885,4 +908,41 @@ test('a stalled send releases the composer and keeps the retry ID', async () => 
   finish();
   await settle();
   assert.equal(app.nodes.get('text').value, '');
+});
+
+test('the page source is English and its Korean lives only in the ko table', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../Resources/mobile/index.html'), 'utf8');
+  assert.doesNotMatch(html, /[가-힣]/);
+  const lines = source.split('\n');
+  const start = lines.indexOf('  var KO = {');
+  const end = lines.indexOf('  };', start);
+  assert.ok(start >= 0 && end > start, 'the ko table must exist');
+  const outside = lines.filter((line, index) => (index < start || index > end) && /[가-힣]/.test(line));
+  assert.deepEqual(outside, []);
+});
+
+test('a Korean browser reads the page in Korean', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../Resources/mobile/index.html'), 'utf8');
+  const app = page([pane(true)], {}, {}, { html, language: 'ko-KR' });
+  app.failTranscript({ code: 'session_unavailable' });
+  await settle();
+  app.tick();
+  await settle();
+  assert.equal(app.document.documentElement.lang, 'ko');
+  const marked = app.markup.filter(node => 'data-i18n' in node.attributes);
+  assert.ok(marked.length > 10);
+  for (const node of marked) { assert.match(node.textContent, /[가-힣]/, node.textContent); }
+  assert.equal(app.nodes.get('send').textContent, '보내기');
+  assert.equal(app.markup.find(node => node.attributes['aria-label'] === '빠른 키')?.attributes.title, '빠른 키');
+  assert.equal(app.nodes.get('text').placeholder, 'claude에게 보낼 턴…');
+  assert.equal(app.nodes.get('status').textContent, '새 세션 · 첫 메시지를 기다리는 중');
+});
+
+test('any other browser language keeps the English source', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../Resources/mobile/index.html'), 'utf8');
+  const app = page([pane(true)], {}, {}, { html, language: 'en-GB' });
+  await settle();
+  assert.equal(app.document.documentElement.lang, 'en');
+  assert.equal(app.nodes.get('send').textContent, 'Send');
+  assert.equal(app.nodes.get('text').placeholder, 'Message to claude…');
 });
