@@ -249,7 +249,52 @@ struct CommandPaletteSwitcherRowOptions {
     var hostsMatchingQuery: Set<String> = []
 }
 
+/// What Option+Return does with the selected switcher row.
+enum CommandPaletteBringHereAction: Equatable {
+    /// The pane leaves its workspace and splits into the current one.
+    case moveHere
+    /// Another view of the same host surface opens in the current workspace;
+    /// the original pane stays where it is.
+    case openHereToo
+
+    var footerLabel: String {
+        switch self {
+        case .moveHere: return "Move here"
+        case .openHereToo: return "Open here too"
+        }
+    }
+}
+
+/// The facts about the selected row's pane that decide its Option+Return action.
+enum CommandPaletteBringHereSource: Equatable {
+    /// A pane on a connected host's workspace that no local workspace mirrors.
+    /// `listed` is false when the host is gone or no longer lists the pane.
+    case hostPane(listed: Bool)
+    /// A pane in a local or mirror workspace.
+    case workspacePane(isInDestination: Bool, isRelayViewer: Bool, sourceIsMirror: Bool)
+}
+
 enum CommandPaletteSwitcherModel {
+    /// Mirrors the branches of `ContentView.handleCommandPaletteBringHereKey`
+    /// and `Workspace.bringPanelHere`, so the footer names the action the key
+    /// takes and hides the hint where the key only beeps.
+    /// `destinationIsMirror` is nil when the window has no selected workspace.
+    static func bringHereAction(
+        source: CommandPaletteBringHereSource?,
+        destinationIsMirror: Bool?
+    ) -> CommandPaletteBringHereAction? {
+        guard let source, let destinationIsMirror, !destinationIsMirror else { return nil }
+        switch source {
+        case let .hostPane(listed):
+            return listed ? .openHereToo : nil
+        case let .workspacePane(isInDestination, isRelayViewer, sourceIsMirror):
+            if isInDestination { return nil }
+            // A relay pane attaches another viewer even out of a mirror.
+            if isRelayViewer { return .openHereToo }
+            return sourceIsMirror ? nil : .moveHere
+        }
+    }
+
     private static let genericTitles: Set<String> = ["", "terminal", "tab", "zsh", "-zsh", "bash", "-bash", "fish", "sh", "login"]
 
     /// Parses `switcher.surface.<workspaceUUID>.<panelUUID>`.

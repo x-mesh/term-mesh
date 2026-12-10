@@ -4033,7 +4033,9 @@ struct ContentView: View {
                 CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
             ]
         }
-        hints.append(CommandPaletteFooterHint(keys: ["⌥", "↵"], label: "Bring here"))
+        if let action = commandPaletteBringHereAction(in: switcherState) {
+            hints.append(CommandPaletteFooterHint(keys: ["⌥", "↵"], label: action.footerLabel))
+        }
         if commandPaletteSwitcherHostScope != nil, switcherState.style != .hostScopes {
             hints.append(CommandPaletteFooterHint(keys: ["⌫"], label: "All hosts"))
         }
@@ -4177,6 +4179,33 @@ struct ContentView: View {
               commandPaletteSwitcherHostScope != nil else { return .ignored }
         setCommandPaletteSwitcherHostScope(nil)
         return .handled
+    }
+
+    private func commandPaletteBringHereAction(
+        in state: CommandPaletteSwitcherViewState
+    ) -> CommandPaletteBringHereAction? {
+        let commandId = state.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: state) }
+        return CommandPaletteSwitcherModel.bringHereAction(
+            source: commandId.flatMap(commandPaletteBringHereSource(commandId:)),
+            destinationIsMirror: tabManager.selectedWorkspace.map(\.isPeerMirror)
+        )
+    }
+
+    private func commandPaletteBringHereSource(commandId: String) -> CommandPaletteBringHereSource? {
+        if let remote = CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: commandId) {
+            let listed = Self.commandPaletteRemoteWorkspace(hostID: remote.hostID, workspaceID: remote.workspaceID)?
+                .workspace.panes.contains { $0.id == remote.surfaceID } ?? false
+            return .hostPane(listed: listed)
+        }
+        guard let target = CommandPaletteSwitcherModel.surfaceTarget(commandId: commandId),
+              let manager = AppDelegate.shared?.tabManagerFor(tabId: target.workspaceId) ?? Optional(tabManager),
+              let source = manager.tabs.first(where: { $0.id == target.workspaceId }),
+              let panel = source.panels[target.panelId] else { return nil }
+        return .workspacePane(
+            isInDestination: source.id == tabManager.selectedWorkspace?.id,
+            isRelayViewer: (panel as? TerminalPanel)?.peerPaneSession != nil,
+            sourceIsMirror: source.isPeerMirror
+        )
     }
 
     // Option+Return: reuse the tab-drop path (Workspace.bringPanelHere) to move the
