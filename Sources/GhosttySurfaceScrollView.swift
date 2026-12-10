@@ -173,7 +173,13 @@ private final class PeerPaneDisconnectBanner: NSVisualEffectView {
         closeButton.bezelStyle = .rounded
         closeButton.controlSize = .small
 
-        let stack = NSStackView(views: [label, NSView(), reconnectButton, closeButton])
+        // No Reconnect where nothing can reconnect (an exited shell, a retry
+        // already running): a button that does nothing misleads.
+        let stack = NSStackView(
+            views: onReconnect == nil
+                ? [label, NSView(), closeButton]
+                : [label, NSView(), reconnectButton, closeButton]
+        )
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8

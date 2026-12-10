@@ -111,6 +111,24 @@ final class Workspace: Identifiable {
     /// the screen is the record, the same reasoning `SessionHostPanes`
     /// runs on. Read by `SessionHostPanes.shownSurfaceIDs()`.
     @ObservationIgnored private(set) var remoteAgentPaneSessions: [UUID: PeerPaneSession] = [:]
+    /// How the remote shell of a terminal relay pane ended, as its host
+    /// reported (`SurfaceExited`), and the notice the pane shows. Kept until
+    /// the pane closes; for socket tests and the pane status.
+    struct RemotePaneExit: Equatable {
+        let exitCode: Int32
+        let signal: Int32
+        let reason: String
+        let notice: String
+    }
+    @ObservationIgnored private(set) var remotePaneExits: [UUID: RemotePaneExit] = [:]
+
+    /// What a terminal relay pane says once its remote shell exited. A
+    /// signal wins over the exit code, which a killed process does not set.
+    nonisolated static func remoteShellExitNotice(exitCode: Int32, signal: Int32) -> String {
+        signal != 0
+            ? String(format: LanguageSettings.localized("Remote shell ended by signal %d"), Int(signal))
+            : String(format: LanguageSettings.localized("Remote shell exited (exit code %d)"), Int(exitCode))
+    }
     /// How each remote agent pane holds its surface. Missing means `.owned`.
     /// A `.linked` pane is an extra view opened by "Link to Workspace"; the
     /// original view keeps the surface's close and exit duties.
@@ -4171,6 +4189,25 @@ final class Workspace: Identifiable {
         session.relaySession.onReconnected = { [weak panel] in
             panel?.hostedView.hidePeerDisconnectBanner()
         }
+        // The host says the shell exited. Say so on the pane, apart from the
+        // disconnect banners: nothing will reconnect, and the pane stays so
+        // its last output can be read. A mirror shows the host's layout and
+        // follows the host's own close instead.
+        session.relaySession.onSurfaceExited = { [weak self, weak panel] exitCode, signal, reason in
+            guard let self, self.peerMirror == nil else { return }
+            let notice = Self.remoteShellExitNotice(exitCode: exitCode, signal: signal)
+            self.remotePaneExits[panelId] = RemotePaneExit(
+                exitCode: exitCode, signal: signal, reason: reason, notice: notice
+            )
+            self.retrievalStore.markEnded(panelID: panelId, message: notice)
+            panel?.hostedView.showPeerDisconnectBanner(
+                reason: notice,
+                onReconnect: nil,
+                onClosePane: { [weak self] in
+                    _ = self?.closePanel(panelId, force: true)
+                }
+            )
+        }
         session.relaySession.onRemoteAgentCLI = { [weak self] cli in
             self?.applyRemoteAgentCLI(cli.flatMap(TerminalAgentCLI.init(rawValue:)), panelId: panelId)
         }
@@ -4722,6 +4759,11 @@ final class Workspace: Identifiable {
     /// the map) converges here. Runs on every `panels` mutation and
     /// no-ops unless an agent binding lost its panel.
     private func reconcileRemoteAgentPaneSessions() {
+        // Runs on every panels change: also forget how closed relay panes'
+        // shells ended.
+        if remotePaneExits.keys.contains(where: { panels[$0] == nil }) {
+            remotePaneExits = remotePaneExits.filter { panels[$0.key] != nil }
+        }
         guard !remoteAgentPaneSessions.isEmpty else { return }
         for (panelId, session) in remoteAgentPaneSessions where panels[panelId] == nil {
             // A tab detach is a move, not a close: the panel is parked in

@@ -2415,6 +2415,19 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     }
     #endif
 
+    /// The exit recorded for the terminal pane that shows `session`.
+    private static func debugRemotePaneExit(for session: PeerPaneSession) -> Workspace.RemotePaneExit? {
+        for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
+            for workspace in context.tabManager.tabs {
+                for (panelId, exit) in workspace.remotePaneExits
+                where (workspace.panels[panelId] as? TerminalPanel)?.peerPaneSession === session {
+                    return exit
+                }
+            }
+        }
+        return nil
+    }
+
     /// Snapshot of remote-pane state for e2e assertions.
     func debugPaneStatus(includeInputLatency: Bool = false) -> [String: Any] {
         [
@@ -2432,6 +2445,18 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "pane_health": session.paneHealth.rawValue,
                     "healthy": session.paneHealth == .live,
                 ]
+                // How the host said the shell ended, and what the pane shows
+                // for it (terminal relay panes; see `Workspace.remotePaneExits`).
+                if let exit = Self.debugRemotePaneExit(for: session) {
+                    row["ended_notice"] = exit.notice
+                    row["surface_exit"] = [
+                        "exit_code": Int(exit.exitCode),
+                        "signal": Int(exit.signal),
+                        "reason": exit.reason,
+                    ]
+                } else {
+                    row["ended_notice"] = NSNull()
+                }
                 // Byte counters, so a blank pane can be adjudicated live
                 // instead of by scraping logs after the fact: received==0
                 // means nothing ever arrived from the host.

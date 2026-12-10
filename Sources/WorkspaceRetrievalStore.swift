@@ -69,6 +69,13 @@ final class WorkspaceRetrievalStore: ObservableObject {
         panes.first { $0.panelID == panelID }
     }
 
+    /// The pane's remote shell ended; the pane stays until someone closes it.
+    func markEnded(panelID: UUID, message: String) {
+        guard let pane = pane(panelID: panelID) else { return }
+        updatePane(panelID: panelID) { $0.state = .closed }
+        noteActivity(paneID: pane.id, message: message)
+    }
+
     func promote(panelID: UUID) {
         updatePane(panelID: panelID) { pane in
             pane.lifetime = .keepAlive
