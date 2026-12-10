@@ -2048,10 +2048,21 @@ enum Commands {
     /// Preset operations (list)
     #[command(subcommand)]
     Preset(PresetCommands),
-    /// Send instruction to an agent (with report suffix)
+    /// Send an instruction to an agent or a mesh recipient
+    #[command(
+        long_about = "Send an instruction to an agent. Use HOST/AGENT or an agent ID from tm-agent recipients for mesh delivery. Use --mesh for an opaque ID and --mesh-name for a name across hosts. Mesh returns submitted, delivered, or failed."
+    )]
     Send {
+        /// Team agent name, HOST/AGENT, or an ID from tm-agent recipients
         agent: String,
+        /// Message text
         text: String,
+        /// Match the exact mesh agent ID
+        #[arg(long, conflicts_with_all = ["mesh_name", "task", "expect_reply", "panel", "agent_instance_id"])]
+        mesh: bool,
+        /// Look up a mesh agent by name across hosts
+        #[arg(long, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
+        mesh_name: bool,
         #[arg(long, conflicts_with = "expect_reply")]
         no_report: bool,
         /// Wait for an exact reply posted with `tm-agent reply --reply-to <id>`.
@@ -3920,6 +3931,343 @@ fn terminal_safe(value: &str) -> String {
     safe
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeshLookup {
+    Id,
+    Name,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MeshSelector<'a> {
+    host: Option<&'a str>,
+    agent: &'a str,
+    lookup: MeshLookup,
+}
+
+fn mesh_selector(
+    target: &str,
+    explicit: Option<MeshLookup>,
+) -> Result<Option<MeshSelector<'_>>, &'static str> {
+    let (host, agent) = match target.rsplit_once('/') {
+        Some((host, agent)) if !host.trim().is_empty() && !agent.trim().is_empty() => {
+            (Some(host), agent)
+        }
+        Some(_) => return Err("expected HOST/AGENT"),
+        None => (None, target),
+    };
+    let daemon_id = agent
+        .split_once('@')
+        .is_some_and(|(name, team)| !name.is_empty() && !team.is_empty());
+    let uuid = agent.len() == 36
+        && agent.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+    if explicit.is_some() && agent.trim().is_empty() {
+        return Err("expected an agent name or ID");
+    }
+    let lookup = explicit.or_else(|| {
+        if daemon_id || uuid {
+            Some(MeshLookup::Id)
+        } else {
+            host.map(|_| MeshLookup::Name)
+        }
+    });
+    Ok(lookup.map(|lookup| MeshSelector {
+        host,
+        agent,
+        lookup,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct MeshRecipient {
+    host: String,
+    host_key: Option<String>,
+    agent_id: String,
+    agent_name: String,
+    team_name: String,
+    can_receive: bool,
+    unavailable_reason: Option<String>,
+}
+
+fn mesh_failed(reason: impl AsRef<str>, request_id: Option<&str>) -> Value {
+    json!({
+        "ok": false, "state": "failed", "delivered": false,
+        "reason": reason.as_ref(), "request_id": request_id,
+    })
+}
+
+fn mesh_recipients(sock: &PathBuf, team: &str) -> Result<Vec<MeshRecipient>, String> {
+    let response = rpc_call(sock, "team.recipients", json!({ "team_name": team }))?;
+    let scoped_missing = response["error"]["code"] == "not_found"
+        || response["error"]["message"].as_str()
+            == Some(format!("team not found: {team}").as_str());
+    if scoped_missing {
+        return Ok(Vec::new());
+    }
+    let response = successful_rpc_envelope(Ok(response))?;
+    let rows = response["result"]["recipients"]
+        .as_array()
+        .ok_or_else(|| "missing mesh recipient catalog".to_string())?;
+    rows.iter()
+        .map(|row| {
+            if !row
+                .get("host_key")
+                .is_some_and(|key| key.is_null() || key.is_string())
+            {
+                return Err("mesh recipient is missing a valid host_key".to_string());
+            }
+            serde_json::from_value(row.clone())
+                .map_err(|error| format!("invalid mesh recipient: {error}"))
+        })
+        .collect()
+}
+
+fn resolve_mesh_recipient<'a>(
+    selector: &MeshSelector<'_>,
+    catalogs: &'a [(bool, Vec<MeshRecipient>)],
+) -> Result<(bool, &'a MeshRecipient), Value> {
+    let matches: Vec<_> = catalogs
+        .iter()
+        .flat_map(|(daemon, rows)| rows.iter().map(move |row| (*daemon, row)))
+        .filter(|(_, row)| {
+            selector.host.is_none_or(|host| {
+                row.host == host
+                    || row.host_key.as_deref() == Some(host)
+                    || (host == "local" && row.host_key.is_none())
+            }) && match selector.lookup {
+                MeshLookup::Id => row.agent_id == selector.agent,
+                MeshLookup::Name => row.agent_name == selector.agent,
+            }
+        })
+        .collect();
+    match matches.as_slice() {
+        [target] => Ok(*target),
+        [] => Err(mesh_failed("recipient_not_found", None)),
+        _ => {
+            let mut error = mesh_failed("recipient_ambiguous", None);
+            error["candidates"] = Value::Array(
+                matches
+                    .into_iter()
+                    .map(|(_, row)| {
+                        json!({
+                            "host": row.host, "host_key": row.host_key, "agent_id": row.agent_id,
+                            "agent_name": row.agent_name, "team_name": row.team_name,
+                        })
+                    })
+                    .collect(),
+            );
+            Err(error)
+        }
+    }
+}
+
+fn mesh_send_result(response: Result<Value, String>) -> Value {
+    let response = match response {
+        Ok(response) => response,
+        Err(reason) => return mesh_failed(reason, None),
+    };
+    if rpc_response_failed(&response) {
+        let error = &response["error"];
+        let reason = error["message"]
+            .as_str()
+            .or_else(|| error.as_str())
+            .unwrap_or("mesh_send_failed");
+        return mesh_failed(reason, error["data"]["request_id"].as_str());
+    }
+    let receipt = &response["result"];
+    let request_id = receipt["request_id"].as_str();
+    match receipt["state"].as_str() {
+        Some(state @ ("submitted" | "delivered")) if request_id.is_some() => json!({
+            "ok": true, "state": state, "delivered": state == "delivered",
+            "request_id": request_id, "agent_id": receipt["agent_id"],
+        }),
+        _ => mesh_failed("invalid_mesh_receipt", request_id),
+    }
+}
+
+fn send_mesh_message(selector: &MeshSelector<'_>, team: &str, text: &str) -> Value {
+    if remote_leader_route().is_some() {
+        return mesh_failed("mesh_send_requires_local_control_connection", None);
+    }
+    let app = resolve_remote_app_socket()
+        .map(PathBuf::from)
+        .filter(is_socket_alive)
+        .or_else(|| resolve_app_socket(None).map(PathBuf::from));
+    let Some(app) = app else {
+        return mesh_failed("app_socket_not_found", None);
+    };
+    let app_rows = match mesh_recipients(&app, team) {
+        Ok(rows) => rows,
+        Err(reason) => return mesh_failed(reason, None),
+    };
+    let mut catalogs = vec![(false, app_rows)];
+    if let Some(daemon) = detect_daemon_socket().filter(|daemon| *daemon != app) {
+        match mesh_recipients(&daemon, team) {
+            Ok(rows) => catalogs.push((true, rows)),
+            Err(reason) => return mesh_failed(reason, None),
+        }
+    }
+    let (daemon, recipient) = match resolve_mesh_recipient(selector, &catalogs) {
+        Ok(recipient) => recipient,
+        Err(error) => return error,
+    };
+    let owner_must_check = recipient.host_key.is_some()
+        && recipient.unavailable_reason.as_deref() == Some("query_owning_host");
+    if !recipient.can_receive && !owner_must_check {
+        return mesh_failed(
+            recipient
+                .unavailable_reason
+                .as_deref()
+                .unwrap_or("recipient_unavailable"),
+            None,
+        );
+    }
+    let mut params = json!({
+        "host_key": recipient.host_key, "team_name": recipient.team_name,
+        "agent_id": recipient.agent_id, "text": text,
+    });
+    if daemon {
+        params["local_backend"] = json!("daemon");
+    }
+    mesh_send_result(rpc_call_timeout(&app, "team.mesh.send", params, 95))
+}
+
+#[cfg(test)]
+mod mesh_send_tests {
+    use super::*;
+
+    #[test]
+    fn mesh_targets_support_qualified_names_and_lookup_ids() {
+        let qualified = mesh_selector("direct:/tmp/peer.sock/reviewer", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(qualified.host, Some("direct:/tmp/peer.sock"));
+        assert_eq!(qualified.agent, "reviewer");
+        for id in ["reviewer@team", "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB"] {
+            assert_eq!(mesh_selector(id, None).unwrap().unwrap().agent, id);
+        }
+        assert!(mesh_selector("reviewer", None).unwrap().is_none());
+        assert_eq!(
+            mesh_selector("reviewer", Some(MeshLookup::Name))
+                .unwrap()
+                .unwrap()
+                .agent,
+            "reviewer"
+        );
+        assert!(mesh_selector("peer/", None).is_err());
+        let args =
+            Cli::try_parse_from(["tm-agent", "send", "--mesh", "reviewer", "hello"]).unwrap();
+        assert!(matches!(args.command, Commands::Send { mesh: true, .. }));
+        assert!(Cli::try_parse_from([
+            "tm-agent", "send", "--mesh", "--task", "t", "reviewer", "hello"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn duplicate_names_return_candidates_and_exact_host_or_id_selects_one() {
+        let row = |host: &str, id: &str| MeshRecipient {
+            host: host.into(),
+            host_key: Some(format!("key:{host}")),
+            agent_id: id.into(),
+            agent_name: "reviewer".into(),
+            team_name: "team".into(),
+            can_receive: false,
+            unavailable_reason: Some("query_owning_host".into()),
+        };
+        let catalogs = [(false, vec![row("peer-a", "first"), row("peer-b", "second")])];
+        let ambiguous = mesh_selector("reviewer", Some(MeshLookup::Name))
+            .unwrap()
+            .unwrap();
+        let failure = resolve_mesh_recipient(&ambiguous, &catalogs).err().unwrap();
+        assert_eq!(failure["state"], "failed");
+        assert_eq!(failure["reason"], "recipient_ambiguous");
+        assert_eq!(failure["candidates"][1]["host_key"], "key:peer-b");
+        for (target, lookup) in [
+            ("peer-b/reviewer", None),
+            ("key:peer-b/reviewer", None),
+            ("second", Some(MeshLookup::Id)),
+        ] {
+            let selector = mesh_selector(target, lookup).unwrap().unwrap();
+            assert_eq!(
+                resolve_mesh_recipient(&selector, &catalogs)
+                    .unwrap()
+                    .1
+                    .agent_id,
+                "second"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_id_never_falls_back_to_an_agent_name() {
+        for (target, stale, mode) in [
+            (
+                "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB",
+                "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB",
+                None,
+            ),
+            (
+                "removed-opaque-id",
+                "removed-opaque-id",
+                Some(MeshLookup::Id),
+            ),
+            (
+                "local/removed-opaque-id",
+                "removed-opaque-id",
+                Some(MeshLookup::Id),
+            ),
+        ] {
+            let catalogs = [(
+                false,
+                vec![MeshRecipient {
+                    host: "local".into(),
+                    host_key: None,
+                    agent_id: "new-id".into(),
+                    agent_name: stale.into(),
+                    team_name: "team".into(),
+                    can_receive: true,
+                    unavailable_reason: None,
+                }],
+            )];
+            let selector = mesh_selector(target, mode).unwrap().unwrap();
+            let error = resolve_mesh_recipient(&selector, &catalogs).err().unwrap();
+            assert_eq!(error["reason"], "recipient_not_found");
+        }
+    }
+
+    #[test]
+    fn output_preserves_receipt_level_request_id_and_failure_reason() {
+        for state in ["submitted", "delivered"] {
+            let response = mesh_send_result(Ok(json!({
+                "ok": true, "result": {"state": state, "delivered": false, "request_id": "r"},
+            })));
+            assert_eq!(response["state"], state);
+            assert_eq!(response["delivered"], state == "delivered");
+            assert_eq!(response["request_id"], "r");
+            assert!(!rpc_response_failed(&response));
+        }
+        for reason in ["mesh_send_unsupported", "recipient_not_found"] {
+            let response = mesh_send_result(Ok(json!({
+                "ok": false, "error": {"message": reason, "data": {"request_id": "r"}},
+            })));
+            assert_eq!(response["state"], "failed");
+            assert_eq!(response["reason"], reason);
+            assert_eq!(response["request_id"], "r");
+            assert!(rpc_response_failed(&response));
+        }
+        assert_eq!(
+            mesh_send_result(Ok(json!({"ok": true, "result": {"delivered": true}})))["state"],
+            "failed"
+        );
+    }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────
 
 fn main() {
@@ -4444,6 +4792,47 @@ fn main() {
                 .and_then(|sock| rpc_call(&sock, "team.recipients", params)),
         );
         return;
+    }
+
+    if let Commands::Send {
+        agent,
+        text,
+        mesh,
+        mesh_name,
+        expect_reply,
+        task,
+        panel,
+        agent_instance_id,
+        ..
+    } = &cli.command
+    {
+        let lookup = if *mesh {
+            Some(MeshLookup::Id)
+        } else if *mesh_name {
+            Some(MeshLookup::Name)
+        } else {
+            None
+        };
+        match mesh_selector(agent, lookup) {
+            Ok(Some(selector)) => {
+                let response = if *expect_reply
+                    || task.is_some()
+                    || panel.is_some()
+                    || agent_instance_id.is_some()
+                {
+                    mesh_failed("mesh targets cannot use --expect-reply, --task, --panel, or --agent-instance-id", None)
+                } else {
+                    send_mesh_message(&selector, &resolve_team_name(cli.team.as_deref()), text)
+                };
+                print_result(Ok(response));
+                return;
+            }
+            Err(reason) => {
+                print_result(Ok(mesh_failed(reason, None)));
+                return;
+            }
+            Ok(None) => {}
+        }
     }
 
     let sock = match detect_socket() {
@@ -5614,6 +6003,8 @@ fn main() {
             task,
             panel,
             agent_instance_id,
+            mesh: _,
+            mesh_name: _,
         } => {
             if expect_reply && reply_timeout == 0 {
                 print_result(Err("--reply-timeout must be at least 1 second".to_string()));
