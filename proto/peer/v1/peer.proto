@@ -179,15 +179,19 @@ message AuthChallenge {
   bytes nonce = 1;
   // Method identifiers the host will accept, in order of preference.
   repeated string supported_methods = 2;
+  // Ed25519 recipient public key for mesh-host-ed25519-v1.
+  bytes mesh_host_public_key = 3;
 }
 
 message Auth {
   // Must be one of AuthChallenge.supported_methods.
-  // MVP methods: "ssh-passthrough" (no signature), "token-ed25519".
+  // Methods: "ssh-passthrough" or "mesh-host-ed25519-v1".
   string method = 1;
-  // Identifier for the key used (empty for ssh-passthrough).
+  // Sender Ed25519 public key for mesh-host-ed25519-v1.
   bytes token_id = 2;
-  // Method-specific payload (ed25519(nonce) for token-ed25519).
+  // Ed25519 signature over ASCII "term-mesh/mesh-host-proof/v1", a zero
+  // byte, and the sender key, recipient key, and connection nonce in order
+  // (32 bytes each).
   bytes signature = 3;
 }
 

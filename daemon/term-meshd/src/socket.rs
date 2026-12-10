@@ -2885,6 +2885,17 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
     let result = match req.method.as_str() {
         // --- General ---
         "ping" => Ok(serde_json::json!({"status": "pong"})),
+        "mesh.host_proof.public_key" | "mesh.host_proof.sign" | "mesh.host_proof.verify" => {
+            let method = req.method.clone();
+            let params = req.params.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::peer::mesh_host_proof::local_rpc(&method, &params)
+                    .map_err(|_| "mesh host proof unavailable or invalid".to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("mesh host proof unavailable".to_string()))
+        }
+
 
         "mobile.surface_transcript" => {
             #[derive(Deserialize)]
@@ -4205,7 +4216,7 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
         }
         "team.recipients" => {
             let host = crate::peer::layout::PeerHost::active_host();
-            crate::peer::connection::mesh_recipients(&ctx.headless, host.as_deref(), &req.params).await
+            crate::peer::connection::mesh_recipients(&ctx.headless, host.as_deref(), &req.params, None).await
         }
         "headless.list" => {
             #[derive(Deserialize)]

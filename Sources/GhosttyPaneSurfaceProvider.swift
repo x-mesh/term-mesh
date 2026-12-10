@@ -2215,9 +2215,25 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     /// app's own team dispatcher — the same one the local control socket
     /// uses — so a peer can never reach a method the local caller cannot,
     /// and the two can never drift apart.
+    func meshHostPublicKey() async -> Data? {
+        await MeshHostProofDaemon.publicKey()
+    }
+
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? {
+        await MeshHostProofDaemon.verify(proof, recipient: recipient, nonce: nonce)
+    }
+
     func callTeamMethod(
         _ method: String,
         paramsJSON: String
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        await callTeamMethod(method, paramsJSON: paramsJSON, hostPrincipal: nil)
+    }
+
+    func callTeamMethod(
+        _ method: String, paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal?
     ) async -> Result<String, PeerTeamCallFailure>? {
         var params: [String: Any] = [:]
         if !paramsJSON.isEmpty {
@@ -2240,10 +2256,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             // bridge cannot do. The async dispatcher runs the same
             // `asyncTeamSend` the local socket uses: it delivers or fails,
             // and never falls back to typing into the pane.
-            await TerminalController.shared.peerTeamCommandAsync(method: method, params: params)
+            await TerminalController.shared.peerTeamCommandAsync(
+                method: method, params: params, hostPrincipal: hostPrincipal
+            )
         } else {
             await MainActor.run {
-                TerminalController.shared.peerTeamCommand(method: method, params: params)
+                TerminalController.shared.peerTeamCommand(method: method, params: params, hostPrincipal: hostPrincipal)
             }
         }
 

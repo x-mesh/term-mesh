@@ -41,6 +41,8 @@ use super::surface::{
 use crate::headless::cli_builder::executable_bin_dir;
 use crate::monitor::SystemSnapshot;
 
+use super::mesh_host_proof::{self, Challenge, HostPrincipal};
+
 pub const PROTOCOL_VERSION: &str = "1.0.0";
 pub const HOST_DISPLAY_NAME_ENV: &str = "TERMMESH_PEER_DISPLAY_NAME";
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
@@ -343,6 +345,8 @@ async fn reader_loop(
 ) -> anyhow::Result<()> {
     let manager = host.pty.clone();
     let mut state = HandshakeState::Init;
+    let mut mesh_challenge = None;
+    let mut host_principal: Option<HostPrincipal> = None;
     let mut attached: HashMap<Vec<u8>, AttachEntry> = HashMap::new();
     // This connection's key in each surface's winsize-arbitration map (one
     // attach per surface per connection, so connection identity is enough).
@@ -502,12 +506,24 @@ async fn reader_loop(
                     ),
                 )
                 .await?;
+                if peer_capabilities.has(mesh_host_proof::CAPABILITY) {
+                    mesh_challenge = Challenge::issue().await;
+                }
+                let mut supported_methods = vec!["ssh-passthrough".into()];
+                if mesh_challenge.is_some() {
+                    supported_methods.insert(0, mesh_host_proof::METHOD.into());
+                }
                 let challenge = Envelope {
                     seq: next_seq(&seq_counter),
                     correlation_id: 0,
                     payload: Some(Payload::AuthChallenge(AuthChallenge {
-                        nonce: random_peer_bytes(32),
-                        supported_methods: vec!["ssh-passthrough".into()],
+                        nonce: mesh_challenge
+                            .as_ref()
+                            .map_or_else(|| random_peer_bytes(32), |c| c.nonce.to_vec()),
+                        mesh_host_public_key: mesh_challenge
+                            .as_ref()
+                            .map_or_else(Vec::new, |c| c.recipient.to_vec()),
+                        supported_methods,
                     })),
                 };
                 send(&outgoing_tx, challenge).await?;
@@ -520,13 +536,23 @@ async fn reader_loop(
             }
 
             (HandshakeState::AuthSent, Payload::Auth(auth)) => {
-                if auth.method != "ssh-passthrough" {
+                let challenge = mesh_challenge.take();
+                let accepted = match auth.method.as_str() {
+                    "ssh-passthrough" => true,
+                    mesh_host_proof::METHOD => {
+                        host_principal =
+                            challenge.and_then(|c| c.verify(&auth.token_id, &auth.signature).ok());
+                        host_principal.is_some()
+                    }
+                    _ => false,
+                };
+                if !accepted {
                     let err = Envelope {
                         seq: next_seq(&seq_counter),
                         correlation_id: env.seq,
                         payload: Some(Payload::AuthResult(AuthResult {
                             accepted: false,
-                            reason: format!("unsupported auth method: {}", auth.method),
+                            reason: "unsupported auth method or invalid mesh host proof".into(),
                             session_id: vec![],
                         })),
                     };
@@ -566,7 +592,8 @@ async fn reader_loop(
                 tracing::info!(
                     connection_id,
                     peer_id = %hex::encode(&peer_id),
-                    "peer authenticated (ssh-passthrough)"
+                    auth_method = %auth.method,
+                    "peer authenticated"
                 );
             }
 
@@ -1017,7 +1044,8 @@ async fn reader_loop(
                         serde_json::from_str(&request.params_json),
                     ) {
                         (Some(manager), Ok(params)) => {
-                            mesh_recipients(&manager, Some(&host), &params).await
+                            mesh_recipients(&manager, Some(&host), &params, host_principal.as_ref())
+                                .await
                         }
                         (None, _) => Err("host has no team subsystem".to_string()),
                         (_, Err(error)) => Err(format!("invalid params: {error}")),
@@ -1043,6 +1071,7 @@ async fn reader_loop(
                             host.agent_store().as_ref(),
                             &request.method,
                             &request.params_json,
+                            host_principal.as_ref(),
                         )
                         .await,
                     )
@@ -2739,6 +2768,7 @@ pub(crate) async fn mesh_recipients(
     manager: &tokio::sync::Mutex<crate::headless::HeadlessManager>,
     host: Option<&PeerHost>,
     params: &serde_json::Value,
+    _host_principal: Option<&HostPrincipal>,
 ) -> Result<serde_json::Value, String> {
     let selector = |key| {
         params
@@ -2839,6 +2869,7 @@ async fn run_headless_team_call(
     agents: Option<&Arc<crate::agent::AgentSessionManager>>,
     method: &str,
     params_json: &str,
+    _host_principal: Option<&HostPrincipal>,
 ) -> TeamCallResponse {
     fn ok(result: serde_json::Value) -> TeamCallResponse {
         TeamCallResponse {
@@ -5630,6 +5661,7 @@ mod team_task_diff_tests {
             &manager(),
             Some(&host),
             &serde_json::json!({"project_id": "mesh-project"}),
+            None,
         )
         .await
         .unwrap();
@@ -5688,6 +5720,7 @@ mod team_task_diff_tests {
                 "delivery_mode": "mesh", "team_name": "mesh", "agent_id": agent.id, "text": text,
             })
             .to_string(),
+            None,
         )
         .await;
         assert!(response.ok, "{}", response.error_message);
@@ -5733,7 +5766,8 @@ mod team_task_diff_tests {
             ),
         ] {
             let response =
-                run_headless_team_call(&manager, None, "team.send", &params.to_string()).await;
+                run_headless_team_call(&manager, None, "team.send", &params.to_string(), None)
+                    .await;
             assert!(!response.ok);
             assert_eq!(response.error_code, code);
             assert_eq!(response.error_message, reason);
@@ -5751,6 +5785,7 @@ mod team_task_diff_tests {
             Some(&board),
             "team.task.diff",
             r#"{"team_name":"ws","worktree_path":"/etc"}"#,
+            None,
         )
         .await;
         assert!(!response.ok);
@@ -5764,9 +5799,14 @@ mod team_task_diff_tests {
 
     #[tokio::test]
     async fn a_host_with_no_task_board_says_so_rather_than_guessing_a_directory() {
-        let response =
-            run_headless_team_call(&manager(), None, "team.task.diff", r#"{"task_id":"tsk_1"}"#)
-                .await;
+        let response = run_headless_team_call(
+            &manager(),
+            None,
+            "team.task.diff",
+            r#"{"task_id":"tsk_1"}"#,
+            None,
+        )
+        .await;
         assert!(!response.ok);
         assert_eq!(response.error_code, "unsupported_on_host");
     }
@@ -5779,6 +5819,7 @@ mod team_task_diff_tests {
             Some(&board),
             "team.task.diff",
             r#"{"task_id":"tsk_nobody"}"#,
+            None,
         )
         .await;
         assert!(!response.ok, "result was {}", response.result_json);
@@ -5809,6 +5850,7 @@ mod team_task_diff_tests {
             Some(&board),
             "team.task.diff",
             &format!(r#"{{"task_id":"{}"}}"#, task.id),
+            None,
         )
         .await;
 

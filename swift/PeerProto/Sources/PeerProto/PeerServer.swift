@@ -378,6 +378,13 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
     /// implementations routed through the same handler the local socket uses.
     /// Returning nil means the host has no team subsystem at all.
     func callTeamMethod(_ method: String, paramsJSON: String) async -> Result<String, PeerTeamCallFailure>?
+    func meshHostPublicKey() async -> Data?
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal?
+    func callTeamMethod(
+        _ method: String, paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal?
+    ) async -> Result<String, PeerTeamCallFailure>?
 
     func readSurfaceTranscript(
         surfaceID: Data,
@@ -535,6 +542,15 @@ public extension PeerSurfaceProvider {
     func deleteWorkspace(id workspaceID: Data) async -> Bool { false }
     func handleWorkspaceControl(_ control: Termmesh_Peer_V1_WorkspaceControl) async {}
     func listTeams() async -> [Termmesh_Peer_V1_Team] { [] }
+    func meshHostPublicKey() async -> Data? { nil }
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? { nil }
+    func callTeamMethod(
+        _ method: String, paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal?
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        await callTeamMethod(method, paramsJSON: paramsJSON)
+    }
     func callTeamMethod(
         _ method: String,
         paramsJSON: String
@@ -2498,6 +2514,8 @@ actor PeerServerSession {
     private let portControlRegistry: PeerPortControlRegistry
     private let onEnded: (@Sendable (PeerServerSession) async -> Void)?
     private var state: State = .initial
+    private var meshHostChallenge: (recipient: Data, nonce: Data)?
+    private var meshHostPrincipal: PeerMeshHostPrincipal?
     private var seq: UInt64 = 0
     private var pendingInbound = Data()
     private var attachments: [Data: PeerSurfaceAttachment] = [:]
@@ -2976,25 +2994,42 @@ actor PeerServerSession {
                 h.hostInstanceID = peerHostInstanceID
                 env.hello = h
             }
-            try await sendEnvelope { env in
-                var c = Termmesh_Peer_V1_AuthChallenge()
-                c.nonce = randomPeerBytes(count: 32)
-                c.supportedMethods = ["ssh-passthrough"]
-                env.authChallenge = c
+            var challenge = Termmesh_Peer_V1_AuthChallenge()
+            challenge.nonce = randomPeerBytes(count: 32)
+            challenge.supportedMethods = ["ssh-passthrough"]
+            if hasClientCapability(PeerMeshHostProof.capability),
+               let recipient = await provider.meshHostPublicKey(), recipient.count == 32 {
+                var generator = SystemRandomNumberGenerator()
+                challenge.nonce = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
+                challenge.meshHostPublicKey = recipient
+                challenge.supportedMethods.insert(PeerMeshHostProof.method, at: 0)
+                meshHostChallenge = (recipient, challenge.nonce)
             }
+            let payload = challenge
+            try await sendEnvelope { $0.authChallenge = payload }
             state = .authSent
 
         case (.initial, _):
             try await sendError(code: 103, message: "expected Hello first")
 
         case (.authSent, .auth(let auth)):
-            if auth.method != "ssh-passthrough" {
+            let challenge = meshHostChallenge
+            meshHostChallenge = nil
+            if auth.method == PeerMeshHostProof.method,
+               let challenge,
+               let proof = PeerMeshHostProof(sender: auth.tokenID, signature: auth.signature) {
+                meshHostPrincipal = await provider.verifyMeshHostProof(
+                    proof, recipient: challenge.recipient, nonce: challenge.nonce
+                )
+            }
+            if auth.method != "ssh-passthrough", meshHostPrincipal == nil {
                 try await sendEnvelopeWithCorrelation(env.seq) { inner in
                     var r = Termmesh_Peer_V1_AuthResult()
                     r.accepted = false
-                    r.reason = "unsupported auth method: \(auth.method)"
+                    r.reason = "unsupported auth method or invalid mesh host proof"
                     inner.authResult = r
                 }
+                await close()
                 return
             }
             try await sendEnvelopeWithCorrelation(env.seq) { inner in
@@ -3105,7 +3140,8 @@ actor PeerServerSession {
             }
             let outcome = await provider.callTeamMethod(
                 request.method,
-                paramsJSON: request.paramsJson
+                paramsJSON: request.paramsJson,
+                hostPrincipal: meshHostPrincipal
             )
             try await sendEnvelopeWithCorrelation(env.seq) { inner in
                 var response = Termmesh_Peer_V1_TeamCallResponse()

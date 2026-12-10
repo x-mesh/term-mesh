@@ -1227,6 +1227,9 @@ public nonisolated struct Termmesh_Peer_V1_AuthChallenge: Sendable {
   /// Method identifiers the host will accept, in order of preference.
   public var supportedMethods: [String] = []
 
+  /// Ed25519 recipient public key for mesh-host-ed25519-v1.
+  public var meshHostPublicKey: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1238,13 +1241,15 @@ public nonisolated struct Termmesh_Peer_V1_Auth: Sendable {
   // methods supported on all messages.
 
   /// Must be one of AuthChallenge.supported_methods.
-  /// MVP methods: "ssh-passthrough" (no signature), "token-ed25519".
+  /// Methods: "ssh-passthrough" or "mesh-host-ed25519-v1".
   public var method: String = String()
 
-  /// Identifier for the key used (empty for ssh-passthrough).
+  /// Sender Ed25519 public key for mesh-host-ed25519-v1.
   public var tokenID: Data = Data()
 
-  /// Method-specific payload (ed25519(nonce) for token-ed25519).
+  /// Ed25519 signature over ASCII "term-mesh/mesh-host-proof/v1", a zero
+  /// byte, and the sender key, recipient key, and connection nonce in order
+  /// (32 bytes each).
   public var signature: Data = Data()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -4850,7 +4855,7 @@ nonisolated extension Termmesh_Peer_V1_Hello: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Termmesh_Peer_V1_AuthChallenge: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AuthChallenge"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}nonce\0\u{3}supported_methods\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}nonce\0\u{3}supported_methods\0\u{3}mesh_host_public_key\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4860,6 +4865,7 @@ nonisolated extension Termmesh_Peer_V1_AuthChallenge: SwiftProtobuf.Message, Swi
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularBytesField(value: &self.nonce) }()
       case 2: try { try decoder.decodeRepeatedStringField(value: &self.supportedMethods) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.meshHostPublicKey) }()
       default: break
       }
     }
@@ -4872,12 +4878,16 @@ nonisolated extension Termmesh_Peer_V1_AuthChallenge: SwiftProtobuf.Message, Swi
     if !self.supportedMethods.isEmpty {
       try visitor.visitRepeatedStringField(value: self.supportedMethods, fieldNumber: 2)
     }
+    if !self.meshHostPublicKey.isEmpty {
+      try visitor.visitSingularBytesField(value: self.meshHostPublicKey, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Termmesh_Peer_V1_AuthChallenge, rhs: Termmesh_Peer_V1_AuthChallenge) -> Bool {
     if lhs.nonce != rhs.nonce {return false}
     if lhs.supportedMethods != rhs.supportedMethods {return false}
+    if lhs.meshHostPublicKey != rhs.meshHostPublicKey {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

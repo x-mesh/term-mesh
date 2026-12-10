@@ -157,6 +157,7 @@ public struct PeerSessionOptions: Sendable {
     /// the user explicitly rotates this installation's peer identity.
     public var projectOwnerAliases: [Data]
     public var appVersion: String
+    public var meshHostSigner: (@Sendable (Data, Data) async -> PeerMeshHostProof?)?
     public var authMethod: String
     public var clientProtocolVersion: String
     /// Feature flags advertised to the host in this session's Hello.
@@ -171,12 +172,14 @@ public struct PeerSessionOptions: Sendable {
         appVersion: String = "0.0.1",
         authMethod: String = "ssh-passthrough",
         clientProtocolVersion: String = "1.0.0",
-        capabilities: [String] = PeerCapability.supported
+        capabilities: [String] = PeerCapability.supported,
+        meshHostSigner: (@Sendable (Data, Data) async -> PeerMeshHostProof?)? = nil
     ) {
         self.displayName = displayName
         self.peerID = peerID
         self.projectOwnerAliases = projectOwnerAliases
         self.appVersion = appVersion
+        self.meshHostSigner = meshHostSigner
         self.authMethod = authMethod
         self.clientProtocolVersion = clientProtocolVersion
         self.capabilities = capabilities
@@ -550,8 +553,16 @@ public actor PeerSession {
                 client: options.clientProtocolVersion
             )
         }
-        _ = try await expectAuthChallenge()
-        try await sendAuth(method: options.authMethod)
+        let challenge = try await expectAuthChallenge()
+        var proof: PeerMeshHostProof?
+        if let signer = options.meshHostSigner,
+           challenge.supportedMethods.contains(PeerMeshHostProof.method) {
+            guard challenge.meshHostPublicKey.count == 32, challenge.nonce.count == 32 else {
+                throw PeerSessionError.unexpectedMessage("invalid mesh host challenge")
+            }
+            proof = await signer(challenge.meshHostPublicKey, challenge.nonce)
+        }
+        try await sendAuth(method: proof == nil ? options.authMethod : PeerMeshHostProof.method, proof: proof)
         let result = try await expectAuthResult()
         let hostCapabilities = PeerCapabilities(host.capabilities)
         negotiatedHostCapabilities = hostCapabilities
@@ -2134,14 +2145,21 @@ public actor PeerSession {
             hello.displayName = options.displayName
             hello.appVersion = options.appVersion
             hello.capabilities = options.capabilities
+            if options.meshHostSigner != nil {
+                hello.capabilities.append(PeerMeshHostProof.capability)
+            }
             env.hello = hello
         }
     }
 
-    private func sendAuth(method: String) async throws {
+    private func sendAuth(method: String, proof: PeerMeshHostProof?) async throws {
         try await sendEnvelope { env in
             var auth = Termmesh_Peer_V1_Auth()
             auth.method = method
+            if let proof {
+                auth.tokenID = proof.sender
+                auth.signature = proof.signature
+            }
             env.auth = auth
         }
     }
