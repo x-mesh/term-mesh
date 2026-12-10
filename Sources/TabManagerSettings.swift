@@ -81,6 +81,8 @@ struct SavedWorkspaceState: Codable {
     let id: UUID?
     let title: String
     let customTitle: String?
+    /// Optional for sessions written before agents could name a workspace.
+    let agentTitle: String?
     let directory: String
     let isPinned: Bool
     let customColor: String?
@@ -110,6 +112,7 @@ struct SavedWorkspaceState: Codable {
         id = try? container.decodeIfPresent(UUID.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
         customTitle = try container.decodeIfPresent(String.self, forKey: .customTitle)
+        agentTitle = try? container.decodeIfPresent(String.self, forKey: .agentTitle)
         directory = try container.decode(String.self, forKey: .directory)
         isPinned = try container.decode(Bool.self, forKey: .isPinned)
         customColor = try container.decodeIfPresent(String.self, forKey: .customColor)
@@ -130,6 +133,7 @@ struct SavedWorkspaceState: Codable {
         id: UUID?,
         title: String,
         customTitle: String?,
+        agentTitle: String? = nil,
         directory: String,
         isPinned: Bool,
         customColor: String?,
@@ -142,6 +146,7 @@ struct SavedWorkspaceState: Codable {
         self.id = id
         self.title = title
         self.customTitle = customTitle
+        self.agentTitle = agentTitle
         self.directory = directory
         self.isPinned = isPinned
         self.customColor = customColor

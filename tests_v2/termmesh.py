@@ -573,7 +573,12 @@ class termmesh:
         wsid = self._resolve_workspace_id(workspace)
         self._call("workspace.select", {"workspace_id": wsid})
 
-    def rename_workspace(self, title: str, workspace: Union[str, int, None] = None) -> None:
+    def rename_workspace(
+        self,
+        title: str,
+        workspace: Union[str, int, None] = None,
+        source: Optional[str] = None,
+    ) -> dict:
         renamed = str(title).strip()
         if not renamed:
             raise termmeshError("rename_workspace requires a non-empty title")
@@ -581,7 +586,16 @@ class termmesh:
         params: Dict[str, Any] = {"title": renamed}
         if wsid:
             params["workspace_id"] = wsid
-        self._call("workspace.rename", params)
+        if source:
+            params["source"] = source
+        return self._call("workspace.rename", params) or {}
+
+    def clear_agent_workspace_name(self, workspace: Union[str, int, None] = None) -> dict:
+        wsid = self._resolve_workspace_id(workspace)
+        params: Dict[str, Any] = {"source": "agent", "clear": True}
+        if wsid:
+            params["workspace_id"] = wsid
+        return self._call("workspace.rename", params) or {}
 
     def current_workspace(self) -> str:
         wsid = self._resolve_workspace_id(None)

@@ -18,6 +18,8 @@ extension TerminalController {
                     "ref": v2Ref(kind: .workspace, uuid: ws.id),
                     "index": index,
                     "title": ws.title,
+                    "custom_title": v2OrNull(ws.customTitle),
+                    "agent_title": v2OrNull(ws.agentTitle),
                     "selected": ws.id == tabManager.selectedTabId,
                     "pinned": ws.isPinned
                 ]
@@ -420,16 +422,37 @@ extension TerminalController {
         guard let workspaceId = v2UUID(params, "workspace_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid workspace_id", data: nil)
         }
-        guard let titleRaw = v2String(params, "title"),
-              !titleRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .err(code: "invalid_params", message: "Missing or invalid title", data: nil)
+        let source = v2String(params, "source") ?? "user"
+        guard source == "user" || source == "agent" else {
+            return .err(code: "invalid_params", message: "source must be \"user\" or \"agent\"", data: nil)
+        }
+        let clear = (params["clear"] as? Bool) == true
+        if clear, source != "agent" {
+            return .err(code: "invalid_params", message: "clear is only valid with source \"agent\"", data: nil)
+        }
+        let title = (v2String(params, "title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if clear != title.isEmpty {
+            return .err(
+                code: "invalid_params",
+                message: clear ? "clear takes no title" : "Missing or invalid title",
+                data: nil
+            )
         }
 
-        let title = titleRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         var renamed = false
+        var effectiveTitle = title
+        var customTitle: String?
+        var agentTitle: String?
         v2MainSync {
-            guard tabManager.tabs.contains(where: { $0.id == workspaceId }) else { return }
-            tabManager.setCustomTitle(tabId: workspaceId, title: title)
+            guard let workspace = tabManager.tabs.first(where: { $0.id == workspaceId }) else { return }
+            if source == "agent" {
+                tabManager.setAgentTitle(tabId: workspaceId, title: clear ? nil : title)
+            } else {
+                tabManager.setCustomTitle(tabId: workspaceId, title: title)
+            }
+            effectiveTitle = workspace.title
+            customTitle = workspace.customTitle
+            agentTitle = workspace.agentTitle
             renamed = true
         }
 
@@ -446,7 +469,10 @@ extension TerminalController {
             "workspace_ref": v2Ref(kind: .workspace, uuid: workspaceId),
             "window_id": v2OrNull(windowId?.uuidString),
             "window_ref": v2Ref(kind: .window, uuid: windowId),
-            "title": title
+            "title": effectiveTitle,
+            "source": source,
+            "custom_title": v2OrNull(customTitle),
+            "agent_title": v2OrNull(agentTitle)
         ])
     }
     func v2WorkspaceNext(params: [String: Any]) -> V2CallResult {

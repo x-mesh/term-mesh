@@ -722,7 +722,7 @@ struct TabItemView: View, Equatable {
                 visibleIndex: visibleIndex,
                 visibleWorkspaceCount: visibleTabIds.count,
                 isPinned: tab.isPinned,
-                hasCustomTitle: tab.hasCustomTitle,
+                hasCustomTitle: tab.hasAssignedName,
                 customColor: tab.customColor,
                 hasTag: tab.tag != nil,
                 onAction: handleContextMenuAction
