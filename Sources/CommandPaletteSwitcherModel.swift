@@ -529,7 +529,15 @@ enum CommandPaletteSwitcherModel {
             if let rows = remoteRecipients[entry.hostKey]?[entry.teamName] {
                 guard answered.insert(teamKey).inserted else { continue }
                 for recipient in rows {
-                    place(recipient.key, agent(recipient), panel: panel(recipient.key), host: host(recipient.hostKey))
+                    // Keyed by the team that was asked about: a host found by
+                    // its Project id may name the team differently in its rows.
+                    let key = CommandPaletteAgentKey(hostKey: entry.hostKey, teamName: entry.teamName, agentID: recipient.agentID)
+                    let reached = agent(recipient)
+                    let named = CommandPaletteSwitcherAgent(
+                        name: reached.name, provider: reached.provider, teamName: entry.teamName,
+                        isLeader: reached.isLeader, reach: reached.reach
+                    )
+                    place(key, named, panel: panel(key), host: host(entry.hostKey))
                 }
             } else {
                 place(

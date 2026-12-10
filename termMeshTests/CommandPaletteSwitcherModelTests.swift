@@ -669,6 +669,28 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(placement.paneless.map(\.host), [studio, studio])
     }
 
+    func testAHostAnsweringUnderItsOwnTeamNameJoinsTheTeamThatWasAsked() {
+        let surface = Data(repeating: 3, count: 16)
+        let relayPanel = UUID()
+        let roster = [
+            CommandPaletteRosterAgent(hostKey: "studio", teamName: "Project A", agentID: "m1", name: "executor", provider: "codex", isLeader: false, surfaceID: surface),
+        ]
+        // Asked by Project id, the daemon names the team by that id.
+        let answer = [
+            CommandPaletteAgentRecipient(teamName: "proj-a", agentID: "m1", name: "executor", provider: "codex", isLeader: false, unavailableReason: "no_managed_input_transport", hostKey: "studio"),
+        ]
+        let placement = CommandPaletteSwitcherModel.placeAgents(
+            local: CommandPaletteLocalAgents(),
+            roster: roster,
+            remoteRecipients: ["studio": ["Project A": answer]],
+            surfacePanels: [CommandPaletteSurfaceKey(hostKey: "studio", surfaceID: surface): relayPanel],
+            hosts: ["studio": studio]
+        )
+
+        XCTAssertEqual(placement.byPanel[relayPanel], CommandPaletteSwitcherAgent(name: "executor", provider: "codex", teamName: "Project A", isLeader: false, reach: .cannotReceive))
+        XCTAssertTrue(placement.paneless.isEmpty)
+    }
+
     func testATeamItsHostHasNotAnsweredForShowsItsRoster() {
         let roster = [
             CommandPaletteRosterAgent(hostKey: "studio", teamName: "t", agentID: "m1", name: "executor", provider: "codex", isLeader: false, surfaceID: nil),

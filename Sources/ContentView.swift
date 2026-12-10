@@ -3893,22 +3893,35 @@ struct ContentView: View {
     ) {
         var roster: [CommandPaletteRosterAgent] = []
         var hosts: [String: CommandPaletteSwitcherHost] = [:]
+        // A Mac that serves peers from its app runs team surfaces on its
+        // session owner, so a team pane's lease names that endpoint and not
+        // the host's serving socket.
+        var paletteKeys: [PeerPaneHostKey: String] = [:]
         for host in RemoteHostStore.shared.sortedHosts where host.isConnected {
             let spec = host.paneHostSpec
             // A loopback host's teams are this Mac's own, already listed locally.
             guard !spec.targetsLocalPeerServer else { continue }
             let switcherHost = Self.commandPaletteSwitcherHost(for: spec.hostKey)
             hosts[switcherHost.key] = switcherHost
+            paletteKeys[spec.hostKey] = switcherHost.key
+            if let teamKey = host.teamHostSpec?.hostKey, paletteKeys[teamKey] == nil {
+                paletteKeys[teamKey] = switcherHost.key
+            }
             roster += Self.commandPaletteRosterAgents(host.teams, hostKey: switcherHost.key)
         }
         var surfacePanels: [CommandPaletteSurfaceKey: UUID] = [:]
+        var livePanels = Set<UUID>()
         for context in commandPaletteSwitcherWindowContexts() {
             for workspace in context.tabManager.tabs {
                 let mirrorKey = workspace.peerMirror?.lease.key
                 for (panelId, panel) in workspace.panels {
-                    guard let hostKey = (panel as? TerminalPanel)?.remoteHostKey ?? mirrorKey,
+                    livePanels.insert(panelId)
+                    guard let hostKey = (panel as? TerminalPanel)?.remoteHostKey
+                            ?? workspace.remoteAgentPaneSessions[panelId]?.lease.key
+                            ?? mirrorKey,
                           let surfaceID = workspace.peerSurfaceID(forPanelID: panelId) else { continue }
-                    let key = CommandPaletteSurfaceKey(hostKey: Self.commandPaletteSwitcherHost(for: hostKey).key, surfaceID: surfaceID)
+                    let paletteKey = paletteKeys[hostKey] ?? Self.commandPaletteSwitcherHost(for: hostKey).key
+                    let key = CommandPaletteSurfaceKey(hostKey: paletteKey, surfaceID: surfaceID)
                     if surfacePanels[key] == nil { surfacePanels[key] = panelId }
                 }
             }
@@ -3918,8 +3931,12 @@ struct ContentView: View {
             surfacePanels[key] = panelId
         }
         let directory = CommandPaletteAgentDirectory.shared
+        // A closed pane's id stays in the team until the team notices; the
+        // agent is then listed without a pane instead of under no row at all.
+        var local = directory.local
+        local.panels = local.panels.filter { livePanels.contains($0.value) }
         return CommandPaletteSwitcherModel.placeAgents(
-            local: directory.local,
+            local: local,
             roster: roster,
             remoteRecipients: directory.remoteRecipients,
             surfacePanels: surfacePanels,
@@ -4010,9 +4027,10 @@ struct ContentView: View {
         guard let connection = try? await PeerRelaySession.connect(hostSockPath: lease.hostSockPath) else { return [:] }
         defer { Task { await connection.cancel() } }
         // An app host answers a peer's team call through a bridge that holds
-        // its main thread while the lookup waits for that same thread, so the
-        // host's window would freeze until the call times out. Only a daemon
-        // is asked; an app host's agents keep their roster rows.
+        // its main thread while the lookup waits for that same thread; read
+        // from the code, not measured, that would freeze the host's window
+        // until the call times out. Only a daemon is asked; an app host's
+        // agents keep their roster rows.
         guard !RemoteHostStore.looksLikeGUIPeerHost(connection.hostCapabilities) else { return [:] }
         var answered: [String: [CommandPaletteAgentRecipient]] = [:]
         teams: for team in snapshot.teams {
