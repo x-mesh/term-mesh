@@ -325,10 +325,11 @@ def main() -> int:
         shutil.copy2(old_image, new_image)
         subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "true"], check=True)
         with termmesh(SOCKET_PATH) as c:
-            c.new_workspace()
-            time.sleep(0.5)
-            ws = c.current_workspace()
+            ws = c.new_workspace()
             try:
+                time.sleep(0.5)
+                if c.current_workspace() != ws:
+                    fail(f"the new workspace {ws} is not the selected one")
                 run(c, ws, daemon_pid, fixture, new_image)
             finally:
                 try:
@@ -337,9 +338,41 @@ def main() -> int:
                     pass
     finally:
         defaults_restore(old_setting)
-        # The replaced daemon runs the copy in `scratch`; only the fixture goes.
-        (scratch / "styled.txt").unlink(missing_ok=True)
+        restore_image(daemon_pid, old_image, new_image, scratch)
     return 0
+
+
+def restore_image(daemon_pid: int, old_image: str, new_image: Path, scratch: Path) -> None:
+    """Put the daemon back on its own binary, then delete the copy.
+
+    A daemon still running the copy keeps `scratch`, and the path is printed,
+    so a failed restore leaves the E2E daemon working and the copy findable.
+    """
+    if image_path(daemon_pid) == str(new_image):
+        def serving():
+            try:
+                return dcall("daemon.status")
+            except termmeshError:
+                return None
+        # Right after an exec the image has changed but the socket refuses
+        # connections until the new image listens; a request then is lost.
+        try:
+            wait_for(serving, 30, "the replaced daemon to answer")
+        except termmeshError:
+            print(f"WARN: daemon does not answer; keeping {scratch}")
+            return
+        try:
+            dcall("daemon.replace", {"binary": old_image}, timeout=120)
+        except termmeshError as exc:
+            # A replacement closes the socket instead of answering.
+            if "daemon RPC error" in str(exc):
+                print(f"WARN: daemon refused to go back to {old_image}: {exc}")
+        try:
+            wait_for(lambda: image_path(daemon_pid) == old_image, 30, "the daemon's own image")
+        except termmeshError:
+            print(f"WARN: daemon still runs {image_path(daemon_pid)!r}; keeping {scratch}")
+            return
+    shutil.rmtree(scratch, ignore_errors=True)
 
 
 def run(c, ws: str, daemon_pid: int, fixture: Path, new_image: Path) -> None:
