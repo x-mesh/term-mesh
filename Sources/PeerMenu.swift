@@ -2423,6 +2423,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "host_key": String(describing: session.lease.key),
                     "title": session.surfaceTitle,
                     "surface_id": session.originSurface.surfaceID.base64EncodedString(),
+                    // Empty from a host that predates the field.
+                    "host_instance_id": session.relaySession.hostInstanceID
+                        .map { String(format: "%02x", $0) }.joined(),
                     "torn_down": session.isTorndown,
                     "relay_startup_state": session.relayStartupState.rawValue,
                     "relay_liveness": session.relayLiveness.rawValue,
