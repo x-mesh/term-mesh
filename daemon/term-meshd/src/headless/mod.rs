@@ -5124,6 +5124,52 @@ mod tests {
         let _ = mgr.destroy_team("parked-team").await;
     }
 
+    /// A replacement stops at the agent it cannot park: the agents before
+    /// it run again, and the agents after it are never stopped.
+    #[tokio::test]
+    async fn a_failed_park_leaves_the_agents_after_it_running() {
+        let root = scoped_root();
+        let cli = fake_cli(root.path());
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "three",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+                {"name": "b", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+                {"name": "c", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        mgr.create_team(params).await.expect("create_team");
+        let pid = |mgr: &HeadlessManager, name: &str| mgr.agents[&format!("{name}@three")].pid;
+        let (a_pid, b_pid, c_pid) = (pid(&mgr, "a"), pid(&mgr, "b"), pid(&mgr, "c"));
+        // pid 1 is refused as a signal target, so parking b fails after a.
+        mgr.agents.get_mut("b@three").unwrap().pid = 1;
+
+        let error = mgr
+            .park_for_replace()
+            .await
+            .expect_err("b cannot be parked");
+        assert!(error.contains("could not park b@three"), "{error}");
+        mgr.agents.get_mut("b@three").unwrap().pid = b_pid;
+
+        assert_eq!(mgr.running_agent_count(), 3);
+        assert_ne!(pid(&mgr, "a"), a_pid, "a was parked and resumed");
+        assert_eq!(pid(&mgr, "c"), c_pid, "c was never stopped");
+        for name in ["a", "b", "c"] {
+            let agent = &mgr.agents[&format!("{name}@three")];
+            assert!(!agent.parked, "{name}");
+            assert_eq!(agent.status, AgentStatus::Running, "{name}");
+        }
+        let uuid = mgr.teams["three"].team_uuid.clone();
+        assert!(
+            !test_read_agent_meta(&uuid, "c").unwrap().parked,
+            "c is not marked parked on disk"
+        );
+        let _ = mgr.destroy_team("three").await;
+    }
+
     #[test]
     fn only_a_result_event_ends_a_turn() {
         assert!(is_result_event(r#"{"type":"result","subtype":"success"}"#));
