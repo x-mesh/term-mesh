@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import CoreGraphics
 import Foundation
 
@@ -141,7 +142,9 @@ enum CommandPaletteSwitcherLayout {
 }
 
 /// One row of `team.recipients` (`TeamOrchestrator.meshRecipients`).
-struct CommandPaletteAgentRecipient: Equatable {
+struct CommandPaletteAgentRecipient: Equatable, Sendable {
+    /// Palette host key of the machine that answered for the agent's team.
+    let hostKey: String
     let teamName: String
     let agentID: String
     let name: String
@@ -150,7 +153,11 @@ struct CommandPaletteAgentRecipient: Equatable {
     /// nil when the row says the agent can receive.
     let unavailableReason: String?
 
-    init(teamName: String, agentID: String, name: String, provider: String, isLeader: Bool, unavailableReason: String?) {
+    init(
+        teamName: String, agentID: String, name: String, provider: String, isLeader: Bool, unavailableReason: String?,
+        hostKey: String = CommandPaletteSwitcherHost.localKey
+    ) {
+        self.hostKey = hostKey
         self.teamName = teamName
         self.agentID = agentID
         self.name = name
@@ -159,7 +166,7 @@ struct CommandPaletteAgentRecipient: Equatable {
         self.unavailableReason = unavailableReason
     }
 
-    init?(row: [String: Any]) {
+    init?(row: [String: Any], hostKey: String = CommandPaletteSwitcherHost.localKey) {
         guard let teamName = row["team_name"] as? String,
               let agentID = row["agent_id"] as? String,
               let name = row["agent_name"] as? String
@@ -171,18 +178,80 @@ struct CommandPaletteAgentRecipient: Equatable {
             name: name,
             provider: row["provider"] as? String ?? "unknown",
             isLeader: row["role"] as? String == "leader",
-            unavailableReason: canReceive ? nil : (row["unavailable_reason"] as? String ?? "unknown")
+            unavailableReason: canReceive ? nil : (row["unavailable_reason"] as? String ?? "unknown"),
+            hostKey: hostKey
         )
+    }
+
+    var key: CommandPaletteAgentKey {
+        CommandPaletteAgentKey(hostKey: hostKey, teamName: teamName, agentID: agentID)
     }
 }
 
+/// Team names repeat across machines, so an agent is named within the host
+/// that answered for its team.
 struct CommandPaletteAgentKey: Hashable {
+    let hostKey: String
     let teamName: String
     let agentID: String
+
+    init(hostKey: String = CommandPaletteSwitcherHost.localKey, teamName: String, agentID: String) {
+        self.hostKey = hostKey
+        self.teamName = teamName
+        self.agentID = CommandPaletteSwitcherModel.normalizedAgentID(agentID)
+    }
+}
+
+/// An agent a connected host's team roster lists. The roster carries the
+/// surface the agent runs in; `team.recipients` does not.
+struct CommandPaletteRosterAgent: Equatable, Sendable {
+    let hostKey: String
+    let teamName: String
+    let agentID: String
+    let name: String
+    let provider: String
+    let isLeader: Bool
+    let surfaceID: Data?
+
+    var key: CommandPaletteAgentKey {
+        CommandPaletteAgentKey(hostKey: hostKey, teamName: teamName, agentID: agentID)
+    }
+}
+
+/// An agent this Mac shows no pane for: a headless agent, or one whose host
+/// pane nothing here relays.
+struct CommandPalettePanelessAgent: Equatable {
+    let host: CommandPaletteSwitcherHost
+    let key: CommandPaletteAgentKey
+    let agent: CommandPaletteSwitcherAgent
+}
+
+/// Agents of this Mac's own teams, read from `TeamOrchestrator`.
+struct CommandPaletteLocalAgents: Equatable {
+    var recipients: [CommandPaletteAgentRecipient] = []
+    var panels: [CommandPaletteAgentKey: UUID] = [:]
+}
+
+/// A host surface as this Mac names it: the palette key of the host, and the
+/// host's 16-byte surface id.
+struct CommandPaletteSurfaceKey: Hashable {
+    let hostKey: String
+    let surfaceID: Data
+}
+
+/// What decides whether a host's recipients must be asked for again: the
+/// socket that reaches it and its teams with their members.
+struct CommandPaletteAgentHostSnapshot: Equatable {
+    let sockPath: String
+    let paletteHostKey: String
+    let teamNames: [String]
+    /// One entry per team, its name and member ids, so a member joining or
+    /// leaving asks again.
+    let signature: [String]
 }
 
 /// What the palette says about whether an agent takes a message.
-enum CommandPaletteAgentReach: Equatable {
+enum CommandPaletteAgentReach: Equatable, Sendable {
     case canReceive
     /// The agent runs on another host, and only that host can say.
     case decidedByHost
@@ -200,7 +269,7 @@ enum CommandPaletteAgentReach: Equatable {
     }
 }
 
-struct CommandPaletteSwitcherAgent: Equatable {
+struct CommandPaletteSwitcherAgent: Equatable, Sendable {
     let name: String
     let provider: String
     let teamName: String
@@ -218,6 +287,8 @@ struct CommandPaletteSwitcherPaneInput {
     let host: CommandPaletteSwitcherHost
     let isBrowser: Bool
     var agent: CommandPaletteSwitcherAgent? = nil
+    /// A row for an agent with no pane on this Mac: nothing to focus or preview.
+    var isPaneless = false
 }
 
 struct CommandPaletteSwitcherWorkspaceInput {
@@ -245,6 +316,7 @@ struct CommandPaletteSwitcherPane: Identifiable, Equatable {
     let isBrowser: Bool
     let isMatch: Bool
     var agent: CommandPaletteSwitcherAgent? = nil
+    var isPaneless = false
 }
 
 struct CommandPaletteSwitcherGroup: Identifiable, Equatable {
@@ -262,8 +334,11 @@ struct CommandPaletteSwitcherGroup: Identifiable, Equatable {
     let bestPaneId: UUID?
     var focusedPanelId: UUID? = nil
 
+    /// A group listing only agents that have no pane here.
+    var isAgentDirectory: Bool { !panes.isEmpty && panes.allSatisfy(\.isPaneless) }
+
     var previewPaneId: UUID? {
-        let terminals = panes.filter { !$0.isBrowser }
+        let terminals = panes.filter { !$0.isBrowser && !$0.isPaneless }
         if let focusedPanelId, terminals.contains(where: { $0.id == focusedPanelId }) {
             return focusedPanelId
         }
@@ -381,12 +456,41 @@ enum CommandPaletteSwitcherModel {
         recipients: [CommandPaletteAgentRecipient],
         panels: [CommandPaletteAgentKey: UUID]
     ) -> [UUID: CommandPaletteSwitcherAgent] {
-        var out: [UUID: CommandPaletteSwitcherAgent] = [:]
-        for recipient in recipients {
-            guard let panelId = panels[CommandPaletteAgentKey(teamName: recipient.teamName, agentID: recipient.agentID)],
-                  out[panelId] == nil
-            else { continue }
-            out[panelId] = CommandPaletteSwitcherAgent(
+        placeAgents(local: CommandPaletteLocalAgents(recipients: recipients, panels: panels)).byPanel
+    }
+
+    /// A leader's id is its panel UUID when an app answers and its surface id
+    /// in hex when a daemon does; both name the same 16 bytes.
+    static func normalizedAgentID(_ raw: String) -> String {
+        guard let uuid = UUID(uuidString: raw) else { return raw.lowercased() }
+        return withUnsafeBytes(of: uuid.uuid) { Data($0) }.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Puts each agent on the pane it runs in, or lists it as having none.
+    ///
+    /// A remote team's agents come from the recipients its host answered
+    /// with; a team the host has not answered for falls back to its roster,
+    /// whose agents only that host can say anything about.
+    static func placeAgents(
+        local: CommandPaletteLocalAgents,
+        roster: [CommandPaletteRosterAgent] = [],
+        remoteRecipients: [String: [String: [CommandPaletteAgentRecipient]]] = [:],
+        surfacePanels: [CommandPaletteSurfaceKey: UUID] = [:],
+        hosts: [String: CommandPaletteSwitcherHost] = [:]
+    ) -> (byPanel: [UUID: CommandPaletteSwitcherAgent], paneless: [CommandPalettePanelessAgent]) {
+        var byPanel: [UUID: CommandPaletteSwitcherAgent] = [:]
+        var paneless: [CommandPalettePanelessAgent] = []
+        var placed = Set<CommandPaletteAgentKey>()
+        func place(_ key: CommandPaletteAgentKey, _ agent: CommandPaletteSwitcherAgent, panel: UUID?, host: CommandPaletteSwitcherHost) {
+            guard placed.insert(key).inserted else { return }
+            if let panel {
+                if byPanel[panel] == nil { byPanel[panel] = agent }
+            } else {
+                paneless.append(CommandPalettePanelessAgent(host: host, key: key, agent: agent))
+            }
+        }
+        func agent(_ recipient: CommandPaletteAgentRecipient) -> CommandPaletteSwitcherAgent {
+            CommandPaletteSwitcherAgent(
                 name: recipient.name,
                 provider: recipient.provider,
                 teamName: recipient.teamName,
@@ -394,7 +498,97 @@ enum CommandPaletteSwitcherModel {
                 reach: agentReach(unavailableReason: recipient.unavailableReason)
             )
         }
-        return out
+
+        for recipient in local.recipients {
+            place(recipient.key, agent(recipient), panel: local.panels[recipient.key], host: .local)
+        }
+
+        var rosterByKey: [CommandPaletteAgentKey: CommandPaletteRosterAgent] = [:]
+        for entry in roster where rosterByKey[entry.key] == nil {
+            rosterByKey[entry.key] = entry
+        }
+        func panel(_ key: CommandPaletteAgentKey) -> UUID? {
+            rosterByKey[key]?.surfaceID.flatMap {
+                surfacePanels[CommandPaletteSurfaceKey(hostKey: key.hostKey, surfaceID: $0)]
+            }
+        }
+        func host(_ key: String) -> CommandPaletteSwitcherHost {
+            hosts[key] ?? CommandPaletteSwitcherHost(key: key, label: key)
+        }
+        var answered = Set<String>()
+        for entry in roster {
+            let teamKey = entry.hostKey + "\u{1}" + entry.teamName
+            if let rows = remoteRecipients[entry.hostKey]?[entry.teamName] {
+                guard answered.insert(teamKey).inserted else { continue }
+                for recipient in rows {
+                    place(recipient.key, agent(recipient), panel: panel(recipient.key), host: host(recipient.hostKey))
+                }
+            } else {
+                place(
+                    entry.key,
+                    CommandPaletteSwitcherAgent(
+                        name: entry.name,
+                        provider: entry.provider,
+                        teamName: entry.teamName,
+                        isLeader: entry.isLeader,
+                        reach: .decidedByHost
+                    ),
+                    panel: panel(entry.key),
+                    host: host(entry.hostKey)
+                )
+            }
+        }
+        return (byPanel, paneless)
+    }
+
+    static let agentCommandPrefix = "switcher.agent."
+
+    static func agentCommandId(_ key: CommandPaletteAgentKey) -> String {
+        agentCommandPrefix + [key.hostKey, key.teamName, key.agentID].map { hex(Data($0.utf8)) }.joined(separator: ".")
+    }
+
+    /// One group per host listing its agents that have no pane here. Rows
+    /// carry the agent but nothing to focus or preview.
+    static func panelessAgentInputs(
+        _ agents: [CommandPalettePanelessAgent],
+        groupName: String
+    ) -> [CommandPaletteSwitcherWorkspaceInput] {
+        var order: [String] = []
+        var byHost: [String: [CommandPalettePanelessAgent]] = [:]
+        for agent in agents {
+            if byHost[agent.host.key] == nil { order.append(agent.host.key) }
+            byHost[agent.host.key, default: []].append(agent)
+        }
+        return order.compactMap { hostKey in
+            guard let members = byHost[hostKey], let host = members.first?.host else { return nil }
+            let hostData = Data(hostKey.utf8)
+            return CommandPaletteSwitcherWorkspaceInput(
+                workspaceId: remoteSyntheticID([Data("agents".utf8), hostData]),
+                commandId: "switcher.agents.\(hex(hostData))",
+                name: groupName,
+                isCurrent: false,
+                windowLabel: nil,
+                mirrorHost: host.isLocal ? nil : host,
+                panes: members.map { member in
+                    CommandPaletteSwitcherPaneInput(
+                        panelId: remoteSyntheticID([
+                            Data("agent".utf8), hostData,
+                            Data(member.key.teamName.utf8), Data(member.key.agentID.utf8),
+                        ]),
+                        commandId: agentCommandId(member.key),
+                        title: member.agent.name,
+                        directory: nil,
+                        branch: nil,
+                        ports: [],
+                        host: host,
+                        isBrowser: false,
+                        agent: member.agent,
+                        isPaneless: true
+                    )
+                },
+                layout: nil
+            )
+        }
     }
 
     /// Search words for a pane that runs an agent, so its name, CLI or team
@@ -422,7 +616,7 @@ enum CommandPaletteSwitcherModel {
         switch kind {
         case let .pane(group, pane):
             let target = groups[group].panes[pane]
-            return target.isBrowser ? nil : target.id
+            return target.isBrowser || target.isPaneless ? nil : target.id
         case let .workspace(group), let .wholeWorkspace(group):
             return groups[group].previewPaneId
         case .host, .groupHeader:
@@ -522,7 +716,8 @@ enum CommandPaletteSwitcherModel {
                     host: input.host,
                     isBrowser: input.isBrowser,
                     isMatch: !queryIsEmpty && panePosition != nil,
-                    agent: input.agent
+                    agent: input.agent,
+                    isPaneless: input.isPaneless
                 )
             }
             guard queryIsEmpty || workspacePosition != nil || bestPanePosition != nil else { continue }
@@ -631,7 +826,7 @@ enum CommandPaletteSwitcherModel {
                 + paneRows(visiblePanes)
         case .preview:
             var out = [CommandPaletteSwitcherRow(id: "grp:\(group.id.uuidString)", kind: .groupHeader(group: index), isLastInGroup: false, isExpanded: true)]
-            if group.panes.count > 1 || options.queryIsEmpty {
+            if (group.panes.count > 1 || options.queryIsEmpty) && !group.isAgentDirectory {
                 out.append(CommandPaletteSwitcherRow(id: workspaceRowId, kind: .wholeWorkspace(group: index), isLastInGroup: visiblePanes.isEmpty, isExpanded: false))
             }
             return out + paneRows(visiblePanes)
@@ -799,6 +994,22 @@ extension CommandPaletteSwitcherModel {
         ))
     }
 
+    /// The synthetic rows `remoteWorkspaceInputs` makes, by the host surface
+    /// each one shows.
+    static func remoteSurfacePanels(_ sources: [CommandPaletteRemoteWorkspaceSource]) -> [CommandPaletteSurfaceKey: UUID] {
+        var out: [CommandPaletteSurfaceKey: UUID] = [:]
+        for source in sources {
+            let hostData = Data(source.hostID.utf8)
+            for pane in source.panes {
+                let key = CommandPaletteSurfaceKey(hostKey: source.host.key, surfaceID: pane.surfaceID)
+                if out[key] == nil {
+                    out[key] = remoteSyntheticID([hostData, source.workspaceID, pane.surfaceID])
+                }
+            }
+        }
+        return out
+    }
+
     static func remoteWorkspaceInputs(_ sources: [CommandPaletteRemoteWorkspaceSource]) -> [CommandPaletteSwitcherWorkspaceInput] {
         sources.map { source in
             let hostData = Data(source.hostID.utf8)
@@ -844,5 +1055,64 @@ extension CommandPaletteSwitcherModel {
             index = next
         }
         return data
+    }
+}
+
+/// The palette's agent rows, kept between opens.
+///
+/// Opening the palette reads only this cache: the local recipient lookup
+/// runs when the palette opens or a team changes, and a remote host is asked
+/// once each time it connects or its teams change, never while drawing.
+@MainActor
+final class CommandPaletteAgentDirectory: ObservableObject {
+    typealias RemoteFetch = @MainActor (CommandPaletteAgentHostSnapshot) async -> [String: [CommandPaletteAgentRecipient]]
+
+    /// Bumps when a remote answer lands, so an open palette redraws.
+    @Published private(set) var revision = 0
+    private(set) var local = CommandPaletteLocalAgents()
+    /// Host palette key → team name → the rows that host answered with.
+    private(set) var remoteRecipients: [String: [String: [CommandPaletteAgentRecipient]]] = [:]
+
+    private let readLocal: @MainActor () -> CommandPaletteLocalAgents
+    private let fetchRemote: RemoteFetch
+    private var snapshots: [String: CommandPaletteAgentHostSnapshot] = [:]
+    private var generations: [String: Int] = [:]
+
+    init(
+        readLocal: @escaping @MainActor () -> CommandPaletteLocalAgents,
+        fetchRemote: @escaping RemoteFetch
+    ) {
+        self.readLocal = readLocal
+        self.fetchRemote = fetchRemote
+    }
+
+    func refreshLocal() {
+        local = readLocal()
+    }
+
+    /// Asks again only the hosts whose socket or teams changed. A host that
+    /// disconnects drops its rows, and an answer that arrives after the host
+    /// changed again is discarded.
+    func update(hosts: [CommandPaletteAgentHostSnapshot]) {
+        let current = Dictionary(hosts.map { ($0.paletteHostKey, $0) }, uniquingKeysWith: { first, _ in first })
+        for key in snapshots.keys where current[key] == nil {
+            snapshots[key] = nil
+            generations[key, default: 0] &+= 1
+            if remoteRecipients.removeValue(forKey: key) != nil { revision &+= 1 }
+        }
+        for (key, snapshot) in current where snapshots[key] != snapshot {
+            snapshots[key] = snapshot
+            let generation = generations[key, default: 0] &+ 1
+            generations[key] = generation
+            if remoteRecipients.removeValue(forKey: key) != nil { revision &+= 1 }
+            guard !snapshot.teamNames.isEmpty else { continue }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let answer = await self.fetchRemote(snapshot)
+                guard self.generations[key] == generation else { return }
+                self.remoteRecipients[key] = answer
+                self.revision &+= 1
+            }
+        }
     }
 }

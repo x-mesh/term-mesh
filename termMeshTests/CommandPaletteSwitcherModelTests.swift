@@ -505,8 +505,7 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
             "%lld result": "결과 %lld개", "%lld results": "결과 %lld개",
             "%lld workspace": "워크스페이스 %lld개", "%lld workspaces": "워크스페이스 %lld개",
             "%lld pane": "pane %lld개", "%lld panes": "pane %lld개",
-            "Not running": "실행 중 아님", "Can't receive messages": "메시지를 받을 수 없음",
-        ]
+            "Not running": "실행 중 아님", "Can't receive messages": "메시지를 받을 수 없음",        ]
         for (key, korean) in expected {
             XCTAssertEqual(LanguageSettings.localized(key, defaults: defaults), korean, key)
         }
@@ -616,4 +615,147 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(groups[0].bestPaneId, remote.panelId)
         XCTAssertEqual(groups[0].panes[1].host, studio)
     }
+
+    func testLeaderIdsFromAnAppAndADaemonNameTheSameAgent() {
+        let surface = UUID()
+        let hex = withUnsafeBytes(of: surface.uuid) { Data($0) }.map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(CommandPaletteSwitcherModel.normalizedAgentID(surface.uuidString), hex)
+        XCTAssertEqual(CommandPaletteSwitcherModel.normalizedAgentID(hex.uppercased()), hex)
+        XCTAssertEqual(
+            CommandPaletteAgentKey(hostKey: "h", teamName: "t", agentID: surface.uuidString),
+            CommandPaletteAgentKey(hostKey: "h", teamName: "t", agentID: hex)
+        )
+    }
+
+    func testRemoteAgentsJoinTheirHostSurfaceOrAreListedWithoutAPane() {
+        let leaderSurface = UUID()
+        let leaderBytes = withUnsafeBytes(of: leaderSurface.uuid) { Data($0) }
+        let memberSurface = Data(repeating: 7, count: 16)
+        let relayPanel = UUID()
+        let roster = [
+            CommandPaletteRosterAgent(hostKey: "studio", teamName: "t", agentID: leaderBytes.map { String(format: "%02x", $0) }.joined(), name: "leader", provider: "claude", isLeader: true, surfaceID: leaderBytes),
+            CommandPaletteRosterAgent(hostKey: "studio", teamName: "t", agentID: "m1", name: "executor", provider: "codex", isLeader: false, surfaceID: memberSurface),
+            CommandPaletteRosterAgent(hostKey: "studio", teamName: "t", agentID: "m2", name: "explorer", provider: "claude", isLeader: false, surfaceID: nil),
+        ]
+        // An app host names its leader by panel UUID; the roster by surface bytes.
+        let answer = [
+            CommandPaletteAgentRecipient(teamName: "t", agentID: leaderSurface.uuidString, name: "leader", provider: "claude", isLeader: true, unavailableReason: nil, hostKey: "studio"),
+            CommandPaletteAgentRecipient(teamName: "t", agentID: "m1", name: "executor", provider: "codex", isLeader: false, unavailableReason: "session_not_running", hostKey: "studio"),
+            CommandPaletteAgentRecipient(teamName: "t", agentID: "m2", name: "explorer", provider: "claude", isLeader: false, unavailableReason: "no_managed_input_transport", hostKey: "studio"),
+        ]
+        // A local team with the same name stays its own team.
+        let localPanel = UUID()
+        let local = CommandPaletteLocalAgents(
+            recipients: [CommandPaletteAgentRecipient(teamName: "t", agentID: "m1", name: "local", provider: "codex", isLeader: false, unavailableReason: nil)],
+            panels: [CommandPaletteAgentKey(teamName: "t", agentID: "m1"): localPanel]
+        )
+        let placement = CommandPaletteSwitcherModel.placeAgents(
+            local: local,
+            roster: roster,
+            remoteRecipients: ["studio": ["t": answer]],
+            surfacePanels: [
+                CommandPaletteSurfaceKey(hostKey: "studio", surfaceID: leaderBytes): relayPanel,
+                // The same surface id on another host is another surface.
+                CommandPaletteSurfaceKey(hostKey: "mini", surfaceID: memberSurface): UUID(),
+            ],
+            hosts: ["studio": studio]
+        )
+
+        XCTAssertEqual(placement.byPanel[localPanel]?.name, "local")
+        XCTAssertEqual(placement.byPanel[relayPanel], CommandPaletteSwitcherAgent(name: "leader", provider: "claude", teamName: "t", isLeader: true, reach: .canReceive))
+        XCTAssertEqual(placement.byPanel.count, 2)
+        XCTAssertEqual(placement.paneless.map(\.agent.name), ["executor", "explorer"])
+        XCTAssertEqual(placement.paneless.map(\.agent.reach), [.notRunning, .cannotReceive])
+        XCTAssertEqual(placement.paneless.map(\.host), [studio, studio])
+    }
+
+    func testATeamItsHostHasNotAnsweredForShowsItsRoster() {
+        let roster = [
+            CommandPaletteRosterAgent(hostKey: "studio", teamName: "t", agentID: "m1", name: "executor", provider: "codex", isLeader: false, surfaceID: nil),
+        ]
+        let placement = CommandPaletteSwitcherModel.placeAgents(
+            local: CommandPaletteLocalAgents(),
+            roster: roster,
+            remoteRecipients: ["studio": ["other": []]],
+            hosts: ["studio": studio]
+        )
+        XCTAssertEqual(placement.paneless.map(\.agent), [
+            CommandPaletteSwitcherAgent(name: "executor", provider: "codex", teamName: "t", isLeader: false, reach: .decidedByHost),
+        ])
+    }
+
+    func testPanelessAgentsFormAGroupPerHostWithNothingToPreview() {
+        let agent = CommandPaletteSwitcherAgent(name: "explorer", provider: "claude", teamName: "t", isLeader: false, reach: .cannotReceive)
+        let inputs = CommandPaletteSwitcherModel.panelessAgentInputs([
+            CommandPalettePanelessAgent(host: studio, key: CommandPaletteAgentKey(hostKey: studio.key, teamName: "t", agentID: "m2"), agent: agent),
+            CommandPalettePanelessAgent(host: .local, key: CommandPaletteAgentKey(teamName: "t", agentID: "m3"), agent: agent),
+        ], groupName: "Agents without a pane")
+        XCTAssertEqual(inputs.map { CommandPaletteSwitcherModel.workspaceHost(of: $0) }, [studio, .local])
+        XCTAssertEqual(inputs[0].panes.first?.commandId, CommandPaletteSwitcherModel.agentCommandId(CommandPaletteAgentKey(hostKey: studio.key, teamName: "t", agentID: "m2")))
+
+        let groups = CommandPaletteSwitcherModel.groups(workspaces: inputs, rankedCommandIds: [], queryIsEmpty: true, homeDirectory: "")
+        XCTAssertTrue(groups.allSatisfy(\.isAgentDirectory))
+        XCTAssertNil(groups[0].previewPaneId)
+        XCTAssertNil(CommandPaletteSwitcherModel.previewPaneId(for: .pane(group: 0, pane: 0), in: groups))
+
+        let rows = CommandPaletteSwitcherModel.rows(
+            groups: groups,
+            hosts: CommandPaletteSwitcherModel.hosts(in: inputs),
+            options: CommandPaletteSwitcherRowOptions(
+                style: .preview, grouping: .workspace, hostScope: nil, queryIsEmpty: true,
+                expandedWorkspaces: [:], collapsedHosts: [], hostsMatchingQuery: []
+            )
+        )
+        XCTAssertFalse(rows.contains { if case .wholeWorkspace = $0.kind { return true } else { return false } },
+                       "a group of agents is not a workspace to open")
+    }
+
+    @MainActor
+    func testAgentDirectoryAsksAHostAgainOnlyWhenItsTeamsChange() async {
+        var asked: [CommandPaletteAgentHostSnapshot] = []
+        let row = CommandPaletteAgentRecipient(teamName: "t", agentID: "m1", name: "executor", provider: "codex", isLeader: false, unavailableReason: nil, hostKey: "studio")
+        let directory = CommandPaletteAgentDirectory(readLocal: { CommandPaletteLocalAgents() }, fetchRemote: { snapshot in
+            asked.append(snapshot)
+            return ["t": [row]]
+        })
+        let first = CommandPaletteAgentHostSnapshot(sockPath: "/s", paletteHostKey: "studio", teamNames: ["t"], signature: ["t/m1"])
+        directory.update(hosts: [first])
+        directory.update(hosts: [first])
+        await waitUntil { directory.remoteRecipients["studio"] != nil }
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(directory.remoteRecipients["studio"]?["t"], [row])
+
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/s", paletteHostKey: "studio", teamNames: ["t"], signature: ["t/m1/m2"])])
+        await waitUntil { asked.count == 2 && directory.remoteRecipients["studio"] != nil }
+        XCTAssertEqual(asked.count, 2)
+
+        directory.update(hosts: [])
+        XCTAssertNil(directory.remoteRecipients["studio"], "a disconnected host's agents go away")
+    }
+
+    @MainActor
+    func testAgentDirectoryDropsAnAnswerForAHostThatChangedMeanwhile() async {
+        var release: CheckedContinuation<Void, Never>?
+        let directory = CommandPaletteAgentDirectory(readLocal: { CommandPaletteLocalAgents() }, fetchRemote: { snapshot in
+            if snapshot.sockPath == "/old" {
+                await withCheckedContinuation { release = $0 }
+            }
+            return ["t": [CommandPaletteAgentRecipient(teamName: "t", agentID: snapshot.sockPath, name: "n", provider: "p", isLeader: false, unavailableReason: nil, hostKey: "studio")]]
+        })
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/old", paletteHostKey: "studio", teamNames: ["t"], signature: ["t"])])
+        await waitUntil { release != nil }
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/new", paletteHostKey: "studio", teamNames: ["t"], signature: ["t"])])
+        await waitUntil { directory.remoteRecipients["studio"] != nil }
+        release?.resume()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(directory.remoteRecipients["studio"]?["t"]?.map(\.agentID), ["/new"])
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() {
+            await Task.yield()
+        }
+    }
+
 }

@@ -622,6 +622,28 @@ struct CommandPaletteSwitcherRowView: View {
 
     private func paneRow(_ group: CommandPaletteSwitcherGroup, _ pane: CommandPaletteSwitcherPane) -> some View {
         selectable {
+            if pane.isPaneless, let agent = pane.agent {
+                HStack(spacing: 8) {
+                    Image(systemName: "person")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                    CommandPaletteAgentChip(agent: agent, query: query)
+                    Spacer(minLength: 6)
+                    Text("No pane here")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.leading, CommandPaletteSwitcherMetrics.paneIndent)
+            } else {
+                terminalPaneRowContent(group, pane)
+            }
+        }
+    }
+
+    private func terminalPaneRowContent(_ group: CommandPaletteSwitcherGroup, _ pane: CommandPaletteSwitcherPane) -> some View {
+        Group {
             HStack(spacing: 8) {
                 Image(systemName: pane.isBrowser ? "globe" : "terminal")
                     .font(.system(size: 11))
@@ -744,7 +766,7 @@ struct CommandPaletteSwitcherPreviewPane: View {
         case .host, .groupHeader:
             return []
         }
-        let terminals = groups[groupIndex].panes.filter { !$0.isBrowser }.map(\.id)
+        let terminals = groups[groupIndex].panes.filter { !$0.isBrowser && !$0.isPaneless }.map(\.id)
         guard let previewPaneId else { return terminals }
         return [previewPaneId] + terminals.filter { $0 != previewPaneId }
     }
@@ -843,7 +865,34 @@ struct CommandPaletteSwitcherPreviewPane: View {
         }
     }
 
+    @ViewBuilder
     private func panePreview(_ group: CommandPaletteSwitcherGroup, pane: CommandPaletteSwitcherPane) -> some View {
+        if pane.isPaneless {
+            panelessAgentPreview(group, pane: pane)
+        } else {
+            terminalPanePreview(group, pane: pane)
+        }
+    }
+
+    private func panelessAgentPreview(_ group: CommandPaletteSwitcherGroup, pane: CommandPaletteSwitcherPane) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            crumb(group)
+            CommandPaletteHighlightedText(text: pane.label, query: query)
+                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(1)
+            Text("This agent has no pane on this Mac, so there is nothing to show or focus.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            details([
+                ("Team", pane.agent?.teamName),
+                ("CLI", pane.agent?.provider),
+                ("Host", pane.host.isLocal ? nil : pane.host.label)
+            ])
+        }
+    }
+
+    private func terminalPanePreview(_ group: CommandPaletteSwitcherGroup, pane: CommandPaletteSwitcherPane) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             crumb(group)
             CommandPaletteHighlightedText(text: pane.label, query: query)
@@ -867,14 +916,18 @@ struct CommandPaletteSwitcherPreviewPane: View {
             CommandPaletteHighlightedText(text: group.name, query: query)
                 .font(.system(size: 17, weight: .semibold))
                 .lineLimit(1)
-            contentMinimap(group, highlightedPanelId: group.previewPaneId)
-            if let previewPane = group.previewPaneId.flatMap({ id in group.panes.first { $0.id == id } }) {
-                outputBox(caption: group.panes.count > 1 ? previewPane.label : nil)
+            if group.isAgentDirectory {
+                details([("Agents", "\(group.panes.count)")])
+            } else {
+                contentMinimap(group, highlightedPanelId: group.previewPaneId)
+                if let previewPane = group.previewPaneId.flatMap({ id in group.panes.first { $0.id == id } }) {
+                    outputBox(caption: group.panes.count > 1 ? previewPane.label : nil)
+                }
+                details([
+                    ("Panes", "\(group.panes.count)"),
+                    ("Window", group.windowLabel)
+                ])
             }
-            details([
-                ("Panes", "\(group.panes.count)"),
-                ("Window", group.windowLabel)
-            ])
         }
     }
 
