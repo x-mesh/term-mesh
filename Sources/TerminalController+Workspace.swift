@@ -867,7 +867,7 @@ extension TerminalController {
                 }
 
                 let targetIndex = insertionIndexToRight(anchorTabId: anchorTabId, inPane: paneId)
-                guard let newPanel = workspace.newTerminalSurface(inPane: paneId, focus: allowFocusMutation) else {
+                guard let newPanel = DaemonOwnedPanes.terminalTab(in: workspace, pane: paneId, focus: allowFocusMutation) else {
                     result = .err(code: "internal_error", message: "Failed to create tab", data: nil)
                     return
                 }

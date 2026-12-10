@@ -465,7 +465,8 @@ extension TerminalController {
                     focus: shouldFocus
                 )?.id
             } else {
-                newPanelId = tab.newTerminalSplit(
+                newPanelId = DaemonOwnedPanes.terminalSplit(
+                    in: tab,
                     from: focusedPanelId,
                     orientation: orientation,
                     insertFirst: insertFirst,

@@ -168,7 +168,8 @@ extension TerminalController {
                     focus: self.v2FocusAllowed()
                 )?.id
             } else {
-                newPanelId = ws.newTerminalSplit(
+                newPanelId = DaemonOwnedPanes.terminalSplit(
+                    in: ws,
                     from: focusedPanelId,
                     orientation: orientation,
                     insertFirst: insertFirst,
