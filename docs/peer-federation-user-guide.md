@@ -1,6 +1,6 @@
 # Peer Federation — User Guide
 
-Last updated: 2026-08-13
+Last updated: 2026-12-10
 
 Peer federation lets one term-mesh.app instance ("client") attach to
 another instance ("host") and keep working in the host's panes as if
@@ -109,6 +109,106 @@ Connection state mirroring:
 - Each pane the client attaches lights up the teal ring on the
   host side; closing the relay window or detaching takes the ring
   off after the last attach drops.
+
+---
+
+## Remote panes in a local workspace
+
+A remote pane (relay pane) shows a host shell or a host agent in one of
+your own workspaces, next to local panes. The **Remote Work** list in the
+sidebar shows each remote pane of the workspace.
+
+### Open a relay pane from an SSH session
+
+When you use `ssh` in a local pane to log in to a host that is in your host
+list, a banner shows on top of that pane:
+
+> `<host> is a registered host. A relay pane opens a new shell there, and it
+> keeps running after you disconnect.`
+
+- **Open Relay Pane** starts a new shell on the host and opens it as a relay
+  pane next to the SSH pane. It does not attach to a shell that already runs
+  on the host. The SSH pane stays open.
+- **Dismiss** removes the banner.
+
+The banner also shows when you use an `ssh` config alias, if the alias
+resolves to a host in your host list.
+
+### Move or open a pane from Cmd+P
+
+In the Cmd+P switcher, press ⌥↵ on a pane row to put that pane in the
+current workspace. The footer tells you what ⌥↵ does for the selected row:
+
+| Selected row | Footer | Result |
+|---|---|---|
+| A local pane in a different workspace | `⌥↵ Move here` | The pane moves to the current workspace. |
+| A relay pane, or a pane of a connected host that you do not mirror | `⌥↵ Open here too` | A second view of the same remote shell opens. The first view stays. |
+| Any other row | No ⌥↵ hint | ⌥↵ does nothing. |
+
+The footer shows no ⌥↵ hint when the current workspace is a mirror
+workspace.
+
+### Link a remote agent pane
+
+To show a remote pane in a different workspace, open the row menu in
+**Remote Work** and select **Link to Workspace**. This also works for a
+remote agent pane. The linked view is a second view of the same agent. When
+you close the linked view, the agent continues to run.
+
+**Remote Work** shows agent rows with a sparkle icon. Agent rows do not show
+**Keep Alive** or **Terminate Remote Pane**, because the host controls the
+agent process.
+
+A remote agent pane tab shows its host after the name, as a terminal relay
+pane tab does: `<name> ⌁ <host>`.
+
+### When the remote shell ends
+
+When the shell of a relay pane ends on the host, the pane stays open with
+its last output. A banner on the pane tells you how the shell ended:
+
+| Banner | Meaning |
+|---|---|
+| `Remote shell exited (exit code N)` | The shell exited with code N. |
+| `Remote shell ended by signal N` | A signal N stopped the shell. |
+| `Remote shell exited` | The shell exited. The host does not know the exit code. |
+
+A Mac app host always shows `Remote shell exited` with no code. On macOS,
+Ghostty starts each shell through `/usr/bin/login`, and `login` exits with 0
+for each shell, so the real code is not available. A `term-meshd` host
+reports the real code.
+
+The banner has only **Close Pane**. It has no **Reconnect** button, because
+the shell does not come back. The dot of the pane in **Remote Work** becomes
+gray.
+
+This is different from the disconnect banner (`Remote pane disconnected —
+…`). The disconnect banner shows when the connection to the host stops, and
+the shell can continue to run.
+
+A mirror workspace does not show this banner. It follows the layout of the
+host. A daemon pane closes when its shell ends.
+
+### When a pane cannot attach again after a restart
+
+When the app starts again, it tries to attach each saved relay pane to its
+host shell. If the attach fails, the pane shows the cause in its first line:
+
+| First line | Cause |
+|---|---|
+| `The host refused the SSH login.` | The SSH login failed (for example, `Permission denied`). |
+| `The host's SSH identity changed. Another machine may answer at this address.` | SSH host key verification failed. |
+| `Could not reach the host.` | DNS, network, or connection failure, or an error the app cannot identify. |
+| `The host's background service is not the run this pane was saved from: it restarted, or another machine answers at this address. This shell is gone.` | The host instance ID is different from the saved one. |
+| `This shell is no longer running on the host.` | The host does not have the saved shell. |
+
+The next line shows the original error. If an SSH host is not in your host
+list now, the pane also shows `This host is no longer in the host list.`
+
+A host older than 0.311.0 does not send a host instance ID. The app then
+attaches by the surface ID only, and it writes a line about this in the
+remote work log, because the shell can be a different shell with the same
+ID.
 
 ---
 
