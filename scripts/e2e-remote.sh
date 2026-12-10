@@ -22,7 +22,7 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/e2e-remote.sh setup  <host>
-  scripts/e2e-remote.sh run    <host> [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--no-awake] [-- <runner args>]
+  scripts/e2e-remote.sh run    <host> [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--no-awake] [--env KEY=VALUE ...] [-- <runner args>]
   scripts/e2e-remote.sh split  <host>,<host>[,...] [--rev <rev> | --dirty] [--prebuilt] [--hold <min>] [--no-awake] [-- <runner args>]
   scripts/e2e-remote.sh status <host>
   scripts/e2e-remote.sh unlock <host> <run-id>
@@ -46,6 +46,11 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
                   lock off. A run refuses to start on a locked screen
                   (exit 75).
                   (--awake is still accepted and changes nothing.)
+         --env    export KEY=VALUE to the runner on the test Mac; repeat
+                  for more. Only TERMMESH_E2E_*, TERMMESH_PEER_* and
+                  TERMMESH_SPLIT_* keys are accepted. When it is not given, TERMMESH_E2E_CANDIDATE_SHA
+                  is set to the tested commit, so a staged remote fixture
+                  builds the same commit.
 
 split    Run one suite across several test Macs at once: the i-th of n hosts
          runs the runner with --shard i/n. With --prebuilt the build happens
@@ -145,9 +150,17 @@ cmd_run() {
   local host="$1"
   shift
   local rev="HEAD" dirty=0 hold=120 awake=1 prebuilt=0 built=""
+  local env_pairs=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev="${2:?--rev needs a value}"; shift 2 ;;
+      --env)
+        case "${2:?--env needs KEY=VALUE}" in
+          TERMMESH_E2E_*=*|TERMMESH_PEER_*=*|TERMMESH_SPLIT_*=*) ;;
+          *) die "--env accepts TERMMESH_E2E_*, TERMMESH_PEER_* or TERMMESH_SPLIT_* keys: $2" ;;
+        esac
+        case "${2%%=*}" in *[!A-Z0-9_]*) die "--env key must be A-Z, 0-9 and _: $2" ;; esac
+        env_pairs+=("$2"); shift 2 ;;
       --dirty) dirty=1; shift ;;
       --hold) hold="${2:?--hold needs minutes}"; shift 2 ;;
       --awake) awake=1; shift ;;
@@ -189,16 +202,22 @@ cmd_run() {
   if [ $# -gt 0 ]; then
     runner_args=$(printf '%q ' "$@")
   fi
+  local env_args="" pair has_candidate=0
+  for pair in ${env_pairs[@]+"${env_pairs[@]}"}; do
+    [ "${pair%%=*}" = TERMMESH_E2E_CANDIDATE_SHA ] && has_candidate=1
+  done
+  [ "$has_candidate" = 1 ] || env_pairs+=("TERMMESH_E2E_CANDIDATE_SHA=$sha")
+  env_args=$(printf '%q ' "${env_pairs[@]}")
   local origin
   origin="$(hostname -s):$(pwd)"
 
   # The lock is a directory because mkdir is atomic. It is released by the
   # remote side on exit; a run killed with SIGKILL or a dropped connection
   # leaves it behind, and `unlock` removes it once that run is gone.
-  remote "$host" bash -s -- "$ROOT" "$SLOT" "$run_id" "$sha" "$ghostty_sha" "$hold" "$awake" "$origin" "$runner_args" "$prebuilt" <<'REMOTE'
+  remote "$host" bash -s -- "$ROOT" "$SLOT" "$run_id" "$sha" "$ghostty_sha" "$hold" "$awake" "$origin" "$runner_args" "$prebuilt" "$env_args" <<'REMOTE'
 set -euo pipefail
 root="$HOME/$1"; slot="$2"; run_id="$3"; sha="$4"; ghostty_sha="$5"
-hold="$6"; awake="$7"; origin="$8"; runner_args="$9"; prebuilt="${10}"
+hold="$6"; awake="$7"; origin="$8"; runner_args="$9"; prebuilt="${10}"; env_args="${11}"
 lock="$root/lock"; run_dir="$root/runs/$run_id"; slot_dir="$root/$slot"
 
 if ! mkdir "$lock" 2>/dev/null; then
@@ -221,7 +240,7 @@ OWNER
 trap 'rm -rf "$lock"' EXIT
 
 mkdir -p "$run_dir"
-printf 'run_id=%s\nsha=%s\norigin=%s\nargs=%s\n' "$run_id" "$sha" "$origin" "$runner_args" > "$run_dir/meta"
+printf 'run_id=%s\nsha=%s\norigin=%s\nargs=%s\nenv=%s\n' "$run_id" "$sha" "$origin" "$runner_args" "$env_args" > "$run_dir/meta"
 
 git_dir="$root/term-mesh.git"
 if [ ! -d "$slot_dir" ]; then
@@ -270,6 +289,8 @@ echo "== $(hostname -s) $slot at ${sha:0:9}; log: $run_dir/log =="
 set +e
 : > "$run_dir/log"
 # stdin is this script (bash -s); neither child may read it.
+eval "set -- $env_args"
+for pair in "$@"; do export "$pair"; done
 eval "set -- $runner_args"
 "${runner[@]}" "$@" > "$run_dir/log" 2>&1 < /dev/null &
 runner_pid=$!
