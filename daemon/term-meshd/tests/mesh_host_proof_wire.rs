@@ -85,6 +85,24 @@ async fn authenticate(stream: &mut UnixStream, auth: Auth) -> bool {
     result.accepted
 }
 
+async fn assert_proof_rejected(stream: &mut UnixStream, proof: Auth) {
+    send(stream, 2, Payload::Auth(proof)).await;
+    let rejection = framing::read_envelope(stream).await;
+    match rejection {
+        Ok(envelope) => {
+            let Some(Payload::AuthResult(result)) = envelope.payload else {
+                panic!("expected rejected AuthResult");
+            };
+            assert!(!result.accepted, "replay authenticated");
+            assert_eq!(
+                framing::read_envelope(stream).await.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof,
+            );
+        }
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof),
+    }
+}
+
 async fn team_call(
     stream: &mut UnixStream,
     seq: u64,
@@ -185,23 +203,21 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
 
         let (mut replay, second) = challenge(&peer, true).await;
         assert_ne!(second.nonce, first.nonce);
-        send(&mut replay, 2, Payload::Auth(proof)).await;
-        let rejection = framing::read_envelope(&mut replay).await;
-        match rejection {
-            Ok(envelope) => {
-                let Some(Payload::AuthResult(result)) = envelope.payload else {
-                    panic!("expected rejected AuthResult");
-                };
-                assert!(!result.accepted, "replay authenticated");
-                assert_eq!(
-                    framing::read_envelope(&mut replay)
-                        .await
-                        .unwrap_err()
-                        .kind(),
-                    std::io::ErrorKind::UnexpectedEof,
-                );
+        assert_proof_rejected(&mut replay, proof).await;
+        for change_key in [false, true] {
+            let (mut peer, fresh) = challenge(&peer, true).await;
+            let proof = rpc(&control, "mesh.host_proof.sign", json!({
+                "recipient": hex::encode(&fresh.mesh_host_public_key),
+                "nonce": hex::encode(&fresh.nonce)
+            })).await;
+            let mut token_id = hex::decode(proof["result"]["sender"].as_str().unwrap()).unwrap();
+            let mut signature = hex::decode(proof["result"]["signature"].as_str().unwrap()).unwrap();
+            if change_key {
+                token_id = SigningKey::from_bytes(&[37; 32]).verifying_key().to_bytes().to_vec();
+            } else {
+                signature[0] ^= 1;
             }
-            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof),
+            assert_proof_rejected(&mut peer, Auth { method: method.into(), token_id, signature }).await;
         }
         params["nonce"] = json!(hex::encode(second.nonce));
         assert!(rpc(&control, "mesh.host_proof.verify", params).await["error"].is_object());
