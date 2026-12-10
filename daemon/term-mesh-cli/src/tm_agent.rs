@@ -4247,6 +4247,60 @@ fn send_mesh_message(
     )
 }
 
+/// The output of `send` to a mesh target, or `None` when the target is a
+/// team agent and the team send runs instead.
+fn mesh_send_command<F>(command: &Commands, send: F) -> Option<Value>
+where
+    F: FnOnce(&MeshSelector<'_>, &str, Option<&str>) -> Value,
+{
+    let Commands::Send {
+        agent,
+        text,
+        mesh,
+        mesh_name,
+        request_id,
+        expect_reply,
+        task,
+        panel,
+        agent_instance_id,
+        ..
+    } = command
+    else {
+        return None;
+    };
+    let lookup = if *mesh {
+        Some(MeshLookup::Id)
+    } else if *mesh_name {
+        Some(MeshLookup::Name)
+    } else {
+        None
+    };
+    let request_id = request_id.as_deref();
+    match mesh_selector(agent, lookup) {
+        Ok(Some(selector)) => {
+            let mut response = if *expect_reply
+                || task.is_some()
+                || panel.is_some()
+                || agent_instance_id.is_some()
+            {
+                mesh_failed("mesh targets cannot use --expect-reply, --task, --panel, or --agent-instance-id", None)
+            } else {
+                send(&selector, text, request_id)
+            };
+            if response["request_id"].is_null() {
+                response["request_id"] = json!(request_id);
+            }
+            Some(response)
+        }
+        Err(reason) => Some(mesh_failed(reason, request_id)),
+        Ok(None) if request_id.is_some() => Some(mesh_failed(
+            "--request-id requires a mesh target",
+            request_id,
+        )),
+        Ok(None) => None,
+    }
+}
+
 #[cfg(test)]
 mod mesh_send_tests {
     use super::*;
@@ -4395,6 +4449,131 @@ mod mesh_send_tests {
             mesh_send_result(Ok(json!({"ok": true, "result": {"delivered": true}})), None)["state"],
             "failed"
         );
+    }
+
+    fn send_args(args: &[&str]) -> Commands {
+        let argv = std::iter::once("tm-agent")
+            .chain(std::iter::once("send"))
+            .chain(args.iter().copied());
+        Cli::try_parse_from(argv).unwrap().command
+    }
+
+    fn never_sent(_: &MeshSelector<'_>, _: &str, _: Option<&str>) -> Value {
+        panic!("nothing may be sent")
+    }
+
+    #[test]
+    fn send_mesh_name_looks_the_recipient_up_by_name() {
+        let catalogs = [(
+            false,
+            vec![MeshRecipient {
+                host: "peer-b".into(),
+                host_key: Some("key:peer-b".into()),
+                agent_id: "agent-id".into(),
+                agent_name: "reviewer".into(),
+                team_name: "team".into(),
+                can_receive: true,
+                unavailable_reason: None,
+            }],
+        )];
+        for (target, host) in [("reviewer", None), ("peer-b/reviewer", Some("peer-b"))] {
+            let mut seen = None;
+            let response = mesh_send_command(
+                &send_args(&["--mesh-name", target, "hello"]),
+                |selector, text, request_id| {
+                    let recipient = resolve_mesh_recipient(selector, &catalogs).unwrap().1;
+                    seen = Some((
+                        selector.host.map(str::to_owned),
+                        selector.lookup,
+                        recipient.agent_id.clone(),
+                        text.to_owned(),
+                        request_id.map(str::to_owned),
+                    ));
+                    json!({"ok": true, "state": "submitted", "request_id": "r"})
+                },
+            )
+            .expect("a mesh send");
+            assert_eq!(response["state"], "submitted");
+            assert_eq!(
+                seen,
+                Some((
+                    host.map(str::to_owned),
+                    MeshLookup::Name,
+                    "agent-id".to_owned(),
+                    "hello".to_owned(),
+                    None
+                ))
+            );
+        }
+        assert!(
+            mesh_send_command(&send_args(&["reviewer", "hello"]), never_sent).is_none(),
+            "without --mesh-name a bare name is a team agent"
+        );
+        for refused in [
+            &["--mesh-name", "--mesh", "reviewer", "hello"][..],
+            &["--mesh-name", "--task", "t", "reviewer", "hello"][..],
+        ] {
+            let argv = ["tm-agent", "send"].iter().chain(refused.iter());
+            assert!(Cli::try_parse_from(argv).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_id_on_a_team_send_is_refused_before_anything_is_sent() {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+        let response = mesh_send_command(
+            &send_args(&["--request-id", id, "worker", "hello"]),
+            never_sent,
+        )
+        .expect("refused, not sent to the team");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["state"], "failed");
+        assert_eq!(response["reason"], "--request-id requires a mesh target");
+        assert_eq!(response["request_id"], id);
+        assert!(rpc_response_failed(&response));
+
+        let response = mesh_send_command(
+            &send_args(&["--request-id", id, "peer/", "hello"]),
+            never_sent,
+        )
+        .expect("an invalid target fails");
+        assert_eq!(response["reason"], "expected HOST/AGENT");
+        assert_eq!(response["request_id"], id);
+    }
+
+    #[test]
+    fn a_failed_transport_keeps_the_caller_request_id() {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+        let args = send_args(&["--mesh-name", "--request-id", id, "reviewer", "hello"]);
+        type Failure = fn(Option<&str>) -> Value;
+        let transport_failures: [(&str, Failure); 3] = [
+            ("connection refused", |request_id| {
+                mesh_send_result(Err("connection refused".to_string()), request_id)
+            }),
+            ("timeout", |request_id| {
+                mesh_send_result(
+                    Ok(json!({"ok": false, "error": {"message": "timeout"}})),
+                    request_id,
+                )
+            }),
+            // Failures found before the RPC carry no request ID of their own.
+            ("app_socket_not_found", |_| {
+                mesh_failed("app_socket_not_found", None)
+            }),
+        ];
+        for (reason, fail) in transport_failures {
+            let mut sent_id = None;
+            let response = mesh_send_command(&args, |_, _, request_id| {
+                sent_id = request_id.map(str::to_owned);
+                fail(request_id)
+            })
+            .expect("a mesh send");
+            assert_eq!(sent_id.as_deref(), Some(id), "the caller ID is sent");
+            assert_eq!(response["ok"], false);
+            assert_eq!(response["state"], "failed");
+            assert_eq!(response["reason"], reason);
+            assert_eq!(response["request_id"], id, "{reason}");
+        }
     }
 }
 
@@ -4924,62 +5103,16 @@ fn main() {
         return;
     }
 
-    if let Commands::Send {
-        agent,
-        text,
-        mesh,
-        mesh_name,
-        request_id,
-        expect_reply,
-        task,
-        panel,
-        agent_instance_id,
-        ..
-    } = &cli.command
-    {
-        let lookup = if *mesh {
-            Some(MeshLookup::Id)
-        } else if *mesh_name {
-            Some(MeshLookup::Name)
-        } else {
-            None
-        };
-        match mesh_selector(agent, lookup) {
-            Ok(Some(selector)) => {
-                let request_id = request_id.as_deref();
-                let mut response = if *expect_reply
-                    || task.is_some()
-                    || panel.is_some()
-                    || agent_instance_id.is_some()
-                {
-                    mesh_failed("mesh targets cannot use --expect-reply, --task, --panel, or --agent-instance-id", None)
-                } else {
-                    send_mesh_message(
-                        &selector,
-                        &resolve_team_name(cli.team.as_deref()),
-                        text,
-                        request_id,
-                    )
-                };
-                if response["request_id"].is_null() {
-                    response["request_id"] = json!(request_id);
-                }
-                print_result(Ok(response));
-                return;
-            }
-            Err(reason) => {
-                print_result(Ok(mesh_failed(reason, request_id.as_deref())));
-                return;
-            }
-            Ok(None) if request_id.is_some() => {
-                print_result(Ok(mesh_failed(
-                    "--request-id requires a mesh target",
-                    request_id.as_deref(),
-                )));
-                return;
-            }
-            Ok(None) => {}
-        }
+    if let Some(response) = mesh_send_command(&cli.command, |selector, text, request_id| {
+        send_mesh_message(
+            selector,
+            &resolve_team_name(cli.team.as_deref()),
+            text,
+            request_id,
+        )
+    }) {
+        print_result(Ok(response));
+        return;
     }
 
     let sock = match detect_socket() {
