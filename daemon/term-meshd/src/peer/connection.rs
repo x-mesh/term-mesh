@@ -1041,11 +1041,17 @@ async fn reader_loop(
                 } else if request.method == "team.recipients" {
                     let result = match (
                         host.team_manager(),
-                        serde_json::from_str(&request.params_json),
+                        serde_json::from_str::<serde_json::Value>(&request.params_json),
                     ) {
                         (Some(manager), Ok(params)) => {
                             mesh_recipients(&manager, Some(&host), &params, host_principal.as_ref())
                                 .await
+                        }
+                        (None, Ok(params))
+                            if params.get("scope").and_then(serde_json::Value::as_str)
+                                == Some("published") =>
+                        {
+                            Ok(serde_json::json!({"recipients": []}))
                         }
                         (None, _) => Err("host has no team subsystem".to_string()),
                         (_, Err(error)) => Err(format!("invalid params: {error}")),
@@ -2768,8 +2774,11 @@ pub(crate) async fn mesh_recipients(
     manager: &tokio::sync::Mutex<crate::headless::HeadlessManager>,
     host: Option<&PeerHost>,
     params: &serde_json::Value,
-    _host_principal: Option<&HostPrincipal>,
+    host_principal: Option<&HostPrincipal>,
 ) -> Result<serde_json::Value, String> {
+    if params.get("scope").and_then(serde_json::Value::as_str) == Some("published") {
+        return Ok(super::mesh_publications::recipients(manager, host_principal).await);
+    }
     let selector = |key| {
         params
             .get(key)
@@ -2898,6 +2907,12 @@ async fn run_headless_team_call(
     };
     let team = params.get("team_name").and_then(|v| v.as_str());
     let agent = params.get("agent_name").and_then(|v| v.as_str());
+
+    // Standalone sessions use an empty team name. Legacy team methods must
+    // never turn it into an alternate path around the publication policy.
+    if team == Some("") {
+        return err("invalid_params", "team_name must be nonempty".into());
+    }
 
     match method {
         "team.list" => {

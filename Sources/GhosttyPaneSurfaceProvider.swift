@@ -2248,6 +2248,21 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             params = dictionary
         }
 
+        if method == "team.recipients", params["scope"] as? String == "published" {
+            guard let hostPrincipal else { return .success(#"{"recipients":[]}"#) }
+            // Only the principal from the peer connection can select a grant.
+            // The private daemon socket is not a peer-callable endpoint.
+            let fingerprint = hostPrincipal.fingerprint
+            let response = await Task.detached {
+                TermMeshDaemon.shared.rpcCallRaw(
+                    method: "team.mesh.published_for",
+                    params: ["verified_fingerprint": fingerprint],
+                    timeout: 2
+                )
+            }.value
+            return .success(response ?? #"{"recipients":[]}"#)
+        }
+
         let response = if method == "team.delegation.configure" {
             await TerminalController.shared.peerHumanDelegationConfigure(params: params)
         } else if Self.isMeshSend(method: method, params: params) {

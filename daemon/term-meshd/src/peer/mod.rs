@@ -11,6 +11,7 @@ pub mod framing;
 pub mod handoff;
 pub mod layout;
 pub(crate) mod mesh_host_proof;
+pub(crate) mod mesh_publications;
 pub mod persist;
 pub mod pty;
 pub mod query_filter;

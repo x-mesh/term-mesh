@@ -130,6 +130,9 @@ fn with_local_key(key: &SigningKey, method: &str, params: &Value) -> anyhow::Res
     let recipient = key.verifying_key().to_bytes();
     match method {
         "mesh.host_proof.public_key" => Ok(json!({"public_key": hex::encode(recipient)})),
+        "mesh.host_proof.fingerprint" => {
+            Ok(json!({"fingerprint": blake3::hash(&recipient).to_hex().as_str()}))
+        }
         "mesh.host_proof.sign" => {
             let challenge = Challenge {
                 nonce: hex_param(params, "nonce")?,

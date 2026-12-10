@@ -2885,7 +2885,8 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
     let result = match req.method.as_str() {
         // --- General ---
         "ping" => Ok(serde_json::json!({"status": "pong"})),
-        "mesh.host_proof.public_key" | "mesh.host_proof.sign" | "mesh.host_proof.verify" => {
+        "mesh.host_proof.public_key" | "mesh.host_proof.fingerprint" | "mesh.host_proof.sign"
+        | "mesh.host_proof.verify" => {
             let method = req.method.clone();
             let params = req.params.clone();
             tokio::task::spawn_blocking(move || {
@@ -4213,6 +4214,17 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
             }
+        }
+        "team.mesh.publish" => {
+            crate::peer::mesh_publications::publish(&ctx.headless, req.params.clone()).await
+        }
+        "team.mesh.revoke" => crate::peer::mesh_publications::revoke(req.params.clone()),
+        "team.mesh.published_for" => {
+            let principal = req.params["verified_fingerprint"]
+                .as_str()
+                .and_then(|value| crate::peer::mesh_publications::fingerprint(value).ok())
+                .map(|fingerprint| crate::peer::mesh_host_proof::HostPrincipal { fingerprint });
+            Ok(crate::peer::mesh_publications::recipients(&ctx.headless, principal.as_ref()).await)
         }
         "team.recipients" => {
             let host = crate::peer::layout::PeerHost::active_host();

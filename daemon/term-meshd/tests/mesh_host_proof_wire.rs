@@ -1,11 +1,13 @@
 #[path = "../src/peer/framing.rs"]
 mod framing;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use peer_proto::v1::{envelope::Payload, Auth, AuthChallenge, Envelope, Hello};
+use ed25519_dalek::{Signer, SigningKey};
+use peer_proto::v1::{envelope::Payload, Auth, AuthChallenge, Envelope, Hello, TeamCallRequest};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -81,6 +83,44 @@ async fn authenticate(stream: &mut UnixStream, auth: Auth) -> bool {
         panic!("expected AuthResult");
     };
     result.accepted
+}
+
+async fn team_call(
+    stream: &mut UnixStream,
+    seq: u64,
+    method: &str,
+    params: Value,
+) -> peer_proto::v1::TeamCallResponse {
+    send(
+        stream,
+        seq,
+        Payload::TeamCallRequest(TeamCallRequest {
+            method: method.into(),
+            params_json: params.to_string(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let response = framing::read_envelope(stream).await.unwrap();
+    assert_eq!(response.correlation_id, seq);
+    let Some(Payload::TeamCallResponse(result)) = response.payload else {
+        panic!("expected TeamCallResponse");
+    };
+    result
+}
+
+async fn lookup(stream: &mut UnixStream, seq: u64, spoofed_fingerprint: &str) -> Value {
+    let result = team_call(
+        stream,
+        seq,
+        "team.recipients",
+        json!({
+            "scope": "published", "fingerprint": spoofed_fingerprint,
+        }),
+    )
+    .await;
+    assert!(result.ok, "{result:?}");
+    serde_json::from_str(&result.result_json).unwrap()
 }
 
 #[tokio::test]
@@ -173,6 +213,62 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
             )
             .await
         );
+
+        let recorder = root.join("codex");
+        std::fs::write(&recorder, "#!/bin/sh\nexec /bin/cat\n").unwrap();
+        std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let spawned = rpc(&control, "headless.spawn", json!({
+            "name": "standalone", "team_name": "", "working_directory": root,
+            "cli": "codex", "cli_path": recorder
+        })).await;
+        let id = spawned["result"]["id"].as_str().unwrap_or_else(|| panic!("{spawned}"));
+        let identity = rpc(&control, "mesh.host_proof.fingerprint", json!({})).await;
+        let fingerprint = identity["result"]["fingerprint"].as_str().unwrap();
+        let empty = json!({"recipients": []});
+        assert_eq!(lookup(&mut approved, 3, fingerprint).await, empty);
+
+        let publish = |lookup, send| json!({
+            "agent_id": id, "confirmed_fingerprint": fingerprint, "lookup": lookup, "send": send,
+        });
+        let grant = rpc(&control, "team.mesh.publish", publish(false, true)).await;
+        assert_eq!(grant["result"]["expires_in_seconds"], 3600);
+        assert_eq!(lookup(&mut approved, 4, fingerprint).await, empty);
+
+        let grant = rpc(&control, "team.mesh.publish", publish(true, false)).await;
+        assert_eq!(grant["result"]["lookup"], true);
+        let recipient_id = &grant["result"]["recipient_id"];
+        assert_eq!(lookup(&mut legacy, 3, fingerprint).await, empty);
+        let (mut unapproved, challenge) = challenge(&peer, true).await;
+        let unapproved_key = SigningKey::from_bytes(&[91; 32]);
+        let public_key = unapproved_key.verifying_key().to_bytes();
+        let mut message = b"term-mesh/mesh-host-proof/v1\0".to_vec();
+        message.extend_from_slice(&public_key);
+        message.extend_from_slice(&challenge.mesh_host_public_key);
+        message.extend_from_slice(&challenge.nonce);
+        let proof = Auth {
+            method: method.into(),
+            token_id: public_key.to_vec(),
+            signature: unapproved_key.sign(&message).to_bytes().to_vec(),
+        };
+        assert!(authenticate(&mut unapproved, proof).await);
+        assert_eq!(lookup(&mut unapproved, 3, fingerprint).await, empty);
+        let bypass = team_call(&mut legacy, 4, "team.read", json!({
+            "team_name": "", "agent_name": "standalone",
+        })).await;
+        assert!(!bypass.ok);
+        assert_eq!(lookup(&mut approved, 5, "spoofed").await, json!({"recipients": [{
+            "agent_id": recipient_id, "agent_name": "standalone", "provider": "codex",
+            "scope": "published", "send_allowed": true
+        }]}));
+
+        let send_revoked = rpc(&control, "team.mesh.revoke", json!({
+            "agent_id": id, "confirmed_fingerprint": fingerprint, "permission": "send"
+        })).await;
+        assert_eq!(send_revoked["result"]["revoked"], true);
+        assert_eq!(lookup(&mut approved, 6, fingerprint).await["recipients"][0]["send_allowed"], false);
+        let revoked = rpc(&control, "team.mesh.revoke", json!({"agent_id": id})).await;
+        assert_eq!(revoked["result"]["revoked"], true);
+        assert_eq!(lookup(&mut approved, 7, fingerprint).await, empty);
     })
     .await
     .expect("daemon proof test timed out");
