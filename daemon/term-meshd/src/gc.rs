@@ -209,6 +209,8 @@ pub struct GcRefs {
     /// Every PTY surface of this machine's peer host, `None` when the host
     /// is not running.
     pub peer_surfaces: Option<Vec<PeerSurfaceActivity>>,
+    /// The host a sweep ends the chosen surfaces on.
+    pub peer_host: Option<std::sync::Weak<crate::peer::layout::PeerHost>>,
 }
 
 /// What the peer host knows about one surface: what it is, who watches it,
@@ -1838,7 +1840,7 @@ pub fn execute_sweep(
                 candidate
             };
 
-            match reclaim(candidate, &category.category) {
+            match reclaim(candidate, &category.category, current_refs) {
                 Ok(action) => {
                     summary.removed += 1;
                     summary.reclaimed_bytes += candidate.bytes;
@@ -1876,7 +1878,7 @@ fn candidate_allowed(candidate: &GcCandidate, force: bool) -> bool {
         || (force && candidate.blockers.len() == 1 && candidate.blockers[0] == "unopenable")
 }
 
-fn reclaim(candidate: &GcCandidate, category: &str) -> Result<String, String> {
+fn reclaim(candidate: &GcCandidate, category: &str, refs: &GcRefs) -> Result<String, String> {
     let path = PathBuf::from(&candidate.path);
 
     if category == CATEGORY_WORKTREE_META {
@@ -1888,7 +1890,10 @@ fn reclaim(candidate: &GcCandidate, category: &str) -> Result<String, String> {
             .path
             .strip_prefix(PEER_SURFACE_PATH_PREFIX)
             .ok_or_else(|| format!("not a peer surface: {}", candidate.path))?;
-        return crate::peer::layout::PeerHost::active_host()
+        return refs
+            .peer_host
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
             .ok_or_else(|| "peer host is not running".to_string())?
             .reclaim_idle_surface(surface_id)
             .map(|()| "ended".to_string());
@@ -3164,7 +3169,7 @@ mod tests {
         let candidate = empty_repo_candidates(&plan)[0].clone();
         fs::write(dir.join("late.txt"), "live").unwrap();
 
-        assert!(reclaim(&candidate, CATEGORY_DAEMON_WORKTREES).is_err());
+        assert!(reclaim(&candidate, CATEGORY_DAEMON_WORKTREES, &GcRefs::default()).is_err());
         assert!(dir.join("late.txt").exists());
     }
 
