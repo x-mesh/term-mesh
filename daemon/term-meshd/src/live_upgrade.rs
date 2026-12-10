@@ -141,21 +141,22 @@ pub fn adopt_inherited() -> Option<DaemonHandoff> {
     match decoded {
         Ok(handoff) => {
             tracing::info!(
-                "carrying on from the previous daemon image: {} surface(s), {} workspace(s)",
+                "carrying on from the previous daemon image: {} surface(s), {} agent surface(s), {} workspace(s)",
                 handoff.manager.surfaces.len(),
+                handoff.manager.agents.len(),
                 handoff.workspaces.len()
             );
             Some(handoff)
         }
         Err(error) => {
             tracing::error!(
-                "handoff {} is unusable ({error}); closing {} inherited PTY(s) and starting fresh",
+                "handoff {} is unusable ({error}); closing {} inherited fd(s) and starting fresh",
                 inherited.path.display(),
                 inherited.fds.len()
             );
             for fd in inherited.fds {
-                // Safety: these numbers were PTY masters the previous image
-                // of this process left open for us, and nothing here has
+                // Safety: these numbers were PTY masters and agent pipes the
+                // previous image of this process left open for us, and nothing here has
                 // opened them as anything else: this runs before any surface
                 // is created.
                 unsafe { libc::close(fd) };
@@ -168,13 +169,14 @@ pub fn adopt_inherited() -> Option<DaemonHandoff> {
 /// Close what [`adopt_inherited`] returned when this daemon has no peer
 /// server to give it to.
 pub fn discard(handoff: DaemonHandoff) {
+    let fds = handoff.manager.fds();
     tracing::error!(
-        "no peer server is configured; closing {} inherited PTY(s)",
-        handoff.manager.surfaces.len()
+        "no peer server is configured; closing {} inherited fd(s)",
+        fds.len()
     );
-    for surface in handoff.manager.surfaces {
+    for fd in fds {
         // Safety: as in `adopt_inherited`.
-        unsafe { libc::close(surface.master_fd) };
+        unsafe { libc::close(fd) };
     }
 }
 
@@ -187,13 +189,15 @@ pub fn note_adopted(surfaces: usize) {
 pub fn check_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let handoff = handoff::decode(&bytes).map_err(|error| error.to_string())?;
+    let version = handoff::version_of(&bytes).map_err(|error| error.to_string())?;
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "{}{}: {} surface(s), {} workspace(s)",
+        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s)",
         handoff::CHECK_OK,
-        handoff::VERSION,
+        version,
         handoff.manager.surfaces.len(),
+        handoff.manager.agents.len(),
         handoff.workspaces.len()
     ))
 }
@@ -479,12 +483,7 @@ pub async fn replace_image(
             return refusal.to_string();
         }
     };
-    let fds: Vec<i32> = handoff
-        .manager
-        .surfaces
-        .iter()
-        .map(|surface| surface.master_fd)
-        .collect();
+    let fds = handoff.manager.fds();
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
         Some(blocker) => Err(blocker),
@@ -495,9 +494,10 @@ pub async fn replace_image(
         Err(error) => error,
         Ok(()) => {
             tracing::info!(
-                "replacing this daemon with {}: {} surface(s) handed over, readers stopped {:?} ago",
+                "replacing this daemon with {}: {} surface(s) and {} agent surface(s) handed over, readers stopped {:?} ago",
                 binary.display(),
-                fds.len(),
+                handoff.manager.surfaces.len(),
+                handoff.manager.agents.len(),
                 stopped_at.elapsed()
             );
             let mut extra = vec![

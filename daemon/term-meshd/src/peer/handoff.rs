@@ -1,15 +1,19 @@
 //! What one daemon image leaves for the next when it replaces itself with
-//! `exec`: the PTY surfaces it owns, with the history a viewer would otherwise
-//! lose.
+//! `exec`: the PTY and agent surfaces it owns, with the history a viewer
+//! would otherwise lose.
 //!
 //! `exec` keeps the pid, so the shells stay this process's children, and it
-//! keeps every fd that is not close-on-exec, so the PTY masters stay open.
-//! Memory does not survive. This file is the memory that has to: per surface
-//! the replay ring with its sequence numbers, the screen engine's state, and
-//! the reader's position in an unfinished sequence.
+//! keeps every fd that is not close-on-exec, so the PTY masters and an agent
+//! child's three pipes stay open. Memory does not survive. This file is the
+//! memory that has to: per surface the replay ring with its sequence numbers,
+//! the screen engine's state, and the reader's position in an unfinished
+//! sequence; per agent surface also the unsent end of its output and the
+//! input it accepted but has not written yet.
 //!
-//! The format is this daemon's own and changes with it. A reader refuses any
-//! version it was not built for; [`decode`] is also what the next image runs
+//! The format is this daemon's own and changes with it. A reader refuses a
+//! version newer than its own and reads every version from
+//! [`OLDEST_READABLE`] up, so an image from before a format change can still
+//! hand over to this one. [`decode`] is also what the next image runs
 //! against a trial copy before the old one gives up its place, because after
 //! the `exec` there is nobody left to fall back to.
 
@@ -18,10 +22,18 @@ use super::surface::{SpawnSpec, SurfaceKind, SurfaceLifetime};
 const MAGIC: &[u8; 8] = b"TMHNDOFF";
 /// Bump on any change to the layout below, and whenever the screen engine's
 /// own state format changes under it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+/// The oldest version [`decode`] still reads. Version 1 is what an image
+/// from before agent surfaces could be handed over writes; it is the same
+/// layout without the agent section at the end.
+pub const OLDEST_READABLE: u32 = 1;
 
 /// What `term-meshd --check-handoff` prints when it could read the file,
-/// followed by the [`VERSION`] it reads. The daemon asking takes only this
+/// followed by the version of that file. The image asking compares it with
+/// the version it wrote, so the answer has to be the file's, not
+/// [`VERSION`]: an older image would otherwise read a newer binary's yes as
+/// a no. The daemon asking takes only this
 /// line as a yes: an exit status of zero is what any program that ignores
 /// its arguments returns.
 pub const CHECK_OK: &str = "term-meshd handoff readable, format ";
@@ -88,6 +100,52 @@ pub struct ManagerHandoff {
     /// the next attach: `(surface id, spec, lifetime)`.
     pub exited: Vec<(Vec<u8>, SpawnSpec, Option<SurfaceLifetime>)>,
     pub ensured: Vec<EnsuredHandoff>,
+    /// Live agent surfaces. Empty in a version 1 file.
+    pub agents: Vec<AgentSurfaceHandoff>,
+}
+
+impl ManagerHandoff {
+    /// Every fd this handoff names: what `exec` has to keep open for the
+    /// next image, and what is closed when no image can use it.
+    pub fn fds(&self) -> Vec<i32> {
+        let masters = self.surfaces.iter().map(|surface| surface.master_fd);
+        let pipes = self.agents.iter().flat_map(|agent| {
+            [agent.stdin_fd, agent.stdout_fd, agent.stderr_fd]
+                .into_iter()
+                .filter(|fd| *fd >= 0)
+        });
+        masters.chain(pipes).collect()
+    }
+}
+
+/// A surface whose child is an agent bridge on three pipes instead of a PTY.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSurfaceHandoff {
+    pub surface_id: Vec<u8>,
+    pub title: String,
+    pub workspace_name: String,
+    pub cwd: String,
+    pub spawned_at_unix_secs: u64,
+    /// The next byte's sequence number.
+    pub byte_seq: u64,
+    /// The write end of the child's stdin, or -1 once writing to it failed
+    /// and this daemon closed it.
+    pub stdin_fd: i32,
+    pub stdout_fd: i32,
+    pub stderr_fd: i32,
+    pub pid: i32,
+    pub process_group: i32,
+    pub process_start_time: Option<u64>,
+    pub agent_cli: String,
+    pub replay: Vec<(u64, Vec<u8>)>,
+    /// Output the reader holds after the last newline, not sent yet.
+    pub stdout_pending: Vec<u8>,
+    /// Input accepted from viewers but not written to stdin yet, oldest
+    /// first.
+    pub pending_inputs: Vec<Vec<u8>>,
+    pub stderr_tail: Vec<u8>,
+    pub spec: Option<SpawnSpec>,
+    pub lifetime: Option<SurfaceLifetime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,7 +206,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::NotAHandoff => write!(f, "not a term-meshd handoff file"),
             DecodeError::Version(found) => write!(
                 f,
-                "handoff format version {found}; this daemon reads version {VERSION}"
+                "handoff format version {found}; this daemon reads versions {OLDEST_READABLE} to {VERSION}"
             ),
             DecodeError::Truncated => write!(f, "handoff file is truncated"),
             DecodeError::Invalid(what) => write!(f, "handoff file has an invalid {what}"),
@@ -444,7 +502,96 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
         w.str(project_id);
         w.u64(*count);
     }
+    // Version 2: agent surfaces. At the end, so that version 1 is this
+    // layout with the section cut off.
+    w.u64(handoff.agents.len() as u64);
+    for a in &handoff.agents {
+        w.bytes(&a.surface_id);
+        w.str(&a.title);
+        w.str(&a.workspace_name);
+        w.str(&a.cwd);
+        w.u64(a.spawned_at_unix_secs);
+        w.u64(a.byte_seq);
+        w.i32(a.stdin_fd);
+        w.i32(a.stdout_fd);
+        w.i32(a.stderr_fd);
+        w.i32(a.pid);
+        w.i32(a.process_group);
+        w.opt(a.process_start_time.as_ref(), |w, v| w.u64(*v));
+        w.str(&a.agent_cli);
+        w.u64(a.replay.len() as u64);
+        for (seq, bytes) in &a.replay {
+            w.u64(*seq);
+            w.bytes(bytes);
+        }
+        w.bytes(&a.stdout_pending);
+        w.u64(a.pending_inputs.len() as u64);
+        for input in &a.pending_inputs {
+            w.bytes(input);
+        }
+        w.bytes(&a.stderr_tail);
+        w.opt(a.spec.as_ref(), put_spec);
+        w.opt(a.lifetime.as_ref(), put_lifetime);
+    }
     w.0
+}
+
+/// The format version `bytes` was written in, read from its header alone.
+pub fn version_of(bytes: &[u8]) -> Result<u32, DecodeError> {
+    let mut r = Reader { bytes, at: 0 };
+    if r.take(MAGIC.len()).ok() != Some(MAGIC.as_slice()) {
+        return Err(DecodeError::NotAHandoff);
+    }
+    r.u32()
+}
+
+fn get_agent(r: &mut Reader<'_>) -> Result<AgentSurfaceHandoff, DecodeError> {
+    let surface_id = r.bytes()?;
+    let title = r.str()?;
+    let workspace_name = r.str()?;
+    let cwd = r.str()?;
+    let spawned_at_unix_secs = r.u64()?;
+    let byte_seq = r.u64()?;
+    let stdin_fd = r.i32()?;
+    let stdout_fd = r.i32()?;
+    let stderr_fd = r.i32()?;
+    let pid = r.i32()?;
+    let process_group = r.i32()?;
+    let process_start_time = r.opt(|r| r.u64())?;
+    let agent_cli = r.str()?;
+    let mut replay = Vec::new();
+    for _ in 0..r.count()? {
+        replay.push((r.u64()?, r.bytes()?));
+    }
+    let stdout_pending = r.bytes()?;
+    let mut pending_inputs = Vec::new();
+    for _ in 0..r.count()? {
+        pending_inputs.push(r.bytes()?);
+    }
+    let stderr_tail = r.bytes()?;
+    let spec = r.opt(get_spec)?;
+    let lifetime = r.opt(get_lifetime)?;
+    Ok(AgentSurfaceHandoff {
+        surface_id,
+        title,
+        workspace_name,
+        cwd,
+        spawned_at_unix_secs,
+        byte_seq,
+        stdin_fd,
+        stdout_fd,
+        stderr_fd,
+        pid,
+        process_group,
+        process_start_time,
+        agent_cli,
+        replay,
+        stdout_pending,
+        pending_inputs,
+        stderr_tail,
+        spec,
+        lifetime,
+    })
 }
 
 pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
@@ -453,7 +600,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
         return Err(DecodeError::NotAHandoff);
     }
     let version = r.u32()?;
-    if version != VERSION {
+    if !(OLDEST_READABLE..=VERSION).contains(&version) {
         return Err(DecodeError::Version(version));
     }
     let instance_id = r.bytes()?;
@@ -549,6 +696,12 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
     for _ in 0..r.count()? {
         presentation_instances.push((r.str()?, r.u64()?));
     }
+    let mut agents = Vec::new();
+    if version >= 2 {
+        for _ in 0..r.count()? {
+            agents.push(get_agent(&mut r)?);
+        }
+    }
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
     }
@@ -558,6 +711,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             surfaces,
             exited,
             ensured,
+            agents,
         },
         workspaces,
         ephemeral_counter,
@@ -671,7 +825,142 @@ mod tests {
                 generation: 3,
                 restored: true,
             }],
+            agents: vec![AgentSurfaceHandoff {
+                surface_id: vec![6; 16],
+                title: "codex".into(),
+                workspace_name: "peer-host".into(),
+                cwd: "/tmp".into(),
+                spawned_at_unix_secs: 1_796_000_001,
+                byte_seq: 11,
+                stdin_fd: 12,
+                stdout_fd: 13,
+                stderr_fd: -1,
+                pid: 4343,
+                process_group: 4343,
+                process_start_time: None,
+                agent_cli: "codex".into(),
+                replay: vec![(0, b"{\"t\":1}\n".to_vec())],
+                stdout_pending: b"{\"t\":".to_vec(),
+                pending_inputs: vec![b"turn 1\n".to_vec(), b"turn 2\n".to_vec()],
+                stderr_tail: b"warning\n".to_vec(),
+                spec: Some(SpawnSpec {
+                    title: "codex".into(),
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), "bridge".into()],
+                    cols: 0,
+                    rows: 0,
+                    cwd: Some("/tmp".into()),
+                    kind: SurfaceKind::Agent,
+                    agent_cli: "codex".into(),
+                }),
+                lifetime: Some(SurfaceLifetime::Temporary),
+            }],
         }
+    }
+
+    /// What `tests/fixtures/handoff-v1.bin` holds. That file was written by
+    /// the version 1 encoder itself, before version 2 existed, and is never
+    /// regenerated: it is how this test knows an older image's handoff
+    /// still reads.
+    fn version_1_fixture() -> DaemonHandoff {
+        DaemonHandoff {
+            manager: ManagerHandoff {
+                instance_id: vec![7; 16],
+                surfaces: vec![SurfaceHandoff {
+                    surface_id: vec![1; 16],
+                    title: "shell".into(),
+                    workspace_name: "peer-host".into(),
+                    cols: 80,
+                    rows: 24,
+                    cwd: "/tmp".into(),
+                    spawned_at_unix_secs: 1_796_000_000,
+                    byte_seq: 12,
+                    master_fd: 9,
+                    pid: 4242,
+                    process_group: 4242,
+                    process_start_time: Some(77),
+                    modes: vec![1000],
+                    replay: vec![(0, b"hello\n".to_vec()), (6, b"world\n".to_vec())],
+                    screen: None,
+                    filter_state: 0,
+                    filter_pending: vec![],
+                    spec: Some(SpawnSpec {
+                        title: "shell".into(),
+                        command: "/bin/sh".into(),
+                        args: vec!["-l".into()],
+                        cols: 80,
+                        rows: 24,
+                        cwd: None,
+                        kind: SurfaceKind::Pty,
+                        agent_cli: String::new(),
+                    }),
+                    lifetime: Some(SurfaceLifetime::Session),
+                }],
+                exited: vec![(
+                    vec![2; 16],
+                    SpawnSpec {
+                        title: "exited".into(),
+                        command: "/bin/sh".into(),
+                        args: vec![],
+                        cols: 80,
+                        rows: 24,
+                        cwd: Some("/tmp".into()),
+                        kind: SurfaceKind::Pty,
+                        agent_cli: String::new(),
+                    },
+                    Some(SurfaceLifetime::Declared),
+                )],
+                ensured: vec![EnsuredHandoff {
+                    surface_id: vec![1; 16],
+                    key: "project/leader".into(),
+                    spec_hash: [9; 32],
+                    instance_id: vec![7; 16],
+                    generation: 3,
+                    restored: true,
+                }],
+                agents: vec![],
+            },
+            workspaces: vec![WorkspaceHandoff {
+                id: vec![4; 16],
+                name: "default".into(),
+                is_default: true,
+                allows_empty: false,
+                next_split_id: 1,
+                root: Some(NodeHandoff::Pane {
+                    active: vec![1; 16],
+                    tabs: vec![vec![1; 16]],
+                }),
+            }],
+            ephemeral_counter: 3,
+            watched: vec![vec![1; 16]],
+            presentation_instances: vec![("project-a".into(), 4)],
+        }
+    }
+
+    #[test]
+    fn a_version_1_file_still_reads() {
+        let bytes = include_bytes!("../../tests/fixtures/handoff-v1.bin");
+        assert_eq!(version_of(bytes), Ok(1));
+        assert_eq!(decode(bytes), Ok(version_1_fixture()));
+    }
+
+    #[test]
+    fn a_version_1_file_has_no_agent_section_to_read() {
+        let mut bytes = include_bytes!("../../tests/fixtures/handoff-v1.bin").to_vec();
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode(&bytes), Err(DecodeError::Invalid("trailing bytes")));
+    }
+
+    #[test]
+    fn this_daemon_writes_the_newest_version() {
+        assert_eq!(version_of(&encode(&sample())), Ok(VERSION));
+        assert_eq!(VERSION, 2);
+    }
+
+    #[test]
+    fn the_fds_of_a_handoff_are_every_master_and_every_open_pipe() {
+        // stderr_fd -1 stands for a pipe already closed.
+        assert_eq!(sample_manager().fds(), vec![9, 12, 13]);
     }
 
     #[test]
@@ -685,6 +974,8 @@ mod tests {
         let mut bytes = encode(&sample());
         bytes[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
         assert_eq!(decode(&bytes), Err(DecodeError::Version(VERSION + 1)));
+        bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(decode(&bytes), Err(DecodeError::Version(0)));
     }
 
     #[test]
@@ -710,6 +1001,7 @@ mod tests {
                 surfaces: vec![],
                 exited: vec![],
                 ensured: vec![],
+                agents: vec![],
             },
             workspaces: vec![],
             ephemeral_counter: 0,
