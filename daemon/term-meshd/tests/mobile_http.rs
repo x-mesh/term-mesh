@@ -1467,7 +1467,7 @@ fn mobile_page_keeps_chat_and_terminal_wired_for_chat_capable_targets() {
         "the old native-agent terminal suppression must not return"
     );
     assert!(
-        js.contains("실제 terminal:"),
+        js.contains("actual terminal: {host}"),
         "relay targets must identify their actual terminal host separately from the gateway URL"
     );
 }

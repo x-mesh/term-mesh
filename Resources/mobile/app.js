@@ -31,6 +31,122 @@
     '#666666', '#f14c4c', '#23d18b', '#f5f543', '#3b8eea', '#d670d6', '#29b8db', '#ffffff'
   ];
 
+  // English is the source text. A browser whose language is Korean reads this
+  // table; a string missing from it shows in English.
+  var KO = {
+    'The connection is slow. Reconnecting.': '연결이 지연됩니다. 다시 연결을 시도합니다.',
+    "Couldn't confirm the send. Send the same message again to retry.": '전송 결과를 확인하지 못했습니다. 같은 메시지를 다시 보내 재시도하세요.',
+    'Not signed in: connect through Tailscale Serve': '인증 없음: Tailscale Serve를 통해 접속하세요',
+    'This tailnet account is not on the allow list': '이 tailnet 계정은 허용 목록에 없습니다',
+    'This pane is no longer exposed (/rc on)': '이 pane은 더 이상 노출되지 않습니다 (/rc on)',
+    'The pane is gone': 'pane이 사라졌습니다',
+    "Can't reach the term-mesh app": 'term-mesh 앱에 연결할 수 없습니다',
+    'This pane was exposed with keys=none': '이 pane은 keys=none 으로 노출되었습니다',
+    'Key not allowed': '허용되지 않은 키',
+    'The page was updated. Reload, then send again': '페이지가 업데이트되었습니다. 새로고침한 뒤 다시 보내세요',
+    'Unknown view mode. Reload, then send again': '잘못된 보기 모드입니다. 새로고침한 뒤 다시 보내세요',
+    'another Mac': '다른 Mac',
+    'Mobile gateway: {gateway} · actual terminal: {host} (relay)': '모바일 gateway: {gateway} · 실제 terminal: {host} (relay)',
+    'Message to {name}…': '{name}에게 보낼 턴…',
+    'Message…': '메시지…',
+    'Copy': '복사',
+    'Copied': '복사됨',
+    'Copy failed': '복사 실패',
+    'No conversation yet': '아직 대화가 없어요',
+    'Thinking…': '생각 중…',
+    'Working…': '작업 중…',
+    'Idle': '대기 중',
+    'Stopped': '중지됨',
+    'New session. Send the first message and the conversation appears here.': '새 세션이에요. 첫 메시지를 보내면 여기에 대화가 쌓여요.',
+    'New session · waiting for the first message': '새 세션 · 첫 메시지를 기다리는 중',
+    'Other answer': 'Other 답변',
+    'Choose an answer for each question.': '각 질문을 선택하세요.',
+    'The question has expired.': '질문이 만료되었습니다.',
+    'Sending…': '보내는 중…',
+    'just now': '방금',
+    '{n} min ago': '{n}분 전',
+    '{n} h ago': '{n}시간 전',
+    '{n} d ago': '{n}일 전',
+    'woken {n}×': '알림 {n}회',
+    'Loading the list…': '목록을 불러오는 중…',
+    "Couldn't load the list. {error}": '목록을 불러오지 못했습니다. {error}',
+    'No results.': '검색 결과가 없습니다.',
+    'No commands or skills to show.': '표시할 명령이나 스킬이 없습니다.',
+    'Retry': '다시 시도',
+    'Skill': '스킬',
+    'Command': '명령',
+    'Built-in': '기본',
+    'Project': '프로젝트',
+    'User': '사용자',
+    'Plugin': '플러그인',
+    'Choose a model': '모델 선택',
+    'Reasoning effort': '추론 강도',
+    'Reading the terminal menu…': '터미널 메뉴를 읽는 중…',
+    'Current: {model}': '현재: {model}',
+    'Current': '현재',
+    'Changing…': '바꾸는 중…',
+    'Changing it from the terminal menu…': '터미널 메뉴에서 바꾸는 중…',
+    '{command} {id} sent': '{command} {id} 보냄',
+    'this session only': '이 세션만',
+    'saved as default': '기본값으로 저장됨',
+    "Couldn't change it. {error}": '바꾸지 못했습니다. {error}',
+    "{app} · {host} · Only this app's panes appear here.": '{app} · {host} · 이 앱의 pane만 보입니다.',
+    'No panes are exposed.': '노출된 pane이 없습니다.',
+    'In the pane you want on your phone, run one of these.': '폰에서 볼 pane 안에서 다음 중 하나를 실행하세요.',
+    'Claude·Codex input box:': 'Claude·Codex 입력창:',
+    'Shell:': '셸:',
+    '↓ Latest': '↓ 최신',
+    'Terminal preview': '터미널 미리보기',
+    '↓ New messages': '↓ 새 메시지',
+    'Stop': '중단',
+    'Approval request': '승인 요청',
+    'Question': '질문',
+    'Submit': '확인',
+    'Choose a command or skill': '명령·스킬 선택',
+    'Commands & skills': '명령·스킬',
+    'Close': '닫기',
+    'Search by name or description': '이름이나 설명으로 검색',
+    'Search commands and skills': '명령·스킬 검색',
+    'List filter': '목록 필터',
+    'All': '전체',
+    'Commands': '명령',
+    'Skills': '스킬',
+    'Commands and skills': '명령·스킬 목록',
+    'Selecting one adds it to the message box.': '선택하면 입력창에 추가됩니다.',
+    'Models': '모델 목록',
+    'Enter a model id': '모델 id 직접 입력',
+    'Model id': '모델 id',
+    'Apply': '적용',
+    'Quick keys': '빠른 키',
+    'Message': '메시지',
+    'Send': '보내기'
+  };
+  var navigatorLanguage = window.navigator && window.navigator.language;
+  var KOREAN = /^ko(-|$)/i.test(String(navigatorLanguage || ''));
+
+  function tr(text, values) {
+    var out = (KOREAN && KO[text]) || text;
+    if (!values) { return out; }
+    return out.replace(/\{(\w+)\}/g, function (match, name) {
+      return Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match;
+    });
+  }
+
+  // index.html is written in English: marked text and these attributes are
+  // looked up once at load.
+  function localizePage() {
+    if (!KOREAN || !document.querySelectorAll) { return; }
+    if (document.documentElement) { document.documentElement.lang = 'ko'; }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-i18n]'), function (node) {
+      node.textContent = tr(node.textContent);
+    });
+    ['placeholder', 'aria-label', 'title'].forEach(function (name) {
+      Array.prototype.forEach.call(document.querySelectorAll('[' + name + ']'), function (node) {
+        node.setAttribute(name, tr(node.getAttribute(name)));
+      });
+    });
+  }
+
   var $ = function (id) { return document.getElementById(id); };
   var el = {
     target: $('target'),
@@ -188,8 +304,8 @@
         timer = window.setTimeout(function () {
           controller.abort();
           var error = new Error(method === 'GET'
-            ? '연결이 지연됩니다. 다시 연결을 시도합니다.'
-            : '전송 결과를 확인하지 못했습니다. 같은 메시지를 다시 보내 재시도하세요.');
+            ? tr('The connection is slow. Reconnecting.')
+            : tr("Couldn't confirm the send. Send the same message again to retry."));
           error.code = method === 'GET' ? 'read_timeout' : 'send_timeout';
           reject(error);
         }, timeoutMs || READ_TIMEOUT_MS);
@@ -209,15 +325,15 @@
     if (!err) { return 'error'; }
     switch (err.code) {
       case 'send_timeout': return err.message;
-      case 'login_required': return '인증 없음: Tailscale Serve를 통해 접속하세요';
-      case 'login_not_allowed': return '이 tailnet 계정은 허용 목록에 없습니다';
-      case 'not_exposed': return '이 pane은 더 이상 노출되지 않습니다 (/rc on)';
-      case 'target_gone': return 'pane이 사라졌습니다';
-      case 'app_unavailable': return 'term-mesh 앱에 연결할 수 없습니다';
-      case 'keys_disabled': return '이 pane은 keys=none 으로 노출되었습니다';
-      case 'key_not_allowed': return '허용되지 않은 키';
-      case 'mode_required': return '페이지가 업데이트되었습니다. 새로고침한 뒤 다시 보내세요';
-      case 'invalid_mode': return '잘못된 보기 모드입니다. 새로고침한 뒤 다시 보내세요';
+      case 'login_required': return tr('Not signed in: connect through Tailscale Serve');
+      case 'login_not_allowed': return tr('This tailnet account is not on the allow list');
+      case 'not_exposed': return tr('This pane is no longer exposed (/rc on)');
+      case 'target_gone': return tr('The pane is gone');
+      case 'app_unavailable': return tr("Can't reach the term-mesh app");
+      case 'keys_disabled': return tr('This pane was exposed with keys=none');
+      case 'key_not_allowed': return tr('Key not allowed');
+      case 'mode_required': return tr('The page was updated. Reload, then send again');
+      case 'invalid_mode': return tr('Unknown view mode. Reload, then send again');
       default: return (err.code ? err.code + ': ' : '') + (err.message || 'error');
     }
   }
@@ -258,7 +374,7 @@
     if (t.kind === 'leader') { bits.push('leader'); }
     if (t.kind === 'agent') { bits.push('chat'); }
     if (t.agent_cli) { bits.push(t.agent_cli); }
-    if (t.remote_pane) { bits.push((t.relay_host || '다른 Mac') + ' relay'); }
+    if (t.remote_pane) { bits.push((t.relay_host || tr('another Mac')) + ' relay'); }
     var head = t.title || t.surface_id.slice(0, 8);
     return bits.length ? head + ' · ' + bits.join(' ') : head;
   }
@@ -400,7 +516,10 @@
       el.relayOrigin.textContent = 'Recipient host: ' + recipient.host;
       el.relayOrigin.hidden = false;
     } else if (t && t.remote_pane) {
-      el.relayOrigin.textContent = '모바일 gateway: ' + window.location.hostname + ' · 실제 terminal: ' + (t.relay_host || '다른 Mac') + ' (relay)';
+      el.relayOrigin.textContent = tr('Mobile gateway: {gateway} · actual terminal: {host} (relay)', {
+        gateway: window.location.hostname,
+        host: t.relay_host || tr('another Mac')
+      });
       el.relayOrigin.hidden = false;
     } else {
       el.relayOrigin.hidden = true;
@@ -459,11 +578,11 @@
     if (agent) {
       var chatName = t.agent_name || t.agent_cli || 'agent';
       setStatus('chat · ' + chatName + (t.team_name ? ' @ ' + t.team_name : ''));
-      el.text.placeholder = chatName + '에게 보낼 턴…';
+      el.text.placeholder = tr('Message to {name}…', { name: chatName });
       if (paneReadOnly) { setStatus('chat transcript · read only (keys=none)'); }
     } else if (has) {
       setStatus(t.kind === 'leader' ? 'leader · ' + (t.team_name || '') : (t.agent_cli || 'pane') + ' · ' + (t.cwd || ''));
-      el.text.placeholder = '메시지…';
+      el.text.placeholder = tr('Message…');
       if (paneReadOnly) { setStatus('terminal · read only (keys=none)'); }
     } else {
       setStatus('no exposed panes');
@@ -695,12 +814,12 @@
     var copy = document.createElement('button');
     copy.type = 'button';
     copy.className = 'md-code-copy';
-    copy.textContent = '복사';
+    copy.textContent = tr('Copy');
     copy.addEventListener('click', function () {
       window.navigator.clipboard.writeText(text).then(function () {
-        copy.textContent = '복사됨';
-        window.setTimeout(function () { copy.textContent = '복사'; }, COPIED_MS);
-      }, function () { copy.textContent = '복사 실패'; });
+        copy.textContent = tr('Copied');
+        window.setTimeout(function () { copy.textContent = tr('Copy'); }, COPIED_MS);
+      }, function () { copy.textContent = tr('Copy failed'); });
     });
     wrap.appendChild(pre);
     wrap.appendChild(copy);
@@ -944,7 +1063,7 @@
     var seenTools = {};
     var prev = null;
     el.chatList.classList.toggle('empty', items.length === 0);
-    el.chatList.setAttribute('data-empty', items.length ? '' : '아직 대화가 없어요');
+    el.chatList.setAttribute('data-empty', items.length ? '' : tr('No conversation yet'));
     items.forEach(function (e) {
       var id = e.id || (e.kind + ':' + (e.text || e.headline || ''));
       seen[id] = true;
@@ -990,8 +1109,8 @@
     var alive = !!(data && data.running);
     var where = state.selected && state.selected.cwd ? ' · ' + compactPath(state.selected.cwd) : '';
     el.chatState.textContent = (state.chatRunning
-      ? (data.thinking ? '생각 중…' : '작업 중…') + (data.summary ? ' · ' + data.summary : '')
-      : (alive ? '대기 중' : '중지됨') + (data && data.summary ? ' · ' + data.summary : '')) + where;
+      ? tr(data.thinking ? 'Thinking…' : 'Working…') + (data.summary ? ' · ' + data.summary : '')
+      : tr(alive ? 'Idle' : 'Stopped') + (data && data.summary ? ' · ' + data.summary : '')) + where;
     if (stick) { el.chatList.scrollTop = el.chatList.scrollHeight; }
     else if (grew) { el.chatJump.hidden = false; }
   }
@@ -1030,8 +1149,8 @@
           // A CLI writes its session file only once the first turn starts,
           // so a fresh session has nothing to show yet; that is not an error.
           el.chatList.classList.toggle('empty', true);
-          el.chatList.setAttribute('data-empty', '새 세션이에요. 첫 메시지를 보내면 여기에 대화가 쌓여요.');
-          setStatus('새 세션 · 첫 메시지를 기다리는 중');
+          el.chatList.setAttribute('data-empty', tr('New session. Send the first message and the conversation appears here.'));
+          setStatus(tr('New session · waiting for the first message'));
           // Until the session file is found nothing says a turn is running,
           // yet the first one can stream or stop on an approval: the screen
           // is the only source, so keep reading it.
@@ -1087,7 +1206,7 @@
         });
         var other = document.createElement('textarea');
         other.rows = 2;
-        other.placeholder = 'Other 답변';
+        other.placeholder = tr('Other answer');
         other.setAttribute('data-question-other', String(qi));
         el.questionOptions.appendChild(other);
       });
@@ -1114,7 +1233,7 @@
       answers[i].other = otherText;
     });
     if (answers.some(function (answer) { return !answer.selected.length; })) {
-      el.questionStatus.textContent = '각 질문을 선택하세요.';
+      el.questionStatus.textContent = tr('Choose an answer for each question.');
       return;
     }
     el.questionSubmit.disabled = true;
@@ -1122,7 +1241,7 @@
       fingerprint: q.fingerprint,
       answers: answers
     }).then(hidePrompt).catch(function (err) {
-      el.questionStatus.textContent = err.code === 'prompt_gone' ? '질문이 만료되었습니다.' : describeError(err);
+      el.questionStatus.textContent = err.code === 'prompt_gone' ? tr('The question has expired.') : describeError(err);
     }).then(function () {
       el.questionSubmit.disabled = false;
     });
@@ -1179,7 +1298,7 @@
     state.promptAnswering = true;
     Array.prototype.forEach.call(el.promptOptions.children, function (button) { button.disabled = true; });
     el.promptStatus.classList.toggle('error', false);
-    el.promptStatus.textContent = '보내는 중…';
+    el.promptStatus.textContent = tr('Sending…');
     api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + '/prompt', { fingerprint: fingerprint, index: index })
       .then(function () {
         state.promptAnswering = false;
@@ -1238,10 +1357,10 @@
     var ms = Date.now() - Date.parse(iso || '');
     if (!isFinite(ms) || ms < 0) { return ''; }
     var min = Math.floor(ms / 60000);
-    if (min < 1) { return '방금'; }
-    if (min < 60) { return min + '분 전'; }
+    if (min < 1) { return tr('just now'); }
+    if (min < 60) { return tr('{n} min ago', { n: min }); }
     var hours = Math.floor(min / 60);
-    return hours < 24 ? hours + '시간 전' : Math.floor(hours / 24) + '일 전';
+    return hours < 24 ? tr('{n} h ago', { n: hours }) : tr('{n} d ago', { n: Math.floor(hours / 24) });
   }
 
   function refreshRequests() {
@@ -1262,7 +1381,7 @@
           var meta = document.createElement('span');
           meta.className = 'muted req-meta';
           var bits = [formatAge(r.created_at), String(r.id || r.request_id || '').slice(0, 8)];
-          if (r.status === 'queued' && r.wake_attempts >= 1) { bits.push('알림 ' + r.wake_attempts + '회'); }
+          if (r.status === 'queued' && r.wake_attempts >= 1) { bits.push(tr('woken {n}×', { n: r.wake_attempts })); }
           meta.textContent = bits.filter(Boolean).join(' · ');
           main.appendChild(preview);
           main.appendChild(meta);
@@ -1414,14 +1533,14 @@
     el.commandList.textContent = '';
     el.commandList.setAttribute('aria-busy', String(state.commandLoading));
     el.commandStatus.classList.toggle('error', !!state.commandError);
-    el.commandStatus.textContent = state.commandLoading ? '목록을 불러오는 중…'
-      : state.commandError ? '목록을 불러오지 못했습니다. ' + describeError(state.commandError)
+    el.commandStatus.textContent = state.commandLoading ? tr('Loading the list…')
+      : state.commandError ? tr("Couldn't load the list. {error}", { error: describeError(state.commandError) })
       : state.commandRows.length ? state.commandWarning
-      : query ? '검색 결과가 없습니다.' : '표시할 명령이나 스킬이 없습니다.';
+      : tr(query ? 'No results.' : 'No commands or skills to show.');
     if (state.commandError) {
       var retry = document.createElement('button');
       retry.type = 'button';
-      retry.textContent = '다시 시도';
+      retry.textContent = tr('Retry');
       retry.addEventListener('click', loadCommandCatalog);
       el.commandStatus.appendChild(retry);
     }
@@ -1440,10 +1559,11 @@
       name.textContent = item.invocation + (item.argument_hint ? ' ' + item.argument_hint : '');
       var kind = document.createElement('span');
       kind.className = 'command-kind';
-      kind.textContent = item.kind === 'skill' ? '스킬' : '명령';
+      kind.textContent = tr(item.kind === 'skill' ? 'Skill' : 'Command');
       var description = document.createElement('span');
       description.className = 'command-description';
-      var scope = {builtin:'기본', project:'프로젝트', user:'사용자', plugin:'플러그인'}[item.source] || '';
+      var scope = {builtin:'Built-in', project:'Project', user:'User', plugin:'Plugin'}[item.source];
+      scope = scope ? tr(scope) : '';
       description.textContent = (item.reason || item.description || '') + (scope ? ' · ' + scope : '');
       row.appendChild(name);
       row.appendChild(kind);
@@ -1501,13 +1621,13 @@
   // from and where a pick is posted differ.
   var PICKERS = {
     model: {
-      title: '모델 선택',
+      title: tr('Choose a model'),
       path: '/models',
       rows: function (data) { return data; },
       post: function (id, custom) { return ['/model', custom ? { model: id, custom: true } : { model: id }]; },
     },
     effort: {
-      title: '추론 강도',
+      title: tr('Reasoning effort'),
       path: '/effort',
       rows: function (data) {
         return {
@@ -1533,12 +1653,12 @@
     el.modelTitle.textContent = picker.title;
     el.modelList.textContent = '';
     el.modelCustom.hidden = true;
-    setModelStatus('터미널 메뉴를 읽는 중…');
+    setModelStatus(tr('Reading the terminal menu…'));
     api('GET', '/api/targets/' + encodeURIComponent(t.surface_id) + picker.path, undefined, MENU_READ_TIMEOUT_MS)
       .then(function (raw) {
         if (generation !== state.modelGeneration) { return; }
         var data = picker.rows(raw);
-        setModelStatus(data.current_model ? '현재: ' + data.current_model : '');
+        setModelStatus(data.current_model ? tr('Current: {model}', { model: data.current_model }) : '');
         el.modelCustom.hidden = !data.custom;
         (data.models || []).forEach(function (model) {
           var row = document.createElement('button');
@@ -1551,7 +1671,7 @@
           name.textContent = model.label;
           var tag = document.createElement('span');
           tag.className = 'command-kind';
-          tag.textContent = model.current ? '현재' : '';
+          tag.textContent = model.current ? tr('Current') : '';
           var description = document.createElement('span');
           description.className = 'command-description';
           description.textContent = model.description || '';
@@ -1564,7 +1684,7 @@
       })
       .catch(function (err) {
         if (generation !== state.modelGeneration) { return; }
-        setModelStatus('목록을 불러오지 못했습니다. ' + describeError(err), true);
+        setModelStatus(tr("Couldn't load the list. {error}", { error: describeError(err) }), true);
       });
   }
 
@@ -1573,22 +1693,22 @@
     if (!t || !id) { return; }
     var generation = state.modelGeneration;
     setModelPickerBusy(true);
-    setModelStatus(custom ? '바꾸는 중…' : '터미널 메뉴에서 바꾸는 중…');
+    setModelStatus(tr(custom ? 'Changing…' : 'Changing it from the terminal menu…'));
     var request = PICKERS[state.pickerKind || 'model'].post(id, custom);
     api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + request[0], request[1])
       .then(function (data) {
         setModelPickerBusy(false);
         if (generation !== state.modelGeneration) { return; }
         closeModelPicker();
-        var note = data.message || (request[0] + ' ' + id + ' 보냄');
-        note += data.session_only ? ' · 이 세션만' : ' · 기본값으로 저장됨';
+        var note = data.message || tr('{command} {id} sent', { command: request[0], id: id });
+        note += ' · ' + tr(data.session_only ? 'this session only' : 'saved as default');
         setSendStatus(note);
         if (isChat(t) || isAgent(t)) { refreshChat(); }
       })
       .catch(function (err) {
         setModelPickerBusy(false);
         if (generation !== state.modelGeneration) { return; }
-        setModelStatus('바꾸지 못했습니다. ' + describeError(err), true);
+        setModelStatus(tr("Couldn't change it. {error}", { error: describeError(err) }), true);
       });
   }
 
@@ -1837,6 +1957,8 @@
 
   // Which app this page belongs to: a tagged Debug app serves the same page
   // on another port, and without this a viewer cannot tell them apart.
+  localizePage();
+
   api('GET', '/api/health')
     .then(function (health) {
       var where = window.location.host;
@@ -1845,8 +1967,10 @@
         el.buildTag.hidden = false;
         document.title = 'term-mesh DEV ' + health.tag;
       }
-      el.emptyApp.textContent = (health && health.tag ? 'term-mesh DEV ' + health.tag : 'term-mesh') +
-        ' · ' + where + ' · 이 앱의 pane만 보입니다.';
+      el.emptyApp.textContent = tr("{app} · {host} · Only this app's panes appear here.", {
+        app: health && health.tag ? 'term-mesh DEV ' + health.tag : 'term-mesh',
+        host: where
+      });
     })
     .catch(function () {});
 
