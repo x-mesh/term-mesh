@@ -5446,7 +5446,7 @@ mod team_call_allow_list_tests {
         let mut daemon_methods: Vec<&str> = TEAM_CALL_ALLOWED_METHODS
             .iter()
             .copied()
-            .filter(|method| *method != "team.list")
+            .filter(|method| team_leader_call_allowed(method))
             .collect();
         cli_methods.sort();
         daemon_methods.sort();
