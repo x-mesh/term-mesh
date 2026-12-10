@@ -461,26 +461,32 @@ class TerminalController {
             }
             if bytesRead == 0 { break }
 
-            guard let frames = Self.appendControlSocketChunk(
-                Data(buffer[0..<bytesRead]),
-                to: &pending
-            ) else {
-                Logger.socket.warning("handleClient: pending buffer exceeded 1 MB, closing connection")
-                break
-            }
-
-            for line in frames {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-
-                if let authResponse = authResponseIfNeeded(for: trimmed, authenticated: &authenticated) {
-                    writeSocketResponse(authResponse, to: socket)
-                    continue
+            // A client can keep this thread alive indefinitely. Drain the
+            // Foundation objects from each read before waiting for more data.
+            let keepReading = autoreleasepool { () -> Bool in
+                guard let frames = Self.appendControlSocketChunk(
+                    Data(buffer[0..<bytesRead]),
+                    to: &pending
+                ) else {
+                    Logger.socket.warning("handleClient: pending buffer exceeded 1 MB, closing connection")
+                    return false
                 }
 
-                let response = processCommand(trimmed, caller: caller)
-                writeSocketResponse(response, to: socket)
+                for line in frames {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+
+                    if let authResponse = authResponseIfNeeded(for: trimmed, authenticated: &authenticated) {
+                        writeSocketResponse(authResponse, to: socket)
+                        continue
+                    }
+
+                    let response = processCommand(trimmed, caller: caller)
+                    writeSocketResponse(response, to: socket)
+                }
+                return true
             }
+            if !keepReading { break }
         }
     }
 
