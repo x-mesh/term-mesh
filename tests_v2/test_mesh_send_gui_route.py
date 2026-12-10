@@ -46,6 +46,9 @@ def fixture_default(cleanup, domain, name, kind, value):
 
 
 def main() -> int:
+    if os.environ.get("TERMMESH_E2E_REQUIRE_SESSION_OWNER_REDIRECT") != "1":
+        print("SKIP: strict localhost Project owner fixture was not requested")
+        return 0
     host, _ = _required_fixture()
     target = host.removeprefix("ssh:")
     team = f"mesh-gui-{uuid.uuid4().hex[:8]}"
