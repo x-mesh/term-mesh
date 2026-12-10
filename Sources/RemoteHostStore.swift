@@ -2019,7 +2019,7 @@ final class RemoteHostStore: ObservableObject {
                 Self.shouldRereadStaleRoster(
                     state: host.connectionState,
                     holdsSidebarLease: true,
-                    sidebarLeaseIsDead: registry.liveness(of: $0) == .dead,
+                    sidebarLeaseIsDead: registry.isDead($0),
                     leaseServesActivePath: $0.hostSockPath == host.activeSockPath
                 )
             } ?? false
@@ -2054,7 +2054,7 @@ final class RemoteHostStore: ObservableObject {
             switch Self.automaticReconnectDisposition(
                 state: host.connectionState,
                 holdsSidebarLease: lease != nil,
-                sidebarLeaseIsDead: lease.map { registry.liveness(of: $0) == .dead } ?? false,
+                sidebarLeaseIsDead: lease.map { registry.isDead($0) } ?? false,
                 isTracked: automaticReconnects[key] != nil
             ) {
             case .track: automaticReconnects[key] = AutomaticReconnect()

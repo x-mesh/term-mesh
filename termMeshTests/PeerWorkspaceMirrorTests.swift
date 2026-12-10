@@ -2744,6 +2744,68 @@ final class PtyTapHubExitOrderTests: XCTestCase {
         }
     }
 
+    /// The in-flight case that the sleeps above reach only by chance: the
+    /// drain task holds a batch it took and has not sent, and shutdown comes
+    /// then. Shutdown must wait for that batch and send the rest after it.
+    func testShutdownWaitsForTheBatchInFlightThenSendsTheRest() async throws {
+        let hub = PtyTapHub(surfaceID: UUID())
+        let attach = try XCTUnwrap(hub.makeStream(
+            fallbackSnapshot: nil, fallbackSnapshotSeq: 0, initialPrefix: nil
+        ))
+        let reader = Task { await drain(attach.stream, hub: hub) }
+        let batchTaken = DispatchSemaphore(value: 0)
+        let releaseBatch = DispatchSemaphore(value: 0)
+        let calls = HookCallCounter()
+        // Only the first batch is held; a later one (if the drain wins the
+        // lock again before shutdown) passes straight through.
+        hub.drainBatchTakenHookForTests = {
+            guard calls.next() == 1 else { return }
+            batchTaken.signal()
+            releaseBatch.wait()
+        }
+        var rawEnd: UInt64 = 0
+        enqueue(hub, "first\r\n", rawEnd: &rawEnd)
+        let taken = await wait(batchTaken, seconds: 5)
+        XCTAssertEqual(taken, .success, "the drain never took the first batch")
+        enqueue(hub, "second\r\n", rawEnd: &rawEnd)
+        hub.recordChildExit(exitCode: 0)
+
+        let shutdownDone = DispatchSemaphore(value: 0)
+        Thread {
+            hub.shutdown()
+            shutdownDone.signal()
+        }.start()
+        let early = await wait(shutdownDone, seconds: 0.2)
+        XCTAssertEqual(early, .timedOut, "shutdown must wait for the batch in flight")
+        releaseBatch.signal()
+        let finished = await wait(shutdownDone, seconds: 5)
+        XCTAssertEqual(finished, .success)
+        XCTAssertTrue(hub.shutdownWaitedForInFlightBatchForTests)
+
+        let result = await reader.value
+        XCTAssertEqual(String(decoding: result.bytes, as: UTF8.self), "first\r\nsecond\r\n")
+        XCTAssertNotNil(result.exitAtEnd, "the stream ended before the exit was set")
+    }
+
+    private func wait(_ semaphore: DispatchSemaphore, seconds: Double) async -> DispatchTimeoutResult {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + seconds))
+            }
+        }
+    }
+
+    private final class HookCallCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            count += 1
+            return count
+        }
+    }
+
     /// After shutdown the hub takes no more output, so nothing can follow
     /// the exit on the stream.
     func testOutputAfterShutdownIsDropped() async throws {

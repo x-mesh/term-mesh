@@ -514,6 +514,13 @@ final class PtyTapHub: @unchecked Sendable {
     /// Held while one drain step takes and consumes its batch, so `shutdown()`
     /// flushes what is left only after a batch already in flight, in order.
     private let rawDrainOrderLock = NSLock()
+    #if DEBUG
+    /// Runs on the drain task after it takes a batch and before it sends it,
+    /// with `rawDrainOrderLock` held, so a test can hold a batch in flight.
+    var drainBatchTakenHookForTests: (() -> Void)?
+    /// Set when `shutdown()` found a drain batch in flight and waited for it.
+    private(set) var shutdownWaitedForInFlightBatchForTests = false
+    #endif
     /// Serializes the stateful query filter without extending the shared hub
     /// lock across a scan/allocation of every PTY chunk. The handoff in
     /// `broadcast(_:)` acquires `lock` before releasing this lock, preserving
@@ -598,7 +605,14 @@ final class PtyTapHub: @unchecked Sendable {
         // out before the streams finish, so a viewer sees it before
         // `SurfaceExited`. An overflowed buffer already lost bytes and gets no
         // tail.
+        #if DEBUG
+        if !rawDrainOrderLock.try() {
+            shutdownWaitedForInFlightBatchForTests = true
+            rawDrainOrderLock.lock()
+        }
+        #else
         rawDrainOrderLock.lock()
+        #endif
         rawDrainLock.lock()
         let tail = rawDrainOverflowed ? nil : rawDrainBuffer.take()
         rawDrainClosed = true
@@ -917,6 +931,9 @@ final class PtyTapHub: @unchecked Sendable {
             rawDrainOrderLock.lock()
             let step = nextRawOutputDrainStep()
             if case .batch(let batch) = step {
+                #if DEBUG
+                drainBatchTakenHookForTests?()
+                #endif
                 consumeRawBatch(batch)
             }
             rawDrainOrderLock.unlock()
