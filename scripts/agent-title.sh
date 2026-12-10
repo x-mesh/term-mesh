@@ -1,10 +1,9 @@
 #!/bin/sh
 # Name a pane after the CLI agent running in it.
 #
-# term-mesh takes a pane's tab and workspace name from the terminal title,
-# and Claude Code sets one of its own - which is why a Claude pane reads
-# "✳ Claude Code" while a Codex pane reads whatever the shell last left
-# there. This closes that gap for the agents that set no title.
+# term-mesh takes a pane's tab and workspace name from the terminal title.
+# Claude Code sets one of its own; a Codex pane reads whatever the shell
+# last left there. This closes that gap for the agents that set no title.
 #
 # Same reasoning as agent-notify.sh, one escape over: the title travels
 # in-band as OSC 2, so a pane hosted on another machine is named the same
@@ -15,7 +14,10 @@
 # arguments. A hook's JSON payload on stdin is read and discarded, which
 # keeps the agent from blocking on a pipe nothing drains.
 #
-#   codex   ~/.codex/hooks.json   SessionStart   .../agent-title.sh "✳ Codex"
+# The hook must run with the pane as its controlling terminal. Codex does
+# not do that: its hooks start with no tty (checked with codex-cli 0.175.0,
+# where `tty` reports "not a tty" and /dev/tty cannot be opened), so wired
+# as a Codex SessionStart hook this script writes nothing.
 #
 # POSIX sh, printf only. A relay host may have neither jq nor bash.
 

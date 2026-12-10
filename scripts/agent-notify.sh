@@ -25,6 +25,10 @@
 #                                   Claude does this itself when
 #                                   agentPushNotifEnabled)
 #
+# On this Mac, use the copy in the installed app,
+# /Applications/term-mesh.app/Contents/Resources/scripts/agent-notify.sh,
+# not a checkout or worktree path, which stops working once it is removed.
+#
 # Deliberately POSIX sh with no dependencies beyond printf and, when
 # available, python3: a relay host is someone else's machine and may have
 # neither jq nor bash.
