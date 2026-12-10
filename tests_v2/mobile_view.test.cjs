@@ -68,6 +68,8 @@ function page(initial, saved = {}, health = {}, options = {}) {
   let pendingTargetsBody = null;
   let transcript = {entries: [], running: true};
   let commandError = false;
+  let commandWarning = null;
+  let modelError = null;
   let pendingCommands = null;
   let prompt = null;
   let question = null;
@@ -128,7 +130,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
     if (url.endsWith('/commands')) {
       if (commandError) { commandError = false; throw new Error('catalog unavailable'); }
       if (pendingCommands) return pendingCommands;
-      return response({items:commands});
+      return response(commandWarning ? {items:commands, warning:commandWarning} : {items:commands});
     }
     if (url.endsWith('/recipient')) return response({host:'peer owner', agent_name:'worker'});
     if (url.endsWith('/text') || url.endsWith('/mesh-send')) {
@@ -152,6 +154,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
       if (init && init.method === 'POST') return response({ message: 'Set effort level to low (this session only)', session_only: true });
       return response({ levels: ['low', 'medium', 'high'], current: 'high' });
     }
+    if (url.endsWith('/model') && modelError) return { ok: false, status: 409, statusText: 'Conflict', text: async () => JSON.stringify({ error: modelError }) };
     if (url.endsWith('/model')) return response({ cli: models.cli, delivered: true, message: 'Model changed to glm-5 medium for this session only', session_only: true });
     return response({ text: 'shell screen' });
   };
@@ -171,6 +174,8 @@ function page(initial, saved = {}, health = {}, options = {}) {
       return () => { pendingText = null; resolve(response({delivered:true})); };
     },
     setCommands(next) { commands = next; },
+    setCommandWarning(next) { commandWarning = next; },
+    failModel(error) { modelError = error; },
     setTranscript(next) { transcript = next; },
     setPrompt(next) { prompt = next; },
     setQuestion(next) { question = next; },
@@ -933,7 +938,8 @@ test('a Korean browser reads the page in Korean', async () => {
   assert.ok(marked.length > 10);
   for (const node of marked) { assert.match(node.textContent, /[가-힣]/, node.textContent); }
   assert.equal(app.nodes.get('send').textContent, '보내기');
-  assert.equal(app.markup.find(node => node.attributes['aria-label'] === '빠른 키')?.attributes.title, '빠른 키');
+  assert.equal(app.nodes.get('keys-toggle').attributes.title, '빠른 키');
+  assert.equal(app.nodes.get('keys').attributes['aria-label'], '빠른 키');
   assert.equal(app.nodes.get('text').placeholder, 'claude에게 보낼 턴…');
   assert.equal(app.nodes.get('status').textContent, '새 세션 · 첫 메시지를 기다리는 중');
   // Nothing after load rewrites these: only localizePage() can make them Korean.
@@ -951,4 +957,88 @@ test('any other browser language keeps the English source', async () => {
   assert.equal(app.nodes.get('send').textContent, 'Send');
   assert.equal(app.nodes.get('text').placeholder, 'Message to claude…');
   assert.equal(app.nodes.get('command-search').attributes.placeholder, 'Search by name or description');
+});
+
+// The daemon writes English; the ko table is the only place its Korean lives.
+function koTable() {
+  const start = source.indexOf('  var KO = {');
+  const end = source.indexOf('\n  };', start);
+  return vm.runInNewContext('(' + source.slice(start + '  var KO = '.length, end + 4) + ')');
+}
+
+test('every literal passed to tr() has a Korean entry', () => {
+  const ko = koTable();
+  const missing = [];
+  for (const match of source.matchAll(/(?<![\w.])tr\(/g)) {
+    let depth = 1, i = match.index + match[0].length, quote = null, arg = '';
+    for (; i < source.length && depth > 0; i++) {
+      const ch = source[i];
+      if (quote) { if (ch === '\\') { arg += ch + source[++i]; continue; } if (ch === quote) quote = null; arg += ch; continue; }
+      if (ch === "'" || ch === '"') { quote = ch; arg += ch; continue; }
+      if (ch === '(' || ch === '{' || ch === '[') depth++;
+      if (ch === ')' || ch === '}' || ch === ']') depth--;
+      if (depth === 1 && ch === ',') break;
+      if (depth > 0) arg += ch;
+    }
+    // A literal compared with === / !== picks a branch; it is not shown text.
+    arg = arg.replace(/(?:===|!==)\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*(?:===|!==)/g, '');
+    for (const literal of arg.matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g)) {
+      const text = (literal[1] ?? literal[2]).replace(/\\(.)/g, '$1');
+      if (!(text in ko)) missing.push(text);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('a Korean browser shows daemon text in Korean and keeps other help as written', async () => {
+  const app = page([pane(true)], {}, {}, { language: 'ko-KR' });
+  await settle();
+  app.setCommands([
+    {name:'model', invocation:'/model', kind:'command', description:'Choose a model', source:'builtin', selectable:false, reason:'Use this command in the terminal CLI.'},
+    {name:'ship', invocation:'/ship', kind:'skill', description:'Send', source:'user', selectable:true},
+  ]);
+  app.setCommandWarning('Some skills could not be read. Reopen the list to retry.');
+  app.nodes.get('commands-toggle').dispatch('click');
+  await settle();
+  const rows = app.nodes.get('command-list').children;
+  const text = node => [node.textContent, ...node.children.map(text)].join(' ');
+  assert.match(text(rows[0]), /터미널 CLI에서 사용하는 명령입니다\./);
+  assert.match(text(rows[1]), /Send/, 'a user skill description is not looked up in the ko table');
+  assert.doesNotMatch(text(rows[1]), /보내기/);
+  assert.match(text(app.nodes.get('command-picker')) + text(app.nodes.get('command-list')) + JSON.stringify([...app.nodes.values()].map(n => n.textContent)), /일부 스킬을 읽지 못했습니다/);
+  const search = app.nodes.get('command-search');
+  search.value = '모델';
+  search.dispatch('input');
+  assert.equal(app.nodes.get('command-list').children.length, 1, 'a Korean query matches translated built-in help');
+});
+
+test('a server error that wraps another is translated on both levels', async () => {
+  const app = page([{ ...pane(true), agent_cli: 'codex' }], {}, {}, { language: 'ko-KR' });
+  await settle();
+  app.setCommands([{name:'model', invocation:'/model', kind:'command', description:'Choose a model', source:'builtin', selectable:true, action:'pick_model'}]);
+  app.failModel({ code: 'screen_unrecognized', message: 'Stopped because the terminal screen was not recognized: The menu could not be closed. Press Esc in the terminal.' });
+  app.nodes.get('commands-toggle').dispatch('click');
+  await settle();
+  app.nodes.get('command-list').children[0].dispatch('click');
+  await settle();
+  app.nodes.get('model-list').children[0].dispatch('click');
+  await settle();
+  await settle();
+  assert.equal(app.nodes.get('model-status').textContent,
+    '바꾸지 못했습니다. screen_unrecognized: 터미널 화면을 알아보지 못해 중단했습니다: 메뉴를 닫지 못했습니다. 터미널에서 Esc를 누르세요.');
+});
+
+test('an English browser shows daemon text as the daemon wrote it', async () => {
+  const app = page([{ ...pane(true), agent_cli: 'codex' }], {}, {}, { language: 'en-US' });
+  await settle();
+  app.setCommands([{name:'model', invocation:'/model', kind:'command', description:'Choose a model', source:'builtin', selectable:true, action:'pick_model'}]);
+  app.failModel({ code: 'unknown_model', message: 'Not in the model list: GLM 5' });
+  app.nodes.get('commands-toggle').dispatch('click');
+  await settle();
+  app.nodes.get('command-list').children[0].dispatch('click');
+  await settle();
+  app.nodes.get('model-list').children[0].dispatch('click');
+  await settle();
+  await settle();
+  assert.equal(app.nodes.get('model-status').textContent, "Couldn't change it. unknown_model: Not in the model list: GLM 5");
 });

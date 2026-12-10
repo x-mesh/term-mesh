@@ -158,17 +158,17 @@ impl DriveError {
 
     pub fn message(&self) -> String {
         match self {
-            DriveError::Busy => "응답이 끝난 뒤에 모델을 바꿀 수 있습니다.".to_string(),
+            DriveError::Busy => "The model can be changed after the response finishes.".to_string(),
             DriveError::DraftPresent => {
-                "터미널 입력창에 작성 중인 글이 있어 모델을 바꾸지 않았습니다.".to_string()
+                "The terminal input box has a draft, so the model was not changed.".to_string()
             }
-            DriveError::PopupOpen => "터미널에 다른 메뉴가 열려 있습니다.".to_string(),
-            DriveError::UnknownModel(name) => format!("목록에 없는 모델입니다: {name}"),
+            DriveError::PopupOpen => "Another menu is open in the terminal.".to_string(),
+            DriveError::UnknownModel(name) => format!("Not in the model list: {name}"),
             DriveError::Unrecognized(line) => {
-                format!("터미널 화면을 알아보지 못해 중단했습니다: {line}")
+                format!("Stopped because the terminal screen was not recognized: {line}")
             }
             DriveError::PromptGone => {
-                "그 질문은 이미 닫혔습니다. 화면을 새로 고쳐 확인하세요.".to_string()
+                "That question is already closed. Refresh the screen to check.".to_string()
             }
             DriveError::Io(message) => message.clone(),
         }
@@ -397,7 +397,7 @@ async fn close_popup<D: PaneDriver>(driver: &D, tui: &Tui) -> Result<(), DriveEr
     .await
     .unwrap_or_else(|_| {
         Err(DriveError::Unrecognized(
-            "메뉴를 닫지 못했습니다. 터미널에서 Esc를 누르세요.".to_string(),
+            "The menu could not be closed. Press Esc in the terminal.".to_string(),
         ))
     })
 }
@@ -449,7 +449,7 @@ pub async fn list_models<D: PaneDriver>(
     .await
     .unwrap_or_else(|_| {
         Err(DriveError::Unrecognized(
-            "모델 목록 조회 시간이 초과됐습니다.".to_string(),
+            "Listing models timed out.".to_string(),
         ))
     });
     let result = fail_closed(driver, tui, result).await;

@@ -891,36 +891,36 @@ pub(crate) fn mobile_command_catalog(
         }
     }
     let common = [
-        ("/model", "모델 선택"),
-        ("/compact", "대화 요약으로 컨텍스트 정리"),
-        ("/review", "코드 변경 검토"),
-        ("/skills", "스킬 목록 보기"),
-        ("/permissions", "실행 권한 설정"),
-        ("/mcp", "MCP 연결 보기"),
-        ("/init", "프로젝트 지침 생성"),
-        ("/plan", "계획 모드 사용"),
-        ("/resume", "이전 대화 이어가기"),
+        ("/model", "Choose a model"),
+        ("/compact", "Summarize the conversation to free context"),
+        ("/review", "Review code changes"),
+        ("/skills", "List skills"),
+        ("/permissions", "Set run permissions"),
+        ("/mcp", "Show MCP connections"),
+        ("/init", "Create project instructions"),
+        ("/plan", "Use plan mode"),
+        ("/resume", "Resume an earlier conversation"),
     ];
     let extra: &[(&str, &str)] = if cli == "claude" {
         &[
-            ("/help", "사용할 수 있는 명령 보기"),
-            ("/cost", "토큰 사용량과 비용 보기"),
-            ("/clear", "대화 초기화"),
-            ("/context", "컨텍스트 사용량 보기"),
-            ("/effort", "추론 강도 선택"),
-            ("/plugin", "플러그인 관리"),
-            ("/status", "현재 상태 보기"),
-            ("/config", "설정 보기"),
-            ("/rewind", "이전 대화 지점으로 돌아가기"),
+            ("/help", "Show available commands"),
+            ("/cost", "Show token usage and cost"),
+            ("/clear", "Clear the conversation"),
+            ("/context", "Show context usage"),
+            ("/effort", "Choose reasoning effort"),
+            ("/plugin", "Manage plugins"),
+            ("/status", "Show current status"),
+            ("/config", "Show settings"),
+            ("/rewind", "Rewind to an earlier point"),
         ]
     } else {
         &[
-            ("/status", "세션 상태와 사용량 보기"),
-            ("/new", "새 대화 시작"),
-            ("/diff", "파일 변경 보기"),
-            ("/fork", "현재 대화 분기"),
-            ("/mention", "파일을 컨텍스트에 추가"),
-            ("/apps", "앱 연결 보기"),
+            ("/status", "Show session status and usage"),
+            ("/new", "Start a new conversation"),
+            ("/diff", "Show file changes"),
+            ("/fork", "Fork the current conversation"),
+            ("/mention", "Add a file to the context"),
+            ("/apps", "Show app connections"),
         ]
     };
     for (invocation, description) in common.iter().chain(extra.iter()) {
@@ -940,7 +940,7 @@ pub(crate) fn mobile_command_catalog(
                     builtin_action(cli, invocation)
                 },
                 reason: if native {
-                    "터미널 CLI에서 사용하는 명령입니다.".to_string()
+                    "Use this command in the terminal CLI.".to_string()
                 } else {
                     String::new()
                 },
@@ -951,7 +951,7 @@ pub(crate) fn mobile_command_catalog(
     Ok((
         items,
         incomplete.then(|| {
-            "일부 명령·스킬을 읽지 못했습니다. 목록을 다시 열어 재시도하세요.".to_string()
+            "Some commands and skills could not be read. Reopen the list to retry.".to_string()
         }),
     ))
 }
@@ -997,7 +997,7 @@ async fn commands_handler(
         if agent.get("host").is_some_and(|host| !host.is_null()) {
             return Err(ApiError::conflict(
                 "remote_commands_unavailable",
-                "원격 에이전트의 명령·스킬 목록은 아직 조회할 수 없습니다.",
+                "Commands and skills of a remote agent cannot be listed yet.",
             ));
         }
         if let Some(value) = agent.get("working_directory").and_then(Value::as_str) {
@@ -1048,15 +1048,13 @@ async fn commands_handler(
                     }
                 } else {
                     warning = Some(
-                        "플러그인 목록을 읽지 못했습니다. 목록을 다시 열어 재시도하세요."
-                            .to_string(),
+                        "The plugin list could not be read. Reopen the list to retry.".to_string(),
                     );
                 }
             }
             _ => {
                 warning = Some(
-                    "플러그인 목록을 조회하지 못했습니다. 목록을 다시 열어 재시도하세요."
-                        .to_string(),
+                    "The plugin list could not be loaded. Reopen the list to retry.".to_string(),
                 )
             }
         }
@@ -1080,7 +1078,7 @@ const MODEL_SCREEN_LINES: u32 = 80;
 fn model_busy_error() -> ApiError {
     ApiError::conflict(
         "model_change_in_flight",
-        "모델을 바꾸는 중입니다. 잠시 후 다시 시도하세요.",
+        "The model is being changed. Try again in a moment.",
     )
 }
 
@@ -1187,7 +1185,7 @@ async fn cli_pane(
     if entry.kind != TargetKind::Pane {
         return Err(ApiError::conflict(
             unavailable,
-            "터미널 pane에서만 지원합니다.",
+            "Supported only in terminal panes.",
         ));
     }
     if entry.keys == KeysPolicy::None {
@@ -1642,11 +1640,11 @@ async fn question_answer_handler(
     let Some((path, record)) = pending_question(&entry.surface_id, Some(&question_id)) else {
         return Err(ApiError::conflict(
             "prompt_gone",
-            "질문이 더 이상 대기 중이 아닙니다.",
+            "The question is no longer waiting for an answer.",
         ));
     };
     if body.fingerprint != record.fingerprint || body.answers.len() != record.questions.len() {
-        return Err(ApiError::conflict("prompt_gone", "질문이 바뀌었습니다."));
+        return Err(ApiError::conflict("prompt_gone", "The question changed."));
     }
     for (index, question) in record.questions.iter().enumerate() {
         let Some(answer) = body
@@ -1654,7 +1652,10 @@ async fn question_answer_handler(
             .iter()
             .find(|answer| answer.question_index == index)
         else {
-            return Err(ApiError::conflict("prompt_gone", "답변이 불완전합니다."));
+            return Err(ApiError::conflict(
+                "prompt_gone",
+                "The answer is incomplete.",
+            ));
         };
         let other = question.options.len() + 1;
         if answer.selected.is_empty()
@@ -1670,7 +1671,7 @@ async fn question_answer_handler(
         {
             return Err(ApiError::conflict(
                 "prompt_gone",
-                "답변 형식이 유효하지 않습니다.",
+                "The answer is not in a valid format.",
             ));
         }
     }
@@ -1684,7 +1685,7 @@ async fn question_answer_handler(
         &path,
         &serde_json::to_vec(&answered).expect("record serializes"),
     )
-    .map_err(|_| ApiError::conflict("prompt_gone", "질문 상태를 저장할 수 없습니다."))?;
+    .map_err(|_| ApiError::conflict("prompt_gone", "The question state could not be saved."))?;
     tracing::info!(
         "mobile: Claude question {} by {} to {}",
         question_id,
@@ -2482,7 +2483,7 @@ pub(crate) fn mobile_claude_plugin_items(plugins: &Value) -> (Vec<MobileCommand>
     }
     (
         items.into_values().collect(),
-        incomplete.then(|| "일부 플러그인의 명령·스킬을 읽지 못했습니다.".to_string()),
+        incomplete.then(|| "Some plugin commands and skills could not be read.".to_string()),
     )
 }
 
@@ -2555,8 +2556,7 @@ pub(crate) fn mobile_codex_skill_items(
     }
     Ok((
         items,
-        incomplete
-            .then(|| "일부 스킬을 읽지 못했습니다. 목록을 다시 열어 재시도하세요.".to_string()),
+        incomplete.then(|| "Some skills could not be read. Reopen the list to retry.".to_string()),
     ))
 }
 
@@ -2575,7 +2575,7 @@ async fn codex_mobile_skills(cwd: &FsPath) -> Result<Value, ApiError> {
         .map_err(|_| {
             ApiError::conflict(
                 "commands_unavailable",
-                "Codex의 스킬 목록을 조회할 수 없습니다.",
+                "The Codex skill list is unavailable.",
             )
         })?;
     let result = tokio::time::timeout(Duration::from_secs(8), async {
@@ -2596,7 +2596,7 @@ async fn codex_mobile_skills(cwd: &FsPath) -> Result<Value, ApiError> {
             if output.read_line(&mut line).await.map_err(|_| ApiError::conflict("commands_unavailable", "Codex catalog read failed"))? == 0 || line.len() > 2 * 1024 * 1024 { break; }
             let reply: Value = serde_json::from_str(&line)
                 .map_err(|_| ApiError::conflict("commands_unavailable", "Codex catalog response is invalid"))?;
-            if reply.get("error").is_some() { return Err(ApiError::conflict("commands_unavailable", "Codex의 스킬 목록을 조회하지 못했습니다.")); }
+            if reply.get("error").is_some() { return Err(ApiError::conflict("commands_unavailable", "Codex could not list its skills.")); }
             if reply.get("id").and_then(Value::as_u64) == Some(2) {
                 return reply.get("result").cloned().ok_or_else(|| ApiError::conflict("commands_unavailable", "Codex catalog response is empty"));
             }
@@ -2608,7 +2608,7 @@ async fn codex_mobile_skills(cwd: &FsPath) -> Result<Value, ApiError> {
     result.map_err(|_| {
         ApiError::conflict(
             "commands_unavailable",
-            "스킬 목록 조회 시간이 초과되었습니다. 다시 시도하세요.",
+            "Listing skills timed out. Try again.",
         )
     })?
 }
