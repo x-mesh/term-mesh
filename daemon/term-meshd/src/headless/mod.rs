@@ -4692,6 +4692,80 @@ mod tests {
         manager.terminate(id).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_published_send_waiting_on_stdin_cannot_outlive_its_grant() {
+        use crate::peer::{mesh_host_proof::HostPrincipal, mesh_publications};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = scoped_root();
+        let cli = root.path().join("claude");
+        std::fs::write(&cli, "#!/bin/sh\nexec /bin/cat >> accepted.jsonl\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let params: SpawnParams = serde_json::from_value(serde_json::json!({
+            "name":uuid::Uuid::new_v4().to_string(), "team_name":"",
+            "working_directory":root.path(), "cli":"claude", "cli_path":cli,
+        }))
+        .unwrap();
+        let mut manager = HeadlessManager::new();
+        let id = manager.spawn_agent(params).await.unwrap().id;
+        let stdin = manager.agents[&id].stdin.clone().unwrap();
+        let manager = tokio::sync::Mutex::new(manager);
+        let principal = HostPrincipal {
+            fingerprint: [7; 32],
+        };
+        let fingerprint = hex::encode(principal.fingerprint);
+
+        for (ttl, revoke) in [(3600, true), (1, false)] {
+            let grant = mesh_publications::publish(
+                &manager,
+                serde_json::json!({
+                    "agent_id":id, "confirmed_fingerprint":fingerprint,
+                    "lookup":false, "send":true, "ttl_seconds":ttl,
+                }),
+            )
+            .await
+            .unwrap();
+            let params = serde_json::json!({
+                "agent_id":grant["recipient_id"], "request_id":uuid::Uuid::new_v4().to_string(),
+                "delivery_mode":"mesh", "text":"must not reach stdin",
+            });
+            let held = stdin.lock().await;
+            let send = mesh_publications::send(&manager, Some(&principal), &params);
+            tokio::pin!(send);
+            tokio::select! {
+                receipt = &mut send => panic!("send bypassed stdin lock: {receipt}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+            }
+            assert!(
+                manager.try_lock().is_err(),
+                "send did not reach the managed session"
+            );
+            if revoke {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    mesh_publications::revoke(serde_json::json!({
+                        "agent_id":id, "confirmed_fingerprint":fingerprint
+                    })),
+                )
+                .await
+                .expect("revocation must not wait for stdin")
+                .unwrap();
+            } else {
+                tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+            }
+            drop(held);
+            let receipt = tokio::time::timeout(std::time::Duration::from_secs(2), send)
+                .await
+                .expect("held send did not finish");
+            assert_eq!(receipt["state"], "failed");
+            assert_eq!(receipt["reason"], "recipient_unavailable");
+        }
+        manager.lock().await.terminate(&id).await.unwrap();
+        assert!(std::fs::read(root.path().join("accepted.jsonl"))
+            .unwrap_or_default()
+            .is_empty());
+    }
+
     /// A message sent to join a turn is written at once, ahead of held
     /// messages. After a joined turn the agent counts as idle only once it
     /// has been quiet for `JOINED_TURN_SETTLE`, and then a replacement parks

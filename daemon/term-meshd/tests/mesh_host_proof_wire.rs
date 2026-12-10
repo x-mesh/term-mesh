@@ -53,7 +53,7 @@ async fn challenge(path: &Path, advertise: bool) -> (UnixStream, AuthChallenge) 
         &mut stream,
         1,
         Payload::Hello(Hello {
-            peer_id: vec![1; 16],
+            peer_id: uuid::Uuid::new_v4().as_bytes().to_vec(),
             protocol_version: "1.0.0".into(),
             capabilities: if advertise {
                 vec!["mesh.host-proof.v1".into()]
@@ -123,6 +123,32 @@ async fn lookup(stream: &mut UnixStream, seq: u64, spoofed_fingerprint: &str) ->
     serde_json::from_str(&result.result_json).unwrap()
 }
 
+async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+    let control = root.join("control.sock");
+    let peer = root.join("peer.sock");
+    let _daemon = Fixture(
+        Command::new(env!("CARGO_BIN_EXE_term-meshd"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("TERMMESH_DAEMON_UNIX_PATH", &control)
+            .env("TERMMESH_PEER_SOCKET", &peer)
+            .env("TERMMESH_PEER_STATE_DIR", root.join("peer"))
+            .env("TERMMESH_SYNC_STATE_DIR", root.join("sync"))
+            .env("TERMMESH_SYNC_KEYCHAIN_DIR", root.join("keys"))
+            .env("TERM_MESH_HTTP_DISABLED", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    while !control.exists() || !peer.exists() {
+        sleep(Duration::from_millis(20)).await;
+    }
+    (_daemon, control, peer)
+}
+
 #[tokio::test]
 async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
     timeout(Duration::from_secs(25), async {
@@ -131,28 +157,7 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
             .tempdir_in("/tmp")
             .unwrap();
         let root = root.path();
-        let control = root.join("control.sock");
-        let peer = root.join("peer.sock");
-        let _daemon = Fixture(
-            Command::new(env!("CARGO_BIN_EXE_term-meshd"))
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .env("HOME", root)
-                .env("XDG_DATA_HOME", root.join("data"))
-                .env("TERMMESH_DAEMON_UNIX_PATH", &control)
-                .env("TERMMESH_PEER_SOCKET", &peer)
-                .env("TERMMESH_PEER_STATE_DIR", root.join("peer"))
-                .env("TERMMESH_SYNC_STATE_DIR", root.join("sync"))
-                .env("TERMMESH_SYNC_KEYCHAIN_DIR", root.join("keys"))
-                .env("TERM_MESH_HTTP_DISABLED", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        while !control.exists() || !peer.exists() {
-            sleep(Duration::from_millis(20)).await;
-        }
+        let (_daemon, control, peer) = start_fixture(root).await;
 
         let (mut approved, first) = challenge(&peer, true).await;
         let method = "mesh-host-ed25519-v1";
@@ -360,4 +365,217 @@ async fn assert_recorded(path: &Path, expected: &str) {
         );
         sleep(Duration::from_millis(20)).await;
     }
+}
+
+async fn peer_for_key(path: &Path, key: &SigningKey) -> UnixStream {
+    let (mut stream, challenge) = challenge(path, true).await;
+    let public_key = key.verifying_key().to_bytes();
+    let mut message = b"term-mesh/mesh-host-proof/v1\0".to_vec();
+    message.extend_from_slice(&public_key);
+    message.extend_from_slice(&challenge.mesh_host_public_key);
+    message.extend_from_slice(&challenge.nonce);
+    assert!(
+        authenticate(
+            &mut stream,
+            Auth {
+                method: "mesh-host-ed25519-v1".into(),
+                token_id: public_key.to_vec(),
+                signature: key.sign(&message).to_bytes().to_vec(),
+            }
+        )
+        .await
+    );
+    stream
+}
+
+async fn wait_for_turns(root: &Path, expected: usize) -> Vec<String> {
+    let path = root.join("turns.jsonl");
+    let until = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        let complete = log.rsplit_once('\n').map_or("", |(complete, _)| complete);
+        let messages: Vec<_> = complete
+            .lines()
+            .map(|line| {
+                let record: Value = serde_json::from_str(line).unwrap();
+                record["message"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        assert!(messages.len() <= expected, "unexpected turns: {messages:?}");
+        if messages.len() == expected {
+            return messages;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "turns did not arrive: {messages:?}"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn five_busy_senders_preserve_team_order_and_reject_published_input() {
+    timeout(Duration::from_secs(30), async {
+        const SENDERS: usize = 5;
+        const PER_SENDER: usize = 2;
+        let root = tempfile::Builder::new().prefix("tm-busy-").tempdir_in("/tmp").unwrap();
+        let root = root.path();
+        let (_daemon, control, peer) = start_fixture(root).await;
+        let recorder = root.join("claude");
+        std::fs::write(&recorder, r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    printf '%s\n' "$line" >> turns.jsonl
+    polls=0
+    while [ ! -f "release-$n" ]; do
+        polls=$((polls + 1))
+        [ "$polls" -lt 1000 ] || exit 1
+        sleep 0.01
+    done
+    printf '{"type":"result","subtype":"success"}\n'
+done
+"#).unwrap();
+        std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let team_root = root.join("team");
+        let published_root = root.join("published");
+        std::fs::create_dir(&team_root).unwrap();
+        std::fs::create_dir(&published_root).unwrap();
+
+        let team = rpc(&control, "headless.create_team", json!({
+            "team_name":"load", "working_directory": team_root,
+            "agents":[{"name":"receiver", "cli":"claude", "cli_path":recorder}],
+        })).await;
+        assert!(team["error"].is_null(), "{team}");
+        let mut seed = legacy_peer(&peer).await;
+        assert!(team_call(&mut seed, 3, "team.send", json!({
+            "team_name":"load", "agent_name":"receiver", "text":"seed",
+        })).await.ok);
+        assert_eq!(wait_for_turns(&team_root, 1).await, ["seed"]);
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(SENDERS));
+        let mut tasks = tokio::task::JoinSet::new();
+        for sender in 0..SENDERS {
+            let peer = peer.clone();
+            let barrier = barrier.clone();
+            tasks.spawn(async move {
+                let signing = SigningKey::from_bytes(&[30 + sender as u8; 32]);
+                let mut stream = peer_for_key(&peer, &signing).await;
+                barrier.wait().await;
+                for index in 0..PER_SENDER {
+                    let reply = team_call(&mut stream, 3 + index as u64, "team.send", json!({
+                        "team_name":"load", "agent_name":"receiver", "text":format!("{sender}:{index}"),
+                    })).await;
+                    assert!(reply.ok, "{reply:?}");
+                }
+            });
+        }
+        while let Some(result) = tasks.join_next().await { result.unwrap(); }
+        assert_eq!(wait_for_turns(&team_root, 1).await, ["seed"]);
+        let total = 1 + SENDERS * PER_SENDER;
+        for index in 1..total {
+            std::fs::write(team_root.join(format!("release-{index}")), "").unwrap();
+            wait_for_turns(&team_root, index + 1).await;
+        }
+        let recorded = wait_for_turns(&team_root, total).await;
+        for sender in 0..SENDERS {
+            let messages: Vec<_> = recorded.iter().filter(|text| text.starts_with(&format!("{sender}:"))).cloned().collect();
+            assert_eq!(messages, [format!("{sender}:0"), format!("{sender}:1")]);
+        }
+        std::fs::write(team_root.join(format!("release-{total}")), "").unwrap();
+        assert!(team_call(&mut seed, 4, "team.send", json!({
+            "team_name":"load", "agent_name":"receiver", "text":"queue drained",
+        })).await.ok);
+        let drained = wait_for_turns(&team_root, total + 1).await;
+        assert_eq!(&drained[..total], recorded.as_slice());
+        assert_eq!(drained[total], "queue drained");
+        std::fs::write(team_root.join(format!("release-{}", total + 1)), "").unwrap();
+
+        let spawned = rpc(&control, "headless.spawn", json!({
+            "name":"outside", "team_name":"", "working_directory":published_root,
+            "cli":"claude", "cli_path":recorder,
+        })).await;
+        let id = spawned["result"]["id"].as_str().unwrap();
+        let mut peers = Vec::new();
+        for sender in 0..SENDERS {
+            let signing = SigningKey::from_bytes(&[40 + sender as u8; 32]);
+            let stream = peer_for_key(&peer, &signing).await;
+            let fingerprint = blake3::hash(signing.verifying_key().as_bytes()).to_hex().to_string();
+            let grant = rpc(&control, "team.mesh.publish", json!({
+                "agent_id":id, "confirmed_fingerprint":fingerprint, "lookup":false, "send":true,
+                "ttl_seconds": if sender == 0 { 1 } else { 3600 },
+            })).await;
+            let address = grant["result"]["recipient_id"].as_str().unwrap().to_owned();
+            peers.push((stream, address));
+        }
+
+        let payload = |address: &str, text| json!({
+            "scope":"published", "delivery_mode":"mesh", "agent_id":address,
+            "request_id":uuid::Uuid::new_v4().to_string(), "text":text,
+        });
+        let (stream, address) = &mut peers[2];
+        assert!(team_call(stream, 3, "team.send", payload(address, "seed")).await.ok);
+        assert_eq!(wait_for_turns(&published_root, 1).await, ["seed"]);
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(SENDERS + 1));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (sender, (mut stream, address)) in peers.into_iter().enumerate() {
+            let barrier = barrier.clone();
+            tasks.spawn(async move {
+                barrier.wait().await;
+                let reply = team_call(&mut stream, 4, "team.send", payload(&address, "busy attempt")).await;
+                assert!(!reply.ok, "{reply:?}");
+                if sender < 2 {
+                    assert!(matches!(reply.error_message.as_str(), "recipient_busy" | "recipient_unavailable"), "{reply:?}");
+                } else {
+                    assert_eq!(reply.error_message, "recipient_busy");
+                }
+                (sender, stream, address)
+            });
+        }
+        barrier.wait().await;
+        // Requests above race the revoke. The recipient remains busy, so
+        // even an attempt admitted before revocation must write no bytes.
+        let signing = SigningKey::from_bytes(&[41; 32]);
+        let revoked_fingerprint = blake3::hash(signing.verifying_key().as_bytes()).to_hex().to_string();
+        let revoked = rpc(&control, "team.mesh.revoke", json!({
+            "agent_id":id, "confirmed_fingerprint":revoked_fingerprint
+        })).await;
+        assert_eq!(revoked["result"]["revoked"], true);
+        let mut peers = Vec::new();
+        while let Some(result) = tasks.join_next().await { peers.push(result.unwrap()); }
+        sleep(Duration::from_millis(1100)).await;
+        std::fs::write(published_root.join("release-1"), "").unwrap();
+        for (sender, mut stream, address) in peers {
+            if sender < 2 {
+                let reply = team_call(&mut stream, 5, "team.send", payload(&address, "after cutoff")).await;
+                assert!(!reply.ok, "{reply:?}");
+                assert_eq!(reply.error_message, "recipient_unavailable");
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(wait_for_turns(&published_root, 1).await, ["seed"]);
+        assert_eq!(wait_for_turns(&team_root, total + 1).await, drained);
+        assert!(rpc(&control, "headless.terminate", json!({"agent_id":id})).await["error"].is_null());
+        assert!(rpc(&control, "headless.destroy_team", json!({"team_name":"load"})).await["error"].is_null());
+    }).await.expect("concurrent mesh test timed out");
+}
+
+async fn legacy_peer(path: &Path) -> UnixStream {
+    let (mut stream, _) = challenge(path, false).await;
+    assert!(
+        authenticate(
+            &mut stream,
+            Auth {
+                method: "ssh-passthrough".into(),
+                ..Default::default()
+            }
+        )
+        .await
+    );
+    stream
 }
