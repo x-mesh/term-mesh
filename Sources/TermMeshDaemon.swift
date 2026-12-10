@@ -513,7 +513,23 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// Whether the running daemon can take the bundled binary in place and
     /// keep its shells, instead of the upgrade waiting for them to end.
     static func supportsInPlaceReplacement(_ status: DaemonStatusSnapshot) -> Bool {
-        status.imageStartedAtMs != nil
+        DaemonCompatibility.isAvailable(
+            DaemonCompatibility.inPlaceUpdate, imageStartedAtMs: status.imageStartedAtMs
+        )
+    }
+
+    /// Names, once per adopted daemon, what the app leaves off because that
+    /// daemon predates it.
+    private func logUnavailableFeatures(of status: DaemonStatusSnapshot) {
+        let lines = DaemonCompatibility.describe(DaemonCompatibility.unavailable(status: status))
+        guard !lines.isEmpty else { return }
+        let version = status.version ?? "unknown"
+        Logger.daemon.notice(
+            "daemon \(version, privacy: .public) lacks: \(lines.joined(separator: "; "), privacy: .public)"
+        )
+        RemoteWorkLog.infoOffMain(
+            "This machine's daemon \(version) leaves these off: \(lines.joined(separator: "; "))"
+        )
     }
 
     enum InPlaceReplacementOutcome: Equatable {
@@ -880,6 +896,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                         )
                     }
                     self.warnIfAdoptedMobileListenerDiffersFromSettings()
+                    self.logUnavailableFeatures(of: status)
                     if let pid = self.getDaemonPeerPid() {
                         DispatchQueue.main.async {
                             TerminalController.shared.trustedDaemonPid = pid
@@ -1256,6 +1273,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         /// `daemon.status`'s `live_project_surfaces`: the shells and agents
         /// the daemon runs that a restart ends. Nil when it did not say.
         var liveSurfaces: Int? = nil
+        /// What this daemon leaves off because it predates it; empty when
+        /// it did not answer.
+        var unavailableFeatures: [DaemonCompatibility.Feature] = []
     }
 
     /// Whether to ask before a restart, which ends every shell and agent
@@ -1325,6 +1345,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let snapshot = Self.daemonStatusSnapshot(from: response)
         status.version = snapshot.version
         status.liveSurfaces = snapshot.liveProjectSurfaces
+        status.unavailableFeatures = DaemonCompatibility.unavailable(status: snapshot)
         status.peerSocketPath = daemonPeerSocketPath
         return status
     }
