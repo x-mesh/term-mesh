@@ -1021,6 +1021,17 @@ final class RemoteHostStore: ObservableObject {
     }
 
     #if DEBUG
+    /// A connected direct-socket host whose team route is resolved, so
+    /// `teamHostSpec` sends team calls to `sockPath`. Remove it with
+    /// `removeTeamRosterPollFixture(hostID:)`.
+    func installMeshRouteFixture(hostID: String, sockPath: String) {
+        hosts[hostID] = HostEntry(
+            id: hostID, displayName: hostID, connectionState: .connected,
+            workspaces: [], activeSockPath: sockPath,
+            sshTarget: nil, remoteSockPath: nil, sessionHostRemoteSockPath: ""
+        )
+    }
+
     func installTeamRosterPollFixture(hostID: String, sockPath: String) {
         hosts[hostID] = HostEntry(
             id: hostID, displayName: hostID, connectionState: .connected,

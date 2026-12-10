@@ -12607,6 +12607,126 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertEqual(failure?.code, "invalid_params")
     }
 
+    /// A team with one claude worker whose input is a running session. The
+    /// session runs `cat` into a file, so what reaches its stdin can be read
+    /// back: the transport is real, only the pane lookup is replaced.
+    @MainActor
+    private func installMeshWorker() throws -> (teamName: String, file: URL, teardown: () -> Void) {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "mesh-ok-\(UUID().uuidString)"
+        let member = TeamOrchestrator.AgentMember(
+            id: "worker@\(teamName)", agentInstanceId: "worker-id",
+            name: "worker", teamName: teamName, cli: "claude",
+            launchCommand: "claude", model: "sonnet", agentType: "executor",
+            color: "green", instructions: "", workspaceId: UUID(),
+            panelId: UUID(), createdAt: Date()
+        )
+        orchestrator.installTeamForTests(name: teamName, agents: [member])
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mesh-stdin-\(UUID().uuidString).txt")
+        let session = AgentSession()
+        session.start(AgentSession.Launch(
+            executable: "/bin/sh", arguments: ["-c", "exec cat > \"$0\"", file.path],
+            workingDirectory: "/tmp", environment: [:]
+        ))
+        XCTAssertTrue(session.isRunning, "the stdin capture did not start")
+        orchestrator.meshNativeSessionOverrideForTests = {
+            $0.teamName == teamName && $0.agentInstanceId == "worker-id" ? session : nil
+        }
+        return (teamName, file, {
+            orchestrator.meshNativeSessionOverrideForTests = nil
+            session.stop()
+            orchestrator.forgetTeamForTests(teamName)
+            try? FileManager.default.removeItem(at: file)
+        })
+    }
+
+    private func waitForFile(_ file: URL, toContain text: String) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: file), String(decoding: data, as: UTF8.self).contains(text) {
+                return
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let seen = (try? String(contentsOf: file, encoding: .utf8)) ?? "<no file>"
+        XCTFail("the worker's stdin never received \(text): \(seen)")
+    }
+
+    /// The success half of the GUI peer's mesh branch: a mesh `team.send` to
+    /// a worker with a running session writes to that session's stdin and
+    /// answers with the daemon-shaped receipt, carrying the sender's
+    /// request id back.
+    @MainActor
+    func testGUIPeerMeshSendDeliversToARunningWorkerAndAnswersWithTheReceipt() async throws {
+        let worker = try installMeshWorker()
+        defer { worker.teardown() }
+        let requestID = UUID().uuidString
+        let text = "mesh hello \(UUID().uuidString.prefix(8))"
+        let json = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: [
+            "team_name": worker.teamName, "agent_id": "worker-id", "text": text,
+            "delivery_mode": "mesh", "request_id": requestID,
+        ]), encoding: .utf8))
+
+        switch await GhosttyPaneSurfaceProvider().callTeamMethod("team.send", paramsJSON: json) {
+        case .success(let body):
+            let receipt = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any], body
+            )
+            XCTAssertEqual(receipt["request_id"] as? String, requestID)
+            XCTAssertEqual(receipt["agent_id"] as? String, "worker-id")
+            XCTAssertEqual(receipt["state"] as? String, "submitted")
+            XCTAssertEqual(receipt["delivered"] as? Bool, false)
+        case .failure(let failure):
+            XCTFail("a deliverable mesh send failed: \(failure)")
+        case nil:
+            XCTFail("the host reported no team subsystem")
+        }
+        try await waitForFile(worker.file, toContain: text)
+    }
+
+    /// The sender's side of a mesh send to another host: the route picks the
+    /// host from its `host_key`, negotiates `team.mesh_send.v1` with it, and
+    /// accepts its receipt. The host here is a real `PeerServer` running the
+    /// app's own provider on a unix socket, so the request crosses the wire
+    /// and is delivered to the worker's stdin before the receipt comes back.
+    @MainActor
+    func testMeshRouteDeliversThroughACapableRemoteHost() async throws {
+        let worker = try installMeshWorker()
+        defer { worker.teardown() }
+        let socketPath = "/tmp/tm-mesh-route-\(UUID().uuidString.prefix(8)).sock"
+        let server = PeerServer(socketPath: socketPath, provider: GhosttyPaneSurfaceProvider())
+        try await server.start()
+        defer {
+            Task { await server.stop() }
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !FileManager.default.fileExists(atPath: socketPath) {
+            guard Date() < deadline else { return XCTFail("peer socket was not created") }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let hostKey = "mesh-route-\(UUID().uuidString)"
+        RemoteHostStore.shared.installMeshRouteFixture(hostID: hostKey, sockPath: socketPath)
+        defer { RemoteHostStore.shared.removeTeamRosterPollFixture(hostID: hostKey) }
+
+        let requestID = UUID().uuidString
+        let text = "routed hello \(UUID().uuidString.prefix(8))"
+        let response = await TerminalController.shared.asyncTeamMeshRoute(params: [
+            "team_name": worker.teamName, "agent_id": "worker-id", "text": text,
+            "host_key": hostKey, "request_id": requestID,
+        ], id: 3)
+        let envelope = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any], response
+        )
+        let result = try XCTUnwrap(envelope["result"] as? [String: Any], response)
+        XCTAssertEqual(result["request_id"] as? String, requestID)
+        XCTAssertEqual(result["agent_id"] as? String, "worker-id")
+        XCTAssertEqual(result["state"] as? String, "submitted")
+        XCTAssertEqual(result["delivered"] as? Bool, false)
+        try await waitForFile(worker.file, toContain: text)
+    }
+
     @MainActor
     func testMeshRouteDoesNotSendToAPeerWithOnlyLegacyTeamCall() async throws {
         actor Wire {
