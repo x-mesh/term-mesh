@@ -635,18 +635,25 @@ enum DaemonOwnedPanes {
 
     /// The retry loop of `attachWhenDaemonIsUp`, with the attach and the
     /// clock passed in. A failure while the daemon is being replaced in place
-    /// does not use up an attempt: that can last longer than all of them.
+    /// does not use up an attempt, since that can last longer than all of
+    /// them, but the wait it adds is capped at `replacementWaitLimit`: the
+    /// replacement gives up after 125 s and the status poll after it 30 s
+    /// more. A cancelled task stops at once.
     static func retryingUntilDaemonIsUp<Attached>(
         _ saved: PeerRunnerSurfaceSpec,
         attempts: Int = restoreAttempts,
         retryDelay: Duration = restoreRetryDelay,
+        replacementWaitLimit: Duration = .seconds(160),
         daemonIsBeingReplaced: () -> Bool = { TermMeshDaemon.shared.isReplacingInPlace },
         attach: (PeerRunnerSurfaceSpec) async throws -> Attached
     ) async throws -> (Attached, PeerRunnerSurfaceSpec) {
+        let clock = ContinuousClock()
         var spec = saved
         var lastError: Error = CancellationError()
         var failures = 0
+        var replacementWaitStarted: ContinuousClock.Instant?
         while failures < attempts {
+            try Task.checkCancellation()
             do {
                 return (try await attach(spec), spec)
             } catch RelayError.ensureRejected(_, _, let context)
@@ -657,8 +664,14 @@ enum DaemonOwnedPanes {
             } catch {
                 if case RelayError.ensureRejected = error { throw error }
                 lastError = error
-                if !daemonIsBeingReplaced() { failures += 1 }
-                try? await Task.sleep(for: retryDelay)
+                if daemonIsBeingReplaced() {
+                    let started = replacementWaitStarted ?? clock.now
+                    replacementWaitStarted = started
+                    if started.duration(to: clock.now) >= replacementWaitLimit { failures += 1 }
+                } else {
+                    failures += 1
+                }
+                try await Task.sleep(for: retryDelay)
             }
         }
         throw lastError

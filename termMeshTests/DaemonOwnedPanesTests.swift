@@ -266,6 +266,48 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(calls, 3)
     }
 
+    func test_aCancelledRestoreStopsEvenDuringAReplacement() async {
+        var calls = 0
+        do {
+            _ = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                daemonIsBeingReplaced: { true }
+            ) { _ -> String in
+                calls += 1
+                if calls == 5 { withUnsafeCurrentTask { $0?.cancel() } }
+                throw DaemonNotUp()
+            }
+            XCTFail("a cancelled restore does not keep attaching")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(calls, 5)
+    }
+
+    /// A replacement that never finishes still ends the wait: past the
+    /// limit, failures count again.
+    func test_aReplacementThatOutlastsTheLimitNoLongerHoldsTheRestore() async {
+        var calls = 0
+        do {
+            _ = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                replacementWaitLimit: .zero,
+                daemonIsBeingReplaced: { true }
+            ) { _ -> String in
+                calls += 1
+                throw DaemonNotUp()
+            }
+            XCTFail("the wait is capped")
+        } catch {
+            XCTAssertTrue(error is DaemonNotUp)
+        }
+        XCTAssertEqual(calls, 3)
+    }
+
     func test_aRefusalEndsTheWaitEvenDuringAReplacement() async {
         var calls = 0
         do {
