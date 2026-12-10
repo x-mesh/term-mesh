@@ -1458,6 +1458,79 @@ mod project_sync_cli_tests {
         assert_eq!(calls, 2);
     }
 
+    /// `tm-agent report` as the command runs it: the RPCs it makes, in order,
+    /// and what it returns.
+    fn report_command_calls(
+        answer: impl Fn(&str, usize) -> Result<Value, String>,
+    ) -> (Result<Value, String>, Vec<(String, Value)>) {
+        let mut calls: Vec<(String, Value)> = Vec::new();
+        let result = run_report_command("team", "worker", "done here", |method, params| {
+            calls.push((method.to_owned(), params));
+            let nth = calls.iter().filter(|(m, _)| m == method).count();
+            answer(method, nth)
+        });
+        (result, calls)
+    }
+
+    fn methods(calls: &[(String, Value)]) -> Vec<&str> {
+        calls.iter().map(|(method, _)| method.as_str()).collect()
+    }
+
+    #[test]
+    fn report_command_closes_no_task_after_a_refused_or_lost_report() {
+        for refusal in [
+            Ok(json!({ "ok": false, "error": { "code": "result_identity_mismatch" } })),
+            Err("remote leader proxy [forged_team]: the report names a team".to_string()),
+        ] {
+            let (result, calls) = report_command_calls(|method, _| match method {
+                "team.report" => refusal.clone(),
+                other => panic!("{other} after a refused report"),
+            });
+            assert!(result.is_err(), "{refusal:?}");
+            assert_eq!(methods(&calls), ["team.report"], "{refusal:?}");
+        }
+
+        let (result, calls) = report_command_calls(|method, _| match method {
+            "team.report" => Err("connection refused".to_string()),
+            other => panic!("{other} after a lost report"),
+        });
+        assert!(result.is_err());
+        assert_eq!(methods(&calls), ["team.report", "team.report"]);
+    }
+
+    #[test]
+    fn report_command_closes_the_active_task_after_an_accepted_report() {
+        let (result, calls) = report_command_calls(|method, nth| match method {
+            "team.report" if nth == 1 => Err("connection reset".to_string()),
+            "team.report" => Ok(json!({ "ok": true, "result": { "reported": true } })),
+            "team.task.list" => Ok(json!({ "ok": true, "result": { "tasks": [
+                { "id": "queued", "status": "assigned" },
+                { "id": "active", "status": "in_progress" },
+            ] } })),
+            "team.task.update" => Ok(json!({ "ok": true, "result": {} })),
+            other => panic!("unexpected {other}"),
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            methods(&calls),
+            [
+                "team.report",
+                "team.report",
+                "team.task.list",
+                "team.task.update"
+            ]
+        );
+        assert_eq!(calls[0].1["agent_name"], "worker");
+        assert_eq!(calls[0].1["content"], "done here");
+        let update = &calls[3].1;
+        assert_eq!(
+            update["task_id"], "active",
+            "the in-progress task, not the queued one"
+        );
+        assert_eq!(update["status"], "completed");
+        assert_eq!(update["team_name"], "team");
+    }
+
     #[test]
     fn best_effort_rpc_retries_ok_false_without_exiting() {
         let mut calls = 0;
@@ -4577,6 +4650,71 @@ mod mesh_send_tests {
     }
 }
 
+/// `tm-agent report`: the report goes first, and the agent's active task is
+/// closed only after the owner accepted it.
+fn run_report_command<F>(
+    team: &str,
+    agent: &str,
+    report_content: &str,
+    mut rpc: F,
+) -> Result<Value, String>
+where
+    F: FnMut(&str, Value) -> Result<Value, String>,
+{
+    let report_params = json!({
+        "team_name": team,
+        "agent_name": agent,
+        "content": report_content,
+    });
+    // team.report — retried once on a transport failure. The task is
+    // closed only after the owner accepted the report.
+    let report_result = submit_report_with_retry(|| rpc("team.report", report_params.clone()));
+    if let Err(ref e) = report_result {
+        eprintln!("  Warning: team.report failed: {e}");
+    }
+    // Auto-complete the active task using team.task.list (data command,
+    // no MainActor) instead of team.status (UI command) to avoid timeout.
+    if report_result.is_ok() {
+        if let Ok(task_resp) = rpc(
+            "team.task.list",
+            json!({
+                "team_name": &team, "assignee": &agent
+            }),
+        ) {
+            if let Some(tasks) = task_resp["result"]["tasks"].as_array() {
+                let summary = truncate_summary(report_content, 1500);
+                // Prefer in_progress task (the one actively being worked on),
+                // then fall back to any non-terminal task. This prevents
+                // completing a queued/blocked task when multiple tasks exist.
+                let target_task = tasks
+                    .iter()
+                    .find(|t| t["status"].as_str() == Some("in_progress"))
+                    .or_else(|| {
+                        tasks.iter().find(|t| {
+                            let st = t["status"].as_str().unwrap_or("");
+                            st != "completed" && st != "failed" && st != "abandoned"
+                        })
+                    });
+                if let Some(t) = target_task {
+                    if let Some(tid) = t["id"].as_str() {
+                        let update = json!({
+                            "team_name": &team, "task_id": tid,
+                            "status": "completed", "result": summary,
+                        });
+                        // task.update — retry once on failure (task stays in_progress forever if lost)
+                        let update_result = rpc("team.task.update", update.clone());
+                        if let Err(ref e) = update_result {
+                            eprintln!("  Warning: task.update failed: {e}, retrying...");
+                            let _ = rpc("team.task.update", update);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report_result
+}
+
 // ── Main ─────────────────────────────────────────────────────────────
 
 fn main() {
@@ -5140,64 +5278,12 @@ fn main() {
     let result = match cli.command {
         Commands::ClaudeQuestion { .. } => unreachable!("handled before socket resolution"),
         // ── Agent-side commands ──────────────────────────────────
-        Commands::Report { content } => {
-            let report_content = content.as_deref().unwrap_or("done");
-            let report_params = json!({
-                "team_name": team,
-                "agent_name": agent,
-                "content": report_content,
-            });
-            // team.report — retried once on a transport failure. The task is
-            // closed only after the owner accepted the report.
-            let report_result =
-                submit_report_with_retry(|| rpc_call(&sock, "team.report", report_params.clone()));
-            if let Err(ref e) = report_result {
-                eprintln!("  Warning: team.report failed: {e}");
-            }
-            // Auto-complete the active task using team.task.list (data command,
-            // no MainActor) instead of team.status (UI command) to avoid timeout.
-            if report_result.is_ok() {
-                if let Ok(task_resp) = rpc_call(
-                    &sock,
-                    "team.task.list",
-                    json!({
-                        "team_name": &team, "assignee": &agent
-                    }),
-                ) {
-                    if let Some(tasks) = task_resp["result"]["tasks"].as_array() {
-                        let summary = truncate_summary(report_content, 1500);
-                        // Prefer in_progress task (the one actively being worked on),
-                        // then fall back to any non-terminal task. This prevents
-                        // completing a queued/blocked task when multiple tasks exist.
-                        let target_task = tasks
-                            .iter()
-                            .find(|t| t["status"].as_str() == Some("in_progress"))
-                            .or_else(|| {
-                                tasks.iter().find(|t| {
-                                    let st = t["status"].as_str().unwrap_or("");
-                                    st != "completed" && st != "failed" && st != "abandoned"
-                                })
-                            });
-                        if let Some(t) = target_task {
-                            if let Some(tid) = t["id"].as_str() {
-                                let update = json!({
-                                    "team_name": &team, "task_id": tid,
-                                    "status": "completed", "result": summary,
-                                });
-                                // task.update — retry once on failure (task stays in_progress forever if lost)
-                                let update_result =
-                                    rpc_call(&sock, "team.task.update", update.clone());
-                                if let Err(ref e) = update_result {
-                                    eprintln!("  Warning: task.update failed: {e}, retrying...");
-                                    let _ = rpc_call(&sock, "team.task.update", update);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            report_result
-        }
+        Commands::Report { content } => run_report_command(
+            &team,
+            &agent,
+            content.as_deref().unwrap_or("done"),
+            |method, params| rpc_call(&sock, method, params),
+        ),
         Commands::Ping {
             summary,
             auto,
