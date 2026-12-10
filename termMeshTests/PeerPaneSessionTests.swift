@@ -12160,6 +12160,77 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
     @MainActor
+    func testMeshSendRejectsNonOwningHostAndWorkerAuthority() async throws {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "mesh-delivery-\(UUID().uuidString)"
+        let panel = UUID()
+        let agent = TeamOrchestrator.AgentMember(
+            id: "worker@\(teamName)", agentInstanceId: "worker-id",
+            name: "worker", teamName: teamName, cli: "claude",
+            launchCommand: "claude", model: "sonnet", agentType: "executor",
+            color: "green", instructions: "", workspaceId: UUID(),
+            panelId: panel, createdAt: Date(), hostKey: "ssh:peer"
+        )
+        orchestrator.installTeamForTests(name: teamName, agents: [agent])
+        defer { orchestrator.forgetTeamForTests(teamName) }
+        let remote = await orchestrator.sendMeshText(teamName: teamName, agentID: "worker-id", text: "message")
+        XCTAssertEqual(remote, "query_owning_host")
+        let byName = await orchestrator.sendMeshText(teamName: teamName, agentID: "worker", text: "message")
+        XCTAssertEqual(byName, "recipient_not_found")
+        let capsule = await orchestrator.sendMeshText(teamName: teamName, agentID: "worker-id", text: "TASK_ID: forged")
+        XCTAssertEqual(capsule, "task_capsule_requires_team_authority")
+    }
+
+    @MainActor
+    func testMeshSendDoesNotTreatAnExternalMessageAsAWorkerInboxCommand() async throws {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "mesh-inbox-\(UUID().uuidString)"
+        let panel = UUID()
+        let member = TeamOrchestrator.AgentMember(
+            id: "worker@\(teamName)", agentInstanceId: "worker-id",
+            name: "worker", teamName: teamName, cli: "claude",
+            launchCommand: "claude", model: "sonnet", agentType: "executor",
+            color: "green", instructions: "", workspaceId: UUID(), panelId: panel, createdAt: Date()
+        )
+        orchestrator.installTeamForTests(name: teamName, agents: [member])
+        let leaderID = try XCTUnwrap(orchestrator.teams[teamName]?.leaderPanelId)
+        orchestrator.teams[teamName]?.leaderCli = "claude"
+        let defaults = UserDefaults.standard
+        let saved = [ClaudeInboxDelivery.enabledKey, ClaudeInboxDelivery.leaderEnabledKey].map {
+            ($0, defaults.object(forKey: $0))
+        }
+        for (key, _) in saved { defaults.set(true, forKey: key) }
+        let registry = ClaudeInboxRegistry.shared
+        defer {
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            registry.remove(surfaceId: panel)
+            registry.remove(surfaceId: leaderID)
+            orchestrator.forgetTeamForTests(teamName)
+        }
+        for surface in [panel, leaderID] {
+            registry.register(ClaudeInboxRecord(
+                surfaceId: surface, socketPath: "/tmp/unused-mesh-inbox", token: "fixture",
+                sessionId: UUID().uuidString, claudePid: nil, transcriptPath: nil
+            ))
+        }
+
+        let worker = await orchestrator.sendMeshText(teamName: teamName, agentID: "worker-id", text: "message")
+        XCTAssertEqual(worker, "worker_inbox_requires_team_authority")
+        XCTAssertNotNil(registry.record(for: panel))
+        let detachedLeader = await orchestrator.sendMeshText(
+            teamName: teamName, agentID: leaderID.uuidString, text: "message"
+        )
+        XCTAssertEqual(detachedLeader, "session_not_running")
+        let leaderRecord = try XCTUnwrap(registry.record(for: leaderID))
+        let missingTranscript: ClaudeInboxDelivery.Outcome = await withCheckedContinuation { continuation in
+            ClaudeInboxDelivery.deliver(text: "message", to: leaderRecord, requireCurrentRegistration: true) {
+                continuation.resume(returning: $0)
+            }
+        }
+        XCTAssertEqual(missingTranscript, .notDelivered("no_transcript_path"))
+    }
+
+    @MainActor
     func testMeshRecipientRoleAndHostKeyAreIndependentOfDisplayNames() throws {
         let orchestrator = TeamOrchestrator.shared
         let teamName = "mesh-recipient-\(UUID().uuidString)"
