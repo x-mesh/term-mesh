@@ -2431,6 +2431,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// Snapshot of remote-pane state for e2e assertions.
     func debugPaneStatus(includeInputLatency: Bool = false) -> [String: Any] {
         [
+            // A loopback relay session names this id in the shared peer log,
+            // which is how a test tells its own sessions from another app's.
+            "local_peer_id_hex": PeerFederationSettings.peerIDHex,
             "pane_sessions": openPaneSessions.map { session in
                 var row: [String: Any] = [
                     "host_key": String(describing: session.lease.key),

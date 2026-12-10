@@ -6,6 +6,7 @@ import atexit
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -261,23 +262,37 @@ class _PeerLogTail:
                 self._file = None
 
 
-# Every term-mesh app on the host writes this log. A connection that ends
-# before it says hello (peer="" peer_id=-) is not one of the test's relay
-# sessions, and another app's health checks add two of them every 15 s.
-_ANONYMOUS_SESSION = 'peer="" peer_id=-'
+# Every term-mesh app on the host writes this log. A session-end line names
+# the client by its Hello (peer="<name>" peer_id=<first four bytes>). The
+# test's relay sessions are loopback sessions of the app under test, so they
+# carry its peer id. Lines of another client (another app's relay, or the
+# anonymous peer="" peer_id=- health checks every app runs every 15 s) are
+# not the test's; a line without a label is counted, since it cannot be ruled out.
+_SESSION_LABEL = re.compile(r"peer_id=([0-9a-f]+|-)\s*$")
 
 
-def _count_unexpected_eof(data: str) -> int:
-    return sum(
-        line.count("unexpectedEof")
-        for line in data.splitlines()
-        if _ANONYMOUS_SESSION not in line
-    )
+def _own_peer_id(client) -> str:
+    own = str(client.peer_pane_status().get("local_peer_id_hex") or "").lower()
+    if len(own) < 8:
+        raise termmeshError(f"the app reported no usable peer id: {own!r}")
+    return own[:8]
 
 
-def _count_markers(data: str) -> Dict[str, int]:
+def _count_unexpected_eof(data: str, own_peer_id: str) -> int:
+    count = 0
+    for line in data.splitlines():
+        if "unexpectedEof" not in line:
+            continue
+        label = _SESSION_LABEL.search(line)
+        if label and label.group(1) != own_peer_id:
+            continue
+        count += line.count("unexpectedEof")
+    return count
+
+
+def _count_markers(data: str, own_peer_id: str) -> Dict[str, int]:
     return {
-        "unexpected_eof": _count_unexpected_eof(data),
+        "unexpected_eof": _count_unexpected_eof(data, own_peer_id),
         "overflow_episodes": data.count("overflow-episode"),
         "queue_drops": data.count("queue-drop"),
         "queue_watermarks": data.count("queue-watermark"),
@@ -493,7 +508,7 @@ def _run_gui_listener_stress(
             final,
         ) if final is not None else None
         io_after = dict((final or {}).get("io") or {})
-        markers = _count_markers(peer_log.text())
+        markers = _count_markers(peer_log.text(), _own_peer_id(client))
         boundary_observed = (
             markers["overflow_episodes"] > 0
             or markers["queue_drops"] > 0
@@ -760,7 +775,7 @@ def _run() -> int:
                     f"baseline={fd_baseline} after={fd_after}"
                 )
             peer_log_text = peer_log.text()
-            markers = _count_markers(peer_log_text)
+            markers = _count_markers(peer_log_text, _own_peer_id(client))
             queue_measurements = _queue_measurement_lines(peer_log_text)
             evidence["log_markers"] = markers
             evidence["queue_measurements"] = queue_measurements

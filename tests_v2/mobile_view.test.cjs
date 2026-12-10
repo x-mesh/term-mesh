@@ -936,6 +936,11 @@ test('a Korean browser reads the page in Korean', async () => {
   assert.equal(app.markup.find(node => node.attributes['aria-label'] === '빠른 키')?.attributes.title, '빠른 키');
   assert.equal(app.nodes.get('text').placeholder, 'claude에게 보낼 턴…');
   assert.equal(app.nodes.get('status').textContent, '새 세션 · 첫 메시지를 기다리는 중');
+  // Nothing after load rewrites these: only localizePage() can make them Korean.
+  const search = app.nodes.get('command-search').attributes;
+  assert.equal(search.placeholder, '이름이나 설명으로 검색');
+  assert.equal(search['aria-label'], '명령·스킬 검색');
+  assert.equal(app.nodes.get('model-custom-id').attributes.placeholder, '모델 id 직접 입력');
 });
 
 test('any other browser language keeps the English source', async () => {
@@ -945,4 +950,5 @@ test('any other browser language keeps the English source', async () => {
   assert.equal(app.document.documentElement.lang, 'en');
   assert.equal(app.nodes.get('send').textContent, 'Send');
   assert.equal(app.nodes.get('text').placeholder, 'Message to claude…');
+  assert.equal(app.nodes.get('command-search').attributes.placeholder, 'Search by name or description');
 });
