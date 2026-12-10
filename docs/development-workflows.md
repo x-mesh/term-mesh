@@ -94,9 +94,13 @@ The gate also holds the exact remote Project leader attachment for 15 seconds.
 The leader pane runs an agent CLI. Do not send shell commands to it.
 
 For the strict session-owner gate, set `TERMMESH_E2E_GUI_SESSION_OWNER_FIXTURE=1` and
-`TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET=mac-studio-t`.
+`TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET` to a second test Mac, for example `mac-sub2`.
+Do not use the development Mac as the fixture host.
 The runner stages the candidate GUI app and daemon on that Mac host.
 The GUI app serves the peer socket and claims its paired daemon.
+
+To run every test that needs a staged remote fixture, use `scripts/e2e-relay-suite.sh`.
+It sets these variables for each test group and runs the groups through `scripts/e2e-remote.sh`.
 
 The peer-server log records queue watermarks and one final observation per attachment.
 `queue-watermark` reports current and peak queue bytes and items at capacity thresholds.
