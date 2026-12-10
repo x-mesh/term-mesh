@@ -57,6 +57,9 @@ see `peer-federation.md`.
    live surfaces. Closing a viewer only detaches it; only the owner may
    delete the Project and its remote resources.
 
+7. **Send a mesh message to a team agent.** Use the team address book to
+   find a recipient. Send from the CLI or from mobile Chat.
+
 ---
 
 ## Setting up a host
@@ -209,6 +212,73 @@ A host older than 0.311.0 does not send a host instance ID. The app then
 attaches by the surface ID only, and it writes a line about this in the
 remote work log, because the shell can be a different shell with the same
 ID.
+
+---
+
+## Send mesh messages
+
+Use mesh to send text to an agent in a registered team or Project.
+Mesh addresses for sessions outside teams are not available yet.
+
+### Find a recipient
+
+Select your team with `--team`. To list recipients from the app, use
+`recipients --app`. To list recipients from the local daemon, use
+`recipients`. To find recipients in a published Project, use
+`recipients --project PROJECT_ID`.
+
+```bash
+tm-agent --team review recipients --app
+tm-agent --team review recipients
+tm-agent recipients --project PROJECT_ID
+```
+
+Use `agent_name` or `agent_id` to identify a recipient. For a remote
+recipient, use the `host_key` or the exact display name in `host`. Use
+`local` for a recipient with a null `host_key`. Check `can_receive`
+and `unavailable_reason`. For `query_owning_host`, the owner checks the recipient when you send.
+
+### Send from the CLI
+
+Connect to the remote host before you send. Use a qualified address in
+the form `HOST/AGENT`. Both term-mesh builds must support mesh sends.
+
+```bash
+tm-agent --team review send 'studio/reviewer' 'Review this patch.'
+tm-agent --team review send --mesh-name reviewer 'Review this patch.'
+tm-agent --team review send --request-id 44dcecc3-db10-43b1-aef4-3145d61c293d 'studio/reviewer' 'Review this patch.'
+```
+
+Use `--mesh-name` to search for a name across hosts. If the name has
+more than one match, the CLI lists the candidates and reports an error.
+Select a host by its key to resolve an ambiguous display name. Use
+`--mesh AGENT_ID` for an exact ID. Use `--request-id` with a UUID to
+match your mesh request to its receipt.
+
+A GUI peer can receive mesh messages for its own team agents. If the app
+routes team work to a session owner, the CLI sends to that owner.
+Use the team address book for the host that holds the agent.
+
+### Send from mobile Chat
+
+Set up access as described in the
+[mobile remote-control guide](mobile-remote-control.md). Expose a
+managed agent pane with `tm-agent remote on --agent reviewer`.
+Select that agent in mobile Chat. Check the recipient host before you
+send. If a send fails, the page keeps your draft.
+
+### Read the result
+
+| State | Meaning |
+|---|---|
+| `submitted` | The recipient transport accepted the request. |
+| `delivered` | The transport reported confirmation from the recipient. |
+| `failed` | The route refused the request or could not confirm its outcome. Read the failure reason. |
+
+Match the receipt to the send with its request ID. Mesh makes one
+send attempt. Check the recipient
+before you send again after a timeout. The first message can still
+arrive. An automatic retry can send a second copy.
 
 ---
 
