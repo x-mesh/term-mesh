@@ -2918,6 +2918,13 @@ mod integration_tests {
             }
         }
 
+        if crate::peer::surface::engine_refuses_handoff() {
+            assert_eq!(
+                manager.park_for_handoff().await.err(),
+                Some(crate::peer::surface::HandoffRefusal::Vt100Screen)
+            );
+            return;
+        }
         let handoff = manager.park_for_handoff().await.expect("handoff");
         let instance_id = manager.instance_id().to_vec();
         // The viewer's connection may still hold frames the old image sent
