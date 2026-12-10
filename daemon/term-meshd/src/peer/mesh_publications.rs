@@ -1,0 +1,330 @@
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::mesh_host_proof::HostPrincipal;
+use crate::headless::{AgentInfo, HeadlessManager};
+
+const GRANT_LIFETIME: Duration = Duration::from_secs(3600);
+#[derive(Clone, Copy)]
+struct Clock {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl Clock {
+    fn now() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+}
+
+type Grants = HashMap<(String, [u8; 32]), Grant>;
+static PUBLICATIONS: LazyLock<Mutex<Grants>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Generation {
+    pid: u32,
+    started_at: u64,
+}
+
+impl Generation {
+    fn current(info: &AgentInfo) -> Option<Self> {
+        Some(Self {
+            pid: info.pid,
+            started_at: managed_process_start(info.pid)?,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn managed_process_start(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = crate::proc_children::parse_stat(&stat)?;
+    (fields.ppid == std::process::id()).then_some(fields.start_ticks)
+}
+
+#[cfg(target_os = "macos")]
+fn managed_process_start(pid: u32) -> Option<u64> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the output buffer has exactly the size required by PROC_PIDTBSDINFO.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: libproc wrote a complete proc_bsdinfo.
+    let info = unsafe { info.assume_init() };
+    (info.pbi_ppid == std::process::id() && info.pbi_start_tvsec > 0)
+        .then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn managed_process_start(_pid: u32) -> Option<u64> {
+    None
+}
+
+struct Grant {
+    recipient_id: uuid::Uuid,
+    generation: Generation,
+    lookup: Option<Clock>,
+    send: Option<Clock>,
+}
+
+impl Grant {
+    fn new(recipient_id: uuid::Uuid, generation: Generation) -> Self {
+        Self {
+            recipient_id,
+            generation,
+            lookup: None,
+            send: None,
+        }
+    }
+
+    fn issue(&mut self, lookup: bool, send: bool, now: Clock) {
+        let deadline = Clock {
+            monotonic: now.monotonic + GRANT_LIFETIME,
+            wall: now.wall + GRANT_LIFETIME,
+        };
+        if lookup {
+            self.lookup = Some(deadline);
+        }
+        if send {
+            self.send = Some(deadline);
+        }
+    }
+
+    fn active_at(deadline: Option<Clock>, now: Clock) -> bool {
+        // Sleep can pause the monotonic clock. A wall-clock rollback must
+        // also never extend the monotonic deadline.
+        deadline
+            .is_some_and(|deadline| now.monotonic < deadline.monotonic && now.wall < deadline.wall)
+    }
+
+    fn permits_lookup(&self, generation: &Generation, now: Clock) -> bool {
+        self.generation == *generation && Self::active_at(self.lookup, now)
+    }
+
+    fn permits_send(&self, now: Clock) -> bool {
+        Self::active_at(self.send, now)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publish {
+    agent_id: String,
+    confirmed_fingerprint: String,
+    lookup: bool,
+    send: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revoke {
+    agent_id: String,
+    confirmed_fingerprint: Option<String>,
+    permission: Option<Permission>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Permission {
+    Lookup,
+    Send,
+}
+
+async fn standalone_session(manager: &mut HeadlessManager, agent_id: &str) -> Option<AgentInfo> {
+    let info = manager.status(agent_id).await.ok()?;
+    (info.team_name.is_empty()
+        && matches!(info.cli.as_str(), "claude" | "codex")
+        && manager.recipient_unavailable_reason(agent_id).is_none())
+    .then_some(info)
+}
+
+pub(crate) fn fingerprint(value: &str) -> Result<[u8; 32], String> {
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(value, &mut bytes).map_err(|_| "invalid host fingerprint".to_string())?;
+    Ok(bytes)
+}
+
+pub(crate) async fn publish(
+    manager: &tokio::sync::Mutex<HeadlessManager>,
+    params: Value,
+) -> Result<Value, String> {
+    let request: Publish = serde_json::from_value(params).map_err(|error| error.to_string())?;
+    let fingerprint = fingerprint(&request.confirmed_fingerprint)?;
+    if !request.lookup && !request.send {
+        return Err("select lookup, send, or both".into());
+    }
+    let mut manager = manager.lock().await;
+    let info = standalone_session(&mut manager, &request.agent_id)
+        .await
+        .ok_or_else(|| "no active standalone managed session accepts input".to_string())?;
+    let generation = Generation::current(&info)
+        .ok_or_else(|| "standalone session process identity unavailable".to_string())?;
+    let now = Clock::now();
+    let mut grants = PUBLICATIONS.lock().unwrap();
+    grants.retain(|_, grant| Grant::active_at(grant.lookup, now) || grant.permits_send(now));
+    let recipient_id = grants
+        .iter()
+        .find(|((id, _), grant)| id == &info.id && grant.generation == generation)
+        .map_or_else(uuid::Uuid::new_v4, |(_, grant)| grant.recipient_id);
+    let key = (info.id.clone(), fingerprint);
+    if grants
+        .get(&key)
+        .is_some_and(|grant| grant.generation != generation)
+    {
+        grants.remove(&key);
+    }
+    grants
+        .entry(key)
+        .or_insert_with(|| Grant::new(recipient_id, generation))
+        .issue(request.lookup, request.send, now);
+    Ok(json!({
+        "agent_id": info.id,
+        "recipient_id": recipient_id.to_string(),
+        "fingerprint": hex::encode(fingerprint),
+        "lookup": request.lookup,
+        "send": request.send,
+        "expires_in_seconds": GRANT_LIFETIME.as_secs(),
+    }))
+}
+
+pub(crate) fn revoke(params: Value) -> Result<Value, String> {
+    let request: Revoke = serde_json::from_value(params).map_err(|error| error.to_string())?;
+    let fingerprint = request
+        .confirmed_fingerprint
+        .as_deref()
+        .map(fingerprint)
+        .transpose()?;
+    let mut grants = PUBLICATIONS.lock().unwrap();
+    grants.retain(|(id, key), grant| {
+        if id != &request.agent_id || fingerprint.is_some_and(|value| value != *key) {
+            return true;
+        }
+        match request.permission {
+            Some(Permission::Lookup) => grant.lookup = None,
+            Some(Permission::Send) => grant.send = None,
+            None => return false,
+        }
+        grant.lookup.is_some() || grant.send.is_some()
+    });
+    Ok(json!({"revoked": true}))
+}
+
+pub(crate) async fn recipients(
+    manager: &tokio::sync::Mutex<HeadlessManager>,
+    principal: Option<&HostPrincipal>,
+) -> Value {
+    let Some(principal) = principal else {
+        return json!({"recipients": []});
+    };
+    let fingerprint = principal.fingerprint;
+    let mut manager = manager.lock().await;
+    let ids: Vec<_> = {
+        let now = Clock::now();
+        let mut grants = PUBLICATIONS.lock().unwrap();
+        grants.retain(|_, grant| Grant::active_at(grant.lookup, now) || grant.permits_send(now));
+        grants
+            .iter()
+            .filter(|((_, key), grant)| *key == fingerprint && Grant::active_at(grant.lookup, now))
+            .map(|((id, _), _)| id.clone())
+            .collect()
+    };
+    let mut rows = Vec::new();
+    for id in ids {
+        let Some(info) = standalone_session(&mut manager, &id).await else {
+            continue;
+        };
+        let Some(generation) = Generation::current(&info) else {
+            continue;
+        };
+        let grants = PUBLICATIONS.lock().unwrap();
+        let now = Clock::now();
+        if let Some(grant) = grants
+            .get(&(id, fingerprint))
+            .filter(|grant| grant.permits_lookup(&generation, now))
+        {
+            rows.push(json!({
+                "agent_id": grant.recipient_id.to_string(),
+                "agent_name": info.name,
+                "provider": info.cli,
+                "scope": "published",
+                "send_allowed": grant.permits_send(now),
+            }));
+        }
+    }
+    rows.sort_by(|a, b| a["agent_id"].as_str().cmp(&b["agent_id"].as_str()));
+    json!({"recipients": rows})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_requires_permission_and_the_same_live_generation_before_expiry() {
+        let now = Clock::now();
+        let generation = Generation {
+            pid: 100,
+            started_at: 1,
+        };
+        let newer = Generation {
+            started_at: 2,
+            ..generation.clone()
+        };
+        let mut grant = Grant::new(uuid::Uuid::nil(), generation.clone());
+        grant.issue(false, true, now);
+        assert!(!grant.permits_lookup(&generation, now));
+        assert!(grant.permits_send(now));
+        grant.issue(true, false, now);
+        assert!(grant.permits_lookup(
+            &generation,
+            Clock {
+                monotonic: now.monotonic + GRANT_LIFETIME - Duration::from_millis(1),
+                wall: now.wall + GRANT_LIFETIME - Duration::from_millis(1),
+            }
+        ));
+        assert!(!grant.permits_lookup(
+            &generation,
+            Clock {
+                monotonic: now.monotonic + GRANT_LIFETIME,
+                ..now
+            }
+        ));
+        assert!(!grant.permits_lookup(
+            &generation,
+            Clock {
+                wall: now.wall + GRANT_LIFETIME,
+                ..now
+            }
+        ));
+        assert!(!grant.permits_lookup(&newer, now));
+        let later = Clock {
+            monotonic: now.monotonic + Duration::from_secs(10),
+            wall: now.wall + Duration::from_secs(10),
+        };
+        grant.issue(true, false, later);
+        let after_send_expiry = Clock {
+            monotonic: now.monotonic + GRANT_LIFETIME,
+            wall: now.wall + GRANT_LIFETIME,
+        };
+        assert!(grant.permits_lookup(&generation, after_send_expiry));
+        assert!(!grant.permits_send(after_send_expiry));
+    }
+}

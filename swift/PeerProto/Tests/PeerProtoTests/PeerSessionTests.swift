@@ -473,6 +473,39 @@ final class PeerSessionTests: XCTestCase {
         XCTAssertEqual(workspaces.map(\.title), ["latest"])
     }
 
+    func testMalformedMeshChallengeNeverCallsSignerOrSendsAuth() async throws {
+        for (keyLength, nonceLength) in [(31, 32), (32, 31), (33, 32), (32, 33)] {
+            let transport = MockTransport()
+            let session = PeerSession(
+                read: { await transport.clientRead() },
+                write: { await transport.clientWrite($0) }
+            )
+            var hello = Termmesh_Peer_V1_Envelope()
+            hello.hello.protocolVersion = "1.0.0"
+            var challenge = Termmesh_Peer_V1_Envelope()
+            challenge.authChallenge.supportedMethods = [PeerMeshHostProof.method]
+            challenge.authChallenge.meshHostPublicKey = Data(repeating: 1, count: keyLength)
+            challenge.authChallenge.nonce = Data(repeating: 2, count: nonceLength)
+            await transport.serverWrite(try encodeFrame(hello))
+            await transport.serverWrite(try encodeFrame(challenge))
+            await transport.closeClientRead()
+
+            do {
+                _ = try await session.handshake(options: PeerSessionOptions(
+                    meshHostSigner: { _, _ in
+                        XCTFail("malformed challenge reached the signer")
+                        return nil
+                    }
+                ))
+                XCTFail("malformed challenge accepted")
+            } catch PeerSessionError.unexpectedMessage(let message) {
+                XCTAssertEqual(message, "invalid mesh host challenge")
+            }
+            let writes = await transport.writtenFrameCount()
+            XCTAssertEqual(writes, 1, "only Hello can precede rejection")
+        }
+    }
+
     func testResizeSerializesAuthorityClaimAndDefaultsToFalse() async throws {
         let transport = MockTransport()
         let session = PeerSession(

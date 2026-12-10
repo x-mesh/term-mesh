@@ -1,0 +1,275 @@
+#[path = "../src/peer/framing.rs"]
+mod framing;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use ed25519_dalek::{Signer, SigningKey};
+use peer_proto::v1::{envelope::Payload, Auth, AuthChallenge, Envelope, Hello, TeamCallRequest};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::time::{sleep, timeout};
+
+struct Fixture(Child);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn rpc(path: &Path, method: &str, params: Value) -> Value {
+    let mut stream = UnixStream::connect(path).await.unwrap();
+    let request = json!({"id": 1, "method": method, "params": params});
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+async fn send(stream: &mut UnixStream, seq: u64, payload: Payload) {
+    framing::write_envelope(
+        stream,
+        &Envelope {
+            seq,
+            payload: Some(payload),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn challenge(path: &Path, advertise: bool) -> (UnixStream, AuthChallenge) {
+    let mut stream = UnixStream::connect(path).await.unwrap();
+    send(
+        &mut stream,
+        1,
+        Payload::Hello(Hello {
+            peer_id: vec![1; 16],
+            protocol_version: "1.0.0".into(),
+            capabilities: if advertise {
+                vec!["mesh.host-proof.v1".into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert!(matches!(
+        framing::read_envelope(&mut stream).await.unwrap().payload,
+        Some(Payload::Hello(_))
+    ));
+    let Some(Payload::AuthChallenge(challenge)) =
+        framing::read_envelope(&mut stream).await.unwrap().payload
+    else {
+        panic!("expected AuthChallenge");
+    };
+    (stream, challenge)
+}
+
+async fn authenticate(stream: &mut UnixStream, auth: Auth) -> bool {
+    send(stream, 2, Payload::Auth(auth)).await;
+    let Some(Payload::AuthResult(result)) = framing::read_envelope(stream).await.unwrap().payload
+    else {
+        panic!("expected AuthResult");
+    };
+    result.accepted
+}
+
+async fn team_call(
+    stream: &mut UnixStream,
+    seq: u64,
+    method: &str,
+    params: Value,
+) -> peer_proto::v1::TeamCallResponse {
+    send(
+        stream,
+        seq,
+        Payload::TeamCallRequest(TeamCallRequest {
+            method: method.into(),
+            params_json: params.to_string(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let response = framing::read_envelope(stream).await.unwrap();
+    assert_eq!(response.correlation_id, seq);
+    let Some(Payload::TeamCallResponse(result)) = response.payload else {
+        panic!("expected TeamCallResponse");
+    };
+    result
+}
+
+async fn lookup(stream: &mut UnixStream, seq: u64, spoofed_fingerprint: &str) -> Value {
+    let result = team_call(
+        stream,
+        seq,
+        "team.recipients",
+        json!({
+            "scope": "published", "fingerprint": spoofed_fingerprint,
+        }),
+    )
+    .await;
+    assert!(result.ok, "{result:?}");
+    serde_json::from_str(&result.result_json).unwrap()
+}
+
+#[tokio::test]
+async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
+    timeout(Duration::from_secs(25), async {
+        let root = tempfile::Builder::new()
+            .prefix("tm-proof-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = root.path();
+        let control = root.join("control.sock");
+        let peer = root.join("peer.sock");
+        let _daemon = Fixture(
+            Command::new(env!("CARGO_BIN_EXE_term-meshd"))
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", root)
+                .env("XDG_DATA_HOME", root.join("data"))
+                .env("TERMMESH_DAEMON_UNIX_PATH", &control)
+                .env("TERMMESH_PEER_SOCKET", &peer)
+                .env("TERMMESH_PEER_STATE_DIR", root.join("peer"))
+                .env("TERMMESH_SYNC_STATE_DIR", root.join("sync"))
+                .env("TERMMESH_SYNC_KEYCHAIN_DIR", root.join("keys"))
+                .env("TERM_MESH_HTTP_DISABLED", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        while !control.exists() || !peer.exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+
+        let (mut approved, first) = challenge(&peer, true).await;
+        let method = "mesh-host-ed25519-v1";
+        assert!(first.supported_methods.iter().any(|value| value == method));
+        let published = rpc(&control, "mesh.host_proof.public_key", json!({})).await;
+        let recipient = hex::encode(&first.mesh_host_public_key);
+        assert_eq!(published["result"], json!({"public_key": recipient}));
+        let mut params = json!({"recipient": recipient, "nonce": hex::encode(&first.nonce)});
+        let signed = rpc(&control, "mesh.host_proof.sign", params.clone()).await;
+        let signed = &signed["result"];
+        params["sender"] = signed["sender"].clone();
+        params["signature"] = signed["signature"].clone();
+        let verified = rpc(&control, "mesh.host_proof.verify", params.clone()).await;
+        let sender = hex::decode(signed["sender"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            verified["result"],
+            json!({"fingerprint": blake3::hash(&sender).to_hex().as_str()})
+        );
+        let proof = Auth {
+            method: method.into(),
+            token_id: sender,
+            signature: hex::decode(signed["signature"].as_str().unwrap()).unwrap(),
+        };
+        assert!(authenticate(&mut approved, proof.clone()).await);
+
+        let (mut replay, second) = challenge(&peer, true).await;
+        assert_ne!(second.nonce, first.nonce);
+        send(&mut replay, 2, Payload::Auth(proof)).await;
+        let rejection = framing::read_envelope(&mut replay).await;
+        match rejection {
+            Ok(envelope) => {
+                let Some(Payload::AuthResult(result)) = envelope.payload else {
+                    panic!("expected rejected AuthResult");
+                };
+                assert!(!result.accepted, "replay authenticated");
+                assert_eq!(
+                    framing::read_envelope(&mut replay)
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::UnexpectedEof,
+                );
+            }
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof),
+        }
+        params["nonce"] = json!(hex::encode(second.nonce));
+        assert!(rpc(&control, "mesh.host_proof.verify", params).await["error"].is_object());
+
+        let (mut legacy, legacy_challenge) = challenge(&peer, false).await;
+        assert_eq!(legacy_challenge.supported_methods, ["ssh-passthrough"]);
+        assert!(
+            authenticate(
+                &mut legacy,
+                Auth {
+                    method: "ssh-passthrough".into(),
+                    ..Default::default()
+                }
+            )
+            .await
+        );
+
+        let recorder = root.join("codex");
+        std::fs::write(&recorder, "#!/bin/sh\nexec /bin/cat\n").unwrap();
+        std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let spawned = rpc(&control, "headless.spawn", json!({
+            "name": "standalone", "team_name": "", "working_directory": root,
+            "cli": "codex", "cli_path": recorder
+        })).await;
+        let id = spawned["result"]["id"].as_str().unwrap_or_else(|| panic!("{spawned}"));
+        let identity = rpc(&control, "mesh.host_proof.fingerprint", json!({})).await;
+        let fingerprint = identity["result"]["fingerprint"].as_str().unwrap();
+        let empty = json!({"recipients": []});
+        assert_eq!(lookup(&mut approved, 3, fingerprint).await, empty);
+
+        let publish = |lookup, send| json!({
+            "agent_id": id, "confirmed_fingerprint": fingerprint, "lookup": lookup, "send": send,
+        });
+        let grant = rpc(&control, "team.mesh.publish", publish(false, true)).await;
+        assert_eq!(grant["result"]["expires_in_seconds"], 3600);
+        assert_eq!(lookup(&mut approved, 4, fingerprint).await, empty);
+
+        let grant = rpc(&control, "team.mesh.publish", publish(true, false)).await;
+        assert_eq!(grant["result"]["lookup"], true);
+        let recipient_id = &grant["result"]["recipient_id"];
+        assert_eq!(lookup(&mut legacy, 3, fingerprint).await, empty);
+        let (mut unapproved, challenge) = challenge(&peer, true).await;
+        let unapproved_key = SigningKey::from_bytes(&[91; 32]);
+        let public_key = unapproved_key.verifying_key().to_bytes();
+        let mut message = b"term-mesh/mesh-host-proof/v1\0".to_vec();
+        message.extend_from_slice(&public_key);
+        message.extend_from_slice(&challenge.mesh_host_public_key);
+        message.extend_from_slice(&challenge.nonce);
+        let proof = Auth {
+            method: method.into(),
+            token_id: public_key.to_vec(),
+            signature: unapproved_key.sign(&message).to_bytes().to_vec(),
+        };
+        assert!(authenticate(&mut unapproved, proof).await);
+        assert_eq!(lookup(&mut unapproved, 3, fingerprint).await, empty);
+        let bypass = team_call(&mut legacy, 4, "team.read", json!({
+            "team_name": "", "agent_name": "standalone",
+        })).await;
+        assert!(!bypass.ok);
+        assert_eq!(lookup(&mut approved, 5, "spoofed").await, json!({"recipients": [{
+            "agent_id": recipient_id, "agent_name": "standalone", "provider": "codex",
+            "scope": "published", "send_allowed": true
+        }]}));
+
+        let send_revoked = rpc(&control, "team.mesh.revoke", json!({
+            "agent_id": id, "confirmed_fingerprint": fingerprint, "permission": "send"
+        })).await;
+        assert_eq!(send_revoked["result"]["revoked"], true);
+        assert_eq!(lookup(&mut approved, 6, fingerprint).await["recipients"][0]["send_allowed"], false);
+        let revoked = rpc(&control, "team.mesh.revoke", json!({"agent_id": id})).await;
+        assert_eq!(revoked["result"]["revoked"], true);
+        assert_eq!(lookup(&mut approved, 7, fingerprint).await, empty);
+    })
+    .await
+    .expect("daemon proof test timed out");
+}

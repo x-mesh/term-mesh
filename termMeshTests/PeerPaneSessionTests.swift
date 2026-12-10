@@ -12287,6 +12287,52 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 /// pre-existing branch treated those as mutually exclusive.
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
+    @MainActor
+    func testPublishedRecipientsDistinguishesDaemonFailureFromEmptySuccess() async throws {
+        let fingerprint = String(repeating: "a", count: 64)
+        let principal = try XCTUnwrap(PeerMeshHostPrincipal(fingerprint: fingerprint))
+        let scope = #"{"scope":"published","verified_fingerprint":"untrusted"}"#
+        let failed = GhosttyPaneSurfaceProvider(publishedRecipientsRPC: { received, timeout in
+            XCTAssertEqual(received, fingerprint)
+            XCTAssertEqual(timeout, 2)
+            return nil
+        })
+        let result = await failed.callTeamMethod("team.recipients", paramsJSON: scope, hostPrincipal: principal)
+        XCTAssertEqual(result, .failure(PeerTeamCallFailure(
+            code: PeerTeamCall.ErrorCode.hostError, message: "published recipients lookup unavailable"
+        )))
+
+        let empty = #"{"recipients":[]}"#
+        let available = GhosttyPaneSurfaceProvider(publishedRecipientsRPC: { _, _ in empty })
+        let emptyResult = await available.callTeamMethod("team.recipients", paramsJSON: scope, hostPrincipal: principal)
+        XCTAssertEqual(emptyResult, .success(empty))
+
+        let unverified = GhosttyPaneSurfaceProvider(publishedRecipientsRPC: { _, _ in
+            XCTFail("an unverified peer must not call the daemon")
+            return nil
+        })
+        let unverifiedResult = await unverified.callTeamMethod("team.recipients", paramsJSON: scope, hostPrincipal: nil)
+        XCTAssertEqual(unverifiedResult, .success(empty))
+    }
+
+    @MainActor
+    func testPublishedRecipientsReturnsErrorAfterDaemonDeadline() async throws {
+        let principal = try XCTUnwrap(PeerMeshHostPrincipal(fingerprint: String(repeating: "a", count: 64)))
+        let provider = GhosttyPaneSurfaceProvider(publishedRecipientsRPC: { _, timeout in
+            XCTAssertEqual(timeout, 2)
+            let unresponsiveDaemon = DispatchSemaphore(value: 0)
+            XCTAssertEqual(unresponsiveDaemon.wait(timeout: .now() + .seconds(timeout)), .timedOut)
+            return nil
+        })
+        let result = await provider.callTeamMethod(
+            "team.recipients", paramsJSON: #"{"scope":"published"}"#, hostPrincipal: principal
+        )
+        XCTAssertEqual(result, .failure(PeerTeamCallFailure(
+            code: PeerTeamCall.ErrorCode.hostError, message: "published recipients lookup unavailable"
+        )))
+    }
+
+
     /// A sender (`asyncTeamMeshRoute`) accepts a mesh receipt only when it
     /// echoes its `request_id` and `agent_id` and says `submitted` or
     /// `delivered`, as the daemon host answers. The Mac app host answers in
