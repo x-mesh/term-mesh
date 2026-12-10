@@ -1952,6 +1952,27 @@ fn effective_resume_from_seq(capabilities: &PeerCapabilities, requested: u64) ->
     }
 }
 
+/// The part of a live chunk this attach has not sent yet, or `None` when
+/// the replay or snapshot already holds all of it.
+///
+/// The PTY reader puts each read in the ring but coalesces the broadcast, so
+/// one broadcast chunk can start before `live_min_seq` and end after it.
+/// Dropping such a chunk whole lost its new tail, and the next chunk then
+/// showed the client a gap the host never had.
+fn unsent_live_part(chunk: PtyChunk, live_min_seq: u64) -> Option<PtyChunk> {
+    if chunk.seq >= live_min_seq {
+        return Some(chunk);
+    }
+    let already_sent = live_min_seq - chunk.seq;
+    if already_sent >= chunk.bytes.len() as u64 {
+        return None;
+    }
+    Some(PtyChunk {
+        seq: live_min_seq,
+        bytes: chunk.bytes[already_sent as usize..].to_vec(),
+    })
+}
+
 fn spawn_attach_relay(
     surface: Arc<PtySurface>,
     outgoing_tx: mpsc::Sender<Envelope>,
@@ -2151,9 +2172,9 @@ fn spawn_attach_relay(
                 {
                     match res {
                         Ok(chunk) => {
-                            if chunk.seq < live_min_seq {
+                            let Some(chunk) = unsent_live_part(chunk, live_min_seq) else {
                                 continue;
-                            }
+                            };
                             // Account for any bytes the broadcast dropped between
                             // the last forwarded chunk and this one, so the gap
                             // surfaces as a byte_seq jump on the client.
@@ -7430,6 +7451,161 @@ mod agent_surface_tests {
         );
 
         manager.remove(&agent_id);
+    }
+
+    /// The PTY reader puts each read in the ring but coalesces the broadcast,
+    /// so one broadcast chunk can start inside the replay a resume sent and
+    /// end past it. Its new tail must reach the viewer: dropping the chunk
+    /// whole lost those bytes and turned the next chunk into a gap.
+    #[tokio::test]
+    async fn a_live_chunk_that_straddles_the_replay_end_keeps_its_new_tail() {
+        let manager = Arc::new(PtyManager::new());
+        let outcome = manager
+            .ensure("agent-straddle", &cat_agent_spec())
+            .expect("ensure agent");
+        let agent_id = outcome.surface_id.clone();
+        let surface = outcome.surface.clone();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(16);
+        let (live_tx, live_rx) = tokio::sync::broadcast::channel(16);
+        let replay = vec![crate::peer::surface::PtyChunk {
+            seq: 100,
+            bytes: b"0123456789".to_vec(),
+        }];
+        let entry = super::spawn_attach_relay(
+            surface,
+            out_tx,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            live_rx,
+            replay,
+            Vec::new(),
+            100,
+            false,
+        );
+        // Coalesced: the replayed 10 bytes plus 10 the replay did not have.
+        live_tx
+            .send(crate::peer::surface::PtyChunk {
+                seq: 100,
+                bytes: b"0123456789abcdefghij".to_vec(),
+            })
+            .unwrap();
+        live_tx
+            .send(crate::peer::surface::PtyChunk {
+                seq: 120,
+                bytes: b"KL".to_vec(),
+            })
+            .unwrap();
+
+        let mut wire = Vec::new();
+        while wire
+            .last()
+            .map(|(_, bytes): &(u64, Vec<u8>)| bytes.as_slice())
+            != Some(b"KL")
+        {
+            let env = tokio::time::timeout(IO_TIMEOUT, out_rx.recv())
+                .await
+                .expect("relay output")
+                .expect("relay channel open");
+            if let Some(Payload::PtyData(data)) = env.payload {
+                wire.push((data.byte_seq, data.payload));
+            }
+        }
+        assert_eq!(
+            wire,
+            vec![
+                (0, b"0123456789".to_vec()),
+                (10, b"abcdefghij".to_vec()),
+                (20, b"KL".to_vec()),
+            ],
+            "the straddling chunk's unseen tail must follow the replay with no gap"
+        );
+
+        entry.cancel.notify_waiters();
+        entry.task.abort();
+        manager.remove(&agent_id);
+    }
+
+    /// A resume attach while a PTY floods output: the reader's coalesced
+    /// broadcast keeps straddling the replay end, and every such attach must
+    /// still stream contiguous wire bytes. Before the fix most of these
+    /// attaches jumped on their first frame.
+    #[tokio::test]
+    async fn resume_attaches_during_a_flood_stream_contiguous_bytes() {
+        use std::sync::atomic::AtomicU64;
+        let manager = Arc::new(PtyManager::new());
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), "seq 1 300000000".into()],
+            restart_policy: EnsureRestartPolicy::OnDaemonRestart,
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let id = manager
+            .ensure("resume-flood", &spec)
+            .expect("ensure")
+            .surface_id;
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let (mut a_reader, mut a_writer) =
+            handshake(host.clone(), capability::supported_vec()).await;
+        let granted = attach(&mut a_reader, &mut a_writer, 10, id.clone(), 0).await;
+        assert!(granted.accepted, "{}", granted.reason);
+        let a_end = Arc::new(AtomicU64::new(granted.initial_seq));
+        let a_jumps = Arc::new(AtomicU64::new(0));
+        {
+            let a_end = a_end.clone();
+            let a_jumps = a_jumps.clone();
+            let base = granted.initial_seq;
+            tokio::spawn(async move {
+                let mut wire = 0u64;
+                loop {
+                    let Ok(Ok(env)) =
+                        tokio::time::timeout(IO_TIMEOUT, read_envelope(&mut a_reader)).await
+                    else {
+                        break;
+                    };
+                    if let Some(Payload::PtyData(d)) = env.payload {
+                        if d.byte_seq != wire {
+                            a_jumps.fetch_add(1, Ordering::Relaxed);
+                        }
+                        wire = d.byte_seq + d.payload.len() as u64;
+                        a_end.store(base.wrapping_add(wire), Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut b_jumps = Vec::new();
+        for round in 0..40u64 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let from = a_end.load(Ordering::Relaxed);
+            let (mut b_reader, mut b_writer) =
+                handshake(host.clone(), capability::supported_vec()).await;
+            let res = attach(&mut b_reader, &mut b_writer, 10, id.clone(), from).await;
+            assert!(res.accepted, "{}", res.reason);
+            let mut wire = 0u64;
+            let mut frames = 0;
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+            while tokio::time::Instant::now() < deadline {
+                let Ok(Ok(env)) =
+                    tokio::time::timeout(Duration::from_millis(150), read_envelope(&mut b_reader))
+                        .await
+                else {
+                    break;
+                };
+                if let Some(Payload::PtyData(d)) = env.payload {
+                    if d.byte_seq != wire {
+                        b_jumps.push((round, frames, res.initial_seq == from, wire, d.byte_seq));
+                    }
+                    wire = d.byte_seq + d.payload.len() as u64;
+                    frames += 1;
+                }
+            }
+        }
+        manager.remove(&id);
+        assert!(
+            b_jumps.is_empty(),
+            "resume attaches skipped bytes (round, frame, exact resume, expected, got): {b_jumps:?}"
+        );
     }
 
     /// A multi-megabyte Input payload (one giant NDJSON-shaped line)
