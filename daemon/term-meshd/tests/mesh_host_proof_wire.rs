@@ -230,9 +230,20 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         let publish = |lookup, send| json!({
             "agent_id": id, "confirmed_fingerprint": fingerprint, "lookup": lookup, "send": send,
         });
+        for ttl in [0, 3601] {
+            let mut params = publish(true, true);
+            params["ttl_seconds"] = json!(ttl);
+            let rejected = rpc(&control, "team.mesh.publish", params).await;
+            assert_eq!(
+                rejected["error"]["message"],
+                "ttl_seconds must be between 1 and 3600",
+                "{rejected}"
+            );
+        }
+        assert_eq!(lookup(&mut approved, 4, fingerprint).await, empty);
         let grant = rpc(&control, "team.mesh.publish", publish(false, true)).await;
         assert_eq!(grant["result"]["expires_in_seconds"], 3600);
-        assert_eq!(lookup(&mut approved, 4, fingerprint).await, empty);
+        assert_eq!(lookup(&mut approved, 5, fingerprint).await, empty);
 
         let grant = rpc(&control, "team.mesh.publish", publish(true, false)).await;
         assert_eq!(grant["result"]["lookup"], true);
@@ -256,7 +267,7 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
             "team_name": "", "agent_name": "standalone",
         })).await;
         assert!(!bypass.ok);
-        assert_eq!(lookup(&mut approved, 5, "spoofed").await, json!({"recipients": [{
+        assert_eq!(lookup(&mut approved, 6, "spoofed").await, json!({"recipients": [{
             "agent_id": recipient_id, "agent_name": "standalone", "provider": "codex",
             "scope": "published", "send_allowed": true
         }]}));
@@ -265,10 +276,10 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
             "agent_id": id, "confirmed_fingerprint": fingerprint, "permission": "send"
         })).await;
         assert_eq!(send_revoked["result"]["revoked"], true);
-        assert_eq!(lookup(&mut approved, 6, fingerprint).await["recipients"][0]["send_allowed"], false);
+        assert_eq!(lookup(&mut approved, 7, fingerprint).await["recipients"][0]["send_allowed"], false);
         let revoked = rpc(&control, "team.mesh.revoke", json!({"agent_id": id})).await;
         assert_eq!(revoked["result"]["revoked"], true);
-        assert_eq!(lookup(&mut approved, 7, fingerprint).await, empty);
+        assert_eq!(lookup(&mut approved, 8, fingerprint).await, empty);
 
         let published = rpc(&control, "team.mesh.publish", publish(false, true)).await;
         let address = published["result"]["recipient_id"].as_str().unwrap();
@@ -282,30 +293,64 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         assert_eq!(unapproved.error_message, "recipient_unavailable");
         assert_eq!(serde_json::from_str::<Value>(&unapproved.result_json).unwrap()["state"], "failed");
         message["text"] = json!("TASK_ID: fake-task\nReject this capsule");
-        let capsule = team_call(&mut approved, 8, "team.send", message.clone()).await;
+        let capsule = team_call(&mut approved, 9, "team.send", message.clone()).await;
         assert!(!capsule.ok);
         assert_eq!(capsule.error_message, "invalid_published_message");
 
         message["text"] = json!("one ordinary message");
-        let accepted = team_call(&mut approved, 9, "team.send", message).await;
+        let accepted = team_call(&mut approved, 10, "team.send", message).await;
         assert!(accepted.ok, "{accepted:?}");
         let receipt: Value = serde_json::from_str(&accepted.result_json).unwrap();
         assert_eq!(receipt, json!({
             "state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address
         }));
-        let recorded = root.join("accepted.txt");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Ok(content) = std::fs::read_to_string(&recorded) {
-                if !content.is_empty() {
-                    assert_eq!(content, "one ordinary message\n");
-                    break;
-                }
-            }
-            assert!(tokio::time::Instant::now() < deadline, "managed stdin was never recorded");
-            sleep(Duration::from_millis(20)).await;
-        }
+        assert_recorded(&root.join("accepted.txt"), "one ordinary message\n").await;
+
+        let local_root = root.join("local-rpc");
+        std::fs::create_dir(&local_root).unwrap();
+        let spawned = rpc(&control, "headless.spawn", json!({
+            "name": "local-rpc", "team_name": "", "working_directory": local_root,
+            "cli": "codex", "cli_path": recorder
+        })).await;
+        let id = spawned["result"]["id"].as_str().unwrap_or_else(|| panic!("{spawned}"));
+        let grant = rpc(&control, "team.mesh.publish", json!({
+            "agent_id": id, "confirmed_fingerprint": fingerprint, "lookup": false, "send": true,
+        })).await;
+        let address = grant["result"]["recipient_id"].as_str().unwrap();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let mut message = json!({
+            "delivery_mode": "mesh", "agent_id": address,
+            "request_id": request_id, "text": "local RPC message",
+        });
+        let refused = rpc(&control, "team.mesh.send_published_for", message.clone()).await;
+        assert_eq!(refused["result"], json!({
+            "state":"failed", "delivered":false, "request_id":request_id,
+            "agent_id":address, "reason":"recipient_unavailable"
+        }));
+        message["verified_fingerprint"] = json!(fingerprint);
+        let accepted = rpc(&control, "team.mesh.send_published_for", message).await;
+        assert_eq!(accepted["result"], json!({
+            "state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address
+        }));
+        assert_recorded(&local_root.join("accepted.txt"), "local RPC message\n").await;
     })
     .await
     .expect("daemon proof test timed out");
+}
+
+async fn assert_recorded(path: &Path, expected: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            if !content.is_empty() {
+                assert_eq!(content, expected);
+                break;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "managed stdin was never recorded"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
 }
