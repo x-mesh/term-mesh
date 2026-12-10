@@ -1209,6 +1209,18 @@ private final class PtyTapTelemetryRegistry: @unchecked Sendable {
 /// because @MainActor isolation makes the class's state consistent.
 @MainActor
 final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
+    private let publishedRecipientsRPC: @Sendable (String, Int) -> String?
+
+    init(publishedRecipientsRPC: @escaping @Sendable (String, Int) -> String? = { fingerprint, timeout in
+        TermMeshDaemon.shared.rpcCallRaw(
+            method: "team.mesh.published_for",
+            params: ["verified_fingerprint": fingerprint],
+            timeout: timeout
+        )
+    }) {
+        self.publishedRecipientsRPC = publishedRecipientsRPC
+    }
+
     private var tapHubs: [UUID: PtyTapHub] = [:]
     private let portOwnerGeneration = withUnsafeBytes(of: UUID().uuid) { Data($0) }
     private struct PortSnapshot {
@@ -2253,14 +2265,14 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             // Only the principal from the peer connection can select a grant.
             // The private daemon socket is not a peer-callable endpoint.
             let fingerprint = hostPrincipal.fingerprint
-            let response = await Task.detached {
-                TermMeshDaemon.shared.rpcCallRaw(
-                    method: "team.mesh.published_for",
-                    params: ["verified_fingerprint": fingerprint],
-                    timeout: 2
-                )
-            }.value
-            return .success(response ?? #"{"recipients":[]}"#)
+            let rpc = publishedRecipientsRPC
+            guard let response = await Task.detached(operation: { rpc(fingerprint, 2) }).value else {
+                return .failure(PeerTeamCallFailure(
+                    code: PeerTeamCall.ErrorCode.hostError,
+                    message: "published recipients lookup unavailable"
+                ))
+            }
+            return .success(response)
         }
 
         let response = if method == "team.delegation.configure" {
