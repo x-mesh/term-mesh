@@ -40,7 +40,8 @@ The process ID does not change, so the command compares
 The daemon refuses when a replacement can lose something:
 
 - The new binary cannot read the handoff of this daemon.
-- A headless agent runs, or an agent session is active.
+- A headless agent is in a turn, a headless agent is not a `claude` agent,
+  or an agent session is active.
 - The monitor holds a stopped process.
 - A pair review runs, or a sync operation is in flight.
 - The daemon received a stop request.
@@ -55,9 +56,23 @@ every agent parked. `headless.unpark_agent` then resumes an agent as the old
 image would. If the new image cannot read a team, it logs the error and does
 not take the team over.
 
+A `claude` agent between turns does not stop a replacement either. An agent
+is in a turn from a message to its stream-json `result` event. When no other
+reason refuses the replacement, `daemon.replace` parks each agent between
+turns. The new image takes the team over and unparks these agents. It uses
+the app socket that the team was created with. An agent that the user parked
+stays parked. If the replacement does not happen, the daemon unparks the
+agents that it parked, and they continue in the same image.
+
+An agent in a turn stops the replacement until its `result` event arrives.
+The daemon does not stop a turn, and `daemon.replace` has no option to force
+it. Other agents (`codex`, `gemini`, `kiro`) also stop the replacement,
+because they have no session to resume.
+
 `daemon.status` reports the current refusal reason in `replace_blocker`. The
 value is `null` when nothing in the list above holds the daemon, except the
-handoff check, which only `daemon.replace` runs.
+handoff check, which only `daemon.replace` runs. Agents between turns do not
+count, so the app retries the update when the last turn ends.
 
 ## When the app updates the daemon
 

@@ -146,6 +146,10 @@ pub struct HeadlessAgent {
     /// TASK_ID of the last task capsule written to stdin. Shared with the
     /// stdout reader so an auto-reply closes only the task it was given.
     pub expected_task_id: Arc<std::sync::Mutex<Option<String>>>,
+    /// A message went to this agent and its stream-json `result` has not
+    /// come back: the agent is in a turn. A replacement parks only an agent
+    /// that is not.
+    pub turn_open: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Phase 2.5: lock-free cumulative token counters for one headless agent.
@@ -275,6 +279,21 @@ pub struct ParsedUsage {
 ///
 /// Looks at both `message.usage` (assistant events) and top-level `usage`
 /// (result events).
+/// Whether a claude stream-json line is the `result` event that ends a turn.
+pub fn is_result_event(line: &str) -> bool {
+    if !line.contains("\"result\"") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| t == "result")
+        })
+        .unwrap_or(false)
+}
+
 pub fn parse_usage_from_line(line: &str) -> Option<ParsedUsage> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -850,6 +869,8 @@ impl HeadlessManager {
         let ar_last_hash = Arc::new(std::sync::Mutex::new(None::<u64>));
         let expected_task_id = Arc::new(std::sync::Mutex::new(None::<String>));
         let ar_expected_task = expected_task_id.clone();
+        let turn_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let turn_clone = turn_open.clone();
         tokio::spawn(async move {
             use crate::auto_reply::AutoReplyDetector;
             let mut reader = BufReader::new(stdout).lines();
@@ -867,6 +888,9 @@ impl HeadlessManager {
                                 if parse_usage_for_this_cli {
                                     if let Some(u) = parse_usage_from_line(&line) {
                                         usage_clone.observe(&u, now_ms());
+                                    }
+                                    if is_result_event(&line) {
+                                        turn_clone.store(false, std::sync::atomic::Ordering::Relaxed);
                                     }
                                 }
                                 buf_clone.lock().await.push(line.clone());
@@ -978,6 +1002,7 @@ impl HeadlessManager {
                 auto_recycle_every: args.auto_recycle_every,
                 completed_task_count: args.preloaded_completed_task_count,
                 expected_task_id,
+                turn_open,
             },
         );
         live_agent_pids()
@@ -1058,6 +1083,10 @@ impl HeadlessManager {
             agent.stdin = None;
         }
 
+        agent
+            .turn_open
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
         // Reset idle tracker on outbound activity (§5.2).
         agent
             .last_activity_ms
@@ -1069,11 +1098,79 @@ impl HeadlessManager {
 
     /// Agents with a process. A parked agent has none: it lives on disk
     /// until it is unparked.
+    #[cfg(test)]
     pub fn running_agent_count(&self) -> usize {
         self.agents
             .values()
             .filter(|agent| !agent.parked && agent.status != AgentStatus::Parked)
             .count()
+    }
+
+    /// Whether a replacement may park this agent for the next image to
+    /// resume: a running claude agent, which has a session to resume, that
+    /// is between turns. Any other agent would lose a turn or its context.
+    fn parks_for_replace(agent: &HeadlessAgent) -> bool {
+        !agent.parked
+            && agent.status == AgentStatus::Running
+            && agent.cli == "claude"
+            && agent.session_id.is_some()
+            && !agent.turn_open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Running agents that keep the daemon from being replaced: the ones
+    /// `park_for_replace` would not park.
+    pub fn agents_holding_a_replacement(&self) -> usize {
+        self.agents
+            .values()
+            .filter(|agent| !agent.parked && agent.status != AgentStatus::Parked)
+            .filter(|agent| !Self::parks_for_replace(agent))
+            .count()
+    }
+
+    /// Park every agent a replacement may park and return them as
+    /// `(team name, agent name)`. If one fails to park, the ones parked so
+    /// far are resumed and the error is returned.
+    pub async fn park_for_replace(&mut self) -> Result<Vec<(String, String)>, String> {
+        self.reap_exited_agents();
+        let mut candidates: Vec<(String, String)> = self
+            .agents
+            .values()
+            .filter(|agent| Self::parks_for_replace(agent))
+            .map(|agent| (agent.team_name.clone(), agent.name.clone()))
+            .collect();
+        candidates.sort();
+        let mut parked = Vec::new();
+        for (team, agent) in candidates {
+            if let Err(error) = self.park_agent(&team, &agent).await {
+                self.resume_after_replace(&parked).await;
+                return Err(format!(
+                    "could not park {agent}@{team} for the replacement: {error}"
+                ));
+            }
+            parked.push((team, agent));
+        }
+        Ok(parked)
+    }
+
+    /// Unpark agents that a replacement parked. The app socket is the one
+    /// the team was created with: the app that unparks by hand passes its
+    /// own, which this daemon does not know.
+    pub async fn resume_after_replace(&mut self, agents: &[(String, String)]) {
+        for (team, agent) in agents {
+            let socket = self
+                .teams
+                .get(team)
+                .and_then(|t| meta::read_team_meta(&meta::team_dir(&t.team_uuid)).ok())
+                .and_then(|t| t.app_socket_path_at_create);
+            match self.unpark_agent(team, agent, socket.as_deref()).await {
+                Ok(_) => tracing::info!("resumed {agent}@{team} after the replacement"),
+                Err(error) => {
+                    tracing::error!(
+                        "could not resume {agent}@{team} after the replacement: {error}"
+                    )
+                }
+            }
+        }
     }
 
     /// `(team name, team uuid)` of every team whose agents are all parked.
@@ -1151,6 +1248,7 @@ impl HeadlessManager {
                     auto_recycle_every: agent_meta.auto_recycle_every,
                     completed_task_count: agent_meta.completed_task_count,
                     expected_task_id: Arc::new(std::sync::Mutex::new(None)),
+                    turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 },
             );
             ids.push(id);
@@ -4009,6 +4107,107 @@ mod tests {
         let _ = next.destroy_team("parked-team").await;
     }
 
+    /// A replacement parks an agent between turns and the next image
+    /// resumes it. An agent in a turn keeps holding the replacement until
+    /// its `result` comes back.
+    #[tokio::test]
+    async fn a_replacement_parks_only_agents_between_turns() {
+        let root = scoped_root();
+        let cli = root.path().join("turn-cli.sh");
+        // Ends every turn with a stream-json result, except one about "hold".
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nwhile read -r line; do case \"$line\" in *hold*) ;; \
+             *) printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n';; esac; done\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let cli = cli.to_string_lossy().into_owned();
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "turns",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+                {"name": "b", "agent_type": "executor", "cli": "claude", "model": "sonnet", "cli_path": cli},
+            ],
+        }))
+        .unwrap();
+        let mut old = HeadlessManager::new();
+        let uuid = old
+            .create_team(params)
+            .await
+            .expect("create_team")
+            .team_uuid;
+        assert_eq!(old.agents_holding_a_replacement(), 0, "no turn yet");
+
+        let turn_ended = |mgr: &HeadlessManager, id: &str| {
+            !mgr.agents[id]
+                .turn_open
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        old.send_message("a@turns", "go").await.expect("send a");
+        old.send_message("b@turns", "hold").await.expect("send b");
+        for _ in 0..100 {
+            if turn_ended(&old, "a@turns") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            turn_ended(&old, "a@turns"),
+            "a's result did not end its turn"
+        );
+        assert_eq!(old.agents_holding_a_replacement(), 1, "b is in a turn");
+
+        assert_eq!(
+            old.park_for_replace().await,
+            Ok(vec![("turns".to_string(), "a".to_string())])
+        );
+        assert_eq!(old.running_agent_count(), 1);
+        assert!(old.parked_teams().is_empty(), "b still runs");
+
+        old.send_message("b@turns", "go")
+            .await
+            .expect("end b's turn");
+        for _ in 0..100 {
+            if turn_ended(&old, "b@turns") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(old.agents_holding_a_replacement(), 0);
+        assert_eq!(
+            old.park_for_replace().await,
+            Ok(vec![("turns".to_string(), "b".to_string())])
+        );
+        assert_eq!(
+            old.parked_teams(),
+            vec![("turns".to_string(), uuid.clone())]
+        );
+
+        let mut next = HeadlessManager::new();
+        assert_eq!(next.adopt_parked_team("turns", &uuid), Ok(2));
+        next.resume_after_replace(&[
+            ("turns".to_string(), "a".to_string()),
+            ("turns".to_string(), "b".to_string()),
+        ])
+        .await;
+        assert_eq!(next.running_agent_count(), 2);
+        let _ = next.destroy_team("turns").await;
+    }
+
+    #[test]
+    fn only_a_result_event_ends_a_turn() {
+        assert!(is_result_event(r#"{"type":"result","subtype":"success"}"#));
+        assert!(!is_result_event(
+            r#"{"type":"assistant","message":{"content":[{"text":"result"}]}}"#
+        ));
+        assert!(!is_result_event(r#"not json "result""#));
+    }
+
     /// The disk is the authority: a team whose metadata says an agent runs
     /// is not taken over as parked.
     #[tokio::test]
@@ -5243,6 +5442,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: Arc::new(std::sync::Mutex::new(None)),
+            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         let mut mgr = HeadlessManager::new();
@@ -5295,6 +5495,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: Arc::new(std::sync::Mutex::new(None)),
+            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut mgr = HeadlessManager::new();
         mgr.agents.insert(agent_id.clone(), agent);
@@ -5346,6 +5547,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: expected.clone(),
+            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut mgr = HeadlessManager::new();
         mgr.agents.insert(agent_id.clone(), agent);

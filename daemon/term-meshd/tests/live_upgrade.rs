@@ -337,14 +337,16 @@ fn a_failed_exec_resumes_where_the_readers_stopped() {
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }
 
-/// A parked headless agent has no process, so it no longer keeps the daemon
-/// from being replaced. The new image takes its team over from disk, still
-/// parked, and unparks it as the old image would have.
+/// A headless agent in a turn keeps the daemon from being replaced. One
+/// between turns does not: the replacement parks it and the new image
+/// resumes it. An agent the user parked stays parked in the new image, which
+/// takes its team over from disk and unparks it as the old image would have.
 #[test]
-fn a_parked_headless_team_survives_a_replacement() {
+fn a_replacement_parks_and_resumes_agents_between_turns() {
     let host = Host::start(&[]);
     host.wait_for_output(1);
     let cli = host.root.join("fake-cli.sh");
+    // Never answers, so a message leaves the agent in its turn.
     std::fs::write(&cli, "#!/bin/sh\nexec cat >/dev/null 2>&1\n").expect("fake cli");
     {
         use std::os::unix::fs::PermissionsExt;
@@ -362,31 +364,53 @@ fn a_parked_headless_team_survives_a_replacement() {
         )
         .expect("create_team");
     assert!(created.get("result").is_some(), "{created}");
+    assert!(
+        host.status()["replace_blocker"].is_null(),
+        "agents between turns do not hold the daemon: {}",
+        host.status()
+    );
 
+    let sent = host
+        .call(
+            "headless.send",
+            json!({"agent_id": "b@parked", "text": "work"}),
+        )
+        .expect("send");
+    assert!(sent.get("result").is_some(), "{sent}");
     let refused = host
         .replace_with(OWN_BINARY)
         .expect("a refusal is answered");
     assert!(
         refused["error"]
             .to_string()
-            .contains("headless agent(s) are running"),
+            .contains("1 headless agent(s) are running"),
         "{refused}"
     );
     // The app waits this out by reading the same reason from the status.
     assert_eq!(
         host.status()["replace_blocker"],
-        "2 headless agent(s) are running"
+        "1 headless agent(s) are running"
+    );
+    let listed = host
+        .call("headless.list", json!({"team_name": "parked"}))
+        .expect("list")["result"]
+        .clone();
+    assert!(
+        listed
+            .as_array()
+            .expect("agents")
+            .iter()
+            .all(|a| a["parked"] == false),
+        "a refusal parks nothing: {listed}"
     );
 
-    for name in ["a", "b"] {
-        let parked = host
-            .call(
-                "headless.park_agent",
-                json!({"team_name": "parked", "agent_name": name}),
-            )
-            .expect("park");
-        assert!(parked.get("result").is_some(), "{parked}");
-    }
+    let parked = host
+        .call(
+            "headless.park_agent",
+            json!({"team_name": "parked", "agent_name": "b"}),
+        )
+        .expect("park");
+    assert!(parked.get("result").is_some(), "{parked}");
     assert!(
         host.status()["replace_blocker"].is_null(),
         "{}",
@@ -399,24 +423,77 @@ fn a_parked_headless_team_survives_a_replacement() {
             .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
     });
 
-    let agents = host
-        .call("headless.list", json!({"team_name": "parked"}))
-        .expect("list")["result"]
-        .clone();
-    let agents = agents.as_array().expect("agents");
-    assert_eq!(agents.len(), 2, "{agents:?}\n{}", host.journal());
-    assert!(
-        agents.iter().all(|agent| agent["parked"] == true),
-        "{agents:?}"
-    );
+    let state = |name: &str| {
+        host.call("headless.list", json!({"team_name": "parked"}))
+            .and_then(|reply| {
+                reply["result"]
+                    .as_array()?
+                    .iter()
+                    .find(|a| a["name"] == name)
+                    .cloned()
+            })
+    };
+    host.wait("a to be resumed", || {
+        state("a").is_some_and(|a| a["parked"] == false && a["status"] == "running")
+    });
+    assert_eq!(state("b").expect("b")["parked"], true, "{}", host.journal());
 
     let unparked = host
         .call(
             "headless.unpark_agent",
-            json!({"team_name": "parked", "agent_name": "a"}),
+            json!({"team_name": "parked", "agent_name": "b"}),
         )
         .expect("unpark");
     assert_eq!(unparked["result"]["status"], "running", "{unparked}");
+}
+
+/// A replacement that does not happen gives back the agents it parked.
+#[test]
+fn a_failed_replacement_resumes_the_agents_it_parked() {
+    let host = Host::start(&[]);
+    host.wait_for_output(1);
+    let cli = host.root.join("fake-cli.sh");
+    std::fs::write(&cli, "#!/bin/sh\nexec cat >/dev/null 2>&1\n").expect("fake cli");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let created = host
+        .call(
+            "headless.create_team",
+            json!({"team_name": "idle", "working_directory": host.root.to_string_lossy(),
+                   "agents": [{"name": "a", "agent_type": "executor", "cli": "claude",
+                               "model": "sonnet", "cli_path": cli.to_string_lossy()}]}),
+        )
+        .expect("create_team");
+    assert!(created.get("result").is_some(), "{created}");
+    let refusing = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("a `false` binary");
+
+    let reply = host.replace_with(refusing).expect("the daemon answers");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cannot read this daemon's handoff"),
+        "{reply}"
+    );
+    let listed = host
+        .call("headless.list", json!({"team_name": "idle"}))
+        .expect("list")["result"]
+        .clone();
+    let a = &listed.as_array().expect("agents")[0];
+    assert_eq!(a["parked"], false, "{listed}");
+    assert_eq!(a["status"], "running", "{listed}");
+    // It was parked for the attempt, not left alone.
+    assert!(
+        host.journal()
+            .contains("resumed a@idle after the replacement"),
+        "{}",
+        host.journal()
+    );
 }
 
 /// The app puts its bundle's `Resources/bin`, where the daemon lives, at the

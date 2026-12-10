@@ -556,6 +556,14 @@ async fn async_main() -> anyhow::Result<()> {
             }
         }
     }
+    // Agents the previous image parked only to be replaced carry on here.
+    let resume = live_upgrade::take_resume_agents();
+    if !resume.is_empty() {
+        let manager = Arc::clone(&headless_manager);
+        tokio::spawn(async move {
+            manager.lock().await.resume_after_replace(&resume).await;
+        });
+    }
 
     // Phase 2: startup fixup for crashed-mid-destroy / crashed-mid-resume
     // teams, then run an initial GC sweep. Both are filesystem-only and run

@@ -38,6 +38,9 @@ const FDS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_FDS";
 /// `[team name, team uuid]`. Their state is on disk; the next image only
 /// needs to know to take them over.
 const PARKED_TEAMS_ENV: &str = "TERMMESH_DAEMON_PARKED_TEAMS";
+/// `(team name, agent name)` of the agents the previous image parked only
+/// to be replaced. The next image unparks them.
+const RESUME_AGENTS_ENV: &str = "TERMMESH_DAEMON_RESUME_AGENTS";
 
 /// How long the new binary gets to read the trial handoff.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,6 +53,7 @@ struct Inherited {
 static INHERITED: OnceLock<Mutex<Option<Inherited>>> = OnceLock::new();
 static ADOPTED_SURFACES: OnceLock<usize> = OnceLock::new();
 static PARKED_TEAMS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static RESUME_AGENTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// The parked teams the previous image handed over, once. Empty for a
 /// daemon that was started rather than `exec`ed into.
@@ -57,6 +61,14 @@ pub fn take_parked_teams() -> Vec<(String, String)> {
     PARKED_TEAMS
         .lock()
         .map(|mut teams| std::mem::take(&mut *teams))
+        .unwrap_or_default()
+}
+
+/// The agents the previous image parked for this replacement, once.
+pub fn take_resume_agents() -> Vec<(String, String)> {
+    RESUME_AGENTS
+        .lock()
+        .map(|mut agents| std::mem::take(&mut *agents))
         .unwrap_or_default()
 }
 
@@ -87,11 +99,16 @@ pub fn take_inherited_env() {
     let path = std::env::var_os(FILE_ENV);
     let fds = std::env::var(FDS_ENV).ok();
     let parked = std::env::var(PARKED_TEAMS_ENV).ok();
+    let resume = std::env::var(RESUME_AGENTS_ENV).ok();
     std::env::remove_var(FILE_ENV);
     std::env::remove_var(FDS_ENV);
     std::env::remove_var(PARKED_TEAMS_ENV);
+    std::env::remove_var(RESUME_AGENTS_ENV);
     if let (Some(raw), Ok(mut teams)) = (parked, PARKED_TEAMS.lock()) {
         *teams = decode_parked_teams(&raw);
+    }
+    if let (Some(raw), Ok(mut agents)) = (resume, RESUME_AGENTS.lock()) {
+        *agents = decode_parked_teams(&raw);
     }
     let fds: Vec<i32> = fds
         .iter()
@@ -425,6 +442,7 @@ pub async fn replace_image(
     owner_pid: Option<u32>,
     blocker: impl Fn() -> Option<String>,
     parked_teams: impl Fn() -> Vec<(String, String)>,
+    resume_agents: &[(String, String)],
 ) -> String {
     let Some(host) = PeerHost::active_host() else {
         return "this daemon runs no peer server, so it has no surfaces to hand over".into();
@@ -499,6 +517,9 @@ pub async fn replace_image(
             let parked = parked_teams();
             if !parked.is_empty() {
                 extra.push((PARKED_TEAMS_ENV, encode_parked_teams(&parked).into()));
+            }
+            if !resume_agents.is_empty() {
+                extra.push((RESUME_AGENTS_ENV, encode_parked_teams(resume_agents).into()));
             }
             if let Some(path) = path_for_image(
                 std::env::var_os("PATH"),
