@@ -389,6 +389,7 @@ struct SettingsView: View {
     @State private var workspaceTabDefaultEntries = WorkspaceTabColorSettings.defaultPaletteWithOverrides()
     @State private var workspaceTabCustomColors = WorkspaceTabColorSettings.customColors()
     @State private var daemonStatusInfo: TermMeshDaemon.DaemonStatus?
+    @State private var daemonUpdateState: TermMeshDaemon.InPlaceUpdateState = .idle
     @State private var isDaemonRestarting = false
     @State private var dashboardRestartWork: DispatchWorkItem?
     /// Shells the daemon keeps that no pane shows, read when Settings shows
@@ -2790,6 +2791,24 @@ struct SettingsView: View {
                             }
                         }
 
+                        // -- An update that had to keep the running shells --
+                        if let notice = daemonUpdateNotice(daemonUpdateState) {
+                            SettingsCardRow(notice.title, verbatimSubtitle: notice.detail) {
+                                if notice.offersRestart {
+                                    Button("Restart Now") {
+                                        scheduleDaemonRestart(delay: 0)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(isDaemonRestarting)
+                                } else {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                            }
+                            SettingsCardDivider()
+                        }
+
                         // -- Action buttons --
                         HStack(spacing: 10) {
                             Spacer(minLength: 0)
@@ -2889,6 +2908,9 @@ struct SettingsView: View {
         .onAppear {
             refreshDaemonStatus()
             refreshShellIntegrationHealth()
+        }
+        .onReceive(TermMeshDaemon.shared.$inPlaceUpdate) { state in
+            daemonUpdateState = state
         }
 
         shellIntegrationHealthCard
@@ -3477,6 +3499,61 @@ struct SettingsView: View {
                 await DaemonOwnedPanes.end(shells)
                 refreshUnshownShells()
             }
+        }
+    }
+
+    private struct DaemonUpdateNotice {
+        let title: LocalizedStringKey
+        let detail: String
+        let offersRestart: Bool
+    }
+
+    /// The restart offered here is the same confirmed restart as the Restart
+    /// button: it ends the running shells and agents, and says so first.
+    private func daemonUpdateNotice(_ state: TermMeshDaemon.InPlaceUpdateState) -> DaemonUpdateNotice? {
+        let version = TermMeshDaemon.appMarketingVersion ?? "?"
+        switch state {
+        case .idle:
+            return nil
+        case .replacing:
+            return DaemonUpdateNotice(
+                title: "Updating Background Service",
+                detail: String(
+                    format: LanguageSettings.localized("Updating to %@ while keeping its shells running."),
+                    version
+                ),
+                offersRestart: false
+            )
+        case .waiting(let reason):
+            // `reason` is the daemon's own wording, shown as it gave it.
+            return DaemonUpdateNotice(
+                title: "Update Waiting",
+                detail: String(
+                    format: LanguageSettings.localized("Updates to %@ without ending its shells once this clears: %@. Restart now to update at once."),
+                    version, reason
+                ),
+                offersRestart: true
+            )
+        case .failed(let reason):
+            let detail = reason.map {
+                String(
+                    format: LanguageSettings.localized("Could not update to %@ while keeping its shells: %@. Restart to update."),
+                    version, $0
+                )
+            } ?? String(
+                format: LanguageSettings.localized("Could not update to %@ while keeping its shells. Restart to update."),
+                version
+            )
+            return DaemonUpdateNotice(title: "Update Not Applied", detail: detail, offersRestart: true)
+        case .deferredUntilShellsEnd(_, let liveSurfaces):
+            return DaemonUpdateNotice(
+                title: "Update Waiting",
+                detail: String(
+                    format: LanguageSettings.localized("This background service is too old to update while %lld shells run. It updates when they end, or restart now."),
+                    liveSurfaces
+                ),
+                offersRestart: true
+            )
         }
     }
 

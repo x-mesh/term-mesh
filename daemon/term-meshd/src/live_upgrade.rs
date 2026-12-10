@@ -322,6 +322,41 @@ fn c_string(value: OsString) -> Result<CString, String> {
     CString::new(value.into_vec()).map_err(|_| "an argument contains a NUL byte".to_string())
 }
 
+/// The `PATH` the new image starts with: this one, with this binary's own
+/// directory swapped for the new binary's.
+///
+/// The app puts its bundle's `Resources/bin`, where this binary lives, at the
+/// front of the daemon's `PATH`, so agents and shells find the bundled
+/// helpers. The environment carries over the exec unchanged, so an app that
+/// moved or was installed elsewhere left the new image naming the old
+/// bundle: helpers from a bundle that may be gone or a version behind.
+/// `None` when nothing changes.
+fn path_for_image(
+    path: Option<OsString>,
+    from: Option<&Path>,
+    to: Option<&Path>,
+) -> Option<OsString> {
+    let (path, from, to) = (path?, from?, to?);
+    if from == to {
+        return None;
+    }
+    let mut changed = false;
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+        .map(|dir| {
+            if dir == from {
+                changed = true;
+                to.to_path_buf()
+            } else {
+                dir
+            }
+        })
+        .collect();
+    if !changed {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 /// `execve(binary)` with this process's arguments and environment plus
 /// `extra`. Returns only on failure.
 fn exec(binary: &Path, extra: &[(&str, OsString)]) -> std::io::Error {
@@ -465,6 +500,16 @@ pub async fn replace_image(
             if !parked.is_empty() {
                 extra.push((PARKED_TEAMS_ENV, encode_parked_teams(&parked).into()));
             }
+            if let Some(path) = path_for_image(
+                std::env::var_os("PATH"),
+                std::env::current_exe()
+                    .ok()
+                    .as_deref()
+                    .and_then(Path::parent),
+                binary.parent(),
+            ) {
+                extra.push(("PATH", path));
+            }
             set_inheritable(&fds, true);
             let error = exec(&binary, &extra);
             set_inheritable(&fds, false);
@@ -539,6 +584,27 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"contents");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn the_new_image_finds_helpers_in_its_own_bundle() {
+        let old = Path::new("/Applications/old.app/Contents/Resources/bin");
+        let new = Path::new("/Applications/new.app/Contents/Resources/bin");
+        let path = OsString::from(format!("{}:/usr/bin:/bin", old.display()));
+        assert_eq!(
+            path_for_image(Some(path.clone()), Some(old), Some(new)),
+            Some(OsString::from(format!("{}:/usr/bin:/bin", new.display())))
+        );
+        assert_eq!(
+            path_for_image(Some(path.clone()), Some(old), Some(old)),
+            None
+        );
+        assert_eq!(
+            path_for_image(Some("/usr/bin:/bin".into()), Some(old), Some(new)),
+            None,
+            "a PATH without this binary's directory is left as it is"
+        );
+        assert_eq!(path_for_image(None, Some(old), Some(new)), None);
     }
 
     #[test]

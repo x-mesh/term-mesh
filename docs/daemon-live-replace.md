@@ -55,6 +55,23 @@ every agent parked. `headless.unpark_agent` then resumes an agent as the old
 image would. If the new image cannot read a team, it logs the error and does
 not take the team over.
 
+`daemon.status` reports the current refusal reason in `replace_blocker`. The
+value is `null` when nothing in the list above holds the daemon, except the
+handoff check, which only `daemon.replace` runs.
+
+## When the app updates the daemon
+
+The app updates an older daemon in place when the daemon runs shells. The
+app first adopts the running daemon. Then it calls `daemon.replace` on a
+queue of its own, so starts, stops, and restarts do not wait for it.
+
+If the daemon refuses and `replace_blocker` still names a reason, the app
+reads `daemon.status` every 60 seconds. When `replace_blocker` is `null`, the
+app calls `daemon.replace` again. If the daemon refuses while
+`replace_blocker` is `null`, the app stops. Settings shows the reason and a
+Restart Now button. That restart ends the running shells and agents, and it
+asks first.
+
 ## How it works
 
 1. The daemon writes a trial handoff file while all surfaces run.
@@ -67,7 +84,10 @@ not take the team over.
    replaced or rewrote the file, the daemon stops here. Then it writes the
    final handoff file.
 4. The daemon calls `execve` on the new binary. The PTY master descriptors
-   stay open across the call.
+   stay open across the call. The environment stays the same, except one
+   `PATH` entry: the directory of the old binary changes to the directory of
+   the new binary. The app puts its bundle `Resources/bin` in `PATH`, so
+   helpers come from the new bundle when the app moved.
 5. The new image reads the file, deletes it, and starts a reader for each
    PTY.
 
@@ -85,8 +105,8 @@ as they do after a restart.
 
 ## Limits
 
-- The app does not call `daemon.replace` yet. An app update still restarts
-  the daemon, or defers the restart while sessions exist.
+- A daemon older than `daemon.replace` cannot update in place. The app
+  waits for its shells to end, and Settings offers a restart.
 - A helper process that the daemon started and did not wait for before the
   replacement stays a zombie until the daemon exits.
 - Between step 3 and step 4, the daemon continues to answer its connections.
