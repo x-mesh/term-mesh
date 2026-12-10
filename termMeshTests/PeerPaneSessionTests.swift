@@ -12291,6 +12291,32 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
     /// echoes its `request_id` and `agent_id` and says `submitted` or
     /// `delivered`, as the daemon host answers. The Mac app host answers in
     /// the same shape, and says it can.
+    /// A peer's UI team method (`team.recipients`, `team.status`, ...) used
+    /// to reach the socket bridge on the main actor. That bridge waits on a
+    /// semaphore for a Task that needs the main actor, so every such call
+    /// held main for the 5 s timeout and answered `timeout`. Run from the
+    /// main actor, as the peer server runs it.
+    @MainActor
+    func testPeerTeamUIMethodAnswersWithoutHoldingTheMainActor() async {
+        let provider = GhosttyPaneSurfaceProvider()
+        for method in ["team.recipients", "team.status"] {
+            let started = Date()
+            let reply = await provider.callTeamMethod(
+                method, paramsJSON: #"{"team_name":"no-such-team-\#(UUID().uuidString)"}"#
+            )
+            let elapsed = Date().timeIntervalSince(started)
+            XCTAssertLessThan(elapsed, 2, "\(method) took \(elapsed) s")
+            switch reply {
+            case .failure(let failure):
+                XCTAssertNotEqual(failure.code, "timeout", "\(method): \(failure.message)")
+            case .success(let body):
+                XCTFail("\(method) found a team that does not exist: \(body)")
+            case nil:
+                XCTFail("\(method): the host reported no team subsystem")
+            }
+        }
+    }
+
     func testMacHostMeshReceiptMatchesTheDaemonContract() async {
         let requestID = UUID().uuidString
         let receipt = TerminalController.meshSendReceipt(agentID: "worker-id", requestID: requestID)
@@ -12348,12 +12374,6 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
             method: "team.send", params: ["team_name": teamName, "agent_name": "bare", "text": "x"]
         ))
         XCTAssertFalse(GhosttyPaneSurfaceProvider.isMeshSend(method: "team.status", params: mesh))
-        // The synchronous bridge still refuses, so a caller that reaches it
-        // fails instead of blocking; the peer route no longer goes there.
-        XCTAssertTrue(
-            TerminalController.shared.peerTeamCommand(method: "team.send", params: mesh)
-                .contains("mesh_send_requires_async_peer_route")
-        )
 
         let provider = GhosttyPaneSurfaceProvider()
         func send(_ extra: [String: Any]) async throws -> PeerTeamCallFailure? {

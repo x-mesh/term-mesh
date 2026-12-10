@@ -2601,15 +2601,47 @@ class TerminalController {
     /// something the local caller cannot. The allow-list that decides which
     /// methods get here lives in `PeerTeamCall` and is enforced by the peer
     /// server before this is called.
-    func peerTeamCommand(
-        method: String, params: [String: Any], hostPrincipal _: PeerMeshHostPrincipal? = nil
-    ) -> String {
-        // `GhosttyPaneSurfaceProvider.callTeamMethod` sends mesh sends to
-        // `peerTeamCommandAsync`; this refusal guards any other sync caller.
-        if method == "team.send", params["delivery_mode"] != nil {
-            return v2Error(id: 1, code: "unavailable", message: "mesh_send_requires_async_peer_route")
+    ///
+    /// Async, unlike the local socket's `dispatchTeamCommandAsync`: that
+    /// bridge waits on a semaphore for a Task that inherits this class's
+    /// MainActor isolation, so it works only from a socket thread. The peer
+    /// provider is already on the main actor, and the same bridge there held
+    /// main for the whole timeout and then answered `timeout` for every UI
+    /// method. Here a UI method suspends instead, with the same timeout and
+    /// the same cancellation of a late Task.
+    func peerTeamCall(
+        method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
+    ) async -> String {
+        if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
+            // A mesh send awaits the recipient's own transport; the async
+            // dispatcher delivers it or fails without typing into a pane.
+            return await peerTeamCommandAsync(method: method, params: params, hostPrincipal: hostPrincipal)
         }
-        return dispatchTeamCommandAsync(method: method, params: params, id: 1)
+        if Self.teamDataCommands.contains(method) {
+            return teamDataQueue.sync {
+                dispatchTeamDataCommandDirect(method: method, params: params, id: 1)
+            }
+        }
+        let teamName = (params["team"] ?? params["team_name"]) as? String
+        let agentCount = teamName.flatMap { TeamOrchestrator.shared.teams[$0]?.agents.count } ?? 1
+        let timeoutSec = Self.teamCommandTimeoutSeconds(method: method, agentCount: agentCount)
+        let race = PeerTeamCallRace()
+        return await withCheckedContinuation { continuation in
+            let work = Task {
+                let response = await self.processTeamUICommandAsync(method: method, params: params, id: 1)
+                if race.claim() { continuation.resume(returning: response) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+                guard race.claim() else { return }
+                // As in the socket bridge: a late Task must not deliver a
+                // send after the caller has been told it timed out.
+                work.cancel()
+                continuation.resume(returning: self.v2Error(
+                    id: 1, code: "timeout", message: "team command timed out after \(timeoutSec)s"
+                ))
+            }
+        }
     }
 
     /// Async peer entry point used by the scoped remote-leader control
@@ -2750,6 +2782,21 @@ class TerminalController {
             )
         }
         return response
+    }
+
+    /// Lets exactly one of a peer team call's answer and its timeout resume
+    /// the caller.
+    final class PeerTeamCallRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
     }
 
     nonisolated static func teamCommandTimeoutSeconds(
