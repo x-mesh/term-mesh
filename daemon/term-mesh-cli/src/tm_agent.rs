@@ -2090,6 +2090,10 @@ enum Commands {
         /// Durable agent instance selector (alternative to --panel for duplicated names)
         #[arg(long = "agent-instance-id")]
         agent_instance_id: Option<String>,
+        /// Headless claude agents only: write into the turn that is running
+        /// instead of after it ends. Unlike `stop`, the turn goes on.
+        #[arg(long, conflicts_with_all = ["mesh", "mesh_name"])]
+        join_turn: bool,
     },
     /// Broadcast instruction to all agents
     Broadcast {
@@ -6003,6 +6007,7 @@ fn main() {
             task,
             panel,
             agent_instance_id,
+            join_turn,
             mesh: _,
             mesh_name: _,
         } => {
@@ -6131,6 +6136,7 @@ fn main() {
                             json!({
                                 "agent_id": agent_id,
                                 "text": format!("{text}\n"),
+                                "join_turn": join_turn,
                             }),
                         ))
                         .map(headless_send_delivery_response);
@@ -6169,6 +6175,15 @@ fn main() {
                         return;
                     }
                 }
+            }
+            if join_turn {
+                if let Some(correlation_id) = reply_correlation.as_deref() {
+                    cancel_correlation_mailbox(&sock, &team, correlation_id);
+                }
+                print_result(Err(format!(
+                    "--join-turn applies to headless agents only; {target} is not one"
+                )));
+                return;
             }
             let selected_instance_id = if let Some(instance_id) = reply_instance_id.clone() {
                 Some(instance_id)

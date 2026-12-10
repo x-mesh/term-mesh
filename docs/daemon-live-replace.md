@@ -64,10 +64,29 @@ the app socket that the team was created with. An agent that the user parked
 stays parked. If the replacement does not happen, the daemon unparks the
 agents that it parked, and they continue in the same image.
 
-An agent in a turn stops the replacement until its `result` event arrives.
-The daemon does not stop a turn, and `daemon.replace` has no option to force
-it. Other agents (`codex`, `gemini`, `kiro`) also stop the replacement,
-because they have no session to resume.
+The daemon gives a `claude` agent one message at a time. If a turn runs when
+`headless.send` arrives, the daemon holds the message. It writes the message
+when the `result` event of the turn arrives, and the message starts the next
+turn. Held messages keep their order. `claude` puts a message that arrives
+during a turn into that turn, or it puts several messages into one later
+turn. Then one `result` event answers more than one message, and the daemon
+cannot know when the agent is idle.
+
+A message that must reach the running turn uses `"join_turn": true` in
+`headless.send`, or `tm-agent send --join-turn`. The daemon writes it
+immediately. `claude` adds it to the running turn at the next tool call, or
+starts a new turn with it after the `result` event. The daemon marks a turn
+as open again when `claude` sends a `system` `init` event. After a turn
+that a message joined, the agent is idle only when it sends nothing for
+3 seconds after the last `result` event. A joined message does not stop
+the turn.
+
+An agent in a turn or with held messages stops the replacement until its
+last `result` event arrives. The daemon does not stop a turn, and
+`daemon.replace` has no option to force it. A held message also refuses
+`headless.park_agent` and the auto-recycle of the agent, because the
+message exists only in this process. Other agents (`codex`, `gemini`,
+`kiro`) also stop the replacement, because they have no session to resume.
 
 `daemon.status` reports the current refusal reason in `replace_blocker`. The
 value is `null` when nothing in the list above holds the daemon, except the

@@ -122,7 +122,9 @@ pub struct HeadlessAgent {
     pub team_uuid: String,
     pub working_directory: String,
     pub child: Option<Child>,
-    pub stdin: Option<ChildStdin>,
+    /// Shared with a claude agent's stdout reader, which writes the next
+    /// held message when a turn ends.
+    pub stdin: Option<Arc<Mutex<ChildStdin>>>,
     pub stdout_buffer: Arc<Mutex<OutputBuffer>>,
     pub protocol: Box<dyn AgentProtocol>,
     pub status: AgentStatus,
@@ -146,10 +148,108 @@ pub struct HeadlessAgent {
     /// TASK_ID of the last task capsule written to stdin. Shared with the
     /// stdout reader so an auto-reply closes only the task it was given.
     pub expected_task_id: Arc<std::sync::Mutex<Option<String>>>,
-    /// A message went to this agent and its stream-json `result` has not
-    /// come back: the agent is in a turn. A replacement parks only an agent
-    /// that is not.
-    pub turn_open: Arc<std::sync::atomic::AtomicBool>,
+    /// A claude agent's turn and the messages held until it ends. A
+    /// replacement parks only an agent that is idle.
+    pub turn: Arc<std::sync::Mutex<Turn>>,
+}
+
+/// A message for a claude agent and the task it delegates, if any.
+pub struct HeldMessage {
+    bytes: Vec<u8>,
+    task_id: Option<String>,
+}
+
+/// How long a claude agent must stay quiet after a turn that a message
+/// joined before it counts as idle. A joined message that missed the turn
+/// starts a turn of its own: measured, its `init` came 0.13 s after the
+/// `result` before it. A replacement inside this window waits for the
+/// next retry.
+const JOINED_TURN_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Where a claude agent is between its messages and their `result`s.
+///
+/// claude folds a message that arrives mid-turn into the running turn, or
+/// several into the turn after it, and answers each turn with one `result`:
+/// three messages came back as two results, and two as one. A count of
+/// messages against results then never settles. So one message is written
+/// at a time, and the rest wait here until the `result` of the one before.
+/// A message sent to join the running turn is written at once; after it,
+/// the agent counts as idle only once it has settled.
+#[derive(Default)]
+pub struct Turn {
+    open: bool,
+    held: std::collections::VecDeque<HeldMessage>,
+    /// A message joined a running turn, and the agent has not been quiet
+    /// for `JOINED_TURN_SETTLE` since.
+    joined: bool,
+    last_result: Option<std::time::Instant>,
+}
+
+impl Turn {
+    /// The message to write now, or `None` when a turn is running and the
+    /// message waits for it.
+    fn begin(&mut self, message: HeldMessage) -> Option<HeldMessage> {
+        if self.open {
+            self.held.push_back(message);
+            return None;
+        }
+        if self.is_idle() {
+            self.joined = false;
+        }
+        self.open = true;
+        Some(message)
+    }
+
+    /// A message is about to be written into the running turn. Returns
+    /// whether it starts a turn instead, because none is running.
+    fn join(&mut self) -> bool {
+        if self.open {
+            self.joined = true;
+            return false;
+        }
+        self.open = true;
+        true
+    }
+
+    /// claude started a turn (`system`/`init`), possibly for a message that
+    /// joined too late for the turn before.
+    fn start(&mut self) {
+        self.open = true;
+    }
+
+    /// After a `result`: the held message to write next, or `None` when the
+    /// turn is over.
+    fn end(&mut self) -> Option<HeldMessage> {
+        self.last_result = Some(std::time::Instant::now());
+        let next = self.held.pop_front();
+        self.open = next.is_some();
+        next
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.open
+            && self.held.is_empty()
+            && (!self.joined
+                || self
+                    .last_result
+                    .is_some_and(|at| at.elapsed() >= JOINED_TURN_SETTLE))
+    }
+
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
+}
+
+async fn write_message(stdin: &Mutex<ChildStdin>, bytes: &[u8]) -> Result<(), String> {
+    let mut stdin = stdin.lock().await;
+    stdin
+        .write_all(bytes)
+        .await
+        .map_err(|e| format!("write to stdin failed: {e}"))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| format!("flush stdin failed: {e}"))
 }
 
 /// Phase 2.5: lock-free cumulative token counters for one headless agent.
@@ -272,13 +372,6 @@ pub struct ParsedUsage {
     pub cache_creation_input_tokens: u64,
 }
 
-/// Parse a single Claude stream-json output line and extract `usage` if the
-/// line is an `assistant` or `result` event with a `usage` object. Tolerant
-/// of partial/missing fields. Returns `None` if the line is not JSON, not an
-/// expected event, or has no usage block.
-///
-/// Looks at both `message.usage` (assistant events) and top-level `usage`
-/// (result events).
 /// Whether a claude stream-json line is the `result` event that ends a turn.
 pub fn is_result_event(line: &str) -> bool {
     if !line.contains("\"result\"") {
@@ -294,6 +387,24 @@ pub fn is_result_event(line: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a claude stream-json line is the `system`/`init` event that
+/// starts a turn.
+pub fn is_turn_start_event(line: &str) -> bool {
+    if !line.contains("\"init\"") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .ok()
+        .is_some_and(|v| v["type"] == "system" && v["subtype"] == "init")
+}
+
+/// Parse a single Claude stream-json output line and extract `usage` if the
+/// line is an `assistant` or `result` event with a `usage` object. Tolerant
+/// of partial/missing fields. Returns `None` if the line is not JSON, not an
+/// expected event, or has no usage block.
+///
+/// Looks at both `message.usage` (assistant events) and top-level `usage`
+/// (result events).
 pub fn parse_usage_from_line(line: &str) -> Option<ParsedUsage> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -830,7 +941,9 @@ impl HeadlessManager {
             .map_err(|e| format!("failed to spawn '{}': {e}", cmd.program))?;
 
         let pid = child.id().ok_or("failed to get child PID")?;
-        let stdin = child.stdin.take().ok_or("failed to capture stdin")?;
+        let stdin = Arc::new(Mutex::new(
+            child.stdin.take().ok_or("failed to capture stdin")?,
+        ));
         let stdout = child.stdout.take().ok_or("failed to capture stdout")?;
         let stderr = child.stderr.take().ok_or("failed to capture stderr")?;
 
@@ -869,8 +982,9 @@ impl HeadlessManager {
         let ar_last_hash = Arc::new(std::sync::Mutex::new(None::<u64>));
         let expected_task_id = Arc::new(std::sync::Mutex::new(None::<String>));
         let ar_expected_task = expected_task_id.clone();
-        let turn_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let turn_clone = turn_open.clone();
+        let turn: Arc<std::sync::Mutex<Turn>> = Arc::default();
+        let turn_clone = turn.clone();
+        let stdin_for_turns = parse_usage_for_this_cli.then(|| stdin.clone());
         tokio::spawn(async move {
             use crate::auto_reply::AutoReplyDetector;
             let mut reader = BufReader::new(stdout).lines();
@@ -881,54 +995,88 @@ impl HeadlessManager {
 
             loop {
                 tokio::select! {
-                    line_result = reader.next_line() => {
-                        match line_result {
-                            Ok(Some(line)) => {
-                                activity_clone.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
-                                if parse_usage_for_this_cli {
-                                    if let Some(u) = parse_usage_from_line(&line) {
-                                        usage_clone.observe(&u, now_ms());
-                                    }
-                                    if is_result_event(&line) {
-                                        turn_clone.store(false, std::sync::atomic::Ordering::Relaxed);
-                                    }
-                                }
-                                buf_clone.lock().await.push(line.clone());
-
-                                if auto_reply_enabled {
-                                    let now = std::time::Instant::now();
-                                    // Detector is line-based and adds its own newline
-                                    // handling internally; push line + "\n" to match.
-                                    let mut payload = line.into_bytes();
-                                    payload.push(b'\n');
-                                    if let Some(ev) = detector.push_bytes(&payload, now) {
-                                        try_emit_auto_reply(
-                                            &ar_team,
-                                            &ar_agent,
-                                            ar_socket.as_deref(),
-                                            &ar_last_hash,
-                                            &ar_expected_task,
-                                            ev,
-                                        ).await;
-                                    }
-                                }
-                            }
-                            Ok(None) | Err(_) => break,
-                        }
-                    }
-                    _ = tick_timer.tick(), if auto_reply_enabled => {
-                        if let Some(ev) = detector.tick(std::time::Instant::now()) {
-                            try_emit_auto_reply(
-                                &ar_team,
-                                &ar_agent,
-                                ar_socket.as_deref(),
-                                &ar_last_hash,
-                                &ar_expected_task,
-                                ev,
-                            ).await;
-                        }
-                    }
+                                    line_result = reader.next_line() => {
+                                        match line_result {
+                                            Ok(Some(line)) => {
+                                                activity_clone.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+                                                let mut turn_ended = false;
+                                                if parse_usage_for_this_cli {
+                                                    if let Some(u) = parse_usage_from_line(&line) {
+                                                        usage_clone.observe(&u, now_ms());
+                                                    }
+                                                    turn_ended = is_result_event(&line);
+                if is_turn_start_event(&line) {
+                turn_clone.lock().expect("turn lock poisoned").start();
                 }
+                                                }
+                                                buf_clone.lock().await.push(line.clone());
+
+                                                if auto_reply_enabled {
+                                                    let now = std::time::Instant::now();
+                                                    // Detector is line-based and adds its own newline
+                                                    // handling internally; push line + "\n" to match.
+                                                    let mut payload = line.into_bytes();
+                                                    payload.push(b'\n');
+                                                    if let Some(ev) = detector.push_bytes(&payload, now) {
+                                                        try_emit_auto_reply(
+                                                            &ar_team,
+                                                            &ar_agent,
+                                                            ar_socket.as_deref(),
+                                                            &ar_last_hash,
+                                                            &ar_expected_task,
+                                                            ev,
+                                                        ).await;
+                                                    }
+                                                }
+
+                                                let next = if turn_ended {
+                                                    turn_clone.lock().expect("turn lock poisoned").end()
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(next) = next {
+                                                    // The turn that ended replies before the
+                                                    // next task becomes the one a reply closes.
+                                                    if auto_reply_enabled {
+                                                        if let Some(ev) = detector.flush() {
+                                                            try_emit_auto_reply(
+                                                                &ar_team,
+                                                                &ar_agent,
+                                                                ar_socket.as_deref(),
+                                                                &ar_last_hash,
+                                                                &ar_expected_task,
+                                                                ev,
+                                                            ).await;
+                                                        }
+                                                    }
+                                                    if let Some(task_id) = next.task_id {
+                                                        *ar_expected_task
+                                                            .lock()
+                                                            .expect("expected task id lock poisoned") = Some(task_id);
+                                                    }
+                                                    if let Some(stdin) = stdin_for_turns.as_ref() {
+                                                        if let Err(error) = write_message(stdin, &next.bytes).await {
+                                                            tracing::warn!("could not write a held message to {id_clone}: {error}");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Ok(None) | Err(_) => break,
+                                        }
+                                    }
+                                    _ = tick_timer.tick(), if auto_reply_enabled => {
+                                        if let Some(ev) = detector.tick(std::time::Instant::now()) {
+                                            try_emit_auto_reply(
+                                                &ar_team,
+                                                &ar_agent,
+                                                ar_socket.as_deref(),
+                                                &ar_last_hash,
+                                                &ar_expected_task,
+                                                ev,
+                                            ).await;
+                                        }
+                                    }
+                                }
             }
             // On reader exit, flush any pending body capture (best effort).
             if auto_reply_enabled {
@@ -1002,7 +1150,7 @@ impl HeadlessManager {
                 auto_recycle_every: args.auto_recycle_every,
                 completed_task_count: args.preloaded_completed_task_count,
                 expected_task_id,
-                turn_open,
+                turn,
             },
         );
         live_agent_pids()
@@ -1041,7 +1189,22 @@ impl HeadlessManager {
     }
 
     /// Send a message to a headless agent's stdin via its protocol adapter.
+    /// A claude agent in a turn gets it after the turn ends.
     pub async fn send_message(&mut self, agent_id: &str, text: &str) -> Result<(), String> {
+        self.deliver(agent_id, text, false).await
+    }
+
+    /// Like `send_message`, but a claude agent in a turn gets the message at
+    /// once, and claude joins it into that turn or starts the next with it.
+    pub async fn send_message_joining_turn(
+        &mut self,
+        agent_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        self.deliver(agent_id, text, true).await
+    }
+
+    async fn deliver(&mut self, agent_id: &str, text: &str, join_turn: bool) -> Result<(), String> {
         self.reap_exited_agents();
         let agent = self
             .agents
@@ -1052,34 +1215,47 @@ impl HeadlessManager {
             return Err(format!("agent is {:?}: {agent_id}", agent.status));
         }
 
-        let bytes = agent.protocol.encode_message(text);
         let close_stdin = agent.protocol.closes_stdin_after_message();
         let stdin = agent
             .stdin
-            .as_mut()
+            .clone()
             .ok_or_else(|| format!("agent has no stdin: {agent_id}"))?;
-        // Opened before the write: the CLI can answer before the write
-        // returns, and its `result` must find the turn open to close it.
-        let was_open = agent
-            .turn_open
-            .swap(true, std::sync::atomic::Ordering::Relaxed);
-        let written = match stdin.write_all(&bytes).await {
-            Ok(()) => stdin
-                .flush()
-                .await
-                .map_err(|e| format!("flush stdin failed: {e}")),
-            Err(e) => Err(format!("write to stdin failed: {e}")),
+        let mut message = HeldMessage {
+            bytes: agent.protocol.encode_message(text),
+            task_id: crate::auto_reply_emit::capsule_task_id(text),
         };
-        if let Err(error) = written {
-            agent
-                .turn_open
-                .store(was_open, std::sync::atomic::Ordering::Relaxed);
+        let takes_turns = agent.cli == "claude";
+        // A turn is opened before the write: the CLI can answer before the
+        // write returns, and its `result` must find the turn open to close it.
+        let mut opened = false;
+        if takes_turns && join_turn {
+            opened = agent.turn.lock().expect("turn lock poisoned").join();
+        } else if takes_turns {
+            let begun = agent
+                .turn
+                .lock()
+                .expect("turn lock poisoned")
+                .begin(message);
+            let Some(now) = begun else {
+                agent
+                    .last_activity_ms
+                    .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+                tracing::debug!("holding a message for {agent_id} until its turn ends");
+                return Ok(());
+            };
+            message = now;
+            opened = true;
+        }
+        if let Err(error) = write_message(&stdin, &message.bytes).await {
+            if opened {
+                agent.turn.lock().expect("turn lock poisoned").open = false;
+            }
             return Err(error);
         }
 
         // A send that names no task (a nudge, a broadcast) must not drop the
         // pending expectation of an earlier delegated task.
-        if let Some(task_id) = crate::auto_reply_emit::capsule_task_id(text) {
+        if let Some(task_id) = message.task_id {
             *agent
                 .expected_task_id
                 .lock()
@@ -1098,7 +1274,7 @@ impl HeadlessManager {
             .last_activity_ms
             .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
 
-        tracing::debug!("sent {} bytes to {agent_id}", bytes.len());
+        tracing::debug!("sent {} bytes to {agent_id}", message.bytes.len());
         Ok(())
     }
 
@@ -1120,7 +1296,7 @@ impl HeadlessManager {
             && agent.status == AgentStatus::Running
             && agent.cli == "claude"
             && agent.session_id.is_some()
-            && !agent.turn_open.load(std::sync::atomic::Ordering::Relaxed)
+            && agent.turn.lock().expect("turn lock poisoned").is_idle()
     }
 
     /// Running agents that keep the daemon from being replaced: the ones
@@ -1254,7 +1430,7 @@ impl HeadlessManager {
                     auto_recycle_every: agent_meta.auto_recycle_every,
                     completed_task_count: agent_meta.completed_task_count,
                     expected_task_id: Arc::new(std::sync::Mutex::new(None)),
-                    turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    turn: Arc::default(),
                 },
             );
             ids.push(id);
@@ -2309,6 +2485,11 @@ impl HeadlessManager {
                 .agents
                 .get(&id)
                 .ok_or_else(|| format!("agent not found for key '{id}'"))?;
+            // A recycle replaces the process, and held messages with it.
+            let held = agent.turn.lock().expect("turn lock poisoned").held();
+            if held > 0 {
+                return Err(format!("{held} held message(s) wait for the current turn"));
+            }
             (agent.team_uuid.clone(), agent.working_directory.clone())
         };
 
@@ -2575,6 +2756,13 @@ impl HeadlessManager {
         }
         if agent.status == AgentStatus::Terminated {
             return Err(format!("agent_terminated: {agent_name}"));
+        }
+        // Held messages live only in this process: parking would drop them.
+        let held = agent.turn.lock().expect("turn lock poisoned").held();
+        if held > 0 {
+            return Err(format!(
+                "agent_has_held_messages: {agent_name} holds {held} message(s) for after its turn"
+            ));
         }
 
         let pid = agent.pid;
@@ -4120,11 +4308,17 @@ mod tests {
     async fn a_replacement_parks_only_agents_between_turns() {
         let root = scoped_root();
         let cli = root.path().join("turn-cli.sh");
-        // Ends every turn with a stream-json result, except one about "hold".
+        let release = root.path().join("release");
+        // Ends every turn with a stream-json result. A turn about "hold"
+        // ends once the release file exists.
         std::fs::write(
             &cli,
-            "#!/bin/sh\nwhile read -r line; do case \"$line\" in *hold*) ;; \
-             *) printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n';; esac; done\n",
+            format!(
+                "#!/bin/sh\nwhile read -r line; do case \"$line\" in \
+                 *hold*) while [ ! -f '{}' ]; do sleep 0.02; done;; esac; \
+                 printf '{{\"type\":\"result\",\"subtype\":\"success\"}}\\n'; done\n",
+                release.display()
+            ),
         )
         .unwrap();
         {
@@ -4150,9 +4344,11 @@ mod tests {
         assert_eq!(old.agents_holding_a_replacement(), 0, "no turn yet");
 
         let turn_ended = |mgr: &HeadlessManager, id: &str| {
-            !mgr.agents[id]
-                .turn_open
-                .load(std::sync::atomic::Ordering::Relaxed)
+            mgr.agents[id]
+                .turn
+                .lock()
+                .expect("turn lock poisoned")
+                .is_idle()
         };
         old.send_message("a@turns", "go").await.expect("send a");
         old.send_message("b@turns", "hold").await.expect("send b");
@@ -4175,9 +4371,7 @@ mod tests {
         assert_eq!(old.running_agent_count(), 1);
         assert!(old.parked_teams().is_empty(), "b still runs");
 
-        old.send_message("b@turns", "go")
-            .await
-            .expect("end b's turn");
+        std::fs::write(&release, "").unwrap();
         for _ in 0..100 {
             if turn_ended(&old, "b@turns") {
                 break;
@@ -4203,6 +4397,274 @@ mod tests {
         .await;
         assert_eq!(next.running_agent_count(), 2);
         let _ = next.destroy_team("turns").await;
+    }
+
+    /// Messages sent while a claude agent is in a turn wait in the daemon
+    /// and go out one turn at a time, in the order they were sent. While
+    /// any wait, the agent is not idle: a replacement does not park it, a
+    /// park and a recycle are refused, and nothing is lost.
+    #[tokio::test]
+    async fn held_messages_go_out_one_turn_at_a_time_in_order() {
+        let root = scoped_root();
+        let got = root.path().join("got");
+        let cli = root.path().join("step-cli.sh");
+        // Logs each message and ends turn n once the file go<n> exists.
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\nn=0\nwhile read -r line; do \
+                 printf '%s\\n' \"$line\" >> got; n=$((n+1)); \
+                 while [ ! -f go$n ]; do sleep 0.02; done; \
+                 printf '{{\"type\":\"result\",\"subtype\":\"success\"}}\\n'; done\n",
+                root.path().display()
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "steps",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                 "cli_path": cli.to_string_lossy()},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        mgr.create_team(params).await.expect("create_team");
+        let pid = mgr.agents["a@steps"].pid;
+
+        let received = || -> Vec<String> {
+            std::fs::read_to_string(&got)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                    v["message"]["content"].as_str().unwrap().to_string()
+                })
+                .collect()
+        };
+        let wait_for = |n: usize| async move {
+            for _ in 0..250 {
+                if received().len() >= n {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let expected = |mgr: &HeadlessManager| {
+            mgr.agents["a@steps"]
+                .expected_task_id
+                .lock()
+                .unwrap()
+                .clone()
+        };
+
+        mgr.send_message("a@steps", "TASK_ID: t1\nfirst")
+            .await
+            .expect("send 1");
+        mgr.send_message("a@steps", "TASK_ID: t2\nsecond")
+            .await
+            .expect("send 2");
+        mgr.send_message("a@steps", "third").await.expect("send 3");
+        wait_for(1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(received(), vec!["TASK_ID: t1\nfirst"], "one turn at a time");
+        assert_eq!(mgr.agents["a@steps"].turn.lock().unwrap().held(), 2);
+        assert_eq!(
+            expected(&mgr).as_deref(),
+            Some("t1"),
+            "t2 is not written yet"
+        );
+
+        assert_eq!(mgr.agents_holding_a_replacement(), 1);
+        assert_eq!(mgr.park_for_replace().await, Ok(vec![]));
+        let refused = mgr
+            .park_agent("steps", "a")
+            .await
+            .expect_err("held messages");
+        assert!(refused.starts_with("agent_has_held_messages"), "{refused}");
+        mgr.recycle_by_name("a", "steps").await;
+        assert_eq!(mgr.agents["a@steps"].pid, pid, "a recycle would drop them");
+
+        std::fs::write(root.path().join("go1"), "").unwrap();
+        wait_for(2).await;
+        assert_eq!(received().len(), 2);
+        assert_eq!(received()[1], "TASK_ID: t2\nsecond");
+        assert_eq!(expected(&mgr).as_deref(), Some("t2"));
+        assert_eq!(
+            mgr.agents_holding_a_replacement(),
+            1,
+            "the first result does not make the agent idle"
+        );
+
+        std::fs::write(root.path().join("go2"), "").unwrap();
+        wait_for(3).await;
+        assert_eq!(received()[2], "third");
+        assert_eq!(
+            expected(&mgr).as_deref(),
+            Some("t2"),
+            "a nudge keeps the task"
+        );
+        std::fs::write(root.path().join("go3"), "").unwrap();
+        for _ in 0..250 {
+            if mgr.agents_holding_a_replacement() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(mgr.agents_holding_a_replacement(), 0);
+        assert_eq!(received().len(), 3, "every message arrived once");
+        let _ = mgr.destroy_team("steps").await;
+    }
+
+    /// A message sent to join a turn is written at once, ahead of held
+    /// messages. After a joined turn the agent counts as idle only once it
+    /// has been quiet for `JOINED_TURN_SETTLE`, and then a replacement parks
+    /// it with nothing lost.
+    #[tokio::test]
+    async fn a_joining_message_is_written_at_once_and_delays_the_park() {
+        let root = scoped_root();
+        let got = root.path().join("got");
+        let cli = root.path().join("end-cli.sh");
+        // Logs each message as it arrives; one about "end" ends the turn.
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\nwhile read -r line; do \
+                 printf '%s\\n' \"$line\" >> got; case \"$line\" in *end*) \
+                 printf '{{\"type\":\"result\",\"subtype\":\"success\"}}\\n';; esac; done\n",
+                root.path().display()
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "join",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                 "cli_path": cli.to_string_lossy()},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        let uuid = mgr
+            .create_team(params)
+            .await
+            .expect("create_team")
+            .team_uuid;
+
+        let received = || -> Vec<String> {
+            std::fs::read_to_string(&got)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                    v["message"]["content"].as_str().unwrap().to_string()
+                })
+                .collect()
+        };
+        let wait_for = |n: usize| async move {
+            for _ in 0..250 {
+                if received().len() >= n {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let turn = |mgr: &HeadlessManager| mgr.agents["a@join"].turn.clone();
+
+        mgr.send_message("a@join", "start").await.expect("start");
+        mgr.send_message("a@join", "next").await.expect("held");
+        mgr.send_message_joining_turn("a@join", "nudge")
+            .await
+            .expect("join");
+        wait_for(2).await;
+        assert_eq!(
+            received(),
+            vec!["start", "nudge"],
+            "the join skips the queue"
+        );
+        assert_eq!(turn(&mgr).lock().unwrap().held(), 1);
+
+        mgr.send_message_joining_turn("a@join", "end one")
+            .await
+            .expect("join end");
+        wait_for(4).await;
+        assert_eq!(received(), vec!["start", "nudge", "end one", "next"]);
+        mgr.send_message_joining_turn("a@join", "end two")
+            .await
+            .expect("join end");
+        wait_for(5).await;
+        for _ in 0..250 {
+            if !turn(&mgr).lock().unwrap().open {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            !turn(&mgr).lock().unwrap().open,
+            "the last result ends the turn"
+        );
+
+        assert_eq!(mgr.agents_holding_a_replacement(), 1, "not settled yet");
+        assert_eq!(mgr.park_for_replace().await, Ok(vec![]));
+
+        turn(&mgr).lock().unwrap().last_result =
+            Some(std::time::Instant::now() - JOINED_TURN_SETTLE);
+        assert_eq!(mgr.agents_holding_a_replacement(), 0);
+        assert_eq!(
+            mgr.park_for_replace().await,
+            Ok(vec![("join".to_string(), "a".to_string())])
+        );
+        assert_eq!(mgr.parked_teams(), vec![("join".to_string(), uuid)]);
+        assert_eq!(
+            received(),
+            vec!["start", "nudge", "end one", "next", "end two"],
+            "every message arrived once, in order"
+        );
+        let _ = mgr.destroy_team("join").await;
+    }
+
+    /// A joined message can miss the running turn and start one of its
+    /// own after the `result`: the `init` that starts it opens the turn
+    /// again.
+    #[test]
+    fn a_turn_claude_starts_after_a_joined_turn_keeps_the_agent_busy() {
+        let mut turn = Turn::default();
+        let message = || HeldMessage {
+            bytes: Vec::new(),
+            task_id: None,
+        };
+        assert!(turn.begin(message()).is_some());
+        assert!(!turn.join(), "joins the running turn");
+        assert!(turn.end().is_none());
+        assert!(!turn.is_idle(), "settling after a joined turn");
+        turn.start();
+        turn.last_result = Some(std::time::Instant::now() - JOINED_TURN_SETTLE);
+        assert!(
+            !turn.is_idle(),
+            "claude started a turn for the joined message"
+        );
+        assert!(turn.end().is_none());
+        turn.last_result = Some(std::time::Instant::now() - JOINED_TURN_SETTLE);
+        assert!(turn.is_idle());
+        assert!(turn.begin(message()).is_some());
+        assert!(!turn.joined, "a settled agent starts afresh");
+
+        assert!(is_turn_start_event(
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#
+        ));
+        assert!(!is_turn_start_event(
+            r#"{"type":"system","subtype":"hook_started","hook":"init"}"#
+        ));
     }
 
     /// A `result` can arrive while `send_message` is still writing: this
@@ -5522,7 +5984,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: Arc::new(std::sync::Mutex::new(None)),
-            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn: Arc::default(),
         };
 
         let mut mgr = HeadlessManager::new();
@@ -5562,7 +6024,7 @@ mod tests {
             team_uuid: "00000000-0000-0000-0000-000000000000".into(),
             working_directory: "/tmp".into(),
             child: Some(child),
-            stdin: Some(stdin),
+            stdin: Some(Arc::new(tokio::sync::Mutex::new(stdin))),
             stdout_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffer::new(100))),
             protocol: Box::new(protocol::CodexExecText),
             status: AgentStatus::Running,
@@ -5575,7 +6037,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: Arc::new(std::sync::Mutex::new(None)),
-            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn: Arc::default(),
         };
         let mut mgr = HeadlessManager::new();
         mgr.agents.insert(agent_id.clone(), agent);
@@ -5614,7 +6076,7 @@ mod tests {
             team_uuid: "00000000-0000-0000-0000-000000000000".into(),
             working_directory: "/tmp".into(),
             child: Some(child),
-            stdin: Some(stdin),
+            stdin: Some(Arc::new(tokio::sync::Mutex::new(stdin))),
             stdout_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffer::new(100))),
             protocol: Box::new(protocol::ClaudeStreamJson),
             status: AgentStatus::Running,
@@ -5627,26 +6089,33 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             expected_task_id: expected.clone(),
-            turn_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn: Arc::default(),
         };
         let mut mgr = HeadlessManager::new();
         mgr.agents.insert(agent_id.clone(), agent);
         let current = || expected.lock().unwrap().clone();
+        // `cat` never answers: end each turn as its `result` would.
+        let end_turn = |mgr: &HeadlessManager| {
+            mgr.agents[&agent_id].turn.lock().unwrap().end();
+        };
 
         mgr.send_message(&agent_id, "Do the work.\nTASK_ID: t-1\nTEAM: test-team")
             .await
             .expect("send capsule");
         assert_eq!(current().as_deref(), Some("t-1"));
+        end_turn(&mgr);
 
         mgr.send_message(&agent_id, "any progress?")
             .await
             .expect("send nudge");
         assert_eq!(current().as_deref(), Some("t-1"), "taskless send keeps it");
+        end_turn(&mgr);
 
         mgr.send_message(&agent_id, "TASK_ID: t-2")
             .await
             .expect("send second capsule");
         assert_eq!(current().as_deref(), Some("t-2"));
+        end_turn(&mgr);
 
         mgr.agents.get_mut(&agent_id).unwrap().stdin = None;
         assert!(mgr.send_message(&agent_id, "TASK_ID: t-3").await.is_err());

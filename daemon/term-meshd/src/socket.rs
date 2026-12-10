@@ -4136,13 +4136,19 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             struct P {
                 agent_id: String,
                 text: String,
+                /// Write into a running claude turn instead of after it.
+                #[serde(default)]
+                join_turn: bool,
             }
             match serde_json::from_value::<P>(req.params.clone()) {
                 Ok(p) => {
                     let mut mgr = ctx.headless.lock().await;
-                    mgr.send_message(&p.agent_id, &p.text)
-                        .await
-                        .map(|_| serde_json::json!({"status": "ok"}))
+                    let sent = if p.join_turn {
+                        mgr.send_message_joining_turn(&p.agent_id, &p.text).await
+                    } else {
+                        mgr.send_message(&p.agent_id, &p.text).await
+                    };
+                    sent.map(|_| serde_json::json!({"status": "ok"}))
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
             }
