@@ -5684,6 +5684,23 @@ extension TeamOrchestrator {
         return response.grant
     }
 
+    /// The remote agent a route grant was minted for, as the author of the
+    /// reports that grant carries. Nil for a grant that belongs to no remote
+    /// agent this app still runs, such as a remote leader's.
+    func remoteAgentReportAuthor(grantID: Data) -> RemoteAgentReportAuthor? {
+        guard let (agentInstanceID, lease) = remoteAgentRouteLeases.first(where: {
+            $0.value.grantID == grantID
+        }),
+        let member = teams[lease.teamName]?.agents.first(where: {
+            $0.agentInstanceId == agentInstanceID
+        }) else { return nil }
+        return RemoteAgentReportAuthor(
+            teamName: lease.teamName,
+            agentName: member.name,
+            agentInstanceID: agentInstanceID
+        )
+    }
+
     private func startRemoteAgentRouteKeepalive(
         teamName: String,
         agentInstanceID: String,

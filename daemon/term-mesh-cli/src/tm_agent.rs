@@ -2086,7 +2086,7 @@ enum Commands {
     Preset(PresetCommands),
     /// Send an instruction to an agent or a mesh recipient
     #[command(
-        long_about = "Send an instruction to an agent. Use HOST/AGENT or an agent ID from tm-agent recipients for mesh delivery. Use --mesh for an opaque ID and --mesh-name for a name across hosts. Mesh returns submitted, delivered, or failed."
+        long_about = "Send an instruction to an agent. Use HOST/AGENT or an agent ID from tm-agent recipients for mesh delivery. Use --mesh for an opaque ID and --mesh-name for a name across hosts. Mesh returns submitted (written to the agent's managed input; not a sign that its turn started) or failed. Mesh covers teams a remote host owns."
     )]
     Send {
         /// Team agent name, HOST/AGENT, or an ID from tm-agent recipients

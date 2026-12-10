@@ -251,6 +251,12 @@ pub mod team_leader {
     ///
     /// `team.events.wait` is a read-only wake hint bound to the grant's team
     /// and needs no leader-request token.
+    ///
+    /// `team.report` is how a remote worker's `tm-agent reply` reaches the
+    /// leader's report board. The grant does not name an agent, so the owning
+    /// app binds it: it serves the method only to a grant it minted for one
+    /// remote agent, rewrites the author to that agent and refuses a request
+    /// that names another agent or team. A leader grant cannot use it.
     pub const SCOPED_METHODS: &[&str] = &[
         "team.add_agent",
         "team.send_key",
@@ -260,6 +266,7 @@ pub mod team_leader {
         "team.delegation.configure",
         "team.task.metrics",
         "team.events.wait",
+        "team.report",
     ];
 
     pub fn scoped_method_allowed(method: &str) -> bool {
@@ -564,6 +571,7 @@ mod team_leader_tests {
         assert!(scoped_method_allowed("team.leader.request.take"));
         assert!(scoped_method_allowed("team.leader.request.complete"));
         assert!(scoped_method_allowed("team.delegation.configure"));
+        assert!(scoped_method_allowed("team.report"));
         // Reads the leader-request store, so it is scoped rather than generic.
         assert!(scoped_method_allowed("team.task.metrics"));
         for method in [

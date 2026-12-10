@@ -35,8 +35,13 @@ leader가 작업의 종료를 알 수 있는 유일한 신호이기 때문이다
 ### 메시지·inbox 호출이 실패할 때
 
 `tm-agent reply`가 **유일하게 보장된 전달 경로**다. `msg send` / `inbox` / `task *`는
-`no_app`·connection reset·non-zero exit로 실패할 수 있다 — **피어 호스트에서 실행 중인
-에이전트에는 앱으로 되돌아오는 인가된 경로가 없다.**
+`no_app`·connection reset·non-zero exit로 실패할 수 있다.
+
+피어 호스트에서 실행 중인 에이전트는 앱이 띄울 때 준 route로 리더 Mac에 돌아온다.
+`reply`의 보고(`team.report`)·메시지·task 완료가 이 route로 리더에게 도착하고, 앱은
+그 에이전트 자신의 team과 이름으로 된 보고만 받는다. 다른 team이나 다른 에이전트
+이름으로 보고하면 거절된다. 보고에 적은 결과 파일 경로는 리더 Mac에서 열 수 없으므로
+전달되지 않는다: 리더가 받는 것은 reply 본문의 요약(1500자)이다.
 
 실패하면:
 

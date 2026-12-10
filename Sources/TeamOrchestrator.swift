@@ -760,6 +760,11 @@ final class TeamOrchestrator: ObservableObject {
         let task: Task<Void, Never>
     }
     var remoteAgentRouteLeases: [String: RemoteAgentRouteLease] = [:]
+    struct RemoteAgentReportAuthor: Equatable, Sendable {
+        let teamName: String
+        let agentName: String
+        let agentInstanceID: String
+    }
     var remoteAgentRouteKeepalives: [String: RemoteAgentRouteKeepalive] = [:]
     /// Wake observer for the keepalives above, installed once and kept for the
     /// app's life. `Task.sleep` does not advance while the Mac is asleep, so
