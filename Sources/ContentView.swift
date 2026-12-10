@@ -3501,6 +3501,7 @@ struct ContentView: View {
     }
 
     private func commandPaletteSwitcherEntries() -> [CommandPaletteCommand] {
+        let agentsByPanel = commandPaletteAgentsByPanel()
         let windowContexts = commandPaletteSwitcherWindowContexts()
         guard !windowContexts.isEmpty else { return [] }
 
@@ -3582,7 +3583,7 @@ struct ContentView: View {
                             workspaceName,
                             panelTitle,
                             typeLabel.lowercased()
-                        ] + windowKeywords,
+                        ] + windowKeywords + CommandPaletteSwitcherModel.agentKeywords(agentsByPanel[panelId]),
                         metadata: commandPalettePanelSearchMetadata(in: workspace, panelId: panelId)
                     )
                     entries.append(
@@ -3846,7 +3847,30 @@ struct ContentView: View {
         }
     }
 
+    /// The team agents that run in a pane here, from the same recipient rows
+    /// `team.recipients` answers with. Agents of teams another host owns are
+    /// not listed: this Mac does not ask other hosts for their recipients.
+    private func commandPaletteAgentsByPanel() -> [UUID: CommandPaletteSwitcherAgent] {
+        let orchestrator = TeamOrchestrator.shared
+        var recipients: [CommandPaletteAgentRecipient] = []
+        var panels: [CommandPaletteAgentKey: UUID] = [:]
+        for team in orchestrator.teams.values.sorted(by: { $0.id < $1.id }) {
+            // The display host in a row is unused here; an empty name skips
+            // resolving this Mac's host name on every palette update.
+            guard let rows = orchestrator.meshRecipients(teamName: team.id, projectID: nil, hostname: "") else { continue }
+            recipients += rows.compactMap(CommandPaletteAgentRecipient.init(row:))
+            for agent in team.agents {
+                if let panelId = agent.panelId {
+                    panels[CommandPaletteAgentKey(teamName: team.id, agentID: agent.agentInstanceId)] = panelId
+                }
+            }
+            panels[CommandPaletteAgentKey(teamName: team.id, agentID: team.leaderPanelId.uuidString)] = team.leaderPanelId
+        }
+        return CommandPaletteSwitcherModel.agentsByPanel(recipients: recipients, panels: panels)
+    }
+
     private func commandPaletteSwitcherWorkspaceInputs() -> [CommandPaletteSwitcherWorkspaceInput] {
+        let agentsByPanel = commandPaletteAgentsByPanel()
         var inputs: [CommandPaletteSwitcherWorkspaceInput] = []
         for context in commandPaletteSwitcherWindowContexts() {
             var workspaces = context.tabManager.tabs
@@ -3872,7 +3896,8 @@ struct ContentView: View {
                         branch: metadata.branches.first,
                         ports: metadata.ports,
                         host: host,
-                        isBrowser: panel.panelType == .browser
+                        isBrowser: panel.panelType == .browser,
+                        agent: agentsByPanel[panelId]
                     )
                 }
                 inputs.append(
