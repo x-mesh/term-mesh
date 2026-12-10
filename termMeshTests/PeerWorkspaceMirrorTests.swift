@@ -2669,3 +2669,94 @@ final class RemotePaneDragPreviewTextTests: XCTestCase {
         XCTAssertEqual(RemotePaneDragPreviewText.lines(from: ""), [])
     }
 }
+
+/// The Mac host sends `SurfaceExited` when a hub's stream ends, after it reads
+/// `exitStatus()` (#1203). These pin the order inside the hub: the shell's
+/// last output, still in the 2 ms drain buffer or in a batch in flight, goes
+/// out on the stream before the stream ends, and the exit is set by then.
+final class PtyTapHubExitOrderTests: XCTestCase {
+
+    private func enqueue(_ hub: PtyTapHub, _ text: String, rawEnd: inout UInt64) {
+        let bytes = Array(text.utf8)
+        rawEnd += UInt64(bytes.count)
+        let end = rawEnd
+        bytes.withUnsafeBufferPointer { buffer in
+            hub.enqueueRawOutput(buffer.baseAddress, length: buffer.count, rawEnd: end)
+        }
+    }
+
+    /// Reads the stream to its end and returns what came, and whether the
+    /// exit was set at the moment the stream ended.
+    private func drain(
+        _ stream: AsyncStream<PtyTapChunk>, hub: PtyTapHub
+    ) async -> (bytes: Data, exitAtEnd: PeerSurfaceExit?) {
+        var received = Data()
+        for await chunk in stream {
+            received.append(chunk.bytes)
+        }
+        return (received, hub.exitStatus())
+    }
+
+    func testLastOutputLeavesBeforeTheStreamEndsWhenShutdownBeatsTheDrain() async throws {
+        let hub = PtyTapHub(surfaceID: UUID())
+        let attach = try XCTUnwrap(hub.makeStream(
+            fallbackSnapshot: nil, fallbackSnapshotSeq: 0, initialPrefix: nil
+        ))
+        var rawEnd: UInt64 = 0
+        enqueue(hub, "line one\r\n", rawEnd: &rawEnd)
+        enqueue(hub, "last line\r\n", rawEnd: &rawEnd)
+        hub.recordChildExit(exitCode: 3)
+        XCTAssertNil(hub.exitStatus(), "the exit is reported only when the panel closes")
+        // No 2 ms drain window has passed: both writes are still buffered.
+        hub.shutdown()
+
+        let result = await drain(attach.stream, hub: hub)
+        XCTAssertEqual(String(decoding: result.bytes, as: UTF8.self), "line one\r\nlast line\r\n")
+        XCTAssertEqual(result.exitAtEnd, PeerSurfaceExit(exitCode: 0, signal: 0, reason: "unknown"))
+    }
+
+    /// Shutdown at every point of the drain cycle: before the first batch,
+    /// while a batch is in flight, and after it. Each run must deliver every
+    /// byte in order, then end the stream with the exit set.
+    func testLastOutputLeavesInOrderWhereverShutdownLandsInTheDrain() async throws {
+        for run in 0..<60 {
+            let hub = PtyTapHub(surfaceID: UUID())
+            let attach = try XCTUnwrap(hub.makeStream(
+                fallbackSnapshot: nil, fallbackSnapshotSeq: 0, initialPrefix: nil
+            ))
+            let reader = Task { await drain(attach.stream, hub: hub) }
+            var rawEnd: UInt64 = 0
+            var expected = ""
+            for index in 0..<20 {
+                let line = "run \(run) line \(index)\r\n"
+                expected += line
+                enqueue(hub, line, rawEnd: &rawEnd)
+                if index % 5 == 4 {
+                    try await Task.sleep(nanoseconds: UInt64(run % 4) * 1_000_000)
+                }
+            }
+            hub.recordChildExit(exitCode: 0)
+            hub.shutdown()
+
+            let result = await reader.value
+            XCTAssertEqual(String(decoding: result.bytes, as: UTF8.self), expected, "run \(run)")
+            XCTAssertNotNil(result.exitAtEnd, "run \(run): the stream ended before the exit was set")
+        }
+    }
+
+    /// After shutdown the hub takes no more output, so nothing can follow
+    /// the exit on the stream.
+    func testOutputAfterShutdownIsDropped() async throws {
+        let hub = PtyTapHub(surfaceID: UUID())
+        let attach = try XCTUnwrap(hub.makeStream(
+            fallbackSnapshot: nil, fallbackSnapshotSeq: 0, initialPrefix: nil
+        ))
+        var rawEnd: UInt64 = 0
+        enqueue(hub, "before\r\n", rawEnd: &rawEnd)
+        hub.shutdown()
+        enqueue(hub, "after\r\n", rawEnd: &rawEnd)
+
+        let result = await drain(attach.stream, hub: hub)
+        XCTAssertEqual(String(decoding: result.bytes, as: UTF8.self), "before\r\n")
+    }
+}

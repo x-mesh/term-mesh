@@ -565,7 +565,8 @@ final class PtyTapHub: @unchecked Sendable {
     private var hostAggregateDroppedBytes: UInt64 = 0
 
     let surfaceID: UUID
-    let surfacePtr: ghostty_surface_t
+    /// Nil only for a hub made with `init(surfaceID:)`. No hub path reads it.
+    let surfacePtr: ghostty_surface_t?
     // Strong reference prevents TerminalSurface.deinit during active relay.
     // Nulled by shutdown() when the panel closes to release the surface.
     private var surfaceRef: TerminalSurface?
@@ -579,6 +580,15 @@ final class PtyTapHub: @unchecked Sendable {
         self.surfaceID = surfaceID
         self.surfacePtr = surfacePtr
         self.surfaceRef = surfaceRef
+    }
+
+    /// A hub with no Ghostty surface. The output drain, the streams, and the
+    /// exit report do not use the surface, so tests can drive them directly
+    /// through `enqueueRawOutput`, `makeStream`, and `shutdown`.
+    init(surfaceID: UUID) {
+        self.surfaceID = surfaceID
+        self.surfacePtr = nil
+        self.surfaceRef = nil
     }
 
     /// Call when the backing panel closes (not on normal peer detach).
