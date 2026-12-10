@@ -59,8 +59,10 @@ def main() -> int:
         while not transcript.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert transcript.exists(), "recipient process produced no transcript"
-        assert transcript.read_bytes() == (message + "\n\n").encode(), transcript.read_bytes()
-        time.sleep(1.5)
+        first = transcript.read_bytes()
+        assert first == (message + "\n\n").encode(), first
+        time.sleep(2)
+        assert transcript.read_bytes() == first, "another turn reached the recipient"
         assert pane_input.read_bytes() == b"", "mesh send reached the terminal"
     print("PASS: mesh recipient recorded one message and pane input stayed empty")
     return 0
