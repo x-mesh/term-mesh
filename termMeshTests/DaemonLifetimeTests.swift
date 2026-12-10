@@ -1097,3 +1097,31 @@ final class DaemonCompatibilityTests: XCTestCase {
         ])
     }
 }
+
+/// The dashboard sends each watched pid and project path once, so it must
+/// notice a new daemon image, which starts with neither.
+final class DaemonImageWatchTests: XCTestCase {
+
+    func test_onlyAChangeFromAKnownImageCountsAsAReplacement() {
+        var watch = DaemonImageWatch()
+        XCTAssertFalse(watch.replaced(by: 100), "the first image seen")
+        XCTAssertFalse(watch.replaced(by: 100), "the same image")
+        XCTAssertTrue(watch.replaced(by: 200), "a replacement or a restart")
+        XCTAssertFalse(watch.replaced(by: 200))
+        XCTAssertFalse(watch.replaced(by: nil), "an unread status")
+        XCTAssertEqual(watch.imageStartedAtMs, 200, "an unread status keeps the last image")
+        XCTAssertTrue(watch.replaced(by: 300))
+    }
+
+    func test_theImageIsReadFromTheStatusPayload() {
+        XCTAssertEqual(
+            DaemonImageWatch.imageStartedAtMs(
+                statusJSON: #"{"pid":42,"image_started_at_ms":1796875817755,"version":"0.315.0"}"#
+            ),
+            1_796_875_817_755
+        )
+        XCTAssertNil(DaemonImageWatch.imageStartedAtMs(statusJSON: #"{"pid":42}"#), "an older daemon")
+        XCTAssertNil(DaemonImageWatch.imageStartedAtMs(statusJSON: nil))
+        XCTAssertNil(DaemonImageWatch.imageStartedAtMs(statusJSON: "not json"))
+    }
+}
