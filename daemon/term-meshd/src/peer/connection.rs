@@ -1405,9 +1405,15 @@ async fn reader_loop(
                 let typed_snapshot_ok = peer_capabilities.has(capability::GRID_SNAPSHOT_V1);
                 // (untyped ANSI chunks, typed (ansi, snap_seq) — exactly one
                 // of the two carries the fresh screen.)
+                // Absolute seq an exact resume continues from. With nothing
+                // to replay it is the only record of where wire 0 starts.
+                let mut exact_resume_seq = None;
                 let (replay, typed_snapshot) = if resume_from_seq != 0 {
                     match surface.replay_snapshot_from(resume_from_seq) {
-                        ResumeReplay::Exact(bytes) => (bytes, None),
+                        ResumeReplay::Exact(bytes) => {
+                            exact_resume_seq = Some(resume_from_seq);
+                            (bytes, None)
+                        }
                         // A terminal resume outside the retained ring must
                         // repaint the current screen. Feeding the ring tail
                         // into an existing viewer re-executes cursor controls
@@ -1486,15 +1492,14 @@ async fn reader_loop(
                 //
                 // Typed path: the snapshot spends no wire seq at all, so
                 // wire 0 IS the snapshot's consistency point.
+                let attach_base = replay
+                    .first()
+                    .map(|chunk| chunk.seq)
+                    .or(exact_resume_seq)
+                    .unwrap_or_else(|| surface.current_byte_seq());
                 let initial_seq = match &typed_snapshot {
                     Some((_, snap_seq)) => *snap_seq,
-                    None => {
-                        let attach_base = replay
-                            .first()
-                            .map(|chunk| chunk.seq)
-                            .unwrap_or_else(|| surface.current_byte_seq());
-                        attach_base.saturating_sub(mode_prefix.len() as u64)
-                    }
+                    None => attach_base.saturating_sub(mode_prefix.len() as u64),
                 };
 
                 let reply = Envelope {
@@ -1537,7 +1542,10 @@ async fn reader_loop(
                         send(&outgoing_tx, grid_env).await?;
                         *snap_seq
                     }
-                    None => 0,
+                    // Empty replay: live output starts at `attach_base`. A
+                    // floor of 0 made the relay read its first chunk as a
+                    // broadcast drop and add the whole seq to wire byte_seq.
+                    None => attach_base,
                 };
 
                 // Push an initial WorkspaceMeta snapshot so the client can
@@ -1890,10 +1898,12 @@ fn spawn_attach_relay(
     mut subscriber: broadcast::Receiver<PtyChunk>,
     replay: Vec<PtyChunk>,
     mode_prefix: Vec<u8>,
-    // Live-dedup floor when `replay` carries nothing: on the typed
+    // Live-dedup floor when `replay` carries nothing. On the typed
     // GridSnapshot path the screen travels outside this task entirely, so
     // chunks the snapshot already contains (broadcast between subscribe()
-    // and the snapshot read) must still be dropped below this seq.
+    // and the snapshot read) must still be dropped below this seq. On the
+    // byte path it is the seq wire 0 maps to, so the first live chunk is
+    // not mistaken for a drop.
     snapshot_floor: u64,
     send_surface_exit: bool,
 ) -> AttachEntry {

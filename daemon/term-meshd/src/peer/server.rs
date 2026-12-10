@@ -3024,6 +3024,107 @@ mod integration_tests {
         attach_full(sock_path, display, want_id, caps, 0).await
     }
 
+    /// A viewer that already holds every byte resumes from the ring's end, so
+    /// the attach replays nothing. The next output must still start at wire
+    /// `byte_seq` 0: the viewer adds it to `initial_seq` (the resume point) to
+    /// get the position it resumes from next time. A relay that read the empty
+    /// replay as a gap from seq 0 put the resume point into `byte_seq` as well,
+    /// so the next resume asked for twice the position, fell outside the ring
+    /// and repainted the screen, which drops the viewer's scrollback.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_after_a_caught_up_resume_starts_at_wire_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("caught-up.sock");
+        let sid = surface_id_from_name("caught-up-resume");
+        let manager = Arc::new(PtyManager::new());
+        manager.register_and_spawn(
+            sid.clone(),
+            SpawnSpec {
+                title: "caught-up-resume".into(),
+                command: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "stty -echo; printf 'ready\\n'; read x; printf 'after\\n'; sleep 600".into(),
+                ],
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                kind: SurfaceKind::Pty,
+                agent_cli: String::new(),
+            },
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_path = sock.clone();
+        let serve_manager = Arc::clone(&manager);
+        let server = tokio::spawn(async move {
+            serve_with_manager(serve_path, shutdown_rx, serve_manager)
+                .await
+                .unwrap();
+        });
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // From seq 1, so the attach replays ring bytes: a viewer that already
+        // holds byte 0.
+        let caps = peer_proto::capability::supported_vec;
+        let (mut first_reader, first_writer, _) =
+            attach_full(&sock, "first", Some(sid.clone()), caps(), 1).await;
+        let held = collect_pty_until_marker(
+            &mut first_reader,
+            b"eady\r\n",
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+        assert!(held.ends_with(b"eady\r\n"), "no prompt: {held:?}");
+        let resume_from = 1 + held.len() as u64;
+
+        let (mut reader, mut writer, _) =
+            attach_full(&sock, "resumed", Some(sid.clone()), caps(), resume_from).await;
+        write_envelope(
+            &mut writer,
+            &Envelope {
+                seq: 5,
+                correlation_id: 0,
+                payload: Some(Payload::Input(Input {
+                    surface_id: sid.clone(),
+                    kind: Some(peer_proto::v1::input::Kind::Keys(b"go\r".to_vec())),
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let first_live = loop {
+            let envelope = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read_envelope(&mut reader),
+            )
+            .await
+            .expect("output after the resume")
+            .unwrap();
+            if let Some(Payload::PtyData(data)) = envelope.payload {
+                break data;
+            }
+        };
+        assert!(
+            first_live.payload.starts_with(b"after"),
+            "the resume replayed bytes the viewer held: {:?}",
+            first_live.payload
+        );
+        assert_eq!(
+            first_live.byte_seq, 0,
+            "wire byte_seq after a resume from {resume_from}"
+        );
+
+        drop((first_reader, first_writer, reader, writer));
+        assert!(manager.remove(&sid));
+        let _ = shutdown_tx.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    }
+
     async fn attach_full(
         sock_path: &std::path::Path,
         display: &str,
