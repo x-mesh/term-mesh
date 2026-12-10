@@ -12146,6 +12146,37 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 /// pre-existing branch treated those as mutually exclusive.
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
+    @MainActor
+    func testMeshRecipientRoleAndHostKeyAreIndependentOfDisplayNames() throws {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "mesh-recipient-\(UUID().uuidString)"
+        let remoteKey = "ssh:\(UUID().uuidString)"
+        let member = TeamOrchestrator.AgentMember(
+            id: "leader@\(teamName)", agentInstanceId: "member-id",
+            name: "leader", teamName: teamName, cli: "codex",
+            launchCommand: "codex", model: "sonnet", agentType: "executor",
+            color: "green", instructions: "", workspaceId: UUID(),
+            panelId: UUID(), createdAt: Date(), hostKey: remoteKey
+        )
+        orchestrator.installTeamForTests(name: teamName, agents: [member])
+        defer { orchestrator.forgetTeamForTests(teamName) }
+
+        let rows = try XCTUnwrap(orchestrator.meshRecipients(
+            teamName: teamName, projectID: nil, hostname: "local-display"
+        ))
+        XCTAssertEqual(rows.count, 2)
+        let leader = try XCTUnwrap(rows.first { $0["role"] as? String == "leader" })
+        let worker = try XCTUnwrap(rows.first { $0["role"] as? String == "member" })
+        XCTAssertEqual(leader["agent_id"] as? String, orchestrator.teams[teamName]?.leaderPanelId.uuidString)
+        XCTAssertEqual(leader["host"] as? String, "local-display")
+        XCTAssertTrue(leader["host_key"] is NSNull)
+        XCTAssertEqual(worker["agent_id"] as? String, member.agentInstanceId)
+        XCTAssertEqual(worker["agent_name"] as? String, "leader")
+        XCTAssertEqual(worker["host_key"] as? String, remoteKey)
+        XCTAssertEqual(worker["host"] as? String, "Unknown host")
+        XCTAssertEqual(worker["unavailable_reason"] as? String, "query_owning_host")
+    }
+
     /// `--exe` names an executable, not a role. kiro is the one CLI where
     /// those differ: the role is `kiro`, the ACP server the bridge spawns is
     /// `kiro-cli` (`daemon/tm-agent-bridge/src/main.rs` defaults to it, and

@@ -2761,14 +2761,19 @@ pub(crate) async fn mesh_recipients(
         return Err(format!("team not found: {team}"));
     }
 
+    let leader_session_id = registered_team
+        .map(|record| record.leader_session_id.clone())
+        .filter(|id| !id.is_empty());
     let hostname = hostname_or("localhost");
-    let recipient = |id: &str, name: &str, provider: &str, reason: Option<&str>| {
+    let recipient = |id: &str, name: &str, provider: &str, role: &str, reason: Option<&str>| {
         serde_json::json!({
-            "host": hostname, "team_name": team, "agent_id": id, "agent_name": name,
+            "host": hostname, "host_key": null, "team_name": team,
+            "agent_id": id, "agent_name": name, "role": role,
             "provider": provider, "can_receive": reason.is_none(), "unavailable_reason": reason,
         })
     };
     let mut rows = Vec::new();
+    let mut has_leader = false;
     if matches_team {
         for agent in manager.list(Some(&team)).await {
             let reason = if matches!(agent.cli.as_str(), "claude" | "codex") {
@@ -2776,28 +2781,34 @@ pub(crate) async fn mesh_recipients(
             } else {
                 Some("unsupported_provider")
             };
-            rows.push(recipient(&agent.id, &agent.name, &agent.cli, reason));
+            let is_leader = leader_session_id.is_some() && agent.session_id == leader_session_id;
+            has_leader |= is_leader;
+            let role = if is_leader { "leader" } else { "member" };
+            rows.push(recipient(&agent.id, &agent.name, &agent.cli, role, reason));
         }
     }
     if let Some(project) = presentation.as_ref() {
         for member in &project.members {
-            if !rows
-                .iter()
-                .any(|row| row["agent_id"] == member.agent_instance_id)
+            if member.surface_id != project.leader_surface_id
+                && !rows
+                    .iter()
+                    .any(|row| row["agent_id"] == member.agent_instance_id)
             {
                 rows.push(recipient(
                     &member.agent_instance_id,
                     &member.name,
                     &member.cli,
+                    "member",
                     Some("no_managed_input_transport"),
                 ));
             }
         }
-        if !rows.iter().any(|row| row["agent_name"] == "leader") {
+        if !has_leader {
             rows.push(recipient(
                 &project.leader_surface_id,
                 "leader",
                 &project.leader_cli,
+                "leader",
                 Some("no_managed_input_transport"),
             ));
         }
@@ -5500,6 +5511,70 @@ mod team_task_diff_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.keep().join("agents.db");
         Arc::new(crate::agent::AgentSessionManager::new(path).expect("agent db"))
+    }
+
+    #[tokio::test]
+    async fn project_recipient_roles_use_identity_and_local_host_keys_are_null() {
+        use crate::peer::{
+            layout::PeerHost,
+            surface::{EnsureRestartPolicy, PtyManager, SurfaceKind, SurfaceSpec},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(PeerHost::new(std::sync::Arc::new(PtyManager::new())));
+        host.set_persist_path(dir.path().join("peer-workspaces.json"));
+        let spec = SurfaceSpec {
+            cwd: dir.path().to_string_lossy().into_owned(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: EnsureRestartPolicy::Never,
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let leader = host.ensure_surface("mesh-leader", &spec).unwrap();
+        let member = host.ensure_surface("mesh-member", &spec).unwrap();
+        let project = peer_proto::v1::Team {
+            name: "mesh-team".into(),
+            team_uuid: "mesh-uuid".into(),
+            project_id: "mesh-project".into(),
+            working_directory: spec.cwd.clone(),
+            leader_surface_id: leader.surface_id.clone(),
+            leader_cli: "claude".into(),
+            members: vec![peer_proto::v1::TeamMember {
+                name: "leader".into(),
+                agent_instance_id: "member-id".into(),
+                cli: "codex".into(),
+                working_directory: spec.cwd.clone(),
+                surface_id: member.surface_id.clone(),
+                surface_type: "terminal".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        host.upsert_project_presentation(&[vec![1; 16]], &project)
+            .unwrap();
+        let result = super::mesh_recipients(
+            &manager(),
+            Some(&host),
+            &serde_json::json!({"project_id": "mesh-project"}),
+        )
+        .await
+        .unwrap();
+        let rows = result["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let leader_id = hex::encode(&leader.surface_id);
+        assert!(rows
+            .iter()
+            .any(|row| row["role"] == "leader" && row["agent_id"] == leader_id));
+        assert!(rows
+            .iter()
+            .any(|row| row["role"] == "member" && row["agent_id"] == "member-id"));
+        assert!(rows.iter().all(
+            |row| row["host"].as_str().is_some_and(|name| !name.is_empty())
+                && row.get("host_key") == Some(&serde_json::Value::Null)
+        ));
+        host.terminate_surface(&leader.surface_id).unwrap();
+        host.terminate_surface(&member.surface_id).unwrap();
     }
 
     #[tokio::test]

@@ -7547,15 +7547,17 @@ final class TeamOrchestrator: ObservableObject {
         }
         guard matches.count == 1, let team = matches.first else { return nil }
 
-        func row(id: String, name: String, provider: String, host: String, reason: String?) -> [String: Any] {
-            [
-                "host": host, "team_name": team.id, "agent_id": id, "agent_name": name,
+        func row(id: String, name: String, provider: String, role: String, hostKey: String?, reason: String?) -> [String: Any] {
+            let displayHost = hostKey.map { RemoteHostStore.shared.hosts[$0]?.displayName ?? "Unknown host" }
+            return [
+                "host": displayHost ?? hostname, "host_key": hostKey as Any? ?? NSNull(),
+                "team_name": team.id, "agent_id": id, "agent_name": name, "role": role,
                 "provider": provider, "can_receive": reason == nil,
                 "unavailable_reason": reason as Any? ?? NSNull(),
             ]
         }
 
-        var rows = team.agents.map { agent in
+        var rows = team.agents.filter { $0.panelId != team.leaderPanelId }.map { agent in
             let reason: String?
             if agent.hostKey != nil {
                 reason = "query_owning_host"
@@ -7573,23 +7575,23 @@ final class TeamOrchestrator: ObservableObject {
                 reason = "no_managed_input_transport"
             }
             return row(id: agent.agentInstanceId, name: agent.name, provider: agent.cli,
-                       host: agent.hostKey ?? hostname, reason: reason)
+                       role: "member", hostKey: agent.hostKey, reason: reason)
         }
 
-        let leaderHost: String
+        let leaderHostKey: String?
         let leaderReason: String?
         let leaderProvider = team.leaderCli ?? "unknown"
         if case let .peer(key) = team.leaderEndpoint {
-            leaderHost = key
+            leaderHostKey = key
             leaderReason = "query_owning_host"
         } else {
-            leaderHost = hostname
+            leaderHostKey = nil
             leaderReason = team.leaderReady && leaderProvider == "claude"
                 && claudeInboxLeaderRecord(forPanel: team.leaderPanelId) != nil
                 ? nil : "no_managed_input_transport"
         }
         rows.append(row(id: team.leaderPanelId.uuidString, name: "leader",
-                        provider: leaderProvider, host: leaderHost, reason: leaderReason))
+                        provider: leaderProvider, role: "leader", hostKey: leaderHostKey, reason: leaderReason))
         return rows
     }
 
