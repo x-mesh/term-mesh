@@ -254,10 +254,27 @@ extension TerminalController {
         guard var payload else {
             return .err(code: "not_found", message: "Workspace not found", data: nil)
         }
-        let live = Self.sidebarGitBranch(in: gitDirectory)
-        let stillThere = live != nil && v2MainSync { workspace?.currentDirectory == gitDirectory }
-        payload["git_branch"] = Self.sidebarGitLabel(cached: cachedGit, live: live, directoryUnchanged: stillThere)
+        payload["git_branch"] = Self.sidebarGitBranchLabel(
+            cached: cachedGit,
+            directory: gitDirectory,
+            lookup: Self.sidebarGitBranch(in:),
+            currentDirectory: { v2MainSync { workspace?.currentDirectory } }
+        )
         return .ok(payload)
+    }
+
+    /// Runs `lookup` for `directory`, then asks for the workspace's directory
+    /// again. git's answer is used only when the workspace is still there;
+    /// `currentDirectory` returns nil when the workspace closed meanwhile.
+    nonisolated static func sidebarGitBranchLabel(
+        cached: String?,
+        directory: String,
+        lookup: (String) -> (branch: String, isDirty: Bool)?,
+        currentDirectory: () -> String?
+    ) -> String {
+        let live = lookup(directory)
+        let stillThere = live != nil && currentDirectory() == directory
+        return sidebarGitLabel(cached: cached, live: live, directoryUnchanged: stillThere)
     }
 
     /// The `git_branch` value: git's answer when the workspace is still in the

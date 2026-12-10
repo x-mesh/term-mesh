@@ -244,6 +244,47 @@ final class SidebarGitBranchTests: XCTestCase {
         )
     }
 
+    /// The workspace moves to another directory while git runs: the answer
+    /// git gave for the old directory is dropped and the recorded branch
+    /// is returned. The directory is changed from inside `lookup`, the same
+    /// point where a real `cd` would land during a slow `git status`.
+    func testAWorkspaceThatMovesWhileGitRunsKeepsItsRecordedBranch() {
+        var workspaceDirectory = "/repo/a"
+        var lookedUp: [String] = []
+        let label = TerminalController.sidebarGitBranchLabel(
+            cached: "main clean",
+            directory: "/repo/a",
+            lookup: { directory in
+                lookedUp.append(directory)
+                workspaceDirectory = "/repo/b"
+                return (branch: "feature", isDirty: true)
+            },
+            currentDirectory: { workspaceDirectory }
+        )
+        XCTAssertEqual(lookedUp, ["/repo/a"])
+        XCTAssertEqual(label, "main clean", "git described /repo/a, but the workspace is now in /repo/b")
+    }
+
+    func testAWorkspaceThatStaysUsesGitsAnswer() {
+        let label = TerminalController.sidebarGitBranchLabel(
+            cached: "main clean",
+            directory: "/repo/a",
+            lookup: { _ in (branch: "feature", isDirty: true) },
+            currentDirectory: { "/repo/a" }
+        )
+        XCTAssertEqual(label, "feature dirty")
+    }
+
+    func testAWorkspaceThatClosedWhileGitRanKeepsItsRecordedBranch() {
+        let label = TerminalController.sidebarGitBranchLabel(
+            cached: "main clean",
+            directory: "/repo/a",
+            lookup: { _ in (branch: "feature", isDirty: true) },
+            currentDirectory: { nil }
+        )
+        XCTAssertEqual(label, "main clean")
+    }
+
     func testACleanTreeAndANonRepository() throws {
         let dir = try makeRepo(untrackedFiles: 0)
         defer { try? FileManager.default.removeItem(at: dir) }
