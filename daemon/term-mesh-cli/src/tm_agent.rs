@@ -2050,16 +2050,19 @@ enum Commands {
     Preset(PresetCommands),
     /// Send an instruction to an agent or a mesh recipient
     #[command(
-        long_about = "Send an instruction to an agent. Use HOST/AGENT or an agent ID from tm-agent recipients for mesh delivery. Use --mesh for an unqualified name or opaque ID. Mesh returns submitted, delivered, or failed."
+        long_about = "Send an instruction to an agent. Use HOST/AGENT or an agent ID from tm-agent recipients for mesh delivery. Use --mesh for an opaque ID and --mesh-name for a name across hosts. Mesh returns submitted, delivered, or failed."
     )]
     Send {
         /// Team agent name, HOST/AGENT, or an ID from tm-agent recipients
         agent: String,
         /// Message text
         text: String,
-        /// Look up an unqualified name or opaque agent ID in the mesh recipient catalogs
-        #[arg(long, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
+        /// Match the exact mesh agent ID
+        #[arg(long, conflicts_with_all = ["mesh_name", "task", "expect_reply", "panel", "agent_instance_id"])]
         mesh: bool,
+        /// Look up a mesh agent by name across hosts
+        #[arg(long, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
+        mesh_name: bool,
         #[arg(long, conflicts_with = "expect_reply")]
         no_report: bool,
         /// Wait for an exact reply posted with `tm-agent reply --reply-to <id>`.
@@ -3928,14 +3931,23 @@ fn terminal_safe(value: &str) -> String {
     safe
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeshLookup {
+    Id,
+    Name,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct MeshSelector<'a> {
     host: Option<&'a str>,
     agent: &'a str,
-    id_only: bool,
+    lookup: MeshLookup,
 }
 
-fn mesh_selector(target: &str, explicit: bool) -> Result<Option<MeshSelector<'_>>, &'static str> {
+fn mesh_selector(
+    target: &str,
+    explicit: Option<MeshLookup>,
+) -> Result<Option<MeshSelector<'_>>, &'static str> {
     let (host, agent) = match target.rsplit_once('/') {
         Some((host, agent)) if !host.trim().is_empty() && !agent.trim().is_empty() => {
             (Some(host), agent)
@@ -3954,17 +3966,21 @@ fn mesh_selector(target: &str, explicit: bool) -> Result<Option<MeshSelector<'_>
                 byte.is_ascii_hexdigit()
             }
         });
-    if explicit && agent.trim().is_empty() {
+    if explicit.is_some() && agent.trim().is_empty() {
         return Err("expected an agent name or ID");
     }
-    let id_only = daemon_id || uuid;
-    Ok(
-        (explicit || host.is_some() || id_only).then_some(MeshSelector {
-            host,
-            agent,
-            id_only,
-        }),
-    )
+    let lookup = explicit.or_else(|| {
+        if daemon_id || uuid {
+            Some(MeshLookup::Id)
+        } else {
+            host.map(|_| MeshLookup::Name)
+        }
+    });
+    Ok(lookup.map(|lookup| MeshSelector {
+        host,
+        agent,
+        lookup,
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -4015,7 +4031,7 @@ fn resolve_mesh_recipient<'a>(
     selector: &MeshSelector<'_>,
     catalogs: &'a [(bool, Vec<MeshRecipient>)],
 ) -> Result<(bool, &'a MeshRecipient), Value> {
-    let mut matches: Vec<_> = catalogs
+    let matches: Vec<_> = catalogs
         .iter()
         .flat_map(|(daemon, rows)| rows.iter().map(move |row| (*daemon, row)))
         .filter(|(_, row)| {
@@ -4023,16 +4039,12 @@ fn resolve_mesh_recipient<'a>(
                 row.host == host
                     || row.host_key.as_deref() == Some(host)
                     || (host == "local" && row.host_key.is_none())
-            }) && (row.agent_id == selector.agent
-                || (!selector.id_only && row.agent_name == selector.agent))
+            }) && match selector.lookup {
+                MeshLookup::Id => row.agent_id == selector.agent,
+                MeshLookup::Name => row.agent_name == selector.agent,
+            }
         })
         .collect();
-    if matches
-        .iter()
-        .any(|(_, row)| row.agent_id == selector.agent)
-    {
-        matches.retain(|(_, row)| row.agent_id == selector.agent);
-    }
     match matches.as_slice() {
         [target] => Ok(*target),
         [] => Err(mesh_failed("recipient_not_found", None)),
@@ -4131,20 +4143,23 @@ mod mesh_send_tests {
 
     #[test]
     fn mesh_targets_support_qualified_names_and_lookup_ids() {
-        let qualified = mesh_selector("direct:/tmp/peer.sock/reviewer", false)
+        let qualified = mesh_selector("direct:/tmp/peer.sock/reviewer", None)
             .unwrap()
             .unwrap();
         assert_eq!(qualified.host, Some("direct:/tmp/peer.sock"));
         assert_eq!(qualified.agent, "reviewer");
         for id in ["reviewer@team", "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB"] {
-            assert_eq!(mesh_selector(id, false).unwrap().unwrap().agent, id);
+            assert_eq!(mesh_selector(id, None).unwrap().unwrap().agent, id);
         }
-        assert!(mesh_selector("reviewer", false).unwrap().is_none());
+        assert!(mesh_selector("reviewer", None).unwrap().is_none());
         assert_eq!(
-            mesh_selector("reviewer", true).unwrap().unwrap().agent,
+            mesh_selector("reviewer", Some(MeshLookup::Name))
+                .unwrap()
+                .unwrap()
+                .agent,
             "reviewer"
         );
-        assert!(mesh_selector("peer/", false).is_err());
+        assert!(mesh_selector("peer/", None).is_err());
         let args =
             Cli::try_parse_from(["tm-agent", "send", "--mesh", "reviewer", "hello"]).unwrap();
         assert!(matches!(args.command, Commands::Send { mesh: true, .. }));
@@ -4166,13 +4181,19 @@ mod mesh_send_tests {
             unavailable_reason: Some("query_owning_host".into()),
         };
         let catalogs = [(false, vec![row("peer-a", "first"), row("peer-b", "second")])];
-        let ambiguous = mesh_selector("reviewer", true).unwrap().unwrap();
+        let ambiguous = mesh_selector("reviewer", Some(MeshLookup::Name))
+            .unwrap()
+            .unwrap();
         let failure = resolve_mesh_recipient(&ambiguous, &catalogs).err().unwrap();
         assert_eq!(failure["state"], "failed");
         assert_eq!(failure["reason"], "recipient_ambiguous");
         assert_eq!(failure["candidates"][1]["host_key"], "key:peer-b");
-        for target in ["peer-b/reviewer", "key:peer-b/reviewer", "second"] {
-            let selector = mesh_selector(target, true).unwrap().unwrap();
+        for (target, lookup) in [
+            ("peer-b/reviewer", None),
+            ("key:peer-b/reviewer", None),
+            ("second", Some(MeshLookup::Id)),
+        ] {
+            let selector = mesh_selector(target, lookup).unwrap().unwrap();
             assert_eq!(
                 resolve_mesh_recipient(&selector, &catalogs)
                     .unwrap()
@@ -4185,22 +4206,39 @@ mod mesh_send_tests {
 
     #[test]
     fn a_stale_id_never_falls_back_to_an_agent_name() {
-        let stale = "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB";
-        let catalogs = [(
-            false,
-            vec![MeshRecipient {
-                host: "local".into(),
-                host_key: None,
-                agent_id: "new-id".into(),
-                agent_name: stale.into(),
-                team_name: "team".into(),
-                can_receive: true,
-                unavailable_reason: None,
-            }],
-        )];
-        let selector = mesh_selector(stale, false).unwrap().unwrap();
-        let error = resolve_mesh_recipient(&selector, &catalogs).err().unwrap();
-        assert_eq!(error["reason"], "recipient_not_found");
+        for (target, stale, mode) in [
+            (
+                "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB",
+                "7A638F33-2CB7-4FC5-BD03-0B5F5D1335CB",
+                None,
+            ),
+            (
+                "removed-opaque-id",
+                "removed-opaque-id",
+                Some(MeshLookup::Id),
+            ),
+            (
+                "local/removed-opaque-id",
+                "removed-opaque-id",
+                Some(MeshLookup::Id),
+            ),
+        ] {
+            let catalogs = [(
+                false,
+                vec![MeshRecipient {
+                    host: "local".into(),
+                    host_key: None,
+                    agent_id: "new-id".into(),
+                    agent_name: stale.into(),
+                    team_name: "team".into(),
+                    can_receive: true,
+                    unavailable_reason: None,
+                }],
+            )];
+            let selector = mesh_selector(target, mode).unwrap().unwrap();
+            let error = resolve_mesh_recipient(&selector, &catalogs).err().unwrap();
+            assert_eq!(error["reason"], "recipient_not_found");
+        }
     }
 
     #[test]
@@ -4760,6 +4798,7 @@ fn main() {
         agent,
         text,
         mesh,
+        mesh_name,
         expect_reply,
         task,
         panel,
@@ -4767,7 +4806,14 @@ fn main() {
         ..
     } = &cli.command
     {
-        match mesh_selector(agent, *mesh) {
+        let lookup = if *mesh {
+            Some(MeshLookup::Id)
+        } else if *mesh_name {
+            Some(MeshLookup::Name)
+        } else {
+            None
+        };
+        match mesh_selector(agent, lookup) {
             Ok(Some(selector)) => {
                 let response = if *expect_reply
                     || task.is_some()
@@ -5958,6 +6004,7 @@ fn main() {
             panel,
             agent_instance_id,
             mesh: _,
+            mesh_name: _,
         } => {
             if expect_reply && reply_timeout == 0 {
                 print_result(Err("--reply-timeout must be at least 1 second".to_string()));

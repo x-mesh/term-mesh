@@ -75,9 +75,11 @@ tm-agent --team my-team send '<agent_id>' '검토 결과를 알려 주세요.'
 ```
 
 호스트 표기는 조회한 `host_key` 또는 표시 이름을 사용합니다. `local`은
-`host_key`가 비어 있는 대상을 뜻합니다. 호스트를 생략한 이름이나 UUID 및
-`NAME@TEAM` 형식 이외의 ID는 `send --mesh <agent>`로 조회합니다. 후보가
-여럿이면 명령은 후보를 출력하고 종료합니다. 현재 팀의 에이전트 이름으로 보내려면 `tm-agent send <agent>`를 사용합니다.
+`host_key`가 비어 있는 대상을 뜻합니다. 조회한 UUID와 `NAME@TEAM`은
+ID로 찾습니다. 다른 형식의 ID는 `send --mesh <agent-id>`로 지정합니다.
+이름으로 여러 호스트를 검색하려면 `send --mesh-name <name>`을 사용합니다.
+후보가 여럿이면 명령은 후보를 출력하고 종료합니다. 현재 팀의 에이전트
+이름으로 보내려면 `tm-agent send <agent>`를 사용합니다.
 
 Mesh 응답의 `state`는 `submitted`, `delivered`, `failed` 중 하나입니다.
 `submitted`는 전송 경로의 접수를 나타냅니다. 실패 응답에는 `reason`이
