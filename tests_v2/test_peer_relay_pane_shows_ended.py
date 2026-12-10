@@ -8,8 +8,10 @@ marker and runs `exit`. The host reports `SurfaceExited`, and the relay pane
 must then:
 
 - report `pane_health` `ended`, the host's `surface_exit`, and an
-  `ended_notice` that names its exit code (or signal), in
-  `debug.peer.pane_status`;
+  `ended_notice` in `debug.peer.pane_status`. This app host runs shells under
+  `login`, which hides their status, so it reports the code as unknown and
+  the notice reads "Remote shell exited", with no code;
+- show that notice as its banner, with Close Pane and no Reconnect;
 - stay open with the shell's last output, so it can still be read: the pane
   is not closed for the person.
 
@@ -105,14 +107,20 @@ def main() -> int:
         notice = row["ended_notice"]
         if not exit_info:
             raise termmeshError(f"the pane has a notice but no surface_exit: {row!r}")
-        expected = (
-            f"Remote shell ended by signal {exit_info['signal']}"
-            if exit_info.get("signal")
-            else f"Remote shell exited (exit code {exit_info['exit_code']})"
-        )
+        # The host is this Mac app: its shells run under `login`, which hides
+        # their status, so it reports the code as unknown and the pane must
+        # not claim one ("exit code 0" for an `exit 3` was the old defect).
+        if exit_info.get("reason") != "unknown" or exit_info.get("exit_code") != 0:
+            raise termmeshError(f"the Mac host should report an unknown code: {exit_info!r}")
+        expected = "Remote shell exited"
         if notice != expected:
-            raise termmeshError(f"notice {notice!r} does not match the host's exit {exit_info!r}")
-        print(f"PASS 1: the relay pane says {notice!r} (host reported {exit_info!r})")
+            raise termmeshError(f"notice {notice!r}, expected {expected!r} for {exit_info!r}")
+        banner = row.get("banner") or {}
+        if banner.get("text") != expected or banner.get("buttons") != ["Close Pane"]:
+            raise termmeshError(
+                f"the pane's banner should read {expected!r} with only Close Pane: {banner!r}"
+            )
+        print(f"PASS 1: the relay pane says {notice!r} with only Close Pane (host reported {exit_info!r})")
 
         # The pane stays, with the shell's last output, until someone closes it.
         time.sleep(3)

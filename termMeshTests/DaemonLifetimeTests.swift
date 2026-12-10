@@ -287,6 +287,209 @@ final class DaemonLifetimeTests: XCTestCase {
         )
     }
 
+    func test_statusSnapshotReadsTheReplaceBlocker() throws {
+        let blocked = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null, "replace_blocker": "1 headless agent(s) are running"}"#
+        let clear = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null, "replace_blocker": null}"#
+        let older = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null}"#
+        func snapshot(_ json: String) throws -> TermMeshDaemon.DaemonStatusSnapshot {
+            TermMeshDaemon.daemonStatusSnapshot(
+                from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            )
+        }
+        let reading = try snapshot(blocked)
+        XCTAssertEqual(reading.replaceBlocker, "1 headless agent(s) are running")
+        XCTAssertTrue(reading.reportsReplaceBlocker)
+        let cleared = try snapshot(clear)
+        XCTAssertNil(cleared.replaceBlocker)
+        XCTAssertTrue(cleared.reportsReplaceBlocker, "null is an answer: nothing blocks")
+        XCTAssertFalse(try snapshot(older).reportsReplaceBlocker)
+    }
+
+    /// Scripted `daemon.status` answers and `daemon.replace` outcomes, and
+    /// every state the updater published.
+    private final class UpdaterScript: @unchecked Sendable {
+        private let lock = NSLock()
+        private var statuses: [TermMeshDaemon.DaemonStatusSnapshot?]
+        private var outcomes: [TermMeshDaemon.InPlaceReplacementOutcome]
+        private(set) var published: [TermMeshDaemon.InPlaceUpdateState] = []
+        private(set) var replaceCalls = 0
+        var needed = true
+        var onPublish: (TermMeshDaemon.InPlaceUpdateState) -> Void = { _ in }
+
+        init(
+            statuses: [TermMeshDaemon.DaemonStatusSnapshot?],
+            outcomes: [TermMeshDaemon.InPlaceReplacementOutcome]
+        ) {
+            self.statuses = statuses
+            self.outcomes = outcomes
+        }
+
+        func updater(
+            retryInterval: DispatchTimeInterval = .milliseconds(20),
+            replace: ((TermMeshDaemon.DaemonStatusSnapshot) -> Void)? = nil
+        ) -> TermMeshDaemon.InPlaceUpdater {
+            TermMeshDaemon.InPlaceUpdater(
+                queue: DispatchQueue(label: "test.daemon.replace"),
+                retryInterval: retryInterval,
+                hooks: .init(
+                    status: { [self] in
+                        lock.withLock { statuses.isEmpty ? nil : statuses.removeFirst() }
+                    },
+                    stillNeeded: { [self] _ in lock.withLock { needed } },
+                    replace: { [self] before in
+                        replace?(before)
+                        return lock.withLock {
+                            replaceCalls += 1
+                            return outcomes.isEmpty ? .notReplaced : outcomes.removeFirst()
+                        }
+                    },
+                    publish: { [self] state in
+                        lock.withLock { published.append(state) }
+                        onPublish(state)
+                    }
+                )
+            )
+        }
+    }
+
+    private func blocked(_ reason: String?) -> TermMeshDaemon.DaemonStatusSnapshot {
+        var snapshot = status()
+        snapshot.replaceBlocker = reason
+        snapshot.reportsReplaceBlocker = true
+        return snapshot
+    }
+
+    /// `daemon.replace` can take two minutes. It used to run on the serial
+    /// control queue, where every start, stop and restart waited behind it.
+    func test_anInPlaceUpdateDoesNotHoldTheControlQueue() {
+        let control = DispatchQueue(label: "test.daemon.control")
+        let gate = DispatchSemaphore(value: 0)
+        let replacing = expectation(description: "the replacement started")
+        let controlRan = expectation(description: "a control block ran meanwhile")
+        let finished = expectation(description: "the update finished")
+        let script = UpdaterScript(statuses: [], outcomes: [.replaced])
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        let updater = script.updater(replace: { _ in
+            replacing.fulfill()
+            gate.wait()
+        })
+
+        control.async { updater.start(before: self.status()) }
+        wait(for: [replacing], timeout: 5)
+        control.async { controlRan.fulfill() }
+        wait(for: [controlRan], timeout: 2)
+        gate.signal()
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.published, [.replacing, .idle])
+    }
+
+    func test_aRefusedUpdateWaitsForItsCauseAndThenRuns() {
+        let finished = expectation(description: "the update ran")
+        let reason = "1 headless agent(s) are running"
+        let script = UpdaterScript(
+            statuses: [blocked(reason), blocked(reason), blocked(nil)],
+            outcomes: [.refused(reason), .replaced]
+        )
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 2, "asked again only once the blocker cleared")
+        XCTAssertEqual(
+            script.published,
+            [.replacing, .waiting(reason: reason), .waiting(reason: reason), .replacing, .idle]
+        )
+    }
+
+    /// A refusal with nothing blocking, such as a binary that cannot read
+    /// this daemon's handoff, does not clear by waiting.
+    func test_aRefusalWithNothingBlockingEndsTheAttempt() {
+        let finished = expectation(description: "the attempt ended")
+        let script = UpdaterScript(
+            statuses: [blocked(nil)],
+            outcomes: [.refused("the new binary cannot read this handoff")]
+        )
+        script.onPublish = { if case .failed = $0 { finished.fulfill() } }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
+        XCTAssertEqual(
+            script.published.last, .failed(reason: "the new binary cannot read this handoff")
+        )
+    }
+
+    /// A daemon older than `replace_blocker` cannot say whether its refusal
+    /// clears. Retrying it every interval went on for good when the cause
+    /// was permanent; one refusal now ends the attempt.
+    func test_aRefusalFromADaemonWithoutTheBlockerFieldIsNotRetried() {
+        let finished = expectation(description: "the attempt ended")
+        let script = UpdaterScript(
+            statuses: [status(), status(), status()],
+            outcomes: [.refused("1 headless agent(s) are running"), .replaced]
+        )
+        script.onPublish = { if case .failed = $0 { finished.fulfill() } }
+        script.updater(retryInterval: .milliseconds(10)).start(before: status())
+        wait(for: [finished], timeout: 5)
+        // Several retry intervals pass; nothing asks again.
+        let settled = expectation(description: "time for retries that must not come")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertEqual(script.replaceCalls, 1)
+        XCTAssertEqual(
+            script.published,
+            [.replacing, .failed(reason: "1 headless agent(s) are running")]
+        )
+    }
+
+    /// A daemon at the app's version, spawned or adopted, has nothing left to
+    /// update: the notice of a deferred update that ran meanwhile goes away.
+    func test_aStartOnACurrentDaemonClearsTheUpdateNotice() {
+        let waiting = TermMeshDaemon.InPlaceUpdateState.deferredUntilShellsEnd(
+            runningVersion: "0.316.0", liveSurfaces: 2
+        )
+        XCTAssertEqual(TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: true), .idle)
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(.failed(reason: "x"), afterStartWithCurrentDaemon: true), .idle
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: false), waiting
+        )
+    }
+
+    /// Stopped, restarted or already current: there is nothing to update.
+    func test_anUpdateNoLongerNeededStopsWaiting() {
+        let finished = expectation(description: "the wait ended")
+        let reason = "1 headless agent(s) are running"
+        let script = UpdaterScript(
+            statuses: [blocked(reason), blocked(reason)],
+            outcomes: [.refused(reason)]
+        )
+        script.onPublish = { [script] state in
+            if case .waiting = state { script.needed = false }
+            if state == .idle { finished.fulfill() }
+        }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
+    }
+
+    func test_aSecondStartWhileOneRunsIsDropped() {
+        let gate = DispatchSemaphore(value: 0)
+        let replacing = expectation(description: "the replacement started")
+        let finished = expectation(description: "the update finished")
+        let script = UpdaterScript(statuses: [], outcomes: [.replaced, .replaced])
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        let updater = script.updater(replace: { _ in
+            replacing.fulfill()
+            gate.wait()
+        })
+        updater.start(before: status())
+        wait(for: [replacing], timeout: 5)
+        updater.start(before: status())
+        gate.signal()
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
+    }
+
     func test_anAnswerWhileTheOldImageRunsIsARefusal() {
         XCTAssertEqual(
             TermMeshDaemon.inPlaceReplacementOutcome(
