@@ -3575,7 +3575,7 @@ class TerminalController {
         }
     }
 
-    private static let meshSendCapability = "team.mesh_send.v1"
+    private static let meshSendCapability = PeerCapability.teamMeshSendV1
 
     static func callMeshRecipient(
         session: PeerSession,
@@ -3588,6 +3588,21 @@ class TerminalController {
             requiring: meshSendCapability,
             timeoutSeconds: 20
         )
+    }
+
+    /// The success answer to a mesh `team.send`, in the shape the daemon host
+    /// gives (`daemon/term-meshd/src/peer/connection.rs`): a sender's
+    /// `asyncTeamMeshRoute` accepts a receipt only when `request_id` and
+    /// `agent_id` match its request and `state` is submitted or delivered.
+    /// The request id comes back as given; a caller that gave none (the local
+    /// socket) gets a new one.
+    nonisolated static func meshSendReceipt(agentID: String, requestID: Any?) -> [String: Any] {
+        [
+            "sent": true, "text_delivered": true, "return_required": false,
+            "delivery_scope": "transport_write", "agent_id": agentID,
+            "request_id": (requestID as? String) ?? UUID().uuidString,
+            "state": "submitted", "delivered": false,
+        ]
     }
 
     func asyncTeamMeshRoute(params: [String: Any], id: Any?) async -> String {
@@ -3682,10 +3697,7 @@ class TerminalController {
             if let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text) {
                 return v2Error(id: id, code: "mesh_send_failed", message: reason)
             }
-            return v2Ok(id: id, result: [
-                "sent": true, "text_delivered": true, "return_required": false,
-                "delivery_scope": "transport_write", "agent_id": agentID,
-            ])
+            return v2Ok(id: id, result: Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"]))
         }
         guard let teamName = params["team_name"] as? String else {
             return v2Error(id: id, code: "invalid_params", message: "Missing team_name")

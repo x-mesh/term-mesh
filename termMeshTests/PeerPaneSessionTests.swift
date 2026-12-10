@@ -12179,6 +12179,23 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 /// pre-existing branch treated those as mutually exclusive.
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
+    /// A sender (`asyncTeamMeshRoute`) accepts a mesh receipt only when it
+    /// echoes its `request_id` and `agent_id` and says `submitted` or
+    /// `delivered`, as the daemon host answers. The Mac app host answers in
+    /// the same shape, and says it can.
+    func testMacHostMeshReceiptMatchesTheDaemonContract() async {
+        let requestID = UUID().uuidString
+        let receipt = TerminalController.meshSendReceipt(agentID: "worker-id", requestID: requestID)
+        XCTAssertEqual(receipt["request_id"] as? String, requestID)
+        XCTAssertEqual(receipt["agent_id"] as? String, "worker-id")
+        XCTAssertEqual(receipt["state"] as? String, "submitted")
+        XCTAssertEqual(receipt["delivered"] as? Bool, false)
+        let local = TerminalController.meshSendReceipt(agentID: "worker-id", requestID: nil)
+        XCTAssertNotNil((local["request_id"] as? String).flatMap(UUID.init(uuidString:)))
+        let supported = await GhosttyPaneSurfaceProvider().supportsMeshSend()
+        XCTAssertTrue(supported)
+    }
+
     /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge
     /// with `mesh_send_requires_async_peer_route`. It now reaches the same
     /// mesh dispatcher as the local socket, which answers with the
