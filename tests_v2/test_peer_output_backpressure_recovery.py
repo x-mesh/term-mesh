@@ -261,9 +261,23 @@ class _PeerLogTail:
                 self._file = None
 
 
+# Every term-mesh app on the host writes this log. A connection that ends
+# before it says hello (peer="" peer_id=-) is not one of the test's relay
+# sessions, and another app's health checks add two of them every 15 s.
+_ANONYMOUS_SESSION = 'peer="" peer_id=-'
+
+
+def _count_unexpected_eof(data: str) -> int:
+    return sum(
+        line.count("unexpectedEof")
+        for line in data.splitlines()
+        if _ANONYMOUS_SESSION not in line
+    )
+
+
 def _count_markers(data: str) -> Dict[str, int]:
     return {
-        "unexpected_eof": data.count("unexpectedEof"),
+        "unexpected_eof": _count_unexpected_eof(data),
         "overflow_episodes": data.count("overflow-episode"),
         "queue_drops": data.count("queue-drop"),
         "queue_watermarks": data.count("queue-watermark"),
