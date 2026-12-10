@@ -2625,22 +2625,40 @@ class TerminalController {
         let teamName = (params["team"] ?? params["team_name"]) as? String
         let agentCount = teamName.flatMap { TeamOrchestrator.shared.teams[$0]?.agents.count } ?? 1
         let timeoutSec = Self.teamCommandTimeoutSeconds(method: method, agentCount: agentCount)
+        return await Self.racePeerTeamCall(
+            timeoutSeconds: timeoutSec,
+            work: { await self.processTeamUICommandAsync(method: method, params: params, id: 1) },
+            timedOut: {
+                self.v2Error(id: 1, code: "timeout", message: "team command timed out after \(timeoutSec)s")
+            }
+        )
+    }
+
+    /// Answers with `work`'s result, or with `timedOut()` when `work` has not
+    /// finished after `timeoutSeconds`. Exactly one of the two resumes the
+    /// caller. On a timeout the work Task is cancelled: as in the socket
+    /// bridge, a late Task must not deliver a send after the caller has been
+    /// told it timed out. When the work wins, the timer is cancelled.
+    static func racePeerTeamCall(
+        timeoutSeconds: TimeInterval,
+        work: @escaping () async -> String,
+        timedOut: @escaping () -> String
+    ) async -> String {
         let race = PeerTeamCallRace()
         return await withCheckedContinuation { continuation in
-            let work = Task {
-                let response = await self.processTeamUICommandAsync(method: method, params: params, id: 1)
-                if race.claim() { continuation.resume(returning: response) }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+            let timer = PeerTeamCallTimer()
+            let workTask = Task {
+                let response = await work()
                 guard race.claim() else { return }
-                // As in the socket bridge: a late Task must not deliver a
-                // send after the caller has been told it timed out.
-                work.cancel()
-                continuation.resume(returning: self.v2Error(
-                    id: 1, code: "timeout", message: "team command timed out after \(timeoutSec)s"
-                ))
+                timer.cancel()
+                continuation.resume(returning: response)
             }
+            timer.set(Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                guard race.claim() else { return }
+                workTask.cancel()
+                continuation.resume(returning: timedOut())
+            })
         }
     }
 
@@ -2796,6 +2814,31 @@ class TerminalController {
             guard !claimed else { return false }
             claimed = true
             return true
+        }
+    }
+
+    /// Holds a peer team call's timeout Task so the work side can cancel it,
+    /// whichever of the two is created first.
+    final class PeerTeamCallTimer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<Void, Never>?
+        private var cancelled = false
+
+        func set(_ task: Task<Void, Never>) {
+            lock.lock()
+            let cancelNow = cancelled
+            if !cancelNow { self.task = task }
+            lock.unlock()
+            if cancelNow { task.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let task = self.task
+            self.task = nil
+            lock.unlock()
+            task?.cancel()
         }
     }
 

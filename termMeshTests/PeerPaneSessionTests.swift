@@ -12317,6 +12317,46 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         }
     }
 
+    /// A UI method that outlives its timeout answers `timeout`, and its work
+    /// Task is cancelled so a late result cannot act after that answer.
+    @MainActor
+    func testPeerTeamCallTimeoutCancelsTheLateWork() async {
+        let cancelled = expectation(description: "late work sees cancellation")
+        let started = Date()
+        let reply = await TerminalController.racePeerTeamCall(
+            timeoutSeconds: 0.1,
+            work: {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { cancelled.fulfill() }
+                return "late"
+            },
+            timedOut: { "timed-out" }
+        )
+        XCTAssertEqual(reply, "timed-out")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        await fulfillment(of: [cancelled], timeout: 2)
+    }
+
+    /// Work that finishes first answers with its own result, once, and the
+    /// timeout never answers after it.
+    @MainActor
+    func testPeerTeamCallAnswerBeatsTheTimeout() async {
+        let timedOutCalled = expectation(description: "timeout answer")
+        timedOutCalled.isInverted = true
+        let started = Date()
+        let reply = await TerminalController.racePeerTeamCall(
+            timeoutSeconds: 0.3,
+            work: { "answer" },
+            timedOut: {
+                timedOutCalled.fulfill()
+                return "timed-out"
+            }
+        )
+        XCTAssertEqual(reply, "answer")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3)
+        await fulfillment(of: [timedOutCalled], timeout: 0.6)
+    }
+
     func testMacHostMeshReceiptMatchesTheDaemonContract() async {
         let requestID = UUID().uuidString
         let receipt = TerminalController.meshSendReceipt(agentID: "worker-id", requestID: requestID)
