@@ -220,4 +220,70 @@ final class DaemonOwnedPanesTests: XCTestCase {
     func test_theSettingIsOffUntilSomeoneTurnsItOn() {
         XCTAssertFalse(DaemonOwnedPaneSettings.defaultEnabled)
     }
+
+    // MARK: - Waiting for the daemon
+
+    private struct DaemonNotUp: Error {}
+
+    /// An in-place replacement can take longer than every attempt together.
+    /// Failures during it must not use them up, or the restore gives up on a
+    /// daemon that is about to answer with the same shell.
+    func test_aRestoreKeepsWaitingWhileTheDaemonIsReplacedInPlace() async throws {
+        var calls = 0
+        var replacing = true
+        let (attached, spec) = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+            spec("local-pane-a"),
+            attempts: 3,
+            retryDelay: .zero,
+            daemonIsBeingReplaced: { replacing }
+        ) { spec -> String in
+            calls += 1
+            if calls == 10 { replacing = false }
+            if calls < 12 { throw DaemonNotUp() }
+            return spec.key
+        }
+        XCTAssertEqual(attached, "local-pane-a")
+        XCTAssertEqual(spec.key, "local-pane-a")
+        XCTAssertEqual(calls, 12, "ten failures during the replacement, then two of the three attempts")
+    }
+
+    func test_aRestoreStillGivesUpOnADaemonThatIsNotBeingReplaced() async {
+        var calls = 0
+        do {
+            _ = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                daemonIsBeingReplaced: { false }
+            ) { _ -> String in
+                calls += 1
+                throw DaemonNotUp()
+            }
+            XCTFail("a daemon that never answers is given up on")
+        } catch {
+            XCTAssertTrue(error is DaemonNotUp)
+        }
+        XCTAssertEqual(calls, 3)
+    }
+
+    func test_aRefusalEndsTheWaitEvenDuringAReplacement() async {
+        var calls = 0
+        do {
+            _ = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                daemonIsBeingReplaced: { true }
+            ) { _ -> String in
+                calls += 1
+                throw RelayError.ensureRejected(code: "denied", stage: "ensure", safeContext: "no")
+            }
+            XCTFail("the daemon's refusal is its answer")
+        } catch {
+            guard case RelayError.ensureRejected = error else {
+                return XCTFail("unexpected \(error)")
+            }
+        }
+        XCTAssertEqual(calls, 1)
+    }
 }

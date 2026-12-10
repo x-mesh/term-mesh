@@ -72,6 +72,16 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// not the daemon's ordering.
     private let idLock = NSLock()
 
+    /// Whether the running daemon is becoming the bundled binary in place
+    /// (`daemon.replace`). That runs on `queue` and can take two minutes; a
+    /// restore waiting for the daemon keeps waiting through it rather than
+    /// running out of attempts.
+    var isReplacingInPlace: Bool {
+        replacingLock.withLock { replacing }
+    }
+    private var replacing = false
+    private let replacingLock = NSLock()
+
     // Cancellation token for the events.subscribe streaming Task.
     private var eventSubscriptionTask: Task<Void, Never>?
 
@@ -1056,6 +1066,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         before: DaemonStatusSnapshot,
         binaryPath: String
     ) -> InPlaceReplacementOutcome {
+        replacingLock.withLock { replacing = true }
+        defer { replacingLock.withLock { replacing = false } }
         var refusal: String?
         if case .failure(let error) = rpcCallResult(
             method: "daemon.replace", params: ["binary": binaryPath], timeout: 125
