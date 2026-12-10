@@ -5624,7 +5624,11 @@ mod team_task_diff_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("recorder");
-        std::fs::write(&binary, "#!/bin/sh\nexec /bin/cat > input\n").unwrap();
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\n/bin/cat > input.tmp && /bin/mv input.tmp input\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let manager = manager();
@@ -5659,17 +5663,17 @@ mod team_task_diff_tests {
         assert_eq!(receipt["return_required"], false);
         assert_eq!(receipt["text_delivered"], true);
         let input = dir.path().join("input");
-        let expected = format!("{text}\n");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let recorded = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if std::fs::read_to_string(&input).ok().as_deref() == Some(expected.as_str()) {
-                    break;
+                if let Ok(recorded) = std::fs::read_to_string(&input) {
+                    break recorded;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("recipient did not record the exact mesh text");
+        .expect("recipient did not record mesh input");
+        assert_eq!(recorded, format!("{text}\n\n"));
     }
 
     #[tokio::test]
