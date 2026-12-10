@@ -1245,6 +1245,26 @@ pub(crate) fn send_delivery_response(mut response: Value, return_submitted: bool
     response
 }
 
+/// `headless.send` parameters. `join_turn` writes into a running claude
+/// turn instead of after it.
+pub(crate) fn headless_send_params(agent_id: &str, text: &str, join_turn: bool) -> Value {
+    json!({
+        "agent_id": agent_id,
+        "text": format!("{text}\n"),
+        "join_turn": join_turn,
+    })
+}
+
+/// `--join-turn` reached a target that is not a headless agent.
+pub(crate) fn join_turn_needs_headless(join_turn: bool, target: &str) -> Result<(), String> {
+    if join_turn {
+        return Err(format!(
+            "--join-turn applies to headless agents only; {target} is not one"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn headless_send_delivery_response(mut response: Value) -> Value {
     if !response["result"].is_object() {
         response["result"] = json!({});

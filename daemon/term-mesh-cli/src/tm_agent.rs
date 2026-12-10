@@ -789,6 +789,42 @@ mod project_sync_cli_tests {
         ])
         .is_err());
 
+        let join =
+            Cli::try_parse_from(["tm-agent", "send", "worker", "nudge", "--join-turn"]).unwrap();
+        assert!(matches!(
+            join.command,
+            Commands::Send {
+                join_turn: true,
+                ..
+            }
+        ));
+        let plain = Cli::try_parse_from(["tm-agent", "send", "worker", "task"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Commands::Send {
+                join_turn: false,
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["tm-agent", "send", "--mesh", "host/a", "x", "--join-turn"])
+                .is_err(),
+            "a mesh target is not a headless agent"
+        );
+        assert_eq!(
+            headless_send_params("a@team", "nudge", true),
+            json!({"agent_id": "a@team", "text": "nudge\n", "join_turn": true})
+        );
+        assert_eq!(
+            headless_send_params("a@team", "task", false)["join_turn"],
+            false
+        );
+        assert!(join_turn_needs_headless(false, "pane-agent").is_ok());
+        assert_eq!(
+            join_turn_needs_headless(true, "pane-agent"),
+            Err("--join-turn applies to headless agents only; pane-agent is not one".to_string())
+        );
+
         let remove = Cli::try_parse_from([
             "tm-agent",
             "remove",
@@ -2093,6 +2129,10 @@ enum Commands {
         /// Durable agent instance selector (alternative to --panel for duplicated names)
         #[arg(long = "agent-instance-id")]
         agent_instance_id: Option<String>,
+        /// Headless claude agents only: write into the turn that is running
+        /// instead of after it ends. Unlike `stop`, the turn goes on.
+        #[arg(long, conflicts_with_all = ["mesh", "mesh_name"])]
+        join_turn: bool,
     },
     /// Broadcast instruction to all agents
     Broadcast {
@@ -6070,6 +6110,7 @@ fn main() {
             task,
             panel,
             agent_instance_id,
+            join_turn,
             mesh: _,
             mesh_name: _,
             request_id: _,
@@ -6196,10 +6237,7 @@ fn main() {
                         let delivery = successful_rpc_envelope(rpc_call(
                             &daemon_sock,
                             "headless.send",
-                            json!({
-                                "agent_id": agent_id,
-                                "text": format!("{text}\n"),
-                            }),
+                            headless_send_params(&agent_id, &text, join_turn),
                         ))
                         .map(headless_send_delivery_response);
                         if let Err(error) = delivery {
@@ -6237,6 +6275,13 @@ fn main() {
                         return;
                     }
                 }
+            }
+            if let Err(error) = join_turn_needs_headless(join_turn, target) {
+                if let Some(correlation_id) = reply_correlation.as_deref() {
+                    cancel_correlation_mailbox(&sock, &team, correlation_id);
+                }
+                print_result(Err(error));
+                return;
             }
             let selected_instance_id = if let Some(instance_id) = reply_instance_id.clone() {
                 Some(instance_id)

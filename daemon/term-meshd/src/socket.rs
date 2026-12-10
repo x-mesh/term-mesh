@@ -648,7 +648,9 @@ fn replace_blocker(ctx: &Context) -> Option<String> {
         Ok(headless) => {
             // A parked agent has no process; the next image takes its team
             // over from disk (`HeadlessManager::adopt_parked_team`).
-            let agents = headless.running_agent_count();
+            // An agent between turns does not count: `daemon.replace` parks
+            // it and the next image resumes it.
+            let agents = headless.agents_holding_a_replacement();
             if agents > 0 {
                 return Some(format!("{agents} headless agent(s) are running"));
             }
@@ -3276,25 +3278,42 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 binary: std::path::PathBuf,
             }
             match serde_json::from_value::<P>(req.params.clone()) {
-                Ok(P { binary }) => {
-                    match replace_blocker(ctx) {
-                        Some(blocker) => Err(blocker),
-                        None => Err(crate::live_upgrade::replace_image(
-                            binary,
-                            ctx.runtime_owner.owner_pid(),
-                            || replace_blocker(ctx),
-                            // Read after the blocker found no running agent,
-                            // under the same lock it took.
-                            || {
+                Ok(P { binary }) => match replace_blocker(ctx) {
+                    Some(blocker) => Err(blocker),
+                    None => {
+                        // Agents between turns are parked only once nothing
+                        // else refuses, so a refusal leaves them running.
+                        let parked = ctx.headless.lock().await.park_for_replace().await;
+                        match parked {
+                            Err(error) => Err(error),
+                            Ok(parked) => {
+                                let error = crate::live_upgrade::replace_image(
+                                    binary,
+                                    ctx.runtime_owner.owner_pid(),
+                                    || replace_blocker(ctx),
+                                    // Read after the blocker found no running
+                                    // agent, under the same lock it took.
+                                    || {
+                                        ctx.headless
+                                            .try_lock()
+                                            .map(|headless| headless.parked_teams())
+                                            .unwrap_or_default()
+                                    },
+                                    &parked,
+                                )
+                                .await;
+                                // Still this image: the replacement did not
+                                // happen, so the agents carry on here.
                                 ctx.headless
-                                    .try_lock()
-                                    .map(|headless| headless.parked_teams())
-                                    .unwrap_or_default()
-                            },
-                        )
-                        .await),
+                                    .lock()
+                                    .await
+                                    .resume_after_replace(&parked)
+                                    .await;
+                                Err(error)
+                            }
+                        }
                     }
-                }
+                },
                 Err(error) => Err(format!("invalid params: {error}")),
             }
         }
@@ -4117,13 +4136,19 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             struct P {
                 agent_id: String,
                 text: String,
+                /// Write into a running claude turn instead of after it.
+                #[serde(default)]
+                join_turn: bool,
             }
             match serde_json::from_value::<P>(req.params.clone()) {
                 Ok(p) => {
                     let mut mgr = ctx.headless.lock().await;
-                    mgr.send_message(&p.agent_id, &p.text)
-                        .await
-                        .map(|_| serde_json::json!({"status": "ok"}))
+                    let sent = if p.join_turn {
+                        mgr.send_message_joining_turn(&p.agent_id, &p.text).await
+                    } else {
+                        mgr.send_message(&p.agent_id, &p.text).await
+                    };
+                    sent.map(|_| serde_json::json!({"status": "ok"}))
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
             }

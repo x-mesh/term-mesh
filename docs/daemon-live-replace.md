@@ -40,7 +40,8 @@ The process ID does not change, so the command compares
 The daemon refuses when a replacement can lose something:
 
 - The new binary cannot read the handoff of this daemon.
-- A headless agent runs, or an agent session is active.
+- A headless agent is in a turn, a headless agent is not a `claude` agent,
+  or an agent session is active.
 - The monitor holds a stopped process.
 - A pair review runs, or a sync operation is in flight.
 - The daemon received a stop request.
@@ -55,9 +56,50 @@ every agent parked. `headless.unpark_agent` then resumes an agent as the old
 image would. If the new image cannot read a team, it logs the error and does
 not take the team over.
 
+A `claude` agent between turns does not stop a replacement either. An agent
+is in a turn from a message to its stream-json `result` event. When no other
+reason refuses the replacement, `daemon.replace` parks each agent between
+turns. The new image takes the team over and unparks these agents. It uses
+the app socket that the team was created with. An agent that the user parked
+stays parked. If the replacement does not happen, the daemon unparks the
+agents that it parked, and they continue in the same image.
+
+The daemon gives a `claude` agent one message at a time. If a turn runs when
+`headless.send` arrives, the daemon holds the message. It writes the message
+when the `result` event of the turn arrives, and the message starts the next
+turn. Held messages keep their order. `claude` puts a message that arrives
+during a turn into that turn, or it puts several messages into one later
+turn. Then one `result` event answers more than one message, and the daemon
+cannot know when the agent is idle.
+
+An agent holds at most 64 messages or 4 MiB. If a message goes past either
+limit, `headless.send` refuses it with an error. If the daemon cannot write
+a held message, the turn ends, and the daemon drops the messages that it
+still holds. The daemon writes this loss to the error log and to the output
+of the agent (`headless.read`).
+
+A message that must reach the running turn uses `"join_turn": true` in
+`headless.send`, or `tm-agent send --join-turn`. The daemon writes it
+immediately. `claude` adds it to the running turn at the next tool call, or
+starts a new turn with it after the `result` event. The daemon marks a turn
+as open again when `claude` sends a `system` `init` event. After a turn
+that a message joined, the agent is idle only when it sends nothing for
+3 seconds after the last `result` event. A joined message does not stop
+the turn.
+
+An agent stops the replacement while it is in a turn or holds messages.
+After a turn that no message joined, the agent stops it until its last
+`result` event arrives. After a turn that a message joined, the agent stops
+it for 3 more seconds without output. The daemon does not stop a turn, and
+`daemon.replace` has no option to force it. A held message also refuses
+`headless.park_agent` and the auto-recycle of the agent, because the
+message exists only in this process. Other agents (`codex`, `gemini`,
+`kiro`) also stop the replacement, because they have no session to resume.
+
 `daemon.status` reports the current refusal reason in `replace_blocker`. The
 value is `null` when nothing in the list above holds the daemon, except the
-handoff check, which only `daemon.replace` runs.
+handoff check, which only `daemon.replace` runs. Idle agents do not count,
+so the app retries the update when the last agent is idle.
 
 ## When the app updates the daemon
 
