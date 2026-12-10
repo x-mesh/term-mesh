@@ -1688,12 +1688,22 @@ extension TerminalController {
         ])
     }
 
+    /// Without `request_id`, lists every request on the team's board, so an
+    /// E2E can assert that something never reached it.
     func v2DebugLeaderRequestStatus(params: [String: Any]) -> V2CallResult {
-        guard let team = params["team"] as? String, !team.isEmpty,
-              let requestID = params["request_id"] as? String, !requestID.isEmpty else {
-            return .err(
-                code: "invalid_params", message: "team and request_id are required", data: nil
-            )
+        guard let team = params["team"] as? String, !team.isEmpty else {
+            return .err(code: "invalid_params", message: "team is required", data: nil)
+        }
+        guard let requestID = params["request_id"] as? String, !requestID.isEmpty else {
+            let requests = TeamDataStore.shared.listLeaderRequests(
+                teamName: team, includeCompleted: true
+            ) ?? []
+            return .ok([
+                "count": requests.count,
+                "requests": requests.map {
+                    TeamDataStore.shared.leaderRequestDictionary($0, includeContent: false)
+                },
+            ])
         }
         guard let request = TeamDataStore.shared.listLeaderRequests(
             teamName: team, includeCompleted: true

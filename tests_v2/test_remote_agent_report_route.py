@@ -4,17 +4,32 @@
 Guards #1255: `team.report` rides the worker's scoped route grant to the app
 that owns the Project. The app makes the grant's agent the author, so:
 
-1. a reply sent through the worker's route lands on the owning app's result
-   board exactly once, authored by that worker;
-2. a reply that names another agent (`--from`) or another team (`--team`)
-   through the same route is refused and lands nowhere.
+1. a reply that names another agent (`--from`) or another team (`--team`)
+   through the worker's route is refused with `forged_agent` / `forged_team`,
+   exits non-zero, leaves the worker's task open, and leaves nothing on the
+   result board, in the team's message queue or on the leader request board;
+2. the worker's own reply then lands on the result board exactly once,
+   authored by that worker and its instance, and closes the task.
 
 The worker's LLM is never asked anything: the replies are sent by the fixture
 `tm-agent` over SSH with the worker's own route file, which is what the worker
 process itself would read.
 
 Runner-only. Skips unless TERMMESH_E2E_REQUIRE_REMOTE_PROJECT=1 with the
-staged fixture env from scripts/run-tests-v2.sh.
+staged fixture env from scripts/run-tests-v2.sh. Run it from mac-sub2 (mac-sub
+could not reach jw11 over SSH on 2026-12-10). REATTACH_PHASE=full is what
+stages the fixture; do not set TERMMESH_E2E_REMOTE_FAKE_CLAUDE, whose fake
+claude answers only the lifecycle test and makes Project creation (G2) time
+out:
+
+    ssh mac-sub2 'cd /Users/jinwoo/work/term-mesh && \
+      TERMMESH_E2E_REQUIRE_REMOTE_PROJECT=1 \
+      TERMMESH_E2E_REATTACH_PHASE=full \
+      TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 \
+      TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET=root@jw11 \
+      TERMMESH_E2E_CANDIDATE_SHA=<full sha under test> \
+      ./scripts/awake-run.sh -- ./scripts/run-tests-v2.sh \
+        tests_v2/test_remote_agent_report_route.py'
 """
 from __future__ import annotations
 
@@ -40,6 +55,7 @@ ARRIVAL_TIMEOUT_S = 30
 # write would show up before asserting it never did.
 REFUSAL_HOLD_S = 10
 REPORT_FAILED_MARKER = "team.report failed"
+OPEN_STATUSES = {"assigned", "in_progress"}
 
 
 def worker_route_file_name(agent_instance_id: str) -> str:
@@ -98,23 +114,53 @@ def board_entries(c, team: str, nonce: str) -> list[dict]:
     ]
 
 
-def assert_refused(c, label: str, reply: subprocess.CompletedProcess, teams: list[str], nonce: str) -> dict:
-    if REPORT_FAILED_MARKER not in reply.stderr:
+def message_entries(c, team: str, nonce: str) -> list[dict]:
+    listed = c._call("team.message.list", {"team_name": team}) or {}
+    return [
+        message for message in listed.get("messages") or []
+        if nonce in str(message.get("content") or "")
+    ]
+
+
+def leader_requests(c, team: str) -> list[dict]:
+    listed = c._call("debug.leader_request.status", {"team": team}) or {}
+    return list(listed.get("requests") or [])
+
+
+def task_status(c, team: str, task_id: str) -> str:
+    task = next((t for t in c.team_task_list(team) if t.get("id") == task_id), None)
+    if task is None:
+        raise termmeshError(f"task {task_id} vanished from {team}")
+    return str(task.get("status") or "")
+
+
+def assert_refused(
+    c, label: str, code: str, reply: subprocess.CompletedProcess,
+    teams: list[str], nonce: str, team: str, task_id: str, baseline_requests: set[str],
+) -> dict:
+    if reply.returncode == 0:
         raise termmeshError(
-            f"{label}: the forged report was not refused by the owner "
+            f"{label}: a refused report still exited 0: stdout={reply.stdout!r} stderr={reply.stderr!r}"
+        )
+    if REPORT_FAILED_MARKER not in reply.stderr or f"[{code}]" not in reply.stderr:
+        raise termmeshError(
+            f"{label}: the owner did not refuse with {code} "
             f"(rc={reply.returncode}): stdout={reply.stdout!r} stderr={reply.stderr!r}"
         )
     hold_until = time.monotonic() + REFUSAL_HOLD_S
     while time.monotonic() < hold_until:
-        for team in teams:
-            if leaked := board_entries(c, team, nonce):
-                raise termmeshError(f"{label}: forged report reached {team}'s board: {leaked!r}")
+        for name in teams:
+            if leaked := board_entries(c, name, nonce):
+                raise termmeshError(f"{label}: forged report reached {name}'s board: {leaked!r}")
+            if leaked := message_entries(c, name, nonce):
+                raise termmeshError(f"{label}: forged report reached {name}'s messages: {leaked!r}")
+        if added := [r for r in leader_requests(c, team)
+                     if str(r.get("request_id")) not in baseline_requests]:
+            raise termmeshError(f"{label}: a leader request appeared: {added!r}")
+        if (status := task_status(c, team, task_id)) not in OPEN_STATUSES:
+            raise termmeshError(f"{label}: a refused report moved the task to {status!r}")
         time.sleep(1)
-    return {
-        "rc": reply.returncode,
-        "forged_code_in_stderr": "forged_" in reply.stderr,
-        "stderr_tail": reply.stderr.strip().splitlines()[-3:],
-    }
+    return {"rc": reply.returncode, "stderr_tail": reply.stderr.strip().splitlines()[-3:]}
 
 
 def main() -> int:
@@ -135,7 +181,23 @@ def main() -> int:
             route_name = worker_route_file_name(instance_id)
             task_id = assign_task(c, team, name, instance_id)
             evidence.update({"agent": name, "agent_instance_id": instance_id, "task_id": task_id})
+            baseline_requests = {str(r.get("request_id")) for r in leader_requests(c, team)}
 
+            forged_agent = f"REPORT-AGENT-{uuid.uuid4().hex[:10]}"
+            evidence["forged_agent"] = assert_refused(
+                c, "forged agent name", "forged_agent",
+                remote_reply(host, remote_dir, route_name, team, f"intruder-{uuid.uuid4().hex[:6]}",
+                             task_id, f"STATUS: DONE\n{forged_agent}"),
+                [team], forged_agent, team, task_id, baseline_requests,
+            )
+
+            forged_team = f"REPORT-TEAM-{uuid.uuid4().hex[:10]}"
+            evidence["forged_team"] = assert_refused(
+                c, "forged team", "forged_team",
+                remote_reply(host, remote_dir, route_name, other_team, name,
+                             task_id, f"STATUS: DONE\n{forged_team}"),
+                [team, other_team], forged_team, team, task_id, baseline_requests,
+            )
             own = f"REPORT-OWN-{uuid.uuid4().hex[:10]}"
             reply = remote_reply(host, remote_dir, route_name, team, name, task_id,
                                  f"STATUS: DONE\n{own}")
@@ -155,30 +217,18 @@ def main() -> int:
             entry = arrived[0]
             if entry.get("agent") != name:
                 raise termmeshError(f"own reply authored by {entry.get('agent')!r}, expected {name!r}")
-            if entry.get("agent_instance_id") not in (None, instance_id):
-                raise termmeshError(f"own reply carries another instance: {entry!r}")
+            if entry.get("agent_instance_id") != instance_id:
+                raise termmeshError(f"own reply is not authored by instance {instance_id}: {entry!r}")
             if entry.get("result_path"):
                 raise termmeshError(f"a worker-side result_path reached the owner: {entry!r}")
             evidence["own"] = {"agent": entry.get("agent"),
                                "agent_instance_id": entry.get("agent_instance_id")}
 
-            forged_agent = f"REPORT-AGENT-{uuid.uuid4().hex[:10]}"
-            evidence["forged_agent"] = assert_refused(
-                c, "forged agent name",
-                remote_reply(host, remote_dir, route_name, team, f"intruder-{uuid.uuid4().hex[:6]}",
-                             task_id, f"STATUS: DONE\n{forged_agent}"),
-                [team], forged_agent,
-            )
-
-            forged_team = f"REPORT-TEAM-{uuid.uuid4().hex[:10]}"
-            evidence["forged_team"] = assert_refused(
-                c, "forged team",
-                remote_reply(host, remote_dir, route_name, other_team, name,
-                             task_id, f"STATUS: DONE\n{forged_team}"),
-                [team, other_team], forged_team,
-            )
-            if len(board_entries(c, team, own)) != 1:
-                raise termmeshError("a refused report replaced the worker's own result")
+            closed = _wait(lambda: task_status(c, team, task_id) not in OPEN_STATUSES or None,
+                           timeout_s=ARRIVAL_TIMEOUT_S, interval_s=0.5)
+            if not closed:
+                raise termmeshError(f"own reply did not close task {task_id}")
+            evidence["own"]["task_status"] = task_status(c, team, task_id)
             print("EVIDENCE: " + json.dumps(evidence, sort_keys=True, default=str))
         finally:
             delete_project(c, team)

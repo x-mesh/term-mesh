@@ -1419,6 +1419,46 @@ mod project_sync_cli_tests {
     }
 
     #[test]
+    fn a_refused_report_is_final_and_a_lost_one_is_retried_once() {
+        for refusal in [
+            Ok(json!({ "ok": false, "error": { "code": "result_identity_mismatch" } })),
+            Err("remote leader proxy [forged_team]: the report names a team".to_string()),
+            Err("remote leader proxy [forged_agent]: the report names an agent".to_string()),
+        ] {
+            let mut calls = 0;
+            let outcome = submit_report_with_retry(|| {
+                calls += 1;
+                refusal.clone()
+            });
+            assert!(outcome.is_err(), "{refusal:?}");
+            assert_eq!(calls, 1, "a refusal must not be retried: {refusal:?}");
+        }
+
+        let mut calls = 0;
+        let outcome = submit_report_with_retry(|| {
+            calls += 1;
+            if calls == 1 {
+                Err("connection reset".to_string())
+            } else {
+                Ok(json!({ "ok": true, "result": { "reported": true } }))
+            }
+        });
+        assert!(outcome.is_ok());
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let outcome = submit_report_with_retry(|| {
+            calls += 1;
+            Err::<Value, _>("no_app".to_string())
+        });
+        assert!(
+            outcome.is_err(),
+            "two lost reports leave nothing to close a task on"
+        );
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
     fn best_effort_rpc_retries_ok_false_without_exiting() {
         let mut calls = 0;
         run_best_effort_rpc_with_retry("test.post", || {
@@ -4974,11 +5014,12 @@ fn main() {
                 "agent_name": agent,
                 "content": report_content,
             });
-            // team.report — retry once on failure (wait hangs permanently if this is lost)
-            let report_result = rpc_call(&sock, "team.report", report_params.clone());
+            // team.report — retried once on a transport failure. The task is
+            // closed only after the owner accepted the report.
+            let report_result =
+                submit_report_with_retry(|| rpc_call(&sock, "team.report", report_params.clone()));
             if let Err(ref e) = report_result {
-                eprintln!("  Warning: team.report failed: {e}, retrying...");
-                let _ = rpc_call(&sock, "team.report", report_params);
+                eprintln!("  Warning: team.report failed: {e}");
             }
             // Auto-complete the active task using team.task.list (data command,
             // no MainActor) instead of team.status (UI command) to avoid timeout.
@@ -6941,15 +6982,6 @@ fn main() {
             if let Some(path) = result_path {
                 msg_params["result_path"] = json!(path.to_string_lossy());
             }
-            // team.message.post — retry once on failure, but never exit: the
-            // verdict was durably recorded in at least one alias/task result
-            // file and
-            // the task is completed afterward, so a transient inbox-post failure
-            // must not abort the reply (which would skip task completion and hang
-            // the leader's wait). Mirrors the team.report handling just below.
-            run_best_effort_rpc_with_retry("team.message.post", || {
-                rpc_call(&sock, "team.message.post", msg_params.clone())
-            });
             // Auto-submit report for wait detection (with result_path)
             let mut report_params = json!({
                 "team_name": team, "agent_name": sender, "content": summary,
@@ -6959,12 +6991,32 @@ fn main() {
             if let Some(path) = result_path {
                 report_params["result_path"] = json!(path.to_string_lossy());
             }
-            // team.report — retry once on failure (wait hangs permanently if this is lost)
-            let report_result = rpc_call(&sock, "team.report", report_params.clone());
-            if let Err(ref e) = report_result {
-                eprintln!("  Warning: team.report failed: {e}, retrying...");
-                let _ = rpc_call(&sock, "team.report", report_params);
+            // team.report goes first and gates everything after it. A report
+            // the owner refused, or never received, must not close the task:
+            // the leader would see it finished with no report behind it.
+            if let Err(e) =
+                submit_report_with_retry(|| rpc_call(&sock, "team.report", report_params.clone()))
+            {
+                let err = json!({
+                    "ok": false,
+                    "error": {
+                        "code": "report_not_recorded",
+                        "message": format!("{e}; the reply is on disk here, no task was closed"),
+                        "sender": sender,
+                    }
+                });
+                eprintln!("  Warning: team.report failed: {e}");
+                eprintln!("{}", pretty(&err));
+                process::exit(1);
             }
+            // team.message.post — retry once on failure, but never exit: the
+            // report above already reached the leader, so a transient inbox-post
+            // failure must not skip task completion and hang the leader's wait.
+            // It runs only after the report: an unrefused post would otherwise
+            // leave a refused reply's text in the leader's inbox.
+            run_best_effort_rpc_with_retry("team.message.post", || {
+                rpc_call(&sock, "team.message.post", msg_params.clone())
+            });
             // Auto-complete the active task for this agent.
             // Use team.task.list (data command, no MainActor) instead of team.status
             // (UI command, MainActor) to avoid timeout when main thread is busy —
