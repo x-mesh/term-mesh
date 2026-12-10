@@ -75,6 +75,33 @@ its own version, Settings removes the notice. Settings shows the reason and a
 Restart Now button. That restart ends the running shells and agents, and it
 asks first.
 
+The daemon card in Settings shows one update row:
+
+| Title | When |
+|---|---|
+| Updating Background Service | The app replaces the daemon now. |
+| Update Waiting | The daemon refused, and the app waits for the reason to clear. The row shows the reason from the daemon. |
+| Update Waiting | The daemon is too old to update in place, and the app waits for its shells to end. |
+| Update Not Applied | The update failed. The row shows the reason if the daemon gave one. |
+
+Each row except Updating Background Service has a Restart Now button.
+
+## Features that an older daemon turns off
+
+The app turns on a daemon feature only when the daemon sends the signal for
+it: a `Hello` capability, `Hello.host_instance_id`, or the
+`image_started_at_ms` and `replace_blocker` fields of `daemon.status`. The
+app does not compare versions. `Sources/DaemonCompatibility.swift` lists each
+feature, its signal, the first release with it, and what the app does when
+the feature is off.
+
+When the local daemon turns a feature off, the daemon card in Settings shows
+the row **Off With This Background Service**. The row shows the number of
+features that are off, and one reason for each feature. The app also writes
+one line for each feature to the daemon log and the remote work log. For a
+remote host, the app writes the lines to the remote work log when it
+connects.
+
 ## How it works
 
 1. The daemon writes a trial handoff file while all surfaces run.
