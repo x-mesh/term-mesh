@@ -1565,6 +1565,30 @@ final class PeerServerTests: XCTestCase {
         await legacyTransport.close()
     }
 
+    func testMeshProofFromWrongSenderIsRejected() async throws {
+        let socket = "/tmp/tm-peer-bad-proof-\(UUID().uuidString.prefix(8)).sock"
+        let provider = TeamCallProvider()
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        let session = PeerSession(transport: transport)
+        do {
+            _ = try await session.handshake(options: PeerSessionOptions(
+                meshHostSigner: { _, nonce in
+                    PeerMeshHostProof(sender: Data(repeating: 3, count: 32), signature: nonce + nonce)
+                }
+            ))
+            XCTFail("wrong sender authenticated")
+        } catch PeerSessionError.authRejected(let reason) {
+            XCTAssertTrue(reason.contains("invalid mesh host proof"), reason)
+        }
+        let principal = await provider.lastPrincipal
+        XCTAssertNil(principal)
+        await transport.close()
+    }
+
     func testTeamCallAllowListExcludesLifecycleAndSpawn() {
         for method in [
             "team.create", "team.destroy", "team.attach", "team.detach",
