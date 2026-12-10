@@ -242,9 +242,14 @@ impl Peer {
 
     /// A new agent surface running `script`, as the app ensures one.
     fn ensure_agent(&mut self, cwd: &Path, script: &str) -> Vec<u8> {
+        self.ensure_agent_keyed(cwd, "live-upgrade-agent", script)
+    }
+
+    /// `ensure_agent` under its own `key`, so one viewer can hold several.
+    fn ensure_agent_keyed(&mut self, cwd: &Path, key: &str, script: &str) -> Vec<u8> {
         self.send(Payload::EnsureSurfaceRequest(EnsureSurfaceRequest {
-            request_id: vec![1; 16],
-            key: "live-upgrade-agent".into(),
+            request_id: blake3::hash(key.as_bytes()).as_bytes()[..16].to_vec(),
+            key: key.into(),
             cwd: cwd.to_str().expect("utf-8 path").into(),
             executable: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
@@ -277,6 +282,32 @@ impl Peer {
             if let Payload::AttachResult(result) = self.next() {
                 assert!(result.accepted, "{result:?}");
                 return;
+            }
+        }
+    }
+
+    /// `attach`, keeping the surface's output that arrives before the
+    /// answer: the replay can start ahead of it.
+    fn attach_keeping_output(&mut self, surface_id: &[u8], resume_from_seq: u64) -> Vec<u8> {
+        self.send(Payload::AttachSurface(AttachSurface {
+            surface_id: surface_id.to_vec(),
+            mode: AttachMode::CoWrite as i32,
+            client_cols: 80,
+            client_rows: 24,
+            resume_from_seq,
+            ..Default::default()
+        }));
+        let mut out = Vec::new();
+        loop {
+            match self.next() {
+                Payload::AttachResult(result) => {
+                    assert!(result.accepted, "{result:?}");
+                    return out;
+                }
+                Payload::PtyData(data) if data.surface_id == surface_id => {
+                    out.extend_from_slice(&data.payload)
+                }
+                _ => {}
             }
         }
     }
@@ -480,6 +511,199 @@ fn a_replaced_daemon_keeps_its_agent_surface_and_its_io() {
         "half-two\n",
         "the held-back output and the answer, nothing lost or repeated"
     );
+}
+
+/// Every byte in the ring of the agent surface `surface_id`, read until it
+/// ends with `end`. A viewer at sequence 0 is new and gets only the tail, so
+/// this one resumes at 1 and gets the rest of the ring; the byte before it
+/// is the `{` that opens the daemon's environment line.
+fn ring_of(host: &Host, surface_id: &[u8], end: &[u8]) -> Vec<u8> {
+    let mut reader = Peer::connect(host);
+    let mut ring = b"{".to_vec();
+    ring.extend(reader.attach_keeping_output(surface_id, 1));
+    if !ring.ends_with(end) {
+        ring.extend(reader.read_until(surface_id, end));
+    }
+    ring
+}
+
+/// Rounds of output an agent under load prints, one input read after each.
+const LOAD_ROUNDS: usize = 12;
+const LOAD_LINES_PER_ROUND: usize = 300;
+/// Each input is larger than half a pipe buffer, so most of them wait in
+/// the daemon's queue rather than in the kernel when the daemon is replaced.
+const LOAD_INPUT_BYTES: usize = 32 * 1024;
+
+/// An agent that prints a round of numbered lines, then reads one input
+/// line and reports its name and length, `LOAD_ROUNDS` times.
+fn load_agent_script(agent: usize) -> String {
+    format!(
+        "i=0; k=0\n\
+         while [ $k -lt {LOAD_ROUNDS} ]; do\n\
+         j=0\n\
+         while [ $j -lt {LOAD_LINES_PER_ROUND} ]; do\n\
+         printf 'a{agent} #%05d# \\355\\225\\234\\352\\270\\200 line\\n' $i\n\
+         i=$((i+1)); j=$((j+1))\n\
+         if [ $((j%100)) -eq 0 ]; then sleep 0.1; fi\n\
+         done\n\
+         IFS= read -r line || exit 1\n\
+         printf 'got %s %d\\n' \"${{line%%:*}}\" ${{#line}}\n\
+         k=$((k+1))\n\
+         done\n\
+         printf 'agent-done {agent}\\n'\n\
+         : > load-done-{agent}\n\
+         exec sleep 600\n"
+    )
+}
+
+fn load_input(agent: usize, round: usize) -> Vec<u8> {
+    let mut line = format!("in-{agent}-{round:02}:").into_bytes();
+    line.resize(line.len() + LOAD_INPUT_BYTES, b'x');
+    line.push(b'\n');
+    line
+}
+
+/// What a load agent prints when every input reaches it once and in order.
+fn load_expected_output(agent: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for round in 0..LOAD_ROUNDS {
+        for j in 0..LOAD_LINES_PER_ROUND {
+            let i = round * LOAD_LINES_PER_ROUND + j;
+            out.extend_from_slice(format!("a{agent} #{i:05}# 한글 line\n").as_bytes());
+        }
+        let input = load_input(agent, round);
+        let name = format!("in-{agent}-{round:02}");
+        out.extend_from_slice(format!("got {name} {}\n", input.len() - 1).as_bytes());
+    }
+    out.extend_from_slice(format!("agent-done {agent}\n").as_bytes());
+    out
+}
+
+/// Three agent surfaces print at full speed and hold queued input while a
+/// shell prints too, and the daemon is replaced in the middle. Each agent
+/// ends up with every byte it printed once and in order, and reads every
+/// input the daemon accepted once and in order, the queued ones included.
+#[test]
+fn a_replacement_under_load_loses_and_repeats_nothing_on_agent_surfaces() {
+    const AGENTS: usize = 3;
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    host.wait_for_output(1);
+    let mut viewer = Peer::connect(&host);
+    let surfaces: Vec<Vec<u8>> = (0..AGENTS)
+        .map(|agent| {
+            let key = format!("load-agent-{agent}");
+            let id = viewer.ensure_agent_keyed(&host.root, &key, &load_agent_script(agent));
+            viewer.attach(&id, 0);
+            id
+        })
+        .collect();
+    for (agent, id) in surfaces.iter().enumerate() {
+        for round in 0..LOAD_ROUNDS {
+            viewer.type_in(id, &load_input(agent, round));
+        }
+    }
+    // The first answer of each agent; an input the daemon refused would
+    // come back as an error before it.
+    let mut first_answers = vec![false; AGENTS];
+    let mut seen: Vec<Vec<u8>> = vec![Vec::new(); AGENTS];
+    while first_answers.contains(&false) {
+        match viewer.next() {
+            Payload::PtyData(data) => {
+                if let Some(agent) = surfaces.iter().position(|id| *id == data.surface_id) {
+                    seen[agent].extend_from_slice(&data.payload);
+                    let needle = format!("got in-{agent}-00 ");
+                    first_answers[agent] = seen[agent]
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes());
+                }
+            }
+            Payload::Error(error) => panic!("an input was refused: {error:?}"),
+            _ => {}
+        }
+    }
+
+    let expected: Vec<Vec<u8>> = (0..AGENTS).map(load_expected_output).collect();
+    let before: Vec<Value> = surfaces
+        .iter()
+        .map(|id| host.probe(id).expect("probe"))
+        .collect();
+    for (agent, surface) in before.iter().enumerate() {
+        assert!(
+            surface["byte_seq"].as_u64() < Some(expected[agent].len() as u64 / 2),
+            "agent {agent} was still printing when the daemon was replaced"
+        );
+    }
+
+    assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+    assert_eq!(
+        host.status()["adopted_surfaces"],
+        AGENTS + 1,
+        "the shell and the agents\n{}",
+        host.journal()
+    );
+    let journal = host.journal();
+    for id in &surfaces {
+        let short: String = id[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+        let prefix = format!("agent surface {short} carries ");
+        let queued = journal
+            .lines()
+            .find_map(|line| {
+                let rest = &line[line.find(&prefix)? + prefix.len()..];
+                rest.split(' ').next()?.parse::<usize>().ok()
+            })
+            .unwrap_or_else(|| panic!("no handoff line for {short}\n{journal}"));
+        assert!(queued > 0, "{short} had no queued input at the handoff");
+    }
+
+    for (agent, id) in surfaces.iter().enumerate() {
+        // The agent marks its end once it has printed its last line. Read
+        // after that, the ring is final, and the replay is not racing live
+        // output that a slow reader would lag behind.
+        host.wait(&format!("agent {agent}'s last line"), || {
+            host.root.join(format!("load-done-{agent}")).exists()
+        });
+        let ring = ring_of(&host, id, format!("agent-done {agent}\n").as_bytes());
+        let after = host.probe(id).expect("probe");
+        assert_eq!(
+            after["ring_blake3"],
+            blake3::hash(&ring).to_hex().to_string(),
+            "the replay is the ring"
+        );
+        // The daemon opens an agent's output with a line about its
+        // environment, before anything the agent prints.
+        let opening = ring.iter().position(|&byte| byte == b'\n').expect("a line") + 1;
+        assert!(
+            ring.starts_with(br#"{"type":"system","subtype":"environment""#),
+            "{}",
+            String::from_utf8_lossy(&ring[..opening])
+        );
+        let printed = &ring[opening..];
+        if printed != expected[agent].as_slice() {
+            let (got, want) = (
+                String::from_utf8_lossy(printed),
+                String::from_utf8_lossy(&expected[agent]),
+            );
+            let line = got
+                .lines()
+                .zip(want.lines())
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| got.lines().count().min(want.lines().count()));
+            panic!(
+                "agent {agent}: line {line} is {:?}, expected {:?} ({} bytes, expected {})",
+                got.lines().nth(line),
+                want.lines().nth(line),
+                printed.len(),
+                expected[agent].len()
+            );
+        }
+        assert_eq!(after["pid"], before[agent]["pid"], "same agent child");
+        assert_eq!(after["live"], true);
+        assert_eq!(after["ring_start"], 0, "the ring kept everything");
+        assert_eq!(after["byte_seq"], ring.len(), "agent {agent}");
+    }
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }
 
 /// An agent child that keeps running after its pipes close: nothing but a
