@@ -14905,4 +14905,53 @@ final class RemoteAgentReportBindingTests: XCTestCase {
         )
         XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: otherGrant))
     }
+
+    /// A lease can outlive what it pointed at: the keepalive revokes it
+    /// asynchronously after the member or team goes. Until then the grant
+    /// still validates, so the author lookup itself must refuse it.
+    @MainActor
+    func testALeaseWhoseAgentOrTeamIsGoneAuthorsNothing() {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = "report-route-gone-\(UUID().uuidString)"
+        let grantID = Data(repeating: 5, count: PeerTeamLeader.grantIDBytes)
+        orchestrator.installTeamForTests(name: teamName, agents: [
+            TeamOrchestrator.AgentMember(
+                id: "reviewer@\(teamName)", agentInstanceId: "other-1",
+                name: "reviewer", teamName: teamName, cli: "claude",
+                launchCommand: "claude", model: "sonnet", agentType: "reviewer",
+                color: "blue", instructions: "", workspaceId: UUID(),
+                panelId: UUID(), createdAt: Date()
+            ),
+        ])
+        orchestrator.remoteAgentRouteLeases["removed-1"] = TeamOrchestrator.RemoteAgentRouteLease(
+            teamName: teamName, grantID: grantID
+        )
+        defer {
+            orchestrator.remoteAgentRouteLeases.removeValue(forKey: "removed-1")
+            orchestrator.forgetTeamForTests(teamName)
+        }
+
+        // The agent left the roster; another member of the same team must
+        // not inherit its grant.
+        XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
+
+        // The team itself is gone.
+        orchestrator.forgetTeamForTests(teamName)
+        XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
+        XCTAssertEqual(
+            GhosttyPaneSurfaceProvider.bindRemoteAgentReport(
+                ["team_name": teamName, "content": "x"],
+                requestedTeamNames: [teamName],
+                author: orchestrator.remoteAgentReportAuthor(grantID: grantID)
+            ).failureCode,
+            "report_requires_agent_route"
+        )
+    }
+}
+
+private extension Result where Failure == PeerTeamCallFailure {
+    var failureCode: String? {
+        if case .failure(let failure) = self { return failure.code }
+        return nil
+    }
 }
