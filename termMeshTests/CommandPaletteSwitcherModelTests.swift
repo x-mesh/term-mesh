@@ -505,9 +505,115 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
             "%lld result": "결과 %lld개", "%lld results": "결과 %lld개",
             "%lld workspace": "워크스페이스 %lld개", "%lld workspaces": "워크스페이스 %lld개",
             "%lld pane": "pane %lld개", "%lld panes": "pane %lld개",
+            "Not running": "실행 중 아님", "Can't receive messages": "메시지를 받을 수 없음",
         ]
         for (key, korean) in expected {
             XCTAssertEqual(LanguageSettings.localized(key, defaults: defaults), korean, key)
         }
+    }
+
+    // MARK: - Agents across hosts
+
+    func testRecipientRowParsesTheTeamRecipientsShape() throws {
+        let leader = try XCTUnwrap(CommandPaletteAgentRecipient(row: [
+            "team_name": "t", "agent_id": "L", "agent_name": "leader", "role": "leader",
+            "provider": "claude", "can_receive": true, "unavailable_reason": NSNull(),
+            "host": "this-mac", "host_key": NSNull(),
+        ]))
+        XCTAssertEqual(leader, CommandPaletteAgentRecipient(
+            teamName: "t", agentID: "L", name: "leader", provider: "claude", isLeader: true, unavailableReason: nil
+        ))
+
+        let remote = try XCTUnwrap(CommandPaletteAgentRecipient(row: [
+            "team_name": "t", "agent_id": "m1", "agent_name": "executor", "role": "member",
+            "provider": "codex", "can_receive": false, "unavailable_reason": "query_owning_host",
+            "host": "mac-studio", "host_key": "ssh:studio",
+        ]))
+        XCTAssertFalse(remote.isLeader)
+        XCTAssertEqual(remote.unavailableReason, "query_owning_host")
+
+        // A row that says it cannot receive but names no reason is still unavailable.
+        let noReason = try XCTUnwrap(CommandPaletteAgentRecipient(row: [
+            "team_name": "t", "agent_id": "m2", "agent_name": "x", "can_receive": false,
+        ]))
+        XCTAssertEqual(noReason.unavailableReason, "unknown")
+        XCTAssertEqual(noReason.provider, "unknown")
+
+        XCTAssertNil(CommandPaletteAgentRecipient(row: ["team_name": "t", "agent_name": "x"]))
+    }
+
+    func testAgentReachNamesOnlyStatesThisMacKnows() {
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentReach(unavailableReason: nil), .canReceive)
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentReach(unavailableReason: "query_owning_host"), .decidedByHost)
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentReach(unavailableReason: "session_not_running"), .notRunning)
+        for reason in ["no_managed_input_transport", "unsupported_provider", "worker_inbox_requires_team_authority",
+                       "migration_in_flight", "inbox_registration_unavailable", "unknown"] {
+            XCTAssertEqual(CommandPaletteSwitcherModel.agentReach(unavailableReason: reason), .cannotReceive, reason)
+        }
+        XCTAssertNil(CommandPaletteAgentReach.canReceive.label)
+        XCTAssertNil(CommandPaletteAgentReach.decidedByHost.label)
+        XCTAssertEqual(CommandPaletteAgentReach.notRunning.label, "Not running")
+        XCTAssertEqual(CommandPaletteAgentReach.cannotReceive.label, "Can't receive messages")
+    }
+
+    func testAgentsJoinToTheirPanesAcrossHostsAndTeams() {
+        let leaderPanel = UUID(), remotePanel = UUID(), otherTeamPanel = UUID()
+        let recipients = [
+            CommandPaletteAgentRecipient(teamName: "a", agentID: "m1", name: "executor", provider: "codex", isLeader: false, unavailableReason: "query_owning_host"),
+            CommandPaletteAgentRecipient(teamName: "a", agentID: "headless", name: "explorer", provider: "claude", isLeader: false, unavailableReason: "no_managed_input_transport"),
+            CommandPaletteAgentRecipient(teamName: "a", agentID: leaderPanel.uuidString, name: "leader", provider: "claude", isLeader: true, unavailableReason: nil),
+            // Same agent id in another team is another agent.
+            CommandPaletteAgentRecipient(teamName: "b", agentID: "m1", name: "reviewer", provider: "claude", isLeader: false, unavailableReason: "session_not_running"),
+        ]
+        let panels: [CommandPaletteAgentKey: UUID] = [
+            CommandPaletteAgentKey(teamName: "a", agentID: "m1"): remotePanel,
+            CommandPaletteAgentKey(teamName: "a", agentID: leaderPanel.uuidString): leaderPanel,
+            CommandPaletteAgentKey(teamName: "b", agentID: "m1"): otherTeamPanel,
+        ]
+        let agents = CommandPaletteSwitcherModel.agentsByPanel(recipients: recipients, panels: panels)
+
+        XCTAssertEqual(agents.count, 3, "an agent with no pane here gets no row")
+        XCTAssertEqual(agents[remotePanel], CommandPaletteSwitcherAgent(name: "executor", provider: "codex", teamName: "a", isLeader: false, reach: .decidedByHost))
+        XCTAssertEqual(agents[leaderPanel], CommandPaletteSwitcherAgent(name: "leader", provider: "claude", teamName: "a", isLeader: true, reach: .canReceive))
+        XCTAssertEqual(agents[otherTeamPanel]?.name, "reviewer")
+        XCTAssertEqual(agents[otherTeamPanel]?.reach, .notRunning)
+    }
+
+    func testFirstRecipientKeepsAPaneTwoRowsName() {
+        let panel = UUID()
+        let recipients = [
+            CommandPaletteAgentRecipient(teamName: "a", agentID: "1", name: "first", provider: "claude", isLeader: false, unavailableReason: nil),
+            CommandPaletteAgentRecipient(teamName: "b", agentID: "2", name: "second", provider: "codex", isLeader: false, unavailableReason: nil),
+        ]
+        let panels: [CommandPaletteAgentKey: UUID] = [
+            CommandPaletteAgentKey(teamName: "a", agentID: "1"): panel,
+            CommandPaletteAgentKey(teamName: "b", agentID: "2"): panel,
+        ]
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentsByPanel(recipients: recipients, panels: panels)[panel]?.name, "first")
+    }
+
+    func testAgentKeywordsFindAPaneByNameCliAndTeam() {
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentKeywords(nil), [])
+        let member = CommandPaletteSwitcherAgent(name: "executor", provider: "codex", teamName: "mesh", isLeader: false, reach: .canReceive)
+        XCTAssertEqual(CommandPaletteSwitcherModel.agentKeywords(member), ["executor", "codex", "mesh", "agent"])
+        let leader = CommandPaletteSwitcherAgent(name: "leader", provider: "claude", teamName: "mesh", isLeader: true, reach: .canReceive)
+        XCTAssertTrue(CommandPaletteSwitcherModel.agentKeywords(leader).contains("leader"))
+    }
+
+    func testGroupsCarryTheAgentOfARemotePane() {
+        let agent = CommandPaletteSwitcherAgent(name: "executor", provider: "codex", teamName: "mesh", isLeader: false, reach: .decidedByHost)
+        var remote = pane(title: "Codex", host: studio)
+        remote.agent = agent
+        let plain = pane()
+        let groups = CommandPaletteSwitcherModel.groups(
+            workspaces: [workspace("w", panes: [plain, remote])],
+            rankedCommandIds: [remote.commandId],
+            queryIsEmpty: false,
+            homeDirectory: ""
+        )
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].panes.map(\.agent), [nil, agent])
+        XCTAssertEqual(groups[0].bestPaneId, remote.panelId)
+        XCTAssertEqual(groups[0].panes[1].host, studio)
     }
 }

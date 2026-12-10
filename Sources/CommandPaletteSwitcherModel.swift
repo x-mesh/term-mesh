@@ -140,6 +140,74 @@ enum CommandPaletteSwitcherLayout {
     }
 }
 
+/// One row of `team.recipients` (`TeamOrchestrator.meshRecipients`).
+struct CommandPaletteAgentRecipient: Equatable {
+    let teamName: String
+    let agentID: String
+    let name: String
+    let provider: String
+    let isLeader: Bool
+    /// nil when the row says the agent can receive.
+    let unavailableReason: String?
+
+    init(teamName: String, agentID: String, name: String, provider: String, isLeader: Bool, unavailableReason: String?) {
+        self.teamName = teamName
+        self.agentID = agentID
+        self.name = name
+        self.provider = provider
+        self.isLeader = isLeader
+        self.unavailableReason = unavailableReason
+    }
+
+    init?(row: [String: Any]) {
+        guard let teamName = row["team_name"] as? String,
+              let agentID = row["agent_id"] as? String,
+              let name = row["agent_name"] as? String
+        else { return nil }
+        let canReceive = row["can_receive"] as? Bool ?? false
+        self.init(
+            teamName: teamName,
+            agentID: agentID,
+            name: name,
+            provider: row["provider"] as? String ?? "unknown",
+            isLeader: row["role"] as? String == "leader",
+            unavailableReason: canReceive ? nil : (row["unavailable_reason"] as? String ?? "unknown")
+        )
+    }
+}
+
+struct CommandPaletteAgentKey: Hashable {
+    let teamName: String
+    let agentID: String
+}
+
+/// What the palette says about whether an agent takes a message.
+enum CommandPaletteAgentReach: Equatable {
+    case canReceive
+    /// The agent runs on another host, and only that host can say.
+    case decidedByHost
+    case notRunning
+    case cannotReceive
+
+    /// nil where the row shows nothing: a message is possible, or this Mac
+    /// cannot tell.
+    var label: String? {
+        switch self {
+        case .canReceive, .decidedByHost: return nil
+        case .notRunning: return "Not running"
+        case .cannotReceive: return "Can't receive messages"
+        }
+    }
+}
+
+struct CommandPaletteSwitcherAgent: Equatable {
+    let name: String
+    let provider: String
+    let teamName: String
+    let isLeader: Bool
+    let reach: CommandPaletteAgentReach
+}
+
 struct CommandPaletteSwitcherPaneInput {
     let panelId: UUID
     let commandId: String
@@ -149,6 +217,7 @@ struct CommandPaletteSwitcherPaneInput {
     let ports: [Int]
     let host: CommandPaletteSwitcherHost
     let isBrowser: Bool
+    var agent: CommandPaletteSwitcherAgent? = nil
 }
 
 struct CommandPaletteSwitcherWorkspaceInput {
@@ -175,6 +244,7 @@ struct CommandPaletteSwitcherPane: Identifiable, Equatable {
     let host: CommandPaletteSwitcherHost
     let isBrowser: Bool
     let isMatch: Bool
+    var agent: CommandPaletteSwitcherAgent? = nil
 }
 
 struct CommandPaletteSwitcherGroup: Identifiable, Equatable {
@@ -295,6 +365,45 @@ enum CommandPaletteSwitcherModel {
         }
     }
 
+    static func agentReach(unavailableReason: String?) -> CommandPaletteAgentReach {
+        switch unavailableReason {
+        case nil: return .canReceive
+        case "query_owning_host": return .decidedByHost
+        case "session_not_running": return .notRunning
+        default: return .cannotReceive
+        }
+    }
+
+    /// Joins recipient rows to the panes they run in. A recipient with no
+    /// pane here (headless, or a pane this Mac does not hold) is left out;
+    /// when two rows name one pane, the first keeps it.
+    static func agentsByPanel(
+        recipients: [CommandPaletteAgentRecipient],
+        panels: [CommandPaletteAgentKey: UUID]
+    ) -> [UUID: CommandPaletteSwitcherAgent] {
+        var out: [UUID: CommandPaletteSwitcherAgent] = [:]
+        for recipient in recipients {
+            guard let panelId = panels[CommandPaletteAgentKey(teamName: recipient.teamName, agentID: recipient.agentID)],
+                  out[panelId] == nil
+            else { continue }
+            out[panelId] = CommandPaletteSwitcherAgent(
+                name: recipient.name,
+                provider: recipient.provider,
+                teamName: recipient.teamName,
+                isLeader: recipient.isLeader,
+                reach: agentReach(unavailableReason: recipient.unavailableReason)
+            )
+        }
+        return out
+    }
+
+    /// Search words for a pane that runs an agent, so its name, CLI or team
+    /// finds it.
+    static func agentKeywords(_ agent: CommandPaletteSwitcherAgent?) -> [String] {
+        guard let agent else { return [] }
+        return [agent.name, agent.provider, agent.teamName, "agent"] + (agent.isLeader ? ["leader"] : [])
+    }
+
     private static let genericTitles: Set<String> = ["", "terminal", "tab", "zsh", "-zsh", "bash", "-bash", "fish", "sh", "login"]
 
     /// Parses `switcher.surface.<workspaceUUID>.<panelUUID>`.
@@ -412,7 +521,8 @@ enum CommandPaletteSwitcherModel {
                     ports: input.ports,
                     host: input.host,
                     isBrowser: input.isBrowser,
-                    isMatch: !queryIsEmpty && panePosition != nil
+                    isMatch: !queryIsEmpty && panePosition != nil,
+                    agent: input.agent
                 )
             }
             guard queryIsEmpty || workspacePosition != nil || bestPanePosition != nil else { continue }

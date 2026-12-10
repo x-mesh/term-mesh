@@ -8262,6 +8262,26 @@
           }
         }
       }
+    },
+    "Not running": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실행 중 아님"
+          }
+        }
+      }
+    },
+    "Can't receive messages": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지를 받을 수 없음"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -89,6 +89,30 @@ struct CommandPaletteHostChip: View {
     }
 }
 
+struct CommandPaletteAgentChip: View {
+    let agent: CommandPaletteSwitcherAgent
+    let query: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: agent.isLeader ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
+                .font(.system(size: 10))
+            CommandPaletteHighlightedText(text: "\(agent.name) · \(agent.provider)", query: query, dimmed: false)
+                .lineLimit(1)
+            if let reach = agent.reach.label {
+                Text(LocalizedStringKey(reach))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(0.07), in: Capsule())
+    }
+}
+
 struct CommandPaletteKeyCap: View {
     let key: String
 
@@ -608,6 +632,9 @@ struct CommandPaletteSwitcherRowView: View {
                     .lineLimit(1)
                 if pane.host != group.host {
                     CommandPaletteHostChip(host: pane.host)
+                }
+                if let agent = pane.agent {
+                    CommandPaletteAgentChip(agent: agent, query: query)
                 }
                 Spacer(minLength: 6)
                 if style != .preview {
