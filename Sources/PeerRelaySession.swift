@@ -302,6 +302,62 @@ final class RelayStallLogGateBox: @unchecked Sendable {
     }
 }
 
+/// Where the host→relay pump is, for the logs written when a pane stops
+/// working. Without it a pump that never noticed a closed transport could
+/// have been parked anywhere. Written by the detached pump and read by the
+/// input pump and the MainActor, hence a lock box.
+final class RelayPumpStageBox: @unchecked Sendable {
+    enum Stage: String {
+        case notStarted = "not-started"
+        case receiving
+        case handling
+        case deliveringOutput = "delivering-output"
+        case receiveFailed = "receive-failed"
+        case reconnecting
+        case ended
+    }
+
+    private let lock = NSLock()
+    private var stage: Stage = .notStarted
+    private var detail = ""
+    private var bytes = -1
+    private var since = DispatchTime.now().uptimeNanoseconds
+
+    /// Called per output chunk, so it formats nothing: `detail` is a literal
+    /// or a string the caller already holds, and `bytes` is formatted only in
+    /// `describe`.
+    func enter(_ stage: Stage, _ detail: String = "", bytes: Int = -1) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.lock()
+        self.stage = stage
+        self.detail = detail
+        self.bytes = bytes
+        since = now
+        lock.unlock()
+    }
+
+    func describe(now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> String {
+        lock.lock()
+        let stage = self.stage
+        let detail = self.detail
+        let bytes = self.bytes
+        let since = self.since
+        lock.unlock()
+        var parts: [String] = []
+        if !detail.isEmpty { parts.append(detail) }
+        if bytes >= 0 { parts.append("\(bytes)B") }
+        let label = parts.isEmpty ? stage.rawValue : "\(stage.rawValue)(\(parts.joined(separator: " ")))"
+        return "\(label) for \((now &- since) / 1_000_000)ms"
+    }
+
+    /// The case name only: a message's payload can be terminal output.
+    /// PtyData, the per-chunk case, skips the reflection.
+    static func kind(of message: PeerIncomingMessage) -> String {
+        if case .ptyData = message { return "ptyData" }
+        return Mirror(reflecting: message).children.first?.label ?? String(describing: message)
+    }
+}
+
 actor RelayFrameByteBudget {
     static let normalLimit = 256 * 1024
 
@@ -319,9 +375,28 @@ actor RelayFrameByteBudget {
     /// Uptime at the 0→1 waiter edge; nil while writes flow freely.
     private var stallStartedAt: UInt64?
     private var stallLogGate = RelayStallLogGate()
+    /// The drained log above is written only when a stall ends, so a stall
+    /// that never ends left no trace in a Release build. This reports one
+    /// that is still going: first after `ongoingStallFirstLog`, then at
+    /// doubling intervals up to `ongoingStallMaxInterval`.
+    private let ongoingStallFirstLog: Duration
+    private let ongoingStallMaxInterval: Duration
+    private let logLabel: String
+    private let logOngoingStall: @Sendable (String) -> Void
+    private var ongoingStallTask: Task<Void, Never>?
 
-    init(limit: Int = normalLimit) {
+    init(
+        limit: Int = normalLimit,
+        logLabel: String = "",
+        ongoingStallFirstLog: Duration = .seconds(5),
+        ongoingStallMaxInterval: Duration = .seconds(300),
+        logOngoingStall: @escaping @Sendable (String) -> Void = { RemoteWorkLog.warningOffMain($0) }
+    ) {
         self.limit = limit
+        self.logLabel = logLabel
+        self.ongoingStallFirstLog = ongoingStallFirstLog
+        self.ongoingStallMaxInterval = ongoingStallMaxInterval
+        self.logOngoingStall = logOngoingStall
     }
 
     func acquire(bytes: Int) async throws -> UUID {
@@ -346,7 +421,9 @@ actor RelayFrameByteBudget {
                     return
                 }
                 if waiters.isEmpty {
-                    stallStartedAt = DispatchTime.now().uptimeNanoseconds
+                    let startedAt = DispatchTime.now().uptimeNanoseconds
+                    stallStartedAt = startedAt
+                    watchOngoingStall(startedAt: startedAt)
                     #if DEBUG
                     dlog("peer.relay.backpressure.stall limit=\(limit) — relay socket write side backed up")
                     #endif
@@ -369,12 +446,48 @@ actor RelayFrameByteBudget {
         (reservedBytes, waiters.count)
     }
 
+    var isWatchingOngoingStall: Bool { ongoingStallTask != nil }
+
+    private func watchOngoingStall(startedAt: UInt64) {
+        ongoingStallTask?.cancel()
+        let first = ongoingStallFirstLog
+        let cap = ongoingStallMaxInterval
+        ongoingStallTask = Task { [weak self] in
+            var wait = first
+            while !Task.isCancelled {
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled,
+                      let self,
+                      await self.reportOngoingStall(startedAt: startedAt)
+                else { return }
+                wait = min(wait * 2, cap)
+            }
+        }
+    }
+
+    /// False once the stall this watch was armed for has ended.
+    private func reportOngoingStall(startedAt: UInt64) -> Bool {
+        guard stallStartedAt == startedAt else { return false }
+        let stalledMs = (DispatchTime.now().uptimeNanoseconds &- startedAt) / 1_000_000
+        let label = logLabel.isEmpty ? "" : " \(logLabel)"
+        logOngoingStall(
+            "Relay output still stalled\(label) — write queue full for \(stalledMs)ms with \(waiters.count) frame(s) waiting; the local pane is not draining, so the pump cannot read the host"
+        )
+        return true
+    }
+
+    private func endOngoingStallWatch() {
+        ongoingStallTask?.cancel()
+        ongoingStallTask = nil
+    }
+
     private func cancelWaiter(id: UUID) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
         let waiter = waiters.remove(at: index)
         waiter.continuation.resume(throwing: CancellationError())
         if waiters.isEmpty {
             stallStartedAt = nil
+            endOngoingStallWatch()
         } else {
             resumeWaiters()
         }
@@ -395,6 +508,7 @@ actor RelayFrameByteBudget {
             reserve(id: waiter.id, bytes: waiter.bytes)
             if waiters.isEmpty, let startedAt = stallStartedAt {
                 stallStartedAt = nil
+                endOngoingStallWatch()
                 let now = DispatchTime.now().uptimeNanoseconds
                 if stallLogGate.recordEpisode(durationNanos: now &- startedAt, now: now) {
                     RemoteWorkLog.infoOffMain(
@@ -413,6 +527,7 @@ actor RelayFrameByteBudget {
         guard stoppedError == nil else { return }
         stoppedError = error
         stallStartedAt = nil
+        endOngoingStallWatch()
         let pending = waiters
         waiters.removeAll()
         reservations.removeAll()
@@ -595,12 +710,12 @@ final class RelayFrameWriter: @unchecked Sendable {
     private var stopped = false
     private let onFailure: @Sendable (Error) -> Void
 
-    init(relay: RelaySocket, onFailure: @escaping @Sendable (Error) -> Void) {
+    init(relay: RelaySocket, logLabel: String = "", onFailure: @escaping @Sendable (Error) -> Void) {
         self.writeFrame = { type, payload in
             try relay.writeFrame(type: type, payload: payload)
         }
         self.onFailure = onFailure
-        self.budget = RelayFrameByteBudget()
+        self.budget = RelayFrameByteBudget(logLabel: logLabel)
     }
 
     init(
@@ -2690,6 +2805,7 @@ final class PeerRelaySession {
             "reconnect_cooldowns": reconnect.cooldowns,
             "reconnect_recoveries": reconnect.recoveries,
             "reconnect_circuit": reconnect.state.rawValue,
+            "pump_stage": pumpStage.describe(),
         ]
     }
 
@@ -2775,6 +2891,7 @@ final class PeerRelaySession {
     private let currentSessionSlot: PeerRelayCurrentSessionSlot
     private var transport: UnixSocketTransport?
     private var pumpTask: Task<Void, Never>?
+    nonisolated let pumpStage = RelayPumpStageBox()
     private var isTorndown = false
     /// True only while `reconnectOwnedSession`'s retry loop is running.
     ///
@@ -4151,7 +4268,10 @@ final class PeerRelaySession {
         let writer: RelayFrameWriter?
         let reader: RelayFrameReader?
         if let relay {
-            let liveWriter = RelayFrameWriter(relay: relay) { [weak self] error in
+            let liveWriter = RelayFrameWriter(
+                relay: relay,
+                logLabel: "host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12))"
+            ) { [weak self] error in
                 // Surface the failure instead of letting every relay I/O error look
                 // like a clean disconnect: log it (DEBUG) and fire onError so a
                 // consumer can distinguish a crash from a goodbye.
@@ -4278,6 +4398,7 @@ final class PeerRelaySession {
         let telemetryStore = self.relayTelemetry
         let hostLabel = self.hostKey?.description ?? self.hostDisplayName
         let surfaceLabel = self.surfaceID.base64EncodedString().prefix(12)
+        let pumpStage = self.pumpStage
 
         pumpTask = Task.detached(priority: .userInitiated) {
             // Host → relay: deliver PtyData frames to the relay socket.
@@ -4298,6 +4419,7 @@ final class PeerRelaySession {
                     var expectedByteSeq: UInt64?
                     var gapBytesTotal: UInt64 = 0
                     var gapCount = 0
+                    pumpStage.enter(.receiving, "shared")
                     for await chunk in ptyStream {
                         if Task.isCancelled { break }
                         // Timestamp before gap bookkeeping and recovery scheduling so
@@ -4342,13 +4464,17 @@ final class PeerRelaySession {
                             dlog("peer.relay.firstByte path=shared bytes=\(chunk.payload.count)")
                             #endif
                         }
+                        pumpStage.enter(.deliveringOutput, bytes: chunk.payload.count)
                         do {
                             try await deliverPtyData(chunk.payload, receivedAtNs)
                         } catch {
+                            pumpStage.enter(.ended)
                             disconnect("hostToRelay-enqueue-failed error=\(error)")
                             return
                         }
+                        pumpStage.enter(.receiving, "shared")
                     }
+                    pumpStage.enter(.ended)
                     disconnect("hostToRelay-ptyStream-end")
                     return
                 }
@@ -4374,12 +4500,15 @@ final class PeerRelaySession {
                 // `self.session`, so a receive error here can mean either a
                 // real disconnect or a deliberate swap to pump up next.
                 var currentSession = session
+                var currentTag = Self.sessionTag(session)
                 var currentGeneration = resumeTransitionGate.currentGeneration()
                 pumpLoop: while !Task.isCancelled {
                     let msg: PeerIncomingMessage
+                    pumpStage.enter(.receiving, currentTag)
                     do {
                         msg = try await currentSession.receiveNextMessage()
                     } catch {
+                        pumpStage.enter(.receiveFailed, currentTag)
                         #if DEBUG
                         while await self.debugHoldsHostToRelayFailure {
                             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -4405,6 +4534,7 @@ final class PeerRelaySession {
                             // reads as a spurious gap against the old session's
                             // trailing byte_seq.
                             currentSession = swapped
+                            currentTag = Self.sessionTag(swapped)
                             currentGeneration = resumeTransitionGate.currentGeneration()
                             expectedByteSeq = nil
                             gapBytesTotal = 0
@@ -4414,6 +4544,9 @@ final class PeerRelaySession {
                         RemoteWorkLog.warningOffMain(
                             "Peer receive failed host=\(hostLabel) surface=\(surfaceLabel) session=\(failedTag) sessionGen=\(currentGeneration) error=\(error)"
                         )
+                        if ownsSession {
+                            pumpStage.enter(.reconnecting, failedTag)
+                        }
                         if ownsSession,
                            await self.reconnectOwnedSession(
                                afterLosing: currentSession, generation: currentGeneration
@@ -4423,6 +4556,7 @@ final class PeerRelaySession {
                             dlog("peer.relay.receive.reconnected failed=\(failedTag) adopted=\(Self.sessionTag(swapped))")
                             #endif
                             currentSession = swapped
+                            currentTag = Self.sessionTag(swapped)
                             currentGeneration = resumeTransitionGate.currentGeneration()
                             expectedByteSeq = nil
                             gapBytesTotal = 0
@@ -4443,6 +4577,7 @@ final class PeerRelaySession {
                         endReason = "hostToRelay-receive-error session=\(failedTag) heal#\(healCount) error=\(error)"
                         break pumpLoop
                     }
+                    pumpStage.enter(.handling, RelayPumpStageBox.kind(of: msg))
                     switch msg {
                     case .teamLeaderCommandRequest(let request, let correlationID):
                         // A tm-agent running inside the remote pane can reach
@@ -4581,6 +4716,7 @@ final class PeerRelaySession {
                         }
                         switch route {
                         case .forward(let payload), .overflowFlush(let payload):
+                            pumpStage.enter(.deliveringOutput, bytes: payload.count)
                             do {
                                 try await deliverPtyData(payload, receivedAtNs)
                             } catch {
@@ -4738,6 +4874,7 @@ final class PeerRelaySession {
                         break
                     }
                 }
+                pumpStage.enter(.ended)
                 if notifyDisconnect {
                     disconnect(endReason)
                 } else {
@@ -4843,7 +4980,7 @@ final class PeerRelaySession {
                                 inputSendFailures &+= 1
                                 if inputSendFailures == 1 || inputSendFailures % 100 == 0 {
                                     RemoteWorkLog.warningOffMain(
-                                        "Peer key input dropped — send failed (\(inputSendFailures) total): \(error)"
+                                        "Peer key input dropped — send failed (\(inputSendFailures) total): \(error) host=\(hostLabel) surface=\(surfaceLabel) session=\(Self.sessionTag(current)) pump=\(pumpStage.describe())"
                                     )
                                 }
                                 await self.noteKeySendFailure(on: current, error: error)
@@ -5243,7 +5380,7 @@ final class PeerRelaySession {
         let failedTag = Self.sessionTag(failedSession)
         let label = "host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12)) session=\(failedTag)"
         RemoteWorkLog.warningOffMain(
-            "Peer key send found the transport closed \(label) error=\(error) — giving the pump \(Self.wedgedPumpGraceSeconds)s to notice"
+            "Peer key send found the transport closed \(label) error=\(error) pump=\(pumpStage.describe()) — giving the pump \(Self.wedgedPumpGraceSeconds)s to notice"
         )
         Task { [weak self] in
             try? await Task.sleep(
@@ -5254,7 +5391,7 @@ final class PeerRelaySession {
             else { return }
             self.endedOnWedgedPump = true
             RemoteWorkLog.warningOffMain(
-                "Peer pump wedged \(label) — it never noticed the closed transport; ending the relay so the pane is replaced"
+                "Peer pump wedged \(label) pump=\(self.pumpStage.describe()) — it never noticed the closed transport; ending the relay so the pane is replaced"
             )
             self.disconnect(reason: "pump-wedged session=\(failedTag)")
         }

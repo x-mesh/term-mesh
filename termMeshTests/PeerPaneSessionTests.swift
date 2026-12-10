@@ -8371,6 +8371,114 @@ final class RelayFrameByteBudgetTests: XCTestCase {
         let timing = try XCTUnwrap(snapshot["receive_to_feed"] as? [String: Any])
         XCTAssertEqual(timing["n"] as? Int, 1)
     }
+
+    private final class LogLines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        func append(_ line: String) { lock.lock(); lines.append(line); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return lines }
+    }
+
+    private func waitForLogCount(
+        _ log: LogLines, atLeast count: Int, timeout: TimeInterval = 2,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if log.all.count >= count { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("expected \(count) log line(s), got \(log.all.count)", file: file, line: line)
+    }
+
+    /// The drained log is written only when a stall ends; a stall that never
+    /// ends must still leave a Release-build line naming the pane.
+    func testStallThatNeverDrainsIsLoggedWhileStillWaiting() async throws {
+        let log = LogLines()
+        let budget = RelayFrameByteBudget(
+            limit: 10,
+            logLabel: "host=h surface=s",
+            ongoingStallFirstLog: .milliseconds(30),
+            ongoingStallMaxInterval: .milliseconds(60),
+            logOngoingStall: { log.append($0) }
+        )
+        _ = try await budget.acquire(bytes: 10)
+        let blocked = Task { try await budget.acquire(bytes: 5) }
+        await waitForWaiters(budget, count: 1)
+
+        await waitForLogCount(log, atLeast: 2)
+        let first = try XCTUnwrap(log.all.first)
+        XCTAssertTrue(first.contains("still stalled host=h surface=s"), first)
+        XCTAssertTrue(first.contains("1 frame(s) waiting"), first)
+
+        await budget.stop(error: CancellationError())
+        _ = try? await blocked.value
+    }
+
+    func testStallThatDrainsStopsTheOngoingLog() async throws {
+        let log = LogLines()
+        let budget = RelayFrameByteBudget(
+            limit: 10,
+            ongoingStallFirstLog: .milliseconds(80),
+            logOngoingStall: { log.append($0) }
+        )
+        let held = try await budget.acquire(bytes: 10)
+        let blocked = Task { try await budget.acquire(bytes: 5) }
+        await waitForWaiters(budget, count: 1)
+        let armed = await budget.isWatchingOngoingStall
+        XCTAssertTrue(armed)
+        await budget.release(held)
+        _ = try await blocked.value
+        let stillArmed = await budget.isWatchingOngoingStall
+        XCTAssertFalse(stillArmed)
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(log.all, [])
+    }
+
+    func testStoppedBudgetStopsTheOngoingLog() async throws {
+        let log = LogLines()
+        let budget = RelayFrameByteBudget(
+            limit: 10,
+            ongoingStallFirstLog: .milliseconds(80),
+            logOngoingStall: { log.append($0) }
+        )
+        _ = try await budget.acquire(bytes: 10)
+        let blocked = Task { try await budget.acquire(bytes: 5) }
+        await waitForWaiters(budget, count: 1)
+        await budget.stop(error: CancellationError())
+        _ = try? await blocked.value
+        let stillArmed = await budget.isWatchingOngoingStall
+        XCTAssertFalse(stillArmed)
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(log.all, [])
+    }
+}
+
+final class RelayPumpStageBoxTests: XCTestCase {
+    func testDescribeNamesStageDetailAndElapsedTime() {
+        let box = RelayPumpStageBox()
+        XCTAssertTrue(box.describe().hasPrefix("not-started for "))
+
+        box.enter(.deliveringOutput, bytes: 512)
+        let entered = DispatchTime.now().uptimeNanoseconds
+        let described = box.describe(now: entered + 1_500_000_000)
+        XCTAssertTrue(described.hasPrefix("delivering-output(512B) for 1"), described)
+        XCTAssertTrue(described.hasSuffix("ms"), described)
+
+        box.enter(.receiving, "0D2C")
+        XCTAssertTrue(box.describe().hasPrefix("receiving(0D2C) for "), box.describe())
+    }
+
+    func testKindIsTheCaseNameWithoutPayload() {
+        let message = PeerIncomingMessage.ptyData(
+            surfaceID: Data("s".utf8), byteSeq: 1, payload: Data("secret".utf8),
+            ptyCols: 80, ptyRows: 24
+        )
+        XCTAssertEqual(RelayPumpStageBox.kind(of: message), "ptyData")
+        XCTAssertEqual(RelayPumpStageBox.kind(of: .other), "other")
+    }
 }
 
 // MARK: - Relay input diagnostics
