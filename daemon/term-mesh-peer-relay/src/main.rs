@@ -93,6 +93,42 @@ fn rlog_stdin_bytes(label: &str, bytes: &[u8]) {
     ));
 }
 
+/// Where the socket reader's time goes, for the debug log only.
+///
+/// `read_wait` is the time spent waiting for the next PtyData frame from the
+/// app, and `write` is the time spent writing it to the Ghostty PTY. When the
+/// relay is the slow stage, `write` is most of the wall time; when the
+/// sender is, `read_wait` is.
+#[derive(Default)]
+struct OutputTiming {
+    frames: u64,
+    bytes: u64,
+    read_wait: Duration,
+    write: Duration,
+    max_write: Duration,
+}
+
+impl OutputTiming {
+    fn record(&mut self, read_wait: Duration, write: Duration, bytes: usize) {
+        self.frames += 1;
+        self.bytes += bytes as u64;
+        self.read_wait += read_wait;
+        self.write += write;
+        self.max_write = self.max_write.max(write);
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "frames={} bytes={} read_wait_us={} write_us={} max_write_us={}",
+            self.frames,
+            self.bytes,
+            self.read_wait.as_micros(),
+            self.write.as_micros(),
+            self.max_write.as_micros()
+        )
+    }
+}
+
 fn rlog(msg: &str) {
     if !relay_debug_enabled() {
         return;
@@ -1025,10 +1061,12 @@ fn main() {
     let mut total_out: u64 = 0;
     let mut next_mark: u64 = 1 << 20; // log cumulative throughput every 1 MiB
     let mut last_stall_report: Option<Instant> = None;
+    let mut timing = OutputTiming::default();
     loop {
         if test_read_delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(test_read_delay_ms));
         }
+        let read_started = Instant::now();
         match read_frame(&mut sock) {
             Err(e) => {
                 rlog(&format!(
@@ -1039,6 +1077,7 @@ fn main() {
             }
             Ok((TYPE_PTY_DATA, payload)) => {
                 let write_started = Instant::now();
+                let read_wait = write_started.duration_since(read_started);
                 let mut out = stdout.lock();
                 if let Err(e) = out.write_all(&payload) {
                     rlog(&format!(
@@ -1056,6 +1095,7 @@ fn main() {
                 }
                 drop(out);
                 total_out += payload.len() as u64;
+                timing.record(read_wait, write_started.elapsed(), payload.len());
                 // A slow write here means the LOCAL side (Ghostty's PTY /
                 // renderer) is not draining — the one segment of the chain
                 // the app cannot observe on its own. Report the episode back
@@ -1082,7 +1122,10 @@ fn main() {
                     }
                 }
                 if total_out >= next_mark {
-                    rlog(&format!("pty out cumulative={total_out} bytes"));
+                    rlog(&format!(
+                        "pty out cumulative={total_out} bytes {}",
+                        timing.summary()
+                    ));
                     next_mark += 1 << 20;
                 }
             }
@@ -1096,6 +1139,7 @@ fn main() {
         }
     }
 
+    rlog(&format!("socket-reader timing {}", timing.summary()));
     STOPPING.store(true, Ordering::Relaxed);
 
     // Close SIGWINCH pipe write end so the sigwinch thread unblocks.
@@ -1129,6 +1173,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_timing_sums_each_side_and_keeps_the_longest_write() {
+        let mut timing = super::OutputTiming::default();
+        timing.record(Duration::from_micros(900), Duration::from_micros(150), 4096);
+        timing.record(
+            Duration::from_micros(100),
+            Duration::from_micros(2_500),
+            65536,
+        );
+        assert_eq!(
+            timing.summary(),
+            "frames=2 bytes=69632 read_wait_us=1000 write_us=2650 max_write_us=2500"
+        );
+    }
+
     #[test]
     fn test_read_delay_defaults_to_disabled() {
         assert_eq!(super::parse_test_read_delay_ms(None), Ok(0));
