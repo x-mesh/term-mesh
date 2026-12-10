@@ -111,7 +111,9 @@ enum RemoteAdoptedPanes {
     }
 
     /// A host that cannot say which run it is (either id empty) is not
-    /// taken to have restarted: the surface list decides.
+    /// taken to have restarted: the surface list decides. Hosts up to 0.302.0
+    /// send no instance id, and a surface id can repeat across a restart, so
+    /// such an attach is unverified (`instanceIsVerifiable`).
     nonisolated static func check(
         saved: SavedRemotePane,
         surfaceIDs: [Data],
@@ -126,6 +128,61 @@ enum RemoteAdoptedPanes {
               let index = surfaceIDs.firstIndex(of: savedID)
         else { return .surfaceGone }
         return .attach(index: index)
+    }
+
+    /// Whether `check` could tell a restarted host from a running one. False
+    /// when the save or the host carries no instance id: the attach then
+    /// trusts the surface id alone.
+    nonisolated static func instanceIsVerifiable(saved: SavedRemotePane, hostInstanceID: Data) -> Bool {
+        !saved.hostInstanceIDHex.isEmpty && !hostInstanceID.isEmpty
+    }
+
+    /// Why a host could not be reached, from what ssh said on the way out.
+    /// ssh's wording is the only signal: the tunnel error carries its stderr.
+    enum ReachFailure: Equatable {
+        /// The login was refused.
+        case authentication
+        /// The host's SSH key no longer matches: possibly another machine at
+        /// the same address.
+        case hostIdentityChanged
+        /// No answer: DNS, routing, refused or timed-out connection.
+        case unreachable
+        /// Anything else; the raw error is shown with it.
+        case other
+    }
+
+    nonisolated static func reachFailure(from errorText: String) -> ReachFailure {
+        let text = errorText.lowercased()
+        if text.contains("host key verification failed")
+            || text.contains("remote host identification has changed") {
+            return .hostIdentityChanged
+        }
+        if text.contains("permission denied")
+            || text.contains("too many authentication failures")
+            || text.contains("authentication failed") {
+            return .authentication
+        }
+        let unreachable = [
+            "could not resolve hostname", "name or service not known",
+            "nodename nor servname", "temporary failure in name resolution",
+            "connection refused", "connection timed out", "operation timed out",
+            "no route to host", "network is unreachable", "host is down",
+            "connection closed by remote host",
+        ]
+        if unreachable.contains(where: text.contains) { return .unreachable }
+        return .other
+    }
+
+    /// The pane's first line for a host that could not be reached.
+    nonisolated static func reachFailureMessage(_ failure: ReachFailure) -> String {
+        switch failure {
+        case .authentication:
+            return "The host refused the SSH login."
+        case .hostIdentityChanged:
+            return "The host's SSH identity changed. Another machine may answer at this address."
+        case .unreachable, .other:
+            return "Could not reach the host."
+        }
     }
 
     /// The references of one pane, the tab the user was looking at first, and
@@ -294,12 +351,29 @@ enum RemoteAdoptedPanes {
         }
     }
 
+    /// Whether the saved host is still in the host list. Only an SSH host
+    /// has a profile; a direct socket never had one.
+    nonisolated static func profileWasRemoved(
+        host: SavedRemoteHost,
+        profileExists: (String) -> Bool
+    ) -> Bool {
+        guard case .ssh(let target, _, _, _) = host else { return false }
+        return !profileExists(target)
+    }
+
     private static func failureText(_ message: String, cause: Error?, ref: SavedRemotePane) -> String {
         let host = String(describing: ref.host.spec.hostKey)
         let title = ref.title.isEmpty ? "" : " (\(ref.title))"
+        let removed = profileWasRemoved(host: ref.host) {
+            PeerHostProfileStore.shared.profile(forSSHTarget: $0) != nil
+        }
         return LanguageSettings.localized(message) + "\r\n"
             + (cause.map { "\($0)\r\n" } ?? "")
-            + host + title + "\r\n\r\n"
+            + host + title + "\r\n"
+            + (removed
+                ? LanguageSettings.localized("This host is no longer in the host list.") + "\r\n"
+                : "")
+            + "\r\n"
             + LanguageSettings.localized("r: retry / Return: close")
     }
 
@@ -320,7 +394,7 @@ enum RemoteAdoptedPanes {
         do {
             lease = try await registry.acquire(spec)
         } catch {
-            fail("Could not reach the host.", error)
+            fail(reachFailureMessage(reachFailure(from: String(describing: error))), error)
             return
         }
         let listed: (surfaces: [Termmesh_Peer_V1_SurfaceInfo], hostInstanceID: Data)
@@ -335,7 +409,7 @@ enum RemoteAdoptedPanes {
         switch check(saved: ref, surfaceIDs: listed.surfaces.map(\.surfaceID), hostInstanceID: listed.hostInstanceID) {
         case .hostRestarted:
             registry.release(lease)
-            fail("The host's background service restarted; this shell is gone.")
+            fail("The host's background service is not the run this pane was saved from: it restarted, or another machine answers at this address. This shell is gone.")
             return
         case .surfaceGone:
             registry.release(lease)
@@ -343,6 +417,13 @@ enum RemoteAdoptedPanes {
             return
         case .attach(let index):
             surface = listed.surfaces[index]
+            if !instanceIsVerifiable(saved: ref, hostInstanceID: listed.hostInstanceID) {
+                RemoteWorkLog.info(
+                    "Reattaching \(ref.title.isEmpty ? "a remote shell" : ref.title) on \(spec.hostKey) "
+                        + "by its surface id alone: the host does not report whether it restarted "
+                        + "(no host instance id), so this may be a different shell with the same id."
+                )
+            }
         }
         guard !SessionHostPanes.isAgentSurfaceType(surface.surfaceType) else {
             registry.release(lease)

@@ -120,6 +120,44 @@ final class RemoteAdoptedPanesTests: XCTestCase {
         )
     }
 
+    func test_anAttachWithoutInstanceIDsIsUnverified() {
+        XCTAssertTrue(RemoteAdoptedPanes.instanceIsVerifiable(saved: ref("0a", instance: "aa"), hostInstanceID: Data([0xaa])))
+        XCTAssertFalse(RemoteAdoptedPanes.instanceIsVerifiable(saved: ref("0a", instance: ""), hostInstanceID: Data([0xaa])))
+        XCTAssertFalse(RemoteAdoptedPanes.instanceIsVerifiable(saved: ref("0a", instance: "aa"), hostInstanceID: Data()))
+    }
+
+    func test_sshStderrSortsReachFailures() {
+        typealias F = RemoteAdoptedPanes.ReachFailure
+        let cases: [(String, F)] = [
+            ("ssh stderr: root@h: Permission denied (publickey).", .authentication),
+            ("Received disconnect: Too many authentication failures", .authentication),
+            ("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@", .hostIdentityChanged),
+            ("Host key verification failed.", .hostIdentityChanged),
+            ("ssh: Could not resolve hostname nope: nodename nor servname provided", .unreachable),
+            ("ssh: connect to host h port 22: Connection refused", .unreachable),
+            ("ssh: connect to host h port 22: Operation timed out", .unreachable),
+            ("ssh: connect to host h port 22: No route to host", .unreachable),
+            ("h's tunnel was replaced and no new connection came up to join", .other),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(RemoteAdoptedPanes.reachFailure(from: text), expected, text)
+        }
+    }
+
+    func test_eachReachFailureHasItsOwnFirstLineExceptTheUnknownOne() {
+        typealias F = RemoteAdoptedPanes.ReachFailure
+        let messages = [F.authentication, .hostIdentityChanged, .unreachable].map(RemoteAdoptedPanes.reachFailureMessage)
+        XCTAssertEqual(Set(messages).count, 3)
+        XCTAssertEqual(RemoteAdoptedPanes.reachFailureMessage(.other), RemoteAdoptedPanes.reachFailureMessage(.unreachable))
+    }
+
+    func test_onlyAnSSHHostMissingFromTheListCountsAsRemoved() {
+        let ssh = SavedRemoteHost.ssh(target: "u@h", remoteSockPath: "/run/p.sock", port: nil, identityFile: nil)
+        XCTAssertTrue(RemoteAdoptedPanes.profileWasRemoved(host: ssh) { _ in false })
+        XCTAssertFalse(RemoteAdoptedPanes.profileWasRemoved(host: ssh) { $0 == "u@h" })
+        XCTAssertFalse(RemoteAdoptedPanes.profileWasRemoved(host: .direct(sockPath: "/tmp/p.sock")) { _ in false })
+    }
+
     func test_aPaneOfOnlyRemoteTabsRestoresTheSelectedOneFirstAndDropsThePlaceholder() {
         let saved = pane(["a", "b", "c"], selected: "b")
         let plan = RemoteAdoptedPanes.restorePlan(
