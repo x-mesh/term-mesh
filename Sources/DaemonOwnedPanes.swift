@@ -596,6 +596,9 @@ enum DaemonOwnedPanes {
     /// rest covers a daemon the app is still starting.
     nonisolated static let newShellDeadline: Duration = .seconds(3)
     nonisolated static let listenPollInterval: Duration = .milliseconds(100)
+    /// How long a new terminal waits for a `daemon.replace` the app started
+    /// to finish before it runs a shell of the app's own.
+    nonisolated static let newShellReplacementWait: Duration = .seconds(15)
 
     enum NewShellOutcome<Attached> {
         case attached(Attached)
@@ -608,16 +611,18 @@ enum DaemonOwnedPanes {
     }
 
     /// Attach a new terminal's shell, or say why the app should run it
-    /// instead. Nothing here waits longer than `deadline`: a new pane must
-    /// not sit blocked on a daemon that is gone, stuck, or being replaced
-    /// (a restore does wait for those; see `retryingUntilDaemonIsUp`).
+    /// instead. A new pane must not sit blocked on a daemon that is gone or
+    /// stuck (a restore does wait for those; see `retryingUntilDaemonIsUp`).
     ///
-    /// A daemon that is wanted but not listening yet is one the app is still
-    /// starting, so it is given the deadline to come up. An attach that
-    /// finishes after the deadline hands its shell to `lateSuccess`, since
-    /// no pane shows it.
+    /// A replacement the app started is waited out for `replacementWait`.
+    /// After that, nothing waits longer than `deadline`: a daemon that is
+    /// wanted but not listening yet is one the app is still starting, so it
+    /// is given the deadline to come up, and one that comes up only after
+    /// the deadline is not asked at all. An attach that finishes after the
+    /// deadline hands its shell to `lateSuccess`, since no pane shows it.
     static func attachNewShell<Attached>(
         deadline: Duration = newShellDeadline,
+        replacementWait: Duration = newShellReplacementWait,
         pollInterval: Duration = listenPollInterval,
         isListening: () -> Bool,
         daemonIsBeingReplaced: () -> Bool,
@@ -626,8 +631,14 @@ enum DaemonOwnedPanes {
         lateSuccess: @escaping @MainActor (Attached) -> Void
     ) async -> NewShellOutcome<Attached> {
         let clock = ContinuousClock()
+        if daemonIsBeingReplaced() {
+            let waitStart = clock.now
+            repeat {
+                if waitStart.duration(to: clock.now) >= replacementWait { return .fallBack(.beingUpdated) }
+                try? await Task.sleep(for: pollInterval)
+            } while daemonIsBeingReplaced()
+        }
         let start = clock.now
-        if daemonIsBeingReplaced() { return .fallBack(.beingUpdated) }
         if !isListening() {
             guard daemonIsWanted() else { return .fallBack(.notRunning) }
             repeat {
@@ -636,6 +647,9 @@ enum DaemonOwnedPanes {
             } while !isListening()
         }
         let remaining = deadline - start.duration(to: clock.now)
+        // The poll can wake to an open socket after the deadline. Attaching
+        // then would race a deadline that has already passed.
+        guard remaining > .zero else { return .fallBack(.notRunning) }
         let decided = DecidedOnce()
         return await withCheckedContinuation { continuation in
             Task { @MainActor in

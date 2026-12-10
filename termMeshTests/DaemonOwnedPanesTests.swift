@@ -333,9 +333,13 @@ final class DaemonOwnedPanesTests: XCTestCase {
 
     private struct NoDaemon: Error {}
 
-    func test_aNewShellDoesNotWaitForADaemonBeingReplaced() async {
+    func test_aNewShellGivesUpOnAReplacementThatOutlastsTheWait() async {
         var calls = 0
+        let clock = ContinuousClock()
+        let start = clock.now
         let outcome = await DaemonOwnedPanes.attachNewShell(
+            replacementWait: .milliseconds(50),
+            pollInterval: .milliseconds(5),
             isListening: { true },
             daemonIsBeingReplaced: { true },
             daemonIsWanted: { true },
@@ -344,6 +348,38 @@ final class DaemonOwnedPanesTests: XCTestCase {
         )
         guard case .fallBack(.beingUpdated) = outcome else { return XCTFail("got \(outcome)") }
         XCTAssertEqual(calls, 0)
+        XCTAssertGreaterThanOrEqual(start.duration(to: clock.now), .milliseconds(50))
+    }
+
+    func test_aNewShellWaitsOutAReplacementThatEndsInTime() async {
+        var checks = 0
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            replacementWait: .seconds(5),
+            pollInterval: .milliseconds(1),
+            isListening: { true },
+            daemonIsBeingReplaced: { checks += 1; return checks <= 3 },
+            daemonIsWanted: { true },
+            attach: { () -> String in "shell" },
+            lateSuccess: { _ in XCTFail("attached in time") }
+        )
+        guard case .attached("shell") = outcome else { return XCTFail("got \(outcome)") }
+    }
+
+    func test_aSocketThatOpensAfterTheDeadlineIsNotAsked() async {
+        var calls = 0
+        let clock = ContinuousClock()
+        let start = clock.now
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .milliseconds(30),
+            pollInterval: .milliseconds(60),
+            isListening: { start.duration(to: clock.now) >= .milliseconds(40) },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in calls += 1; return "shell" },
+            lateSuccess: { _ in XCTFail("nothing should be attached") }
+        )
+        guard case .fallBack(.notRunning) = outcome else { return XCTFail("got \(outcome)") }
+        XCTAssertEqual(calls, 0, "a daemon that came up after the deadline was still asked for a shell")
     }
 
     func test_aNewShellRunsInTheAppAtOnceWhenNoDaemonIsWanted() async {
