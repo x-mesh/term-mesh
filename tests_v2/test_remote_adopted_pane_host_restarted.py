@@ -71,7 +71,7 @@ def _restart_gui_host(target: str, root: str) -> None:
     }
     assignments = " ".join(f"{k}={q(v)}" for k, v in env.items())
     start = (
-        f"env {assignments} nohup {q(root + '/' + GUI_BINARY)} "
+        f"env {assignments} nohup {q(root + '/' + GUI_BINARY)} -AppleLanguages {q('(en)')} "
         f">>{q(root + '/gui.log')} 2>&1 </dev/null & echo $! >{q(root + '/gui.pid')}"
     )
     result = _remote(target, start)
