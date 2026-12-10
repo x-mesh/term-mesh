@@ -22,6 +22,9 @@ enum DaemonCompatibility {
         case hostInstanceID
         /// The local daemon's `daemon.status` carries `image_started_at_ms`.
         case imageStartedAt
+        /// The local daemon's `daemon.status` carries `replace_blocker`,
+        /// even as `null`.
+        case replaceBlocker
     }
 
     struct Feature: Equatable, Identifiable {
@@ -41,8 +44,15 @@ enum DaemonCompatibility {
         withoutIt: "an update waits until the daemon's shells end, or a restart ends them"
     )
 
+    static let refusalCause = Feature(
+        id: "update refusal cause",
+        signal: .replaceBlocker,
+        since: nil,
+        withoutIt: "a refused in-place update ends at once instead of waiting for its cause to clear"
+    )
+
     /// What the local daemon's `daemon.status` decides.
-    static let localFeatures: [Feature] = [inPlaceUpdate]
+    static let localFeatures: [Feature] = [inPlaceUpdate, refusalCause]
 
     /// What a peer host's `Hello` decides, oldest first.
     static let peerFeatures: [Feature] = [
@@ -88,12 +98,13 @@ enum DaemonCompatibility {
         _ feature: Feature,
         capabilities: PeerCapabilities = PeerCapabilities(),
         hostInstanceID: Data = Data(),
-        imageStartedAtMs: Int64? = nil
+        status: TermMeshDaemon.DaemonStatusSnapshot? = nil
     ) -> Bool {
         switch feature.signal {
         case .capability(let capability): return capabilities.has(capability)
         case .hostInstanceID: return !hostInstanceID.isEmpty
-        case .imageStartedAt: return imageStartedAtMs != nil
+        case .imageStartedAt: return status?.imageStartedAtMs != nil
+        case .replaceBlocker: return status?.reportsReplaceBlocker == true
         }
     }
 
@@ -108,7 +119,7 @@ enum DaemonCompatibility {
     /// daemon that did not answer: an unanswered status says nothing.
     static func unavailable(status: TermMeshDaemon.DaemonStatusSnapshot?) -> [Feature] {
         guard let status, status.version != nil || status.pid != nil else { return [] }
-        return localFeatures.filter { !isAvailable($0, imageStartedAtMs: status.imageStartedAtMs) }
+        return localFeatures.filter { !isAvailable($0, status: status) }
     }
 
     /// One line per feature: what it is, from which release, and what the

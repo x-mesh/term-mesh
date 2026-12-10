@@ -989,7 +989,7 @@ final class DaemonCompatibilityTests: XCTestCase {
             case .hostInstanceID:
                 XCTAssertTrue(DaemonCompatibility.isAvailable(feature, hostInstanceID: instance))
                 XCTAssertFalse(DaemonCompatibility.isAvailable(feature, capabilities: all))
-            case .imageStartedAt:
+            case .imageStartedAt, .replaceBlocker:
                 XCTFail("\(feature.id) is a local feature")
             }
         }
@@ -1001,16 +1001,34 @@ final class DaemonCompatibilityTests: XCTestCase {
         )
         var current = old
         current.imageStartedAtMs = 1
+        current.reportsReplaceBlocker = true
         XCTAssertFalse(TermMeshDaemon.supportsInPlaceReplacement(old))
         XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(current))
-        XCTAssertEqual(DaemonCompatibility.unavailable(status: old).map(\.id), ["in-place update"])
+        XCTAssertEqual(
+            DaemonCompatibility.unavailable(status: old).map(\.id),
+            ["in-place update", "update refusal cause"]
+        )
         XCTAssertTrue(DaemonCompatibility.unavailable(status: current).isEmpty)
         // A dev build's version is missing or does not parse; the signal decides.
-        let dev = TermMeshDaemon.DaemonStatusSnapshot(
+        var dev = TermMeshDaemon.DaemonStatusSnapshot(
             version: nil, owner: .unreported, liveProjectSurfaces: nil, pid: 42, imageStartedAtMs: 1
         )
+        dev.reportsReplaceBlocker = true
         XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(dev))
         XCTAssertTrue(DaemonCompatibility.unavailable(status: dev).isEmpty)
+    }
+
+    /// A refusal is waited out exactly when the daemon reports the field,
+    /// `null` included: the retry loop and the list read the same signal.
+    func test_refusalsAreWaitedOutOnlyWhereTheDaemonReportsTheirCause() {
+        let withField = TermMeshDaemon.daemonStatusSnapshot(
+            from: ["version": "0.316.0", "pid": 7, "replace_blocker": NSNull()]
+        )
+        let withoutField = TermMeshDaemon.daemonStatusSnapshot(from: ["version": "0.316.0", "pid": 7])
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withField))
+        XCTAssertFalse(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withoutField))
+        XCTAssertFalse(DaemonCompatibility.unavailable(status: withField).map(\.id).contains("update refusal cause"))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: withoutField).map(\.id).contains("update refusal cause"))
     }
 
     /// A daemon that did not answer says nothing about what it lacks.
