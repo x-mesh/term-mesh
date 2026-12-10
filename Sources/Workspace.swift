@@ -124,10 +124,17 @@ final class Workspace: Identifiable {
 
     /// What a terminal relay pane says once its remote shell exited. A
     /// signal wins over the exit code, which a killed process does not set.
-    nonisolated static func remoteShellExitNotice(exitCode: Int32, signal: Int32) -> String {
-        signal != 0
-            ? String(format: LanguageSettings.localized("Remote shell ended by signal %d"), Int(signal))
-            : String(format: LanguageSettings.localized("Remote shell exited (exit code %d)"), Int(exitCode))
+    /// The code is shown only when the host knows it (`reason == "exited"`):
+    /// a Mac app host reports `unknown`, because its shells run under
+    /// `login`, which hides their status.
+    nonisolated static func remoteShellExitNotice(exitCode: Int32, signal: Int32, reason: String) -> String {
+        if signal != 0 {
+            return String(format: LanguageSettings.localized("Remote shell ended by signal %d"), Int(signal))
+        }
+        guard reason == "exited" else {
+            return LanguageSettings.localized("Remote shell exited")
+        }
+        return String(format: LanguageSettings.localized("Remote shell exited (exit code %d)"), Int(exitCode))
     }
     /// How each remote agent pane holds its surface. Missing means `.owned`.
     /// A `.linked` pane is an extra view opened by "Link to Workspace"; the
@@ -4195,7 +4202,7 @@ final class Workspace: Identifiable {
         // follows the host's own close instead.
         session.relaySession.onSurfaceExited = { [weak self, weak panel] exitCode, signal, reason in
             guard let self, self.peerMirror == nil else { return }
-            let notice = Self.remoteShellExitNotice(exitCode: exitCode, signal: signal)
+            let notice = Self.remoteShellExitNotice(exitCode: exitCode, signal: signal, reason: reason)
             self.remotePaneExits[panelId] = RemotePaneExit(
                 exitCode: exitCode, signal: signal, reason: reason, notice: notice
             )
