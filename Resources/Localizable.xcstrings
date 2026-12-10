@@ -8088,7 +8088,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@은(는) 등록된 호스트입니다. relay pane은 그 호스트에 새 셸을 열고, 연결이 끊겨도 셸은 계속 실행됩니다."
+            "value": "%@은(는) 등록된 호스트입니다. relay pane은 연결이 끊겨도 셸이 남습니다."
           }
         }
       }
