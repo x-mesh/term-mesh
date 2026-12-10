@@ -531,7 +531,8 @@ struct CommandPaletteSwitcherRowView: View {
     }
 
     private func hostRow(_ host: CommandPaletteSwitcherHost) -> some View {
-        let members = groups.filter { $0.host.key == host.key }
+        // Agents without a pane are neither a workspace nor a pane.
+        let members = groups.filter { $0.host.key == host.key && !$0.isAgentDirectory }
         let paneCount = members.reduce(0) { $0 + $1.panes.count }
         return selectable {
             HStack(spacing: 8) {
@@ -730,11 +731,13 @@ struct CommandPaletteSwitcherRowView: View {
             }
         } else {
             let matched = group.workspaceMatches ? 0 : group.matchedPanes.count
-            Text(
-                matched > 0
-                    ? "\(matched) of \(paneCountText(group.panes.count)) match"
-                    : "\(paneCountText(group.panes.count)) · \(group.panes.map(\.label).joined(separator: ", "))"
-            )
+            (group.isAgentDirectory
+                ? Text(verbatim: group.panes.map(\.label).joined(separator: ", "))
+                : Text(
+                    matched > 0
+                        ? "\(matched) of \(paneCountText(group.panes.count)) match"
+                        : "\(paneCountText(group.panes.count)) · \(group.panes.map(\.label).joined(separator: ", "))"
+                ))
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
             .lineLimit(1)

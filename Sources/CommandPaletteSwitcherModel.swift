@@ -242,9 +242,17 @@ struct CommandPaletteSurfaceKey: Hashable {
 /// What decides whether a host's recipients must be asked for again: the
 /// socket that reaches it and its teams with their members.
 struct CommandPaletteAgentHostSnapshot: Equatable {
-    let sockPath: String
+    struct Team: Equatable {
+        let name: String
+        /// Empty when the team presents no Project.
+        let projectID: String
+    }
+
+    /// Where the host's team work runs: its session owner, which is not
+    /// the serving socket on a Mac that serves peers from its app.
+    let teamHost: PeerPaneHostSpec
     let paletteHostKey: String
-    let teamNames: [String]
+    let teams: [Team]
     /// One entry per team, its name and member ids, so a member joining or
     /// leaving asks again.
     let signature: [String]
@@ -1087,7 +1095,10 @@ final class CommandPaletteAgentDirectory: ObservableObject {
     }
 
     func refreshLocal() {
-        local = readLocal()
+        let next = readLocal()
+        guard next != local else { return }
+        local = next
+        revision &+= 1
     }
 
     /// Asks again only the hosts whose socket or teams changed. A host that
@@ -1105,7 +1116,7 @@ final class CommandPaletteAgentDirectory: ObservableObject {
             let generation = generations[key, default: 0] &+ 1
             generations[key] = generation
             if remoteRecipients.removeValue(forKey: key) != nil { revision &+= 1 }
-            guard !snapshot.teamNames.isEmpty else { continue }
+            guard !snapshot.teams.isEmpty else { continue }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let answer = await self.fetchRemote(snapshot)

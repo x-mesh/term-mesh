@@ -718,14 +718,14 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
             asked.append(snapshot)
             return ["t": [row]]
         })
-        let first = CommandPaletteAgentHostSnapshot(sockPath: "/s", paletteHostKey: "studio", teamNames: ["t"], signature: ["t/m1"])
+        let first = CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: "/s"), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: ["t/m1"])
         directory.update(hosts: [first])
         directory.update(hosts: [first])
         await waitUntil { directory.remoteRecipients["studio"] != nil }
         XCTAssertEqual(asked.count, 1)
         XCTAssertEqual(directory.remoteRecipients["studio"]?["t"], [row])
 
-        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/s", paletteHostKey: "studio", teamNames: ["t"], signature: ["t/m1/m2"])])
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: "/s"), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: ["t/m1/m2"])])
         await waitUntil { asked.count == 2 && directory.remoteRecipients["studio"] != nil }
         XCTAssertEqual(asked.count, 2)
 
@@ -737,14 +737,14 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
     func testAgentDirectoryDropsAnAnswerForAHostThatChangedMeanwhile() async {
         var release: CheckedContinuation<Void, Never>?
         let directory = CommandPaletteAgentDirectory(readLocal: { CommandPaletteLocalAgents() }, fetchRemote: { snapshot in
-            if snapshot.sockPath == "/old" {
+            if snapshot.teamHost == .direct(sockPath: "/old") {
                 await withCheckedContinuation { release = $0 }
             }
-            return ["t": [CommandPaletteAgentRecipient(teamName: "t", agentID: snapshot.sockPath, name: "n", provider: "p", isLeader: false, unavailableReason: nil, hostKey: "studio")]]
+            return ["t": [CommandPaletteAgentRecipient(teamName: "t", agentID: snapshot.teamHost == .direct(sockPath: "/old") ? "/old" : "/new", name: "n", provider: "p", isLeader: false, unavailableReason: nil, hostKey: "studio")]]
         })
-        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/old", paletteHostKey: "studio", teamNames: ["t"], signature: ["t"])])
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: "/old"), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: ["t"])])
         await waitUntil { release != nil }
-        directory.update(hosts: [CommandPaletteAgentHostSnapshot(sockPath: "/new", paletteHostKey: "studio", teamNames: ["t"], signature: ["t"])])
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: "/new"), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: ["t"])])
         await waitUntil { directory.remoteRecipients["studio"] != nil }
         release?.resume()
         for _ in 0..<20 { await Task.yield() }

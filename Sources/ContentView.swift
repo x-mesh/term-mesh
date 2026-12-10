@@ -2298,7 +2298,10 @@ struct ContentView: View {
                 CommandPaletteAgentDirectory.shared.update(hosts: Self.commandPaletteAgentHostSnapshots())
             }
         })
+        // Opening the palette reads the local agents itself; this only keeps
+        // an open palette current, and `$teams` fires before the change lands.
         view = AnyView(view.onReceive(TeamOrchestrator.shared.$teams) { _ in
+            guard isCommandPalettePresented else { return }
             DispatchQueue.main.async { CommandPaletteAgentDirectory.shared.refreshLocal() }
         })
         view = AnyView(view.onReceive(CommandPaletteAgentDirectory.shared.$revision) { _ in
@@ -3336,6 +3339,11 @@ struct ContentView: View {
         }
 
         guard commandPaletteListScope == .switcher else { return nil }
+        if command.id.hasPrefix(CommandPaletteSwitcherModel.agentCommandPrefix) {
+            let reach = commandPaletteAgentPlacement().paneless
+                .first { CommandPaletteSwitcherModel.agentCommandId($0.key) == command.id }?.agent.reach
+            return CommandPaletteTrailingLabel(text: reach?.label ?? "Agent", style: .kind)
+        }
         if command.id.hasPrefix(CommandPaletteSwitcherModel.remoteWorkspacePrefix)
             || command.id.hasPrefix(CommandPaletteSwitcherModel.remoteSurfacePrefix) {
             return CommandPaletteTrailingLabel(text: "Remote", style: .kind)
@@ -3955,12 +3963,13 @@ struct ContentView: View {
     static func commandPaletteAgentHostSnapshots() -> [CommandPaletteAgentHostSnapshot] {
         RemoteHostStore.shared.sortedHosts.compactMap { host in
             let spec = host.paneHostSpec
-            guard host.isConnected, !spec.targetsLocalPeerServer, !host.activeSockPath.isEmpty else { return nil }
+            // nil until the handshake says where team work runs.
+            guard host.isConnected, !spec.targetsLocalPeerServer, let teamHost = host.teamHostSpec else { return nil }
             let teams = host.teams.sorted { $0.name < $1.name }
             return CommandPaletteAgentHostSnapshot(
-                sockPath: host.activeSockPath,
+                teamHost: teamHost,
                 paletteHostKey: commandPaletteSwitcherHost(for: spec.hostKey).key,
-                teamNames: teams.map(\.name),
+                teams: teams.map { CommandPaletteAgentHostSnapshot.Team(name: $0.name, projectID: $0.projectID) },
                 signature: teams.map { team in
                     ([team.name, team.leaderSurfaceID.base64EncodedString()] + team.members.map(\.agentInstanceID).sorted())
                         .joined(separator: "/")
@@ -3996,23 +4005,39 @@ struct ContentView: View {
     static func commandPaletteFetchRemoteRecipients(
         _ snapshot: CommandPaletteAgentHostSnapshot
     ) async -> [String: [CommandPaletteAgentRecipient]] {
-        guard let connection = try? await PeerRelaySession.connect(hostSockPath: snapshot.sockPath) else { return [:] }
+        guard let lease = try? await PeerPaneHostRegistry.shared.acquire(snapshot.teamHost) else { return [:] }
+        defer { PeerPaneHostRegistry.shared.release(lease) }
+        guard let connection = try? await PeerRelaySession.connect(hostSockPath: lease.hostSockPath) else { return [:] }
+        defer { Task { await connection.cancel() } }
+        // An app host answers a peer's team call through a bridge that holds
+        // its main thread while the lookup waits for that same thread, so the
+        // host's window would freeze until the call times out. Only a daemon
+        // is asked; an app host's agents keep their roster rows.
+        guard !RemoteHostStore.looksLikeGUIPeerHost(connection.hostCapabilities) else { return [:] }
         var answered: [String: [CommandPaletteAgentRecipient]] = [:]
-        for team in snapshot.teamNames {
-            guard let params = try? JSONSerialization.data(withJSONObject: ["team_name": team]),
-                  let json = String(data: params, encoding: .utf8) else { continue }
-            // A host without `team.call.v1` throws, and so does a timed-out
-            // read, which leaves the session unusable for the next call.
-            guard let response = try? await connection.session.callTeam(
-                method: "team.recipients", paramsJSON: json, timeoutSeconds: 3
-            ) else { break }
-            guard response.ok,
-                  let data = response.resultJson.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let rows = object["recipients"] as? [[String: Any]] else { continue }
-            answered[team] = rows.compactMap { CommandPaletteAgentRecipient(row: $0, hostKey: snapshot.paletteHostKey) }
+        teams: for team in snapshot.teams {
+            // A daemon finds a team by name only when it runs the team itself;
+            // a Project it shows is found by its id.
+            let selectors: [[String: String]] = [["team_name": team.name]]
+                + (team.projectID.isEmpty ? [] : [["project_id": team.projectID]])
+            for selector in selectors {
+                guard let params = try? JSONSerialization.data(withJSONObject: selector),
+                      let json = String(data: params, encoding: .utf8) else { continue }
+                // A host without `team.call.v1` throws, and so does a timed-out
+                // read, which leaves the session unusable for the next call.
+                guard let response = try? await connection.session.callTeam(
+                    method: "team.recipients", paramsJSON: json, timeoutSeconds: 3
+                ) else { break teams }
+                guard response.ok,
+                      let data = response.resultJson.data(using: .utf8),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let rows = object["recipients"] as? [[String: Any]] else { continue }
+                answered[team.name] = rows.compactMap {
+                    CommandPaletteAgentRecipient(row: $0, hostKey: snapshot.paletteHostKey)
+                }
+                continue teams
+            }
         }
-        await connection.cancel()
         return answered
     }
 
