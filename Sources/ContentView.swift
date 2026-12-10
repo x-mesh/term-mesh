@@ -4042,9 +4042,9 @@ struct ContentView: View {
         return hints
     }
 
-    private func commandPaletteFooterCount(switcherState: CommandPaletteSwitcherViewState?, resultCount: Int) -> String {
+    private func commandPaletteFooterCount(switcherState: CommandPaletteSwitcherViewState?, resultCount: Int) -> Text {
         guard let switcherState else {
-            return "\(resultCount) \(resultCount == 1 ? "result" : "results")"
+            return resultCount == 1 ? Text("\(resultCount) result") : Text("\(resultCount) results")
         }
         let shownGroups = Set(switcherState.rows.compactMap(\.group)).map { switcherState.groups[$0] }
         let workspaces = shownGroups.count
@@ -4052,7 +4052,9 @@ struct ContentView: View {
             let showsAll = switcherState.query.isEmpty || group.workspaceMatches
             return total + (showsAll ? group.panes.count : group.matchedPanes.count)
         }
-        return "\(workspaces) \(workspaces == 1 ? "workspace" : "workspaces") · \(panes) \(panes == 1 ? "pane" : "panes")"
+        return (workspaces == 1 ? Text("\(workspaces) workspace") : Text("\(workspaces) workspaces"))
+            + Text(verbatim: " · ")
+            + (panes == 1 ? Text("\(panes) pane") : Text("\(panes) panes"))
     }
 
     private func resetCommandPaletteSwitcherNavigation() {
