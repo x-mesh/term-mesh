@@ -1,7 +1,8 @@
 # Replace the daemon in place
 
-`term-meshd` can become a different `term-meshd` binary and keep its shells.
-An ordinary restart ends each shell, because the daemon owns each PTY.
+`term-meshd` can become a different `term-meshd` binary and keep its shells
+and its agent surfaces. An ordinary restart ends each shell, because the
+daemon owns each PTY.
 
 ## What stays
 
@@ -9,6 +10,9 @@ An ordinary restart ends each shell, because the daemon owns each PTY.
 - Each pane keeps its screen, its scrollback, and its replay buffer.
 - Output that a shell writes during the replacement is not lost. The kernel
   holds it until the new image reads the PTY again.
+- Each agent surface keeps its child process and its replay buffer. Input
+  that the daemon accepted and did not write goes to the new image. Output
+  that has no final newline yet also goes to the new image.
 - Each workspace keeps its split layout, its tabs, and its divider positions.
 - The daemon keeps its process ID and its host instance ID. A viewer that
   connects again continues from the sequence number that it holds.
@@ -16,6 +20,9 @@ An ordinary restart ends each shell, because the daemon owns each PTY.
 ## What does not stay
 
 - Each viewer connection closes. The viewer connects again.
+- After the daemon stops its readers, an agent surface refuses input until
+  the new image starts. The viewer receives `surface input queue full` and
+  can send the input again.
 - The mobile exposure registry and other state that only memory holds start
   empty, as they do after a restart.
 
@@ -45,7 +52,8 @@ The daemon refuses when a replacement can lose something:
 - The monitor holds a stopped process.
 - A pair review runs, or a sync operation is in flight.
 - The daemon received a stop request.
-- An agent surface is live.
+- A surface reader does not stop in 2 seconds. For an agent surface, a
+  child that does not read its stdin also causes this.
 - The screen engine is `vt100` (`TERMMESH_PEER_SCREEN_ENGINE`).
 - The daemon has no peer server (`TERMMESH_PEER_SOCKET` is not set).
 
@@ -157,30 +165,35 @@ connects.
 2. The daemon runs `<binary> --check-handoff <file>`. The binary must exit
    with status 0 and print the handoff format version that this daemon
    writes. If it does not, the daemon stops here.
-3. The daemon stops each PTY reader between two reads. It examines the
+3. The daemon stops each PTY reader between two reads. For an agent
+   surface, it stops the stdin writer between two inputs and the stdout
+   reader between two reads. It examines the
    refusal conditions again, because step 2 can take time. It also compares
    the file at the binary path with the file that step 2 ran. If an update
    replaced or rewrote the file, the daemon stops here. Then it writes the
    final handoff file.
 4. The daemon calls `execve` on the new binary. The PTY master descriptors
-   stay open across the call. The environment stays the same, except one
+   and the three pipes of each agent surface stay open across the call. The environment stays the same, except one
    `PATH` entry: the directory of the old binary changes to the directory of
    the new binary. The app puts its bundle `Resources/bin` in `PATH`, so
    helpers come from the new bundle when the app moved.
 5. The new image reads the file, deletes it, and starts a reader for each
-   PTY.
+   PTY and each agent surface. The writer of an agent surface writes the
+   queued input first.
 
 If `execve` fails, the daemon starts the readers again and continues.
 
 The handoff file is in the peer state directory with mode `0600`. Its format
-has a version number, and a daemon reads only the version that it was built
-for. The screen state inside it is the libghostty-vt snapshot format, which
+has a version number. A daemon reads its own version and each older version
+from version 1, and it refuses a newer version. Version 2 adds agent surfaces
+at the end of version 1. For a version 1 file, step 2 prints version 1, so a
+daemon from before version 2 accepts the answer. The screen state inside it is the libghostty-vt snapshot format, which
 has no compatibility guarantee between versions. Step 2 is the protection
 against a format difference.
 
 If the new image cannot read the file after `execve`, it closes the inherited
-PTY descriptors and starts as a new daemon. The shells then receive a hangup,
-as they do after a restart.
+PTY descriptors and agent pipes and starts as a new daemon. The shells then
+receive a hangup, as they do after a restart.
 
 ## Limits
 
