@@ -63,7 +63,8 @@ def main() -> int:
             row = activity(daemon, surface_hex)
             require(row["kind"] == "terminal", f"kind: {row}")
             require(row["ensured_key"] == "runner-gc-e2e", f"ensured_key: {row}")
-            require(row["lifetime"] is not None, f"lifetime missing: {row}")
+            # An ensured surface records no lifetime; the field is still reported.
+            require("lifetime" in row, f"lifetime field missing: {row}")
             require(row["live"] is True, f"live: {row}")
             require(row["observed_since_ms"] > 0, f"observed_since_ms: {row}")
 
