@@ -119,7 +119,97 @@
     'Apply': '적용',
     'Quick keys': '빠른 키',
     'Message': '메시지',
-    'Send': '보내기'
+    'Send': '보내기',
+    'Recipient host: {host}': '수신 호스트: {host}',
+    'chat': '채팅',
+    'chat transcript · read only': '채팅 기록 · 읽기 전용',
+    'chat transcript · read only (keys=none)': '채팅 기록 · 읽기 전용 (keys=none)',
+    'terminal · read only (keys=none)': '터미널 · 읽기 전용 (keys=none)',
+    'leader': '리더',
+    'no exposed panes': '노출된 pane 없음',
+    'Activity': '활동',
+    'Running': '실행 중',
+    'Running · {n} failed': '실행 중 · {n}개 실패',
+    '{n} failed': '{n}개 실패',
+    'Failed': '실패',
+    'Done': '완료',
+    'Input': '입력',
+    'Output': '출력',
+    'Leader': '리더',
+    'You': '나',
+    'In progress': '진행 중',
+    'Completed': '완료됨',
+    'sending…': '보내는 중…',
+    'key {key}…': '{key} 키 보내는 중…',
+    'sent {key}': '{key} 보냄',
+    'interrupted': '중단됨',
+    '{n} command': '명령 {n}개',
+    '{n} commands': '명령 {n}개',
+    '{tool} failed: {error}': '{tool} 실패: {error}',
+    '{tool} failed': '{tool} 실패',
+    'Edit': '편집',
+    'Tool': '도구',
+    'Ran {n} commands': '명령 {n}개 실행',
+    'Ran command': '명령 실행',
+    'Agent': '에이전트',
+    'failed': '실패',
+    'done': '완료',
+    'Chat': '채팅',
+    'Term': '터미널',
+    'connecting…': '연결 중…',
+    'durable requests': '보관된 요청',
+    'target pane': '대상 pane',
+    'view mode': '보기 모드',
+    'refresh': '새로 고침',
+    // Text the daemon sends in English (errors, warnings, built-in command help).
+    'Summarize the conversation to free context': '대화 요약으로 컨텍스트 정리',
+    'Review code changes': '코드 변경 검토',
+    'List skills': '스킬 목록 보기',
+    'Set run permissions': '실행 권한 설정',
+    'Show MCP connections': 'MCP 연결 보기',
+    'Create project instructions': '프로젝트 지침 생성',
+    'Use plan mode': '계획 모드 사용',
+    'Resume an earlier conversation': '이전 대화 이어가기',
+    'Show available commands': '사용할 수 있는 명령 보기',
+    'Show token usage and cost': '토큰 사용량과 비용 보기',
+    'Clear the conversation': '대화 초기화',
+    'Show context usage': '컨텍스트 사용량 보기',
+    'Choose reasoning effort': '추론 강도 선택',
+    'Manage plugins': '플러그인 관리',
+    'Show current status': '현재 상태 보기',
+    'Show settings': '설정 보기',
+    'Rewind to an earlier point': '이전 대화 지점으로 돌아가기',
+    'Show session status and usage': '세션 상태와 사용량 보기',
+    'Start a new conversation': '새 대화 시작',
+    'Show file changes': '파일 변경 보기',
+    'Fork the current conversation': '현재 대화 분기',
+    'Add a file to the context': '파일을 컨텍스트에 추가',
+    'Show app connections': '앱 연결 보기',
+    'Use this command in the terminal CLI.': '터미널 CLI에서 사용하는 명령입니다.',
+    'Some commands and skills could not be read. Reopen the list to retry.': '일부 명령·스킬을 읽지 못했습니다. 목록을 다시 열어 재시도하세요.',
+    'Commands and skills of a remote agent cannot be listed yet.': '원격 에이전트의 명령·스킬 목록은 아직 조회할 수 없습니다.',
+    'The plugin list could not be read. Reopen the list to retry.': '플러그인 목록을 읽지 못했습니다. 목록을 다시 열어 재시도하세요.',
+    'The plugin list could not be loaded. Reopen the list to retry.': '플러그인 목록을 조회하지 못했습니다. 목록을 다시 열어 재시도하세요.',
+    'The model is being changed. Try again in a moment.': '모델을 바꾸는 중입니다. 잠시 후 다시 시도하세요.',
+    'Supported only in terminal panes.': '터미널 pane에서만 지원합니다.',
+    'The question is no longer waiting for an answer.': '질문이 더 이상 대기 중이 아닙니다.',
+    'The question changed.': '질문이 바뀌었습니다.',
+    'The answer is incomplete.': '답변이 불완전합니다.',
+    'The answer is not in a valid format.': '답변 형식이 유효하지 않습니다.',
+    'The question state could not be saved.': '질문 상태를 저장할 수 없습니다.',
+    'Some plugin commands and skills could not be read.': '일부 플러그인의 명령·스킬을 읽지 못했습니다.',
+    'Some skills could not be read. Reopen the list to retry.': '일부 스킬을 읽지 못했습니다. 목록을 다시 열어 재시도하세요.',
+    'The Codex skill list is unavailable.': 'Codex의 스킬 목록을 조회할 수 없습니다.',
+    'Codex could not list its skills.': 'Codex의 스킬 목록을 조회하지 못했습니다.',
+    'Listing skills timed out. Try again.': '스킬 목록 조회 시간이 초과되었습니다. 다시 시도하세요.',
+    'The model can be changed after the response finishes.': '응답이 끝난 뒤에 모델을 바꿀 수 있습니다.',
+    'The terminal input box has a draft, so the model was not changed.': '터미널 입력창에 작성 중인 글이 있어 모델을 바꾸지 않았습니다.',
+    'Another menu is open in the terminal.': '터미널에 다른 메뉴가 열려 있습니다.',
+    'That question is already closed. Refresh the screen to check.': '그 질문은 이미 닫혔습니다. 화면을 새로 고쳐 확인하세요.',
+    'The menu could not be closed. Press Esc in the terminal.': '메뉴를 닫지 못했습니다. 터미널에서 Esc를 누르세요.',
+    'Listing models timed out.': '모델 목록 조회 시간이 초과됐습니다.',
+    'Not in the model list: {name}': '목록에 없는 모델입니다: {name}',
+    'Stopped because the terminal screen was not recognized: {line}': '터미널 화면을 알아보지 못해 중단했습니다: {line}'
   };
   var navigatorLanguage = window.navigator && window.navigator.language;
   var KOREAN = /^ko(-|$)/i.test(String(navigatorLanguage || ''));
@@ -130,6 +220,29 @@
     return out.replace(/\{(\w+)\}/g, function (match, name) {
       return Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match;
     });
+  }
+
+  // Server text with a value after the colon: the value is translated too,
+  // because a screen-recognition failure wraps another server message.
+  var KO_PATTERNS = [
+    'Not in the model list: {name}',
+    'Stopped because the terminal screen was not recognized: {line}'
+  ];
+
+  function trServer(text) {
+    if (!KOREAN || typeof text !== 'string') { return text; }
+    if (KO[text]) { return KO[text]; }
+    for (var i = 0; i < KO_PATTERNS.length; i++) {
+      var pattern = KO_PATTERNS[i];
+      var open = pattern.indexOf('{');
+      var prefix = pattern.slice(0, open);
+      if (text.indexOf(prefix) === 0) {
+        var values = {};
+        values[pattern.slice(open + 1, pattern.indexOf('}'))] = trServer(text.slice(prefix.length));
+        return tr(pattern, values);
+      }
+    }
+    return text;
   }
 
   // index.html is written in English: marked text and these attributes are
@@ -289,7 +402,7 @@
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
         if (!res.ok) {
           var code = data && data.error && data.error.code ? data.error.code : ('http_' + res.status);
-          var message = data && data.error && data.error.message ? data.error.message : res.statusText;
+          var message = data && data.error && data.error.message ? trServer(data.error.message) : res.statusText;
           var err = new Error(message);
           err.status = res.status;
           err.code = code;
@@ -371,8 +484,8 @@
 
   function targetLabel(t) {
     var bits = [];
-    if (t.kind === 'leader') { bits.push('leader'); }
-    if (t.kind === 'agent') { bits.push('chat'); }
+    if (t.kind === 'leader') { bits.push(tr('leader')); }
+    if (t.kind === 'agent') { bits.push(tr('chat')); }
     if (t.agent_cli) { bits.push(t.agent_cli); }
     if (t.remote_pane) { bits.push((t.relay_host || tr('another Mac')) + ' relay'); }
     var head = t.title || t.surface_id.slice(0, 8);
@@ -513,7 +626,7 @@
   function renderRelayOrigin(t) {
     var recipient = state.meshRecipient;
     if (isAgent(t) && recipient && recipient.surface_id === t.surface_id) {
-      el.relayOrigin.textContent = 'Recipient host: ' + recipient.host;
+      el.relayOrigin.textContent = tr('Recipient host: {host}', { host: recipient.host });
       el.relayOrigin.hidden = false;
     } else if (t && t.remote_pane) {
       el.relayOrigin.textContent = tr('Mobile gateway: {gateway} · actual terminal: {host} (relay)', {
@@ -577,15 +690,15 @@
     renderRelayOrigin(t);
     if (agent) {
       var chatName = t.agent_name || t.agent_cli || 'agent';
-      setStatus('chat · ' + chatName + (t.team_name ? ' @ ' + t.team_name : ''));
+      setStatus(tr('chat') + ' · ' + chatName + (t.team_name ? ' @ ' + t.team_name : ''));
       el.text.placeholder = tr('Message to {name}…', { name: chatName });
-      if (paneReadOnly) { setStatus('chat transcript · read only (keys=none)'); }
+      if (paneReadOnly) { setStatus(tr('chat transcript · read only (keys=none)')); }
     } else if (has) {
-      setStatus(t.kind === 'leader' ? 'leader · ' + (t.team_name || '') : (t.agent_cli || 'pane') + ' · ' + (t.cwd || ''));
+      setStatus(t.kind === 'leader' ? tr('leader') + ' · ' + (t.team_name || '') : (t.agent_cli || 'pane') + ' · ' + (t.cwd || ''));
       el.text.placeholder = tr('Message…');
-      if (paneReadOnly) { setStatus('terminal · read only (keys=none)'); }
+      if (paneReadOnly) { setStatus(tr('terminal · read only (keys=none)')); }
     } else {
-      setStatus('no exposed panes');
+      setStatus(tr('no exposed panes'));
     }
     if (changed || capabilityChanged) {
       state.lastText = null;
@@ -666,19 +779,19 @@
     var summary = document.createElement('summary');
     var marker = document.createElement('span'); marker.className = 'tool-marker'; marker.setAttribute('aria-hidden', 'true');
     var body = document.createElement('span'); body.className = 'tool-summary-body';
-    var name = document.createElement('span'); name.className = 'tool-name'; name.textContent = 'Activity';
+    var name = document.createElement('span'); name.className = 'tool-name'; name.textContent = tr('Activity');
     var head = document.createElement('span'); head.className = 'tool-head';
     var count = tools.length;
-    var bits = [count + ' command' + (count === 1 ? '' : 's')];
+    var bits = [tr(count === 1 ? '{n} command' : '{n} commands', { n: count })];
     if (group.turnEnd && group.turnEnd.duration) { bits.push(Math.round(group.turnEnd.duration) + 's'); }
     head.textContent = bits.join(' · ');
     var stateLabel = document.createElement('span'); stateLabel.className = 'tool-state';
     // An agent usually keeps working after a command fails, so a bundle can be
     // running and failed at once; "Failed" alone would read as finished.
     if (running) {
-      stateLabel.textContent = failedCount ? 'Running · ' + failedCount + ' failed' : 'Running';
+      stateLabel.textContent = failedCount ? tr('Running · {n} failed', { n: failedCount }) : tr('Running');
     } else {
-      stateLabel.textContent = failedCount > 1 ? failedCount + ' failed' : (failed ? 'Failed' : 'Done');
+      stateLabel.textContent = failedCount > 1 ? tr('{n} failed', { n: failedCount }) : tr(failed ? 'Failed' : 'Done');
     }
     body.appendChild(name); body.appendChild(head);
     summary.appendChild(marker); summary.appendChild(body); summary.appendChild(stateLabel);
@@ -686,8 +799,8 @@
       var errText = (failedTool.headline || '').replace(/\s+/g, ' ').trim();
       var err = document.createElement('span'); err.className = 'tool-change';
       err.textContent = errText
-        ? toolLabel(failedTool.name) + ' failed: ' + errText.slice(0, 80)
-        : toolLabel(failedTool.name) + ' failed';
+        ? tr('{tool} failed: {error}', { tool: toolLabel(failedTool.name), error: errText.slice(0, 80) })
+        : tr('{tool} failed', { tool: toolLabel(failedTool.name) });
       body.appendChild(err);
     }
     node.appendChild(summary);
@@ -726,7 +839,7 @@
       var name = document.createElement('span'); name.className = 'tool-name'; name.textContent = toolLabel(e.name);
       var head = document.createElement('span'); head.className = 'tool-head'; head.textContent = toolSummary(e);
       var stateLabel = document.createElement('span'); stateLabel.className = 'tool-state';
-      stateLabel.textContent = e.failed ? 'Failed' : (e.running ? 'Running' : 'Done');
+      stateLabel.textContent = tr(e.failed ? 'Failed' : (e.running ? 'Running' : 'Done'));
       body.appendChild(name); body.appendChild(head);
       summary.appendChild(marker); summary.appendChild(body); summary.appendChild(stateLabel);
       if (e.change) {
@@ -739,12 +852,12 @@
       node.appendChild(summary);
       var details = document.createElement('div'); details.className = 'tool-details';
       if (e.headline) {
-        var commandLabel = document.createElement('div'); commandLabel.className = 'tool-section-label'; commandLabel.textContent = e.name === 'exec' ? 'Command' : 'Input';
+        var commandLabel = document.createElement('div'); commandLabel.className = 'tool-section-label'; commandLabel.textContent = tr(e.name === 'exec' ? 'Command' : 'Input');
         var command = document.createElement('pre'); command.className = 'tool-command'; command.textContent = e.headline;
         details.appendChild(commandLabel); details.appendChild(command);
       }
       if (e.result) {
-        var resultLabel = document.createElement('div'); resultLabel.className = 'tool-section-label'; resultLabel.textContent = 'Output';
+        var resultLabel = document.createElement('div'); resultLabel.className = 'tool-section-label'; resultLabel.textContent = tr('Output');
         var pre = document.createElement('pre'); pre.className = 'tool-output'; pre.textContent = e.result;
         details.appendChild(resultLabel); details.appendChild(pre);
       }
@@ -754,14 +867,14 @@
     node = document.createElement('article');
     if (e.kind === 'said') {
       node.className = 'msg said' + (e.speaker === 'leader' ? ' leader' : '');
-      appendMessage(node, e.speaker === 'leader' ? 'Leader' : 'You', e.text || '');
+      appendMessage(node, tr(e.speaker === 'leader' ? 'Leader' : 'You'), e.text || '');
     } else if (e.kind === 'answered') {
-      node.className = 'msg answered'; appendMessage(node, 'Agent', e.text || '', true);
+      node.className = 'msg answered'; appendMessage(node, tr('Agent'), e.text || '', true);
     } else if (e.kind === 'thought') {
       node.className = 'msg thought'; node.textContent = (e.text || '').slice(0, 400);
     } else if (e.kind === 'turn_ended') {
       node.className = 'msg turn' + (e.failed ? ' failed' : '');
-      var bits = [e.failed ? 'failed' : 'done'];
+      var bits = [tr(e.failed ? 'failed' : 'done')];
       if (e.duration) { bits.push(Math.round(e.duration) + 's'); }
       if (e.cost) { bits.push('$' + Number(e.cost).toFixed(3)); }
       if (e.tokens_in || e.tokens_out) { bits.push('↑' + (e.tokens_in || 0) + ' ↓' + (e.tokens_out || 0)); }
@@ -1030,18 +1143,18 @@
   }
 
   function toolLabel(name) {
-    if (name === 'exec') { return 'Command'; }
-    if (name === 'apply_patch') { return 'Edit'; }
-    return name || 'Tool';
+    if (name === 'exec') { return tr('Command'); }
+    if (name === 'apply_patch') { return tr('Edit'); }
+    return name || tr('Tool');
   }
 
   function toolSummary(e) {
     var raw = (e.headline || '').replace(/\s+/g, ' ').trim();
-    if (!raw) { return e.running ? 'In progress' : 'Completed'; }
+    if (!raw) { return tr(e.running ? 'In progress' : 'Completed'); }
     if (e.name === 'exec') {
       var count = (raw.match(/tools.exec_command/g) || []).length;
-      if (count > 1) { return 'Ran ' + count + ' commands'; }
-      return 'Ran command';
+      if (count > 1) { return tr('Ran {n} commands', { n: count }); }
+      return tr('Ran command');
     }
     return raw.slice(0, 88);
   }
@@ -1138,7 +1251,7 @@
         if (t.kind === 'pane' && state.chatRunning && !isPaneReadOnly(t)) { refreshPrompt(t); }
         else { hidePrompt(); }
         if (isChat(t)) {
-          var access = isPaneReadOnly(t) ? 'chat transcript · read only' : 'chat';
+          var access = tr(isPaneReadOnly(t) ? 'chat transcript · read only' : 'chat');
           setStatus(access + ' · ' + (t.agent_name || t.agent_cli || 'agent') + ' · ' + new Date().toLocaleTimeString());
         }
       })
@@ -1340,7 +1453,7 @@
         state.lastError = null;
         var when = new Date().toLocaleTimeString();
         if (!isChat(t)) {
-          setStatus((t.kind === 'leader' ? 'leader' : (t.agent_cli || 'pane')) + ' · ' + when);
+          setStatus((t.kind === 'leader' ? tr('leader') : (t.agent_cli || 'pane')) + ' · ' + when);
         }
       })
       .catch(function (err) {
@@ -1483,8 +1596,14 @@
     api('GET', '/api/targets/' + encodeURIComponent(t.surface_id) + '/commands')
       .then(function (data) {
         if (generation !== state.commandGeneration || el.commandPicker.hidden) { return; }
-        state.commandItems = data && Array.isArray(data.items) ? data.items : [];
-        state.commandWarning = data && data.warning ? data.warning : '';
+        // Translated before search, so a Korean query matches built-in help.
+        state.commandItems = (data && Array.isArray(data.items) ? data.items : []).map(function (item) {
+          if (!item) { return item; }
+          var copy = Object.assign({}, item, { reason: trServer(item.reason) });
+          if (item.source === 'builtin') { copy.description = trServer(item.description); }
+          return copy;
+        });
+        state.commandWarning = data && data.warning ? trServer(data.warning) : '';
       })
       .catch(function (err) {
         if (generation !== state.commandGeneration) { return; }
@@ -1773,7 +1892,7 @@
     var terminalCommand = state.terminalAfterSend;
     state.sendInFlight = true;
     el.send.disabled = true;
-    setSendStatus('sending…');
+    setSendStatus(tr('sending…'));
     var body = { text: text, request_id: id, mode: chatInput ? 'chat' : 'terminal' };
     // Send means Enter in a terminal: the daemon delivers text and Return as
     // one turn so a separate Enter cannot race the paste.
@@ -1783,7 +1902,7 @@
       .then(function (data) {
         if (!data || data.state === 'failed') {
           var failure = data && data.error;
-          var error = new Error(failure && failure.message || 'text submission failed');
+          var error = new Error(failure && trServer(failure.message) || 'text submission failed');
           if (failure) { error.code = failure.code; }
           throw error;
         }
@@ -1823,10 +1942,10 @@
   function sendKey(key) {
     var t = state.selected;
     if (!t) { return Promise.resolve(); }
-    setSendStatus('key ' + key + '…');
+    setSendStatus(tr('key {key}…', { key: key }));
     return api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + '/key', { key: key })
       .then(function () {
-        setSendStatus('sent ' + key);
+        setSendStatus(tr('sent {key}', { key: key }));
         window.setTimeout(refreshNow, 250);
       })
       .catch(function (err) {
@@ -1881,7 +2000,7 @@
     if (!isChat(t) || isPaneReadOnly(t)) { return; }
     el.interrupt.disabled = true;
     api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + '/interrupt', {})
-      .then(function () { setSendStatus('interrupted'); refreshNow(); })
+      .then(function () { setSendStatus(tr('interrupted')); refreshNow(); })
       .catch(function (err) { setSendStatus(describeError(err), true); })
       .then(function () { el.interrupt.disabled = false; });
   });

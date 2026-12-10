@@ -19,12 +19,12 @@
       <select id="target" aria-label="target pane"></select>
     </label>
     <div id="view-switch" class="view-switch" role="group" aria-label="view mode" hidden>
-      <button id="view-chat" type="button">Chat</button>
-      <button id="view-terminal" type="button">Term</button>
+      <button id="view-chat" type="button" data-i18n>Chat</button>
+      <button id="view-terminal" type="button" data-i18n>Term</button>
     </div>
     <button id="refresh" type="button" class="icon" title="refresh" aria-label="refresh">↻</button>
   </div>
-  <div id="status" class="status" role="status" aria-live="polite">connecting…</div>
+  <div id="status" class="status" role="status" aria-live="polite" data-i18n>connecting…</div>
   <div id="relay-origin" class="relay-origin" hidden></div>
 </header>
 
@@ -56,7 +56,7 @@
 
   <section id="requests" class="requests" hidden>
     <div class="requests-head">
-      <span>durable requests</span>
+      <span data-i18n>durable requests</span>
       <span id="requests-count" class="muted"></span>
     </div>
     <ul id="requests-list"></ul>
@@ -103,7 +103,7 @@
       <button type="submit" data-i18n>Apply</button>
     </form>
   </section>
-  <div id="keys" class="keys-row" aria-label="quick keys" hidden>
+  <div id="keys" class="keys-row" aria-label="Quick keys" hidden>
     <button type="button" data-key="Enter">Enter</button>
     <button type="button" data-key="Escape">Esc</button>
     <button type="button" data-key="y">y</button>
