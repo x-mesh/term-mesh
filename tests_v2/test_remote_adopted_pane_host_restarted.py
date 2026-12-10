@@ -113,9 +113,26 @@ def main() -> int:
         if not _wait(lambda: _text(c, remote).strip(), timeout_s=30):
             raise termmeshError("the remote pane never showed its shell")
 
-        sessions = [s for s in c.peer_pane_status().get("pane_sessions") or [] if s.get("healthy")]
-        if len(sessions) != 1:
-            raise termmeshError(f"expected one live remote session: {sessions!r}")
+        # The shell's first output can reach the pane before the relay
+        # helper reports that it started, and only then is the pane live.
+        # Wait for that instead of reading once, and keep every sample
+        # unfiltered so a pane that never goes live shows why.
+        samples: list = []
+
+        def _one_live():
+            all_sessions = c.peer_pane_status().get("pane_sessions") or []
+            samples.append(all_sessions)
+            live = [s for s in all_sessions if s.get("healthy")]
+            return live if len(live) == 1 else None
+
+        sessions = _wait(_one_live, timeout_s=30, interval_s=0.25)
+        if sessions is None:
+            first, last = (samples[0], samples[-1]) if samples else ([], [])
+            raise termmeshError(
+                f"expected one live remote session within 30s ({len(samples)} samples); "
+                f"first={first!r} last={last!r}"
+            )
+        print(f"live after {len(samples)} samples; first sample: {samples[0]!r}")
         instance = sessions[0].get("host_instance_id", "")
         if not instance:
             print("SKIP: the host sends no host instance id, so a restart reads as 'shell gone'")
