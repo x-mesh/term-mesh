@@ -335,6 +335,18 @@ enum DaemonOwnedPanes {
             write(next, as: "ready")
         }
 
+        /// Have the waiting pane become a shell the app runs, in `directory`.
+        /// The keys typed while it waited stay queued for that shell.
+        func runAppShell(in directory: String, shell: String) {
+            let next = [
+                "stty sane 2>/dev/null",
+                "unset TERMMESH_HOLD_FILE",
+                "cd \(Self.quoted(directory)) 2>/dev/null",
+                "exec \(Self.quoted(shell)) -l",
+            ].joined(separator: "\n")
+            write(next, as: "ready")
+        }
+
         /// Show `message` in the waiting pane, which then closes on Return.
         func fail(_ message: String) {
             write(message + "\r\n", as: "failed")
@@ -372,7 +384,7 @@ enum DaemonOwnedPanes {
             command: hold.command,
             environment: hold.environment
         ) else { return }
-        fill(waiting, with: spec, hold: hold, in: workspace)
+        fill(waiting, with: spec, isNew: true, hold: hold, in: workspace)
     }
 
     /// Add a tab to `paneID` with a shell the daemon owns. `index` places it
@@ -402,7 +414,13 @@ enum DaemonOwnedPanes {
             waiting.focus()
             workspace.applyTabSelection(tabId: tabID, inPane: paneID)
         }
-        fill(waiting, with: existing ?? newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
+        fill(
+            waiting,
+            with: existing ?? newSurfaceSpec(startingIn: directory),
+            isNew: existing == nil,
+            hold: hold,
+            in: workspace
+        )
     }
 
     // MARK: - Shells no pane shows
@@ -475,12 +493,13 @@ enum DaemonOwnedPanes {
     /// Put a shell the daemon owns in `waiting`, a pane created with `hold`'s
     /// command. `directory` is where the shell starts.
     static func fill(_ waiting: TerminalPanel, startingIn directory: String, hold: InputHold, in workspace: Workspace) {
-        fill(waiting, with: newSurfaceSpec(startingIn: directory), hold: hold, in: workspace)
+        fill(waiting, with: newSurfaceSpec(startingIn: directory), isNew: true, hold: hold, in: workspace)
     }
 
     private static func fill(
         _ waiting: TerminalPanel,
         with spec: PeerRunnerSurfaceSpec,
+        isNew: Bool,
         hold: InputHold,
         in workspace: Workspace
     ) {
@@ -488,6 +507,38 @@ enum DaemonOwnedPanes {
         // still leads back to the shell.
         waiting.daemonOwnedSurfaceSpec = spec
         let workspaceID = workspace.id
+        if isNew {
+            Task { @MainActor [weak waiting, weak workspace] in
+                let outcome = await attachNewShell(
+                    isListening: {
+                        TermMeshDaemon.isListening(atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+                    },
+                    daemonIsBeingReplaced: { TermMeshDaemon.shared.isReplacingInPlace },
+                    daemonIsWanted: { TermMeshDaemon.shared.daemonRunIntended },
+                    attach: { try await attach(spec, workspaceID: workspaceID) },
+                    lateSuccess: { session in
+                        RemoteWorkLog.info("The background service started a shell after its pane stopped waiting; ending it")
+                        discard(session)
+                    }
+                )
+                switch outcome {
+                case .attached(let session):
+                    guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                        discard(session)
+                        return
+                    }
+                    workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+                    adopt(waiting, spec: spec, session: session, in: workspace)
+                    hold.handOver(to: session)
+                case .fallBack(let reason):
+                    RemoteWorkLog.warning("A new terminal runs in the app instead of the background service: \(reason.rawValue)")
+                    waiting?.daemonOwnedSurfaceSpec = nil
+                    hold.runAppShell(in: spec.cwd, shell: spec.executable)
+                    if let waiting { showFallback(reason, on: waiting) }
+                }
+            }
+            return
+        }
         Task { @MainActor [weak waiting, weak workspace] in
             do {
                 let session = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID).session
@@ -505,6 +556,145 @@ enum DaemonOwnedPanes {
                 hold.fail(failureText("Could not start a shell in the background service.", error: error))
             }
         }
+    }
+
+    // MARK: - When the daemon cannot take a new shell
+
+    /// Why a new terminal runs in the app although new terminals are set to
+    /// run in the background service. The raw value is what the debug socket
+    /// reports; the user sees `text`.
+    enum FallbackReason: String, Equatable, CaseIterable {
+        case notRunning = "not_running"
+        case beingUpdated = "being_updated"
+        case refused
+        case noAnswer = "no_answer"
+        case unreachable
+
+        /// The English source of each reason, as the catalog keys it.
+        var sourceText: String {
+            switch self {
+            case .notRunning: return "the service is not running"
+            case .beingUpdated: return "the service is being updated"
+            case .refused: return "the service refused to start a shell"
+            case .noAnswer: return "the service did not answer in time"
+            case .unreachable: return "could not connect to the service"
+            }
+        }
+
+        static let bannerFormat = "Not running in the background service: %@"
+
+        var bannerText: String {
+            String(
+                format: LanguageSettings.localized(Self.bannerFormat),
+                LanguageSettings.localized(sourceText)
+            )
+        }
+    }
+
+    /// How long a new terminal waits for the daemon before it runs a shell
+    /// of the app's own. The daemon answers in about a fifth of a second; the
+    /// rest covers a daemon the app is still starting.
+    nonisolated static let newShellDeadline: Duration = .seconds(3)
+    nonisolated static let listenPollInterval: Duration = .milliseconds(100)
+    /// How long a new terminal waits for a `daemon.replace` the app started
+    /// to finish before it runs a shell of the app's own.
+    nonisolated static let newShellReplacementWait: Duration = .seconds(15)
+
+    enum NewShellOutcome<Attached> {
+        case attached(Attached)
+        case fallBack(FallbackReason)
+    }
+
+    static func fallbackReason(for error: Error) -> FallbackReason {
+        if case RelayError.ensureRejected = error { return .refused }
+        return .unreachable
+    }
+
+    /// Attach a new terminal's shell, or say why the app should run it
+    /// instead. A new pane must not sit blocked on a daemon that is gone or
+    /// stuck (a restore does wait for those; see `retryingUntilDaemonIsUp`).
+    ///
+    /// A replacement the app started is waited out for `replacementWait`.
+    /// After that, nothing waits longer than `deadline`: a daemon that is
+    /// wanted but not listening yet is one the app is still starting, so it
+    /// is given the deadline to come up, and one that comes up only after
+    /// the deadline is not asked at all. An attach that finishes after the
+    /// deadline hands its shell to `lateSuccess`, since no pane shows it.
+    static func attachNewShell<Attached>(
+        deadline: Duration = newShellDeadline,
+        replacementWait: Duration = newShellReplacementWait,
+        pollInterval: Duration = listenPollInterval,
+        isListening: () -> Bool,
+        daemonIsBeingReplaced: () -> Bool,
+        daemonIsWanted: () -> Bool,
+        attach: @escaping @MainActor () async throws -> Attached,
+        lateSuccess: @escaping @MainActor (Attached) -> Void
+    ) async -> NewShellOutcome<Attached> {
+        let clock = ContinuousClock()
+        if daemonIsBeingReplaced() {
+            let waitStart = clock.now
+            repeat {
+                if waitStart.duration(to: clock.now) >= replacementWait { return .fallBack(.beingUpdated) }
+                try? await Task.sleep(for: pollInterval)
+            } while daemonIsBeingReplaced()
+        }
+        let start = clock.now
+        if !isListening() {
+            guard daemonIsWanted() else { return .fallBack(.notRunning) }
+            repeat {
+                if start.duration(to: clock.now) >= deadline { return .fallBack(.notRunning) }
+                try? await Task.sleep(for: pollInterval)
+            } while !isListening()
+        }
+        let remaining = deadline - start.duration(to: clock.now)
+        // The poll can wake to an open socket after the deadline. Attaching
+        // then would race a deadline that has already passed.
+        guard remaining > .zero else { return .fallBack(.notRunning) }
+        let decided = DecidedOnce()
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                do {
+                    let value = try await attach()
+                    if decided.claim() {
+                        continuation.resume(returning: .attached(value))
+                    } else {
+                        lateSuccess(value)
+                    }
+                } catch {
+                    RemoteWorkLog.error("Could not start a shell in the background service: \(error)")
+                    if decided.claim() {
+                        continuation.resume(returning: .fallBack(fallbackReason(for: error)))
+                    }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: max(remaining, .zero))
+                if decided.claim() {
+                    continuation.resume(returning: .fallBack(.noAnswer))
+                }
+            }
+        }
+    }
+
+    /// The first of the attach and the deadline to finish decides.
+    @MainActor
+    private final class DecidedOnce {
+        private var decided = false
+        func claim() -> Bool {
+            guard !decided else { return false }
+            decided = true
+            return true
+        }
+    }
+
+    /// Say in `panel` why its shell runs in the app.
+    static func showFallback(_ reason: FallbackReason, on panel: TerminalPanel) {
+        let view = panel.hostedView
+        view.showDaemonFallbackBanner(
+            code: reason.rawValue,
+            text: reason.bannerText,
+            onDismiss: { [weak view] in view?.hideDaemonFallbackBanner() }
+        )
     }
 
     // MARK: - Across a restart of the app

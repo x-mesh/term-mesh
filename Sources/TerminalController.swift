@@ -1592,6 +1592,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugPeerProfileSet(params: params))
         case "debug.ssh_relay_suggestion":
             return v2Result(id: id, self.v2DebugSSHRelaySuggestion(params: params))
+        case "debug.daemon_fallback_banner":
+            return v2Result(id: id, self.v2DebugDaemonFallbackBanner(params: params))
         case "debug.peer.end_remote_pane":
             return v2Result(id: id, self.v2DebugPeerEndRemotePane(params: params))
         case "debug.peer.set_shared_size_rule":
