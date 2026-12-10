@@ -314,13 +314,22 @@ enum SSHRelaySuggestion {
     }
 
     /// Resolve a saved profile's target the way ssh would, or nil when ssh
-    /// cannot (a target ssh rejects, or no answer within two seconds).
+    /// cannot (a target ssh rejects, or no answer within `timeout`).
+    /// `configFile` replaces the user's ssh config, for tests.
     /// Blocking: call off the main thread.
-    static func resolve(sshTarget: String, port: Int?) -> Resolved? {
+    static func resolve(
+        sshTarget: String,
+        port: Int?,
+        configFile: String? = nil,
+        timeout: DispatchTimeInterval = .seconds(2)
+    ) -> Resolved? {
         guard RemotePasteTransfer.validTarget(sshTarget) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-G"] + (port.map { ["-p", String($0)] } ?? []) + ["--", sshTarget]
+        process.arguments = ["-G"]
+            + (configFile.map { ["-F", $0] } ?? [])
+            + (port.map { ["-p", String($0)] } ?? [])
+            + ["--", sshTarget]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -330,7 +339,7 @@ enum SSHRelaySuggestion {
         do { try process.run() } catch { return nil }
         // The dump is a few KB, well inside the pipe buffer, so waiting
         // before reading cannot block ssh. A `Match exec` that hangs can.
-        if done.wait(timeout: .now() + 2) == .timedOut {
+        if done.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
             return nil
         }

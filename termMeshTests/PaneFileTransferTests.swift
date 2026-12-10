@@ -746,4 +746,48 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertTrue(SSHRelaySuggestion.isNewestReport(panelId: panel, shell: "42", sequence: 2))
         XCTAssertFalse(SSHRelaySuggestion.isNewestReport(panelId: UUID(), shell: "42", sequence: 2))
     }
+
+    private func sshConfigFile(_ contents: String) throws -> String {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ssh-resolve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config")
+        try contents.write(to: file, atomically: true, encoding: .utf8)
+        return file.path
+    }
+
+    /// `ssh -G` prints the account an alias stands for without connecting.
+    func testResolveReadsTheAccountAnAliasStandsFor() throws {
+        let config = try sshConfigFile("""
+        Host rt-alias
+          HostName example.invalid
+          User deploy
+          Port 2222
+        """)
+        XCTAssertEqual(
+            SSHRelaySuggestion.resolve(sshTarget: "rt-alias", port: nil, configFile: config),
+            SSHRelaySuggestion.Resolved(host: "example.invalid", user: "deploy", port: 2222)
+        )
+    }
+
+    /// A `Match exec` that never returns must not hold the caller: resolve
+    /// gives up at its deadline and answers nil.
+    func testResolveGivesUpAtItsDeadline() throws {
+        let config = try sshConfigFile("""
+        Match exec "sleep 5"
+          User never
+        Host *
+          HostName slow.invalid
+          User deploy
+        """)
+        let start = Date()
+        let result = SSHRelaySuggestion.resolve(
+            sshTarget: "rt-slow", port: nil, configFile: config, timeout: .milliseconds(500)
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertNil(result)
+        XCTAssertGreaterThanOrEqual(elapsed, 0.4, "ssh ended early, so the deadline was not exercised")
+        XCTAssertLessThan(elapsed, 3, "resolve waited for the Match exec instead of its deadline")
+    }
 }
