@@ -22,6 +22,7 @@ SKIP without the staged remote fixture. Run it with:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -76,11 +77,23 @@ def _showing(c, sid: str) -> bool:
     return bool(c._call("debug.ssh_relay_suggestion", {"surface_id": sid})["showing"])
 
 
-def _shell_pid(c, sid: str, label: str) -> int | None:
-    c.send_surface(sid, f"echo {label}:$$\n")
-    pattern = re.compile(rf"{label}:(\d+)")
+def _shell_identity(c, sid: str, label: str) -> tuple[int, str] | None:
+    """The PID of the shell behind `sid` and the host surface id it was given.
+
+    A host tells each shell its own surface id in `TERMMESH_SURFACE_ID`: a UUID
+    from the app, 32 hex digits from the daemon. Both are the 16 bytes of the
+    peer surface id, so the hex form compares with a pane session's id.
+    """
+    c.send_surface(sid, f"echo {label}:$$:${{TERMMESH_SURFACE_ID:-none}}\n")
+    pattern = re.compile(rf"{label}:(\d+):([0-9A-Fa-f-]{{32,36}}|none)")
     match = _wait(lambda: pattern.search(_text(c, sid)), timeout_s=15)
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    return int(match.group(1)), match.group(2).replace("-", "").lower()
+
+
+def _surface_hex(b64: str) -> str:
+    return base64.b64decode(b64).hex()
 
 
 def main() -> int:
@@ -105,9 +118,17 @@ def main() -> int:
             raise termmeshError(f"expected one pane for the existing host surface, got {existing!r}")
         existing_pane = existing[0]
         existing_surface = {s["surface_id"] for s in _sessions(c)}
-        existing_pid = _shell_pid(c, existing_pane, f"C2OLD{token}")
-        if existing_pid is None:
+        existing_id = _shell_identity(c, existing_pane, f"C2OLD{token}")
+        if existing_id is None:
             raise termmeshError(f"the existing host shell never answered: {_text(c, existing_pane)[-300:]!r}")
+        existing_pid, existing_hex = existing_id
+        # The id the shell reports must name the surface its pane relays;
+        # otherwise the same check on the new pane below would prove nothing.
+        if [existing_hex] != [_surface_hex(s) for s in existing_surface]:
+            raise termmeshError(
+                f"the existing pane's shell reports surface {existing_hex}, "
+                f"but its pane relays {[_surface_hex(s) for s in existing_surface]}"
+            )
 
         # A local pane logs in to the saved host; the offer appears.
         ssh_pane = c.new_split("right")
@@ -140,9 +161,16 @@ def main() -> int:
         if not new_sessions or len(new_sessions) != 1:
             raise termmeshError(f"Open did not relay one new host surface: {_sessions(c)!r}")
 
-        new_pid = _shell_pid(c, relay_pane, f"C2NEW{token}")
-        if new_pid is None:
+        new = _shell_identity(c, relay_pane, f"C2NEW{token}")
+        if new is None:
             raise termmeshError(f"the new relay pane's shell never answered: {_text(c, relay_pane)[-300:]!r}")
+        new_pid, new_hex = new
+        new_surface_hex = _surface_hex(new_sessions[0]["surface_id"])
+        if new_hex != new_surface_hex:
+            raise termmeshError(
+                f"the new pane relays the shell of surface {new_hex}, "
+                f"not the new host surface {new_surface_hex}"
+            )
         if new_pid == existing_pid:
             raise termmeshError(f"Open attached the existing host shell {existing_pid} instead of a new one")
         if _remote(target, f"kill -0 {new_pid}").returncode != 0:
