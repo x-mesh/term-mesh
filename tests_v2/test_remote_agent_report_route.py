@@ -224,11 +224,17 @@ def main() -> int:
             evidence["own"] = {"agent": entry.get("agent"),
                                "agent_instance_id": entry.get("agent_instance_id")}
 
+            # `STATUS: DONE` completes the task; any other way out of the open
+            # states (cancelled, failed, unknown) is a wrong close.
             closed = _wait(lambda: task_status(c, team, task_id) not in OPEN_STATUSES or None,
                            timeout_s=ARRIVAL_TIMEOUT_S, interval_s=0.5)
+            final_status = task_status(c, team, task_id)
             if not closed:
-                raise termmeshError(f"own reply did not close task {task_id}")
-            evidence["own"]["task_status"] = task_status(c, team, task_id)
+                raise termmeshError(f"own reply did not close task {task_id}: {final_status!r}")
+            if final_status != "completed":
+                raise termmeshError(
+                    f"own reply left task {task_id} {final_status!r}, expected 'completed'")
+            evidence["own"]["task_status"] = final_status
             print("EVIDENCE: " + json.dumps(evidence, sort_keys=True, default=str))
         finally:
             delete_project(c, team)

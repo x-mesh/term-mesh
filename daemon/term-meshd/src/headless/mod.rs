@@ -5144,6 +5144,8 @@ mod tests {
         mgr.create_team(params).await.expect("create_team");
         let pid = |mgr: &HeadlessManager, name: &str| mgr.agents[&format!("{name}@three")].pid;
         let (a_pid, b_pid, c_pid) = (pid(&mgr, "a"), pid(&mgr, "b"), pid(&mgr, "c"));
+        let a_session = mgr.agents["a@three"].session_id.clone();
+        assert!(a_session.is_some(), "a has a session to resume");
         // pid 1 is refused as a signal target, so parking b fails after a.
         mgr.agents.get_mut("b@three").unwrap().pid = 1;
 
@@ -5162,11 +5164,26 @@ mod tests {
             assert!(!agent.parked, "{name}");
             assert_eq!(agent.status, AgentStatus::Running, "{name}");
         }
-        let uuid = mgr.teams["three"].team_uuid.clone();
+        // The rollback runs a again: a live process on the same session,
+        // not parked on disk, and a replacement may park it again.
+        let a = &mgr.agents["a@three"];
+        assert_eq!(a.session_id, a_session, "a resumed its own session");
+        // Safety: signal 0 only checks that the process exists.
+        assert_eq!(unsafe { libc::kill(a.pid as libc::pid_t, 0) }, 0, "a runs");
         assert!(
-            !test_read_agent_meta(&uuid, "c").unwrap().parked,
-            "c is not marked parked on disk"
+            HeadlessManager::parks_for_replace(a),
+            "a can be parked again"
         );
+        let uuid = mgr.teams["three"].team_uuid.clone();
+        for name in ["a", "c"] {
+            let meta = test_read_agent_meta(&uuid, name).unwrap();
+            assert!(!meta.parked, "{name} is not marked parked on disk");
+            assert_eq!(
+                meta.session_id,
+                mgr.agents[&format!("{name}@three")].session_id,
+                "{name}"
+            );
+        }
         let _ = mgr.destroy_team("three").await;
     }
 
