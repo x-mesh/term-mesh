@@ -103,6 +103,18 @@ tm-agent gc sweep --apply                   # actually reclaim
   includes this category only when you name it with `--category peer_surfaces`.
   A plain `gc sweep --apply` does not end shells.
 
+  The unattended sweep (at daemon start and every 6 hours) does not end
+  shells by default. To let it end idle shells, set this key in
+  `~/.term-mesh/gc.json`:
+
+  ```json
+  { "reclaim_idle_shells": true }
+  ```
+
+  The unattended sweep then uses the rules below with the default 7 days.
+  The daemon reads the key at each sweep, so a change applies at the next
+  sweep.
+
   ```bash
   tm-agent gc plan --category peer_surfaces [--idle-days 7] [--json]
   tm-agent gc sweep --category peer_surfaces --apply

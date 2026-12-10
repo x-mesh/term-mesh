@@ -349,6 +349,9 @@ pub struct GcPaths {
     pub cargo_target_cache: PathBuf,
     pub swiftpm_cache: PathBuf,
     pub checkout_roots: Vec<PathBuf>,
+    /// `reclaim_idle_shells` in `gc.json`: the periodic sweep also ends
+    /// idle peer shells, by the rules of the `peer_surfaces` category.
+    pub reclaim_idle_shells: bool,
 }
 
 impl GcPaths {
@@ -367,6 +370,7 @@ impl GcPaths {
             cargo_target_cache: build_cache.join("cargo-target"),
             swiftpm_cache: build_cache.join("SourcePackages"),
             checkout_roots: Vec::new(),
+            reclaim_idle_shells: false,
         }
     }
 }
@@ -379,6 +383,9 @@ struct GcConfig {
     /// this setting `gc` finds them only through `--root`.
     #[serde(default)]
     checkout_roots: Vec<PathBuf>,
+    /// Off unless set: ending a shell loses whatever it held.
+    #[serde(default)]
+    reclaim_idle_shells: bool,
 }
 
 pub const GC_CONFIG_FILE: &str = "gc.json";
@@ -386,29 +393,40 @@ pub const GC_CONFIG_FILE: &str = "gc.json";
 pub fn default_paths() -> Option<GcPaths> {
     dirs::home_dir().map(|home| {
         let mut paths = GcPaths::from_home(&home);
-        paths.checkout_roots = load_checkout_roots(&home.join(".term-mesh").join(GC_CONFIG_FILE));
+        let config = load_config(&home.join(".term-mesh").join(GC_CONFIG_FILE));
+        paths.reclaim_idle_shells = config.reclaim_idle_shells;
+        paths.checkout_roots =
+            checkout_roots(config, &home.join(".term-mesh").join(GC_CONFIG_FILE));
         paths
     })
 }
 
 /// A missing file means no extra roots. A file that cannot be read or parsed
 /// also yields none, with a warning, so a typo never widens what `gc` scans.
-fn load_checkout_roots(path: &Path) -> Vec<PathBuf> {
+fn load_config(path: &Path) -> GcConfig {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return GcConfig::default(),
         Err(error) => {
             tracing::warn!("gc config {} unreadable: {error}", path.display());
-            return Vec::new();
+            return GcConfig::default();
         }
     };
-    let config: GcConfig = match serde_json::from_slice(&bytes) {
+    match serde_json::from_slice(&bytes) {
         Ok(config) => config,
         Err(error) => {
             tracing::warn!("gc config {} ignored: {error}", path.display());
-            return Vec::new();
+            GcConfig::default()
         }
-    };
+    }
+}
+
+#[cfg(test)]
+fn load_checkout_roots(path: &Path) -> Vec<PathBuf> {
+    checkout_roots(load_config(path), path)
+}
+
+fn checkout_roots(config: GcConfig, path: &Path) -> Vec<PathBuf> {
     config
         .checkout_roots
         .into_iter()
@@ -2044,11 +2062,16 @@ fn rotate_log(path: &Path) -> Result<(), String> {
     fs::rename(path, &rotated).map_err(|e| e.to_string())
 }
 
-/// The unattended sweep. Restricted to [`AUTO_CATEGORIES`], so it can never
-/// remove a worktree or a checkout no matter what the scan turned up.
+/// The unattended sweep. Restricted to [`AUTO_CATEGORIES`], plus idle peer
+/// shells when `gc.json` sets `reclaim_idle_shells`, so it can never remove a
+/// worktree or a checkout no matter what the scan turned up.
 pub fn periodic_safe_sweep(paths: &GcPaths, refs: &GcRefs) -> Result<SweepSummary, String> {
+    let mut categories: Vec<String> = AUTO_CATEGORIES.iter().map(|c| c.to_string()).collect();
+    if paths.reclaim_idle_shells {
+        categories.push(CATEGORY_PEER_SURFACES.to_string());
+    }
     let opts = GcOptions {
-        categories: Some(AUTO_CATEGORIES.iter().map(|c| c.to_string()).collect()),
+        categories: Some(categories),
         roots: None,
         deep: false,
         peer_idle_days: None,
@@ -3828,6 +3851,66 @@ mod tests {
         assert_eq!(
             load_checkout_roots(&config),
             vec![PathBuf::from("/app/tm-projects")]
+        );
+    }
+
+    #[test]
+    fn idle_shell_reclaim_is_off_unless_gc_json_sets_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(GC_CONFIG_FILE);
+        assert!(!load_config(&config).reclaim_idle_shells, "missing file");
+        fs::write(&config, r#"{"checkout_roots": []}"#).unwrap();
+        assert!(!load_config(&config).reclaim_idle_shells, "key absent");
+        fs::write(&config, r#"{"reclaim_idle_shells": true}"#).unwrap();
+        assert!(load_config(&config).reclaim_idle_shells);
+    }
+
+    /// The periodic sweep reaches idle shells only when the setting is on,
+    /// and then by the same rules as `gc sweep --category peer_surfaces`.
+    #[test]
+    fn the_periodic_sweep_ends_idle_shells_only_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let wall_clock_idle = PeerSurfaceActivity {
+            spawned_at_ms: 0,
+            detached_at_ms: None,
+            last_output_ms: None,
+            observed_since_ms: 0,
+            ..idle_shell()
+        };
+        let refs = GcRefs {
+            peer_surfaces: Some(vec![
+                wall_clock_idle.clone(),
+                PeerSurfaceActivity {
+                    surface_id: "bb22".into(),
+                    foreground_busy: Some(true),
+                    ..wall_clock_idle
+                },
+            ]),
+            ..GcRefs::default()
+        };
+        let touched = |summary: &SweepSummary, path: &str| {
+            summary
+                .outcomes
+                .iter()
+                .find(|o| o.path == path)
+                .map(|o| o.reason.clone())
+        };
+
+        let off = periodic_safe_sweep(&paths, &refs).unwrap();
+        assert_eq!(touched(&off, "peer-surface:aa11"), None);
+
+        paths.reclaim_idle_shells = true;
+        let on = periodic_safe_sweep(&paths, &refs).unwrap();
+        // No peer host runs in a unit test, so the reclaim itself fails:
+        // reaching it is what the setting decides.
+        assert_eq!(
+            touched(&on, "peer-surface:aa11").as_deref(),
+            Some("peer host is not running")
+        );
+        assert_eq!(
+            touched(&on, "peer-surface:bb22").as_deref(),
+            Some("foreground_busy")
         );
     }
 
