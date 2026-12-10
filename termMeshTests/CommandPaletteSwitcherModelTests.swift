@@ -487,4 +487,27 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(CommandPaletteBringHereAction.moveHere.footerLabel, "Move here")
         XCTAssertEqual(CommandPaletteBringHereAction.openHereToo.footerLabel, "Open here too")
     }
+
+    // MARK: - Footer translations
+
+    /// Every footer key, including the `%lld` keys SwiftUI builds from
+    /// `Text("\(count) …")`, resolves to Korean from the compiled catalog.
+    func testFooterLabelsHaveKoreanTranslations() {
+        let suite = "palette-footer-ko.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(AppLanguage.korean.rawValue, forKey: LanguageSettings.languageModeKey)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let expected: [String: String] = [
+            "Move": "이동", "Run": "실행", "Open": "열기", "Close": "닫기",
+            "Workspace": "워크스페이스", "Pane": "pane", "Switch": "전환", "Fold": "접기",
+            "All hosts": "모든 호스트", "Move here": "여기로 옮기기", "Open here too": "여기에도 열기",
+            "%lld result": "결과 %lld개", "%lld results": "결과 %lld개",
+            "%lld workspace": "워크스페이스 %lld개", "%lld workspaces": "워크스페이스 %lld개",
+            "%lld pane": "pane %lld개", "%lld panes": "pane %lld개",
+        ]
+        for (key, korean) in expected {
+            XCTAssertEqual(LanguageSettings.localized(key, defaults: defaults), korean, key)
+        }
+    }
 }

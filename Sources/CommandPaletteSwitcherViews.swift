@@ -110,21 +110,21 @@ struct CommandPaletteFooterHint: Identifiable {
 
 struct CommandPaletteFooter: View {
     let hints: [CommandPaletteFooterHint]
-    let trailing: String?
+    let trailing: Text?
 
     var body: some View {
         HStack(spacing: 12) {
             ForEach(hints) { hint in
                 HStack(spacing: 3) {
                     ForEach(hint.keys, id: \.self) { CommandPaletteKeyCap(key: $0) }
-                    Text(hint.label)
+                    Text(LocalizedStringKey(hint.label))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 8)
             if let trailing {
-                Text(trailing)
+                trailing
                     .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
