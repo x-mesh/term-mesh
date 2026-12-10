@@ -105,13 +105,30 @@ REMOTE
 }
 unlock_mac_peer() {
   [ -n "$locked_peer" ] || return 0
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$mac_peer" bash -s -- "$run_id" <<'REMOTE'
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 "$mac_peer" bash -s -- "$run_id" <<'REMOTE'
 lock="$HOME/work/e2e/lock"
-grep -qx "run_id=$1" "$lock/owner" 2>/dev/null && rm -rf "$lock"
+[ -d "$lock" ] || exit 0
+grep -qx "run_id=$1" "$lock/owner" 2>/dev/null || exit 0
+rm -rf "$lock"
 REMOTE
-  locked_peer=""
+  then
+    locked_peer=""
+  else
+    echo "e2e-relay-suite: could not release the lock on $mac_peer; run: ./scripts/e2e-remote.sh unlock $mac_peer" >&2
+    status=1
+    return 1
+  fi
 }
-trap unlock_mac_peer EXIT
+trap 'unlock_mac_peer || exit 1' EXIT
+
+IFS=, read -r -a group_list <<<"$groups"
+[ "${#group_list[@]}" -gt 0 ] || { echo "e2e-relay-suite: --groups is empty" >&2; exit 2; }
+for g in "${group_list[@]}"; do
+  case "$g" in
+    linux|gui|localhost|backpressure) ;;
+    *) echo "e2e-relay-suite: unknown group '$g' (linux, gui, localhost, backpressure)" >&2; exit 2 ;;
+  esac
+done
 
 status=0
 results=()
