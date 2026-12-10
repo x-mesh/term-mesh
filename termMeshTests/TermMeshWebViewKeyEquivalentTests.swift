@@ -1693,6 +1693,21 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         XCTAssertFalse(failure.message.contains("%@"))
     }
 
+    func testRejectedDropIsAMirrorChangeOnlyWhenTheDestinationStoppedBeingWritable() {
+        XCTAssertEqual(
+            Workspace.externalRemotePaneDropFailure(isDestinationWritable: false),
+            .destinationChanged
+        )
+        XCTAssertEqual(
+            Workspace.externalRemotePaneDropFailure(isDestinationWritable: true),
+            .placementFailed
+        )
+        XCTAssertNotEqual(
+            Workspace.ExternalRemotePaneDropFailure.placementFailed.message,
+            Workspace.ExternalRemotePaneDropFailure.destinationChanged.message
+        )
+    }
+
     func testExternalRemotePaneDropFailureForChangedDestination() {
         let message = Workspace.ExternalRemotePaneDropFailure.destinationChanged.message
         XCTAssertFalse(message.isEmpty)
