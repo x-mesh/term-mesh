@@ -151,19 +151,25 @@ def open_and_close(c, ws: str, count: int, pid: int, base: dict) -> dict:
     for _ in range(count):
         c.simulate_shortcut("cmd+t")
         time.sleep(0.05)
-    opened = wait_for(
-        lambda: (lambda new: new if len(new) >= count else None)(
-            [s for _i, s, _f in c.list_surfaces(ws) if s not in ids0]),
-        30, f"{count} new panes")
-    wait_for(lambda: daemon_surfaces() >= base["surfaces"] + count, 30,
-             f"{count} daemon-owned shells")
-    peak = measure(pid)
-    # The measurement has to see the panes it counts, or an end state equal
-    # to the baseline proves nothing.
-    if peak["ptys"] < base["ptys"] + count or peak["children"] < base["children"] + count:
-        fail(f"{count} open panes are not visible in the daemon: base={base} open={peak}")
-    for sid in opened:
-        c.close_surface(sid)
+    try:
+        wait_for(
+            lambda: len([s for _i, s, _f in c.list_surfaces(ws) if s not in ids0]) >= count,
+            30, f"{count} new panes")
+        wait_for(lambda: daemon_surfaces() >= base["surfaces"] + count, 30,
+                 f"{count} daemon-owned shells")
+        peak = measure(pid)
+        # The measurement has to see the panes it counts, or an end state
+        # equal to the baseline proves nothing.
+        if peak["ptys"] < base["ptys"] + count or peak["children"] < base["children"] + count:
+            fail(f"{count} open panes are not visible in the daemon: base={base} open={peak}")
+    finally:
+        # Also on failure: a pane left open keeps its shell in the daemon,
+        # which the next test would measure.
+        for sid in [s for _i, s, _f in c.list_surfaces(ws) if s not in ids0]:
+            try:
+                c.close_surface(sid)
+            except termmeshError:
+                pass
     wait_for(lambda: daemon_surfaces() <= base["surfaces"], 30,
              "the daemon to drop the closed panes' surfaces")
     return peak
@@ -180,42 +186,51 @@ def main() -> int:
             c.new_workspace()
             time.sleep(0.5)
             ws = c.current_workspace()
-
-            start = measure(pid)
-            open_and_close(c, ws, WARMUP, pid, start)
-            time.sleep(1.0)
-            base = measure(pid)
-            print(f"daemon pid={pid} before warm-up={start} baseline={base}")
-
-            peak = base
-            started = time.time()
-            for round_no in range(PANES // ROUND):
-                now = open_and_close(c, ws, ROUND, pid, base)
-                if now["rss_kb"] > peak["rss_kb"]:
-                    peak = now
-                print(f"round {round_no + 1}: {ROUND} open {now}")
-            print(f"{PANES} panes opened and closed in {time.time() - started:.1f}s")
-
-            end = measure(pid)
-            deadline = time.time() + SETTLE_S
-            while excess(end, base) and time.time() < deadline:
-                time.sleep(1.0)
-                end = measure(pid)
-            if int(dcall("daemon.status")["pid"]) != pid:
-                fail("the daemon restarted during the test")
-            print("METRICS " + json.dumps({
-                "panes": PANES, "round": ROUND, "baseline": base, "peak": peak, "end": end,
-                "rss_kb_per_pane": round((end["rss_kb"] - base["rss_kb"]) / PANES, 1),
-                "fd_slack": FD_SLACK, "rss_slack_kb": RSS_SLACK_KB,
-            }, sort_keys=True))
-            problems = excess(end, base)
-            if problems:
-                fail(f"after {PANES} panes and {SETTLE_S:.0f}s the daemon kept: "
-                     + "; ".join(problems))
-            print(f"PASS: after {PANES} daemon-owned panes the daemon is back at its PTYs, children, fds, surfaces and memory")
+            try:
+                run(c, ws, pid)
+            finally:
+                try:
+                    c.close_workspace(ws)
+                except termmeshError:
+                    pass
     finally:
         defaults_restore(old_setting)
     return 0
+
+
+def run(c, ws: str, pid: int) -> None:
+    start = measure(pid)
+    open_and_close(c, ws, WARMUP, pid, start)
+    time.sleep(1.0)
+    base = measure(pid)
+    print(f"daemon pid={pid} before warm-up={start} baseline={base}")
+
+    peak = base
+    started = time.time()
+    for round_no in range(PANES // ROUND):
+        now = open_and_close(c, ws, ROUND, pid, base)
+        if now["rss_kb"] > peak["rss_kb"]:
+            peak = now
+        print(f"round {round_no + 1}: {ROUND} open {now}")
+    print(f"{PANES} panes opened and closed in {time.time() - started:.1f}s")
+
+    end = measure(pid)
+    deadline = time.time() + SETTLE_S
+    while excess(end, base) and time.time() < deadline:
+        time.sleep(1.0)
+        end = measure(pid)
+    if int(dcall("daemon.status")["pid"]) != pid:
+        fail("the daemon restarted during the test")
+    print("METRICS " + json.dumps({
+        "panes": PANES, "round": ROUND, "baseline": base, "peak": peak, "end": end,
+        "rss_kb_per_pane": round((end["rss_kb"] - base["rss_kb"]) / PANES, 1),
+        "fd_slack": FD_SLACK, "rss_slack_kb": RSS_SLACK_KB,
+    }, sort_keys=True))
+    problems = excess(end, base)
+    if problems:
+        fail(f"after {PANES} panes and {SETTLE_S:.0f}s the daemon kept: "
+             + "; ".join(problems))
+    print(f"PASS: after {PANES} daemon-owned panes the daemon is back at its PTYs, children, fds, surfaces and memory")
 
 
 if __name__ == "__main__":

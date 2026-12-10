@@ -2320,6 +2320,48 @@ extension TerminalController {
     /// sharing it here would mix an unrelated caller's work items into that
     /// loop's ownership.
     private static let debugReadGridQueue = DispatchQueue(label: "term-mesh.debug.read-grid", qos: .userInitiated)
+    // Ghostty drops the oldest rows to stay under this.
+    private static let debugReadGridMaxVTBytes = 4 * 1_024 * 1_024
+
+    /// Test-only: the relay of one terminal pane that shows a remote or
+    /// daemon-owned shell, by the app's `surface_id`.
+    ///
+    /// `action` `status` (default) answers `{ok, generation}`; `drop` closes
+    /// the pane's owned transport the way an unexpected EOF does, so the
+    /// ordinary reconnect path runs, and answers the generation before it.
+    /// The generation advances once a reconnect has committed.
+    func v2DebugPeerPaneRelay(params: [String: Any]) -> V2CallResult {
+        guard let surfaceArg = v2String(params, "surface_id"), let uuid = UUID(uuidString: surfaceArg) else {
+            return .err(code: "invalid_params", message: "Missing or invalid surface_id", data: nil)
+        }
+        let action = v2String(params, "action") ?? "status"
+        guard action == "status" || action == "drop" else {
+            return .err(code: "invalid_params", message: "action must be status or drop", data: nil)
+        }
+        var generation: UInt64?
+        var dropped = false
+        let ok = v2MainExec(timeout: 5) {
+            MainActor.assumeIsolated {
+                guard let appDelegate = AppDelegate.shared,
+                      let located = appDelegate.locateSurface(surfaceId: uuid),
+                      let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId }),
+                      let relay = (workspace.panels[uuid] as? TerminalPanel)?.peerPaneSession?.relaySession
+                else { return }
+                generation = relay.resumeGenerationForTesting
+                if action == "drop" { dropped = relay.debugDropOwnedTransport() }
+            }
+        }
+        guard ok else {
+            return .err(code: "internal_error", message: "pane_relay timed out", data: nil)
+        }
+        guard let generation else {
+            return .ok(["ok": false, "error": "no_relay"])
+        }
+        if action == "drop" && !dropped {
+            return .ok(["ok": false, "error": "no_owned_transport", "generation": generation])
+        }
+        return .ok(["ok": true, "generation": generation])
+    }
 
     /// Test-only: read a surface's currently rendered grid (viewport text +
     /// dimensions) — the render-axis regression infra P5 proposes. Clones
@@ -2341,6 +2383,10 @@ extension TerminalController {
     /// params: `surface_id`. Returns `{ok: true, grid_text, rows, cols}` on
     /// success, or `{ok: false, error: "unknown_surface"}` when neither
     /// lookup resolves — an expected outcome here, not a JSON-RPC error.
+    ///
+    /// With `vt_rows`, also `grid_vt`: the last `vt_rows` rows of the screen,
+    /// scrollback included, as VT text carrying each cell's SGR, so a test
+    /// can compare colors and not only characters.
     func v2DebugPeerReadGrid(params: [String: Any]) -> V2CallResult {
         guard let surfaceArg = v2String(params, "surface_id") else {
             return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
@@ -2366,7 +2412,9 @@ extension TerminalController {
             var paddingLeft: Double = 0
             var paddingTop: Double = 0
             var paddingMetricsValid = false
+            var gridVT: String?
         }
+        let vtRows = (params["vt_rows"] as? NSNumber)?.intValue ?? 0
         let sem = DispatchSemaphore(value: 0)
         var out = ReadResult()
         Self.debugReadGridQueue.async {
@@ -2382,6 +2430,17 @@ extension TerminalController {
                 out.paddingTop = metrics.padding_top
             }
             out.gridText = Self.readViewportGridText(ptr) ?? ""
+            if vtRows > 0 {
+                var text = ghostty_text_s()
+                if ghostty_surface_read_screen_tail_vt(ptr, UInt(vtRows), UInt(Self.debugReadGridMaxVTBytes), &text) {
+                    if let bytes = text.text, text.text_len > 0 {
+                        out.gridVT = String(data: Data(bytes: bytes, count: Int(text.text_len)), encoding: .utf8)
+                    } else {
+                        out.gridVT = ""
+                    }
+                    ghostty_surface_free_text(ptr, &text)
+                }
+            }
             box.lease.release()
             sem.signal()
         }
@@ -2389,7 +2448,7 @@ extension TerminalController {
             box.lease.release()
             return .err(code: "internal_error", message: "read_grid timed out", data: nil)
         }
-        return .ok([
+        var result: [String: Any] = [
             "ok": true,
             "grid_text": out.gridText,
             "rows": out.rows,
@@ -2397,7 +2456,9 @@ extension TerminalController {
             "padding_left": out.paddingLeft,
             "padding_top": out.paddingTop,
             "padding_metrics_valid": out.paddingMetricsValid,
-        ])
+        ]
+        if let gridVT = out.gridVT { result["grid_vt"] = gridVT }
+        return .ok(result)
     }
 
     /// Read the surface's current VIEWPORT (not full scrollback) as plain

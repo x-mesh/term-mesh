@@ -89,6 +89,7 @@
 
   var state = {
     targets: [],
+    meshRecipient: null,
     selected: null,      // target object
     pollTimer: null,
     fastPollTimer: null,
@@ -393,6 +394,19 @@
     selectTarget(next, /* fromRender */ true);
   }
 
+  function renderRelayOrigin(t) {
+    var recipient = state.meshRecipient;
+    if (isAgent(t) && recipient && recipient.surface_id === t.surface_id) {
+      el.relayOrigin.textContent = 'Recipient host: ' + recipient.host;
+      el.relayOrigin.hidden = false;
+    } else if (t && t.remote_pane) {
+      el.relayOrigin.textContent = '모바일 gateway: ' + window.location.hostname + ' · 실제 terminal: ' + (t.relay_host || '다른 Mac') + ' (relay)';
+      el.relayOrigin.hidden = false;
+    } else {
+      el.relayOrigin.hidden = true;
+    }
+  }
+
   function selectTarget(t, fromRender) {
     var changed = !state.selected || !t || state.selected.surface_id !== t.surface_id;
     var capabilityChanged = !!(state.selected && state.selected.chat_capable) !== !!(t && t.chat_capable);
@@ -429,12 +443,19 @@
     // the target select plus this dot now, so the bar is the only chrome above
     // the transcript.
     el.presence.hidden = !agent;
-    if (t && t.remote_pane) {
-      el.relayOrigin.textContent = '모바일 gateway: ' + window.location.hostname + ' · 실제 terminal: ' + (t.relay_host || '다른 Mac') + ' (relay)';
-      el.relayOrigin.hidden = false;
-    } else {
-      el.relayOrigin.hidden = true;
+    if (changed) {
+      state.meshRecipient = null;
+      if (isAgent(t)) {
+        api('GET', '/api/targets/' + encodeURIComponent(t.surface_id) + '/recipient')
+          .then(function (data) {
+            if (!isCurrentTarget(t) || !data || !data.host) { return; }
+            state.meshRecipient = { surface_id: t.surface_id, host: data.host };
+            renderRelayOrigin(state.selected);
+          })
+          .catch(function () {});
+      }
     }
+    renderRelayOrigin(t);
     if (agent) {
       var chatName = t.agent_name || t.agent_cli || 'agent';
       setStatus('chat · ' + chatName + (t.team_name ? ' @ ' + t.team_name : ''));
@@ -1637,7 +1658,8 @@
     // Send means Enter in a terminal: the daemon delivers text and Return as
     // one turn so a separate Enter cannot race the paste.
     if (!chatInput && t.kind === 'pane') { body.submit = true; }
-    api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + '/text', body, SEND_TIMEOUT_MS)
+    var sendPath = isAgent(t) ? '/mesh-send' : '/text';
+    api('POST', '/api/targets/' + encodeURIComponent(t.surface_id) + sendPath, body, SEND_TIMEOUT_MS)
       .then(function (data) {
         if (!data || data.state === 'failed') {
           var failure = data && data.error;

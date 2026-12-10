@@ -1572,6 +1572,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugPeerDemuxProbe(params: params))
         case "debug.peer.read_grid":
             return v2Result(id: id, self.v2DebugPeerReadGrid(params: params))
+        case "debug.peer.pane_relay":
+            return v2Result(id: id, self.v2DebugPeerPaneRelay(params: params))
         case "debug.peer.replay_probe":
             return v2Result(id: id, self.v2DebugPeerReplayProbe(params: params))
         case "debug.peer.coalesce_probe":
@@ -1901,6 +1903,7 @@ class TerminalController {
             "debug.peer.inject_input",
             "debug.paste.remote_file",
             "debug.peer.read_grid",
+            "debug.peer.pane_relay",
             "debug.peer.replay_probe",
             "debug.peer.coalesce_probe",
             "debug.peer.capabilities_probe",
