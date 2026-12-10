@@ -1254,6 +1254,58 @@ impl HeadlessManager {
         self.deliver(agent_id, text, true).await
     }
 
+    pub(crate) async fn send_published_message<F, G>(
+        &mut self,
+        agent_id: &str,
+        text: &str,
+        authorize: impl FnOnce() -> F,
+    ) -> Result<(), &'static str>
+    where
+        F: std::future::Future<Output = Result<G, &'static str>>,
+    {
+        self.reap_exited_agents();
+        let agent = self
+            .agents
+            .get_mut(agent_id)
+            .ok_or("recipient_unavailable")?;
+        let input = agent.stdin.clone().ok_or("recipient_unavailable")?;
+        let mut stdin = input.lock().await;
+        let _authorization = authorize().await?;
+        if agent.parked || agent.status != AgentStatus::Running {
+            return Err("recipient_unavailable");
+        }
+
+        let takes_turns = agent.cli == "claude";
+        if takes_turns {
+            let mut turn = agent.turn.lock().expect("turn lock poisoned");
+            if !turn.is_idle() {
+                return Err("recipient_busy");
+            }
+            turn.joined = false;
+            turn.open = true;
+        }
+
+        let bytes = agent.protocol.encode_message(text);
+        let wrote = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            stdin.write_all(&bytes).await?;
+            stdin.flush().await
+        })
+        .await;
+        drop(stdin);
+        if !matches!(wrote, Ok(Ok(()))) {
+            // A partial record can corrupt subsequent input on this stream.
+            agent.stdin = None;
+            return Err("native_write_failed");
+        }
+        if agent.protocol.closes_stdin_after_message() {
+            agent.stdin = None;
+        }
+        agent
+            .last_activity_ms
+            .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn deliver(&mut self, agent_id: &str, text: &str, join_turn: bool) -> Result<(), String> {
         self.reap_exited_agents();
         let agent = self
@@ -4570,6 +4622,74 @@ mod tests {
         assert_eq!(mgr.agents_holding_a_replacement(), 0);
         assert_eq!(received().len(), 3, "every message arrived once");
         let _ = mgr.destroy_team("steps").await;
+    }
+
+    #[tokio::test]
+    async fn published_input_checks_authority_under_stdin_lock_and_never_queues() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = scoped_root();
+        let cli = root.path().join("claude");
+        std::fs::write(&cli, "#!/bin/sh\nexec /bin/cat >> accepted.jsonl\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let params: SpawnParams = serde_json::from_value(serde_json::json!({
+            "name":"outside", "team_name":"", "working_directory":root.path(),
+            "cli":"claude", "cli_path": cli,
+        }))
+        .unwrap();
+        let mut manager = HeadlessManager::new();
+        let info = manager.spawn_agent(params).await.unwrap();
+        let id = info.id.as_str();
+        let input = manager.agents[id].stdin.clone().unwrap();
+        let signal = tokio::sync::oneshot::channel::<()>();
+        let held = input.lock().await;
+        let (entered, mut observed) = signal;
+
+        {
+            let send = manager.send_published_message(id, "revoked", || async {
+                entered.send(()).unwrap();
+                Err::<(), _>("recipient_unavailable")
+            });
+            tokio::pin!(send);
+            tokio::select! {
+                result = &mut send => panic!("send completed with stdin locked: {result:?}"),
+                result = &mut observed => panic!("authorization ran with stdin locked: {result:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+            }
+            drop(held);
+            assert_eq!(send.await, Err("recipient_unavailable"));
+            observed.await.unwrap();
+        }
+        assert_eq!(
+            manager
+                .send_published_message(id, "accepted", || async { Ok(()) })
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            manager
+                .send_published_message(id, "busy", || async { Ok(()) })
+                .await,
+            Err("recipient_busy")
+        );
+        assert_eq!(manager.agents[id].turn.lock().unwrap().held(), 0);
+
+        let accepted = root.path().join("accepted.jsonl");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let record = std::fs::read_to_string(&accepted).unwrap_or_default();
+                if !record.is_empty() {
+                    assert_eq!(record.lines().count(), 1);
+                    let entry: serde_json::Value = serde_json::from_str(record.trim()).unwrap();
+                    assert_eq!(entry["message"]["content"], "accepted");
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.terminate(id).await.unwrap();
     }
 
     /// A message sent to join a turn is written at once, ahead of held

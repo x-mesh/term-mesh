@@ -240,8 +240,8 @@ ID.
 
 ## Send mesh messages
 
-Use mesh to send text to an agent in a registered team or Project.
-Mesh addresses for sessions outside teams are not available yet.
+Use mesh to send text to a team agent, a Project agent, or an approved
+published session.
 
 ### Find a recipient
 
@@ -297,6 +297,13 @@ send. If a send fails, the page keeps your draft.
 | `submitted` | The recipient transport accepted the request. |
 | `delivered` | The transport reported confirmation from the recipient. |
 | `failed` | The route refused the request or could not confirm its outcome. Read the failure reason. |
+
+For a published session, request `team.recipients` with `scope` set to
+`published` on the peer connection. Use the public recipient ID and host
+key in `team.mesh.send`. Set `scope` to `published`. Omit `team_name`.
+
+If the session has an active turn, the host refuses the message with
+`recipient_busy`. A successful write to managed input returns `submitted`.
 
 Match the receipt to the send with its request ID. Mesh makes one
 send attempt. Check the recipient

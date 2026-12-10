@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
 use super::mesh_host_proof::HostPrincipal;
 use crate::headless::{AgentInfo, HeadlessManager};
@@ -95,10 +96,10 @@ impl Grant {
         }
     }
 
-    fn issue(&mut self, lookup: bool, send: bool, now: Clock) {
+    fn issue(&mut self, lookup: bool, send: bool, now: Clock, ttl: Duration) {
         let deadline = Clock {
-            monotonic: now.monotonic + GRANT_LIFETIME,
-            wall: now.wall + GRANT_LIFETIME,
+            monotonic: now.monotonic + ttl,
+            wall: now.wall + ttl,
         };
         if lookup {
             self.lookup = Some(deadline);
@@ -135,6 +136,7 @@ struct Publish {
     confirmed_fingerprint: String,
     lookup: bool,
     send: bool,
+    ttl_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +174,10 @@ pub(crate) async fn publish(
 ) -> Result<Value, String> {
     let request: Publish = serde_json::from_value(params).map_err(|error| error.to_string())?;
     let fingerprint = fingerprint(&request.confirmed_fingerprint)?;
+    let ttl = request.ttl_seconds.unwrap_or(GRANT_LIFETIME.as_secs());
+    if ttl == 0 || ttl > GRANT_LIFETIME.as_secs() {
+        return Err("ttl_seconds must be between 1 and 3600".into());
+    }
     if !request.lookup && !request.send {
         return Err("select lookup, send, or both".into());
     }
@@ -182,7 +188,7 @@ pub(crate) async fn publish(
     let generation = Generation::current(&info)
         .ok_or_else(|| "standalone session process identity unavailable".to_string())?;
     let now = Clock::now();
-    let mut grants = PUBLICATIONS.lock().unwrap();
+    let mut grants = PUBLICATIONS.lock().await;
     grants.retain(|_, grant| grant.active(now));
     let recipient_id = grants
         .iter()
@@ -198,25 +204,25 @@ pub(crate) async fn publish(
     grants
         .entry(key)
         .or_insert_with(|| Grant::new(recipient_id, generation))
-        .issue(request.lookup, request.send, now);
+        .issue(request.lookup, request.send, now, Duration::from_secs(ttl));
     Ok(json!({
         "agent_id": info.id,
         "recipient_id": recipient_id.to_string(),
         "fingerprint": hex::encode(fingerprint),
         "lookup": request.lookup,
         "send": request.send,
-        "expires_in_seconds": GRANT_LIFETIME.as_secs(),
+        "expires_in_seconds": ttl,
     }))
 }
 
-pub(crate) fn revoke(params: Value) -> Result<Value, String> {
+pub(crate) async fn revoke(params: Value) -> Result<Value, String> {
     let request: Revoke = serde_json::from_value(params).map_err(|error| error.to_string())?;
     let fingerprint = request
         .confirmed_fingerprint
         .as_deref()
         .map(fingerprint)
         .transpose()?;
-    let mut grants = PUBLICATIONS.lock().unwrap();
+    let mut grants = PUBLICATIONS.lock().await;
     grants.retain(|(id, key), grant| {
         if id != &request.agent_id || fingerprint.is_some_and(|value| value != *key) {
             return true;
@@ -242,7 +248,7 @@ pub(crate) async fn recipients(
     let mut manager = manager.lock().await;
     let ids: Vec<_> = {
         let now = Clock::now();
-        let mut grants = PUBLICATIONS.lock().unwrap();
+        let mut grants = PUBLICATIONS.lock().await;
         grants.retain(|_, grant| grant.active(now));
         grants
             .iter()
@@ -258,7 +264,7 @@ pub(crate) async fn recipients(
         let Some(generation) = Generation::current(&info) else {
             continue;
         };
-        let grants = PUBLICATIONS.lock().unwrap();
+        let grants = PUBLICATIONS.lock().await;
         let now = Clock::now();
         if let Some(grant) = grants
             .get(&(id, fingerprint))
@@ -277,6 +283,80 @@ pub(crate) async fn recipients(
     json!({"recipients": rows})
 }
 
+pub(crate) async fn send(
+    manager: &Mutex<HeadlessManager>,
+    principal: Option<&HostPrincipal>,
+    params: &Value,
+) -> Value {
+    let address = params["agent_id"].as_str().unwrap_or_default();
+    let request_id = params["request_id"].as_str().unwrap_or_default();
+    let text = params["text"].as_str().unwrap_or_default();
+    let outcome = if params.get("team_name").is_some()
+        || params["delivery_mode"] != "mesh"
+        || uuid::Uuid::parse_str(request_id).is_err()
+        || text.trim().is_empty()
+        || text.len() > 64 * 1024
+        || crate::auto_reply_emit::capsule_task_id(text).is_some()
+    {
+        Err("invalid_published_message")
+    } else {
+        send_to_address(manager, principal, address, text).await
+    };
+    match outcome {
+        Ok(()) => {
+            json!({"state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address})
+        }
+        Err(reason) => {
+            json!({"state":"failed", "delivered":false, "request_id":request_id, "agent_id":address, "reason":reason})
+        }
+    }
+}
+
+async fn send_to_address(
+    manager: &Mutex<HeadlessManager>,
+    principal: Option<&HostPrincipal>,
+    address: &str,
+    text: &str,
+) -> Result<(), &'static str> {
+    const UNAVAILABLE: &str = "recipient_unavailable";
+    let fingerprint = principal.ok_or(UNAVAILABLE)?.fingerprint;
+    let address = uuid::Uuid::parse_str(address).map_err(|_| UNAVAILABLE)?;
+    let mut manager = manager.lock().await;
+    let candidate = {
+        let now = Clock::now();
+        let grants = PUBLICATIONS.lock().await;
+        grants.iter().find_map(|((id, key), grant)| {
+            (*key == fingerprint
+                && grant.recipient_id == address
+                && Grant::active_at(grant.send, now))
+            .then(|| id.clone())
+        })
+    }
+    .ok_or(UNAVAILABLE)?;
+    let info = standalone_session(&mut manager, &candidate)
+        .await
+        .ok_or(UNAVAILABLE)?;
+    let generation = Generation::current(&info).ok_or(UNAVAILABLE)?;
+    let key = (candidate.clone(), fingerprint);
+
+    manager
+        .send_published_message(&candidate, text, || async {
+            let grants = PUBLICATIONS.lock().await;
+            let current = Generation::current(&info).ok_or(UNAVAILABLE)?;
+            if current != generation
+                || !grants.get(&key).is_some_and(|grant| {
+                    grant.recipient_id == address && grant.permits_send(&current, Clock::now())
+                })
+            {
+                return Err(UNAVAILABLE);
+            }
+            // Keep the grant locked through the managed write so a concurrent
+            // revocation cannot finish between the check and the write.
+            Ok(grants)
+        })
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,11 +373,11 @@ mod tests {
             ..generation.clone()
         };
         let mut grant = Grant::new(uuid::Uuid::nil(), generation.clone());
-        grant.issue(false, true, now);
+        grant.issue(false, true, now, GRANT_LIFETIME);
         assert!(!grant.permits_lookup(&generation, now));
         assert!(grant.permits_send(&generation, now));
         assert!(!grant.permits_send(&newer, now));
-        grant.issue(true, false, now);
+        grant.issue(true, false, now, GRANT_LIFETIME);
         assert!(grant.permits_lookup(
             &generation,
             Clock {
@@ -324,7 +404,7 @@ mod tests {
             monotonic: now.monotonic + Duration::from_secs(10),
             wall: now.wall + Duration::from_secs(10),
         };
-        grant.issue(true, false, later);
+        grant.issue(true, false, later, GRANT_LIFETIME);
         let after_send_expiry = Clock {
             monotonic: now.monotonic + GRANT_LIFETIME,
             wall: now.wall + GRANT_LIFETIME,

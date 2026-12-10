@@ -12527,6 +12527,33 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testPublishedMeshRouteRequiresRemoteHostAndPreservesRequestID() async throws {
+        let requestID = UUID().uuidString
+        let response = await TerminalController.shared.asyncTeamMeshRoute(params: [
+            "scope": "published", "agent_id": UUID().uuidString,
+            "host_key": "missing-\(UUID().uuidString)", "text": "hello", "request_id": requestID,
+        ], id: 1)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+        let error = try XCTUnwrap(json["error"] as? [String: Any])
+        let receipt = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, "host_key_not_found")
+        XCTAssertEqual(receipt["request_id"] as? String, requestID)
+        XCTAssertEqual(receipt["state"] as? String, "failed")
+    }
+
+    @MainActor
+    func testPublishedMeshSendRejectsFingerprintWithoutConnectionPrincipal() async throws {
+        let result = await GhosttyPaneSurfaceProvider().callTeamMethod(
+            "team.send",
+            paramsJSON: #"{"scope":"published","delivery_mode":"mesh","verified_fingerprint":"spoofed"}"#,
+            hostPrincipal: nil
+        )
+        XCTAssertEqual(result, .failure(PeerTeamCallFailure(
+            code: "mesh_send_failed", message: "recipient_unavailable"
+        )))
+    }
+
+    @MainActor
     func testMeshRouteRefusalReturnsOriginalRequestID() async throws {
         let requestID = UUID().uuidString
         let response = await TerminalController.shared.asyncTeamMeshRoute(params: [

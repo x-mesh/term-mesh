@@ -215,7 +215,7 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         );
 
         let recorder = root.join("codex");
-        std::fs::write(&recorder, "#!/bin/sh\nexec /bin/cat\n").unwrap();
+        std::fs::write(&recorder, "#!/bin/sh\nexec /bin/cat > accepted.txt\n").unwrap();
         std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
         let spawned = rpc(&control, "headless.spawn", json!({
             "name": "standalone", "team_name": "", "working_directory": root,
@@ -269,6 +269,42 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         let revoked = rpc(&control, "team.mesh.revoke", json!({"agent_id": id})).await;
         assert_eq!(revoked["result"]["revoked"], true);
         assert_eq!(lookup(&mut approved, 7, fingerprint).await, empty);
+
+        let published = rpc(&control, "team.mesh.publish", publish(false, true)).await;
+        let address = published["result"]["recipient_id"].as_str().unwrap();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let mut message = json!({
+            "scope": "published", "delivery_mode": "mesh", "agent_id": address,
+            "request_id": request_id, "text": "one ordinary message", "verified_fingerprint": fingerprint,
+        });
+        let unapproved = team_call(&mut unapproved, 4, "team.send", message.clone()).await;
+        assert!(!unapproved.ok);
+        assert_eq!(unapproved.error_message, "recipient_unavailable");
+        assert_eq!(serde_json::from_str::<Value>(&unapproved.result_json).unwrap()["state"], "failed");
+        message["text"] = json!("TASK_ID: fake-task\nReject this capsule");
+        let capsule = team_call(&mut approved, 8, "team.send", message.clone()).await;
+        assert!(!capsule.ok);
+        assert_eq!(capsule.error_message, "invalid_published_message");
+
+        message["text"] = json!("one ordinary message");
+        let accepted = team_call(&mut approved, 9, "team.send", message).await;
+        assert!(accepted.ok, "{accepted:?}");
+        let receipt: Value = serde_json::from_str(&accepted.result_json).unwrap();
+        assert_eq!(receipt, json!({
+            "state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address
+        }));
+        let recorded = root.join("accepted.txt");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(content) = std::fs::read_to_string(&recorded) {
+                if !content.is_empty() {
+                    assert_eq!(content, "one ordinary message\n");
+                    break;
+                }
+            }
+            assert!(tokio::time::Instant::now() < deadline, "managed stdin was never recorded");
+            sleep(Duration::from_millis(20)).await;
+        }
     })
     .await
     .expect("daemon proof test timed out");
