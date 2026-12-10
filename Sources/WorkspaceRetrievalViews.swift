@@ -66,7 +66,7 @@ struct WorkspaceRetrievalSidebarSection: View {
                         DiagnosticsWindowController.shared.show(section: .live)
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: "terminal")
+                            Image(systemName: workspace.panels[pane.panelID] is AgentPanel ? "sparkle" : "terminal")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 1) {
@@ -99,7 +99,7 @@ struct WorkspaceRetrievalSidebarSection: View {
                         Menu("Link to Workspace") {
                             ForEach(workspace.remotePaneLinkTargets(among: tabManager.tabs)) { target in
                                 Button(target.title) {
-                                    Task { await workspace.linkRemotePane(panelID: pane.panelID, to: target) }
+                                    Task { _ = await workspace.linkRemotePane(panelID: pane.panelID, to: target) }
                                 }
                             }
                         }
@@ -109,9 +109,13 @@ struct WorkspaceRetrievalSidebarSection: View {
                                 _ = workspace.closePanel(pane.panelID, force: true)
                             }
                         }
-                        Divider()
-                        Button("Terminate Remote Pane", role: .destructive) {
-                            Task { await workspace.terminateRemotePane(panelID: pane.panelID) }
+                        // Ending a host's agent belongs to its team or
+                        // Project, not to a sidebar row.
+                        if !(workspace.panels[pane.panelID] is AgentPanel) {
+                            Divider()
+                            Button("Terminate Remote Pane", role: .destructive) {
+                                Task { await workspace.terminateRemotePane(panelID: pane.panelID) }
+                            }
                         }
                     }
                 }

@@ -111,6 +111,10 @@ final class Workspace: Identifiable {
     /// the screen is the record, the same reasoning `SessionHostPanes`
     /// runs on. Read by `SessionHostPanes.shownSurfaceIDs()`.
     @ObservationIgnored private(set) var remoteAgentPaneSessions: [UUID: PeerPaneSession] = [:]
+    /// How each remote agent pane holds its surface. Missing means `.owned`.
+    /// A `.linked` pane is an extra view opened by "Link to Workspace"; the
+    /// original view keeps the surface's close and exit duties.
+    @ObservationIgnored private(set) var remoteAgentPaneBindingRoles: [UUID: PaneBindingRole] = [:]
     @ObservationIgnored private(set) var isApplyingProjectPresentationLayout = false
     #if DEBUG
     @ObservationIgnored var debugProjectLayoutSurfaceIDs: [UUID: Data] = [:]
@@ -1066,6 +1070,7 @@ final class Workspace: Identifiable {
         /// construction site — which never detaches one mid-flight —
         /// stays as it is; `detachSurface` fills it in on the way out.
         var remoteAgentSession: PeerPaneSession? = nil
+        var remoteAgentBindingRole: PaneBindingRole = .owned
     }
 
     @ObservationIgnored var detachingTabIds: Set<TabID> = []
@@ -2987,6 +2992,7 @@ final class Workspace: Identifiable {
         // down a session the transferred pane is still consuming.
         if transfer.panel is AgentPanel {
             transfer.remoteAgentSession = remoteAgentPaneSessions.removeValue(forKey: panelId)
+            transfer.remoteAgentBindingRole = remoteAgentPaneBindingRoles.removeValue(forKey: panelId) ?? .owned
         }
         return transfer
     }
@@ -3068,7 +3074,16 @@ final class Workspace: Identifiable {
             // panel. The data-path closures (sink, onPtyData) reference
             // the session and panel directly and move for free.
             remoteAgentPaneSessions[detached.panelId] = session
+            if detached.remoteAgentBindingRole != .owned {
+                remoteAgentPaneBindingRoles[detached.panelId] = detached.remoteAgentBindingRole
+            }
             installRemoteAgentPaneLifecycle(session: session, panelId: detached.panelId)
+            listRemoteAgentPane(
+                session: session,
+                panelId: detached.panelId,
+                title: detached.panel.displayTitle,
+                bindingRole: detached.remoteAgentBindingRole
+            )
         }
         if let index {
             _ = bonsplitController.reorderTab(newTabId, toIndex: index)
@@ -4243,7 +4258,8 @@ final class Workspace: Identifiable {
         from explicitSourcePanelId: UUID? = nil,
         agentName: String? = nil,
         color: String = "",
-        rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil
+        rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil,
+        bindingRole: PaneBindingRole = .owned
     ) -> AgentPanel? {
         guard SessionHostPanes.isAgentSurfaceType(session.originSurface.surfaceType) else {
             return nil
@@ -4276,7 +4292,7 @@ final class Workspace: Identifiable {
             color: color,
             focus: focus
         ) else { return nil }
-        bindRemoteAgentPane(session: session, to: panel, rebuildCarry: rebuildCarry)
+        bindRemoteAgentPane(session: session, to: panel, rebuildCarry: rebuildCarry, bindingRole: bindingRole)
         #if DEBUG
         dlog(
             "peer.agentPane.open workspace=\(id.uuidString.prefix(8)) "
@@ -4296,15 +4312,47 @@ final class Workspace: Identifiable {
     /// are NDJSON event bytes fed straight into the panel's AgentSession,
     /// and outgoing turns leave as ordered `Input.keys` frames through the
     /// authenticated peer session.
+    /// List a remote agent pane in the sidebar like a remote terminal, so it
+    /// can be linked into another workspace. An agent's process belongs to
+    /// its host, so there is no temporary lifetime to promote.
+    private func listRemoteAgentPane(
+        session: PeerPaneSession,
+        panelId: UUID,
+        title: String,
+        bindingRole: PaneBindingRole
+    ) {
+        retrievalStore.registerPane(
+            WorkspaceRemotePaneRecord(
+                id: Self.remotePaneID(from: session.originSurface.surfaceID),
+                panelID: panelId,
+                sessionID: RemoteSessionID(),
+                hostLabel: PeerHostProfileStore.shared.displayLabel(for: session.lease.key),
+                sshTarget: session.lease.key.sshTarget,
+                title: title,
+                remoteRoot: session.originSurface.cwd,
+                lifetime: .keepAlive,
+                bindingRole: bindingRole,
+                state: .running
+            )
+        )
+    }
+
     func bindRemoteAgentPane(
         session: PeerPaneSession,
         to panel: AgentPanel,
-        rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil
+        rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil,
+        bindingRole: PaneBindingRole = .owned
     ) {
         let relay = session.relaySession
         let agentSession = panel.session
         let panelId = panel.id
         remoteAgentPaneSessions[panelId] = session
+        if bindingRole == .owned {
+            remoteAgentPaneBindingRoles.removeValue(forKey: panelId)
+        } else {
+            remoteAgentPaneBindingRoles[panelId] = bindingRole
+        }
+        listRemoteAgentPane(session: session, panelId: panelId, title: panel.title, bindingRole: bindingRole)
         // The tab was titled before the pane knew its host.
         if let tabId = surfaceIdFromPanelId(panelId) {
             bonsplitController.updateTab(
@@ -4511,6 +4559,9 @@ final class Workspace: Identifiable {
                     signal: signal,
                     reason: reason
                 )
+            guard Self.remoteAgentPaneCloseDuties(
+                role: self.remoteAgentPaneBindingRoles[panelId] ?? .owned
+            ).retiresEndedAgent else { return }
             TeamOrchestrator.shared.retireEndedPeerOwnedAgent(
                 panelID: panelId,
                 surfaceID: boundSurfaceID,
@@ -4681,10 +4732,14 @@ final class Workspace: Identifiable {
                 continue
             }
             remoteAgentPaneSessions.removeValue(forKey: panelId)
+            let role = remoteAgentPaneBindingRoles.removeValue(forKey: panelId) ?? .owned
             // Same contract as TerminalPanel.close(): a close of a
             // session-host pane stays closed — the daemon still holds the
-            // session, so without this the next pass reopens it.
-            SessionHostPanes.noteClosedByUser(surfaceID: session.originSurface.surfaceID)
+            // session, so without this the next pass reopens it. A linked
+            // view is an extra one; closing it leaves the original's alone.
+            if Self.remoteAgentPaneCloseDuties(role: role).notesDismissal {
+                SessionHostPanes.noteClosedByUser(surfaceID: session.originSurface.surfaceID)
+            }
             session.relaySession.onPtyData = nil
             session.teardown()
             #if DEBUG
@@ -4715,13 +4770,51 @@ final class Workspace: Identifiable {
         }
     }
 
-    func linkRemotePane(panelID: UUID, to targetWorkspace: Workspace) async {
+    /// What closing a remote agent pane, or its agent exiting, does beyond
+    /// the pane. Only the view that holds the surface (`.owned`) records the
+    /// close so the session-host poller does not reopen it, and retires an
+    /// ended peer-owned team agent. A `.linked` view is an extra view of the
+    /// same surface, so it does neither.
+    nonisolated static func remoteAgentPaneCloseDuties(
+        role: PaneBindingRole
+    ) -> (notesDismissal: Bool, retiresEndedAgent: Bool) {
+        role == .owned ? (true, true) : (false, false)
+    }
+
+    /// Open another view of a remote pane's surface in `targetWorkspace`.
+    /// Returns the new panel's id, or nil when the target cannot take one or
+    /// the attach failed (the error is shown in the sidebar).
+    @discardableResult
+    func linkRemotePane(panelID: UUID, to targetWorkspace: Workspace, focus: Bool = true) async -> UUID? {
         guard Self.acceptsLinkedRemotePane(
                   isSource: targetWorkspace === self,
                   isPeerMirror: targetWorkspace.isPeerMirror
-              ),
-              let panel = terminalPanel(for: panelID),
-              let sourceSession = panel.peerPaneSession else { return }
+              )
+        else { return nil }
+        if panels[panelID] is AgentPanel, let sourceSession = remoteAgentPaneSessions[panelID] {
+            do {
+                let linkedSession = try await PeerPaneSession.attach(
+                    lease: sourceSession.lease,
+                    surface: sourceSession.originSurface,
+                    title: sourceSession.surfaceTitle,
+                    spec: sourceSession.originSpec
+                )
+                guard let panel = targetWorkspace.openRemoteAgentPane(
+                    session: linkedSession,
+                    focus: focus,
+                    bindingRole: .linked
+                ) else {
+                    linkedSession.teardown()
+                    return nil
+                }
+                return panel.id
+            } catch {
+                retrievalStore.errorMessage = error.localizedDescription
+                return nil
+            }
+        }
+        guard let panel = terminalPanel(for: panelID),
+              let sourceSession = panel.peerPaneSession else { return nil }
         promoteRemotePane(panelID: panelID)
         do {
             let linkedSession = try await PeerPaneSession.attach(
@@ -4730,16 +4823,19 @@ final class Workspace: Identifiable {
                 title: sourceSession.surfaceTitle,
                 spec: sourceSession.originSpec
             )
-            guard targetWorkspace.openRemotePane(
+            guard let linked = targetWorkspace.openRemotePane(
                 session: linkedSession,
+                focus: focus,
                 lifetime: .keepAlive,
                 bindingRole: .linked
-            ) != nil else {
+            ) else {
                 linkedSession.teardown()
-                return
+                return nil
             }
+            return linked.id
         } catch {
             retrievalStore.errorMessage = error.localizedDescription
+            return nil
         }
     }
 
@@ -5122,17 +5218,26 @@ final class Workspace: Identifiable {
         // panel (see `remoteAgentPaneSessions`), so a workspace torn down
         // with panes still in it must close them here — AgentPanel.close()
         // only stops the AgentSession.
-        let agentSessionsToClose = remoteAgentPaneSessions.values.map { $0 }
+        let agentSessionsToClose = remoteAgentPaneSessions.map { panelId, session in
+            (
+                session: session,
+                notesDismissal: Self.remoteAgentPaneCloseDuties(
+                    role: remoteAgentPaneBindingRoles[panelId] ?? .owned
+                ).notesDismissal
+            )
+        }
         Task { @MainActor in
             panelsToClose.forEach { $0.close() }
-            for session in agentSessionsToClose {
+            for (session, notesDismissal) in agentSessionsToClose {
                 // The dismissal too, symmetric with `TerminalPanel.close()`:
                 // closing the window closed these panes, and without the
                 // record the poller resurrects them in the next workspace
-                // fifteen seconds later.
-                SessionHostPanes.noteClosedByUser(
-                    surfaceID: session.originSurface.surfaceID
-                )
+                // fifteen seconds later. Not for a linked extra view.
+                if notesDismissal {
+                    SessionHostPanes.noteClosedByUser(
+                        surfaceID: session.originSurface.surfaceID
+                    )
+                }
                 session.relaySession.onPtyData = nil
                 session.teardown()
             }

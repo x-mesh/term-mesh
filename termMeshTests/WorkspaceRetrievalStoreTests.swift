@@ -132,3 +132,20 @@ final class RemotePaneLinkTargetTests: XCTestCase {
     }
 }
 
+final class RemoteAgentPaneCloseDutyTests: XCTestCase {
+    /// The view that holds the surface records its close, so the
+    /// session-host poller does not reopen it, and retires an ended team agent.
+    func testTheOwnedViewCarriesTheCloseAndExitDuties() {
+        let duties = Workspace.remoteAgentPaneCloseDuties(role: .owned)
+        XCTAssertTrue(duties.notesDismissal)
+        XCTAssertTrue(duties.retiresEndedAgent)
+    }
+
+    /// A linked view is an extra one: closing it must not dismiss the
+    /// surface for the original, and an exit is retired once, by the original.
+    func testALinkedViewCarriesNeither() {
+        let duties = Workspace.remoteAgentPaneCloseDuties(role: .linked)
+        XCTAssertFalse(duties.notesDismissal)
+        XCTAssertFalse(duties.retiresEndedAgent)
+    }
+}
