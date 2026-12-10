@@ -28,6 +28,13 @@ def _wait_until(predicate, timeout_s: float = 6.0, interval_s: float = 0.05, mes
     raise termmeshError(message)
 
 
+def _wait_until_or_report(predicate, message: str, report) -> None:
+    try:
+        _wait_until(predicate, message=message)
+    except termmeshError as error:
+        raise termmeshError(f"{error}: {report()}") from None
+
+
 def _palette_visible(client: termmesh, window_id: str) -> bool:
     payload = client._call("debug.command_palette.visible", {"window_id": window_id}) or {}
     return bool(payload.get("visible"))
@@ -58,6 +65,23 @@ def _open_switcher(client: termmesh, window_id: str) -> None:
         lambda: str(_palette_results(client, window_id).get("mode") or "") == "switcher",
         message="cmd+p did not open switcher mode",
     )
+    # `simulate_type` inserts into the window's first responder directly, so it
+    # skips the keystroke absorber that holds a person's early keys for the
+    # palette. Typing before the field owns input sends the token to the
+    # terminal and leaves the query empty.
+    _wait_until(
+        lambda: bool(_palette_results(client, window_id).get("first_responder_in_palette")),
+        message="switcher did not take input focus",
+    )
+
+
+def _query_diagnostics(client: termmesh, window_id: str) -> str:
+    state = _palette_results(client, window_id)
+    return (
+        f"query={state.get('query')!r} "
+        f"first_responder_in_palette={state.get('first_responder_in_palette')} "
+        f"search_focused={state.get('search_focused')} visible={state.get('visible')}"
+    )
 
 
 def main() -> int:
@@ -85,9 +109,10 @@ def main() -> int:
 
         _open_switcher(client, window_id)
         client.simulate_type(token)
-        _wait_until(
+        _wait_until_or_report(
             lambda: token in str(_palette_results(client, window_id, limit=60).get("query") or "").strip().lower(),
             message="switcher query did not update to workspace token",
+            report=lambda: _query_diagnostics(client, window_id),
         )
 
         rows = (_palette_results(client, window_id, limit=60).get("results") or [])
