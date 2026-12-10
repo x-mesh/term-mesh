@@ -2293,6 +2293,19 @@ struct ContentView: View {
         // little and cannot deadlock itself.
         view = AnyView(view.onReceive(RemoteHostStore.shared.objectWillChange) { _ in
             peerStoreRevision &+= 1
+            // objectWillChange fires before the store changes; read it after.
+            DispatchQueue.main.async {
+                CommandPaletteAgentDirectory.shared.update(hosts: Self.commandPaletteAgentHostSnapshots())
+            }
+        })
+        // Opening the palette reads the local agents itself; this only keeps
+        // an open palette current, and `$teams` fires before the change lands.
+        view = AnyView(view.onReceive(TeamOrchestrator.shared.$teams) { _ in
+            guard isCommandPalettePresented else { return }
+            DispatchQueue.main.async { CommandPaletteAgentDirectory.shared.refreshLocal() }
+        })
+        view = AnyView(view.onReceive(CommandPaletteAgentDirectory.shared.$revision) { _ in
+            peerStoreRevision &+= 1
         })
 
         // Per-window state stays per-window; the last change is what the next launch restores.
@@ -3326,6 +3339,11 @@ struct ContentView: View {
         }
 
         guard commandPaletteListScope == .switcher else { return nil }
+        if command.id.hasPrefix(CommandPaletteSwitcherModel.agentCommandPrefix) {
+            let reach = commandPaletteAgentPlacement().paneless
+                .first { CommandPaletteSwitcherModel.agentCommandId($0.key) == command.id }?.agent.reach
+            return CommandPaletteTrailingLabel(text: reach?.label ?? "Agent", style: .kind)
+        }
         if command.id.hasPrefix(CommandPaletteSwitcherModel.remoteWorkspacePrefix)
             || command.id.hasPrefix(CommandPaletteSwitcherModel.remoteSurfacePrefix) {
             return CommandPaletteTrailingLabel(text: "Remote", style: .kind)
@@ -3501,7 +3519,8 @@ struct ContentView: View {
     }
 
     private func commandPaletteSwitcherEntries() -> [CommandPaletteCommand] {
-        let agentsByPanel = commandPaletteAgentsByPanel()
+        let placement = commandPaletteAgentPlacement()
+        let agentsByPanel = placement.byPanel
         let windowContexts = commandPaletteSwitcherWindowContexts()
         guard !windowContexts.isEmpty else { return [] }
 
@@ -3656,6 +3675,25 @@ struct ContentView: View {
             }
         }
 
+        // An agent with no pane here has nothing to open: the row is there to
+        // be found, and choosing it leaves the palette open.
+        for paneless in placement.paneless {
+            let agent = paneless.agent
+            entries.append(
+                CommandPaletteCommand(
+                    id: CommandPaletteSwitcherModel.agentCommandId(paneless.key),
+                    rank: nextRank,
+                    title: agent.name,
+                    subtitle: "Agent • \(paneless.host.label)",
+                    shortcutHint: nil,
+                    keywords: ["remote", "peer", paneless.host.label] + CommandPaletteSwitcherModel.agentKeywords(agent),
+                    dismissOnRun: false,
+                    action: { NSSound.beep() }
+                )
+            )
+            nextRank += 1
+        }
+
         return entries
     }
 
@@ -3796,7 +3834,7 @@ struct ContentView: View {
         }()
         var paneCounts: [String: Int] = [:]
         for workspace in workspaceInputs {
-            paneCounts[CommandPaletteSwitcherModel.workspaceHost(of: workspace).key, default: 0] += workspace.panes.count
+            paneCounts[CommandPaletteSwitcherModel.workspaceHost(of: workspace).key, default: 0] += workspace.panes.filter { !$0.isPaneless }.count
         }
         var commandsById: [String: CommandPaletteCommand] = [:]
         for entry in entries {
@@ -3847,30 +3885,185 @@ struct ContentView: View {
         }
     }
 
-    /// The team agents that run in a pane here, from the same recipient rows
-    /// `team.recipients` answers with. Agents of teams another host owns are
-    /// not listed: this Mac does not ask other hosts for their recipients.
-    private func commandPaletteAgentsByPanel() -> [UUID: CommandPaletteSwitcherAgent] {
-        let orchestrator = TeamOrchestrator.shared
-        var recipients: [CommandPaletteAgentRecipient] = []
-        var panels: [CommandPaletteAgentKey: UUID] = [:]
-        for team in orchestrator.teams.values.sorted(by: { $0.id < $1.id }) {
-            // The display host in a row is unused here; an empty name skips
-            // resolving this Mac's host name on every palette update.
-            guard let rows = orchestrator.meshRecipients(teamName: team.id, projectID: nil, hostname: "") else { continue }
-            recipients += rows.compactMap(CommandPaletteAgentRecipient.init(row:))
-            for agent in team.agents {
-                if let panelId = agent.panelId {
-                    panels[CommandPaletteAgentKey(teamName: team.id, agentID: agent.agentInstanceId)] = panelId
+    /// Where each team agent runs, read from `CommandPaletteAgentDirectory`.
+    /// Building the palette asks nothing of `TeamOrchestrator` or of any
+    /// host: the directory refreshes on its own triggers.
+    private func commandPaletteAgentPlacement() -> (
+        byPanel: [UUID: CommandPaletteSwitcherAgent], paneless: [CommandPalettePanelessAgent]
+    ) {
+        var roster: [CommandPaletteRosterAgent] = []
+        var hosts: [String: CommandPaletteSwitcherHost] = [:]
+        // A Mac that serves peers from its app runs team surfaces on its
+        // session owner, so a team pane's lease names that endpoint and not
+        // the host's serving socket.
+        var paletteKeys: [PeerPaneHostKey: String] = [:]
+        for host in RemoteHostStore.shared.sortedHosts where host.isConnected {
+            let spec = host.paneHostSpec
+            // A loopback host's teams are this Mac's own, already listed locally.
+            guard !spec.targetsLocalPeerServer else { continue }
+            let switcherHost = Self.commandPaletteSwitcherHost(for: spec.hostKey)
+            hosts[switcherHost.key] = switcherHost
+            paletteKeys[spec.hostKey] = switcherHost.key
+            if let teamKey = host.teamHostSpec?.hostKey, paletteKeys[teamKey] == nil {
+                paletteKeys[teamKey] = switcherHost.key
+            }
+            roster += Self.commandPaletteRosterAgents(host.teams, hostKey: switcherHost.key)
+        }
+        var surfacePanels: [CommandPaletteSurfaceKey: UUID] = [:]
+        var livePanels = Set<UUID>()
+        for context in commandPaletteSwitcherWindowContexts() {
+            for workspace in context.tabManager.tabs {
+                let mirrorKey = workspace.peerMirror?.lease.key
+                for (panelId, panel) in workspace.panels {
+                    livePanels.insert(panelId)
+                    guard let hostKey = (panel as? TerminalPanel)?.remoteHostKey
+                            ?? workspace.remoteAgentPaneSessions[panelId]?.lease.key
+                            ?? mirrorKey,
+                          let surfaceID = workspace.peerSurfaceID(forPanelID: panelId) else { continue }
+                    let paletteKey = paletteKeys[hostKey] ?? Self.commandPaletteSwitcherHost(for: hostKey).key
+                    let key = CommandPaletteSurfaceKey(hostKey: paletteKey, surfaceID: surfaceID)
+                    if surfacePanels[key] == nil { surfacePanels[key] = panelId }
                 }
             }
-            panels[CommandPaletteAgentKey(teamName: team.id, agentID: team.leaderPanelId.uuidString)] = team.leaderPanelId
         }
-        return CommandPaletteSwitcherModel.agentsByPanel(recipients: recipients, panels: panels)
+        for (key, panelId) in CommandPaletteSwitcherModel.remoteSurfacePanels(commandPaletteRemoteWorkspaceSources())
+        where surfacePanels[key] == nil {
+            surfacePanels[key] = panelId
+        }
+        let directory = CommandPaletteAgentDirectory.shared
+        // A closed pane's id stays in the team until the team notices; the
+        // agent is then listed without a pane instead of under no row at all.
+        var local = directory.local
+        local.panels = local.panels.filter { livePanels.contains($0.value) }
+        return CommandPaletteSwitcherModel.placeAgents(
+            local: local,
+            roster: roster,
+            remoteRecipients: directory.remoteRecipients,
+            surfacePanels: surfacePanels,
+            hosts: hosts
+        )
+    }
+
+    private static func commandPaletteRosterAgents(
+        _ teams: [RemoteTeamSummary], hostKey: String
+    ) -> [CommandPaletteRosterAgent] {
+        teams.flatMap { team -> [CommandPaletteRosterAgent] in
+            var agents: [CommandPaletteRosterAgent] = []
+            if !team.leaderSurfaceID.isEmpty {
+                agents.append(CommandPaletteRosterAgent(
+                    hostKey: hostKey,
+                    teamName: team.name,
+                    agentID: team.leaderSurfaceID.map { String(format: "%02x", $0) }.joined(),
+                    name: "leader",
+                    provider: team.leaderCLI.isEmpty ? "unknown" : team.leaderCLI,
+                    isLeader: true,
+                    surfaceID: team.leaderSurfaceID
+                ))
+            }
+            agents += team.members.map { member in
+                CommandPaletteRosterAgent(
+                    hostKey: hostKey,
+                    teamName: team.name,
+                    agentID: member.agentInstanceID,
+                    name: member.name,
+                    provider: member.cli.isEmpty ? "unknown" : member.cli,
+                    isLeader: false,
+                    surfaceID: member.surfaceID.isEmpty ? nil : member.surfaceID
+                )
+            }
+            return agents
+        }
+    }
+
+    /// The connected hosts whose teams the directory asks about, with what
+    /// would make it ask again.
+    static func commandPaletteAgentHostSnapshots() -> [CommandPaletteAgentHostSnapshot] {
+        RemoteHostStore.shared.sortedHosts.compactMap { host in
+            let spec = host.paneHostSpec
+            // nil until the handshake says where team work runs.
+            guard host.isConnected, !spec.targetsLocalPeerServer, let teamHost = host.teamHostSpec else { return nil }
+            let teams = host.teams.sorted { $0.name < $1.name }
+            return CommandPaletteAgentHostSnapshot(
+                teamHost: teamHost,
+                paletteHostKey: commandPaletteSwitcherHost(for: spec.hostKey).key,
+                teams: teams.map { CommandPaletteAgentHostSnapshot.Team(name: $0.name, projectID: $0.projectID) },
+                signature: teams.map { team in
+                    ([team.name, team.leaderSurfaceID.base64EncodedString()] + team.members.map(\.agentInstanceID).sorted())
+                        .joined(separator: "/")
+                }
+            )
+        }
+    }
+
+    /// This Mac's team agents, from the same rows `team.recipients` answers
+    /// with. It reads session and inbox state on the main actor, so the
+    /// directory calls it when the palette opens or a team changes.
+    static func commandPaletteLocalAgents() -> CommandPaletteLocalAgents {
+        let orchestrator = TeamOrchestrator.shared
+        var local = CommandPaletteLocalAgents()
+        for team in orchestrator.teams.values.sorted(by: { $0.id < $1.id }) {
+            // The display host in a row is unused here; an empty name skips
+            // resolving this Mac's host name.
+            guard let rows = orchestrator.meshRecipients(teamName: team.id, projectID: nil, hostname: "") else { continue }
+            local.recipients += rows.compactMap { CommandPaletteAgentRecipient(row: $0) }
+            for agent in team.agents {
+                if let panelId = agent.panelId {
+                    local.panels[CommandPaletteAgentKey(teamName: team.id, agentID: agent.agentInstanceId)] = panelId
+                }
+            }
+            local.panels[CommandPaletteAgentKey(teamName: team.id, agentID: team.leaderPanelId.uuidString)] = team.leaderPanelId
+        }
+        return local
+    }
+
+    /// Asks one host for the recipients of each of its teams over a single
+    /// session, one call after another. A team the host refuses or does not
+    /// answer for in time is left out, and the palette shows its roster.
+    static func commandPaletteFetchRemoteRecipients(
+        _ snapshot: CommandPaletteAgentHostSnapshot
+    ) async -> [String: [CommandPaletteAgentRecipient]] {
+        guard let lease = try? await PeerPaneHostRegistry.shared.acquire(snapshot.teamHost) else { return [:] }
+        defer { PeerPaneHostRegistry.shared.release(lease) }
+        guard let connection = try? await PeerRelaySession.connect(hostSockPath: lease.hostSockPath) else { return [:] }
+        defer { Task { await connection.cancel() } }
+        // An app host answers a peer's team call through a bridge that holds
+        // its main thread while the lookup waits for that same thread; read
+        // from the code, not measured, that would freeze the host's window
+        // until the call times out. Only a daemon is asked; an app host's
+        // agents keep their roster rows.
+        guard !RemoteHostStore.looksLikeGUIPeerHost(connection.hostCapabilities) else { return [:] }
+        var answered: [String: [CommandPaletteAgentRecipient]] = [:]
+        teams: for team in snapshot.teams {
+            // The host disconnected or changed; its answer would be dropped.
+            if Task.isCancelled { break }
+            // A daemon finds a team by name only when it runs the team itself;
+            // a Project it shows is found by its id.
+            let selectors: [[String: String]] = [["team_name": team.name]]
+                + (team.projectID.isEmpty ? [] : [["project_id": team.projectID]])
+            for selector in selectors {
+                guard let params = try? JSONSerialization.data(withJSONObject: selector),
+                      let json = String(data: params, encoding: .utf8) else { continue }
+                // A host without `team.call.v1` throws, and so does a timed-out
+                // read, which leaves the session unusable for the next call.
+                guard let response = try? await connection.session.callTeam(
+                    method: "team.recipients", paramsJSON: json, timeoutSeconds: 3
+                ) else { break teams }
+                guard response.ok,
+                      let data = response.resultJson.data(using: .utf8),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let rows = object["recipients"] as? [[String: Any]] else { continue }
+                answered[team.name] = rows.compactMap {
+                    CommandPaletteAgentRecipient(row: $0, hostKey: snapshot.paletteHostKey)
+                }
+                continue teams
+            }
+        }
+        return answered
     }
 
     private func commandPaletteSwitcherWorkspaceInputs() -> [CommandPaletteSwitcherWorkspaceInput] {
-        let agentsByPanel = commandPaletteAgentsByPanel()
+        let placement = commandPaletteAgentPlacement()
+        let agentsByPanel = placement.byPanel
         var inputs: [CommandPaletteSwitcherWorkspaceInput] = []
         for context in commandPaletteSwitcherWindowContexts() {
             var workspaces = context.tabManager.tabs
@@ -3916,6 +4109,10 @@ struct ContentView: View {
             }
         }
         inputs += CommandPaletteSwitcherModel.remoteWorkspaceInputs(commandPaletteRemoteWorkspaceSources())
+        inputs += CommandPaletteSwitcherModel.panelessAgentInputs(
+            placement.paneless,
+            groupName: String(localized: "Agents without a pane")
+        )
         return inputs
     }
 
@@ -4071,7 +4268,9 @@ struct ContentView: View {
         guard let switcherState else {
             return resultCount == 1 ? Text("\(resultCount) result") : Text("\(resultCount) results")
         }
+        // Agents without a pane are neither a workspace nor a pane.
         let shownGroups = Set(switcherState.rows.compactMap(\.group)).map { switcherState.groups[$0] }
+            .filter { !$0.isAgentDirectory }
         let workspaces = shownGroups.count
         let panes = shownGroups.reduce(0) { total, group in
             let showsAll = switcherState.query.isEmpty || group.workspaceMatches
@@ -5987,6 +6186,9 @@ struct ContentView: View {
         } else {
             commandPaletteRestoreFocusTarget = nil
         }
+        let agentDirectory = CommandPaletteAgentDirectory.shared
+        agentDirectory.refreshLocal()
+        agentDirectory.update(hosts: Self.commandPaletteAgentHostSnapshots())
         isCommandPalettePresented = true
         // Nothing from a previous open may leak into this query, and the drop
         // counter reports on this open, not on the window's whole lifetime.
@@ -6462,4 +6664,11 @@ private struct CommandPaletteSwitcherViewState {
     var selectedRow: CommandPaletteSwitcherRow? {
         rows.first { $0.id == selectedRowId }
     }
+}
+
+extension CommandPaletteAgentDirectory {
+    static let shared = CommandPaletteAgentDirectory(
+        readLocal: { ContentView.commandPaletteLocalAgents() },
+        fetchRemote: { await ContentView.commandPaletteFetchRemoteRecipients($0) }
+    )
 }
