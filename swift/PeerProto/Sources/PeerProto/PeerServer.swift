@@ -190,6 +190,12 @@ public struct PeerSurfaceAttachment: Sendable {
     /// provider without the extension returns — the relay sample then
     /// carries no `input_path` and the viewer omits it entirely.
     public let inputPathTelemetry: @Sendable () -> Termmesh_Peer_V1_InputPathTelemetry?
+    /// Read once `byteStream` finishes. A status means the surface's process
+    /// is gone, and a client that advertised `surface.exit.v1` is told so in
+    /// a `SurfaceExited` after the final `PtyData`. `nil` means the stream
+    /// ended for another reason (an overflowed producer), which stays an EOF
+    /// the viewer reconnects from.
+    public let exitStatus: @Sendable () -> PeerSurfaceExit?
     /// Called by the session when the client detaches, the connection
     /// closes, or the session is shut down. Providers should stop
     /// yielding to `byteStream` and release per-attach resources.
@@ -206,6 +212,7 @@ public struct PeerSurfaceAttachment: Sendable {
         observeInputPathDelivery: @escaping @Sendable (UInt64, UInt64) -> Void = { _, _ in },
         invalidateInputPath: @escaping @Sendable () -> Void = {},
         inputPathTelemetry: @escaping @Sendable () -> Termmesh_Peer_V1_InputPathTelemetry? = { nil },
+        exitStatus: @escaping @Sendable () -> PeerSurfaceExit? = { nil },
         detach: @escaping @Sendable () async -> Void = {}
     ) {
         self.byteStream = byteStream
@@ -218,7 +225,22 @@ public struct PeerSurfaceAttachment: Sendable {
         self.observeInputPathDelivery = observeInputPathDelivery
         self.invalidateInputPath = invalidateInputPath
         self.inputPathTelemetry = inputPathTelemetry
+        self.exitStatus = exitStatus
         self.detach = detach
+    }
+}
+
+/// How a surface's process ended, as `SurfaceExited` reports it. `reason` is
+/// one of the proto's stable values: "exited", "signaled", or "unknown".
+public struct PeerSurfaceExit: Sendable, Equatable {
+    public let exitCode: Int32
+    public let signal: Int32
+    public let reason: String
+
+    public init(exitCode: Int32, signal: Int32, reason: String) {
+        self.exitCode = exitCode
+        self.signal = signal
+        self.reason = reason
     }
 }
 
@@ -4249,12 +4271,39 @@ actor PeerServerSession {
                     "pty-writer-ended surface=\(PeerServerDiagnostics.shortSurfaceID(surfaceID)) cancelled=\(Task.isCancelled)"
                 )
             }
+            // The writer has sent every final PtyData by now, so the exit lands
+            // after the last output, the order term-meshd keeps.
+            if producerFinished && sendSucceeded && !Task.isCancelled,
+               hasClientCapability(PeerCapability.surfaceExitV1),
+               let exit = attachment.exitStatus() {
+                await sendSurfaceExited(surfaceID: surfaceID, exit: exit)
+            }
             await finishByteStream(
                 surfaceID: surfaceID, producerFinished: producerFinished, sendSucceeded: sendSucceeded
             )
         }, onCancel: {
             Task { await queue.abort() }
         })
+    }
+
+    private func sendSurfaceExited(surfaceID: Data, exit: PeerSurfaceExit) async {
+        do {
+            try await sendEnvelope { env in
+                var exited = Termmesh_Peer_V1_SurfaceExited()
+                exited.surfaceID = surfaceID
+                exited.exitCode = exit.exitCode
+                exited.signal = exit.signal
+                exited.reason = exit.reason
+                env.surfaceExited = exited
+            }
+            PeerServerDiagnostics.record(
+                "surface-exited surface=\(PeerServerDiagnostics.shortSurfaceID(surfaceID)) code=\(exit.exitCode) signal=\(exit.signal) reason=\(exit.reason)"
+            )
+        } catch {
+            PeerServerDiagnostics.record(
+                "surface-exited-write-error surface=\(PeerServerDiagnostics.shortSurfaceID(surfaceID)) error=\(String(describing: error))"
+            )
+        }
     }
 
     private func finishByteStream(surfaceID: Data, producerFinished: Bool, sendSucceeded: Bool) async {

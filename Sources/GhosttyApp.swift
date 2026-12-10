@@ -1714,9 +1714,17 @@ class GhosttyApp {
                 increments: ["probeShowChildExitedCount": 1]
             )
 #endif
+            let childExitCode = action.action.child_exited.exit_code
             // Keep host-close async to avoid re-entrant close/deinit while Ghostty is still
             // dispatching this action callback.
             DispatchQueue.main.async {
+                if let callbackSurfaceId {
+                    // Before the close below shuts the tap hub, so remote viewers
+                    // are told this exit status rather than "unknown".
+                    PeerHostCoordinator.shared.recordChildExit(
+                        forSurfaceId: callbackSurfaceId, exitCode: childExitCode
+                    )
+                }
                 guard let app = AppDelegate.shared,
                       let callbackSurfaceId,
                       let owner = app.ghosttyCallbackOwner(

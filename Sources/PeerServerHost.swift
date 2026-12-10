@@ -352,6 +352,10 @@ final class PeerHostCoordinator: NSObject {
         provider?.invalidateTapHub(forSurfaceId: surfaceId)
     }
 
+    func recordChildExit(forSurfaceId surfaceId: UUID, exitCode: UInt32) {
+        provider?.recordChildExit(forSurfaceId: surfaceId, exitCode: exitCode)
+    }
+
     func revokePortShare(shareID: Data) async -> Bool {
         guard let provider,
               let wireShareID = PeerPortShareWireID.shareID(fromWire: shareID) else {

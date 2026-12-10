@@ -511,6 +511,9 @@ final class PtyTapHub: @unchecked Sendable {
 
     private let lock = NSLock()
     private let rawDrainLock = NSLock()
+    /// Held while one drain step takes and consumes its batch, so `shutdown()`
+    /// flushes what is left only after a batch already in flight, in order.
+    private let rawDrainOrderLock = NSLock()
     /// Serializes the stateful query filter without extending the shared hub
     /// lock across a scan/allocation of every PTY chunk. The handoff in
     /// `broadcast(_:)` acquires `lock` before releasing this lock, preserving
@@ -566,6 +569,11 @@ final class PtyTapHub: @unchecked Sendable {
     // Strong reference prevents TerminalSurface.deinit during active relay.
     // Nulled by shutdown() when the panel closes to release the surface.
     private var surfaceRef: TerminalSurface?
+    /// Guarded by `lock`. `childExit` holds Ghostty's report until the panel
+    /// closes; `exit` is set by `shutdown()` before it finishes the streams,
+    /// so a pump that sees its stream end can read why.
+    private var childExit: PeerSurfaceExit?
+    private var exit: PeerSurfaceExit?
 
     init(surfaceID: UUID, surfacePtr: ghostty_surface_t, surfaceRef: TerminalSurface) {
         self.surfaceID = surfaceID
@@ -576,10 +584,26 @@ final class PtyTapHub: @unchecked Sendable {
     /// Call when the backing panel closes (not on normal peer detach).
     /// Finishes all streams and drops the TerminalSurface strong reference.
     func shutdown() {
+        // The shell's last output may still sit in the drain buffer. It goes
+        // out before the streams finish, so a viewer sees it before
+        // `SurfaceExited`. An overflowed buffer already lost bytes and gets no
+        // tail.
+        rawDrainOrderLock.lock()
         rawDrainLock.lock()
+        let tail = rawDrainOverflowed ? nil : rawDrainBuffer.take()
         rawDrainClosed = true
         rawDrainBuffer.discard()
         rawDrainLock.unlock()
+        if let tail {
+            consumeRawBatch(tail)
+        }
+        rawDrainOrderLock.unlock()
+        // Closing the panel ends its shell either way. Without Ghostty's
+        // child-exit report the host knows no status, which the proto calls
+        // "unknown".
+        lock.lock()
+        exit = childExit ?? PeerSurfaceExit(exitCode: 0, signal: 0, reason: "unknown")
+        lock.unlock()
         finishAll()
         surfaceRef = nil
     }
@@ -880,32 +904,38 @@ final class PtyTapHub: @unchecked Sendable {
             } catch {
                 return
             }
-            switch nextRawOutputDrainStep() {
+            rawDrainOrderLock.lock()
+            let step = nextRawOutputDrainStep()
+            if case .batch(let batch) = step {
+                consumeRawBatch(batch)
+            }
+            rawDrainOrderLock.unlock()
+            switch step {
             case .closed, .idle:
                 return
             case .overflowed:
                 finishAll()
-                continue
-            case .batch(let batch):
-                if batch.events.isEmpty {
-                    consumeRawOutput(
-                        batch.bytes,
-                        rawEnd: batch.rawEnd
-                    )
-                    continue
-                }
-                var offset = 0
-                for event in batch.events {
-                    let end = offset + event.byteCount
-                    let part = batch.bytes.subdata(in: offset..<end)
-                    consumeRawOutput(
-                        part,
-                        rawEnd: event.rawEnd,
-                        callbackEvents: event.callback.map { [$0] } ?? []
-                    )
-                    offset = end
-                }
+            case .batch:
+                break
             }
+        }
+    }
+
+    private func consumeRawBatch(_ batch: RawOutputDrainBatch) {
+        if batch.events.isEmpty {
+            consumeRawOutput(batch.bytes, rawEnd: batch.rawEnd)
+            return
+        }
+        var offset = 0
+        for event in batch.events {
+            let end = offset + event.byteCount
+            let part = batch.bytes.subdata(in: offset..<end)
+            consumeRawOutput(
+                part,
+                rawEnd: event.rawEnd,
+                callbackEvents: event.callback.map { [$0] } ?? []
+            )
+            offset = end
         }
     }
 
@@ -1085,6 +1115,21 @@ final class PtyTapHub: @unchecked Sendable {
         return (bytes, chunkCount, safe)
     }
 
+    func recordChildExit(exitCode: UInt32) {
+        lock.lock()
+        childExit = PeerSurfaceExit(
+            exitCode: Int32(truncatingIfNeeded: exitCode), signal: 0, reason: "exited"
+        )
+        lock.unlock()
+    }
+
+    /// `nil` until `shutdown()`: a stream an overflow finished is not an exit.
+    func exitStatus() -> PeerSurfaceExit? {
+        lock.lock()
+        defer { lock.unlock() }
+        return exit
+    }
+
     @discardableResult
     func finish(attachID: UUID) -> Bool {
         lock.lock()
@@ -1185,6 +1230,11 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
     /// Called when a terminal panel closes. Shuts down the hub (finishes all
     /// peer streams + drops TerminalSurface ref) without waiting for peer detach.
+    /// Ghostty reported the panel's shell exit; the panel closes next.
+    func recordChildExit(forSurfaceId surfaceId: UUID, exitCode: UInt32) {
+        tapHubs[surfaceId]?.recordChildExit(exitCode: exitCode)
+    }
+
     func invalidateTapHub(forSurfaceId surfaceId: UUID) {
         Task { await revokePortShares(forSurfaceID: surfaceIDBytes(surfaceId)) }
         guard let hub = tapHubs.removeValue(forKey: surfaceId) else { return }
@@ -2846,6 +2896,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 inputPathTracker.refresh(enabled: enabled)
                 return inputPathTracker.snapshot()
             },
+            exitStatus: { [hub] in hub.exitStatus() },
             detach: detach
         )
     }
