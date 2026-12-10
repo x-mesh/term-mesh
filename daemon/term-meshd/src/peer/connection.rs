@@ -5619,6 +5619,60 @@ mod team_task_diff_tests {
     }
 
     #[tokio::test]
+    async fn mesh_send_writes_the_exact_text_to_a_running_recipient() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("recorder");
+        std::fs::write(&binary, "#!/bin/sh\nexec /bin/cat > input\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let manager = manager();
+        let mut locked = manager.lock().await;
+        let cwd = dir.path().to_str().unwrap();
+        locked.insert_team_for_tests("mesh", "team-id", cwd, vec![]);
+        let agent = locked
+            .spawn_agent(
+                serde_json::from_value(serde_json::json!({
+                    "name": "worker", "team_name": "mesh", "cli": "codex",
+                    "working_directory": cwd, "cli_path": binary,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(locked);
+
+        let text = "one mesh message";
+        let response = run_headless_team_call(
+            &manager,
+            None,
+            "team.send",
+            &serde_json::json!({
+                "delivery_mode": "mesh", "team_name": "mesh", "agent_id": agent.id, "text": text,
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(response.ok, "{}", response.error_message);
+        let receipt: serde_json::Value = serde_json::from_str(&response.result_json).unwrap();
+        assert_eq!(receipt["return_required"], false);
+        assert_eq!(receipt["text_delivered"], true);
+        let input = dir.path().join("input");
+        let expected = format!("{text}\n");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if std::fs::read_to_string(&input).ok().as_deref() == Some(expected.as_str()) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("recipient did not record the exact mesh text");
+    }
+
+    #[tokio::test]
     async fn mesh_send_rejects_capsules_and_never_resolves_recipients_by_name() {
         let manager = manager();
         manager

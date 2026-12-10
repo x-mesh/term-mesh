@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import stat
 import tempfile
 import time
 import uuid
@@ -10,6 +11,9 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from termmesh import termmesh, termmeshError
+from test_team_send_terminal_still_requires_return import (
+    CLI_PATH_KEY, FAKE_GEMINI, _read_default, _restore_default, _write_default,
+)
 
 
 def require_refusal(client, params, code, reason):
@@ -22,7 +26,15 @@ def require_refusal(client, params, code, reason):
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="mesh-no-keys-") as temp, termmesh() as client:
+    with ExitStack() as fixture:
+        temp = fixture.enter_context(tempfile.TemporaryDirectory(prefix="mesh-no-keys-"))
+        fake_worker = Path(temp) / "gemini"
+        fake_worker.write_text(FAKE_GEMINI)
+        fake_worker.chmod(fake_worker.stat().st_mode | stat.S_IXUSR)
+        saved = _read_default(CLI_PATH_KEY)
+        fixture.callback(_restore_default, CLI_PATH_KEY, *saved)
+        _write_default(CLI_PATH_KEY, str(fake_worker))
+        client = fixture.enter_context(termmesh())
         for provider, expected in (
             ("claude", "no_managed_input_transport"),
             ("codex", "unsupported_provider"),
@@ -55,11 +67,25 @@ def main() -> int:
 
                 client._call("team.create", {
                     "team_name": team, "leader_mode": "adopted", "leader_cli": provider,
-                    "surface_id": surface, "runbook_init_prompt": False, "agents": [],
+                    "surface_id": surface, "working_directory": temp, "runbook_init_prompt": False,
+                    "agents": [{"name": "worker", "cli": "gemini", "agent_type": "reviewer"}],
                 })
                 cleanup.callback(client.team_destroy, team)
-                [leader] = client._call("team.recipients", {"team_name": team})["recipients"]
-                assert leader["role"] == "leader" and leader["unavailable_reason"] == expected, leader
+                # Adopted leaders receive the normal startup policy and Return.
+                # Count input only after those bytes have reached the recorder.
+                directive = f"/tmp/term-mesh-leader-{team}.md".encode()
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    baseline = captured.read_bytes()
+                    if directive in baseline and baseline.endswith((b"\r", b"\n")):
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError(f"adopted leader startup directive did not arrive: {baseline!r}")
+
+                recipients = client._call("team.recipients", {"team_name": team})["recipients"]
+                leader = next(row for row in recipients if row["role"] == "leader")
+                assert leader["unavailable_reason"] == expected, leader
 
                 request = {"team_name": team, "delivery_mode": "mesh",
                            "agent_id": leader["agent_id"], "text": "mesh input probe"}
@@ -71,11 +97,11 @@ def main() -> int:
                     ({"delivery_mode": "unknown"}, "invalid_params", "Mesh send requires"),
                 ):
                     require_refusal(client, request | fields, code, reason)
-                    assert captured.read_bytes() == b"", reason
+                    assert captured.read_bytes() == baseline, reason
 
                 # A queued legacy fallback must also leave the recorder untouched.
                 time.sleep(1.5)
-                assert captured.read_bytes() == b"", "late paste or Return reached the terminal"
+                assert captured.read_bytes() == baseline, "late paste or Return reached the terminal"
     print("PASS: mesh refusals produce zero pane input")
     return 0
 
