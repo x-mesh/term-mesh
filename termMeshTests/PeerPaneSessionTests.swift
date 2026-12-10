@@ -8163,6 +8163,9 @@ private final class RelayFrameSuspendedSink: @unchecked Sendable {
 final class RelayFrameByteBudgetTests: XCTestCase {
     private let frameHeaderBytes = 5
     private let payloadPer64KiBFrame = 64 * 1024 - 5
+    // RelaySocket's frame cap and the PtyData frame type, matching the helper's wire format.
+    private let relayMaxFrameBytes = 1024 * 1024
+    private let relayPtyData: UInt8 = 0x01
 
     private func waitForWaiters(
         _ budget: RelayFrameByteBudget,
@@ -8245,6 +8248,72 @@ final class RelayFrameByteBudgetTests: XCTestCase {
         let resumed = await budget.snapshot()
         XCTAssertEqual(resumed.reservedBytes, 1)
         await budget.release(small)
+    }
+
+    func testWriterSplitsPtyDataOverTheFrameCapIntoOrderedFrames() async throws {
+        let cap = relayMaxFrameBytes
+        let frames = OSAllocatedUnfairLock<[(UInt8, Data)]>(initialState: [])
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        let writer = RelayFrameWriter(
+            writeFrame: { type, payload in
+                if payload.count > cap {
+                    throw RelayError.ioError("relay frame too large: \(payload.count)")
+                }
+                frames.withLock { $0.append((type, payload)) }
+            },
+            onFailure: { _ in failures.withLock { $0 += 1 } }
+        )
+        let payload = Data((0..<(cap * 2 + 58_639)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let completion = expectation(description: "completion")
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+        try await writer.enqueue(type: relayPtyData, payload: payload) { success in
+            outcome.withLock { $0 = success }
+            completion.fulfill()
+        }
+        await fulfillment(of: [completion], timeout: 2)
+
+        XCTAssertEqual(outcome.withLock { $0 }, true)
+        XCTAssertEqual(failures.withLock { $0 }, 0)
+        let written = frames.withLock { $0 }
+        XCTAssertEqual(written.count, 3)
+        XCTAssertTrue(written.allSatisfy { $0.0 == relayPtyData && $0.1.count <= cap })
+        XCTAssertEqual(written.reduce(into: Data()) { $0.append($1.1) }, payload)
+    }
+
+    func testResumeGateOverflowFlushReachesTheRelayWithoutStoppingTheWriter() async throws {
+        let cap = relayMaxFrameBytes
+        let gate = RelayResumeTransitionGate()
+        _ = gate.begin()
+        let chunk = Data(repeating: 0x41, count: 58_639)
+        var flushed: Data?
+        var wireSeq: UInt64 = 0
+        while flushed == nil {
+            wireSeq += UInt64(chunk.count)
+            if case .overflowFlush(let payload) = gate.route(endWireSeq: wireSeq, data: chunk) {
+                flushed = payload
+            }
+        }
+        let payload = try XCTUnwrap(flushed)
+        XCTAssertGreaterThan(payload.count, cap, "an overflow flush always exceeds one relay frame")
+
+        let total = OSAllocatedUnfairLock(initialState: 0)
+        let failed = OSAllocatedUnfairLock(initialState: false)
+        let writer = RelayFrameWriter(
+            writeFrame: { _, frame in
+                if frame.count > cap {
+                    throw RelayError.ioError("relay frame too large: \(frame.count)")
+                }
+                total.withLock { $0 += frame.count }
+            },
+            onFailure: { _ in failed.withLock { $0 = true } }
+        )
+        let completion = expectation(description: "completion")
+        try await writer.enqueue(type: relayPtyData, payload: payload) { _ in completion.fulfill() }
+        await fulfillment(of: [completion], timeout: 2)
+
+        XCTAssertFalse(failed.withLock { $0 })
+        XCTAssertEqual(total.withLock { $0 }, payload.count)
     }
 
     func testStopReleasesAdmittedAndFailsWaitersWithoutDoubleRelease() async throws {
