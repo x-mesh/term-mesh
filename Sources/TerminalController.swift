@@ -2598,7 +2598,10 @@ class TerminalController {
     /// methods get here lives in `PeerTeamCall` and is enforced by the peer
     /// server before this is called.
     func peerTeamCommand(method: String, params: [String: Any]) -> String {
-        dispatchTeamCommandAsync(method: method, params: params, id: 1)
+        if method == "team.send", params["delivery_mode"] != nil {
+            return v2Error(id: 1, code: "unavailable", message: "mesh_send_requires_async_peer_route")
+        }
+        return dispatchTeamCommandAsync(method: method, params: params, id: 1)
     }
 
     /// Async peer entry point used by the scoped remote-leader control
@@ -3567,6 +3570,22 @@ class TerminalController {
     }
 
     private func asyncTeamSend(params: [String: Any], id: Any?) async -> String {
+        if let mode = params["delivery_mode"] {
+            guard mode as? String == "mesh",
+                  let teamName = params["team_name"] as? String, !teamName.isEmpty,
+                  let agentID = params["agent_id"] as? String, !agentID.isEmpty,
+                  let text = params["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                return v2Error(id: id, code: "invalid_params", message: "Mesh send requires team_name, agent_id, and text")
+            }
+            if let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text) {
+                return v2Error(id: id, code: "mesh_send_failed", message: reason)
+            }
+            return v2Ok(id: id, result: [
+                "sent": true, "text_delivered": true, "return_required": false,
+                "delivery_scope": "transport_write", "agent_id": agentID,
+            ])
+        }
         guard let teamName = params["team_name"] as? String else {
             return v2Error(id: id, code: "invalid_params", message: "Missing team_name")
         }
@@ -7051,6 +7070,9 @@ class TerminalController {
     }
 
     private func v2TeamSend(params: [String: Any]) -> V2CallResult {
+        guard params["delivery_mode"] == nil else {
+            return .err(code: "unavailable", message: "Mesh send requires async dispatch", data: nil)
+        }
         guard let tabManager = v2ResolveTabManager(params: params) else {
             return .err(code: "unavailable", message: "TabManager not available", data: nil)
         }

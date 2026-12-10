@@ -82,6 +82,61 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     private var replacing = false
     private let replacingLock = NSLock()
 
+    /// What became of the last update that had to keep the running daemon's
+    /// shells. Settings shows it with a way to restart the daemon instead.
+    @Published private(set) var inPlaceUpdate: InPlaceUpdateState = .idle
+
+    /// Runs `daemon.replace` and its retries off `queue`. A replacement can
+    /// take two minutes and a refusal waits for its cause to clear; on `queue`
+    /// either held up every start, stop and restart behind it.
+    private lazy var inPlaceUpdater = InPlaceUpdater(
+        queue: DispatchQueue(label: "term-mesh.daemon.replace", qos: .utility),
+        retryInterval: Self.inPlaceUpdateRetryInterval,
+        hooks: InPlaceUpdater.Hooks(
+            status: { [weak self] in
+                guard case .success(let response)? = self?.rpcCallResult(
+                    method: "daemon.status", params: [:], timeout: 2
+                ), let response = response as? [String: Any] else { return nil }
+                return Self.daemonStatusSnapshot(from: response)
+            },
+            stillNeeded: { [weak self] status in
+                guard let self, self.daemonRunIntended else { return false }
+                return Self.supportsInPlaceReplacement(status)
+                    && Self.daemonRequiresUpgrade(
+                        runningVersion: status.version, appVersion: Self.appMarketingVersion
+                    )
+            },
+            replace: { [weak self] before in
+                guard let self, let binaryPath = self.daemonBinaryPath() else { return .notReplaced }
+                let outcome = self.replaceDaemonInPlace(before: before, binaryPath: binaryPath)
+                Self.logInPlaceReplacement(outcome, before: before)
+                return outcome
+            },
+            publish: { [weak self] state in
+                DispatchQueue.main.async { self?.inPlaceUpdate = state }
+            }
+        )
+    )
+    static let inPlaceUpdateRetryInterval: DispatchTimeInterval = .seconds(60)
+
+    /// The update notice once a start settled on a daemon. One at the app's
+    /// version, adopted or spawned, has nothing left to update, whatever
+    /// got it there: a restart, or a deferred update that ran once its
+    /// shells were gone.
+    static func inPlaceUpdate(
+        _ current: InPlaceUpdateState, afterStartWithCurrentDaemon daemonIsCurrent: Bool
+    ) -> InPlaceUpdateState {
+        daemonIsCurrent ? .idle : current
+    }
+
+    private func settleInPlaceUpdate(daemonIsCurrent: Bool) {
+        DispatchQueue.main.async {
+            self.inPlaceUpdate = Self.inPlaceUpdate(
+                self.inPlaceUpdate, afterStartWithCurrentDaemon: daemonIsCurrent
+            )
+        }
+    }
+
     // Cancellation token for the events.subscribe streaming Task.
     private var eventSubscriptionTask: Task<Void, Never>?
 
@@ -494,6 +549,11 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         /// itself in place (`daemon.replace`) reports it, and a replacement
         /// keeps the pid but changes this.
         var imageStartedAtMs: Int64? = nil
+        /// Why `daemon.replace` would refuse now (`replace_blocker`), nil when
+        /// nothing would. Only meaningful when `reportsReplaceBlocker`: a
+        /// daemon older than the field says nothing either way.
+        var replaceBlocker: String? = nil
+        var reportsReplaceBlocker = false
     }
 
     /// One `daemon.status` answer, read once so the owner that authorizes a
@@ -506,7 +566,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             owner: daemonOwner(from: response),
             liveProjectSurfaces: surfaces,
             pid: (response?["pid"] as? NSNumber)?.intValue,
-            imageStartedAtMs: (response?["image_started_at_ms"] as? NSNumber)?.int64Value
+            imageStartedAtMs: (response?["image_started_at_ms"] as? NSNumber)?.int64Value,
+            replaceBlocker: response?["replace_blocker"] as? String,
+            reportsReplaceBlocker: response?.keys.contains("replace_blocker") == true
         )
     }
 
@@ -735,6 +797,14 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
 
             // Already running (tracked process)?
             if let proc = self.daemonProcess, proc.isRunning { return }
+            // A daemon becoming the bundled binary in place is running; a
+            // missed ping in the moment it execs is not the watchdog's reason
+            // to spawn. A user's start or restart still runs: it stopped
+            // that daemon on purpose.
+            if !assertIntent && self.isReplacingInPlace {
+                Logger.daemon.info("start skipped — the daemon is being replaced in place")
+                return
+            }
 
             // Daemon from a previous app launch?
             if self.ping() {
@@ -785,36 +855,17 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 }
                 // Shells would keep the old daemon running. One that can
                 // become the bundled binary in place keeps them and still
-                // updates; claimed first for the same reason as a stop.
-                var replacedInPlace = false
-                if case .preserveLiveSurfaces(let count) = upgradeDecision,
+                // updates; claimed first for the same reason as a stop. The
+                // replacement itself runs after the adopt, off this queue.
+                var replaceInPlaceAfterAdopt = false
+                if case .preserveLiveSurfaces = upgradeDecision,
                    Self.supportsInPlaceReplacement(status),
-                   let binaryPath = self.daemonBinaryPath() {
+                   self.daemonBinaryPath() != nil {
                     switch Self.replacementClaim(errorMessage: self.claimDaemonForReplacement()) {
                     case .ownedBy(let ownerPID):
                         upgradeDecision = .preserveLiveOwner(ownerPID)
                     case .proceed:
-                        switch self.replaceDaemonInPlace(before: status, binaryPath: binaryPath) {
-                        case .replaced:
-                            replacedInPlace = true
-                            Logger.daemon.info(
-                                "replaced daemon \(runningVersion ?? "unknown", privacy: .public) with \(Self.appMarketingVersion ?? "unknown", privacy: .public) in place; \(count, privacy: .public) live surface(s) kept"
-                            )
-                            RemoteWorkLog.infoOffMain(
-                                "Updated this machine's daemon from \(runningVersion ?? "unknown") to \(Self.appMarketingVersion ?? "unknown") and kept its \(count) running shell(s)"
-                            )
-                        case .refused(let reason):
-                            Logger.daemon.warning(
-                                "daemon refused an in-place replacement: \(reason, privacy: .public)"
-                            )
-                            RemoteWorkLog.warningOffMain(
-                                "This machine's daemon \(runningVersion ?? "unknown") could not be updated in place: \(reason)"
-                            )
-                        case .notReplaced:
-                            Logger.daemon.error(
-                                "in-place daemon replacement did not happen; keeping the running daemon"
-                            )
-                        }
+                        replaceInPlaceAfterAdopt = true
                     }
                 }
                 if case .preserveLiveOwner(let ownerPID) = upgradeDecision {
@@ -842,7 +893,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     Thread.sleep(forTimeInterval: 0.3)
                 } else {
                     let deferredLiveProjectSurfaceCount: Int?
-                    if replacedInPlace {
+                    if replaceInPlaceAfterAdopt {
                         deferredLiveProjectSurfaceCount = nil
                     } else if case .preserveLiveSurfaces(let count) = upgradeDecision {
                         deferredLiveProjectSurfaceCount = count
@@ -894,6 +945,15 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                         RemoteWorkLog.warningOffMain(
                             "This machine has \(count) live Project surface(s); keeping daemon \(runningVersion ?? "unknown"); restart it after the Project finishes to upgrade"
                         )
+                        let state = InPlaceUpdateState.deferredUntilShellsEnd(
+                            runningVersion: runningVersion, liveSurfaces: count
+                        )
+                        DispatchQueue.main.async { self.inPlaceUpdate = state }
+                    }
+                    if replaceInPlaceAfterAdopt {
+                        self.inPlaceUpdater.start(before: status)
+                    } else if deferredLiveProjectSurfaceCount == nil {
+                        self.settleInPlaceUpdate(daemonIsCurrent: !requiresUpgrade)
                     }
                     self.warnIfAdoptedMobileListenerDiffersFromSettings()
                     self.logUnavailableFeatures(of: status)
@@ -1024,6 +1084,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 try? logHandle?.close()
                 self.daemonProcess = process
                 self.ownsDaemonRuntime = true
+                self.settleInPlaceUpdate(daemonIsCurrent: true)
                 let daemonPid = process.processIdentifier
                 Logger.daemon.info("daemon started (pid: \(daemonPid, privacy: .public), binary: \(binaryPath, privacy: .public))")
                 DispatchQueue.main.async {
@@ -1071,6 +1132,30 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             return nil
         case .failure(let error):
             return error.description
+        }
+    }
+
+    private static func logInPlaceReplacement(
+        _ outcome: InPlaceReplacementOutcome, before: DaemonStatusSnapshot
+    ) {
+        let from = before.version ?? "unknown"
+        let to = appMarketingVersion ?? "unknown"
+        switch outcome {
+        case .replaced:
+            let kept = before.liveProjectSurfaces.map(String.init) ?? "its"
+            Logger.daemon.info(
+                "replaced daemon \(from, privacy: .public) with \(to, privacy: .public) in place; \(kept, privacy: .public) live surface(s) kept"
+            )
+            RemoteWorkLog.infoOffMain(
+                "Updated this machine's daemon from \(from) to \(to) and kept \(kept) running shell(s)"
+            )
+        case .refused(let reason):
+            Logger.daemon.warning("daemon refused an in-place replacement: \(reason, privacy: .public)")
+            RemoteWorkLog.warningOffMain(
+                "This machine's daemon \(from) could not be updated in place yet: \(reason)"
+            )
+        case .notReplaced:
+            Logger.daemon.error("in-place daemon replacement did not happen; keeping the running daemon")
         }
     }
 
@@ -1232,6 +1317,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 stopGroup.leave()
             }
             stopGroup.wait()
+            // The update this restart applies no longer waits.
+            DispatchQueue.main.async { self.inPlaceUpdate = .idle }
             // Brief pause so the socket file is fully released
             Thread.sleep(forTimeInterval: 0.3)
             self.startDaemon()
@@ -2483,4 +2570,108 @@ struct PendingInputInfo {
     let sessionId: String
     let text: String
     let createdAtMs: UInt64
+}
+
+// MARK: - In-place update
+
+extension TermMeshDaemon {
+    /// An update that has to keep the running daemon's shells, as Settings
+    /// shows it.
+    enum InPlaceUpdateState: Equatable {
+        case idle
+        case replacing
+        /// The daemon refused for now; the update runs once `reason` clears.
+        case waiting(reason: String)
+        /// The daemon refused for a reason that does not clear by waiting,
+        /// or did not say what happened. Only a restart updates it.
+        case failed(reason: String?)
+        /// The daemon is too old to update in place and runs shells.
+        case deferredUntilShellsEnd(runningVersion: String?, liveSurfaces: Int)
+    }
+
+    /// `daemon.replace`, and its retries while the daemon refuses, on a queue
+    /// of their own. A refusal that `daemon.status` still reports as
+    /// `replace_blocker` is waited out: the status is read every
+    /// `retryInterval`, and the replacement is asked for again once the
+    /// blocker is gone. Any other refusal ends the attempt, including one
+    /// from a daemon that does not report the field.
+    final class InPlaceUpdater: @unchecked Sendable {
+        struct Hooks {
+            /// A fresh `daemon.status`, nil when the daemon did not answer.
+            let status: () -> DaemonStatusSnapshot?
+            /// Whether this daemon still needs the update: false once it is
+            /// current, stopped, or replaced some other way.
+            let stillNeeded: (DaemonStatusSnapshot) -> Bool
+            let replace: (DaemonStatusSnapshot) -> InPlaceReplacementOutcome
+            let publish: (InPlaceUpdateState) -> Void
+        }
+
+        private let queue: DispatchQueue
+        private let retryInterval: DispatchTimeInterval
+        private let hooks: Hooks
+        private let lock = NSLock()
+        private var active = false
+
+        init(queue: DispatchQueue, retryInterval: DispatchTimeInterval, hooks: Hooks) {
+            self.queue = queue
+            self.retryInterval = retryInterval
+            self.hooks = hooks
+        }
+
+        /// Returns at once. A second start while one is running or waiting
+        /// is dropped: that one already ends in an update or a reported
+        /// failure.
+        func start(before: DaemonStatusSnapshot) {
+            let claimed: Bool = lock.withLock {
+                guard !active else { return false }
+                active = true
+                return true
+            }
+            guard claimed else { return }
+            queue.async { [self] in attempt(before) }
+        }
+
+        private func finish(_ state: InPlaceUpdateState) {
+            lock.withLock { active = false }
+            hooks.publish(state)
+        }
+
+        private func attempt(_ before: DaemonStatusSnapshot) {
+            guard hooks.stillNeeded(before) else { return finish(.idle) }
+            hooks.publish(.replacing)
+            let outcome = hooks.replace(before)
+            if outcome == .replaced { return finish(.idle) }
+            // No answer after the replacement's own wait: the daemon was
+            // stopped or restarted meanwhile. A start that finds it stale
+            // again begins a new attempt.
+            guard let now = hooks.status() else { return finish(.idle) }
+            guard hooks.stillNeeded(now) else { return finish(.idle) }
+            if case .refused = outcome, now.reportsReplaceBlocker, let blocker = now.replaceBlocker {
+                hooks.publish(.waiting(reason: blocker))
+                return schedule()
+            }
+            // Nothing blocks, or a daemon without the field cannot say
+            // whether its cause clears: retrying every interval could go on
+            // for good, so the attempt ends and a restart remains.
+            switch outcome {
+            case .refused(let reason):
+                finish(.failed(reason: reason))
+            default:
+                finish(.failed(reason: nil))
+            }
+        }
+
+        private func schedule() {
+            queue.asyncAfter(deadline: .now() + retryInterval) { [self] in poll() }
+        }
+
+        private func poll() {
+            guard let now = hooks.status(), hooks.stillNeeded(now) else { return finish(.idle) }
+            if now.reportsReplaceBlocker, let blocker = now.replaceBlocker {
+                hooks.publish(.waiting(reason: blocker))
+                return schedule()
+            }
+            attempt(now)
+        }
+    }
 }

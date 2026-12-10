@@ -1117,10 +1117,19 @@ final class PtyTapHub: @unchecked Sendable {
 
     func recordChildExit(exitCode: UInt32) {
         lock.lock()
-        childExit = PeerSurfaceExit(
-            exitCode: Int32(truncatingIfNeeded: exitCode), signal: 0, reason: "exited"
-        )
+        childExit = Self.surfaceExit(ghosttyChildExitCode: exitCode)
         lock.unlock()
+    }
+
+    /// What a Ghostty `child_exited` report says about the shell.
+    ///
+    /// On macOS Ghostty starts every shell through `/usr/bin/login -flp`
+    /// (`ghostty/src/termio/Exec.zig`), so the process it waits on is
+    /// `login`, and `login` exits 0 whatever the shell's status was: a shell
+    /// that ran `exit 3` is reported as 0. The code says nothing about the
+    /// shell, so it is reported as unknown rather than as a clean exit.
+    static func surfaceExit(ghosttyChildExitCode _: UInt32) -> PeerSurfaceExit {
+        PeerSurfaceExit(exitCode: 0, signal: 0, reason: "unknown")
     }
 
     /// `nil` until `shutdown()`: a stream an overflow finished is not an exit.

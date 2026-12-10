@@ -2415,13 +2415,13 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     }
     #endif
 
-    /// The exit recorded for the terminal pane that shows `session`.
-    private static func debugRemotePaneExit(for session: PeerPaneSession) -> Workspace.RemotePaneExit? {
+    /// The terminal pane that shows `session`, and its workspace.
+    private static func debugTerminalPane(for session: PeerPaneSession) -> (Workspace, TerminalPanel)? {
         for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
             for workspace in context.tabManager.tabs {
-                for (panelId, exit) in workspace.remotePaneExits
-                where (workspace.panels[panelId] as? TerminalPanel)?.peerPaneSession === session {
-                    return exit
+                for case let panel as TerminalPanel in workspace.panels.values
+                where panel.peerPaneSession === session {
+                    return (workspace, panel)
                 }
             }
         }
@@ -2447,7 +2447,15 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 ]
                 // How the host said the shell ended, and what the pane shows
                 // for it (terminal relay panes; see `Workspace.remotePaneExits`).
-                if let exit = Self.debugRemotePaneExit(for: session) {
+                let pane = Self.debugTerminalPane(for: session)
+                // The disconnect or exit banner the pane shows: its text and
+                // buttons, or null when none shows.
+                if let banner = pane?.1.hostedView.peerDisconnectBannerState {
+                    row["banner"] = ["text": banner.text, "buttons": banner.buttons]
+                } else {
+                    row["banner"] = NSNull()
+                }
+                if let pane, let exit = pane.0.remotePaneExits[pane.1.id] {
                     row["ended_notice"] = exit.notice
                     row["surface_exit"] = [
                         "exit_code": Int(exit.exitCode),

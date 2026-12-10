@@ -779,11 +779,12 @@ final class SSHRelaySuggestionTests: XCTestCase {
         // The Match exec command writes its own PID, then becomes the sleep
         // (`exec`), so the test checks exactly the process it started and
         // nothing else on the host that happens to run a sleep.
-        let pidFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("resolve-deadline-\(UUID().uuidString).pid").path
+        // A fixed directory and a UUID name: the path has no space or quote
+        // that the ssh config string or the shell command could split on.
+        let pidFile = "/tmp/termmesh-resolve-deadline-\(UUID().uuidString).pid"
         defer { try? FileManager.default.removeItem(atPath: pidFile) }
         let config = try sshConfigFile("""
-        Match exec "echo $$ > \(pidFile); exec sleep 5"
+        Match exec "echo $$ > '\(pidFile)'; exec sleep 5"
           User never
         Host *
           HostName slow.invalid
