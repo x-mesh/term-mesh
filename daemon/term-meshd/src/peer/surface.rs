@@ -147,6 +147,8 @@ const REPLAY_CAPACITY_DEFAULT_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
 /// (`GhosttyPaneSurfaceProvider.swift`'s `replayCapacityBytes`), so the two
 /// host implementations hand a fresh viewer a comparable amount of history.
 const FRESH_ATTACH_REPLAY_BYTES: usize = 64 * 1024; // 64 KiB
+/// Bound the retained metadata for terminals that emit many tiny PTY reads.
+const PTY_REPLAY_BLOCK_BYTES: usize = 4 * 1024;
 /// Lower bound accepted for the replay capacity (env or RPC/CLI set).
 const REPLAY_CAPACITY_MIN_BYTES: usize = 4 * 1024; // 4 KiB
 /// Upper bound accepted for the replay capacity (env or RPC/CLI set).
@@ -397,6 +399,33 @@ impl ReplayBuffer {
         }
         self.bytes += chunk.bytes.len();
         self.chunks.push_back(chunk);
+        self.trim_to_capacity();
+    }
+
+    fn push_pty(&mut self, chunk: &PtyChunk) {
+        if chunk.bytes.is_empty() {
+            return;
+        }
+        if let Some(tail) = self.chunks.back_mut().filter(|tail| {
+            tail.seq.checked_add(tail.bytes.len() as u64) == Some(chunk.seq)
+                && tail.bytes.len().saturating_add(chunk.bytes.len()) <= PTY_REPLAY_BLOCK_BYTES
+        }) {
+            let next_len = tail.bytes.len() + chunk.bytes.len();
+            if next_len > tail.bytes.capacity() {
+                let capacity = (tail.bytes.capacity() * 2)
+                    .max(next_len)
+                    .min(PTY_REPLAY_BLOCK_BYTES);
+                tail.bytes.reserve_exact(capacity - tail.bytes.len());
+            }
+            tail.bytes.extend_from_slice(&chunk.bytes);
+            self.bytes += chunk.bytes.len();
+            self.trim_to_capacity();
+        } else {
+            self.push(chunk.clone());
+        }
+    }
+
+    fn trim_to_capacity(&mut self) {
         // Read the process-wide capacity on every push (not cached) so a
         // runtime `set_replay_capacity` call takes effect immediately for
         // every surface's next write, without needing to walk and trim
@@ -426,10 +455,10 @@ impl ReplayBuffer {
     /// something noisy (a big `find`, a build log) re-streamed megabytes,
     /// which renders as the old command appearing to scroll past again.
     ///
-    /// Cuts on chunk boundaries, never mid-chunk: a chunk is one PTY read,
-    /// so keeping it whole avoids slicing the middle of an escape sequence
-    /// that arrived in a single write. An escape sequence split *across*
-    /// chunks can still be clipped at the cut — the same, already-accepted
+    /// Cuts on retained chunk boundaries, never inside a PTY read. This
+    /// avoids slicing an escape sequence that arrived in a single read.
+    /// A sequence split across reads can still be clipped at the cut —
+    /// the same, already-accepted
     /// tradeoff `snapshot_from` makes for resume, and a repaint fixes it.
     ///
     /// The newest chunk is always included even if it alone exceeds
@@ -2040,7 +2069,7 @@ impl PtySurface {
                         }
                         let chunk = PtyChunk { seq, bytes };
                         if let Ok(mut replay) = reader_surface.replay.lock() {
-                            replay.push(chunk.clone());
+                            replay.push_pty(&chunk);
                         }
                         let now = tokio::time::Instant::now();
                         idle_compression.output_at(now);
@@ -8385,6 +8414,62 @@ mod tests {
         buf.push(chunk(4, b"bbbb"));
         buf.push(chunk(8, b"cccc"));
         buf
+    }
+
+    #[test]
+    fn tiny_pty_reads_share_one_bounded_block_and_resume_at_exact_bytes() {
+        let mut replay = ReplayBuffer::default();
+        let input: Vec<u8> = (0..PTY_REPLAY_BLOCK_BYTES)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        for (seq, byte) in input.iter().copied().enumerate() {
+            replay.push_pty(&PtyChunk {
+                seq: seq as u64,
+                bytes: vec![byte],
+            });
+        }
+        assert_eq!(replay.chunks.len(), 1);
+        assert_eq!(replay.bytes, input.len());
+        assert_eq!(replay.chunks[0].bytes, input);
+        let from = 137;
+        assert_eq!(
+            replay.snapshot_from(from as u64),
+            ResumeReplay::Exact(vec![PtyChunk {
+                seq: from as u64,
+                bytes: input[from..].to_vec()
+            }]),
+        );
+    }
+
+    #[test]
+    fn pty_replay_preserves_a_gap_and_leaves_broadcast_input_intact() {
+        let mut replay = ReplayBuffer::default();
+        let first = PtyChunk {
+            seq: 10,
+            bytes: b"ab".to_vec(),
+        };
+        let second = PtyChunk {
+            seq: 12,
+            bytes: b"cd".to_vec(),
+        };
+        let after_gap = PtyChunk {
+            seq: 19,
+            bytes: b"ef".to_vec(),
+        };
+        replay.push_pty(&first);
+        replay.push_pty(&second);
+        replay.push_pty(&after_gap);
+        assert_eq!(second.bytes, b"cd");
+        assert_eq!(
+            replay.snapshot(),
+            [
+                PtyChunk {
+                    seq: 10,
+                    bytes: b"abcd".to_vec()
+                },
+                after_gap,
+            ]
+        );
     }
 
     #[test]
