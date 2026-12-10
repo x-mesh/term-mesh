@@ -1321,6 +1321,30 @@ pub(crate) fn print_result(result: Result<Value, String>) {
     }
 }
 
+/// `team.report`, retried once when the transport failed. A refusal is
+/// final: the owner answered, and asking again names the same author.
+///
+/// The caller must not close a task on `Err`. A task closed after a refused
+/// report looks finished to the leader with no report behind it, and on a
+/// remote route the owner rewrites the team of the close to the route's own,
+/// so a reply that named another team closed a task of the real one.
+pub(crate) fn submit_report_with_retry<F>(mut call: F) -> Result<Value, String>
+where
+    F: FnMut() -> Result<Value, String>,
+{
+    match successful_rpc_envelope(call()) {
+        Err(error) if !rpc_error_is_refusal(&error) => {
+            eprintln!("  Warning: team.report failed: {error}, retrying...");
+            successful_rpc_envelope(call())
+        }
+        other => other,
+    }
+}
+
+fn rpc_error_is_refusal(error: &str) -> bool {
+    error.starts_with("RPC returned ok:false") || error.starts_with("remote leader proxy")
+}
+
 pub(crate) fn run_best_effort_rpc_with_retry<F>(label: &str, mut call: F)
 where
     F: FnMut() -> Result<Value, String>,

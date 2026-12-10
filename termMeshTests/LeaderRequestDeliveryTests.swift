@@ -31,6 +31,61 @@ final class LeaderRequestDeliveryTests: XCTestCase {
         ) else { return XCTFail("request \(id) was not created") }
     }
 
+    @MainActor
+    private func debugStatus(_ params: [String: Any]) -> TerminalController.V2CallResult {
+        TerminalController.shared.v2DebugLeaderRequestStatus(params: params)
+    }
+
+    private func invalidParamsCode(_ result: TerminalController.V2CallResult) -> String? {
+        if case .err(let code, _, _) = result { return code }
+        return nil
+    }
+
+    @MainActor
+    func testDebugStatusListsTheNewestRequestsUpToTheLimit() throws {
+        let team = registerTeam()
+        try enqueue(team, "first", at: 0)
+        try enqueue(team, "second", at: 10)
+        try enqueue(team, "third", at: 20)
+
+        guard case .ok(let all) = debugStatus(["team": team]),
+              let all = all as? [String: Any] else { return XCTFail("no list") }
+        XCTAssertEqual(all["count"] as? Int, 3)
+        XCTAssertEqual(all["truncated"] as? Bool, false)
+        XCTAssertEqual((all["requests"] as? [[String: Any]])?.count, 3)
+
+        guard case .ok(let newest) = debugStatus(["team": team, "limit": 2]),
+              let newest = newest as? [String: Any] else { return XCTFail("no list") }
+        XCTAssertEqual(newest["count"] as? Int, 3)
+        XCTAssertEqual(newest["truncated"] as? Bool, true)
+        XCTAssertEqual(
+            (newest["requests"] as? [[String: Any]])?.compactMap { $0["request_id"] as? String },
+            ["second", "third"]
+        )
+        for limit in [0, 501] {
+            XCTAssertEqual(
+                invalidParamsCode(debugStatus(["team": team, "limit": limit])), "invalid_params",
+                "limit \(limit)"
+            )
+        }
+    }
+
+    @MainActor
+    func testDebugStatusRefusesAnEmptyOrNonStringRequestID() throws {
+        let team = registerTeam()
+        try enqueue(team, "first", at: 0)
+        for requestID: Any in ["", 7, NSNull()] {
+            XCTAssertEqual(
+                invalidParamsCode(debugStatus(["team": team, "request_id": requestID])),
+                "invalid_params",
+                "\(requestID)"
+            )
+        }
+        guard case .ok(let one) = debugStatus(["team": team, "request_id": "first"]),
+              let one = one as? [String: Any] else { return XCTFail("first not found") }
+        XCTAssertEqual(one["request_id"] as? String, "first")
+    }
+
     func testNextWakePicksOldestQueuedRequest() throws {
         let team = registerTeam()
         try enqueue(team, "first", at: 0)

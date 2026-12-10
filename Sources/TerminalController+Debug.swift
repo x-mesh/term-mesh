@@ -1688,11 +1688,37 @@ extension TerminalController {
         ])
     }
 
+    /// Without `request_id`, lists the newest requests on the team's board,
+    /// completed ones included, so an E2E can assert that something never
+    /// reached it. `limit` (default 100, at most 500) bounds the list;
+    /// `count` is the board's total and `truncated` says whether some were
+    /// left out.
     func v2DebugLeaderRequestStatus(params: [String: Any]) -> V2CallResult {
-        guard let team = params["team"] as? String, !team.isEmpty,
-              let requestID = params["request_id"] as? String, !requestID.isEmpty else {
+        guard let team = params["team"] as? String, !team.isEmpty else {
+            return .err(code: "invalid_params", message: "team is required", data: nil)
+        }
+        guard let rawRequestID = params["request_id"] else {
+            let limit = params["limit"] as? Int ?? 100
+            guard (1...500).contains(limit) else {
+                return .err(
+                    code: "invalid_params", message: "limit must be 1 to 500", data: nil
+                )
+            }
+            let requests = TeamDataStore.shared.listLeaderRequests(
+                teamName: team, includeCompleted: true
+            ) ?? []
+            return .ok([
+                "count": requests.count,
+                "truncated": requests.count > limit,
+                "requests": requests.suffix(limit).map {
+                    TeamDataStore.shared.leaderRequestDictionary($0, includeContent: false)
+                },
+            ])
+        }
+        guard let requestID = rawRequestID as? String, !requestID.isEmpty else {
             return .err(
-                code: "invalid_params", message: "team and request_id are required", data: nil
+                code: "invalid_params", message: "request_id must be a non-empty string",
+                data: nil
             )
         }
         guard let request = TeamDataStore.shared.listLeaderRequests(
