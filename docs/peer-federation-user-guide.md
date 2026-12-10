@@ -267,17 +267,6 @@ managed agent pane with `tm-agent remote on --agent reviewer`.
 Select that agent in mobile Chat. Check the recipient host before you
 send. If a send fails, the page keeps your draft.
 
-### Send from xm relay
-
-Use an xm build with [mesh address support](https://github.com/x-mesh/xm/pull/121).
-Use a `tm-agent` build with `send --request-id`. Run relay in the
-destination team's context. Give relay one address in the form
-`mesh:HOST/AGENT`.
-
-```bash
-TERMMESH_TEAM=review xm relay send --to mesh:studio/reviewer --message-file message.txt
-```
-
 ### Read the result
 
 | State | Meaning |
