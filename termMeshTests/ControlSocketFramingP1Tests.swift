@@ -176,3 +176,87 @@ final class ControlSocketFramingP1Tests: XCTestCase {
         XCTAssertEqual(recorded, expected)
     }
 }
+
+/// workspace.sidebar_state runs git off the main thread and must finish even
+/// when `git status` prints more than the pipe holds.
+final class SidebarGitBranchTests: XCTestCase {
+    private func makeRepo(untrackedFiles: Int) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sidebar-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for args in [["init", "-q", "-b", "main"],
+                     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.arguments = args
+            git.currentDirectoryURL = dir
+            try git.run()
+            git.waitUntilExit()
+            XCTAssertEqual(git.terminationStatus, 0, "git \(args)")
+        }
+        for i in 0..<untrackedFiles {
+            let name = "untracked-file-with-a-longish-name-\(i).txt"
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
+        }
+        return dir
+    }
+
+    /// Runs the lookup on a background queue and fails instead of hanging.
+    private func lookup(_ dir: URL, timeout: TimeInterval) -> (branch: String, isDirty: Bool)?? {
+        var result: (branch: String, isDirty: Bool)??
+        let done = expectation(description: "git finished")
+        DispatchQueue.global().async {
+            result = .some(TerminalController.sidebarGitBranch(in: dir.path))
+            done.fulfill()
+        }
+        wait(for: [done], timeout: timeout)
+        return result
+    }
+
+    func testAStatusLargerThanThePipeStillFinishes() throws {
+        // ~3000 names of ~45 bytes print about 140 KB, over the 64 KB pipe.
+        let dir = try makeRepo(untrackedFiles: 3000)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let result = lookup(dir, timeout: 30)
+        XCTAssertEqual(result??.branch, "main")
+        XCTAssertEqual(result??.isDirty, true)
+    }
+
+    func testTheLabelUsesGitOnlyWhileTheWorkspaceStaysInItsDirectory() {
+        let live = (branch: "feature", isDirty: true)
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: live, directoryUnchanged: true),
+            "feature dirty"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: live, directoryUnchanged: false),
+            "main clean",
+            "a workspace that moved while git ran keeps its recorded branch"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: nil, live: live, directoryUnchanged: false),
+            "none"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: nil, directoryUnchanged: false),
+            "main clean",
+            "no git answer falls back to the recorded branch"
+        )
+    }
+
+    func testACleanTreeAndANonRepository() throws {
+        let dir = try makeRepo(untrackedFiles: 0)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clean = lookup(dir, timeout: 30)
+        XCTAssertEqual(clean??.branch, "main")
+        XCTAssertEqual(clean??.isDirty, false)
+
+        let plain = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sidebar-plain-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        let none = lookup(plain, timeout: 30)
+        XCTAssertNotNil(none, "the lookup returned")
+        XCTAssertNil(none!, "a directory outside any repository has no branch")
+    }
+}

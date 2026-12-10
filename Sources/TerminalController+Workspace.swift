@@ -197,9 +197,18 @@ extension TerminalController {
             return .err(code: "unavailable", message: "TabManager not available", data: nil)
         }
 
+        // Main copies the workspace state; the git processes run on this
+        // thread afterwards. They used to run inside the main block, so a
+        // slow or large `git status` stopped the app for as long as it took.
         var payload: [String: Any]?
+        var gitDirectory = ""
+        var cachedGit: String?
+        weak var workspace: Workspace?
         v2MainSync {
             guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else { return }
+            workspace = ws
+            gitDirectory = ws.currentDirectory
+            cachedGit = ws.gitBranch.map { "\($0.branch)\($0.isDirty ? " dirty" : " clean")" }
             var result: [String: Any] = [
                 "tab": ws.id.uuidString,
                 "workspace_id": ws.id.uuidString,
@@ -214,14 +223,6 @@ extension TerminalController {
             } else {
                 result["focused_panel"] = "unknown"
                 result["focused_cwd"] = "unknown"
-            }
-
-            if let liveGit = v2SidebarGitBranch(in: ws.currentDirectory) {
-                result["git_branch"] = "\(liveGit.branch)\(liveGit.isDirty ? " dirty" : " clean")"
-            } else if let git = ws.gitBranch {
-                result["git_branch"] = "\(git.branch)\(git.isDirty ? " dirty" : " clean")"
-            } else {
-                result["git_branch"] = "none"
             }
 
             result["ports"] = ws.listeningPorts.isEmpty ? "none" : ws.listeningPorts.map(String.init)
@@ -250,10 +251,27 @@ extension TerminalController {
             payload = result
         }
 
-        guard let payload else {
+        guard var payload else {
             return .err(code: "not_found", message: "Workspace not found", data: nil)
         }
+        let live = Self.sidebarGitBranch(in: gitDirectory)
+        let stillThere = live != nil && v2MainSync { workspace?.currentDirectory == gitDirectory }
+        payload["git_branch"] = Self.sidebarGitLabel(cached: cachedGit, live: live, directoryUnchanged: stillThere)
         return .ok(payload)
+    }
+
+    /// The `git_branch` value: git's answer when the workspace is still in the
+    /// directory git ran in, else the branch the workspace last recorded. A
+    /// workspace that moved while git ran has left the directory git describes.
+    nonisolated static func sidebarGitLabel(
+        cached: String?,
+        live: (branch: String, isDirty: Bool)?,
+        directoryUnchanged: Bool
+    ) -> String {
+        if let live, directoryUnchanged {
+            return "\(live.branch)\(live.isDirty ? " dirty" : " clean")"
+        }
+        return cached ?? "none"
     }
 
     private static func v2ProgramStatusPayload(_ status: SurfaceProgramStatus) -> [String: Any] {
@@ -264,43 +282,76 @@ extension TerminalController {
         ]
     }
 
-    private func v2SidebarGitBranch(in directory: String) -> (branch: String, isDirty: Bool)? {
+    /// The branch checked out in `directory` and whether its tree has changes,
+    /// or nil when it is not a git work tree on a branch. Runs git, so call it
+    /// off the main thread.
+    nonisolated static func sidebarGitBranch(in directory: String) -> (branch: String, isDirty: Bool)? {
         let trimmed = directory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let branchProcess = Process()
-        branchProcess.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        branchProcess.arguments = ["branch", "--show-current"]
-        branchProcess.currentDirectoryURL = URL(fileURLWithPath: trimmed)
-        let branchPipe = Pipe()
-        branchProcess.standardOutput = branchPipe
-        branchProcess.standardError = FileHandle.nullDevice
-        do {
-            try branchProcess.run()
-            branchProcess.waitUntilExit()
-        } catch {
-            return nil
-        }
-        guard branchProcess.terminationStatus == 0 else { return nil }
-        let branch = (String(data: branchPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        guard let branchRun = runGit(["branch", "--show-current"], in: trimmed),
+              branchRun.status == 0 else { return nil }
+        let branch = (String(data: branchRun.output, encoding: .utf8) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !branch.isEmpty else { return nil }
 
-        let statusProcess = Process()
-        statusProcess.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        statusProcess.arguments = ["status", "--porcelain", "--short"]
-        statusProcess.currentDirectoryURL = URL(fileURLWithPath: trimmed)
-        let statusPipe = Pipe()
-        statusProcess.standardOutput = statusPipe
-        statusProcess.standardError = FileHandle.nullDevice
-        do {
-            try statusProcess.run()
-            statusProcess.waitUntilExit()
-        } catch {
+        // One changed path is enough to call the tree dirty, so stop reading
+        // there instead of holding every line of a large status in memory.
+        guard let statusRun = runGit(["status", "--porcelain", "--short"], in: trimmed, stopAtFirstContent: true) else {
             return (branch, false)
         }
-        let status = String(data: statusPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return (branch, !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return (branch, statusRun.output.contains(where: { !isASCIIWhitespace($0) }))
+    }
+
+    private nonisolated static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    /// Reads git's output before waiting for it to exit. Waiting first stops
+    /// both sides for good once the output fills the pipe (64 KB): git blocks
+    /// on the write and nothing reads.
+    ///
+    /// With `stopAtFirstContent`, reading stops at the first chunk that holds
+    /// a non-whitespace byte: git is terminated, the rest of its output is
+    /// dropped, and `output` holds only what was read. The exit status is then
+    /// the termination's, not git's.
+    private nonisolated static func runGit(
+        _ arguments: [String],
+        in directory: String,
+        stopAtFirstContent: Bool = false
+    ) -> (status: Int32, output: Data)? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let handle = pipe.fileHandleForReading
+        var output = Data()
+        var stopped = false
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }  // end of file
+            output.append(chunk)
+            if stopAtFirstContent, chunk.contains(where: { !isASCIIWhitespace($0) }) {
+                stopped = true
+                break
+            }
+        }
+        if stopped {
+            process.terminate()
+            // Closing the read end makes any write git still attempts fail
+            // with SIGPIPE, so it cannot block on a pipe nobody drains.
+            try? handle.close()
+        }
+        process.waitUntilExit()
+        return (process.terminationStatus, output)
     }
 
     func v2WorkspaceClose(params: [String: Any]) -> V2CallResult {
