@@ -597,6 +597,39 @@ final class PeerPaneSessionTests: XCTestCase {
         )
     }
 
+    /// The notice a relay pane shows when its remote shell exits: the exit
+    /// code, or the signal when one ended it.
+    func testSurfaceExitNoticeNamesTheCodeOrTheSignal() {
+        XCTAssertEqual(
+            Workspace.remoteShellExitNotice(exitCode: 3, signal: 0, reason: "exited"),
+            "Remote shell exited (exit code 3)"
+        )
+        XCTAssertEqual(
+            Workspace.remoteShellExitNotice(exitCode: 0, signal: 9, reason: "signaled"),
+            "Remote shell ended by signal 9"
+        )
+    }
+
+    /// A host that cannot know the code (a Mac app host, whose shells run
+    /// under `login`) reports `unknown`; the pane must not claim "exit code 0".
+    func testSurfaceExitNoticeOmitsAnUnknownCode() {
+        XCTAssertEqual(
+            Workspace.remoteShellExitNotice(exitCode: 0, signal: 0, reason: "unknown"),
+            "Remote shell exited"
+        )
+    }
+
+    /// Ghostty waits on `login`, not on the shell, so its exit code is not
+    /// the shell's: the Mac host reports it as unknown.
+    func testMacHostReportsGhosttyChildExitAsUnknown() {
+        for code: UInt32 in [0, 3, 255] {
+            XCTAssertEqual(
+                PtyTapHub.surfaceExit(ghosttyChildExitCode: code),
+                PeerSurfaceExit(exitCode: 0, signal: 0, reason: "unknown")
+            )
+        }
+    }
+
     func testPaneHealthRequiresStartupBeforeTransportCanBeLive() {
         XCTAssertEqual(
             PeerPaneSession.derivePaneHealth(

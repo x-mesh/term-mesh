@@ -9,7 +9,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,11 @@ impl Host {
     /// environment is cleared, and every path it derives hangs off a
     /// temporary `HOME`.
     fn start(extra_env: &[(&str, &str)]) -> Self {
+        Self::start_binary(Path::new(OWN_BINARY), extra_env)
+    }
+
+    /// `start` with another copy of the daemon binary.
+    fn start_binary(binary: &Path, extra_env: &[(&str, &str)]) -> Self {
         let home = tempfile::tempdir().expect("temp home");
         let root = home.path().to_path_buf();
         let script = root.join("emit.sh");
@@ -49,7 +54,7 @@ impl Host {
         .expect("write script");
         let journal = std::fs::File::create(root.join("daemon.log")).expect("daemon log");
         let journal_errors = journal.try_clone().expect("daemon log handle");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_term-meshd"));
+        let mut command = Command::new(binary);
         command
             .env_clear()
             .env("HOME", &root)
@@ -367,6 +372,11 @@ fn a_parked_headless_team_survives_a_replacement() {
             .contains("headless agent(s) are running"),
         "{refused}"
     );
+    // The app waits this out by reading the same reason from the status.
+    assert_eq!(
+        host.status()["replace_blocker"],
+        "2 headless agent(s) are running"
+    );
 
     for name in ["a", "b"] {
         let parked = host
@@ -377,6 +387,11 @@ fn a_parked_headless_team_survives_a_replacement() {
             .expect("park");
         assert!(parked.get("result").is_some(), "{parked}");
     }
+    assert!(
+        host.status()["replace_blocker"].is_null(),
+        "{}",
+        host.status()
+    );
     let image_started = host.status()["image_started_at_ms"].clone();
     assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
     host.wait("the new image", || {
@@ -402,4 +417,52 @@ fn a_parked_headless_team_survives_a_replacement() {
         )
         .expect("unpark");
     assert_eq!(unparked["result"]["status"], "running", "{unparked}");
+}
+
+/// The app puts its bundle's `Resources/bin`, where the daemon lives, at the
+/// front of the daemon's `PATH`. A replacement from another bundle swaps that
+/// entry for the new binary's directory; the environment otherwise carries
+/// over the exec unchanged.
+#[test]
+fn a_replacement_from_another_bundle_moves_path_with_it() {
+    let bundles = tempfile::tempdir().expect("bundles");
+    let old_bin = bundles.path().join("old.app/Contents/Resources/bin");
+    let new_bin = bundles.path().join("new.app/Contents/Resources/bin");
+    std::fs::create_dir_all(&old_bin).expect("old bundle");
+    std::fs::create_dir_all(&new_bin).expect("new bundle");
+    let old_daemon = old_bin.join("term-meshd");
+    let new_daemon = new_bin.join("term-meshd");
+    std::fs::copy(OWN_BINARY, &old_daemon).expect("old daemon");
+    std::fs::copy(OWN_BINARY, &new_daemon).expect("new daemon");
+    let path = format!("{}:/usr/bin:/bin", old_bin.display());
+    let host = Host::start_binary(&old_daemon, &[("PATH", path.as_str())]);
+    host.wait_for_output(1);
+    let pid = host.status()["pid"].as_u64().expect("pid");
+    let path_of = |pid: u64| {
+        let out = std::process::Command::new("ps")
+            .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        String::from_utf8_lossy(&out.stdout)
+            .split(' ')
+            .find_map(|word| {
+                word.strip_prefix("PATH=")
+                    .map(|path| path.trim_end().to_string())
+            })
+            .expect("the daemon's PATH")
+    };
+    assert_eq!(path_of(pid), path);
+
+    let image_started = host.status()["image_started_at_ms"].clone();
+    assert_eq!(
+        host.replace_with(new_daemon.to_str().expect("utf-8")),
+        None,
+        "{}",
+        host.journal()
+    );
+    host.wait("the new image", || {
+        host.call("daemon.status", json!({}))
+            .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
+    });
+    assert_eq!(path_of(pid), format!("{}:/usr/bin:/bin", new_bin.display()));
 }

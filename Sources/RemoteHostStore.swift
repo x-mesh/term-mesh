@@ -2420,6 +2420,13 @@ final class RemoteHostStore: ObservableObject {
                     self.hosts[key]?.supportsWorkspaceLifecycle =
                         conn.hostCapabilities.has(PeerCapability.workspaceLifecycleV1)
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
+                    self.logUnavailableFeatures(
+                        key: key,
+                        version: conn.hostAppVersion,
+                        unavailable: DaemonCompatibility.unavailable(
+                            capabilities: conn.hostCapabilities, hostInstanceID: conn.hostInstanceID
+                        )
+                    )
                     // Always non-nil from here: this handshake is the answer,
                     // and "" means "this host owns its own sessions" rather
                     // than "nobody has asked yet".
@@ -2626,6 +2633,9 @@ final class RemoteHostStore: ObservableObject {
     /// a timer: over a slow link the next tick would keep restarting a fetch
     /// that never gets to finish.
     private var fetchInFlight: Set<String> = []
+    /// The unavailable-feature line last logged per host, so a refresh of
+    /// the same host on the same build does not repeat it.
+    private var loggedUnavailableFeatures: [String: String] = [:]
 
     /// Open one receive-only roster stream. The initial complete snapshot is
     /// sent by the host immediately after subscription; later snapshots are
@@ -2684,6 +2694,21 @@ final class RemoteHostStore: ObservableObject {
                 )
             }
         }
+    }
+
+    /// Names, once per host and serving build, what this app leaves off
+    /// for that host because its peer service predates it.
+    private func logUnavailableFeatures(
+        key: String, version: String?, unavailable: [DaemonCompatibility.Feature]
+    ) {
+        let lines = DaemonCompatibility.describe(unavailable)
+        let logged = "\(version ?? "")|\(lines.joined(separator: "; "))"
+        guard loggedUnavailableFeatures[key] != logged else { return }
+        loggedUnavailableFeatures[key] = logged
+        guard !lines.isEmpty else { return }
+        RemoteWorkLog.info(
+            "\(hosts[key]?.displayName ?? key) serves \(version ?? "an unknown version"); these are off for it: \(lines.joined(separator: "; "))"
+        )
     }
 
     private func stopWorkspaceSubscription(for key: String) {

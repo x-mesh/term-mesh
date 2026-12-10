@@ -73,13 +73,16 @@ def _pid_alive(pid: int) -> bool:
 
 def _open_adopted(c) -> tuple[str, str]:
     """Open a loopback remote pane; return (panel id, host surface id base64)."""
+    # The app clears the previous result on the main thread after the kick
+    # returns, so the first polls can still read it: wait for a different one.
+    before = c.peer_pane_status().get("last_open_result")
     kicked = c.peer_open_remote_pane()
     if not kicked.get("started"):
         raise termmeshError(f"open_remote_pane did not start: {kicked!r}")
 
     def result():
         value = c.peer_pane_status().get("last_open_result")
-        return value if isinstance(value, dict) else None
+        return value if isinstance(value, dict) and value != before else None
 
     # The in-app peer server's first ListSurfaces can take tens of seconds.
     opened = _wait(result, 90)
