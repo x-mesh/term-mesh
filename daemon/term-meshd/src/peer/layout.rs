@@ -2151,6 +2151,85 @@ impl PeerHost {
             .count()
     }
 
+    /// Every PTY surface with who watches it, what refers to it and when it
+    /// was last used: `peer.surfaces.activity` and the `peer_surfaces` GC
+    /// category.
+    pub(crate) fn surface_activity(&self) -> Vec<crate::gc::PeerSurfaceActivity> {
+        let surfaces = self.pty.list();
+        self.pty.prune_detach_times(
+            &surfaces
+                .iter()
+                .map(|surface| surface.surface_id.clone())
+                .collect(),
+        );
+        let ensured: HashMap<Vec<u8>, String> =
+            self.pty.ensured_keys_with_prefix("").into_iter().collect();
+        let observed_since_ms = crate::IMAGE_STARTED_AT_MS.get().copied().unwrap_or(0);
+        let mut rows: Vec<crate::gc::PeerSurfaceActivity> = surfaces
+            .iter()
+            .map(|surface| {
+                let id = &surface.surface_id;
+                crate::gc::PeerSurfaceActivity {
+                    surface_id: hex::encode(id),
+                    title: surface.title.clone(),
+                    workspace: surface.workspace_name.clone(),
+                    kind: if surface.is_agent() {
+                        "agent"
+                    } else {
+                        "terminal"
+                    }
+                    .to_string(),
+                    lifetime: self.pty.lifetime(id).map(|lifetime| {
+                        match lifetime {
+                            SurfaceLifetime::Declared => "declared",
+                            SurfaceLifetime::Session => "session",
+                            SurfaceLifetime::Temporary => "temporary",
+                        }
+                        .to_string()
+                    }),
+                    live: surface.is_live(),
+                    attachers: self.pty.attacher_count(id),
+                    spawned_at_ms: surface.spawned_at_unix_secs.saturating_mul(1000),
+                    detached_at_ms: self.pty.detached_at_ms(id),
+                    last_output_ms: surface.last_output_unix_ms(),
+                    last_input_ms: surface.last_input_unix_ms(),
+                    foreground_busy: surface.foreground_workload_active(),
+                    project_manifest: self.presentation_references_surface(id),
+                    last_pane: self.surface_is_last_pane(id),
+                    ensured_key: ensured.get(id).cloned(),
+                    observed_since_ms,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| a.surface_id.cmp(&b.surface_id));
+        rows
+    }
+
+    /// End an idle surface a GC sweep chose. Checked again under the reaper's
+    /// lock: a viewer that attached, a manifest that began naming it, or a
+    /// sibling that closed since the plan keeps it.
+    pub(crate) fn reclaim_idle_surface(&self, surface_hex: &str) -> Result<(), String> {
+        let surface_id =
+            hex::decode(surface_hex).map_err(|error| format!("bad surface id: {error}"))?;
+        let _reaping = self.reap_lock.lock().unwrap();
+        if self.pty.attacher_count(&surface_id) > 0 {
+            return Err("attached".into());
+        }
+        if self.presentation_references_surface(&surface_id) {
+            return Err("project_manifest".into());
+        }
+        if self.surface_is_last_pane(&surface_id) {
+            return Err("last_pane".into());
+        }
+        // Its death wakes the ephemeral watcher, which takes it out of the
+        // workspace tree, as for a surface the reaper ends.
+        if !self.pty.remove(&surface_id) {
+            return Err("surface_gone".into());
+        }
+        tracing::info!("gc ended idle surface {surface_hex}");
+        Ok(())
+    }
+
     pub(crate) fn live_project_surface_count(&self) -> usize {
         let live = self.live_surface_ids();
         let records = self.project_presentations.lock().unwrap();

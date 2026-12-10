@@ -27,8 +27,16 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn gc_scope_params(categories: &[String], roots: &[String], deep: bool) -> Value {
+pub(crate) fn gc_scope_params(
+    categories: &[String],
+    roots: &[String],
+    deep: bool,
+    idle_days: Option<u64>,
+) -> Value {
     let mut params = json!({});
+    if let Some(days) = idle_days {
+        params["peer_idle_days"] = json!(days);
+    }
     if !categories.is_empty() {
         params["categories"] = json!(categories);
     }
@@ -60,8 +68,14 @@ pub(crate) fn cmd_gc(sock: &PathBuf, command: &GcCommand) {
             categories,
             roots,
             deep,
+            idle_days,
             json: raw,
-        } => gc_call(sock, "gc.plan", gc_scope_params(categories, roots, *deep)).map(|value| {
+        } => gc_call(
+            sock,
+            "gc.plan",
+            gc_scope_params(categories, roots, *deep, *idle_days),
+        )
+        .map(|value| {
             if *raw {
                 println!("{}", pretty(&value));
             } else {
@@ -74,9 +88,10 @@ pub(crate) fn cmd_gc(sock: &PathBuf, command: &GcCommand) {
             categories,
             roots,
             deep,
+            idle_days,
             json: raw,
         } => {
-            let mut params = gc_scope_params(categories, roots, *deep);
+            let mut params = gc_scope_params(categories, roots, *deep, *idle_days);
             params["apply"] = json!(*apply);
             params["force"] = json!(*force);
             gc_call(sock, "gc.sweep", params).map(|value| {

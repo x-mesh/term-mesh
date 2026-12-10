@@ -3033,7 +3033,8 @@ enum GcCommand {
     Plan {
         /// Limit to a category (repeatable): daemon_worktrees, gitkit_worktrees,
         /// project_checkouts, team_results, team_boards, headless_archives,
-        /// worktree_meta, logs, build_caches
+        /// worktree_meta, logs, build_caches. peer_surfaces (idle shells of
+        /// this machine's daemon) is scanned only when named here.
         #[arg(long = "category", value_name = "ID")]
         categories: Vec<String>,
         /// Extra directory to search for agent project checkouts (repeatable)
@@ -3043,6 +3044,10 @@ enum GcCommand {
         /// repositories — walks Xcode derived data, so it is slow
         #[arg(long)]
         deep: bool,
+        /// peer_surfaces: days a shell must be idle with nobody attached
+        /// (default 7)
+        #[arg(long, value_name = "DAYS")]
+        idle_days: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -3063,6 +3068,10 @@ enum GcCommand {
         /// Cargo targets) in the sweep plan
         #[arg(long)]
         deep: bool,
+        /// peer_surfaces: days a shell must be idle with nobody attached
+        /// (default 7). Ending a shell needs --category peer_surfaces.
+        #[arg(long, value_name = "DAYS")]
+        idle_days: Option<u64>,
         #[arg(long)]
         json: bool,
     },

@@ -2534,6 +2534,8 @@ async fn collect_gc_refs(ctx: &Context) -> gc::GcRefs {
         active_task_worktrees: ctx.agent_manager.active_task_worktree_paths(),
         repo_paths: ctx.agent_manager.known_repo_paths(),
         active_team_uuids,
+        peer_surfaces: crate::peer::layout::PeerHost::active_host()
+            .map(|host| host.surface_activity()),
     }
 }
 
@@ -5370,6 +5372,12 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 "instance_id": hex::encode(host.pty.instance_id()),
                 "surfaces": host.pty.probe(),
             })),
+            None => Err("peer host not running".to_string()),
+        },
+        // Every PTY surface with its lifetime, viewers, references and last
+        // use: what `tm-agent gc --category peer_surfaces` judges. Read only.
+        "peer.surfaces.activity" => match crate::peer::layout::PeerHost::active_host() {
+            Some(host) => Ok(serde_json::json!({ "surfaces": host.surface_activity() })),
             None => Err("peer host not running".to_string()),
         },
         "peer.surface_memory" => match crate::peer::layout::PeerHost::active_host() {

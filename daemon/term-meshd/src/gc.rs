@@ -40,6 +40,18 @@ pub const CATEGORY_HEADLESS_ARCHIVES: &str = "headless_archives";
 pub const CATEGORY_WORKTREE_META: &str = "worktree_meta";
 pub const CATEGORY_LOGS: &str = "logs";
 pub const CATEGORY_BUILD_CACHES: &str = "build_caches";
+pub const CATEGORY_PEER_SURFACES: &str = "peer_surfaces";
+
+/// Categories a scan covers only when the caller names them. Reclaiming one
+/// of these ends a running shell instead of deleting a file, so a plain
+/// `tm-agent gc sweep --apply` does not reach it.
+pub const OPT_IN_CATEGORIES: &[&str] = &[CATEGORY_PEER_SURFACES];
+
+/// How long a peer surface has to be idle, with nobody attached, before the
+/// plan offers it when the caller does not say.
+pub const PEER_SURFACE_IDLE_DEFAULT_DAYS: u64 = 7;
+
+const PEER_SURFACE_PATH_PREFIX: &str = "peer-surface:";
 
 /// Categories the unattended sweep is allowed to act on. Everything here is
 /// derived state whose liveness the daemon can prove without app state. Team
@@ -166,6 +178,10 @@ pub struct GcPlan {
     pub categories: Vec<GcCategoryReport>,
     pub total_bytes: u64,
     pub reclaimable_bytes: u64,
+    /// The idle threshold the peer-surface scan used, so the refresh before
+    /// a sweep applies the same one.
+    #[serde(skip)]
+    pub peer_idle_days: Option<u64>,
     /// The extra checkout roots this scan was given.
     ///
     /// `execute_sweep` re-scans some categories immediately before acting on
@@ -190,6 +206,62 @@ pub struct GcRefs {
     pub repo_paths: Vec<PathBuf>,
     /// Team ids whose board must be kept regardless of age.
     pub active_team_uuids: HashSet<String>,
+    /// Every PTY surface of this machine's peer host, `None` when the host
+    /// is not running.
+    pub peer_surfaces: Option<Vec<PeerSurfaceActivity>>,
+}
+
+/// What the peer host knows about one surface: what it is, who watches it,
+/// and when anything last happened in it. Read by `peer.surfaces.activity`
+/// and by the `peer_surfaces` GC category.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PeerSurfaceActivity {
+    pub surface_id: String,
+    pub title: String,
+    pub workspace: String,
+    /// `terminal` | `agent`
+    pub kind: String,
+    /// `declared` | `session` | `temporary`; absent when the host never
+    /// recorded one.
+    pub lifetime: Option<String>,
+    pub live: bool,
+    pub attachers: usize,
+    pub spawned_at_ms: u64,
+    /// When the last viewer left. Absent while one is attached, and for a
+    /// surface nobody attached to since `observed_since_ms`.
+    pub detached_at_ms: Option<u64>,
+    pub last_output_ms: Option<u64>,
+    pub last_input_ms: Option<u64>,
+    /// Absent when the host cannot tell.
+    pub foreground_busy: Option<bool>,
+    /// A published Project manifest names this surface.
+    pub project_manifest: bool,
+    /// The only pane of its workspace.
+    pub last_pane: bool,
+    /// The key it was ensured under (`local-pane-…` for a shell the app's
+    /// user opened, otherwise a runner).
+    pub ensured_key: Option<String>,
+    /// When this daemon image started. Times before it were not recorded:
+    /// an in-place replacement starts every clock above over.
+    pub observed_since_ms: u64,
+}
+
+impl PeerSurfaceActivity {
+    /// The last moment the surface is known to have been in use. Never
+    /// earlier than `observed_since_ms`, before which nothing was recorded.
+    pub fn last_activity_ms(&self) -> u64 {
+        [
+            Some(self.spawned_at_ms),
+            Some(self.observed_since_ms),
+            self.detached_at_ms,
+            self.last_output_ms,
+            self.last_input_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or_default()
+    }
 }
 
 impl GcRefs {
@@ -246,13 +318,16 @@ pub struct GcOptions {
     /// derived data, which is large and rarely what the caller asked about.
     #[serde(default)]
     pub deep: bool,
+    /// How many idle days make a peer surface a candidate.
+    #[serde(default)]
+    pub peer_idle_days: Option<u64>,
 }
 
 impl GcOptions {
     fn wants(&self, category: &str) -> bool {
         match &self.categories {
             Some(list) if !list.is_empty() => list.iter().any(|c| c == category),
-            _ => true,
+            _ => !OPT_IN_CATEGORIES.contains(&category),
         }
     }
 }
@@ -439,6 +514,9 @@ pub fn build_plan_at(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs, now: Syst
     if opts.wants(CATEGORY_BUILD_CACHES) {
         categories.push(scan_build_caches(paths, opts, refs, now));
     }
+    if opts.wants(CATEGORY_PEER_SURFACES) {
+        categories.push(scan_peer_surfaces(opts, refs, now));
+    }
 
     let total_bytes = categories.iter().map(|c| c.total_bytes).sum();
     let reclaimable_bytes = categories.iter().map(|c| c.reclaimable_bytes).sum();
@@ -448,6 +526,7 @@ pub fn build_plan_at(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs, now: Syst
         categories,
         total_bytes,
         reclaimable_bytes,
+        peer_idle_days: opts.peer_idle_days,
         scan_roots: opts.roots.clone(),
     }
 }
@@ -455,6 +534,99 @@ pub fn build_plan_at(paths: &GcPaths, opts: &GcOptions, refs: &GcRefs, now: Syst
 // ---------------------------------------------------------------------------
 // Scanners
 // ---------------------------------------------------------------------------
+
+fn scan_peer_surfaces(opts: &GcOptions, refs: &GcRefs, now: SystemTime) -> GcCategoryReport {
+    let mut report = GcCategoryReport::new(CATEGORY_PEER_SURFACES, Vec::new());
+    let idle_days = opts
+        .peer_idle_days
+        .unwrap_or(PEER_SURFACE_IDLE_DEFAULT_DAYS);
+    let Some(surfaces) = &refs.peer_surfaces else {
+        report.note = Some("peer host is not running".into());
+        return report;
+    };
+    report.note = Some(format!(
+        "shells idle {idle_days}d or more with nobody attached; reclaiming ends the shell"
+    ));
+    let now_ms = system_time_ms(now);
+    for surface in surfaces {
+        report.push(peer_surface_candidate(surface, idle_days, now_ms));
+    }
+    report
+}
+
+/// One surface as a reclaim candidate. Only a plain shell that nobody
+/// watches, that nothing else refers to, and that has done nothing for
+/// `idle_days` is reclaimable. Every other surface is listed with the reason
+/// it stays, so the plan doubles as the inventory.
+fn peer_surface_candidate(
+    surface: &PeerSurfaceActivity,
+    idle_days: u64,
+    now_ms: u64,
+) -> GcCandidate {
+    let last_activity = surface.last_activity_ms();
+    let idle_ms = now_ms.saturating_sub(last_activity);
+    let mut reasons = vec![
+        format!("idle_{}h", idle_ms / 3_600_000),
+        format!(
+            "lifetime_{}",
+            surface.lifetime.as_deref().unwrap_or("unknown")
+        ),
+    ];
+    if !surface.workspace.is_empty() {
+        reasons.push(format!("workspace={}", surface.workspace));
+    }
+    if !surface.title.is_empty() {
+        reasons.push(format!("title={}", surface.title));
+    }
+    let mut blockers = Vec::new();
+    if !surface.live {
+        blockers.push("exited".to_string());
+    }
+    if surface.attachers > 0 {
+        blockers.push("attached".to_string());
+    }
+    if surface.kind != "terminal" {
+        blockers.push("agent_surface".to_string());
+    }
+    match surface.lifetime.as_deref() {
+        Some("session") | Some("temporary") => {}
+        Some("declared") => blockers.push("declared".to_string()),
+        _ => blockers.push("lifetime_unknown".to_string()),
+    }
+    if surface.project_manifest {
+        blockers.push("project_manifest".to_string());
+    }
+    if surface.last_pane {
+        blockers.push("last_pane".to_string());
+    }
+    match surface.ensured_key.as_deref() {
+        // The app attaches these again when it restores its panes.
+        Some(key) if key.starts_with(crate::peer::layout::USER_SHELL_KEY_PREFIX) => {
+            blockers.push("user_shell".to_string())
+        }
+        // Ending one leaves its ensure record, which brings it back.
+        Some(_) => blockers.push("ensured".to_string()),
+        None => {}
+    }
+    match surface.foreground_busy {
+        Some(false) => {}
+        Some(true) => blockers.push("foreground_busy".to_string()),
+        None => blockers.push("foreground_unknown".to_string()),
+    }
+    if idle_ms < idle_days.saturating_mul(24 * 3_600_000) {
+        blockers.push("recently_active".to_string());
+    }
+    GcCandidate {
+        path: format!("{PEER_SURFACE_PATH_PREFIX}{}", surface.surface_id),
+        bytes: 0,
+        modified_ms: last_activity,
+        kind: "peer_surface".to_string(),
+        branch: None,
+        reasons,
+        blockers,
+        identity: None,
+    }
+}
 
 fn scan_daemon_worktrees(paths: &GcPaths, refs: &GcRefs) -> GcCategoryReport {
     let root = &paths.daemon_worktrees;
@@ -1507,6 +1679,14 @@ pub fn execute_sweep(
                     Some(scan_team_boards(paths, current_refs, SystemTime::now()))
                 }
                 CATEGORY_LOGS => Some(scan_logs(paths, SystemTime::now())),
+                CATEGORY_PEER_SURFACES => Some(scan_peer_surfaces(
+                    &GcOptions {
+                        peer_idle_days: plan.peer_idle_days,
+                        ..GcOptions::default()
+                    },
+                    current_refs,
+                    SystemTime::now(),
+                )),
                 CATEGORY_BUILD_CACHES => Some(scan_build_caches(
                     paths,
                     &GcOptions {
@@ -1516,6 +1696,7 @@ pub fn execute_sweep(
                         // `--root` behind "changed since planning".
                         roots: plan.scan_roots.clone(),
                         deep: true,
+                        peer_idle_days: None,
                     },
                     current_refs,
                     SystemTime::now(),
@@ -1702,6 +1883,17 @@ fn reclaim(candidate: &GcCandidate, category: &str) -> Result<String, String> {
         return prune_worktree_meta(candidate).map(|_| "removed".to_string());
     }
 
+    if category == CATEGORY_PEER_SURFACES {
+        let surface_id = candidate
+            .path
+            .strip_prefix(PEER_SURFACE_PATH_PREFIX)
+            .ok_or_else(|| format!("not a peer surface: {}", candidate.path))?;
+        return crate::peer::layout::PeerHost::active_host()
+            .ok_or_else(|| "peer host is not running".to_string())?
+            .reclaim_idle_surface(surface_id)
+            .map(|()| "ended".to_string());
+    }
+
     if candidate.reasons.iter().any(|r| r == "rotate") {
         return rotate_log(&path).map(|_| "rotated".to_string());
     }
@@ -1854,6 +2046,7 @@ pub fn periodic_safe_sweep(paths: &GcPaths, refs: &GcRefs) -> Result<SweepSummar
         categories: Some(AUTO_CATEGORIES.iter().map(|c| c.to_string()).collect()),
         roots: None,
         deep: false,
+        peer_idle_days: None,
     };
     let plan = build_plan(paths, &opts, refs);
     let summary = execute_sweep(paths, &plan, true, false, refs)?;
@@ -2089,6 +2282,7 @@ mod tests {
             categories: Some(vec![category.to_string()]),
             roots: None,
             deep: false,
+            peer_idle_days: None,
         }
     }
 
@@ -2097,6 +2291,7 @@ mod tests {
             categories: Some(vec![category.to_string()]),
             roots: None,
             deep: true,
+            peer_idle_days: None,
         }
     }
 
@@ -2364,6 +2559,7 @@ mod tests {
             categories: Some(vec![CATEGORY_BUILD_CACHES.to_string()]),
             roots: Some(vec![elsewhere.clone()]),
             deep: true,
+            peer_idle_days: None,
         };
         let plan = build_plan(&paths, &opts, &GcRefs::default());
         assert_eq!(plan.scan_roots.as_deref(), Some(&[elsewhere][..]));
@@ -3669,5 +3865,264 @@ mod tests {
             checkout.exists(),
             "the unattended sweep never removes checkouts"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // peer_surfaces
+    // -----------------------------------------------------------------
+
+    const DAY_MS: u64 = 24 * 3_600_000;
+    const NOW_MS: u64 = 100 * DAY_MS;
+
+    /// A shell nobody has touched for ten days: the one case the plan offers.
+    fn idle_shell() -> PeerSurfaceActivity {
+        PeerSurfaceActivity {
+            surface_id: "aa11".into(),
+            title: "zsh".into(),
+            workspace: "main".into(),
+            kind: "terminal".into(),
+            lifetime: Some("session".into()),
+            live: true,
+            attachers: 0,
+            spawned_at_ms: NOW_MS - 30 * DAY_MS,
+            detached_at_ms: Some(NOW_MS - 10 * DAY_MS),
+            last_output_ms: Some(NOW_MS - 12 * DAY_MS),
+            last_input_ms: None,
+            foreground_busy: Some(false),
+            project_manifest: false,
+            last_pane: false,
+            ensured_key: None,
+            observed_since_ms: NOW_MS - 40 * DAY_MS,
+        }
+    }
+
+    fn peer_plan(surfaces: Vec<PeerSurfaceActivity>, idle_days: Option<u64>) -> GcPlan {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let refs = GcRefs {
+            peer_surfaces: Some(surfaces),
+            ..GcRefs::default()
+        };
+        let opts = GcOptions {
+            peer_idle_days: idle_days,
+            ..only(CATEGORY_PEER_SURFACES)
+        };
+        build_plan_at(
+            &paths,
+            &opts,
+            &refs,
+            UNIX_EPOCH + Duration::from_millis(NOW_MS),
+        )
+    }
+
+    fn blockers_of(surface: PeerSurfaceActivity) -> Vec<String> {
+        peer_surface_candidate(&surface, PEER_SURFACE_IDLE_DEFAULT_DAYS, NOW_MS).blockers
+    }
+
+    #[test]
+    fn peer_surfaces_are_scanned_only_when_named() {
+        let refs = GcRefs {
+            peer_surfaces: Some(vec![idle_shell()]),
+            ..GcRefs::default()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let everything = build_plan(&paths, &GcOptions::default(), &refs);
+        assert!(
+            everything
+                .categories
+                .iter()
+                .all(|c| c.category != CATEGORY_PEER_SURFACES),
+            "a plain sweep --apply must not end shells"
+        );
+        let named = peer_plan(vec![idle_shell()], None);
+        assert_eq!(category(&named, CATEGORY_PEER_SURFACES).entry_count, 1);
+    }
+
+    #[test]
+    fn an_idle_unwatched_shell_is_reclaimable() {
+        let plan = peer_plan(vec![idle_shell()], None);
+        let report = category(&plan, CATEGORY_PEER_SURFACES);
+        let candidate = &report.candidates[0];
+        assert!(
+            candidate.reclaimable(),
+            "blockers: {:?}",
+            candidate.blockers
+        );
+        assert_eq!(candidate.path, "peer-surface:aa11");
+        assert_eq!(candidate.kind, "peer_surface");
+        assert!(candidate.reasons.iter().any(|r| r == "idle_240h"));
+        assert!(candidate.reasons.iter().any(|r| r == "lifetime_session"));
+        assert_eq!(report.reclaimable_count(), 1);
+    }
+
+    #[test]
+    fn the_idle_threshold_comes_from_the_caller() {
+        let plan = peer_plan(vec![idle_shell()], Some(11));
+        let candidate = &category(&plan, CATEGORY_PEER_SURFACES).candidates[0];
+        assert_eq!(candidate.blockers, vec!["recently_active".to_string()]);
+        assert_eq!(
+            plan.peer_idle_days,
+            Some(11),
+            "kept for the refresh before a sweep"
+        );
+    }
+
+    #[test]
+    fn any_recent_use_keeps_a_shell() {
+        for recent in [
+            PeerSurfaceActivity {
+                detached_at_ms: Some(NOW_MS - DAY_MS),
+                ..idle_shell()
+            },
+            PeerSurfaceActivity {
+                last_output_ms: Some(NOW_MS - DAY_MS),
+                ..idle_shell()
+            },
+            PeerSurfaceActivity {
+                last_input_ms: Some(NOW_MS - DAY_MS),
+                ..idle_shell()
+            },
+            // Nothing before this image started was recorded, so a replaced
+            // daemon cannot call an old shell idle.
+            PeerSurfaceActivity {
+                observed_since_ms: NOW_MS - DAY_MS,
+                ..idle_shell()
+            },
+        ] {
+            assert_eq!(blockers_of(recent), vec!["recently_active".to_string()]);
+        }
+    }
+
+    #[test]
+    fn each_reference_or_doubt_keeps_a_shell() {
+        let cases: Vec<(PeerSurfaceActivity, &str)> = vec![
+            (
+                PeerSurfaceActivity {
+                    live: false,
+                    ..idle_shell()
+                },
+                "exited",
+            ),
+            (
+                PeerSurfaceActivity {
+                    attachers: 1,
+                    ..idle_shell()
+                },
+                "attached",
+            ),
+            (
+                PeerSurfaceActivity {
+                    kind: "agent".into(),
+                    ..idle_shell()
+                },
+                "agent_surface",
+            ),
+            (
+                PeerSurfaceActivity {
+                    lifetime: Some("declared".into()),
+                    ..idle_shell()
+                },
+                "declared",
+            ),
+            (
+                PeerSurfaceActivity {
+                    lifetime: None,
+                    ..idle_shell()
+                },
+                "lifetime_unknown",
+            ),
+            (
+                PeerSurfaceActivity {
+                    project_manifest: true,
+                    ..idle_shell()
+                },
+                "project_manifest",
+            ),
+            (
+                PeerSurfaceActivity {
+                    last_pane: true,
+                    ..idle_shell()
+                },
+                "last_pane",
+            ),
+            (
+                PeerSurfaceActivity {
+                    ensured_key: Some("local-pane-1".into()),
+                    ..idle_shell()
+                },
+                "user_shell",
+            ),
+            (
+                PeerSurfaceActivity {
+                    ensured_key: Some("workspace-runner".into()),
+                    ..idle_shell()
+                },
+                "ensured",
+            ),
+            (
+                PeerSurfaceActivity {
+                    foreground_busy: Some(true),
+                    ..idle_shell()
+                },
+                "foreground_busy",
+            ),
+            (
+                PeerSurfaceActivity {
+                    foreground_busy: None,
+                    ..idle_shell()
+                },
+                "foreground_unknown",
+            ),
+        ];
+        for (surface, blocker) in cases {
+            assert_eq!(blockers_of(surface), vec![blocker.to_string()], "{blocker}");
+        }
+        assert!(blockers_of(PeerSurfaceActivity {
+            lifetime: Some("temporary".into()),
+            ..idle_shell()
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn without_a_peer_host_the_category_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let plan = build_plan(&paths, &only(CATEGORY_PEER_SURFACES), &GcRefs::default());
+        let report = category(&plan, CATEGORY_PEER_SURFACES);
+        assert_eq!(report.entry_count, 0);
+        assert_eq!(report.note.as_deref(), Some("peer host is not running"));
+    }
+
+    #[test]
+    fn a_dry_run_lists_the_shell_and_an_apply_rechecks_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let refs = GcRefs {
+            peer_surfaces: Some(vec![PeerSurfaceActivity {
+                // Idle by the wall clock the sweep reads, not only by NOW_MS.
+                spawned_at_ms: 0,
+                detached_at_ms: None,
+                last_output_ms: None,
+                observed_since_ms: 0,
+                ..idle_shell()
+            }]),
+            ..GcRefs::default()
+        };
+        let plan = build_plan(&paths, &only(CATEGORY_PEER_SURFACES), &refs);
+
+        let dry = execute_sweep(&paths, &plan, false, false, &refs).unwrap();
+        assert_eq!(dry.outcomes.len(), 1);
+        assert_eq!(dry.outcomes[0].action, "would_remove");
+        assert_eq!(dry.outcomes[0].path, "peer-surface:aa11");
+
+        // A viewer attached between the plan and the sweep.
+        let mut now_attached = refs.clone();
+        now_attached.peer_surfaces.as_mut().unwrap()[0].attachers = 1;
+        let applied = execute_sweep(&paths, &plan, true, false, &now_attached).unwrap();
+        assert_eq!(applied.removed, 0);
+        assert_eq!(applied.outcomes[0].action, "skipped");
+        assert_eq!(applied.outcomes[0].reason, "attached");
     }
 }

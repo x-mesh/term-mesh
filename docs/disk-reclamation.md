@@ -99,6 +99,27 @@ tm-agent gc sweep --apply                   # actually reclaim
   cargo process holds the target's build lock. `recently_built` applies when
   cargo wrote to the target in the last hour.
   `gc status` has no `--deep` flag, so use `gc plan --deep` to see them.
+- `peer_surfaces` lists the shells of the daemon on this machine. The scan
+  includes this category only when you name it with `--category peer_surfaces`.
+  A plain `gc sweep --apply` does not end shells.
+
+  ```bash
+  tm-agent gc plan --category peer_surfaces [--idle-days 7] [--json]
+  tm-agent gc sweep --category peer_surfaces --apply
+  ```
+
+  A shell is reclaimable only when all of these are true: it is a terminal, its
+  lifetime is `session` or `temporary`, nobody is attached, and nothing used it
+  for `--idle-days` days (default 7). "Used" means spawned, detached, output, or
+  viewer input. The daemon records these times only from the start of its
+  current image, so a daemon that started or replaced itself recently reports
+  nothing as idle. Each of these keeps a shell: `exited`, `attached`,
+  `agent_surface`, `declared`, `lifetime_unknown`, `project_manifest`,
+  `last_pane`, `user_shell` (a `local-pane-` key that the app restores),
+  `ensured` (another ensure key), `foreground_busy`, `foreground_unknown`, and
+  `recently_active`. The sweep checks the shell again under the reaper lock
+  before it ends the shell. `peer.surfaces.activity` on the control socket
+  returns the same data for each surface.
 - Peers report free space in `HostStats`, and the sidebar shows a warning badge
   under 5GB or 10%. Run `tm-agent gc` over ssh on that host to reclaim.
 
