@@ -776,8 +776,15 @@ final class SSHRelaySuggestionTests: XCTestCase {
     /// A `Match exec` that never returns must not hold the caller: resolve
     /// gives up at its deadline and answers nil.
     func testResolveGivesUpAtItsDeadline() async throws {
+        // The Match exec command writes its own PID, then becomes the sleep
+        // (`exec`), so the test checks exactly the process it started and
+        // nothing else on the host that happens to run a sleep.
+        // A fixed directory and a UUID name: the path has no space or quote
+        // that the ssh config string or the shell command could split on.
+        let pidFile = "/tmp/termmesh-resolve-deadline-\(UUID().uuidString).pid"
+        defer { try? FileManager.default.removeItem(atPath: pidFile) }
         let config = try sshConfigFile("""
-        Match exec "sleep 5.17"
+        Match exec "echo $$ > '\(pidFile)'; exec sleep 5"
           User never
         Host *
           HostName slow.invalid
@@ -791,32 +798,17 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertNil(result)
         XCTAssertGreaterThanOrEqual(elapsed, 0.4, "ssh ended early, so the deadline was not exercised")
         XCTAssertLessThan(elapsed, 3, "resolve waited for the Match exec instead of its deadline")
-        // The Match exec command ran in ssh's process group, so the deadline
-        // signalled it too. Signals land asynchronously; give it a second.
-        func matchExecIsRunning() throws -> Bool {
-            let pgrep = Process()
-            pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-            pgrep.arguments = ["-f", "sleep 5.17"]
-            pgrep.standardOutput = FileHandle.nullDevice
-            try pgrep.run()
-            pgrep.waitUntilExit()
-            return pgrep.terminationStatus == 0
-        }
+
+        let written = try String(contentsOfFile: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pid = try XCTUnwrap(pid_t(written), "the Match exec command never wrote its PID")
+        // It ran in ssh's process group, so the deadline signalled it too.
+        // Signals land asynchronously; give it a second.
+        func isRunning() -> Bool { kill(pid, 0) == 0 || errno == EPERM }
         let gone = Date().addingTimeInterval(1)
-        while try matchExecIsRunning(), Date() < gone {
+        while isRunning(), Date() < gone {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        if try matchExecIsRunning() {
-            let ps = Process()
-            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
-            ps.arguments = ["-A", "-o", "pid,pgid,ppid,stat,command"]
-            let pipe = Pipe()
-            ps.standardOutput = pipe
-            try ps.run()
-            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            ps.waitUntilExit()
-            XCTFail("the Match exec command outlived resolve: "
-                + text.split(separator: "\n").filter { $0.contains("5.17") || $0.contains("ssh -G") }.joined(separator: " | "))
-        }
+        XCTAssertFalse(isRunning(), "the Match exec command (pid \(pid)) outlived resolve")
     }
 }

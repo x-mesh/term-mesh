@@ -1,3 +1,4 @@
+import PeerProto
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -285,6 +286,209 @@ final class DaemonLifetimeTests: XCTestCase {
             .notReplaced,
             "another binary took over"
         )
+    }
+
+    func test_statusSnapshotReadsTheReplaceBlocker() throws {
+        let blocked = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null, "replace_blocker": "1 headless agent(s) are running"}"#
+        let clear = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null, "replace_blocker": null}"#
+        let older = #"{"pid": 29119, "version": "0.316.0", "owner_pid": null}"#
+        func snapshot(_ json: String) throws -> TermMeshDaemon.DaemonStatusSnapshot {
+            TermMeshDaemon.daemonStatusSnapshot(
+                from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            )
+        }
+        let reading = try snapshot(blocked)
+        XCTAssertEqual(reading.replaceBlocker, "1 headless agent(s) are running")
+        XCTAssertTrue(reading.reportsReplaceBlocker)
+        let cleared = try snapshot(clear)
+        XCTAssertNil(cleared.replaceBlocker)
+        XCTAssertTrue(cleared.reportsReplaceBlocker, "null is an answer: nothing blocks")
+        XCTAssertFalse(try snapshot(older).reportsReplaceBlocker)
+    }
+
+    /// Scripted `daemon.status` answers and `daemon.replace` outcomes, and
+    /// every state the updater published.
+    private final class UpdaterScript: @unchecked Sendable {
+        private let lock = NSLock()
+        private var statuses: [TermMeshDaemon.DaemonStatusSnapshot?]
+        private var outcomes: [TermMeshDaemon.InPlaceReplacementOutcome]
+        private(set) var published: [TermMeshDaemon.InPlaceUpdateState] = []
+        private(set) var replaceCalls = 0
+        var needed = true
+        var onPublish: (TermMeshDaemon.InPlaceUpdateState) -> Void = { _ in }
+
+        init(
+            statuses: [TermMeshDaemon.DaemonStatusSnapshot?],
+            outcomes: [TermMeshDaemon.InPlaceReplacementOutcome]
+        ) {
+            self.statuses = statuses
+            self.outcomes = outcomes
+        }
+
+        func updater(
+            retryInterval: DispatchTimeInterval = .milliseconds(20),
+            replace: ((TermMeshDaemon.DaemonStatusSnapshot) -> Void)? = nil
+        ) -> TermMeshDaemon.InPlaceUpdater {
+            TermMeshDaemon.InPlaceUpdater(
+                queue: DispatchQueue(label: "test.daemon.replace"),
+                retryInterval: retryInterval,
+                hooks: .init(
+                    status: { [self] in
+                        lock.withLock { statuses.isEmpty ? nil : statuses.removeFirst() }
+                    },
+                    stillNeeded: { [self] _ in lock.withLock { needed } },
+                    replace: { [self] before in
+                        replace?(before)
+                        return lock.withLock {
+                            replaceCalls += 1
+                            return outcomes.isEmpty ? .notReplaced : outcomes.removeFirst()
+                        }
+                    },
+                    publish: { [self] state in
+                        lock.withLock { published.append(state) }
+                        onPublish(state)
+                    }
+                )
+            )
+        }
+    }
+
+    private func blocked(_ reason: String?) -> TermMeshDaemon.DaemonStatusSnapshot {
+        var snapshot = status()
+        snapshot.replaceBlocker = reason
+        snapshot.reportsReplaceBlocker = true
+        return snapshot
+    }
+
+    /// `daemon.replace` can take two minutes. It used to run on the serial
+    /// control queue, where every start, stop and restart waited behind it.
+    func test_anInPlaceUpdateDoesNotHoldTheControlQueue() {
+        let control = DispatchQueue(label: "test.daemon.control")
+        let gate = DispatchSemaphore(value: 0)
+        let replacing = expectation(description: "the replacement started")
+        let controlRan = expectation(description: "a control block ran meanwhile")
+        let finished = expectation(description: "the update finished")
+        let script = UpdaterScript(statuses: [], outcomes: [.replaced])
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        let updater = script.updater(replace: { _ in
+            replacing.fulfill()
+            gate.wait()
+        })
+
+        control.async { updater.start(before: self.status()) }
+        wait(for: [replacing], timeout: 5)
+        control.async { controlRan.fulfill() }
+        wait(for: [controlRan], timeout: 2)
+        gate.signal()
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.published, [.replacing, .idle])
+    }
+
+    func test_aRefusedUpdateWaitsForItsCauseAndThenRuns() {
+        let finished = expectation(description: "the update ran")
+        let reason = "1 headless agent(s) are running"
+        let script = UpdaterScript(
+            statuses: [blocked(reason), blocked(reason), blocked(nil)],
+            outcomes: [.refused(reason), .replaced]
+        )
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 2, "asked again only once the blocker cleared")
+        XCTAssertEqual(
+            script.published,
+            [.replacing, .waiting(reason: reason), .waiting(reason: reason), .replacing, .idle]
+        )
+    }
+
+    /// A refusal with nothing blocking, such as a binary that cannot read
+    /// this daemon's handoff, does not clear by waiting.
+    func test_aRefusalWithNothingBlockingEndsTheAttempt() {
+        let finished = expectation(description: "the attempt ended")
+        let script = UpdaterScript(
+            statuses: [blocked(nil)],
+            outcomes: [.refused("the new binary cannot read this handoff")]
+        )
+        script.onPublish = { if case .failed = $0 { finished.fulfill() } }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
+        XCTAssertEqual(
+            script.published.last, .failed(reason: "the new binary cannot read this handoff")
+        )
+    }
+
+    /// A daemon older than `replace_blocker` cannot say whether its refusal
+    /// clears. Retrying it every interval went on for good when the cause
+    /// was permanent; one refusal now ends the attempt.
+    func test_aRefusalFromADaemonWithoutTheBlockerFieldIsNotRetried() {
+        let finished = expectation(description: "the attempt ended")
+        let script = UpdaterScript(
+            statuses: [status(), status(), status()],
+            outcomes: [.refused("1 headless agent(s) are running"), .replaced]
+        )
+        script.onPublish = { if case .failed = $0 { finished.fulfill() } }
+        script.updater(retryInterval: .milliseconds(10)).start(before: status())
+        wait(for: [finished], timeout: 5)
+        // Several retry intervals pass; nothing asks again.
+        let settled = expectation(description: "time for retries that must not come")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertEqual(script.replaceCalls, 1)
+        XCTAssertEqual(
+            script.published,
+            [.replacing, .failed(reason: "1 headless agent(s) are running")]
+        )
+    }
+
+    /// A daemon at the app's version, spawned or adopted, has nothing left to
+    /// update: the notice of a deferred update that ran meanwhile goes away.
+    func test_aStartOnACurrentDaemonClearsTheUpdateNotice() {
+        let waiting = TermMeshDaemon.InPlaceUpdateState.deferredUntilShellsEnd(
+            runningVersion: "0.316.0", liveSurfaces: 2
+        )
+        XCTAssertEqual(TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: true), .idle)
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(.failed(reason: "x"), afterStartWithCurrentDaemon: true), .idle
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: false), waiting
+        )
+    }
+
+    /// Stopped, restarted or already current: there is nothing to update.
+    func test_anUpdateNoLongerNeededStopsWaiting() {
+        let finished = expectation(description: "the wait ended")
+        let reason = "1 headless agent(s) are running"
+        let script = UpdaterScript(
+            statuses: [blocked(reason), blocked(reason)],
+            outcomes: [.refused(reason)]
+        )
+        script.onPublish = { [script] state in
+            if case .waiting = state { script.needed = false }
+            if state == .idle { finished.fulfill() }
+        }
+        script.updater().start(before: status())
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
+    }
+
+    func test_aSecondStartWhileOneRunsIsDropped() {
+        let gate = DispatchSemaphore(value: 0)
+        let replacing = expectation(description: "the replacement started")
+        let finished = expectation(description: "the update finished")
+        let script = UpdaterScript(statuses: [], outcomes: [.replaced, .replaced])
+        script.onPublish = { if $0 == .idle { finished.fulfill() } }
+        let updater = script.updater(replace: { _ in
+            replacing.fulfill()
+            gate.wait()
+        })
+        updater.start(before: status())
+        wait(for: [replacing], timeout: 5)
+        updater.start(before: status())
+        gate.signal()
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(script.replaceCalls, 1)
     }
 
     func test_anAnswerWhileTheOldImageRunsIsARefusal() {
@@ -737,5 +941,110 @@ final class DaemonLogRotationTests: XCTestCase {
         let other = Darwin.open(log, O_WRONLY | O_APPEND)
         defer { Darwin.close(other) }
         XCTAssertEqual(flock(other, LOCK_EX | LOCK_NB), 0)
+    }
+}
+
+/// The compatibility list explains what an old daemon leaves off. It must
+/// never turn off what the raw signal still allows: an old daemon that works
+/// today keeps working.
+final class DaemonCompatibilityTests: XCTestCase {
+    /// `SUPPORTED` in `daemon/peer-proto/src/lib.rs` at v0.302.0, the
+    /// release jw11's resident daemon runs. It sends no `host_instance_id`.
+    private let daemon0302 = PeerCapabilities([
+        "ptydata.coalesce.v1", "replay.ring.v1",
+        "workspace.control.v1", "workspace.lifecycle.v1", "workspace.list.subscribe.v1",
+        "workspace.durable.v1",
+        "surface.ensure.v1", "surface.terminate.v1", "surface.ensure-env.v1",
+        "surface.agent.v1", "surface.exit.v1", "surface.foreground.v1",
+        "host.stats.v1", "grid.snapshot.v1", "host.cli-bin-dirs.v1",
+        "team.roster.v1", "team.call.v1", "team.leader.v1",
+        "project.presentation.v1", "project.presentation.repair.v1",
+        "team.route-file.v1", "surface.transcript.v1",
+    ])
+
+    func test_aDaemonAt0302LeavesOffWhatItsReleasePredates() {
+        let off = DaemonCompatibility.unavailable(capabilities: daemon0302, hostInstanceID: Data())
+        XCTAssertEqual(off.map(\.id), [
+            "shell background jobs",
+            "agent background jobs",
+            "host restart detection",
+            "terminal env for your shells",
+        ])
+    }
+
+    /// Each feature follows its own signal and nothing else: present, it is
+    /// on whatever the version; absent, it is off.
+    func test_eachFeatureFollowsItsSignalAlone() {
+        let all = PeerCapabilities(DaemonCompatibility.peerFeatures.compactMap {
+            if case .capability(let name) = $0.signal { return name }
+            return nil
+        })
+        let instance = Data([1, 2, 3])
+        XCTAssertTrue(DaemonCompatibility.unavailable(capabilities: all, hostInstanceID: instance).isEmpty)
+        for feature in DaemonCompatibility.peerFeatures {
+            switch feature.signal {
+            case .capability(let name):
+                XCTAssertTrue(DaemonCompatibility.isAvailable(feature, capabilities: PeerCapabilities([name])), feature.id)
+                XCTAssertFalse(DaemonCompatibility.isAvailable(feature, hostInstanceID: instance), feature.id)
+            case .hostInstanceID:
+                XCTAssertTrue(DaemonCompatibility.isAvailable(feature, hostInstanceID: instance))
+                XCTAssertFalse(DaemonCompatibility.isAvailable(feature, capabilities: all))
+            case .imageStartedAt, .replaceBlocker:
+                XCTFail("\(feature.id) is a local feature")
+            }
+        }
+    }
+
+    func test_inPlaceUpdateStillFollowsTheImageStartTime() {
+        let old = TermMeshDaemon.DaemonStatusSnapshot(
+            version: "0.302.0", owner: .unreported, liveProjectSurfaces: 2, pid: 42
+        )
+        var current = old
+        current.imageStartedAtMs = 1
+        current.reportsReplaceBlocker = true
+        XCTAssertFalse(TermMeshDaemon.supportsInPlaceReplacement(old))
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(current))
+        XCTAssertEqual(
+            DaemonCompatibility.unavailable(status: old).map(\.id),
+            ["in-place update", "update refusal cause"]
+        )
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: current).isEmpty)
+        // A dev build's version is missing or does not parse; the signal decides.
+        var dev = TermMeshDaemon.DaemonStatusSnapshot(
+            version: nil, owner: .unreported, liveProjectSurfaces: nil, pid: 42, imageStartedAtMs: 1
+        )
+        dev.reportsReplaceBlocker = true
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(dev))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: dev).isEmpty)
+    }
+
+    /// A refusal is waited out exactly when the daemon reports the field,
+    /// `null` included: the retry loop and the list read the same signal.
+    func test_refusalsAreWaitedOutOnlyWhereTheDaemonReportsTheirCause() {
+        let withField = TermMeshDaemon.daemonStatusSnapshot(
+            from: ["version": "0.316.0", "pid": 7, "replace_blocker": NSNull()]
+        )
+        let withoutField = TermMeshDaemon.daemonStatusSnapshot(from: ["version": "0.316.0", "pid": 7])
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withField))
+        XCTAssertFalse(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withoutField))
+        XCTAssertFalse(DaemonCompatibility.unavailable(status: withField).map(\.id).contains("update refusal cause"))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: withoutField).map(\.id).contains("update refusal cause"))
+    }
+
+    /// A daemon that did not answer says nothing about what it lacks.
+    func test_noAnswerListsNothing() {
+        let none = TermMeshDaemon.daemonStatusSnapshot(from: nil)
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: none).isEmpty)
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: nil).isEmpty)
+    }
+
+    func test_theListIsOrderedByRelease() {
+        let released = DaemonCompatibility.peerFeatures.compactMap(\.since)
+        let parsed = released.map { $0.split(separator: ".").map { Int($0)! } }
+        XCTAssertEqual(parsed, parsed.sorted { $0.lexicographicallyPrecedes($1) })
+        XCTAssertEqual(Set(DaemonCompatibility.peerFeatures.map(\.id)).count, DaemonCompatibility.peerFeatures.count)
+        XCTAssertEqual(DaemonCompatibility.describe([DaemonCompatibility.inPlaceUpdate]), [
+            "in-place update (needs a daemon newer than any release yet): an update waits until the daemon's shells end, or a restart ends them",
+        ])
     }
 }

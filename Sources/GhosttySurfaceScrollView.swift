@@ -173,7 +173,13 @@ private final class PeerPaneDisconnectBanner: NSVisualEffectView {
         closeButton.bezelStyle = .rounded
         closeButton.controlSize = .small
 
-        let stack = NSStackView(views: [label, NSView(), reconnectButton, closeButton])
+        // No Reconnect where nothing can reconnect (an exited shell, a retry
+        // already running): a button that does nothing misleads.
+        let stack = NSStackView(
+            views: onReconnect == nil
+                ? [label, NSView(), closeButton]
+                : [label, NSView(), reconnectButton, closeButton]
+        )
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
@@ -961,6 +967,9 @@ final class GhosttySurfaceScrollView: NSView {
 
     private var peerDisconnectBannerView: NSView?
 
+    /// The banner's text and buttons while it shows; for socket tests.
+    private(set) var peerDisconnectBannerState: (text: String, buttons: [String])?
+
     /// Show (or replace) the remote-pane disconnect banner. Portal-layer
     /// hosted so it renders above the Metal surface; see the layering
     /// contract in the banner class comment.
@@ -977,12 +986,17 @@ final class GhosttySurfaceScrollView: NSView {
         )
         addSubview(banner, positioned: .above, relativeTo: nil)
         peerDisconnectBannerView = banner
+        peerDisconnectBannerState = (
+            reason,
+            (onReconnect == nil ? [] : ["Reconnect"]) + ["Close Pane"]
+        )
         needsLayout = true
     }
 
     func hidePeerDisconnectBanner() {
         peerDisconnectBannerView?.removeFromSuperview()
         peerDisconnectBannerView = nil
+        peerDisconnectBannerState = nil
     }
 
     // MARK: - Relay pane offer for an ssh login (local panes)

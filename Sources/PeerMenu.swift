@@ -2415,6 +2415,19 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     }
     #endif
 
+    /// The terminal pane that shows `session`, and its workspace.
+    private static func debugTerminalPane(for session: PeerPaneSession) -> (Workspace, TerminalPanel)? {
+        for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
+            for workspace in context.tabManager.tabs {
+                for case let panel as TerminalPanel in workspace.panels.values
+                where panel.peerPaneSession === session {
+                    return (workspace, panel)
+                }
+            }
+        }
+        return nil
+    }
+
     /// Snapshot of remote-pane state for e2e assertions.
     func debugPaneStatus(includeInputLatency: Bool = false) -> [String: Any] {
         [
@@ -2432,6 +2445,26 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "pane_health": session.paneHealth.rawValue,
                     "healthy": session.paneHealth == .live,
                 ]
+                // How the host said the shell ended, and what the pane shows
+                // for it (terminal relay panes; see `Workspace.remotePaneExits`).
+                let pane = Self.debugTerminalPane(for: session)
+                // The disconnect or exit banner the pane shows: its text and
+                // buttons, or null when none shows.
+                if let banner = pane?.1.hostedView.peerDisconnectBannerState {
+                    row["banner"] = ["text": banner.text, "buttons": banner.buttons]
+                } else {
+                    row["banner"] = NSNull()
+                }
+                if let pane, let exit = pane.0.remotePaneExits[pane.1.id] {
+                    row["ended_notice"] = exit.notice
+                    row["surface_exit"] = [
+                        "exit_code": Int(exit.exitCode),
+                        "signal": Int(exit.signal),
+                        "reason": exit.reason,
+                    ]
+                } else {
+                    row["ended_notice"] = NSNull()
+                }
                 // Byte counters, so a blank pane can be adjudicated live
                 // instead of by scraping logs after the fact: received==0
                 // means nothing ever arrived from the host.

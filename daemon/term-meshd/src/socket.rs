@@ -2531,13 +2531,14 @@ async fn collect_gc_refs(ctx: &Context) -> gc::GcRefs {
         &ctx.team_state.read().unwrap(),
     ));
 
+    let peer_host = crate::peer::layout::PeerHost::active_host();
     gc::GcRefs {
         active_session_worktrees,
         active_task_worktrees: ctx.agent_manager.active_task_worktree_paths(),
         repo_paths: ctx.agent_manager.known_repo_paths(),
         active_team_uuids,
-        peer_surfaces: crate::peer::layout::PeerHost::active_host()
-            .map(|host| host.surface_activity()),
+        peer_surfaces: peer_host.as_ref().map(|host| host.surface_activity()),
+        peer_host: peer_host.as_ref().map(std::sync::Arc::downgrade),
     }
 }
 
@@ -3241,6 +3242,9 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 // Set when this image took over from a previous one in place.
                 "adopted_surfaces": crate::live_upgrade::adopted_surfaces(),
                 "image_started_at_ms": crate::IMAGE_STARTED_AT_MS.get(),
+                // Why `daemon.replace` would refuse right now, or null. The
+                // app polls this to retry a refused update once it clears.
+                "replace_blocker": replace_blocker(ctx),
                 "uptime_secs": uptime_secs,
                 "subsystems": {
                     "socket": { "status": "running" },

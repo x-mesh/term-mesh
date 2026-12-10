@@ -3549,6 +3549,11 @@ impl PeerHost {
 
     /// Restored identities contain no layout. Keep legacy behavior at boot;
     /// only a negotiated durable close may intentionally leave one empty.
+    ///
+    /// The seed is the shell the user goes on to work in, so it lives for the
+    /// session. As a temporary shell it was reclaimed once a split gave it a
+    /// sibling and every viewer stayed away past the abandoned-surface grace:
+    /// the user lost the first shell and kept the one split from it.
     pub fn seed_empty_workspaces(self: &Arc<Self>) {
         let empty_ids: Vec<Vec<u8>> = self
             .workspaces
@@ -3559,7 +3564,7 @@ impl PeerHost {
             .map(|entry| entry.id.clone())
             .collect();
         for id in empty_ids {
-            if let Some(surface_id) = self.spawn_ephemeral(&[], &id, false) {
+            if let Some(surface_id) = self.spawn_ephemeral(&[], &id, true) {
                 self.with_store(&id, |store| store.seed_first_pane(surface_id));
             }
         }
@@ -5178,33 +5183,22 @@ mod tests {
             .collect()
     }
 
-    /// A named workspace boots with one temporary shell as its only pane.
-    /// Reaping it once its viewer left used to leave the tree naming a surface
-    /// with no process and no respawn spec, so every later attach to that
-    /// workspace was refused with "surface not found".
+    /// A workspace a legacy client created has one temporary shell as its
+    /// only pane. Reaping it once its viewer left used to leave the tree
+    /// naming a surface with no process and no respawn spec, so every later
+    /// attach to that workspace was refused with "surface not found".
     #[tokio::test]
     async fn abandoned_last_pane_of_a_workspace_is_not_reaped() {
         let manager = Arc::new(PtyManager::new());
         let host = Arc::new(PeerHost::with_workspaces(
             Arc::clone(&manager),
-            vec![persisted("term-meshd", true), persisted("dev", false)],
+            vec![persisted("term-meshd", true)],
         ));
         host.seed_empty_workspaces();
-        let seeded = temporary_surface_ids(&host);
-        assert_eq!(
-            seeded.len(),
-            2,
-            "both empty workspaces get a temporary shell"
-        );
-        let dev_shell = host
-            .workspaces
-            .lock()
-            .unwrap()
-            .get(&sid("dev"))
-            .unwrap()
-            .store
-            .surface_ids();
+        let dev = host.create_workspace("dev".into());
+        let dev_shell = workspace_surface_ids(&host, &dev);
         assert_eq!(dev_shell.len(), 1);
+        assert_eq!(temporary_surface_ids(&host), dev_shell);
         assert!(host.surface_is_last_pane(&dev_shell[0]));
 
         crate::peer::connection::reap_if_abandoned_after(
@@ -5262,11 +5256,140 @@ mod tests {
         assert!(host.pty.get_or_respawn(&ephemeral[0]).is_none());
     }
 
-    fn dev_surface_ids(host: &PeerHost) -> Vec<SurfaceId> {
+    /// `tm-agent gc sweep --category peer_surfaces --apply` against a real
+    /// host: of four idle shells, it ends only the one nothing holds. The one
+    /// a viewer watches, the one running a command and the one a Project
+    /// manifest names keep running.
+    // Multi-threaded: the waits below block their thread, and the shells'
+    // readers must keep running meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gc_sweep_ends_only_the_idle_shell_nothing_holds() {
+        let manager = Arc::new(PtyManager::new());
+        let base = PtySurface::spawn(sid("base"), "cat".into(), "/bin/cat", &[], 80, 24, None)
+            .expect("spawn /bin/cat");
+        manager.insert_surface(base);
+        let host = Arc::new(PeerHost::new(manager));
+        for _ in 0..4 {
+            host.apply_control(WorkspaceControl {
+                kind: Some(workspace_control::Kind::SplitPane(
+                    peer_proto::v1::SplitPaneRequest {
+                        pane_id: sid("base"),
+                        orientation: "horizontal".into(),
+                    },
+                )),
+            });
+        }
+        let shells = temporary_surface_ids(&host);
+        assert_eq!(shells.len(), 4, "four splits landed");
+        let surface = |id: &SurfaceId| {
+            host.pty
+                .list()
+                .into_iter()
+                .find(|surface| &surface.surface_id == id)
+                .expect("surface")
+        };
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_for("every shell at its prompt", &|| {
+            shells
+                .iter()
+                .all(|id| surface(id).foreground_workload_active() == Some(false))
+        });
+        let (idle, watched, busy, published) = (&shells[0], &shells[1], &shells[2], &shells[3]);
+
+        host.pty.note_attached(watched);
+        surface(busy)
+            .write_all(b"sleep 30\n")
+            .expect("type into the busy shell");
+        wait_for("the busy shell's command", &|| {
+            surface(busy).foreground_workload_active() == Some(true)
+        });
+        host.project_presentations.lock().unwrap().insert(
+            "project".into(),
+            super::super::persist::PersistedProjectPresentation {
+                owner_peer_id: "owner".into(),
+                project_id: "project".into(),
+                team_name: "team".into(),
+                team_uuid: "uuid".into(),
+                working_directory: "/tmp".into(),
+                project_root: "/tmp".into(),
+                created_at_unix_secs: 0,
+                leader_surface_id: hex::encode(published),
+                leader_cli: String::new(),
+                leader_model: String::new(),
+                delegation_configured: String::new(),
+                delegation_effective: String::new(),
+                delegation_pending: String::new(),
+                members: Vec::new(),
+                revision: 1,
+            },
+        );
+
+        let refs = || crate::gc::GcRefs {
+            peer_surfaces: Some(host.surface_activity()),
+            peer_host: Some(Arc::downgrade(&host)),
+            ..Default::default()
+        };
+        // Zero idle days: what the test checks is everything but the clock.
+        let opts = crate::gc::GcOptions {
+            categories: Some(vec![crate::gc::CATEGORY_PEER_SURFACES.into()]),
+            peer_idle_days: Some(0),
+            ..Default::default()
+        };
+        let idle_shell = surface(idle);
+        let idle_pid = idle_shell.pid();
+        assert!(idle_pid > 0);
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::gc::GcPaths::from_home(home.path());
+        let plan = crate::gc::build_plan(&paths, &opts, &refs());
+        let summary = crate::gc::execute_sweep(&paths, &plan, true, false, &refs()).unwrap();
+
+        let outcome = |id: &SurfaceId| {
+            summary
+                .outcomes
+                .iter()
+                .find(|outcome| outcome.path == format!("peer-surface:{}", hex::encode(id)))
+                .unwrap_or_else(|| panic!("no outcome for {id:?}: {:?}", summary.outcomes))
+                .clone()
+        };
+        assert_eq!(outcome(idle).action, "ended", "{:?}", summary.outcomes);
+        assert_eq!(summary.removed, 1, "{:?}", summary.outcomes);
+        for (id, reason) in [
+            (watched, "attached"),
+            (busy, "foreground_busy"),
+            (published, "project_manifest"),
+        ] {
+            let kept = outcome(id);
+            assert_eq!(kept.action, "skipped", "{reason}");
+            assert!(kept.reason.contains(reason), "{reason}: {}", kept.reason);
+        }
+
+        wait_for("the idle shell's pane leaving the tree", &|| {
+            !default_surface_ids(&host).contains(idle)
+        });
+        // Leaving the tree is the watcher's bookkeeping; the sweep's job is
+        // the shell itself.
+        wait_for("the idle shell's process to end", &|| {
+            !idle_shell.is_live() && unsafe { libc::kill(idle_pid, 0) } != 0
+        });
+        for id in [watched, busy, published] {
+            assert!(surface(id).is_live(), "a held shell keeps running");
+        }
+        for id in [watched, busy, published] {
+            host.pty.remove(id);
+        }
+    }
+
+    fn workspace_surface_ids(host: &PeerHost, workspace_id: &[u8]) -> Vec<SurfaceId> {
         host.workspaces
             .lock()
             .unwrap()
-            .get(&sid("dev"))
+            .get(workspace_id)
             .unwrap()
             .store
             .surface_ids()
@@ -5282,9 +5405,11 @@ mod tests {
         let manager = Arc::new(PtyManager::new());
         let host = Arc::new(PeerHost::with_workspaces(
             Arc::clone(&manager),
-            vec![persisted("term-meshd", true), persisted("dev", false)],
+            vec![persisted("term-meshd", true)],
         ));
         host.seed_empty_workspaces();
+        let dev = host.create_workspace("dev".into());
+        let dev_surface_ids = |host: &PeerHost| workspace_surface_ids(host, &dev);
         let first = dev_surface_ids(&host);
         assert_eq!(first.len(), 1);
         host.apply_control(WorkspaceControl {
@@ -5328,6 +5453,61 @@ mod tests {
         }
         let survivor = dev_surface_ids(&host);
         assert!(host.pty.get_or_respawn(&survivor[0]).is_some());
+    }
+
+    /// The shell boot seeds into an empty workspace is the one the user works
+    /// in. Once a split gives it a sibling it is no longer the last pane, and
+    /// as a temporary shell it was reclaimed when every viewer stayed away
+    /// past the grace; it now lives for the session like the split beside it.
+    #[tokio::test]
+    async fn a_boot_seed_with_a_sibling_outlives_its_viewer() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::with_workspaces(
+            Arc::clone(&manager),
+            vec![persisted("term-meshd", true), persisted("dev", false)],
+        ));
+        host.seed_empty_workspaces();
+        assert!(
+            temporary_surface_ids(&host).is_empty(),
+            "boot seeds no temporary shell"
+        );
+        let seed = workspace_surface_ids(&host, &sid("dev"));
+        assert_eq!(seed.len(), 1);
+        assert_eq!(manager.lifetime(&seed[0]), Some(SurfaceLifetime::Session));
+
+        host.apply_control_with_lifetime(
+            WorkspaceControl {
+                kind: Some(workspace_control::Kind::SplitPane(
+                    peer_proto::v1::SplitPaneRequest {
+                        pane_id: seed[0].clone(),
+                        orientation: "horizontal".into(),
+                    },
+                )),
+            },
+            true,
+        );
+        assert_eq!(
+            workspace_surface_ids(&host, &sid("dev")).len(),
+            2,
+            "split landed"
+        );
+        assert!(!host.surface_is_last_pane(&seed[0]));
+
+        crate::peer::connection::reap_if_abandoned_after(
+            &host,
+            &seed[0],
+            Duration::from_millis(20),
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert!(workspace_surface_ids(&host, &sid("dev")).contains(&seed[0]));
+        let shell = host
+            .pty
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == seed[0])
+            .expect("the seed keeps its surface");
+        assert!(shell.is_live(), "the seed's shell keeps running");
     }
 
     #[test]
