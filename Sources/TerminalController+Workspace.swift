@@ -254,17 +254,24 @@ extension TerminalController {
         guard var payload else {
             return .err(code: "not_found", message: "Workspace not found", data: nil)
         }
-        var gitBranch = cachedGit ?? "none"
-        if let live = Self.sidebarGitBranch(in: gitDirectory) {
-            // The workspace may have moved to another directory while git ran;
-            // the live answer then describes a directory it has left.
-            let stillThere = v2MainSync { workspace?.currentDirectory == gitDirectory }
-            if stillThere {
-                gitBranch = "\(live.branch)\(live.isDirty ? " dirty" : " clean")"
-            }
-        }
-        payload["git_branch"] = gitBranch
+        let live = Self.sidebarGitBranch(in: gitDirectory)
+        let stillThere = live != nil && v2MainSync { workspace?.currentDirectory == gitDirectory }
+        payload["git_branch"] = Self.sidebarGitLabel(cached: cachedGit, live: live, directoryUnchanged: stillThere)
         return .ok(payload)
+    }
+
+    /// The `git_branch` value: git's answer when the workspace is still in the
+    /// directory git ran in, else the branch the workspace last recorded. A
+    /// workspace that moved while git ran has left the directory git describes.
+    nonisolated static func sidebarGitLabel(
+        cached: String?,
+        live: (branch: String, isDirty: Bool)?,
+        directoryUnchanged: Bool
+    ) -> String {
+        if let live, directoryUnchanged {
+            return "\(live.branch)\(live.isDirty ? " dirty" : " clean")"
+        }
+        return cached ?? "none"
     }
 
     private static func v2ProgramStatusPayload(_ status: SurfaceProgramStatus) -> [String: Any] {
@@ -288,17 +295,31 @@ extension TerminalController {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !branch.isEmpty else { return nil }
 
-        guard let statusRun = runGit(["status", "--porcelain", "--short"], in: trimmed) else {
+        // One changed path is enough to call the tree dirty, so stop reading
+        // there instead of holding every line of a large status in memory.
+        guard let statusRun = runGit(["status", "--porcelain", "--short"], in: trimmed, stopAtFirstContent: true) else {
             return (branch, false)
         }
-        let status = String(data: statusRun.output, encoding: .utf8) ?? ""
-        return (branch, !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return (branch, statusRun.output.contains(where: { !isASCIIWhitespace($0) }))
     }
 
-    /// Reads git's output to the end before waiting for it to exit. Waiting
-    /// first stops both sides for good once the output fills the pipe (64 KB):
-    /// git blocks on the write and nothing reads.
-    private nonisolated static func runGit(_ arguments: [String], in directory: String) -> (status: Int32, output: Data)? {
+    private nonisolated static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    /// Reads git's output before waiting for it to exit. Waiting first stops
+    /// both sides for good once the output fills the pipe (64 KB): git blocks
+    /// on the write and nothing reads.
+    ///
+    /// With `stopAtFirstContent`, reading stops at the first chunk that holds
+    /// a non-whitespace byte: git is terminated, the rest of its output is
+    /// dropped, and `output` holds only what was read. The exit status is then
+    /// the termination's, not git's.
+    private nonisolated static func runGit(
+        _ arguments: [String],
+        in directory: String,
+        stopAtFirstContent: Bool = false
+    ) -> (status: Int32, output: Data)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = arguments
@@ -311,7 +332,24 @@ extension TerminalController {
         } catch {
             return nil
         }
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        let handle = pipe.fileHandleForReading
+        var output = Data()
+        var stopped = false
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }  // end of file
+            output.append(chunk)
+            if stopAtFirstContent, chunk.contains(where: { !isASCIIWhitespace($0) }) {
+                stopped = true
+                break
+            }
+        }
+        if stopped {
+            process.terminate()
+            // Closing the read end makes any write git still attempts fail
+            // with SIGPIPE, so it cannot block on a pipe nobody drains.
+            try? handle.close()
+        }
         process.waitUntilExit()
         return (process.terminationStatus, output)
     }

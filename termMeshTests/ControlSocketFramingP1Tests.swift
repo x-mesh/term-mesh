@@ -222,6 +222,28 @@ final class SidebarGitBranchTests: XCTestCase {
         XCTAssertEqual(result??.isDirty, true)
     }
 
+    func testTheLabelUsesGitOnlyWhileTheWorkspaceStaysInItsDirectory() {
+        let live = (branch: "feature", isDirty: true)
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: live, directoryUnchanged: true),
+            "feature dirty"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: live, directoryUnchanged: false),
+            "main clean",
+            "a workspace that moved while git ran keeps its recorded branch"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: nil, live: live, directoryUnchanged: false),
+            "none"
+        )
+        XCTAssertEqual(
+            TerminalController.sidebarGitLabel(cached: "main clean", live: nil, directoryUnchanged: false),
+            "main clean",
+            "no git answer falls back to the recorded branch"
+        )
+    }
+
     func testACleanTreeAndANonRepository() throws {
         let dir = try makeRepo(untrackedFiles: 0)
         defer { try? FileManager.default.removeItem(at: dir) }
