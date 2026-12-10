@@ -62,6 +62,30 @@ worktree 없는 새 작업과 독립적인 대화는 세션 시작 경로로 되
 턴 뒤에 작업이 대기하더라도 각 작업의 경로는 해당 턴과 함께 전달된다.
 도구 호출이 별도로 지정한 `workdir`는 이 경로 전달로 덮어쓰지 않는다.
 
+### Mesh 수신자에게 메시지 보내기
+
+먼저 팀의 수신자를 조회합니다. `--app`은 앱에 등록된 로컬·원격 수신자를,
+기본 조회는 로컬 daemon 수신자를 표시합니다.
+
+```bash
+tm-agent --team my-team recipients --app
+tm-agent --team my-team recipients
+tm-agent --team my-team send 'mac-sub2/reviewer' '검토 결과를 알려 주세요.'
+tm-agent --team my-team send '<agent_id>' '검토 결과를 알려 주세요.'
+```
+
+호스트 표기는 조회한 `host_key` 또는 표시 이름을 사용합니다. `local`은
+`host_key`가 비어 있는 대상을 뜻합니다. 조회한 UUID와 `NAME@TEAM`은
+ID로 찾습니다. 다른 형식의 ID는 `send --mesh <agent-id>`로 지정합니다.
+이름으로 여러 호스트를 검색하려면 `send --mesh-name <name>`을 사용합니다.
+후보가 여럿이면 명령은 후보를 출력하고 종료합니다. 현재 팀의 에이전트
+이름으로 보내려면 `tm-agent send <agent>`를 사용합니다.
+
+Mesh 응답의 `state`는 `submitted`, `delivered`, `failed` 중 하나입니다.
+`submitted`는 전송 경로의 접수를 나타냅니다. 실패 응답에는 `reason`이
+포함되며 명령은 종료 코드 1을 반환합니다. 호스트가 mesh 전송을 지원하지
+않거나 수신자가 받을 수 없는 경우에도 같은 실패 형식을 사용합니다.
+
 ### 도구 실패와 세션 건강 상태
 
 Native worker의 `tm-agent read`에는 실패한 도구의 짧은 오류 요약이 표시된다.

@@ -502,7 +502,7 @@ stage_remote_gui_fixture() {
        TERMMESH_ALLOW_SOCKET_OVERRIDE=1 TERMMESH_UI_TEST_MODE=1 TERMMESH_SOCKET_MODE=allowAll \
        TERMMESH_E2E_STATE_DIR='$REMOTE_FIXTURE_ROOT/gui-state' \
        TERMMESH_E2E_PEER_RELAY_READ_DELAY_MS='${TERMMESH_E2E_PEER_RELAY_READ_DELAY_MS:-0}' \
-       nohup '$REMOTE_FIXTURE_ROOT/gui.app/Contents/MacOS/term-mesh DEV' \
+       nohup '$REMOTE_FIXTURE_ROOT/gui.app/Contents/MacOS/term-mesh DEV' -AppleLanguages '(en)' \
        >'$REMOTE_FIXTURE_ROOT/gui.log' 2>&1 </dev/null & echo \$! >'$REMOTE_FIXTURE_ROOT/gui.pid'"
   for _ in {1..120}; do
     if ssh "$REMOTE_FIXTURE_SSH_TARGET" \
@@ -636,6 +636,9 @@ launch_and_wait() {
   E2E_DAEMON_PID=$!
 
   # Launch directly with UI test mode enabled so startup follows deterministic test codepaths.
+  # Pin the app to English: it otherwise follows the test Mac's system
+  # language, and tests match English UI text in the terminal. The argument
+  # domain lasts for this process only, so no saved setting changes.
   PROJECT_DIR="$PWD" \
   DAEMON_BINARY_PATH="$PWD/daemon/target/release/term-meshd" \
   TERMMESH_DAEMON_UNIX_PATH="$DAEMON_SOCK_PATH" \
@@ -644,7 +647,7 @@ launch_and_wait() {
   TERMMESH_ALLOW_SOCKET_OVERRIDE=1 \
   TERMMESH_UI_TEST_MODE=1 \
   TERMMESH_E2E_DISABLE_AUTO_REPAIR_PLACEHOLDERS="${TERMMESH_E2E_DISABLE_AUTO_REPAIR_PLACEHOLDERS:-0}" \
-  "$APP/Contents/MacOS/term-mesh DEV" >/dev/null 2>&1 &
+  "$APP/Contents/MacOS/term-mesh DEV" -AppleLanguages '(en)' >/dev/null 2>&1 &
   E2E_APP_PID=$!
   printf '%s\n' "$E2E_APP_PID" > "$E2E_APP_PID_FILE"
 

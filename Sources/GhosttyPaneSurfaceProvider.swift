@@ -565,7 +565,8 @@ final class PtyTapHub: @unchecked Sendable {
     private var hostAggregateDroppedBytes: UInt64 = 0
 
     let surfaceID: UUID
-    let surfacePtr: ghostty_surface_t
+    /// Nil only for a hub made with `init(surfaceID:)`. No hub path reads it.
+    let surfacePtr: ghostty_surface_t?
     // Strong reference prevents TerminalSurface.deinit during active relay.
     // Nulled by shutdown() when the panel closes to release the surface.
     private var surfaceRef: TerminalSurface?
@@ -579,6 +580,15 @@ final class PtyTapHub: @unchecked Sendable {
         self.surfaceID = surfaceID
         self.surfacePtr = surfacePtr
         self.surfaceRef = surfaceRef
+    }
+
+    /// A hub with no Ghostty surface. The output drain, the streams, and the
+    /// exit report do not use the surface, so tests can drive them directly
+    /// through `enqueueRawOutput`, `makeStream`, and `shutdown`.
+    init(surfaceID: UUID) {
+        self.surfaceID = surfaceID
+        self.surfacePtr = nil
+        self.surfaceRef = nil
     }
 
     /// Call when the backing panel closes (not on normal peer detach).
@@ -2195,6 +2205,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
     }
 
+    /// A `team.send` that asks for mesh delivery. Only these leave the
+    /// synchronous bridge: every other peer team call keeps its path.
+    nonisolated static func isMeshSend(method: String, params: [String: Any]) -> Bool {
+        method == "team.send" && params["delivery_mode"] != nil
+    }
+
     /// Run an allow-listed `team.*` method for a peer. Routed through the
     /// app's own team dispatcher — the same one the local control socket
     /// uses — so a peer can never reach a method the local caller cannot,
@@ -2218,6 +2234,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
         let response = if method == "team.delegation.configure" {
             await TerminalController.shared.peerHumanDelegationConfigure(params: params)
+        } else if Self.isMeshSend(method: method, params: params) {
+            // A mesh send awaits the recipient's own transport (native
+            // session or Claude inbox), which the synchronous MainActor
+            // bridge cannot do. The async dispatcher runs the same
+            // `asyncTeamSend` the local socket uses: it delivers or fails,
+            // and never falls back to typing into the pane.
+            await TerminalController.shared.peerTeamCommandAsync(method: method, params: params)
         } else {
             await MainActor.run {
                 TerminalController.shared.peerTeamCommand(method: method, params: params)

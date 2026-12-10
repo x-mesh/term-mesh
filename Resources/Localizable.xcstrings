@@ -8083,12 +8083,12 @@
         }
       }
     },
-    "%@ is a registered host. In a relay pane, its shell keeps running there.": {
+    "%@ is a registered host. A relay pane opens a new shell there, and it keeps running after you disconnect.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@은(는) 등록된 호스트입니다. relay pane으로 열면 셸이 호스트에서 계속 실행됩니다."
+            "value": "%@: relay pane은 새 셸을 열고, 끊겨도 셸이 남습니다."
           }
         }
       }
@@ -8279,6 +8279,186 @@
           "stringUnit": {
             "state": "translated",
             "value": "메시지를 받을 수 없음"
+          }
+        }
+      }
+    },
+    "The host refused the SSH login.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트가 SSH 로그인을 거부했습니다."
+          }
+        }
+      }
+    },
+    "The host's SSH identity changed. Another machine may answer at this address.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트의 SSH 식별 정보가 바뀌었습니다. 이 주소에서 다른 컴퓨터가 응답하고 있을 수 있습니다."
+          }
+        }
+      }
+    },
+    "Could not reach the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트에 연결하지 못했습니다."
+          }
+        }
+      }
+    },
+    "The host's background service is not the run this pane was saved from: it restarted, or another machine answers at this address. This shell is gone.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트의 백그라운드 서비스가 이 pane을 저장할 때와 다른 실행입니다. 서비스가 다시 시작됐거나 이 주소에서 다른 컴퓨터가 응답하고 있습니다. 이 셸은 더 이상 없습니다."
+          }
+        }
+      }
+    },
+    "This shell is no longer running on the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 셸은 호스트에서 더 이상 실행되고 있지 않습니다."
+          }
+        }
+      }
+    },
+    "Agent panes are not restored here.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트 pane은 여기서 복원하지 않습니다."
+          }
+        }
+      }
+    },
+    "Could not attach to the shell on the host.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트의 셸에 연결하지 못했습니다."
+          }
+        }
+      }
+    },
+    "This host is no longer in the host list.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 호스트는 호스트 목록에 더 이상 없습니다."
+          }
+        }
+      }
+    },
+    "r: retry / Return: close": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "r: 다시 시도 / Return: 닫기"
+          }
+        }
+      }
+    },
+    "Updating Background Service": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 서비스 업데이트 중"
+          }
+        }
+      }
+    },
+    "Update Waiting": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트 대기 중"
+          }
+        }
+      }
+    },
+    "Update Not Applied": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트 적용 안 됨"
+          }
+        }
+      }
+    },
+    "Restart Now": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 다시 시작"
+          }
+        }
+      }
+    },
+    "Updating to %@ while keeping its shells running.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하고 있습니다."
+          }
+        }
+      }
+    },
+    "Updates to %@ without ending its shells once this clears: %@. Restart now to update at once.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음 문제가 해결되면 셸을 끝내지 않고 %@(으)로 업데이트합니다: %@. 바로 업데이트하려면 지금 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "Could not update to %@ while keeping its shells: %@. Restart to update.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하지 못했습니다: %@. 업데이트하려면 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "Could not update to %@ while keeping its shells. Restart to update.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하지 못했습니다. 업데이트하려면 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "This background service is too old to update while %lld shells run. It updates the next time it starts with none running, or restart now.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 백그라운드 서비스는 버전이 오래되어 셸 %lld개가 실행 중일 때는 업데이트할 수 없습니다. 실행 중인 셸 없이 다음에 시작할 때 업데이트되며, 지금 다시 시작할 수도 있습니다."
           }
         }
       }
