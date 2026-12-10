@@ -15,7 +15,8 @@ keeps it waiting, which is all the offer needs.
 
 SKIP without the staged remote fixture. Run it with:
 
-  TERMMESH_E2E_REQUIRE_REMOTE_PROJECT=1 TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 \\
+  TERMMESH_E2E_REATTACH_PHASE=full TERMMESH_E2E_REQUIRE_REMOTE_PROJECT=1 \\
+  TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 \\
   TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET=<host> TERMMESH_E2E_CANDIDATE_SHA=<HEAD> \\
   ./scripts/run-tests-v2.sh tests_v2/test_ssh_relay_suggestion_opens_relay_pane.py
 """
