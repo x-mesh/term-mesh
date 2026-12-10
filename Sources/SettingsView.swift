@@ -2749,6 +2749,24 @@ struct SettingsView: View {
                             }
                         }
 
+                        // What this daemon leaves off because it predates
+                        // it, and why; the same lines go to the log on adopt.
+                        if let status = daemonStatusInfo, status.connected,
+                           !status.unavailableFeatures.isEmpty {
+                            SettingsCardDivider()
+
+                            SettingsCardRow(
+                                "Off With This Background Service",
+                                verbatimSubtitle: DaemonCompatibility
+                                    .describe(status.unavailableFeatures)
+                                    .joined(separator: "\n")
+                            ) {
+                                Text(verbatim: "\(status.unavailableFeatures.count)")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
                         if let status = daemonStatusInfo, status.connected {
                             SettingsCardDivider()
 

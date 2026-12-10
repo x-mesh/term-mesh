@@ -1,3 +1,4 @@
+import PeerProto
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -940,5 +941,110 @@ final class DaemonLogRotationTests: XCTestCase {
         let other = Darwin.open(log, O_WRONLY | O_APPEND)
         defer { Darwin.close(other) }
         XCTAssertEqual(flock(other, LOCK_EX | LOCK_NB), 0)
+    }
+}
+
+/// The compatibility list explains what an old daemon leaves off. It must
+/// never turn off what the raw signal still allows: an old daemon that works
+/// today keeps working.
+final class DaemonCompatibilityTests: XCTestCase {
+    /// `SUPPORTED` in `daemon/peer-proto/src/lib.rs` at v0.302.0, the
+    /// release jw11's resident daemon runs. It sends no `host_instance_id`.
+    private let daemon0302 = PeerCapabilities([
+        "ptydata.coalesce.v1", "replay.ring.v1",
+        "workspace.control.v1", "workspace.lifecycle.v1", "workspace.list.subscribe.v1",
+        "workspace.durable.v1",
+        "surface.ensure.v1", "surface.terminate.v1", "surface.ensure-env.v1",
+        "surface.agent.v1", "surface.exit.v1", "surface.foreground.v1",
+        "host.stats.v1", "grid.snapshot.v1", "host.cli-bin-dirs.v1",
+        "team.roster.v1", "team.call.v1", "team.leader.v1",
+        "project.presentation.v1", "project.presentation.repair.v1",
+        "team.route-file.v1", "surface.transcript.v1",
+    ])
+
+    func test_aDaemonAt0302LeavesOffWhatItsReleasePredates() {
+        let off = DaemonCompatibility.unavailable(capabilities: daemon0302, hostInstanceID: Data())
+        XCTAssertEqual(off.map(\.id), [
+            "shell background jobs",
+            "agent background jobs",
+            "host restart detection",
+            "terminal env for your shells",
+        ])
+    }
+
+    /// Each feature follows its own signal and nothing else: present, it is
+    /// on whatever the version; absent, it is off.
+    func test_eachFeatureFollowsItsSignalAlone() {
+        let all = PeerCapabilities(DaemonCompatibility.peerFeatures.compactMap {
+            if case .capability(let name) = $0.signal { return name }
+            return nil
+        })
+        let instance = Data([1, 2, 3])
+        XCTAssertTrue(DaemonCompatibility.unavailable(capabilities: all, hostInstanceID: instance).isEmpty)
+        for feature in DaemonCompatibility.peerFeatures {
+            switch feature.signal {
+            case .capability(let name):
+                XCTAssertTrue(DaemonCompatibility.isAvailable(feature, capabilities: PeerCapabilities([name])), feature.id)
+                XCTAssertFalse(DaemonCompatibility.isAvailable(feature, hostInstanceID: instance), feature.id)
+            case .hostInstanceID:
+                XCTAssertTrue(DaemonCompatibility.isAvailable(feature, hostInstanceID: instance))
+                XCTAssertFalse(DaemonCompatibility.isAvailable(feature, capabilities: all))
+            case .imageStartedAt, .replaceBlocker:
+                XCTFail("\(feature.id) is a local feature")
+            }
+        }
+    }
+
+    func test_inPlaceUpdateStillFollowsTheImageStartTime() {
+        let old = TermMeshDaemon.DaemonStatusSnapshot(
+            version: "0.302.0", owner: .unreported, liveProjectSurfaces: 2, pid: 42
+        )
+        var current = old
+        current.imageStartedAtMs = 1
+        current.reportsReplaceBlocker = true
+        XCTAssertFalse(TermMeshDaemon.supportsInPlaceReplacement(old))
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(current))
+        XCTAssertEqual(
+            DaemonCompatibility.unavailable(status: old).map(\.id),
+            ["in-place update", "update refusal cause"]
+        )
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: current).isEmpty)
+        // A dev build's version is missing or does not parse; the signal decides.
+        var dev = TermMeshDaemon.DaemonStatusSnapshot(
+            version: nil, owner: .unreported, liveProjectSurfaces: nil, pid: 42, imageStartedAtMs: 1
+        )
+        dev.reportsReplaceBlocker = true
+        XCTAssertTrue(TermMeshDaemon.supportsInPlaceReplacement(dev))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: dev).isEmpty)
+    }
+
+    /// A refusal is waited out exactly when the daemon reports the field,
+    /// `null` included: the retry loop and the list read the same signal.
+    func test_refusalsAreWaitedOutOnlyWhereTheDaemonReportsTheirCause() {
+        let withField = TermMeshDaemon.daemonStatusSnapshot(
+            from: ["version": "0.316.0", "pid": 7, "replace_blocker": NSNull()]
+        )
+        let withoutField = TermMeshDaemon.daemonStatusSnapshot(from: ["version": "0.316.0", "pid": 7])
+        XCTAssertTrue(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withField))
+        XCTAssertFalse(TermMeshDaemon.InPlaceUpdater.waitsOutRefusals(withoutField))
+        XCTAssertFalse(DaemonCompatibility.unavailable(status: withField).map(\.id).contains("update refusal cause"))
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: withoutField).map(\.id).contains("update refusal cause"))
+    }
+
+    /// A daemon that did not answer says nothing about what it lacks.
+    func test_noAnswerListsNothing() {
+        let none = TermMeshDaemon.daemonStatusSnapshot(from: nil)
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: none).isEmpty)
+        XCTAssertTrue(DaemonCompatibility.unavailable(status: nil).isEmpty)
+    }
+
+    func test_theListIsOrderedByRelease() {
+        let released = DaemonCompatibility.peerFeatures.compactMap(\.since)
+        let parsed = released.map { $0.split(separator: ".").map { Int($0)! } }
+        XCTAssertEqual(parsed, parsed.sorted { $0.lexicographicallyPrecedes($1) })
+        XCTAssertEqual(Set(DaemonCompatibility.peerFeatures.map(\.id)).count, DaemonCompatibility.peerFeatures.count)
+        XCTAssertEqual(DaemonCompatibility.describe([DaemonCompatibility.inPlaceUpdate]), [
+            "in-place update (needs a daemon newer than any release yet): an update waits until the daemon's shells end, or a restart ends them",
+        ])
     }
 }
