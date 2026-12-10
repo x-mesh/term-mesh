@@ -3826,6 +3826,12 @@ impl PtySurface {
     /// Take over an agent child and the three pipes the previous image of
     /// this process left in `handoff`, as [`PtySurface::adopt`] does a PTY.
     fn adopt_agent(handoff: super::handoff::AgentSurfaceHandoff) -> std::io::Result<Arc<Self>> {
+        tracing::info!(
+            "agent surface {} carries {} queued input(s) and {} unsent output byte(s) into this image",
+            hex_short(&handoff.surface_id),
+            handoff.pending_inputs.len(),
+            handoff.stdout_pending.len()
+        );
         let mut fds = vec![handoff.stdout_fd, handoff.stderr_fd];
         if handoff.stdin_fd >= 0 {
             fds.push(handoff.stdin_fd);
