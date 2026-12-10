@@ -97,13 +97,13 @@ struct WorkspaceRetrievalSidebarSection: View {
                             }
                         }
                         Menu("Link to Workspace") {
-                            ForEach(tabManager.tabs.filter { $0.id != workspace.id }) { target in
+                            ForEach(workspace.remotePaneLinkTargets(among: tabManager.tabs)) { target in
                                 Button(target.title) {
                                     Task { await workspace.linkRemotePane(panelID: pane.panelID, to: target) }
                                 }
                             }
                         }
-                        .disabled(tabManager.tabs.count < 2)
+                        .disabled(workspace.remotePaneLinkTargets(among: tabManager.tabs).isEmpty)
                         if pane.lifetime == .keepAlive || pane.bindingRole == .linked {
                             Button("Remove from Workspace") {
                                 _ = workspace.closePanel(pane.panelID, force: true)

@@ -4601,8 +4601,27 @@ final class Workspace: Identifiable {
         retrievalStore.promote(panelID: panelID)
     }
 
+    /// Whether `target` may take a linked view of a remote pane from `source`.
+    /// A mirror is left out: its layout belongs to the host it mirrors, so a
+    /// pane added there would exist on this Mac only, and the mirror would
+    /// stop matching the host it is meant to show.
+    nonisolated static func acceptsLinkedRemotePane(isSource: Bool, isPeerMirror: Bool) -> Bool {
+        !isSource && !isPeerMirror
+    }
+
+    /// The workspaces in `candidates` that may take a linked view of a remote
+    /// pane from this workspace.
+    func remotePaneLinkTargets(among candidates: [Workspace]) -> [Workspace] {
+        candidates.filter {
+            Self.acceptsLinkedRemotePane(isSource: $0 === self, isPeerMirror: $0.isPeerMirror)
+        }
+    }
+
     func linkRemotePane(panelID: UUID, to targetWorkspace: Workspace) async {
-        guard targetWorkspace.id != id,
+        guard Self.acceptsLinkedRemotePane(
+                  isSource: targetWorkspace === self,
+                  isPeerMirror: targetWorkspace.isPeerMirror
+              ),
               let panel = terminalPanel(for: panelID),
               let sourceSession = panel.peerPaneSession else { return }
         promoteRemotePane(panelID: panelID)
