@@ -541,6 +541,11 @@ cleanup() {
       frontier="$next"
     done
   fi
+  local descendants_ps=""
+  if [ -n "$app_descendants" ]; then
+    # shellcheck disable=SC2086 # one -p per pid
+    descendants_ps=$(ps -o pid,ppid,pgid,stat,etime,command $(printf -- '-p %s ' $app_descendants) 2>/dev/null || true)
+  fi
   if [ -n "$E2E_APP_PID" ]; then kill "$E2E_APP_PID" 2>/dev/null || true; fi
   if [ -n "$E2E_DAEMON_PID" ]; then kill "$E2E_DAEMON_PID" 2>/dev/null || true; fi
   for _ in {1..30}; do
@@ -572,6 +577,12 @@ cleanup() {
   for child in $app_descendants; do
     if kill -0 "$child" 2>/dev/null; then
       echo "ERROR: app descendant survived E2E cleanup: pid=$child" >&2
+      # Who it was before SIGTERM, and who holds the pid now: a pid reused
+      # by an unrelated process shows a different command or a short etime.
+      echo "  before SIGTERM:" >&2
+      printf '%s\n' "$descendants_ps" | awk -v p="$child" 'NR == 1 || $1 == p { print "    " $0 }' >&2
+      echo "  now (stat: Z = zombie, T = stopped):" >&2
+      ps -o pid,ppid,pgid,stat,etime,command -p "$child" 2>&1 | sed 's/^/    /' >&2 || true
       return 1
     fi
   done
