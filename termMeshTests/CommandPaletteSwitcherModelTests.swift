@@ -427,4 +427,64 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(groups[0].bestPaneId, inputs[0].panes[1].panelId)
         XCTAssertEqual(groups[0].panes.filter(\.isMatch).map(\.commandId), [paneCommandId])
     }
+
+    // MARK: - Option+Return footer action
+
+    private func bringHere(
+        _ source: CommandPaletteBringHereSource?,
+        destinationIsMirror: Bool? = false
+    ) -> CommandPaletteBringHereAction? {
+        CommandPaletteSwitcherModel.bringHereAction(source: source, destinationIsMirror: destinationIsMirror)
+    }
+
+    func testBringHereMovesALocalPaneFromAnotherWorkspace() {
+        XCTAssertEqual(
+            bringHere(.workspacePane(isInDestination: false, isRelayViewer: false, sourceIsMirror: false)),
+            .moveHere
+        )
+    }
+
+    func testBringHereOpensAnotherViewOfARelayPane() {
+        XCTAssertEqual(
+            bringHere(.workspacePane(isInDestination: false, isRelayViewer: true, sourceIsMirror: false)),
+            .openHereToo
+        )
+        // A relay pane inside a mirror is a viewer too, so it still opens here.
+        XCTAssertEqual(
+            bringHere(.workspacePane(isInDestination: false, isRelayViewer: true, sourceIsMirror: true)),
+            .openHereToo
+        )
+    }
+
+    func testBringHereHidesForANonRelayPaneInsideAMirror() {
+        XCTAssertNil(bringHere(.workspacePane(isInDestination: false, isRelayViewer: false, sourceIsMirror: true)))
+    }
+
+    func testBringHereHidesForAPaneAlreadyInTheCurrentWorkspace() {
+        XCTAssertNil(bringHere(.workspacePane(isInDestination: true, isRelayViewer: false, sourceIsMirror: false)))
+        XCTAssertNil(bringHere(.workspacePane(isInDestination: true, isRelayViewer: true, sourceIsMirror: false)))
+    }
+
+    func testBringHereOpensAListedHostPaneAndHidesAnUnlistedOne() {
+        XCTAssertEqual(bringHere(.hostPane(listed: true)), .openHereToo)
+        XCTAssertNil(bringHere(.hostPane(listed: false)))
+    }
+
+    func testBringHereHidesWhenTheCurrentWorkspaceIsAMirrorOrMissing() {
+        let local = CommandPaletteBringHereSource.workspacePane(
+            isInDestination: false, isRelayViewer: false, sourceIsMirror: false
+        )
+        XCTAssertNil(bringHere(local, destinationIsMirror: true))
+        XCTAssertNil(bringHere(.hostPane(listed: true), destinationIsMirror: true))
+        XCTAssertNil(bringHere(local, destinationIsMirror: nil))
+    }
+
+    func testBringHereHidesForRowsWithoutAPane() {
+        XCTAssertNil(bringHere(nil))
+    }
+
+    func testBringHereFooterLabelsNameTheAction() {
+        XCTAssertEqual(CommandPaletteBringHereAction.moveHere.footerLabel, "Move here")
+        XCTAssertEqual(CommandPaletteBringHereAction.openHereToo.footerLabel, "Open here too")
+    }
 }
