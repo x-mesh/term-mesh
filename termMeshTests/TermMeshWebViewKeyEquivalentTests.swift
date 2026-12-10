@@ -1674,6 +1674,34 @@ final class AppDelegateWindowContextRoutingTests: XCTestCase {
         XCTAssertEqual(teardownCount, 2, "Placement failure must tear down once")
     }
 
+    func testExternalRemotePaneDropFailureNamesTheHostAndReason() {
+        let failure = Workspace.ExternalRemotePaneDropFailure.attachFailed(
+            hostLabel: "jwserver69",
+            reason: "connection refused"
+        )
+        XCTAssertTrue(failure.message.contains("jwserver69"))
+        XCTAssertTrue(failure.message.contains("connection refused"))
+        XCTAssertFalse(failure.title.isEmpty)
+    }
+
+    func testExternalRemotePaneDropFailureWithoutHostLabelStillExplains() {
+        let failure = Workspace.ExternalRemotePaneDropFailure.attachFailed(
+            hostLabel: nil,
+            reason: "timed out"
+        )
+        XCTAssertTrue(failure.message.contains("timed out"))
+        XCTAssertFalse(failure.message.contains("%@"))
+    }
+
+    func testExternalRemotePaneDropFailureForChangedDestination() {
+        let message = Workspace.ExternalRemotePaneDropFailure.destinationChanged.message
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertNotEqual(
+            message,
+            Workspace.ExternalRemotePaneDropFailure.attachFailed(hostLabel: nil, reason: "x").message
+        )
+    }
+
     func testSynchronizeActiveMainWindowContextPrefersProvidedWindowOverStaleActiveManager() {
         _ = NSApplication.shared
         let app = AppDelegate()
