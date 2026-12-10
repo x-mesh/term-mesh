@@ -328,4 +328,135 @@ final class DaemonOwnedPanesTests: XCTestCase {
         }
         XCTAssertEqual(calls, 1)
     }
+
+    // MARK: - A new terminal when the daemon cannot take it
+
+    private struct NoDaemon: Error {}
+
+    func test_aNewShellDoesNotWaitForADaemonBeingReplaced() async {
+        var calls = 0
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            isListening: { true },
+            daemonIsBeingReplaced: { true },
+            daemonIsWanted: { true },
+            attach: { () -> String in calls += 1; return "shell" },
+            lateSuccess: { _ in XCTFail("nothing was attached") }
+        )
+        guard case .fallBack(.beingUpdated) = outcome else { return XCTFail("got \(outcome)") }
+        XCTAssertEqual(calls, 0)
+    }
+
+    func test_aNewShellRunsInTheAppAtOnceWhenNoDaemonIsWanted() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .seconds(5),
+            isListening: { false },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { false },
+            attach: { () -> String in XCTFail("no daemon to ask"); return "" },
+            lateSuccess: { _ in }
+        )
+        guard case .fallBack(.notRunning) = outcome else { return XCTFail("got \(outcome)") }
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(1))
+    }
+
+    func test_aNewShellWaitsForADaemonTheAppIsStarting() async {
+        var polls = 0
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .seconds(5),
+            pollInterval: .milliseconds(1),
+            isListening: { polls += 1; return polls > 3 },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in "shell" },
+            lateSuccess: { _ in XCTFail("attached in time") }
+        )
+        guard case .attached("shell") = outcome else { return XCTFail("got \(outcome)") }
+    }
+
+    func test_aDaemonThatNeverComesUpGivesUpAtTheDeadline() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .milliseconds(50),
+            pollInterval: .milliseconds(5),
+            isListening: { false },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in XCTFail("never listened"); return "" },
+            lateSuccess: { _ in }
+        )
+        guard case .fallBack(.notRunning) = outcome else { return XCTFail("got \(outcome)") }
+        XCTAssertGreaterThanOrEqual(start.duration(to: clock.now), .milliseconds(50))
+    }
+
+    func test_aRefusalAndAFailedConnectionAreToldApart() async {
+        let refused = await DaemonOwnedPanes.attachNewShell(
+            isListening: { true },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in
+                throw RelayError.ensureRejected(code: "denied", stage: "ensure", safeContext: "no")
+            },
+            lateSuccess: { _ in }
+        )
+        guard case .fallBack(.refused) = refused else { return XCTFail("got \(refused)") }
+
+        let unreachable = await DaemonOwnedPanes.attachNewShell(
+            isListening: { true },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in throw NoDaemon() },
+            lateSuccess: { _ in }
+        )
+        guard case .fallBack(.unreachable) = unreachable else { return XCTFail("got \(unreachable)") }
+    }
+
+    func test_aShellThatArrivesAfterTheDeadlineIsHandedBackNotShown() async {
+        let late = expectation(description: "late shell handed back")
+        let outcome = await DaemonOwnedPanes.attachNewShell(
+            deadline: .milliseconds(30),
+            isListening: { true },
+            daemonIsBeingReplaced: { false },
+            daemonIsWanted: { true },
+            attach: { () -> String in
+                try await Task.sleep(for: .milliseconds(200))
+                return "slow shell"
+            },
+            lateSuccess: { shell in
+                XCTAssertEqual(shell, "slow shell")
+                late.fulfill()
+            }
+        )
+        guard case .fallBack(.noAnswer) = outcome else { return XCTFail("got \(outcome)") }
+        await fulfillment(of: [late], timeout: 5)
+    }
+
+    func test_aWaitingPaneCanBecomeAShellOfTheApp() throws {
+        let hold = DaemonOwnedPanes.InputHold()
+        let file = try XCTUnwrap(hold.environment["TERMMESH_HOLD_FILE"])
+        hold.runAppShell(in: "/tmp/it's here", shell: "/bin/zsh")
+        let next = try String(contentsOfFile: file + ".ready", encoding: .utf8)
+        try FileManager.default.removeItem(atPath: file + ".ready")
+        let lines = next.components(separatedBy: "\n")
+        // The script left the terminal raw for the relay helper.
+        XCTAssertEqual(lines.first, "stty sane 2>/dev/null")
+        XCTAssertTrue(lines.contains("unset TERMMESH_HOLD_FILE"))
+        XCTAssertTrue(lines.contains("cd '/tmp/it'\\''s here' 2>/dev/null"), next)
+        XCTAssertEqual(lines.last, "exec '/bin/zsh' -l")
+    }
+
+    func test_everyFallbackReasonIsTranslated() {
+        let ko = Locale(identifier: "ko")
+        func localized(_ key: String) -> String {
+            String(localized: String.LocalizationValue(key), bundle: .main, locale: ko)
+        }
+        let format = localized(DaemonOwnedPanes.FallbackReason.bannerFormat)
+        XCTAssertNotEqual(format, DaemonOwnedPanes.FallbackReason.bannerFormat)
+        XCTAssertTrue(format.contains("%@"), "lost its %@ specifier: \(format)")
+        for reason in DaemonOwnedPanes.FallbackReason.allCases {
+            XCTAssertNotEqual(localized(reason.sourceText), reason.sourceText, "no ko entry for \(reason)")
+        }
+    }
 }

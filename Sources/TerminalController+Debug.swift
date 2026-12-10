@@ -2695,6 +2695,40 @@ extension TerminalController {
         return .ok(["profile_id": id.map { $0.uuidString as Any } ?? NSNull()])
     }
 
+    /// Test-only: the banner a new terminal shows when it runs in the app
+    /// because the background service could not take it. `action: "state"`
+    /// (default) reports it; `"dismiss"` clicks its Dismiss button.
+    /// `daemon_owned` says whether the pane shows a background-service shell.
+    func v2DebugDaemonFallbackBanner(params: [String: Any]) -> V2CallResult {
+        guard let surfaceId = v2UUID(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
+        }
+        let action = v2String(params, "action") ?? "state"
+        guard ["state", "dismiss"].contains(action) else {
+            return .err(code: "invalid_params", message: "action must be state or dismiss", data: nil)
+        }
+        let result: [String: Any]? = v2MainSync {
+            guard let located = AppDelegate.shared?.locateSurface(surfaceId: surfaceId),
+                  let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId }),
+                  let panel = workspace.panels[surfaceId] as? TerminalPanel
+            else { return nil }
+            let view = panel.hostedView
+            let state = view.daemonFallbackBannerState
+            let pressed = action == "dismiss" ? view.pressDaemonFallbackDismiss() : false
+            return [
+                "showing": state != nil,
+                "reason_code": state?.code as Any? ?? NSNull(),
+                "text": state?.text as Any? ?? NSNull(),
+                "daemon_owned": panel.daemonOwnedSurfaceSpec != nil,
+                "pressed": pressed,
+            ]
+        }
+        guard let result else {
+            return .err(code: "not_found", message: "No terminal pane \(surfaceId)", data: nil)
+        }
+        return .ok(result)
+    }
+
     /// Test-only: the relay-pane offer an ssh login put on pane `surface_id`.
     /// `action: "state"` (default) reports whether it shows; `"open"` and
     /// `"dismiss"` click that button, as a person would. Clicking runs the

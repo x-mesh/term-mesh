@@ -266,6 +266,58 @@ private final class SSHRelaySuggestionBanner: NSVisualEffectView {
     }
 }
 
+/// Shown across the top of a new terminal that runs in the app because the
+/// background service could not take it, with the reason. Portal-layer hosted
+/// like `PeerPaneDisconnectBanner`, for the same layering reason.
+private final class DaemonFallbackBanner: NSVisualEffectView {
+    private let onDismiss: () -> Void
+    private var dismissButton: NSButton?
+
+    init(text: String, onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+        super.init(frame: .zero)
+        blendingMode = .withinWindow
+        material = .hudWindow
+        state = .active
+
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.toolTip = text
+
+        let dismissButton = NSButton(
+            title: LanguageSettings.localized("Dismiss"), target: self, action: #selector(dismissPressed)
+        )
+        dismissButton.bezelStyle = .rounded
+        dismissButton.controlSize = .small
+        self.dismissButton = dismissButton
+
+        let stack = NSStackView(views: [label, NSView(), dismissButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func dismissPressed() { onDismiss() }
+
+    /// Click Dismiss the way a person does, through its target-action.
+    func pressDismiss() {
+        dismissButton?.performClick(nil)
+    }
+}
+
 private final class GhosttyFlashOverlayView: NSView {
     override var acceptsFirstResponder: Bool { false }
 
@@ -799,20 +851,15 @@ final class GhosttySurfaceScrollView: NSView {
         surfaceView.frame.size = terminalSize
         documentView.frame.size.width = terminalSize.width
         inactiveOverlayView.frame = terminalBounds
-        if let banner = sshRelaySuggestionView {
+        // Banners stack down from the top edge, so two at once both show.
+        var bannerTop = terminalBounds.maxY
+        for banner in [peerDisconnectBannerView, daemonFallbackBannerView, sshRelaySuggestionView] {
+            guard let banner else { continue }
             let height: CGFloat = 32
+            bannerTop -= height
             banner.frame = NSRect(
                 x: terminalBounds.minX,
-                y: terminalBounds.maxY - height,
-                width: terminalBounds.width,
-                height: height
-            )
-        }
-        if let banner = peerDisconnectBannerView {
-            let height: CGFloat = 32
-            banner.frame = NSRect(
-                x: terminalBounds.minX,
-                y: terminalBounds.maxY - height,
+                y: bannerTop,
                 width: terminalBounds.width,
                 height: height
             )
@@ -1030,6 +1077,36 @@ final class GhosttySurfaceScrollView: NSView {
     func hideSSHRelaySuggestion() {
         sshRelaySuggestionView?.removeFromSuperview()
         sshRelaySuggestionView = nil
+    }
+
+    // MARK: - A new terminal the background service could not take
+
+    private var daemonFallbackBannerView: NSView?
+
+    /// The banner's reason code and text while it shows; for socket tests.
+    private(set) var daemonFallbackBannerState: (code: String, text: String)?
+
+    func showDaemonFallbackBanner(code: String, text: String, onDismiss: @escaping () -> Void) {
+        hideDaemonFallbackBanner()
+        let banner = DaemonFallbackBanner(text: text, onDismiss: onDismiss)
+        addSubview(banner, positioned: .above, relativeTo: nil)
+        daemonFallbackBannerView = banner
+        daemonFallbackBannerState = (code, text)
+        needsLayout = true
+    }
+
+    /// Test hook: click the banner's Dismiss. False when no banner shows.
+    func pressDaemonFallbackDismiss() -> Bool {
+        guard let banner = daemonFallbackBannerView as? DaemonFallbackBanner else { return false }
+        banner.pressDismiss()
+        return true
+    }
+
+    func hideDaemonFallbackBanner() {
+        daemonFallbackBannerView?.removeFromSuperview()
+        daemonFallbackBannerView = nil
+        daemonFallbackBannerState = nil
+        needsLayout = true
     }
 
     func setInactiveOverlay(color: NSColor, opacity: CGFloat, visible: Bool) {
