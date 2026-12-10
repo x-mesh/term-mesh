@@ -7558,41 +7558,108 @@ final class TeamOrchestrator: ObservableObject {
         }
 
         var rows = team.agents.filter { $0.panelId != team.leaderPanelId }.map { agent in
-            let reason: String?
-            if agent.hostKey != nil {
-                reason = "query_owning_host"
-            } else if agent.cli != "claude" && agent.cli != "codex" {
-                reason = "unsupported_provider"
-            } else if migratingAgents.contains(agentOperationKey(teamName: team.id, agentInstanceId: agent.agentInstanceId)) {
-                reason = "migration_in_flight"
-            } else if let panelID = agent.panelId,
-                      let session = nativeAgentPanel(workspaceId: agent.workspaceId, panelId: panelID)?.session {
-                reason = session.isRunning && !session.isRemoteSession ? nil : "session_not_running"
-            } else if let panelID = agent.panelId, agent.cli == "claude",
-                      claudeInboxRecord(forPanel: panelID) != nil {
-                reason = nil
-            } else {
-                reason = "no_managed_input_transport"
-            }
-            return row(id: agent.agentInstanceId, name: agent.name, provider: agent.cli,
-                       role: "member", hostKey: agent.hostKey, reason: reason)
+            row(id: agent.agentInstanceId, name: agent.name, provider: agent.cli,
+                role: "member", hostKey: agent.hostKey, reason: meshMemberRoute(agent).failure)
         }
-
         let leaderHostKey: String?
-        let leaderReason: String?
-        let leaderProvider = team.leaderCli ?? "unknown"
         if case let .peer(key) = team.leaderEndpoint {
             leaderHostKey = key
-            leaderReason = "query_owning_host"
         } else {
             leaderHostKey = nil
-            leaderReason = team.leaderReady && leaderProvider == "claude"
-                && claudeInboxLeaderRecord(forPanel: team.leaderPanelId) != nil
-                ? nil : "no_managed_input_transport"
         }
         rows.append(row(id: team.leaderPanelId.uuidString, name: "leader",
-                        provider: leaderProvider, role: "leader", hostKey: leaderHostKey, reason: leaderReason))
+                        provider: team.leaderCli ?? "unknown", role: "leader",
+                        hostKey: leaderHostKey, reason: meshLeaderRoute(team).failure))
         return rows
+    }
+
+    private enum MeshRoute {
+        case native(AgentSession)
+        case inbox(ClaudeInboxRecord)
+        case unavailable(String)
+
+        var failure: String? {
+            if case let .unavailable(reason) = self { return reason }
+            return nil
+        }
+    }
+
+    private func meshMemberRoute(_ member: AgentMember) -> MeshRoute {
+        if member.hostKey != nil { return .unavailable("query_owning_host") }
+        guard member.cli == "claude" || member.cli == "codex" else {
+            return .unavailable("unsupported_provider")
+        }
+        let operation = agentOperationKey(teamName: member.teamName, agentInstanceId: member.agentInstanceId)
+        if migratingAgents.contains(operation) { return .unavailable("migration_in_flight") }
+        guard let panelID = member.panelId else { return .unavailable("no_managed_input_transport") }
+        if let session = nativeAgentPanel(workspaceId: member.workspaceId, panelId: panelID)?.session {
+            if session.isRemoteSession { return .unavailable("query_owning_host") }
+            return session.isRunning ? .native(session) : .unavailable("session_not_running")
+        }
+        if member.cli == "claude", claudeInboxRecord(forPanel: panelID) != nil {
+            // This inbox's system prompt treats input as instructions from the team leader.
+            return .unavailable("worker_inbox_requires_team_authority")
+        }
+        return .unavailable("no_managed_input_transport")
+    }
+
+    private func meshLeaderRoute(_ team: Team) -> MeshRoute {
+        if case .peer = team.leaderEndpoint { return .unavailable("query_owning_host") }
+        guard team.leaderReady, isLeaderPaneAttached(teamName: team.id) else {
+            return .unavailable("session_not_running")
+        }
+        guard team.leaderCli == "claude" else { return .unavailable("unsupported_provider") }
+        guard let record = claudeInboxLeaderRecord(forPanel: team.leaderPanelId) else {
+            return .unavailable("no_managed_input_transport")
+        }
+        guard ClaudeInboxRegistry.shared.isCurrentAndUsable(record) else {
+            return .unavailable("inbox_registration_unavailable")
+        }
+        return .inbox(record)
+    }
+
+    func sendMeshText(teamName: String, agentID: String, text: String) async -> String? {
+        guard !Task.isCancelled else { return "request_cancelled" }
+        guard let team = teams[teamName] else { return "team_not_found" }
+        guard AgentSession.taskId(in: text) == nil else { return "task_capsule_requires_team_authority" }
+        let route: MeshRoute
+        if agentID == team.leaderPanelId.uuidString {
+            route = meshLeaderRoute(team)
+        } else if let member = team.agents.first(where: {
+            $0.agentInstanceId == agentID && $0.panelId != team.leaderPanelId
+        }) {
+            route = meshMemberRoute(member)
+        } else {
+            return "recipient_not_found"
+        }
+
+        switch route {
+        case let .unavailable(reason):
+            return reason
+        case let .native(session):
+            do {
+                _ = try session.send(text, from: .person)
+                return nil
+            } catch {
+                return "native_write_failed"
+            }
+        case let .inbox(record):
+            let outcome: ClaudeInboxDelivery.Outcome = await withCheckedContinuation { continuation in
+                ClaudeInboxDelivery.deliver(text: text, to: record, requireCurrentRegistration: true) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            switch outcome {
+            case .delivered:
+                return nil
+            case let .notDelivered(reason):
+                ClaudeInboxRegistry.shared.removeIfCurrent(record)
+                return reason
+            case let .unconfirmed(reason):
+                ClaudeInboxRegistry.shared.quarantine(record)
+                return reason
+            }
+        }
     }
 
     private func claudeInboxRecord(forPanel panelId: UUID) -> ClaudeInboxRecord? {

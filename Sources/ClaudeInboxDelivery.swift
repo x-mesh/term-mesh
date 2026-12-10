@@ -90,9 +90,16 @@ enum ClaudeInboxDelivery {
     static let sessionsDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude/sessions", isDirectory: true)
 
-    static func deliver(text: String, to record: ClaudeInboxRecord, completion: @escaping @MainActor (Outcome) -> Void) {
+    static func deliver(
+        text: String,
+        to record: ClaudeInboxRecord,
+        requireCurrentRegistration: Bool = false,
+        completion: @escaping @MainActor (Outcome) -> Void
+    ) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = deliverNow(text: text, to: record)
+            let outcome = requireCurrentRegistration && !ClaudeInboxRegistry.shared.isCurrentAndUsable(record)
+                ? Outcome.notDelivered("inbox_registration_unavailable")
+                : deliverNow(text: text, to: record)
             Task { @MainActor in completion(outcome) }
         }
     }
@@ -317,6 +324,12 @@ final class ClaudeInboxRegistry {
         lock.lock()
         defer { lock.unlock() }
         return quarantined.contains(surfaceId)
+    }
+
+    func isCurrentAndUsable(_ record: ClaudeInboxRecord) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return records[record.surfaceId] == record && !quarantined.contains(record.surfaceId)
     }
 
     func record(for surfaceId: UUID) -> ClaudeInboxRecord? {

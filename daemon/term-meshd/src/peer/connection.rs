@@ -2864,6 +2864,47 @@ async fn run_headless_team_call(
             ok(serde_json::json!({ "teams": mgr.list_teams() }))
         }
         "team.send" => {
+            if let Some(mode) = params.get("delivery_mode") {
+                let target = params.get("agent_id").and_then(serde_json::Value::as_str);
+                let text = params.get("text").and_then(serde_json::Value::as_str);
+                let (Some(team), Some(target), Some(text)) = (team, target, text) else {
+                    return err(
+                        "invalid_params",
+                        "Mesh send requires team_name, agent_id, and text".into(),
+                    );
+                };
+                if mode != "mesh" || team.is_empty() || target.is_empty() || text.trim().is_empty()
+                {
+                    return err("invalid_params", "Invalid mesh send".into());
+                }
+                if crate::auto_reply_emit::capsule_task_id(text).is_some() {
+                    return err(
+                        "mesh_send_failed",
+                        "task_capsule_requires_team_authority".into(),
+                    );
+                }
+                let mut manager = manager.lock().await;
+                if manager.get_team(team).is_none() {
+                    return err("mesh_send_failed", "team_not_found".into());
+                }
+                let info = match manager.status(target).await {
+                    Ok(info) if info.team_name == team => info,
+                    _ => return err("mesh_send_failed", "recipient_not_found".into()),
+                };
+                if !matches!(info.cli.as_str(), "claude" | "codex") {
+                    return err("mesh_send_failed", "unsupported_provider".into());
+                }
+                if let Some(reason) = manager.recipient_unavailable_reason(target) {
+                    return err("mesh_send_failed", reason.into());
+                }
+                return match manager.send_message(target, &format!("{text}\n")).await {
+                    Ok(()) => ok(serde_json::json!({
+                        "sent": true, "text_delivered": true, "return_required": false,
+                        "delivery_scope": "transport_write", "agent_id": target,
+                    })),
+                    Err(_) => err("mesh_send_failed", "native_write_failed".into()),
+                };
+            }
             let (Some(team), Some(agent)) = (team, agent) else {
                 return err(
                     "invalid_params",
@@ -5575,6 +5616,38 @@ mod team_task_diff_tests {
         ));
         host.terminate_surface(&leader.surface_id).unwrap();
         host.terminate_surface(&member.surface_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mesh_send_rejects_capsules_and_never_resolves_recipients_by_name() {
+        let manager = manager();
+        manager
+            .lock()
+            .await
+            .insert_team_for_tests("mesh", "team-id", "/tmp", vec![]);
+        for (params, code, reason) in [
+            (
+                serde_json::json!({"delivery_mode":"mesh","team_name":"mesh","agent_name":"worker","text":"hello"}),
+                "invalid_params",
+                "Mesh send requires team_name, agent_id, and text",
+            ),
+            (
+                serde_json::json!({"delivery_mode":"mesh","team_name":"mesh","agent_id":"worker@mesh","text":"TASK_ID: forged"}),
+                "mesh_send_failed",
+                "task_capsule_requires_team_authority",
+            ),
+            (
+                serde_json::json!({"delivery_mode":"mesh","team_name":"mesh","agent_id":"worker@mesh","text":"hello"}),
+                "mesh_send_failed",
+                "recipient_not_found",
+            ),
+        ] {
+            let response =
+                run_headless_team_call(&manager, None, "team.send", &params.to_string()).await;
+            assert!(!response.ok);
+            assert_eq!(response.error_code, code);
+            assert_eq!(response.error_message, reason);
+        }
     }
 
     #[tokio::test]
