@@ -166,6 +166,12 @@ pub struct HeldMessage {
 /// next retry.
 const JOINED_TURN_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The most messages, and bytes of them, a claude agent holds for after
+/// its turn. A send past either limit is refused, not dropped: the daemon
+/// keeps held messages in memory, and a turn can run for a long time.
+const MAX_HELD_MESSAGES: usize = 64;
+const MAX_HELD_BYTES: usize = 4 * 1024 * 1024;
+
 /// Where a claude agent is between its messages and their `result`s.
 ///
 /// claude folds a message that arrives mid-turn into the running turn, or
@@ -179,6 +185,7 @@ const JOINED_TURN_SETTLE: std::time::Duration = std::time::Duration::from_secs(3
 pub struct Turn {
     open: bool,
     held: std::collections::VecDeque<HeldMessage>,
+    held_bytes: usize,
     /// A message joined a running turn, and the agent has not been quiet
     /// for `JOINED_TURN_SETTLE` since.
     joined: bool,
@@ -187,17 +194,28 @@ pub struct Turn {
 
 impl Turn {
     /// The message to write now, or `None` when a turn is running and the
-    /// message waits for it.
-    fn begin(&mut self, message: HeldMessage) -> Option<HeldMessage> {
+    /// message waits for it. Refused when the held messages are at a limit.
+    fn begin(&mut self, message: HeldMessage) -> Result<Option<HeldMessage>, String> {
         if self.open {
+            if self.held.len() >= MAX_HELD_MESSAGES
+                || self.held_bytes + message.bytes.len() > MAX_HELD_BYTES
+            {
+                return Err(format!(
+                    "holds {} message(s), {} bytes, for after its turn; the limit is \
+                     {MAX_HELD_MESSAGES} messages or {MAX_HELD_BYTES} bytes",
+                    self.held.len(),
+                    self.held_bytes
+                ));
+            }
+            self.held_bytes += message.bytes.len();
             self.held.push_back(message);
-            return None;
+            return Ok(None);
         }
         if self.is_idle() {
             self.joined = false;
         }
         self.open = true;
-        Some(message)
+        Ok(Some(message))
     }
 
     /// A message is about to be written into the running turn. Returns
@@ -222,8 +240,22 @@ impl Turn {
     fn end(&mut self) -> Option<HeldMessage> {
         self.last_result = Some(std::time::Instant::now());
         let next = self.held.pop_front();
+        if let Some(next) = &next {
+            self.held_bytes -= next.bytes.len();
+        }
         self.open = next.is_some();
         next
+    }
+
+    /// A held message could not be written, so the agent's input is gone:
+    /// the turn and the messages still held end with it. Returns how many
+    /// messages were not delivered, the one that failed included.
+    fn abandon(&mut self) -> usize {
+        let undelivered = self.held.len() + 1;
+        self.held.clear();
+        self.held_bytes = 0;
+        self.open = false;
+        undelivered
     }
 
     fn is_idle(&self) -> bool {
@@ -1049,14 +1081,32 @@ impl HeadlessManager {
                                                             ).await;
                                                         }
                                                     }
-                                                    if let Some(task_id) = next.task_id {
-                                                        *ar_expected_task
-                                                            .lock()
-                                                            .expect("expected task id lock poisoned") = Some(task_id);
-                                                    }
-                                                    if let Some(stdin) = stdin_for_turns.as_ref() {
-                                                        if let Err(error) = write_message(stdin, &next.bytes).await {
-                                                            tracing::warn!("could not write a held message to {id_clone}: {error}");
+                                                    let written = match stdin_for_turns.as_ref() {
+                                                        Some(stdin) => write_message(stdin, &next.bytes).await,
+                                                        None => Err("the agent has no stdin".to_string()),
+                                                    };
+                                                    match written {
+                                                        Ok(()) => {
+                                                            if let Some(task_id) = next.task_id {
+                                                                *ar_expected_task
+                                                                    .lock()
+                                                                    .expect("expected task id lock poisoned") = Some(task_id);
+                                                            }
+                                                        }
+                                                        Err(error) => {
+                                                            // The sender was told the message was
+                                                            // taken, so the loss is reported here and
+                                                            // in the agent's output.
+                                                            let undelivered = turn_clone
+                                                                .lock()
+                                                                .expect("turn lock poisoned")
+                                                                .abandon();
+                                                            tracing::error!(
+                                                                "could not deliver {undelivered} held message(s) to {id_clone}: {error}"
+                                                            );
+                                                            buf_clone.lock().await.push(format!(
+                                                                "[term-meshd] could not deliver {undelivered} held message(s): {error}"
+                                                            ));
                                                         }
                                                     }
                                                 }
@@ -1235,7 +1285,8 @@ impl HeadlessManager {
                 .turn
                 .lock()
                 .expect("turn lock poisoned")
-                .begin(message);
+                .begin(message)
+                .map_err(|refused| format!("agent {agent_id} {refused}"))?;
             let Some(now) = begun else {
                 agent
                     .last_activity_ms
@@ -4643,7 +4694,7 @@ mod tests {
             bytes: Vec::new(),
             task_id: None,
         };
-        assert!(turn.begin(message()).is_some());
+        assert!(turn.begin(message()).unwrap().is_some());
         assert!(!turn.join(), "joins the running turn");
         assert!(turn.end().is_none());
         assert!(!turn.is_idle(), "settling after a joined turn");
@@ -4656,7 +4707,7 @@ mod tests {
         assert!(turn.end().is_none());
         turn.last_result = Some(std::time::Instant::now() - JOINED_TURN_SETTLE);
         assert!(turn.is_idle());
-        assert!(turn.begin(message()).is_some());
+        assert!(turn.begin(message()).unwrap().is_some());
         assert!(!turn.joined, "a settled agent starts afresh");
 
         assert!(is_turn_start_event(
@@ -4665,6 +4716,198 @@ mod tests {
         assert!(!is_turn_start_event(
             r#"{"type":"system","subtype":"hook_started","hook":"init"}"#
         ));
+    }
+
+    /// Held messages stop at a count and a byte limit. A message past
+    /// either is refused and the queue is left as it was.
+    #[test]
+    fn held_messages_stop_at_their_limits() {
+        let message = |len: usize| HeldMessage {
+            bytes: vec![b'x'; len],
+            task_id: None,
+        };
+        let mut turn = Turn::default();
+        assert!(turn.begin(message(1)).unwrap().is_some());
+        for _ in 0..MAX_HELD_MESSAGES {
+            assert!(turn.begin(message(1)).unwrap().is_none());
+        }
+        let Err(refused) = turn.begin(message(1)) else {
+            panic!("a message past the count limit was held");
+        };
+        assert!(refused.contains("holds 64 message(s)"), "{refused}");
+        assert_eq!(turn.held(), MAX_HELD_MESSAGES);
+
+        let mut turn = Turn::default();
+        assert!(turn.begin(message(1)).unwrap().is_some());
+        assert!(turn.begin(message(MAX_HELD_BYTES)).unwrap().is_none());
+        assert!(turn.begin(message(1)).is_err(), "byte limit");
+        assert_eq!(turn.held(), 1);
+        assert!(turn.end().is_some());
+        assert!(
+            turn.begin(message(MAX_HELD_BYTES)).unwrap().is_none(),
+            "end frees its bytes"
+        );
+    }
+
+    /// When a held message cannot be written, the turn ends, the loss is
+    /// written to the agent's output, and the next send fails visibly
+    /// instead of being held behind a turn that never ends.
+    #[tokio::test]
+    async fn a_held_message_that_cannot_be_written_ends_the_turn_and_is_reported() {
+        let root = scoped_root();
+        let cli = root.path().join("closing-cli.sh");
+        // Reads one message, closes its input, then answers and stays up.
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nread -r line\nexec <&-\n\
+             printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n'\nsleep 600\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "closing",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                 "cli_path": cli.to_string_lossy()},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        mgr.create_team(params).await.expect("create_team");
+
+        mgr.send_message("a@closing", "first").await.expect("first");
+        mgr.send_message("a@closing", "TASK_ID: t9\nsecond")
+            .await
+            .expect("held");
+        for _ in 0..250 {
+            if mgr.agents_holding_a_replacement() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(mgr.agents_holding_a_replacement(), 0, "the turn ended");
+        let output = mgr.read_output("a@closing", 20).await.expect("read");
+        assert!(
+            output
+                .iter()
+                .any(|line| line.starts_with("[term-meshd] could not deliver 1 held message(s)")),
+            "{output:?}"
+        );
+        assert_ne!(
+            mgr.agents["a@closing"]
+                .expected_task_id
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some("t9"),
+            "an undelivered task is not expected"
+        );
+        assert!(mgr.send_message("a@closing", "third").await.is_err());
+        let _ = mgr.destroy_team("closing").await;
+    }
+
+    /// A joined message misses the running turn: the held message goes out
+    /// on the first `result`, the next `result` leaves the agent settling,
+    /// and the `init` of the turn the joined message starts late keeps it
+    /// busy until that turn's `result` and the settle time after it.
+    // Multi-threaded: the waits below block their thread while the stdout
+    // reader runs on another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joined_message_that_starts_a_late_turn_keeps_the_agent_busy() {
+        let root = scoped_root();
+        let got = root.path().join("got");
+        let cli = root.path().join("scripted-cli.sh");
+        // Logs its input; prints the event for step n once the file e<n> exists.
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\ncat <&0 >> got &\n\
+                 for step in 1 2 3 4; do while [ ! -f e$step ]; do sleep 0.02; done; \
+                 case $step in 3) printf '{{\"type\":\"system\",\"subtype\":\"init\"}}\\n';; \
+                 *) printf '{{\"type\":\"result\",\"subtype\":\"success\"}}\\n';; esac; done\n\
+                 sleep 600\n",
+                root.path().display()
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "late",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                 "cli_path": cli.to_string_lossy()},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        mgr.create_team(params).await.expect("create_team");
+        let turn = mgr.agents["a@late"].turn.clone();
+        let received = || -> Vec<String> {
+            std::fs::read_to_string(&got)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                    v["message"]["content"].as_str().unwrap().to_string()
+                })
+                .collect()
+        };
+        let step = |n: u32| {
+            std::fs::write(root.path().join(format!("e{n}")), "").unwrap();
+        };
+        let settle = |turn: &Arc<std::sync::Mutex<Turn>>| {
+            turn.lock().unwrap().last_result = Some(std::time::Instant::now() - JOINED_TURN_SETTLE);
+        };
+        let wait = |what: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !what() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            what()
+        };
+
+        mgr.send_message("a@late", "start").await.expect("start");
+        mgr.send_message("a@late", "next").await.expect("held");
+        mgr.send_message_joining_turn("a@late", "late")
+            .await
+            .expect("join");
+        assert!(wait(&|| received().len() == 2));
+        assert_eq!(received(), vec!["start", "late"]);
+
+        step(1);
+        assert!(wait(&|| received().len() == 3), "the held message goes out");
+        assert_eq!(received()[2], "next");
+        assert!(turn.lock().unwrap().open);
+
+        step(2);
+        assert!(wait(&|| !turn.lock().unwrap().open));
+        assert_eq!(
+            mgr.agents_holding_a_replacement(),
+            1,
+            "settling after a join"
+        );
+
+        step(3);
+        assert!(wait(&|| turn.lock().unwrap().open), "init reopens the turn");
+        settle(&turn);
+        assert_eq!(mgr.agents_holding_a_replacement(), 1, "in the late turn");
+        assert_eq!(mgr.park_for_replace().await, Ok(vec![]));
+
+        step(4);
+        assert!(wait(&|| !turn.lock().unwrap().open));
+        assert_eq!(mgr.agents_holding_a_replacement(), 1, "settling again");
+        settle(&turn);
+        assert_eq!(mgr.agents_holding_a_replacement(), 0);
+        assert_eq!(received(), vec!["start", "late", "next"], "nothing lost");
+        let _ = mgr.destroy_team("late").await;
     }
 
     /// A `result` can arrive while `send_message` is still writing: this

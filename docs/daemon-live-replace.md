@@ -72,6 +72,12 @@ during a turn into that turn, or it puts several messages into one later
 turn. Then one `result` event answers more than one message, and the daemon
 cannot know when the agent is idle.
 
+An agent holds at most 64 messages or 4 MiB. If a message goes past either
+limit, `headless.send` refuses it with an error. If the daemon cannot write
+a held message, the turn ends, and the daemon drops the messages that it
+still holds. The daemon writes this loss to the error log and to the output
+of the agent (`headless.read`).
+
 A message that must reach the running turn uses `"join_turn": true` in
 `headless.send`, or `tm-agent send --join-turn`. The daemon writes it
 immediately. `claude` adds it to the running turn at the next tool call, or
@@ -81,8 +87,10 @@ that a message joined, the agent is idle only when it sends nothing for
 3 seconds after the last `result` event. A joined message does not stop
 the turn.
 
-An agent in a turn or with held messages stops the replacement until its
-last `result` event arrives. The daemon does not stop a turn, and
+An agent stops the replacement while it is in a turn or holds messages.
+After a turn that no message joined, the agent stops it until its last
+`result` event arrives. After a turn that a message joined, the agent stops
+it for 3 more seconds without output. The daemon does not stop a turn, and
 `daemon.replace` has no option to force it. A held message also refuses
 `headless.park_agent` and the auto-recycle of the agent, because the
 message exists only in this process. Other agents (`codex`, `gemini`,
@@ -90,8 +98,8 @@ message exists only in this process. Other agents (`codex`, `gemini`,
 
 `daemon.status` reports the current refusal reason in `replace_blocker`. The
 value is `null` when nothing in the list above holds the daemon, except the
-handoff check, which only `daemon.replace` runs. Agents between turns do not
-count, so the app retries the update when the last turn ends.
+handoff check, which only `daemon.replace` runs. Idle agents do not count,
+so the app retries the update when the last agent is idle.
 
 ## When the app updates the daemon
 
