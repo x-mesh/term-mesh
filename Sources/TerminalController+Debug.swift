@@ -2555,14 +2555,19 @@ extension TerminalController {
         guard !Thread.isMainThread else {
             return .err(code: "unavailable", message: "Cannot wait for a link on the main thread", data: nil)
         }
+        /// `lock` orders the link's finish against the caller's deadline:
+        /// whichever takes it first decides whether the pane is kept.
         final class Outcome: @unchecked Sendable {
+            let lock = NSLock()
             var found = false
+            var finished = false
+            var abandoned = false
             var linked: UUID?
             var error: String?
         }
         let outcome = Outcome()
         let done = DispatchSemaphore(value: 0)
-        Task { @MainActor in
+        let link = Task { @MainActor in
             defer { done.signal() }
             let appDelegate = AppDelegate.shared
             guard let source = appDelegate?.tabManagerFor(tabId: sourceID)?.tabs.first(where: { $0.id == sourceID }),
@@ -2570,11 +2575,30 @@ extension TerminalController {
                   source.panels[panelID] != nil
             else { return }
             outcome.found = true
-            outcome.linked = await source.linkRemotePane(panelID: panelID, to: target, focus: false)
-            if outcome.linked == nil { outcome.error = source.retrievalStore.errorMessage }
+            let linked = await source.linkRemotePane(panelID: panelID, to: target, focus: false)
+            outcome.lock.lock()
+            let abandoned = outcome.abandoned
+            if !abandoned {
+                outcome.finished = true
+                outcome.linked = linked
+                if linked == nil { outcome.error = source.retrievalStore.errorMessage }
+            }
+            outcome.lock.unlock()
+            // The caller already answered "timeout": a pane opened after that
+            // is one no test knows about, so close it again.
+            if abandoned, let linked {
+                _ = target.closePanel(linked, force: true)
+            }
         }
-        guard done.wait(timeout: .now() + 20) == .success else {
-            return .err(code: "timeout", message: "The link did not finish within 20 s", data: nil)
+        if done.wait(timeout: .now() + 20) == .timedOut {
+            outcome.lock.lock()
+            let finished = outcome.finished
+            if !finished { outcome.abandoned = true }
+            outcome.lock.unlock()
+            if !finished {
+                link.cancel()
+                return .err(code: "timeout", message: "The link did not finish within 20 s", data: nil)
+            }
         }
         guard outcome.found else {
             return .err(code: "not_found", message: "No such workspace or pane", data: nil)
