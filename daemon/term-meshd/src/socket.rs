@@ -2529,13 +2529,14 @@ async fn collect_gc_refs(ctx: &Context) -> gc::GcRefs {
         &ctx.team_state.read().unwrap(),
     ));
 
+    let peer_host = crate::peer::layout::PeerHost::active_host();
     gc::GcRefs {
         active_session_worktrees,
         active_task_worktrees: ctx.agent_manager.active_task_worktree_paths(),
         repo_paths: ctx.agent_manager.known_repo_paths(),
         active_team_uuids,
-        peer_surfaces: crate::peer::layout::PeerHost::active_host()
-            .map(|host| host.surface_activity()),
+        peer_surfaces: peer_host.as_ref().map(|host| host.surface_activity()),
+        peer_host: peer_host.as_ref().map(std::sync::Arc::downgrade),
     }
 }
 

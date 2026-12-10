@@ -509,6 +509,7 @@ async fn async_main() -> anyhow::Result<()> {
                 active_team_uuids: Default::default(),
                 // The periodic pass never covers the opt-in peer surfaces.
                 peer_surfaces: None,
+                peer_host: None,
             };
             match gc::periodic_safe_sweep(&paths, &refs) {
                 Ok(summary) if summary.removed > 0 => tracing::info!(

@@ -11,6 +11,7 @@ Runs an isolated term-meshd (own HOME and sockets) and checks:
 
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 import time
@@ -116,6 +117,7 @@ def main() -> int:
         return 0
     finally:
         daemon.stop()
+        shutil.rmtree(fixture, ignore_errors=True)
 
 
 if __name__ == "__main__":
