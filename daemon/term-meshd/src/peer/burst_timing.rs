@@ -59,18 +59,32 @@ impl<const N: usize> BurstTiming<N> {
         }
     }
 
-    /// One event of the burst, carrying `bytes`, ended at `at`.
-    pub(crate) fn event(&mut self, bytes: usize, at: Instant) {
+    /// One event of the burst, carrying `bytes`, handled from `began` to
+    /// `ended`. Every [`add`](Self::add) for it must fall inside that window:
+    /// a burst spans from its first event's `began`, so the stage totals
+    /// never exceed the span.
+    pub(crate) fn event(&mut self, bytes: usize, began: Instant, ended: Instant) {
         for stage in 0..N {
             let waited = std::mem::take(&mut self.waited[stage]);
             let longest = std::mem::take(&mut self.longest_wait[stage]);
             self.spent[stage] += waited;
             self.longest[stage] = self.longest[stage].max(longest);
         }
-        self.started.get_or_insert(at);
-        self.last = Some(at);
+        self.started.get_or_insert(began);
+        self.last = Some(ended);
         self.events += 1;
         self.bytes += bytes as u64;
+    }
+
+    /// A step of `stage` that is not an event, such as sending a batch the
+    /// events left behind. It belongs to the running burst and extends it;
+    /// with no burst running it is idle time and is not counted.
+    pub(crate) fn add_between(&mut self, stage: usize, began: Instant, ended: Instant) {
+        if self.started.is_none() {
+            return;
+        }
+        self.add(stage, ended - began);
+        self.last = self.last.max(Some(ended));
     }
 
     /// Chunks the burst lost, as a lagging broadcast receiver reports them.
@@ -132,11 +146,15 @@ mod tests {
 
         timing.add_wait(0, Duration::from_secs(5));
         timing.add(1, Duration::from_micros(100));
-        timing.event(10, t0);
+        timing.event(10, t0, t0 + Duration::from_micros(100));
         timing.add_wait(0, Duration::from_micros(200));
         timing.add_wait(0, Duration::from_micros(100));
         timing.add(1, Duration::from_micros(700));
-        timing.event(5, t0 + Duration::from_millis(4));
+        timing.event(
+            5,
+            t0 + Duration::from_micros(3300),
+            t0 + Duration::from_millis(4),
+        );
         timing.dropped(2);
         timing.add_wait(0, Duration::from_millis(150));
 
@@ -155,5 +173,59 @@ mod tests {
             )
         );
         assert_eq!(timing.ends_at(), None, "the next burst starts empty");
+    }
+
+    /// Sum of every `<stage>_us` field and `span_us`, from a summary line.
+    fn stage_sum_and_span(line: &str) -> (u128, u128) {
+        let mut sum = 0;
+        let mut span = 0;
+        for field in line.split(' ') {
+            let (key, value) = field.split_once('=').expect("key=value");
+            let value: u128 = value.parse().expect("number");
+            if key == "span_us" {
+                span = value;
+            } else if key.ends_with("_us") && !key.ends_with("_max_us") {
+                sum += value;
+            }
+        }
+        (sum, span)
+    }
+
+    #[test]
+    fn a_single_event_burst_spans_the_time_its_event_took() {
+        let mut timing = BurstTiming::new(["read", "send"]);
+        let t0 = Instant::now();
+        timing.add(0, Duration::from_micros(300));
+        timing.add(1, Duration::from_micros(200));
+        timing.event(1, t0, t0 + Duration::from_micros(500));
+
+        let line = timing.take_ended(t0 + BURST_IDLE * 2).expect("burst");
+        assert_eq!(stage_sum_and_span(&line), (500, 500), "{line}");
+    }
+
+    #[test]
+    fn stage_totals_never_exceed_the_span() {
+        let mut timing = BurstTiming::new(["wait", "read", "flush"]);
+        let t0 = Instant::now();
+        let at = |us: u64| t0 + Duration::from_micros(us);
+
+        // A flush before any burst is idle time.
+        timing.add_between(2, at(0), at(50));
+        timing.add_wait(0, Duration::from_millis(3));
+        timing.add(1, Duration::from_micros(100));
+        timing.event(10, at(1_000), at(1_100));
+        timing.add_wait(0, Duration::from_micros(400));
+        timing.add(1, Duration::from_micros(100));
+        timing.event(10, at(1_500), at(1_600));
+        // A flush after the last event still belongs to the burst.
+        timing.add_wait(0, Duration::from_micros(300));
+        timing.add_between(2, at(1_900), at(2_000));
+        timing.add_wait(0, Duration::from_millis(100));
+
+        let line = timing.take_ended(at(2_000) + BURST_IDLE).expect("burst");
+        let (sum, span) = stage_sum_and_span(&line);
+        assert_eq!(span, 1_000, "{line}");
+        assert!(sum <= span, "stage totals {sum} exceed span {span}: {line}");
+        assert_eq!(sum, 700, "{line}");
     }
 }

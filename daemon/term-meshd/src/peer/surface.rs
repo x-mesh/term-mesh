@@ -1932,7 +1932,7 @@ impl PtySurface {
                             &tx,
                             broadcast_batch.flush_due_at(tokio::time::Instant::now()),
                         );
-                        timing.add(5, flushing.elapsed());
+                        timing.add_between(5, flushing, std::time::Instant::now());
                         continue;
                     }
                     ready = async_fd.readable() => ready,
@@ -2091,7 +2091,7 @@ impl PtySurface {
                         );
                         let sent = std::time::Instant::now();
                         timing.add(5, sent - broadcasting);
-                        timing.event(chunk_len, sent);
+                        timing.event(chunk_len, reading, sent);
                     }
                     Ok(Err(e)) => {
                         tracing::warn!(

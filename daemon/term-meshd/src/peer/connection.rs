@@ -358,7 +358,7 @@ async fn writer_loop(
             Some(Payload::PtyData(data)) => data.payload.len(),
             _ => 0,
         };
-        timing.event(bytes, written);
+        timing.event(bytes, writing, written);
     }
 }
 
@@ -2188,7 +2188,7 @@ fn spawn_attach_relay(
                             }
                             let sent = std::time::Instant::now();
                             timing.add(2, sent - sending);
-                            timing.event(len as usize, sent);
+                            timing.event(len as usize, building, sent);
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
                             timing.dropped(n);
