@@ -2062,6 +2062,23 @@ fn rotate_log(path: &Path) -> Result<(), String> {
     fs::rename(path, &rotated).map_err(|e| e.to_string())
 }
 
+/// `refs` for the unattended sweep: the peer host's shells join them only
+/// when `gc.json` sets `reclaim_idle_shells` and a peer host runs.
+pub fn periodic_refs(
+    refs: GcRefs,
+    paths: &GcPaths,
+    host: Option<std::sync::Arc<crate::peer::layout::PeerHost>>,
+) -> GcRefs {
+    match host {
+        Some(host) if paths.reclaim_idle_shells => GcRefs {
+            peer_surfaces: Some(host.surface_activity()),
+            peer_host: Some(std::sync::Arc::downgrade(&host)),
+            ..refs
+        },
+        _ => refs,
+    }
+}
+
 /// The unattended sweep. Restricted to [`AUTO_CATEGORIES`], plus idle peer
 /// shells when `gc.json` sets `reclaim_idle_shells`, so it can never remove a
 /// worktree or a checkout no matter what the scan turned up.
@@ -3912,6 +3929,34 @@ mod tests {
             touched(&on, "peer-surface:bb22").as_deref(),
             Some("foreground_busy")
         );
+    }
+
+    #[test]
+    fn the_periodic_sweep_sees_the_running_host_only_when_enabled() {
+        use crate::peer::layout::PeerHost;
+        use crate::peer::surface::PtyManager;
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = paths_for(temp.path());
+        let host = std::sync::Arc::new(PeerHost::new(std::sync::Arc::new(PtyManager::new())));
+
+        let off = periodic_refs(GcRefs::default(), &paths, Some(host.clone()));
+        assert!(off.peer_surfaces.is_none() && off.peer_host.is_none());
+
+        paths.reclaim_idle_shells = true;
+        let no_host = periodic_refs(GcRefs::default(), &paths, None);
+        assert!(no_host.peer_surfaces.is_none() && no_host.peer_host.is_none());
+
+        let repo = temp.path().join("repo");
+        let refs = GcRefs {
+            repo_paths: vec![repo.clone()],
+            ..GcRefs::default()
+        };
+        let on = periodic_refs(refs, &paths, Some(host.clone()));
+        assert_eq!(on.peer_surfaces.as_deref().map(<[_]>::len), Some(0));
+        let held = on.peer_host.as_ref().and_then(|weak| weak.upgrade());
+        assert!(held.is_some_and(|held| std::sync::Arc::ptr_eq(&held, &host)));
+        assert_eq!(on.repo_paths, vec![repo], "the other references stay");
+        periodic_safe_sweep(&paths, &on).unwrap();
     }
 
     #[test]
