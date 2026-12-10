@@ -1183,14 +1183,28 @@ final class Workspace: Identifiable {
         }
         // Remote panes carry a host chip in the tab title so mixed
         // workspaces stay legible even for non-focused panes (Phase 1
-        // remote pane primitive, always-on signal).
-        if let hostKey = (panels[panelId] as? TerminalPanel)?.remoteHostKey {
-            let hostLabel = PeerHostProfileStore.shared.displayLabel(for: hostKey)
-            if !base.hasSuffix(" ⌁ \(hostLabel)") {
-                return "\(base) ⌁ \(hostLabel)"
-            }
+        // remote pane primitive, always-on signal). Remote agent panes get
+        // the same chip: a Project member is named after its role alone.
+        let hostKey = (panels[panelId] as? TerminalPanel)?.remoteHostKey
+            ?? remoteAgentPaneSessions[panelId]?.lease.key
+        if let hostKey {
+            return Self.titleWithRemoteHost(
+                base,
+                hostLabel: PeerHostProfileStore.shared.displayLabel(for: hostKey)
+            )
         }
         return base
+    }
+
+    /// `base` with the ` ⌁ <host>` chip, unless it already names the host:
+    /// either chip form, or the `<name> @<host>` title a remote agent pane is
+    /// given when it opens.
+    nonisolated static func titleWithRemoteHost(_ base: String, hostLabel: String) -> String {
+        guard !hostLabel.isEmpty,
+              !base.hasSuffix(" ⌁ \(hostLabel)"),
+              !base.hasSuffix(" @\(hostLabel)")
+        else { return base }
+        return "\(base) ⌁ \(hostLabel)"
     }
 
     func syncPinnedStateForTab(_ tabId: TabID, panelId: UUID) {
@@ -4218,6 +4232,17 @@ final class Workspace: Identifiable {
         let agentSession = panel.session
         let panelId = panel.id
         remoteAgentPaneSessions[panelId] = session
+        // The tab was titled before the pane knew its host.
+        if let tabId = surfaceIdFromPanelId(panelId) {
+            bonsplitController.updateTab(
+                tabId,
+                title: resolvedPanelTitle(
+                    panelId: panelId,
+                    fallback: panelTitles[panelId] ?? panel.displayTitle
+                ),
+                hasCustomTitle: panelCustomTitles[panelId] != nil
+            )
+        }
         // Reattach is the drop path, deliberately: the pane's AgentSession is
         // fixed for the panel's life and `consume` is not idempotent, so a
         // replayed stream needs a fresh pane. Dropping here rebuilds it

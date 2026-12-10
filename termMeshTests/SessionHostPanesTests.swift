@@ -1052,6 +1052,33 @@ final class RemoteAgentPaneRoutingTests: XCTestCase {
         )
     }
 
+    /// A Project member pane is named after its role alone, so the tab
+    /// carries the host chip; a pane already titled "<name> @<host>" does not
+    /// get the host twice.
+    func test_tabTitleAddsTheHostOnce() {
+        XCTAssertEqual(
+            Workspace.titleWithRemoteHost("reviewer", hostLabel: "jw11"),
+            "reviewer ⌁ jw11"
+        )
+        XCTAssertEqual(
+            Workspace.titleWithRemoteHost("reviewer @jw11", hostLabel: "jw11"),
+            "reviewer @jw11"
+        )
+        XCTAssertEqual(
+            Workspace.titleWithRemoteHost("reviewer ⌁ jw11", hostLabel: "jw11"),
+            "reviewer ⌁ jw11"
+        )
+        XCTAssertEqual(
+            Workspace.titleWithRemoteHost("reviewer", hostLabel: ""),
+            "reviewer"
+        )
+        XCTAssertEqual(
+            Workspace.titleWithRemoteHost("reviewer @jw1", hostLabel: "jw11"),
+            "reviewer @jw1 ⌁ jw11",
+            "a different host in the name is not this host"
+        )
+    }
+
     /// Only claude is measured to take `control_request`/`interrupt` on
     /// its NDJSON stdin; a stop button on a bridged CLI would do nothing.
     func test_onlyClaudeOffersInterrupt() {
