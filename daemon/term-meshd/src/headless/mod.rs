@@ -5078,6 +5078,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recipient_availability_tracks_single_turn_input_and_parking() {
+        let _scope = scoped_root();
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn `cat`");
+        let stdin = child.stdin.take().expect("cat stdin");
+
+        let agent_id = "test-recipient".to_string();
+        let agent = HeadlessAgent {
+            id: agent_id.clone(),
+            name: agent_id.clone(),
+            cli: "codex".into(),
+            model: "sonnet".into(),
+            effort: String::new(),
+            team_name: "test-team".into(),
+            team_uuid: "00000000-0000-0000-0000-000000000000".into(),
+            working_directory: "/tmp".into(),
+            child: Some(child),
+            stdin: Some(stdin),
+            stdout_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffer::new(100))),
+            protocol: Box::new(protocol::CodexExecText),
+            status: AgentStatus::Running,
+            pid: 0,
+            created_at: 0,
+            session_id: None,
+            last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            parked: false,
+            usage: Arc::new(UsageCounters::default()),
+            auto_recycle_every: None,
+            completed_task_count: 0,
+            expected_task_id: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let mut mgr = HeadlessManager::new();
+        mgr.agents.insert(agent_id.clone(), agent);
+
+        assert_eq!(mgr.recipient_unavailable_reason(&agent_id), None);
+        mgr.send_message(&agent_id, "one turn").await.expect("send");
+        assert_eq!(
+            mgr.recipient_unavailable_reason(&agent_id),
+            Some("one_shot_input_used")
+        );
+        let agent = mgr.agents.get_mut(&agent_id).expect("test recipient");
+        agent.status = AgentStatus::Parked;
+        assert_eq!(mgr.recipient_unavailable_reason(&agent_id), Some("parked"));
+    }
+
+    #[tokio::test]
     async fn auto_reply_expectation_follows_task_capsule() {
         let _scope = scoped_root();
         let mut child = tokio::process::Command::new("cat")
@@ -5447,6 +5497,21 @@ mod tests {
                 "kill guard did not terminate the process group"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl HeadlessManager {
+    pub(crate) fn recipient_unavailable_reason(&self, agent_id: &str) -> Option<&'static str> {
+        match self.agents.get(agent_id) {
+            None => Some("session_missing"),
+            Some(agent) if agent.parked || agent.status == AgentStatus::Parked => Some("parked"),
+            Some(agent) if agent.status != AgentStatus::Running => Some("session_not_running"),
+            Some(agent) if agent.stdin.is_some() => None,
+            Some(agent) if agent.protocol.closes_stdin_after_message() => {
+                Some("one_shot_input_used")
+            }
+            Some(_) => Some("input_closed"),
         }
     }
 }

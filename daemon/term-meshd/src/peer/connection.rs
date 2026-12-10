@@ -1011,6 +1011,31 @@ async fn reader_loop(
                         error_code: "method_not_allowed".to_string(),
                         error_message: format!("{} is not callable by a peer", request.method),
                     })
+                } else if request.method == "team.recipients" {
+                    let result = match (
+                        host.team_manager(),
+                        serde_json::from_str(&request.params_json),
+                    ) {
+                        (Some(manager), Ok(params)) => {
+                            mesh_recipients(&manager, Some(&host), &params).await
+                        }
+                        (None, _) => Err("host has no team subsystem".to_string()),
+                        (_, Err(error)) => Err(format!("invalid params: {error}")),
+                    };
+                    Some(match result {
+                        Ok(value) => TeamCallResponse {
+                            ok: true,
+                            result_json: value.to_string(),
+                            error_code: String::new(),
+                            error_message: String::new(),
+                        },
+                        Err(error_message) => TeamCallResponse {
+                            ok: false,
+                            result_json: String::new(),
+                            error_code: "recipient_lookup_failed".to_string(),
+                            error_message,
+                        },
+                    })
                 } else if let Some(manager) = host.team_manager() {
                     Some(
                         run_headless_team_call(
@@ -2215,6 +2240,7 @@ pub(crate) fn reap_if_abandoned_after(
 /// caller is an autonomous process rather than a person.
 const TEAM_CALL_ALLOWED_METHODS: &[&str] = &[
     "team.status",
+    "team.recipients",
     "team.list",
     "team.read",
     "team.collect",
@@ -2694,8 +2720,90 @@ pub(crate) fn team_call_allowed(method: &str) -> bool {
 /// separate from `team_call_allowed`: widening generic peer calls would let
 /// an unscoped machine spawn processes.
 pub(crate) fn team_leader_call_allowed(method: &str) -> bool {
-    method != "team.list"
+    !matches!(method, "team.list" | "team.recipients")
         && (team_call_allowed(method) || peer_proto::team_leader::scoped_method_allowed(method))
+}
+
+// Project selectors resolve against published presentations, not inferred paths.
+pub(crate) async fn mesh_recipients(
+    manager: &tokio::sync::Mutex<crate::headless::HeadlessManager>,
+    host: Option<&PeerHost>,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let selector = |key| {
+        params
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    };
+    let (team, presentation) = match (selector("team_name"), selector("project_id")) {
+        (Some(team), None) if params.get("project_id").is_none() => (team.to_owned(), None),
+        (None, Some(project_id)) if params.get("team_name").is_none() => {
+            let project = host
+                .and_then(|host| {
+                    host.project_presentations()
+                        .into_iter()
+                        .find(|project| project.project_id == project_id)
+                })
+                .ok_or_else(|| format!("project presentation not found: {project_id}"))?;
+            (project.team_name.clone(), Some(project))
+        }
+        _ => return Err("provide exactly one nonempty team_name or project_id".into()),
+    };
+    let mut manager = manager.lock().await;
+    let registered_team = manager.get_team(&team);
+    let matches_team = registered_team.is_some_and(|record| {
+        presentation
+            .as_ref()
+            .is_none_or(|project| record.team_uuid == project.team_uuid)
+    });
+    if !matches_team && presentation.is_none() {
+        return Err(format!("team not found: {team}"));
+    }
+
+    let hostname = hostname_or("localhost");
+    let recipient = |id: &str, name: &str, provider: &str, reason: Option<&str>| {
+        serde_json::json!({
+            "host": hostname, "team_name": team, "agent_id": id, "agent_name": name,
+            "provider": provider, "can_receive": reason.is_none(), "unavailable_reason": reason,
+        })
+    };
+    let mut rows = Vec::new();
+    if matches_team {
+        for agent in manager.list(Some(&team)).await {
+            let reason = if matches!(agent.cli.as_str(), "claude" | "codex") {
+                manager.recipient_unavailable_reason(&agent.id)
+            } else {
+                Some("unsupported_provider")
+            };
+            rows.push(recipient(&agent.id, &agent.name, &agent.cli, reason));
+        }
+    }
+    if let Some(project) = presentation.as_ref() {
+        for member in &project.members {
+            if !rows
+                .iter()
+                .any(|row| row["agent_id"] == member.agent_instance_id)
+            {
+                rows.push(recipient(
+                    &member.agent_instance_id,
+                    &member.name,
+                    &member.cli,
+                    Some("no_managed_input_transport"),
+                ));
+            }
+        }
+        if !rows.iter().any(|row| row["agent_name"] == "leader") {
+            rows.push(recipient(
+                &project.leader_surface_id,
+                "leader",
+                &project.leader_cli,
+                Some("no_managed_input_transport"),
+            ));
+        }
+    }
+    rows.sort_by(|left, right| left["agent_id"].as_str().cmp(&right["agent_id"].as_str()));
+    Ok(serde_json::json!({ "recipients": rows }))
 }
 
 /// Run one allow-listed `team.*` method against a headless team manager.
@@ -5224,7 +5332,7 @@ mod team_call_allow_list_tests {
             .iter()
             .copied()
             .chain(peer_proto::team_leader::SCOPED_METHODS.iter().copied())
-            .filter(|method| *method != "team.list")
+            .filter(|method| team_leader_call_allowed(method))
             .filter(|method| !served.iter().any(|s| s == method))
             .collect();
         missing.sort();
@@ -5344,6 +5452,8 @@ mod team_call_allow_list_tests {
         daemon_methods.sort();
 
         assert_eq!(cli_methods, daemon_methods);
+        assert!(team_call_allowed("team.recipients"));
+        assert!(!team_leader_call_allowed("team.recipients"));
         assert!(team_call_allowed("team.correlation.register"));
         assert!(team_call_allowed("team.correlation.get"));
         assert!(team_call_allowed("team.correlation.cancel"));

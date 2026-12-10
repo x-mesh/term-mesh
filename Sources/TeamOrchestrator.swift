@@ -7536,6 +7536,63 @@ final class TeamOrchestrator: ObservableObject {
         return nativeAgentPanel(workspaceId: agent.workspaceId, panelId: panelId) == nil
     }
 
+    func meshRecipients(teamName: String?, projectID: String?, hostname: String) -> [[String: Any]]? {
+        let matches = teams.values.filter { team in
+            if let teamName { return team.id == teamName }
+            return Self.effectiveRemotePresentationProjectID(
+                storedProjectID: team.remotePresentationProjectID,
+                teamUUID: team.teamUuid,
+                teamName: team.id
+            ) == projectID
+        }
+        guard matches.count == 1, let team = matches.first else { return nil }
+
+        func row(id: String, name: String, provider: String, host: String, reason: String?) -> [String: Any] {
+            [
+                "host": host, "team_name": team.id, "agent_id": id, "agent_name": name,
+                "provider": provider, "can_receive": reason == nil,
+                "unavailable_reason": reason as Any? ?? NSNull(),
+            ]
+        }
+
+        var rows = team.agents.map { agent in
+            let reason: String?
+            if agent.hostKey != nil {
+                reason = "query_owning_host"
+            } else if agent.cli != "claude" && agent.cli != "codex" {
+                reason = "unsupported_provider"
+            } else if migratingAgents.contains(agentOperationKey(teamName: team.id, agentInstanceId: agent.agentInstanceId)) {
+                reason = "migration_in_flight"
+            } else if let panelID = agent.panelId,
+                      let session = nativeAgentPanel(workspaceId: agent.workspaceId, panelId: panelID)?.session {
+                reason = session.isRunning && !session.isRemoteSession ? nil : "session_not_running"
+            } else if let panelID = agent.panelId, agent.cli == "claude",
+                      claudeInboxRecord(forPanel: panelID) != nil {
+                reason = nil
+            } else {
+                reason = "no_managed_input_transport"
+            }
+            return row(id: agent.agentInstanceId, name: agent.name, provider: agent.cli,
+                       host: agent.hostKey ?? hostname, reason: reason)
+        }
+
+        let leaderHost: String
+        let leaderReason: String?
+        let leaderProvider = team.leaderCli ?? "unknown"
+        if case let .peer(key) = team.leaderEndpoint {
+            leaderHost = key
+            leaderReason = "query_owning_host"
+        } else {
+            leaderHost = hostname
+            leaderReason = team.leaderReady && leaderProvider == "claude"
+                && claudeInboxLeaderRecord(forPanel: team.leaderPanelId) != nil
+                ? nil : "no_managed_input_transport"
+        }
+        rows.append(row(id: team.leaderPanelId.uuidString, name: "leader",
+                        provider: leaderProvider, host: leaderHost, reason: leaderReason))
+        return rows
+    }
+
     private func claudeInboxRecord(forPanel panelId: UUID) -> ClaudeInboxRecord? {
         guard ClaudeInboxDelivery.isEnabled() else { return nil }
         return ClaudeInboxRegistry.shared.record(for: panelId)

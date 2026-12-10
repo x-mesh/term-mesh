@@ -29,6 +29,7 @@ public enum PeerTeamCall {
     public static let allowedMethods: Set<String> = [
         // Reads — the team's own state.
         "team.status",
+        "team.recipients",
         "team.list",
         "team.read",
         "team.collect",

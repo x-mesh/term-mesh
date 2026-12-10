@@ -2557,6 +2557,7 @@ class TerminalController {
         "team.collect",
         // Status/list/inbox need team struct with panel UUIDs
         "team.list",
+        "team.recipients",
         "team.status",
         "team.inbox",
         "team.agent.status",
@@ -2603,6 +2604,9 @@ class TerminalController {
     /// MainActor on a semaphore: data-only work stays on `teamDataQueue`,
     /// and UI methods cooperatively hop only inside their existing handlers.
     func peerTeamCommandAsync(method: String, params: [String: Any]) async -> String {
+        if method == "team.recipients" {
+            return v2Error(id: 1, code: "method_not_allowed", message: "Recipient lookup requires a host connection")
+        }
         if Self.teamDataCommands.contains(method) {
             return teamDataQueue.sync {
                 dispatchTeamDataCommandDirect(method: method, params: params, id: 1)
@@ -2838,6 +2842,22 @@ class TerminalController {
             return await asyncTeamCollect(params: params, id: id)
         case "team.list":
             return await asyncTeamList(params: params, id: id)
+        case "team.recipients":
+            let team = params["team_name"] as? String
+            let project = params["project_id"] as? String
+            let validTeam = team.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            let validProject = project.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            guard (validTeam && params["project_id"] == nil) || (validProject && params["team_name"] == nil) else {
+                return v2Error(id: id, code: "invalid_params", message: "Provide exactly one nonempty team_name or project_id")
+            }
+            let hostname = ProcessInfo.processInfo.hostName
+            let rows = await MainActor.run {
+                TeamOrchestrator.shared.meshRecipients(teamName: team, projectID: project, hostname: hostname)
+            }
+            guard let rows else {
+                return v2Error(id: id, code: "not_found", message: "Team or Project not found")
+            }
+            return v2Ok(id: id, result: ["recipients": rows])
         case "team.status":
             return await asyncTeamStatus(params: params, id: id)
         case "team.inbox":
