@@ -270,15 +270,24 @@ impl MobileState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TextState {
+    Submitted,
+    Delivered,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DedupeState {
     Pending,
-    Delivered,
+    Accepted(TextState),
+    Unconfirmed,
 }
 
 enum DedupeAdmission {
     New,
-    Delivered,
+    Accepted(TextState),
+    Unconfirmed,
     Pending,
 }
 
@@ -3930,11 +3939,70 @@ struct TextBody {
     submit: bool,
 }
 
+fn text_receipt(
+    surface_id: &str,
+    kind: &str,
+    request_id: Option<&str>,
+    state: TextState,
+    deduplicated: bool,
+) -> Value {
+    json!({
+        "surface_id": surface_id, "kind": kind, "request_id": request_id,
+        "state": state, "delivered": state == TextState::Delivered,
+        "deduplicated": deduplicated,
+    })
+}
+
+fn agent_text_state(result: &Value) -> Result<TextState, ApiError> {
+    if result["delivery_scope"] == "peer_transport_failed"
+        || result["text_delivered"] == false
+        || result["sent"] == false
+    {
+        return Err(unconfirmed_text_error());
+    }
+    Ok(TextState::Submitted)
+}
+
+fn unconfirmed_text_error() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "text_submission_failed",
+        "the app did not confirm submission to the agent transport",
+    )
+}
+
+fn pane_text_state(chat_mode: bool, result: &Value) -> TextState {
+    if chat_mode || result["queued"] == true {
+        TextState::Submitted
+    } else {
+        TextState::Delivered
+    }
+}
+
 async fn text_handler(
     State(state): State<SharedState>,
     Path(surface_id): Path<String>,
     axum::Extension(caller): axum::Extension<Caller>,
     Json(body): Json<TextBody>,
+) -> Response {
+    match submit_text(state, surface_id, caller, body).await {
+        Ok(response) => response,
+        Err(error) => (
+            error.status,
+            Json(json!({
+                "state": "failed", "delivered": false,
+                "error": { "code": error.code, "message": error.message },
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn submit_text(
+    state: SharedState,
+    surface_id: String,
+    caller: Caller,
+    body: TextBody,
 ) -> ApiResult {
     if body.text.trim().is_empty() {
         return Err(ApiError::bad_request(
@@ -3974,17 +4042,21 @@ async fn text_handler(
             if let Some(id) = &request_id {
                 match state.reserve_request(&entry.surface_id, id) {
                     DedupeAdmission::New => {}
-                    DedupeAdmission::Delivered => {
-                        return Ok(Json(json!({
-                            "surface_id": entry.surface_id, "kind": "agent",
-                            "delivered": true, "deduplicated": true, "request_id": id,
-                        }))
+                    DedupeAdmission::Accepted(receipt) => {
+                        return Ok(Json(text_receipt(
+                            &entry.surface_id,
+                            "agent",
+                            Some(id),
+                            receipt,
+                            true,
+                        ))
                         .into_response())
                     }
+                    DedupeAdmission::Unconfirmed => return Err(unconfirmed_text_error()),
                     DedupeAdmission::Pending => {
                         return Err(ApiError::conflict(
                             "request_in_flight",
-                            "a request with this id is still being delivered",
+                            "a request with this id is still being submitted",
                         ))
                     }
                 }
@@ -4005,21 +4077,26 @@ async fn text_handler(
                     return Err(error);
                 }
             };
+            let receipt = agent_text_state(&result);
+            // An unconfirmed write can already be at the receiving host. Keep
+            // the request id reserved for its original result on a retry.
             if let Some(id) = request_id.as_deref() {
-                state.commit_request(&entry.surface_id, id);
+                if result["delivery_scope"] == "peer_transport_failed" {
+                    state.forget_request(&entry.surface_id, id);
+                } else {
+                    state.commit_request(&entry.surface_id, id, receipt.as_ref().ok().copied());
+                }
             }
-            Ok((
-                StatusCode::ACCEPTED,
-                Json(json!({
-                    "surface_id": entry.surface_id,
-                    "kind": "agent",
-                    "delivered": true,
-                    "deduplicated": false,
-                    "request_id": request_id,
-                    "delivery_scope": result.get("delivery_scope").cloned().unwrap_or(Value::Null),
-                })),
-            )
-                .into_response())
+            let mut response = text_receipt(
+                &entry.surface_id,
+                "agent",
+                request_id.as_deref(),
+                receipt?,
+                false,
+            );
+            response["delivery_scope"] =
+                result.get("delivery_scope").cloned().unwrap_or(Value::Null);
+            Ok((StatusCode::ACCEPTED, Json(response)).into_response())
         }
         TargetKind::Leader => {
             let mut params = json!({ "team_name": entry.team_name, "text": body.text });
@@ -4033,6 +4110,8 @@ async fn text_handler(
                 Json(json!({
                     "surface_id": entry.surface_id,
                     "kind": "leader",
+                    "state": TextState::Submitted,
+                    "delivered": false,
                     "request_id": pick("request_id"),
                     "stored": pick("stored"),
                     "wake_dispatched": pick("wake_dispatched"),
@@ -4065,17 +4144,21 @@ async fn text_handler(
             if let Some(id) = &request_id {
                 match state.reserve_request(&entry.surface_id, id) {
                     DedupeAdmission::New => {}
-                    DedupeAdmission::Delivered => {
-                        return Ok(Json(json!({
-                            "surface_id": entry.surface_id, "kind": "pane",
-                            "delivered": true, "deduplicated": true, "request_id": id,
-                        }))
+                    DedupeAdmission::Accepted(receipt) => {
+                        return Ok(Json(text_receipt(
+                            &entry.surface_id,
+                            "pane",
+                            Some(id),
+                            receipt,
+                            true,
+                        ))
                         .into_response())
                     }
+                    DedupeAdmission::Unconfirmed => return Err(unconfirmed_text_error()),
                     DedupeAdmission::Pending => {
                         return Err(ApiError::conflict(
                             "request_in_flight",
-                            "a request with this id is still being delivered",
+                            "a request with this id is still being submitted",
                         ))
                     }
                 }
@@ -4097,31 +4180,33 @@ async fn text_handler(
                 )
                 .await
             };
-            if let Err(error) = delivery {
-                if let Some(id) = request_id.as_deref() {
-                    state.forget_request(&entry.surface_id, id);
+            let receipt = match delivery {
+                Ok(result) => pane_text_state(chat_mode, &result),
+                Err(error) => {
+                    if let Some(id) = request_id.as_deref() {
+                        state.forget_request(&entry.surface_id, id);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
+            };
             if let Some(id) = request_id.as_deref() {
-                state.commit_request(&entry.surface_id, id);
+                state.commit_request(&entry.surface_id, id, Some(receipt));
             }
-            Ok(Json(json!({
-                "surface_id": entry.surface_id,
-                "kind": "pane",
-                "mode": if chat_mode { "chat" } else { "terminal" },
-                "delivered": true,
-                "deduplicated": false,
-                "request_id": request_id,
-            }))
-            .into_response())
+            let mut response = text_receipt(
+                &entry.surface_id,
+                "pane",
+                request_id.as_deref(),
+                receipt,
+                false,
+            );
+            response["mode"] = json!(if chat_mode { "chat" } else { "terminal" });
+            Ok(Json(response).into_response())
         }
     }
 }
 
 impl MobileState {
-    /// Returns true when this `request_id` was already delivered inside the
-    /// dedupe window (so the caller must not type it again).
+    /// Keep retries within the request window tied to their original submission.
     fn reserve_request(&self, surface_id: &str, request_id: &str) -> DedupeAdmission {
         let key = format!("{surface_id}\u{0}{request_id}");
         let now = Instant::now();
@@ -4129,7 +4214,8 @@ impl MobileState {
         seen.retain(|_, (first, _)| now.duration_since(*first) < DEDUPE_WINDOW);
         if let Some((_, state)) = seen.get(&key) {
             return match state {
-                DedupeState::Delivered => DedupeAdmission::Delivered,
+                DedupeState::Accepted(receipt) => DedupeAdmission::Accepted(*receipt),
+                DedupeState::Unconfirmed => DedupeAdmission::Unconfirmed,
                 DedupeState::Pending => DedupeAdmission::Pending,
             };
         }
@@ -4137,16 +4223,91 @@ impl MobileState {
         DedupeAdmission::New
     }
 
-    fn commit_request(&self, surface_id: &str, request_id: &str) {
+    fn commit_request(&self, surface_id: &str, request_id: &str, receipt: Option<TextState>) {
         let key = format!("{surface_id}\u{0}{request_id}");
         if let Some((_, state)) = self.dedupe.lock().unwrap().get_mut(&key) {
-            *state = DedupeState::Delivered;
+            *state = receipt.map_or(DedupeState::Unconfirmed, DedupeState::Accepted);
         }
     }
 
     fn forget_request(&self, surface_id: &str, request_id: &str) {
         let key = format!("{surface_id}\u{0}{request_id}");
         self.dedupe.lock().unwrap().remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod text_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn chat_transport_acceptance_is_only_submission() {
+        for scope in [
+            "transport_write",
+            "queued_local",
+            "peer_transport_write",
+            "peer_transport_queued",
+        ] {
+            let state = agent_text_state(&json!({"delivery_scope": scope, "text_delivered": true}))
+                .unwrap();
+            let receipt = text_receipt("agent", "agent", Some("r"), state, false);
+            assert_eq!(receipt["state"], "submitted");
+            assert_eq!(receipt["delivered"], false);
+        }
+        assert!(pane_text_state(true, &json!({"submitted": true})) == TextState::Submitted);
+    }
+
+    #[test]
+    fn explicit_app_failure_has_an_error_and_terminal_queue_is_only_submission() {
+        for result in [
+            json!({"delivery_scope": "peer_transport_failed"}),
+            json!({"text_delivered": false}),
+            json!({"sent": false}),
+        ] {
+            let error = agent_text_state(&result).err().unwrap();
+            assert_eq!(error.status, StatusCode::BAD_GATEWAY);
+            assert_eq!(error.code, "text_submission_failed");
+        }
+        assert!(pane_text_state(false, &json!({"queued": true})) == TextState::Submitted);
+        let state = pane_text_state(false, &json!({"queued": false}));
+        let receipt = text_receipt("pane", "pane", Some("r"), state, false);
+        assert_eq!(receipt["state"], "delivered");
+        assert_eq!(receipt["delivered"], true);
+    }
+
+    #[test]
+    fn repeated_request_keeps_its_original_receipt() {
+        let state = new_state(
+            MobileConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                auth: AuthMode::Loopback,
+                allowed_logins: BTreeSet::new(),
+            },
+            remote::new_registry(),
+            None,
+            None,
+        );
+        assert!(matches!(
+            state.reserve_request("pane", "r"),
+            DedupeAdmission::New
+        ));
+        state.commit_request("pane", "r", Some(TextState::Submitted));
+        let DedupeAdmission::Accepted(receipt) = state.reserve_request("pane", "r") else {
+            panic!("expected cached submission");
+        };
+        assert_eq!(
+            text_receipt("pane", "pane", Some("r"), receipt, true)["state"],
+            "submitted"
+        );
+        assert!(matches!(
+            state.reserve_request("pane", "unconfirmed"),
+            DedupeAdmission::New
+        ));
+        state.commit_request("pane", "unconfirmed", None);
+        assert!(matches!(
+            state.reserve_request("pane", "unconfirmed"),
+            DedupeAdmission::Unconfirmed
+        ));
     }
 }
 
