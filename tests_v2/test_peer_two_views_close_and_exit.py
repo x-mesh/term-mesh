@@ -11,8 +11,9 @@ this app is host and viewer, so no remote fixture is needed.
    (same PID, still alive) and the mirror view still relays it.
 2. End the shell. A second adopted view of the same host surface is opened,
    then the host shell runs `exit`. Both the adopted view and the mirror view
-   must stop showing a live relay of it: the view's panel is gone, or its
-   relay session no longer reports the host surface as live.
+   must end: the view's panel is gone, or its relay session reports
+   `pane_health` `ended` (or `failed`). `reconnecting` does not count: a view
+   still retrying the host has not shown the person that the shell ended.
 
 The menu's "Link to Workspace" (`Workspace.linkRemotePane`) has no socket
 path, so the two views here come from `debug.peer.open_remote_pane` and
@@ -89,6 +90,15 @@ def _open_adopted(c) -> tuple[str, str]:
     if not live:
         raise termmeshError(f"no live pane session after open: {c.peer_pane_status()!r}")
     return panel, live[-1]["surface_id"]
+
+
+def _adopted_health(c, host_b64: str) -> str | None:
+    """The adopted view's `pane_health`; None when no session holds the host surface."""
+    rows = [s for s in c.peer_pane_status().get("pane_sessions") or [] if s.get("surface_id") == host_b64]
+    return rows[-1].get("pane_health") if rows else None
+
+
+ENDED = ("ended", "failed")
 
 
 def _adopted_live(c, host_b64: str) -> bool:
@@ -181,18 +191,18 @@ def main() -> int:
             raise termmeshError(f"host shell {pid} did not exit")
 
         def adopted_ended() -> bool:
-            return _text(c, adopted2) is None or not _adopted_live(c, host_b64)
+            return _text(c, adopted2) is None or _adopted_health(c, host_b64) in ENDED + (None,)
 
         def mirror_ended() -> bool:
             if _text(c, mirror) is None:
                 return True
             v = _mirror_view(c, host_b64)
-            return v is None or v.get("pane_health") != "live"
+            return v is None or v.get("pane_health") in ENDED
 
-        ended = _wait(lambda: adopted_ended() and mirror_ended(), 30)
+        ended = _wait(lambda: adopted_ended() and mirror_ended(), 60)
         if not ended:
             raise termmeshError(
-                f"the host shell exited but a view still shows it live "
+                f"the host shell exited but a view did not end within 60s "
                 f"(adopted_ended={adopted_ended()} mirror_ended={mirror_ended()}): "
                 f"{_states(c, host, host_b64, adopted2, mirror)}"
             )
