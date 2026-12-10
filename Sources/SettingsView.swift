@@ -3549,7 +3549,7 @@ struct SettingsView: View {
             return DaemonUpdateNotice(
                 title: "Update Waiting",
                 detail: String(
-                    format: LanguageSettings.localized("This background service is too old to update while %lld shells run. It updates when they end, or restart now."),
+                    format: LanguageSettings.localized("This background service is too old to update while %lld shells run. It updates the next time it starts with none running, or restart now."),
                     liveSurfaces
                 ),
                 offersRestart: true

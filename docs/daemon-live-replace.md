@@ -68,7 +68,10 @@ queue of its own, so starts, stops, and restarts do not wait for it.
 If the daemon refuses and `replace_blocker` still names a reason, the app
 reads `daemon.status` every 60 seconds. When `replace_blocker` is `null`, the
 app calls `daemon.replace` again. If the daemon refuses while
-`replace_blocker` is `null`, the app stops. Settings shows the reason and a
+`replace_blocker` is `null`, the app stops. The app also stops after one
+refusal from a daemon that does not report `replace_blocker`, because it
+cannot know if the reason clears. When the app later starts on a daemon at
+its own version, Settings removes the notice. Settings shows the reason and a
 Restart Now button. That restart ends the running shells and agents, and it
 asks first.
 

@@ -119,6 +119,24 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     )
     static let inPlaceUpdateRetryInterval: DispatchTimeInterval = .seconds(60)
 
+    /// The update notice once a start settled on a daemon. One at the app's
+    /// version, adopted or spawned, has nothing left to update, whatever
+    /// got it there: a restart, or a deferred update that ran once its
+    /// shells were gone.
+    static func inPlaceUpdate(
+        _ current: InPlaceUpdateState, afterStartWithCurrentDaemon daemonIsCurrent: Bool
+    ) -> InPlaceUpdateState {
+        daemonIsCurrent ? .idle : current
+    }
+
+    private func settleInPlaceUpdate(daemonIsCurrent: Bool) {
+        DispatchQueue.main.async {
+            self.inPlaceUpdate = Self.inPlaceUpdate(
+                self.inPlaceUpdate, afterStartWithCurrentDaemon: daemonIsCurrent
+            )
+        }
+    }
+
     // Cancellation token for the events.subscribe streaming Task.
     private var eventSubscriptionTask: Task<Void, Never>?
 
@@ -918,6 +936,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     }
                     if replaceInPlaceAfterAdopt {
                         self.inPlaceUpdater.start(before: status)
+                    } else if deferredLiveProjectSurfaceCount == nil {
+                        self.settleInPlaceUpdate(daemonIsCurrent: !requiresUpgrade)
                     }
                     self.warnIfAdoptedMobileListenerDiffersFromSettings()
                     if let pid = self.getDaemonPeerPid() {
@@ -1047,6 +1067,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 try? logHandle?.close()
                 self.daemonProcess = process
                 self.ownsDaemonRuntime = true
+                self.settleInPlaceUpdate(daemonIsCurrent: true)
                 let daemonPid = process.processIdentifier
                 Logger.daemon.info("daemon started (pid: \(daemonPid, privacy: .public), binary: \(binaryPath, privacy: .public))")
                 DispatchQueue.main.async {
@@ -2551,7 +2572,8 @@ extension TermMeshDaemon {
     /// of their own. A refusal that `daemon.status` still reports as
     /// `replace_blocker` is waited out: the status is read every
     /// `retryInterval`, and the replacement is asked for again once the
-    /// blocker is gone. Any other refusal ends the attempt.
+    /// blocker is gone. Any other refusal ends the attempt, including one
+    /// from a daemon that does not report the field.
     final class InPlaceUpdater: @unchecked Sendable {
         struct Hooks {
             /// A fresh `daemon.status`, nil when the daemon did not answer.
@@ -2603,12 +2625,14 @@ extension TermMeshDaemon {
             // again begins a new attempt.
             guard let now = hooks.status() else { return finish(.idle) }
             guard hooks.stillNeeded(now) else { return finish(.idle) }
+            if case .refused = outcome, now.reportsReplaceBlocker, let blocker = now.replaceBlocker {
+                hooks.publish(.waiting(reason: blocker))
+                return schedule()
+            }
+            // Nothing blocks, or a daemon without the field cannot say
+            // whether its cause clears: retrying every interval could go on
+            // for good, so the attempt ends and a restart remains.
             switch outcome {
-            case .refused(let reason) where !now.reportsReplaceBlocker || now.replaceBlocker != nil:
-                // A daemon without the field cannot say whether the cause
-                // passed; asking it again is as cheap as asking its status.
-                hooks.publish(.waiting(reason: now.replaceBlocker ?? reason))
-                schedule()
             case .refused(let reason):
                 finish(.failed(reason: reason))
             default:

@@ -417,6 +417,44 @@ final class DaemonLifetimeTests: XCTestCase {
         )
     }
 
+    /// A daemon older than `replace_blocker` cannot say whether its refusal
+    /// clears. Retrying it every interval went on for good when the cause
+    /// was permanent; one refusal now ends the attempt.
+    func test_aRefusalFromADaemonWithoutTheBlockerFieldIsNotRetried() {
+        let finished = expectation(description: "the attempt ended")
+        let script = UpdaterScript(
+            statuses: [status(), status(), status()],
+            outcomes: [.refused("1 headless agent(s) are running"), .replaced]
+        )
+        script.onPublish = { if case .failed = $0 { finished.fulfill() } }
+        script.updater(retryInterval: .milliseconds(10)).start(before: status())
+        wait(for: [finished], timeout: 5)
+        // Several retry intervals pass; nothing asks again.
+        let settled = expectation(description: "time for retries that must not come")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertEqual(script.replaceCalls, 1)
+        XCTAssertEqual(
+            script.published,
+            [.replacing, .failed(reason: "1 headless agent(s) are running")]
+        )
+    }
+
+    /// A daemon at the app's version, spawned or adopted, has nothing left to
+    /// update: the notice of a deferred update that ran meanwhile goes away.
+    func test_aStartOnACurrentDaemonClearsTheUpdateNotice() {
+        let waiting = TermMeshDaemon.InPlaceUpdateState.deferredUntilShellsEnd(
+            runningVersion: "0.316.0", liveSurfaces: 2
+        )
+        XCTAssertEqual(TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: true), .idle)
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(.failed(reason: "x"), afterStartWithCurrentDaemon: true), .idle
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.inPlaceUpdate(waiting, afterStartWithCurrentDaemon: false), waiting
+        )
+    }
+
     /// Stopped, restarted or already current: there is nothing to update.
     func test_anUpdateNoLongerNeededStopsWaiting() {
         let finished = expectation(description: "the wait ended")
