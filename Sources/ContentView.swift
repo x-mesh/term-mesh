@@ -4034,6 +4034,8 @@ struct ContentView: View {
         guard !RemoteHostStore.looksLikeGUIPeerHost(connection.hostCapabilities) else { return [:] }
         var answered: [String: [CommandPaletteAgentRecipient]] = [:]
         teams: for team in snapshot.teams {
+            // The host disconnected or changed; its answer would be dropped.
+            if Task.isCancelled { break }
             // A daemon finds a team by name only when it runs the team itself;
             // a Project it shows is found by its id.
             let selectors: [[String: String]] = [["team_name": team.name]]

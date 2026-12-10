@@ -3,8 +3,10 @@
 
 The fixture daemon publishes a Project whose member runs in a surface this Mac
 does not relay. Cmd+P must list that member as an agent row, and the row's
-label must be the host's own answer to `team.recipients`: the member has no
-managed input transport, so the row reads "Can't receive messages". Without
+label must be the host's own answer to `team.recipients`, which the daemon
+gives only when asked by the Project id because the team's name differs from
+it. The member has no managed input transport, so the row reads "Can't receive
+messages". Without
 that answer the row would still be found by name from the roster, labelled
 "Agent", so the label is what this checks.
 """
@@ -86,8 +88,10 @@ def main() -> int:
             surfaces.append(surface_id)
         leader_surface_id, member_surface_id = surfaces
         assert client.attach_surface(leader_surface_id, timeout_s=10).accepted
+        # A name other than the Project id: the daemon refuses the name, so
+        # the app must ask again by the Project id.
         _upsert_project(client, pb.Team(
-            name=project_id,
+            name=f"Palette Team {TOKEN}",
             team_uuid=str(uuid.uuid4()).upper(),
             project_id=project_id,
             working_directory=remote_dir,

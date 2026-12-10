@@ -1093,6 +1093,7 @@ final class CommandPaletteAgentDirectory: ObservableObject {
     private let fetchRemote: RemoteFetch
     private var snapshots: [String: CommandPaletteAgentHostSnapshot] = [:]
     private var generations: [String: Int] = [:]
+    private var fetches: [String: Task<Void, Never>] = [:]
 
     init(
         readLocal: @escaping @MainActor () -> CommandPaletteLocalAgents,
@@ -1110,25 +1111,28 @@ final class CommandPaletteAgentDirectory: ObservableObject {
     }
 
     /// Asks again only the hosts whose socket or teams changed. A host that
-    /// disconnects drops its rows, and an answer that arrives after the host
-    /// changed again is discarded.
+    /// disconnects or changes cancels its lookup and drops its rows, and an
+    /// answer that arrives after that is discarded.
     func update(hosts: [CommandPaletteAgentHostSnapshot]) {
         let current = Dictionary(hosts.map { ($0.paletteHostKey, $0) }, uniquingKeysWith: { first, _ in first })
         for key in snapshots.keys where current[key] == nil {
             snapshots[key] = nil
+            fetches.removeValue(forKey: key)?.cancel()
             generations[key, default: 0] &+= 1
             if remoteRecipients.removeValue(forKey: key) != nil { revision &+= 1 }
         }
         for (key, snapshot) in current where snapshots[key] != snapshot {
             snapshots[key] = snapshot
+            fetches.removeValue(forKey: key)?.cancel()
             let generation = generations[key, default: 0] &+ 1
             generations[key] = generation
             if remoteRecipients.removeValue(forKey: key) != nil { revision &+= 1 }
             guard !snapshot.teams.isEmpty else { continue }
-            Task { @MainActor [weak self] in
+            fetches[key] = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let answer = await self.fetchRemote(snapshot)
-                guard self.generations[key] == generation else { return }
+                guard !Task.isCancelled, self.generations[key] == generation else { return }
+                self.fetches[key] = nil
                 self.remoteRecipients[key] = answer
                 self.revision &+= 1
             }

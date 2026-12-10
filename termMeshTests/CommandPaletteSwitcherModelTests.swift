@@ -774,6 +774,30 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
     }
 
     @MainActor
+    func testAgentDirectoryCancelsALookupForAHostThatDisconnects() async {
+        var release: CheckedContinuation<Void, Never>?
+        var sawCancel = false
+        var finished = false
+        let directory = CommandPaletteAgentDirectory(readLocal: { CommandPaletteLocalAgents() }, fetchRemote: { _ in
+            await withCheckedContinuation { release = $0 }
+            sawCancel = Task.isCancelled
+            finished = true
+            return ["t": [CommandPaletteAgentRecipient(teamName: "t", agentID: "m1", name: "n", provider: "p", isLeader: false, unavailableReason: nil, hostKey: "studio")]]
+        })
+        directory.update(hosts: [CommandPaletteAgentHostSnapshot(teamHost: .direct(sockPath: "/s"), paletteHostKey: "studio", teams: [.init(name: "t", projectID: "")], signature: ["t"])])
+        await waitUntil { release != nil }
+        let before = directory.revision
+        directory.update(hosts: [])
+        release?.resume()
+        await waitUntil { finished }
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertTrue(sawCancel, "the lookup of a disconnected host is cancelled")
+        XCTAssertNil(directory.remoteRecipients["studio"], "its late answer is not cached")
+        XCTAssertEqual(directory.revision, before)
+    }
+
+    @MainActor
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<200 where !condition() {
             await Task.yield()
