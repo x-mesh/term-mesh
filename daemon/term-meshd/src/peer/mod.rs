@@ -6,6 +6,7 @@
 //! protocol can be exercised end-to-end before real PTY integration.
 
 pub mod background_log;
+pub(crate) mod burst_timing;
 pub mod connection;
 pub mod framing;
 pub mod handoff;

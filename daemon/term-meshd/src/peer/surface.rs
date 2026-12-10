@@ -1884,6 +1884,16 @@ impl PtySurface {
 
             let mut buf = vec![0u8; READ_BUF_SIZE];
             let mut broadcast_batch = PtyBroadcastBatch::default();
+            // One debug line per burst of output: where the reader's time
+            // went between the PTY and the broadcast.
+            let mut timing = super::burst_timing::BurstTiming::new([
+                "wait",
+                "read",
+                "filter",
+                "feed",
+                "replay",
+                "broadcast",
+            ]);
             let mut idle_compression = pty
                 .screen
                 .lock()
@@ -1892,6 +1902,8 @@ impl PtySurface {
             loop {
                 let batch_due = broadcast_batch.deadline();
                 let compress_due = idle_compression.due();
+                let burst_end = timing.ends_at().map(tokio::time::Instant::from_std);
+                let waiting_since = std::time::Instant::now();
                 // In order: a batch that is due goes out, then output is
                 // read, and only a surface with neither does idle work.
                 let ready = tokio::select! {
@@ -1912,13 +1924,27 @@ impl PtySurface {
                         return;
                     }
                     _ = sleep_until_due(batch_due), if batch_due.is_some() => {
+                        let flushing = std::time::Instant::now();
+                        // Woken by the batch timer, not by output: the
+                        // PTY stayed empty, so this is still waiting.
+                        timing.add_wait(0, flushing - waiting_since);
                         send_broadcast_batch_output(
                             &tx,
                             broadcast_batch.flush_due_at(tokio::time::Instant::now()),
                         );
+                        timing.add(5, flushing.elapsed());
                         continue;
                     }
                     ready = async_fd.readable() => ready,
+                    _ = sleep_until_due(burst_end), if burst_end.is_some() => {
+                        if let Some(line) = timing.take_ended(std::time::Instant::now()) {
+                            tracing::debug!(
+                                "pty reader burst on surface {}: {line}",
+                                hex_short(&reader_surface.surface_id)
+                            );
+                        }
+                        continue;
+                    }
                     _ = pty.compress_kick.notified(), if idle_compression.is_on() => {
                         idle_compression.disturbed_at(tokio::time::Instant::now());
                         continue;
@@ -1936,6 +1962,7 @@ impl PtySurface {
                         continue;
                     }
                 };
+                timing.add_wait(0, waiting_since.elapsed());
                 let mut guard = match ready {
                     Ok(g) => g,
                     Err(e) => {
@@ -1947,6 +1974,7 @@ impl PtySurface {
                     }
                 };
 
+                let reading = std::time::Instant::now();
                 let result = guard.try_io(|inner| {
                     // Safety: libc::read on a registered, nonblocking fd.
                     let n = unsafe {
@@ -1977,6 +2005,7 @@ impl PtySurface {
                     }
                 });
 
+                timing.add(1, reading.elapsed());
                 match result {
                     Ok(Ok(0)) => {
                         tracing::info!(
@@ -1986,6 +2015,7 @@ impl PtySurface {
                         break;
                     }
                     Ok(Ok(n)) => {
+                        let filtering = std::time::Instant::now();
                         let (bytes, responses, mode_events) = filter.process(&buf[..n]);
                         if !responses.is_empty() {
                             // Synthesised reply to a terminal query
@@ -2016,9 +2046,11 @@ impl PtySurface {
                                 }
                             }
                         }
+                        timing.add(2, filtering.elapsed());
                         if bytes.is_empty() {
                             continue;
                         }
+                        let feeding = std::time::Instant::now();
                         let seq = reader_surface
                             .byte_seq
                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -2039,9 +2071,14 @@ impl PtySurface {
                             screen.feed(&bytes, seq + bytes.len() as u64);
                         }
                         let chunk = PtyChunk { seq, bytes };
+                        let replaying = std::time::Instant::now();
+                        timing.add(3, replaying - feeding);
                         if let Ok(mut replay) = reader_surface.replay.lock() {
                             replay.push(chunk.clone());
                         }
+                        let broadcasting = std::time::Instant::now();
+                        timing.add(4, broadcasting - replaying);
+                        let chunk_len = chunk.bytes.len();
                         let now = tokio::time::Instant::now();
                         idle_compression.output_at(now);
                         send_broadcast_batch_output(
@@ -2052,6 +2089,9 @@ impl PtySurface {
                                 reader_surface.has_recent_interactive_input(),
                             ),
                         );
+                        let sent = std::time::Instant::now();
+                        timing.add(5, sent - broadcasting);
+                        timing.event(chunk_len, sent);
                     }
                     Ok(Err(e)) => {
                         tracing::warn!(
@@ -5572,7 +5612,7 @@ fn inherited_pipe(fd: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-fn hex_short(bytes: &[u8]) -> String {
+pub(super) fn hex_short(bytes: &[u8]) -> String {
     let n = bytes.len().min(4);
     bytes[..n].iter().map(|b| format!("{b:02x}")).collect()
 }
