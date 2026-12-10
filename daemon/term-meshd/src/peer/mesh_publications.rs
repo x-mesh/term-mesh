@@ -119,8 +119,12 @@ impl Grant {
         self.generation == *generation && Self::active_at(self.lookup, now)
     }
 
-    fn permits_send(&self, now: Clock) -> bool {
-        Self::active_at(self.send, now)
+    fn active(&self, now: Clock) -> bool {
+        Self::active_at(self.lookup, now) || Self::active_at(self.send, now)
+    }
+
+    fn permits_send(&self, generation: &Generation, now: Clock) -> bool {
+        self.generation == *generation && Self::active_at(self.send, now)
     }
 }
 
@@ -179,7 +183,7 @@ pub(crate) async fn publish(
         .ok_or_else(|| "standalone session process identity unavailable".to_string())?;
     let now = Clock::now();
     let mut grants = PUBLICATIONS.lock().unwrap();
-    grants.retain(|_, grant| Grant::active_at(grant.lookup, now) || grant.permits_send(now));
+    grants.retain(|_, grant| grant.active(now));
     let recipient_id = grants
         .iter()
         .find(|((id, _), grant)| id == &info.id && grant.generation == generation)
@@ -239,7 +243,7 @@ pub(crate) async fn recipients(
     let ids: Vec<_> = {
         let now = Clock::now();
         let mut grants = PUBLICATIONS.lock().unwrap();
-        grants.retain(|_, grant| Grant::active_at(grant.lookup, now) || grant.permits_send(now));
+        grants.retain(|_, grant| grant.active(now));
         grants
             .iter()
             .filter(|((_, key), grant)| *key == fingerprint && Grant::active_at(grant.lookup, now))
@@ -265,7 +269,7 @@ pub(crate) async fn recipients(
                 "agent_name": info.name,
                 "provider": info.cli,
                 "scope": "published",
-                "send_allowed": grant.permits_send(now),
+                "send_allowed": grant.permits_send(&generation, now),
             }));
         }
     }
@@ -291,7 +295,8 @@ mod tests {
         let mut grant = Grant::new(uuid::Uuid::nil(), generation.clone());
         grant.issue(false, true, now);
         assert!(!grant.permits_lookup(&generation, now));
-        assert!(grant.permits_send(now));
+        assert!(grant.permits_send(&generation, now));
+        assert!(!grant.permits_send(&newer, now));
         grant.issue(true, false, now);
         assert!(grant.permits_lookup(
             &generation,
@@ -325,6 +330,8 @@ mod tests {
             wall: now.wall + GRANT_LIFETIME,
         };
         assert!(grant.permits_lookup(&generation, after_send_expiry));
-        assert!(!grant.permits_send(after_send_expiry));
+        assert!(!grant.permits_send(&generation, after_send_expiry));
+        grant.send = None;
+        assert!(!grant.permits_send(&generation, now));
     }
 }
