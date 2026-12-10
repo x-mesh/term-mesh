@@ -195,8 +195,9 @@ private final class PeerPaneDisconnectBanner: NSVisualEffectView {
 }
 
 /// Offer shown across the top of a local pane while an ssh login to a
-/// registered host runs in it: open that host as a relay pane instead, whose
-/// shell keeps running on the host when the connection drops. Portal-layer
+/// registered host runs in it: open a relay pane with a new shell on that
+/// host, which keeps running on the host when the connection drops. The
+/// text says "new shell" so nobody expects this ssh session to move over. Portal-layer
 /// hosted like `PeerPaneDisconnectBanner`, for the same layering reason.
 private final class SSHRelaySuggestionBanner: NSVisualEffectView {
     private let onOpen: () -> Void
@@ -213,7 +214,7 @@ private final class SSHRelaySuggestionBanner: NSVisualEffectView {
         state = .active
 
         let label = NSTextField(labelWithString: String(
-            format: LanguageSettings.localized("%@ is a registered host. In a relay pane, its shell keeps running there."),
+            format: LanguageSettings.localized("%@ is a registered host. A relay pane opens a new shell there, and it keeps running after you disconnect."),
             hostName
         ))
         label.font = .systemFont(ofSize: 11, weight: .medium)
