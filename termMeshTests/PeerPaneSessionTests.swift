@@ -12147,6 +12147,56 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
 final class PeerOwnedAgentLifecycleTests: XCTestCase {
 
     @MainActor
+    func testMeshRouteDoesNotSendToAPeerWithOnlyLegacyTeamCall() async throws {
+        actor Wire {
+            var input: [Data]
+            var writes = 0
+            init(_ input: [Data]) { self.input = input }
+            func read() throws -> Data {
+                guard !input.isEmpty else { throw CancellationError() }
+                return input.removeFirst()
+            }
+            func write() { writes += 1 }
+        }
+        var hello = Termmesh_Peer_V1_Envelope()
+        hello.hello.protocolVersion = "1.0.0"
+        hello.hello.capabilities = [PeerCapability.teamCallV1]
+        var challenge = Termmesh_Peer_V1_Envelope()
+        challenge.authChallenge.supportedMethods = ["ssh-passthrough"]
+        var result = Termmesh_Peer_V1_Envelope()
+        result.authResult.accepted = true
+        let wire = Wire(try [hello, challenge, result].map(encodeFrame))
+        let session = PeerSession(read: { try await wire.read() }, write: { _ in await wire.write() })
+        try await session.handshake()
+        do {
+            _ = try await TerminalController.callMeshRecipient(session: session, paramsJSON: "{}")
+            XCTFail("legacy peer accepted mesh delivery")
+        } catch let error as PeerSessionError {
+            XCTAssertEqual(error, .capabilityNotNegotiated("team.mesh_send.v1"))
+        }
+        let writes = await wire.writes
+        XCTAssertEqual(writes, 2, "only the handshake may write to a legacy peer")
+    }
+
+    @MainActor
+    func testMeshRouteRefusalReturnsOriginalRequestID() async throws {
+        let requestID = UUID().uuidString
+        let response = await TerminalController.shared.asyncTeamMeshRoute(params: [
+            "request_id": requestID, "team_name": "team", "agent_id": "recipient",
+            "host_key": "unknown-\(UUID().uuidString)", "text": "hello",
+        ], id: 7)
+        let envelope = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+        )
+        let error = try XCTUnwrap(envelope["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, "host_key_not_found")
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["request_id"] as? String, requestID)
+        XCTAssertEqual(data["state"] as? String, "failed")
+        XCTAssertEqual(data["delivered"] as? Bool, false)
+    }
+
+    @MainActor
     func testMeshSendRejectsNonOwningHostAndWorkerAuthority() async throws {
         let orchestrator = TeamOrchestrator.shared
         let teamName = "mesh-delivery-\(UUID().uuidString)"
