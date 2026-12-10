@@ -1058,14 +1058,24 @@ impl HeadlessManager {
             .stdin
             .as_mut()
             .ok_or_else(|| format!("agent has no stdin: {agent_id}"))?;
-        stdin
-            .write_all(&bytes)
-            .await
-            .map_err(|e| format!("write to stdin failed: {e}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("flush stdin failed: {e}"))?;
+        // Opened before the write: the CLI can answer before the write
+        // returns, and its `result` must find the turn open to close it.
+        let was_open = agent
+            .turn_open
+            .swap(true, std::sync::atomic::Ordering::Relaxed);
+        let written = match stdin.write_all(&bytes).await {
+            Ok(()) => stdin
+                .flush()
+                .await
+                .map_err(|e| format!("flush stdin failed: {e}")),
+            Err(e) => Err(format!("write to stdin failed: {e}")),
+        };
+        if let Err(error) = written {
+            agent
+                .turn_open
+                .store(was_open, std::sync::atomic::Ordering::Relaxed);
+            return Err(error);
+        }
 
         // A send that names no task (a nudge, a broadcast) must not drop the
         // pending expectation of an earlier delegated task.
@@ -1082,10 +1092,6 @@ impl HeadlessManager {
         if close_stdin {
             agent.stdin = None;
         }
-
-        agent
-            .turn_open
-            .store(true, std::sync::atomic::Ordering::Relaxed);
 
         // Reset idle tracker on outbound activity (§5.2).
         agent
@@ -4197,6 +4203,80 @@ mod tests {
         .await;
         assert_eq!(next.running_agent_count(), 2);
         let _ = next.destroy_team("turns").await;
+    }
+
+    /// A `result` can arrive while `send_message` is still writing: this
+    /// CLI answers on a message's first byte, and the message is larger
+    /// than a pipe holds. The turn the message opened must still close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_that_arrives_during_the_write_closes_the_turn() {
+        let root = scoped_root();
+        let cli = root.path().join("early-cli.sh");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nwhile b=$(head -c 1) && [ -n \"$b\" ]; do \
+             printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n'; \
+             head -n 1 >/dev/null; done\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "early",
+            "working_directory": root.path().to_string_lossy(),
+            "agents": [
+                {"name": "a", "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                 "cli_path": cli.to_string_lossy()},
+            ],
+        }))
+        .unwrap();
+        let mut mgr = HeadlessManager::new();
+        mgr.create_team(params).await.expect("create_team");
+
+        mgr.send_message("a@early", &"x".repeat(256 * 1024))
+            .await
+            .expect("send");
+        for _ in 0..250 {
+            if mgr.agents_holding_a_replacement() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let held = mgr.agents_holding_a_replacement();
+        let _ = mgr.destroy_team("early").await;
+        assert_eq!(held, 0, "the turn stayed open after its result");
+    }
+
+    /// When one agent cannot be parked, the replacement is refused and the
+    /// agents parked before it run again in this image.
+    #[tokio::test]
+    async fn a_failed_park_resumes_the_agents_parked_before_it() {
+        let root = scoped_root();
+        let mut mgr = HeadlessManager::new();
+        two_agent_team(&mut mgr, root.path()).await;
+        let a_pid = mgr.agents["a@parked-team"].pid;
+        let b_pid = mgr.agents["b@parked-team"].pid;
+        // pid 1 is refused as a signal target, so parking b fails after a.
+        mgr.agents.get_mut("b@parked-team").unwrap().pid = 1;
+
+        let error = mgr
+            .park_for_replace()
+            .await
+            .expect_err("b cannot be parked");
+        assert!(error.contains("could not park b@parked-team"), "{error}");
+
+        mgr.agents.get_mut("b@parked-team").unwrap().pid = b_pid;
+        assert_eq!(mgr.running_agent_count(), 2, "a runs again");
+        assert!(!mgr.agents["a@parked-team"].parked);
+        assert_ne!(
+            mgr.agents["a@parked-team"].pid, a_pid,
+            "a was parked and resumed"
+        );
+        assert_eq!(mgr.agents["a@parked-team"].status, AgentStatus::Running);
+        assert!(!mgr.agents["b@parked-team"].parked);
+        let _ = mgr.destroy_team("parked-team").await;
     }
 
     #[test]
