@@ -781,8 +781,25 @@ final class RelayFrameWriter: @unchecked Sendable {
         }
     }
 
+    /// PtyData is a byte stream, so a payload over the relay frame cap goes
+    /// out as consecutive frames instead of failing the writer: a resume
+    /// gate overflow flush is always over the cap, and a fresh-attach
+    /// snapshot or scrollback window can be too.
     @discardableResult
     private func write(type: UInt8, payload: Data) -> Bool {
+        guard type == kTypePtyData, payload.count > kRelayMaxFrameBytes else {
+            return writeOne(type: type, payload: payload)
+        }
+        var start = payload.startIndex
+        while start < payload.endIndex {
+            let end = payload.index(start, offsetBy: kRelayMaxFrameBytes, limitedBy: payload.endIndex) ?? payload.endIndex
+            guard writeOne(type: type, payload: payload.subdata(in: start..<end)) else { return false }
+            start = end
+        }
+        return true
+    }
+
+    private func writeOne(type: UInt8, payload: Data) -> Bool {
         do {
             try writeFrame(type, payload)
             return true
