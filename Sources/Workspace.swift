@@ -3422,6 +3422,9 @@ final class Workspace: Identifiable {
         // original viewer and attach another one at the destination.
         if let sourcePanel = sourcePanel as? TerminalPanel,
            let sourceSession = sourcePanel.peerPaneSession {
+            let hostLabel = sourcePanel.remoteHostKey.map {
+                PeerHostProfileStore.shared.displayLabel(for: $0)
+            }
             Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -3431,8 +3434,9 @@ final class Workspace: Identifiable {
                         title: sourceSession.surfaceTitle,
                         spec: sourceSession.originSpec
                     )
+                    let isDestinationWritable = !self.mirrorForwardsLocalActions
                     guard Self.finalizeExternalRemotePaneDrop(
-                        isDestinationWritable: !self.mirrorForwardsLocalActions,
+                        isDestinationWritable: isDestinationWritable,
                         place: {
                             self.placeExternalRemotePane(
                                 session: session,
@@ -3441,12 +3445,26 @@ final class Workspace: Identifiable {
                         },
                         teardown: { session.teardown() }
                     ) else {
-                        RemoteWorkLog.info("Remote pane drop failed because the destination changed.")
+                        let failure = Self.externalRemotePaneDropFailure(
+                            isDestinationWritable: isDestinationWritable
+                        )
+                        RemoteWorkLog.info(
+                            failure == .destinationChanged
+                                ? "Remote pane drop failed because the destination changed."
+                                : "Remote pane drop failed because the pane could not be placed."
+                        )
+                        Self.presentExternalRemotePaneDropFailure(failure)
                         return
                     }
                 } catch {
                     RemoteWorkLog.info(
                         "Remote pane drop failed: \(error.localizedDescription)"
+                    )
+                    Self.presentExternalRemotePaneDropFailure(
+                        .attachFailed(
+                            hostLabel: hostLabel,
+                            reason: error.localizedDescription
+                        )
                     )
                 }
             }
@@ -3611,6 +3629,61 @@ final class Workspace: Identifiable {
     /// The writable flag is captured after the async attach returns. Rejection
     /// and placement failure both own exactly one teardown, while success
     /// transfers session ownership to the newly bound panel.
+    /// Why a relay pane dragged or brought into this workspace did not open.
+    /// The attach runs after the drop was accepted, so without this the user
+    /// sees the drop succeed and then nothing appear.
+    enum ExternalRemotePaneDropFailure: Equatable {
+        /// The destination turned into a mirror before the pane could be placed.
+        case destinationChanged
+        /// The pane attached, but the split it was dropped on no longer
+        /// exists, so it could not be placed there.
+        case placementFailed
+        /// The host refused or could not be reached for a second view.
+        case attachFailed(hostLabel: String?, reason: String)
+
+        var title: String {
+            LanguageSettings.localized("Could not open the pane here")
+        }
+
+        var message: String {
+            switch self {
+            case .destinationChanged:
+                return LanguageSettings.localized(
+                    "This workspace now mirrors a host, so the pane was not added. The original pane is unchanged."
+                )
+            case .placementFailed:
+                return LanguageSettings.localized(
+                    "The place where the pane was dropped no longer exists, so it was not added. The original pane is unchanged."
+                )
+            case let .attachFailed(hostLabel, reason):
+                let format = LanguageSettings.localized(
+                    "Could not attach to the shell on %@. The original pane is unchanged.\n\n%@"
+                )
+                let host = hostLabel ?? LanguageSettings.localized("the host")
+                return String(format: format, host, reason)
+            }
+        }
+    }
+
+    /// Which failure a rejected `finalizeExternalRemotePaneDrop` was: it
+    /// fails either because the destination stopped being writable (it became
+    /// a mirror) or because placement itself failed.
+    nonisolated static func externalRemotePaneDropFailure(
+        isDestinationWritable: Bool
+    ) -> ExternalRemotePaneDropFailure {
+        isDestinationWritable ? .placementFailed : .destinationChanged
+    }
+
+    @MainActor
+    static func presentExternalRemotePaneDropFailure(_ failure: ExternalRemotePaneDropFailure) {
+        let alert = NSAlert()
+        alert.messageText = failure.title
+        alert.informativeText = failure.message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: LanguageSettings.localized("OK"))
+        alert.presentAsSheet()
+    }
+
     static func finalizeExternalRemotePaneDrop(
         isDestinationWritable: Bool,
         place: () -> Bool,
