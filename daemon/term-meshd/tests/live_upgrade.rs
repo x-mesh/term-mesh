@@ -7,12 +7,18 @@
 //! and showing the same screen: a byte lost, repeated or reordered by the
 //! replacement, or a screen rebuilt wrong, is a difference between them.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use peer_proto::v1::envelope::Payload;
+use peer_proto::v1::{
+    input, AttachMode, AttachSurface, Auth, EnsureSurfaceRequest, EnsureSurfaceRestartPolicy,
+    EnsureSurfaceResult, Envelope, Hello, Input,
+};
+use prost::Message;
 use serde_json::{json, Value};
 
 const BUDGET: Duration = Duration::from_secs(60);
@@ -160,6 +166,142 @@ impl Host {
     fn replace_with(&self, binary: &str) -> Option<Value> {
         self.call("daemon.replace", json!({"binary": binary}))
     }
+
+    /// The surface `surface_id` names, as `peer.surface_probe` describes it.
+    fn probe(&self, surface_id: &[u8]) -> Option<Value> {
+        let reply = self.call("peer.surface_probe", json!({}))?;
+        let id = surface_id
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        reply["result"]["surfaces"]
+            .as_array()?
+            .iter()
+            .find(|surface| surface["surface_id"] == id.as_str())
+            .cloned()
+    }
+}
+
+/// A viewer on the daemon's peer socket, as the app's agent panel is one.
+struct Peer {
+    stream: UnixStream,
+    seq: u64,
+}
+
+impl Peer {
+    fn connect(host: &Host) -> Self {
+        let stream = UnixStream::connect(host.root.join("tm-peer.sock")).expect("peer socket");
+        stream.set_read_timeout(Some(BUDGET)).expect("read timeout");
+        let mut peer = Self { stream, seq: 0 };
+        peer.send(Payload::Hello(Hello {
+            protocol_version: "1.0.0".into(),
+            peer_id: vec![9; 16],
+            display_name: "live-upgrade test".into(),
+            capabilities: peer_proto::capability::supported_vec(),
+            app_version: "test".into(),
+            ..Default::default()
+        }));
+        assert!(matches!(peer.next(), Payload::Hello(_)));
+        assert!(matches!(peer.next(), Payload::AuthChallenge(_)));
+        peer.send(Payload::Auth(Auth {
+            method: "ssh-passthrough".into(),
+            ..Default::default()
+        }));
+        match peer.next() {
+            Payload::AuthResult(result) if result.accepted => peer,
+            other => panic!("authentication: {other:?}"),
+        }
+    }
+
+    fn send(&mut self, payload: Payload) {
+        self.seq += 1;
+        let bytes = Envelope {
+            seq: self.seq,
+            correlation_id: 0,
+            payload: Some(payload),
+        }
+        .encode_to_vec();
+        self.stream
+            .write_all(&(bytes.len() as u32).to_le_bytes())
+            .and_then(|_| self.stream.write_all(&bytes))
+            .expect("write a frame");
+    }
+
+    fn next(&mut self) -> Payload {
+        loop {
+            let mut len = [0u8; 4];
+            self.stream.read_exact(&mut len).expect("read a frame");
+            let mut bytes = vec![0u8; u32::from_le_bytes(len) as usize];
+            self.stream.read_exact(&mut bytes).expect("read a frame");
+            let envelope = Envelope::decode(bytes.as_slice()).expect("decode a frame");
+            if let Some(payload) = envelope.payload {
+                return payload;
+            }
+        }
+    }
+
+    /// A new agent surface running `script`, as the app ensures one.
+    fn ensure_agent(&mut self, cwd: &Path, script: &str) -> Vec<u8> {
+        self.send(Payload::EnsureSurfaceRequest(EnsureSurfaceRequest {
+            request_id: vec![1; 16],
+            key: "live-upgrade-agent".into(),
+            cwd: cwd.to_str().expect("utf-8 path").into(),
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            restart_policy: EnsureSurfaceRestartPolicy::Never as i32,
+            kind: "agent".into(),
+            ..Default::default()
+        }));
+        loop {
+            if let Payload::EnsureSurfaceResponse(response) = self.next() {
+                assert_eq!(
+                    response.result,
+                    EnsureSurfaceResult::Created as i32,
+                    "{response:?}"
+                );
+                return response.surface_id;
+            }
+        }
+    }
+
+    fn attach(&mut self, surface_id: &[u8], resume_from_seq: u64) {
+        self.send(Payload::AttachSurface(AttachSurface {
+            surface_id: surface_id.to_vec(),
+            mode: AttachMode::CoWrite as i32,
+            client_cols: 80,
+            client_rows: 24,
+            resume_from_seq,
+            ..Default::default()
+        }));
+        loop {
+            if let Payload::AttachResult(result) = self.next() {
+                assert!(result.accepted, "{result:?}");
+                return;
+            }
+        }
+    }
+
+    fn type_in(&mut self, surface_id: &[u8], bytes: &[u8]) {
+        self.send(Payload::Input(Input {
+            surface_id: surface_id.to_vec(),
+            kind: Some(input::Kind::Keys(bytes.to_vec())),
+        }));
+    }
+
+    /// The surface's output from here until it ends with `end`.
+    fn read_until(&mut self, surface_id: &[u8], end: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        while !out.ends_with(end) {
+            match self.next() {
+                Payload::PtyData(data) if data.surface_id == surface_id => {
+                    out.extend_from_slice(&data.payload)
+                }
+                Payload::Error(error) => panic!("{error:?}"),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 impl Drop for Host {
@@ -291,6 +433,157 @@ fn a_binary_that_fails_the_check_leaves_the_daemon_untouched() {
 
     assert_eq!(host.status()["adopted_surfaces"], Value::Null);
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
+/// An agent child that prints `ready`, then after one input line an
+/// unterminated `half`, then echoes every further line.
+const AGENT_SCRIPT: &str = "printf 'ready\\n'; IFS= read -r first; printf 'half'; \
+     while IFS= read -r line; do printf '%s\\n' \"-$line\"; done";
+
+/// An agent surface is handed over like a shell: the same child, and the
+/// output it had printed without a newline yet. A viewer that reconnects
+/// resumes its stream where it left off and can type on.
+#[test]
+fn a_replaced_daemon_keeps_its_agent_surface_and_its_io() {
+    let host = Host::start(&[]);
+    host.wait_for_output(1);
+    let mut viewer = Peer::connect(&host);
+    let surface_id = viewer.ensure_agent(&host.root, AGENT_SCRIPT);
+    viewer.attach(&surface_id, 0);
+    viewer.read_until(&surface_id, b"ready\n");
+    viewer.type_in(&surface_id, b"one\n");
+    // The agent answers with `half` and no newline, which the daemon holds
+    // back until the line is complete.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = host.probe(&surface_id).expect("probe");
+    let sent = before["byte_seq"].as_u64().expect("byte_seq");
+
+    assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+    assert_eq!(
+        host.status()["adopted_surfaces"],
+        2,
+        "the shell and the agent\n{}",
+        host.journal()
+    );
+    let after = host.probe(&surface_id).expect("probe");
+    assert_eq!(after["pid"], before["pid"], "same agent child");
+    assert_eq!(after["live"], true);
+    assert_eq!(after["byte_seq"], before["byte_seq"]);
+    assert_eq!(after["ring_blake3"], before["ring_blake3"]);
+
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&surface_id, sent);
+    viewer.type_in(&surface_id, b"two\n");
+    assert_eq!(
+        String::from_utf8_lossy(&viewer.read_until(&surface_id, b"-two\n")),
+        "half-two\n",
+        "the held-back output and the answer, nothing lost or repeated"
+    );
+}
+
+/// An agent child that keeps running after its pipes close: nothing but a
+/// signal ends it.
+const DEAF_AGENT_SCRIPT: &str = "printf 'ready\\n'; exec sleep 600";
+
+/// A stand-in for a new binary: it answers the check as the real one does,
+/// then runs `before_exec` and becomes the real one. `exec` keeps the pid,
+/// so the daemon is still the agent's parent.
+fn wrapped_binary(host: &Host, name: &str, before_exec: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = host.root.join(name);
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --check-handoff ]; then exec '{OWN_BINARY}' \"$@\"; fi\n\
+             {before_exec}\n"
+        ),
+    )
+    .expect("write wrapper");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path.to_str().expect("utf-8 path").to_string()
+}
+
+/// Whether any process of `group` is left.
+fn group_alive(group: i64) -> bool {
+    // Safety: signal 0 only checks that the group exists.
+    unsafe { libc::kill(-(group as libc::pid_t), 0) == 0 }
+}
+
+/// Replace `host` through `binary` while a deaf agent runs, and require that
+/// the new image, which cannot carry the agent on, leaves none of it behind.
+fn assert_no_agent_is_orphaned(host: &Host, binary: &str, journal_line: &str) {
+    host.wait_for_output(1);
+    let mut viewer = Peer::connect(host);
+    let surface_id = viewer.ensure_agent(&host.root, DEAF_AGENT_SCRIPT);
+    viewer.attach(&surface_id, 0);
+    viewer.read_until(&surface_id, b"ready\n");
+    let group = host.probe(&surface_id).expect("probe")["pid"]
+        .as_i64()
+        .expect("agent pid");
+    assert!(group > 1 && group_alive(group));
+
+    assert_eq!(host.replace_with(binary), None, "{}", host.journal());
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+    host.wait("the agent's process group to end", || !group_alive(group));
+    let journal = host.journal();
+    assert!(journal.contains(journal_line), "{journal}");
+    assert!(
+        journal.contains("ending 1 agent child(ren) that no daemon image will run"),
+        "{journal}"
+    );
+}
+
+/// The new image cannot read the handoff. It closes what it inherited and
+/// ends the agent child, which closed pipes alone would leave running.
+#[test]
+fn an_unreadable_handoff_leaves_no_agent_behind() {
+    let host = Host::start(&[]);
+    let binary = wrapped_binary(
+        &host,
+        "corrupting-term-meshd",
+        &format!(": > \"$TERMMESH_DAEMON_HANDOFF\"; exec '{OWN_BINARY}' \"$@\""),
+    );
+    assert_no_agent_is_orphaned(&host, &binary, "is unusable");
+}
+
+/// The new image has no peer server to give the handoff to. It ends the
+/// agent child as well.
+#[test]
+fn a_new_image_without_a_peer_server_leaves_no_agent_behind() {
+    let host = Host::start(&[]);
+    let binary = wrapped_binary(
+        &host,
+        "serverless-term-meshd",
+        &format!("exec /usr/bin/env -u TERMMESH_PEER_SOCKET '{OWN_BINARY}' \"$@\""),
+    );
+    assert_no_agent_is_orphaned(&host, &binary, "no peer server is configured");
+}
+
+/// A daemon from before agent handoff writes version 1. This binary still
+/// says yes to it, naming version 1, which is the only answer the older
+/// daemon accepts.
+#[test]
+fn the_binary_reads_a_version_1_handoff() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff-v1.bin");
+    let output = Command::new(OWN_BINARY)
+        .env_clear()
+        .arg("--check-handoff")
+        .arg(&file)
+        .output()
+        .expect("run term-meshd");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.starts_with("term-meshd handoff readable, format 1: 1 surface(s), 0 agent surface(s)"),
+        "{said}"
+    );
 }
 
 /// The binary refuses a handoff of a format it was not built for, and says

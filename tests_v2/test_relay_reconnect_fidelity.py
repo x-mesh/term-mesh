@@ -289,18 +289,24 @@ def relay_generation(c, sid: str) -> int:
 
 
 def check_relay_refusals(c) -> None:
-    """`debug.peer.pane_relay` answers ok: false for a pane without a relay
-    and refuses an unknown action, so the drop below cannot pass vacuously."""
-    res = c._call("debug.peer.pane_relay", {"surface_id": str(uuid.uuid4())}) or {}
-    if res.get("ok") is not False or res.get("error") != "no_relay":
-        fail(f"pane_relay without a relay: {res!r}")
+    """`debug.peer.pane_relay` answers ok: false for a surface the app holds
+    without a relay, as for one it does not know, and refuses an unknown
+    action, so the drop below cannot pass vacuously."""
+    browser = c.new_surface(panel_type="browser", url="about:blank")
     try:
-        res = c._call("debug.peer.pane_relay", {"surface_id": str(uuid.uuid4()), "action": "cut"})
-    except termmeshError as error:
-        if "action must be status or drop" not in str(error):
-            fail(f"pane_relay refused an unknown action with: {error}")
-    else:
-        fail(f"pane_relay accepted an unknown action: {res!r}")
+        for sid, what in ((browser, "a browser surface"), (str(uuid.uuid4()), "an unknown surface")):
+            res = c._call("debug.peer.pane_relay", {"surface_id": sid}) or {}
+            if res.get("ok") is not False or res.get("error") != "no_relay":
+                fail(f"pane_relay for {what}: {res!r}")
+        try:
+            res = c._call("debug.peer.pane_relay", {"surface_id": browser, "action": "cut"})
+        except termmeshError as error:
+            if "action must be status or drop" not in str(error):
+                fail(f"pane_relay refused an unknown action with: {error}")
+        else:
+            fail(f"pane_relay accepted an unknown action: {res!r}")
+    finally:
+        c.close_surface(browser)
 
 
 def check_same(c, sid: str, reference: list, when: str) -> None:

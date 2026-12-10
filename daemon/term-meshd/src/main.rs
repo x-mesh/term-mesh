@@ -511,15 +511,8 @@ async fn async_main() -> anyhow::Result<()> {
                 peer_surfaces: None,
                 peer_host: None,
             };
-            // Idle peer shells only when `gc.json` asks for it.
-            let refs = match crate::peer::layout::PeerHost::active_host() {
-                Some(host) if paths.reclaim_idle_shells => gc::GcRefs {
-                    peer_surfaces: Some(host.surface_activity()),
-                    peer_host: Some(std::sync::Arc::downgrade(&host)),
-                    ..refs
-                },
-                _ => refs,
-            };
+            let refs =
+                gc::periodic_refs(refs, &paths, crate::peer::layout::PeerHost::active_host());
             match gc::periodic_safe_sweep(&paths, &refs) {
                 Ok(summary) if summary.removed > 0 => tracing::info!(
                     "gc sweep: reclaimed {} item(s), {} bytes",

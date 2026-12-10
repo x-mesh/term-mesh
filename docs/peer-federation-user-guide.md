@@ -200,6 +200,21 @@ the shell can continue to run.
 A mirror workspace does not show this banner. It follows the layout of the
 host. A daemon pane closes when its shell ends.
 
+### Let the host end idle shells
+
+A host keeps each shell until the shell exits. If you want the host to end
+idle shells, set this key in `~/.term-mesh/gc.json` on the host:
+
+```json
+{ "reclaim_idle_shells": true }
+```
+
+The daemon then ends a shell when nobody is attached and nothing used the
+shell for 7 days. It checks at its start and every 6 hours, and it reads the
+key at each check. It does not end an agent surface, a declared shell, or a
+shell that runs a foreground program. For all the rules, see
+[Disk reclamation](disk-reclamation.md).
+
 ### When a pane cannot attach again after a restart
 
 When the app starts again, it tries to attach each saved relay pane to its

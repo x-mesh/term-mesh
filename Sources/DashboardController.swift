@@ -444,18 +444,8 @@ final class DashboardController: NSObject, WKNavigationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.trackingSyncInFlight = false
-                if self.daemonImage.replaced(by: image) {
-                    // A new daemon image, a replacement or a restart, starts
-                    // with no watched pids or paths, and both sets below send
-                    // only what they have not sent. Emptying them resends all.
-                    self.trackedPIDs.removeAll()
-                    self.watchedProjects.removeAll()
-                }
-                if let descendants {
-                    self.reconcileTrackedPIDs(descendants)
-                }
                 let projectRoots = self.resolveProjectRoots()
-                self.watchTabProjects(projectRoots: projectRoots)
+                self.sendTracking(image: image, descendants: descendants, projectRoots: projectRoots)
                 self.syncSessionsToDaemon(projectRoots: projectRoots)
                 self.syncTeamsToDaemon()
                 // Budget Guard notifications are safety-critical and cannot wait
@@ -464,6 +454,21 @@ final class DashboardController: NSObject, WKNavigationDelegate {
                 self.deliverPendingInputs()
             }
         }
+    }
+
+    /// Send the daemon the pids and project paths it does not have yet.
+    func sendTracking(image: Int64?, descendants: Set<Int32>?, projectRoots: [UUID: String]) {
+        if daemonImage.replaced(by: image) {
+            // A new daemon image, a replacement or a restart, starts with no
+            // watched pids or paths, and both sets below send only what they
+            // have not sent. Emptying them resends all.
+            trackedPIDs.removeAll()
+            watchedProjects.removeAll()
+        }
+        if let descendants {
+            reconcileTrackedPIDs(descendants)
+        }
+        watchTabProjects(projectRoots: projectRoots)
     }
 
     /// Push current session list to daemon so HTTP dashboard can show the session picker.

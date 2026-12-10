@@ -9,10 +9,9 @@ import Bonsplit
 
 /// A daemon that answers from a script rather than a socket.
 ///
-/// Only `rpcCallRaw` is exercised; every other member of the protocol is a
-/// stub, because the store is deliberately the one place that talks to the
-/// daemon and it uses exactly one call.
-private final class ScriptedDaemon: DaemonService, @unchecked Sendable {
+/// `rpcCallRaw`, `trackPID` and `watchPath` record their calls; every other
+/// member of the protocol is a stub.
+final class ScriptedDaemon: DaemonService, @unchecked Sendable {
     var replies: [String: String] = [:]
     var handlers: [String: @Sendable ([String: Any]) -> String?] = [:]
     private let lock = NSLock()
@@ -21,6 +20,14 @@ private final class ScriptedDaemon: DaemonService, @unchecked Sendable {
     var calls: [(method: String, params: [String: Any])] {
         lock.lock(); defer { lock.unlock() }
         return recordedCalls
+    }
+
+    /// What `trackPID` answers.
+    var acceptsTrackedPIDs = false
+
+    private func record(_ method: String, _ params: [String: Any]) {
+        lock.lock(); defer { lock.unlock() }
+        recordedCalls.append((method, params))
     }
 
     func rpcCallRaw(method: String, params: [String: Any]) -> String? {
@@ -33,7 +40,7 @@ private final class ScriptedDaemon: DaemonService, @unchecked Sendable {
         return reply
     }
 
-    // MARK: - Unused protocol surface
+    // MARK: - Stubs
     var worktreeEnabled = false
     var worktreeBaseDir = ""
     var worktreeAutoCleanup = false
@@ -63,13 +70,16 @@ private final class ScriptedDaemon: DaemonService, @unchecked Sendable {
     }
     func cleanupStaleWorktrees(repoPath: String) -> (removed: Int, skippedDirty: Int) { (0, 0) }
     func cleanupAllStaleWorktrees() -> (removed: Int, skippedDirty: Int) { (0, 0) }
-    func trackPID(_ pid: Int32) -> Bool { false }
+    func trackPID(_ pid: Int32) -> Bool {
+        record("trackPID", ["pid": pid])
+        return acceptsTrackedPIDs
+    }
     func untrackPID(_ pid: Int32) {}
     func stopProcess(pid: Int32) -> Bool { false }
     func resumeProcess(pid: Int32) -> Bool { false }
     func syncSessions(_ sessions: [[String: Any]]) {}
     func syncTeams(_ payload: [String: Any]) {}
-    func watchPath(_ path: String) {}
+    func watchPath(_ path: String) { record("watchPath", ["path": path]) }
     func unwatchPath(_ path: String) {}
     func spawnAgents(repoPath: String, count: Int, name: String?, command: String?) -> [AgentSessionInfo] { [] }
     func listAgents(includeTerminated: Bool) -> [AgentSessionInfo] { [] }

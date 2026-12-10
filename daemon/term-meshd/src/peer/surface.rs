@@ -18,11 +18,10 @@
 //! [`SurfaceIo`] so callers keep a single `Arc<PtySurface>` type.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use peer_proto::v1::SurfaceInfo;
@@ -93,8 +92,9 @@ fn unix_now_ms() -> u64 {
 /// reassemble). Same value as `READ_BUF_SIZE` so both surface kinds make
 /// the same structural promise downstream.
 const AGENT_CHUNK_MAX_BYTES: usize = READ_BUF_SIZE;
-/// Per-agent ordered input backlog. `try_send` makes socket control traffic
-/// independent of a child that stopped consuming stdin.
+/// Per-agent ordered input backlog. A full queue refuses the input instead of
+/// waiting, so socket control traffic stays independent of a child that
+/// stopped consuming stdin.
 const AGENT_INPUT_QUEUE_CAPACITY: usize = 16;
 /// Recent agent stderr retained for the one terminal lifecycle receipt. The
 /// live debug stream still receives every chunk; this tail makes the reason
@@ -1112,8 +1112,183 @@ struct AgentIo {
     /// reported verbatim as `SurfaceInfo.agent_cli`.
     agent_cli: String,
     /// Bounded, ordered handoff to the one blocking stdin writer thread.
-    input_tx: std_mpsc::SyncSender<Vec<u8>>,
+    input: Arc<AgentInput>,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
+    /// The child's stdin write end. The writer thread owns it; a handoff
+    /// reads the number while the writer is parked and cannot close it.
+    stdin_fd: RawFd,
+    /// The child's stdout read end. The reader owns it; read as above.
+    stdout_fd: RawFd,
+    /// A close-on-exec copy of the child's stderr read end, for a handoff.
+    /// The drain closes its own at end of file, and a number it closed can
+    /// be reused before a handoff passes it on; this one lives as long as
+    /// the surface.
+    stderr_for_handoff: OwnedFd,
+    /// The stdout reader's stop between two reads, as `PtyIo::park`.
+    park: Mutex<AgentReaderPark>,
+    park_request: Notify,
+    parked: Notify,
+    /// Wakes a parked reader whose handoff was called off.
+    resume: Notify,
+}
+
+impl Drop for AgentIo {
+    fn drop(&mut self) {
+        // The writer then returns and drops stdin, so the child reads EOF.
+        self.input.close();
+    }
+}
+
+#[derive(Default)]
+struct AgentReaderPark {
+    /// Set while a handoff wants the reader stopped.
+    wanted: bool,
+    /// The output after the last newline, set once the reader has stopped.
+    pending: Option<Vec<u8>>,
+}
+
+impl AgentIo {
+    /// Hold the stdout reader at its park point while a handoff wants it
+    /// there. Returns once the handoff is called off; after an `exec` there
+    /// is nothing left to return to.
+    async fn hold_reader(&self, pending: &[u8]) {
+        {
+            let Ok(mut park) = self.park.lock() else {
+                return;
+            };
+            if !park.wanted {
+                return;
+            }
+            park.pending = Some(pending.to_vec());
+        }
+        self.parked.notify_one();
+        loop {
+            self.resume.notified().await;
+            if self.park.lock().map_or(true, |park| !park.wanted) {
+                return;
+            }
+        }
+    }
+}
+
+/// Input waiting for an agent child's stdin, and the state of the one thread
+/// that writes it. A queue under a lock rather than a channel, so that a
+/// handoff can stop the writer between two inputs and carry what is queued.
+struct AgentInput {
+    state: Mutex<AgentInputState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct AgentInputState {
+    queue: VecDeque<Vec<u8>>,
+    /// The writer took an input off the queue and is writing it.
+    writing: bool,
+    /// A handoff holds the writer between two inputs.
+    parked: bool,
+    /// No writer: a write failed, or the surface is gone.
+    closed: bool,
+}
+
+impl AgentInput {
+    fn new(queue: VecDeque<Vec<u8>>, closed: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(AgentInputState {
+                queue,
+                closed,
+                ..AgentInputState::default()
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, AgentInputState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, bytes: Vec<u8>) -> std::io::Result<()> {
+        let mut state = self.state();
+        if state.closed {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "agent input writer closed",
+            ));
+        }
+        // While parked, the queue is what the handoff carries: an input
+        // taken now would reach neither image, so the sender is told.
+        if state.parked || state.queue.len() >= AGENT_INPUT_QUEUE_CAPACITY {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "agent input queue full",
+            ));
+        }
+        state.queue.push_back(bytes);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.state().closed = true;
+        self.changed.notify_all();
+    }
+
+    /// The writer thread: one input at a time, in order, until closed.
+    fn run_writer(&self, mut stdin: std::fs::File) {
+        use std::io::Write;
+        loop {
+            let bytes = {
+                let mut state = self.state();
+                loop {
+                    if state.closed {
+                        return;
+                    }
+                    if !state.parked {
+                        if let Some(bytes) = state.queue.pop_front() {
+                            state.writing = true;
+                            break bytes;
+                        }
+                    }
+                    state = self
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let written = stdin.write_all(&bytes).and_then(|_| stdin.flush());
+            let mut state = self.state();
+            state.writing = false;
+            if written.is_err() {
+                state.closed = true;
+            }
+            self.changed.notify_all();
+            if state.closed {
+                return;
+            }
+        }
+    }
+
+    /// Stop the writer between two inputs. False when it is still inside a
+    /// write after `timeout`: a child that stopped reading stdin.
+    fn park(&self, timeout: Duration) -> bool {
+        let mut state = self.state();
+        state.parked = true;
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| state.writing)
+            .unwrap_or_else(PoisonError::into_inner);
+        !state.writing
+    }
+
+    fn resume(&self) {
+        self.state().parked = false;
+        self.changed.notify_all();
+    }
+
+    /// Whether the writer still holds stdin open, and the inputs queued.
+    fn snapshot(&self) -> (bool, Vec<Vec<u8>>) {
+        let state = self.state();
+        (!state.closed, state.queue.iter().cloned().collect())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1976,19 +2151,15 @@ impl PtySurface {
         // From here the ChildLifecycle below is the pid's only owner —
         // `std::process::Child::drop` is a no-op for process lifetime.
         drop(child);
+        let stdin = OwnedFd::from(stdin);
+        let stdout = OwnedFd::from(stdout);
+        let stderr = OwnedFd::from(stderr);
+        let stdin_fd = stdin.as_raw_fd();
+        let stdout_fd = stdout.as_raw_fd();
+        let stderr_for_handoff = stderr.try_clone()?;
 
-        let (input_tx, input_rx) = std_mpsc::sync_channel::<Vec<u8>>(AGENT_INPUT_QUEUE_CAPACITY);
-        std::thread::Builder::new()
-            .name(format!("term-mesh-agent-input-{}", hex_short(&surface_id)))
-            .spawn(move || {
-                use std::io::Write;
-                let mut stdin = stdin;
-                while let Ok(bytes) = input_rx.recv() {
-                    if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
-                        break;
-                    }
-                }
-            })?;
+        let input = AgentInput::new(VecDeque::new(), false);
+        Self::spawn_agent_writer(&surface_id, Arc::clone(&input), stdin)?;
 
         let (tx, _rx) = broadcast::channel::<PtyChunk>(BROADCAST_CAPACITY);
         let resolved_cwd = cwd.map(|c| c.to_string()).unwrap_or_else(|| {
@@ -2027,8 +2198,15 @@ impl PtySurface {
             replay: Mutex::new(ReplayBuffer::default()),
             io: SurfaceIo::Agent(AgentIo {
                 agent_cli,
-                input_tx,
-                stderr_tail: Arc::clone(&stderr_tail),
+                input,
+                stderr_tail,
+                stdin_fd,
+                stdout_fd,
+                stderr_for_handoff,
+                park: Mutex::new(AgentReaderPark::default()),
+                park_request: Notify::new(),
+                parked: Notify::new(),
+                resume: Notify::new(),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid,
@@ -2041,6 +2219,25 @@ impl PtySurface {
             reap_owners: AtomicUsize::new(0),
         });
 
+        Self::start_agent_readers(surface.clone(), stdout, stderr, Vec::new());
+        Ok(surface)
+    }
+
+    fn spawn_agent_writer(
+        surface_id: &[u8],
+        input: Arc<AgentInput>,
+        stdin: OwnedFd,
+    ) -> std::io::Result<()> {
+        std::thread::Builder::new()
+            .name(format!("term-mesh-agent-input-{}", hex_short(surface_id)))
+            .spawn(move || input.run_writer(std::fs::File::from(stdin)))?;
+        Ok(())
+    }
+
+    /// Start reading an agent child's stdout and draining its stderr.
+    /// `pending` is output after the last newline that a previous image of
+    /// this process read but did not send.
+    fn start_agent_readers(surface: Arc<Self>, stdout: OwnedFd, stderr: OwnedFd, pending: Vec<u8>) {
         // stdout reader: bounded raw-byte framing instead of the headless
         // manager's `BufReader::lines()` pattern (adversarial findings,
         // peer agent surface). `lines()` had two structural failures here:
@@ -2059,10 +2256,13 @@ impl PtySurface {
         // trailing newline-less line with '\n' appended, the same shape
         // `lines()` gave a final unterminated line.
         let reader_surface = surface.clone();
+        let tx = surface.broadcast_tx.clone();
         tokio::spawn(async move {
             let _output_finished = OutputFinishedGuard(Some(reader_surface.clone()));
-            let stdout_fd: OwnedFd = stdout.into();
-            let receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_fd) {
+            let SurfaceIo::Agent(agent) = &reader_surface.io else {
+                return;
+            };
+            let receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout) {
                 Ok(receiver) => receiver,
                 Err(e) => {
                     tracing::error!(
@@ -2099,10 +2299,21 @@ impl PtySurface {
             // Invariant: `pending.len() < AGENT_CHUNK_MAX_BYTES` at the
             // top of every iteration — both arms below emit the moment it
             // reaches the cap, so this is the whole memory bound.
-            let mut pending: Vec<u8> = Vec::new();
+            let mut pending: Vec<u8> = pending;
             let mut stream_end = "stdout_eof";
             loop {
-                let consumed = match reader.fill_buf().await {
+                // `fill_buf` is cancel safe, and every byte it returns is
+                // consumed below before the loop comes back here, so a
+                // reader parked here has nothing in hand but `pending`.
+                let filled = tokio::select! {
+                    biased;
+                    _ = agent.park_request.notified() => {
+                        agent.hold_reader(&pending).await;
+                        continue;
+                    }
+                    filled = reader.fill_buf() => filled,
+                };
+                let consumed = match filled {
                     Ok([]) => {
                         tracing::info!(
                             "agent stdout EOF on surface {:?}",
@@ -2178,9 +2389,12 @@ impl PtySurface {
         // (a stopped drain IS the stall above). Content is logged lossily
         // at debug, one read per entry, purely for diagnosis.
         let stderr_id = hex_short(&surface.surface_id);
+        let SurfaceIo::Agent(agent) = &surface.io else {
+            return;
+        };
+        let stderr_tail = Arc::clone(&agent.stderr_tail);
         tokio::spawn(async move {
-            let stderr_fd: OwnedFd = stderr.into();
-            let mut receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_fd) {
+            let mut receiver = match tokio::net::unix::pipe::Receiver::from_owned_fd(stderr) {
                 Ok(receiver) => receiver,
                 Err(error) => {
                     tracing::warn!(
@@ -2210,8 +2424,6 @@ impl PtySurface {
                 }
             }
         });
-
-        Ok(surface)
     }
 
     /// Which kind of child sits behind this surface. The connection layer
@@ -2230,6 +2442,13 @@ impl PtySurface {
         match &self.io {
             SurfaceIo::Pty(pty) => Some(pty),
             SurfaceIo::Agent(_) => None,
+        }
+    }
+
+    fn agent_io(&self) -> Option<&AgentIo> {
+        match &self.io {
+            SurfaceIo::Pty(_) => None,
+            SurfaceIo::Agent(agent) => Some(agent),
         }
     }
 
@@ -2745,17 +2964,7 @@ impl PtySurface {
     pub fn write_all(&self, bytes: &[u8]) -> std::io::Result<()> {
         match &self.io {
             SurfaceIo::Pty(pty) => pty::write_all(pty.master_fd, bytes),
-            SurfaceIo::Agent(agent) => match agent.input_tx.try_send(bytes.to_vec()) {
-                Ok(()) => Ok(()),
-                Err(std_mpsc::TrySendError::Full(_)) => Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "agent input queue full",
-                )),
-                Err(std_mpsc::TrySendError::Disconnected(_)) => Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "agent input writer closed",
-                )),
-            },
+            SurfaceIo::Agent(agent) => agent.input.push(bytes.to_vec()),
         }
     }
 
@@ -3382,12 +3591,10 @@ fn resolve_git_branch(cwd: &str) -> String {
 /// image instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffRefusal {
-    /// A live agent surface. Its child is held through three pipes and a
-    /// line splitter, none of which the handoff carries yet.
-    AgentSurface(Vec<u8>),
     /// The vt100 engine has no state encoding.
     Vt100Screen,
-    /// A live surface whose reader did not stop in time.
+    /// A live surface whose reader did not stop in time, or for an agent
+    /// surface, whose stdin writer was still inside a write.
     ReaderDidNotPark(Vec<u8>),
     /// The daemon is already on its way down.
     ShuttingDown,
@@ -3396,9 +3603,6 @@ pub enum HandoffRefusal {
 impl std::fmt::Display for HandoffRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HandoffRefusal::AgentSurface(id) => {
-                write!(f, "agent surface {} is live", hex_short(id))
-            }
             HandoffRefusal::Vt100Screen => {
                 write!(f, "the vt100 screen engine cannot hand its state over")
             }
@@ -3420,6 +3624,9 @@ impl PtySurface {
     /// one byte position, and what the child writes waits in the kernel.
     /// False when the reader did not stop: it has ended, or it is stuck.
     async fn park_reader(&self) -> bool {
+        if let Some(agent) = self.agent_io() {
+            return Self::park_agent(agent).await;
+        }
         let Some(pty) = self.pty_io() else {
             return false;
         };
@@ -3434,9 +3641,42 @@ impl PtySurface {
         is_parked()
     }
 
+    /// Stop an agent surface's stdin writer between two inputs, then its
+    /// stdout reader between two reads. From then on the queue and the
+    /// unsent output are exact, and what the child writes waits in the pipe.
+    async fn park_agent(agent: &AgentIo) -> bool {
+        let input = Arc::clone(&agent.input);
+        let writer_parked = tokio::task::spawn_blocking(move || input.park(READER_PARK_TIMEOUT))
+            .await
+            .unwrap_or(false);
+        if !writer_parked {
+            return false;
+        }
+        let is_parked = || agent.park.lock().is_ok_and(|park| park.pending.is_some());
+        match agent.park.lock() {
+            Ok(park) if park.pending.is_some() => return true,
+            Ok(mut park) => park.wanted = true,
+            Err(_) => return false,
+        }
+        agent.park_request.notify_one();
+        let _ = tokio::time::timeout(READER_PARK_TIMEOUT, agent.parked.notified()).await;
+        is_parked()
+    }
+
     /// Start reading again where a parked reader stopped. Does nothing for a
     /// surface whose reader is not parked.
     fn resume_reader(self: &Arc<Self>) {
+        if let Some(agent) = self.agent_io() {
+            agent.input.resume();
+            if let Ok(mut park) = agent.park.lock() {
+                park.wanted = false;
+                park.pending = None;
+            }
+            // A reader that has not parked yet finds `wanted` cleared and
+            // reads on; the permit this leaves is ignored by its next park.
+            agent.resume.notify_one();
+            return;
+        }
         let Some(pty) = self.pty_io() else {
             return;
         };
@@ -3465,13 +3705,7 @@ impl PtySurface {
         lifetime: Option<SurfaceLifetime>,
     ) -> Option<super::handoff::SurfaceHandoff> {
         let pty = self.pty_io()?;
-        let (pid, process_group, process_start_time) = {
-            let child = self.child.lock().ok()?;
-            if child.state != ChildState::Running {
-                return None;
-            }
-            (child.pid, child.process_group, child.process_start_time)
-        };
+        let (pid, process_group, process_start_time) = self.running_child()?;
         let screen = pty.screen.lock().ok().and_then(|screen| {
             Some(super::handoff::ScreenHandoff {
                 state: screen.encode_state()?,
@@ -3508,23 +3742,169 @@ impl PtySurface {
                 .lock()
                 .map(|modes| modes.iter().copied().collect())
                 .unwrap_or_default(),
-            replay: self
-                .replay
-                .lock()
-                .map(|replay| {
-                    replay
-                        .chunks
-                        .iter()
-                        .map(|chunk| (chunk.seq, chunk.bytes.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            replay: self.replay_pairs(),
             screen,
             filter_state,
             filter_pending,
             spec,
             lifetime,
         })
+    }
+
+    fn running_child(&self) -> Option<(libc::pid_t, libc::pid_t, Option<u64>)> {
+        let child = self.child.lock().ok()?;
+        (child.state == ChildState::Running).then_some((
+            child.pid,
+            child.process_group,
+            child.process_start_time,
+        ))
+    }
+
+    fn replay_pairs(&self) -> Vec<(u64, Vec<u8>)> {
+        self.replay
+            .lock()
+            .map(|replay| {
+                replay
+                    .chunks
+                    .iter()
+                    .map(|chunk| (chunk.seq, chunk.bytes.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// [`PtySurface::handoff`] for an agent surface. Exact while the writer
+    /// and the reader are parked.
+    fn agent_handoff(
+        &self,
+        spec: Option<SpawnSpec>,
+        lifetime: Option<SurfaceLifetime>,
+    ) -> Option<super::handoff::AgentSurfaceHandoff> {
+        let agent = self.agent_io()?;
+        let (pid, process_group, process_start_time) = self.running_child()?;
+        let (writer_open, pending_inputs) = agent.input.snapshot();
+        Some(super::handoff::AgentSurfaceHandoff {
+            surface_id: self.surface_id.clone(),
+            title: self.title.clone(),
+            workspace_name: self.workspace_name.clone(),
+            cwd: self.cwd.clone(),
+            spawned_at_unix_secs: self.spawned_at_unix_secs,
+            byte_seq: self.byte_seq.load(Ordering::Relaxed),
+            stdin_fd: if writer_open { agent.stdin_fd } else { -1 },
+            stdout_fd: agent.stdout_fd,
+            stderr_fd: agent.stderr_for_handoff.as_raw_fd(),
+            pid,
+            process_group,
+            process_start_time,
+            agent_cli: agent.agent_cli.clone(),
+            replay: self.replay_pairs(),
+            stdout_pending: agent
+                .park
+                .lock()
+                .ok()
+                .and_then(|park| park.pending.clone())
+                .unwrap_or_default(),
+            pending_inputs,
+            stderr_tail: agent
+                .stderr_tail
+                .lock()
+                .map(|tail| tail.iter().copied().collect())
+                .unwrap_or_default(),
+            spec,
+            lifetime,
+        })
+    }
+
+    /// Take over an agent child and the three pipes the previous image of
+    /// this process left in `handoff`, as [`PtySurface::adopt`] does a PTY.
+    fn adopt_agent(handoff: super::handoff::AgentSurfaceHandoff) -> std::io::Result<Arc<Self>> {
+        let mut fds = vec![handoff.stdout_fd, handoff.stderr_fd];
+        if handoff.stdin_fd >= 0 {
+            fds.push(handoff.stdin_fd);
+        }
+        // Every number is checked before any is owned, so an error leaves
+        // them all open, for the reason `PtyManager::adopt` gives.
+        for &fd in &fds {
+            inherited_pipe(fd)?;
+        }
+        // Safety: fcntl on a number just checked to be an open pipe.
+        let stderr_copy = unsafe { libc::fcntl(handoff.stderr_fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if stderr_copy < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for &fd in &fds {
+            // The previous image cleared close-on-exec to get the fd across.
+            // Safety: as above.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD, 0);
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+        // Safety: each is an open pipe that the previous image handed over
+        // for this surface alone, and nothing else in this image owns it.
+        let (stdout, stderr, stderr_for_handoff, stdin) = unsafe {
+            (
+                OwnedFd::from_raw_fd(handoff.stdout_fd),
+                OwnedFd::from_raw_fd(handoff.stderr_fd),
+                OwnedFd::from_raw_fd(stderr_copy),
+                (handoff.stdin_fd >= 0).then(|| OwnedFd::from_raw_fd(handoff.stdin_fd)),
+            )
+        };
+
+        let input = AgentInput::new(
+            handoff.pending_inputs.into_iter().collect(),
+            stdin.is_none(),
+        );
+        let mut replay = ReplayBuffer::default();
+        for (seq, bytes) in handoff.replay {
+            replay.bytes += bytes.len();
+            replay.chunks.push_back(PtyChunk { seq, bytes });
+        }
+        let (tx, _rx) = broadcast::channel::<PtyChunk>(BROADCAST_CAPACITY);
+        let surface = Arc::new(PtySurface {
+            surface_id: handoff.surface_id,
+            title: handoff.title,
+            workspace_name: handoff.workspace_name,
+            cols: AtomicU32::new(0),
+            rows: AtomicU32::new(0),
+            cwd: handoff.cwd,
+            spawned_at_unix_secs: handoff.spawned_at_unix_secs,
+            broadcast_tx: tx,
+            dead: AtomicBool::new(false),
+            dead_notify: Notify::new(),
+            output_finished: watch::channel(false).0,
+            byte_seq: AtomicU64::new(handoff.byte_seq),
+            last_interactive_input_nanos: AtomicU64::new(0),
+            last_output_unix_ms: AtomicU64::new(0),
+            last_input_unix_ms: AtomicU64::new(0),
+            replay: Mutex::new(replay),
+            io: SurfaceIo::Agent(AgentIo {
+                agent_cli: handoff.agent_cli,
+                input: Arc::clone(&input),
+                stderr_tail: Arc::new(Mutex::new(handoff.stderr_tail.into_iter().collect())),
+                stdin_fd: handoff.stdin_fd,
+                stdout_fd: handoff.stdout_fd,
+                stderr_for_handoff,
+                park: Mutex::new(AgentReaderPark::default()),
+                park_request: Notify::new(),
+                parked: Notify::new(),
+                resume: Notify::new(),
+            }),
+            child: Mutex::new(ChildLifecycle {
+                pid: handoff.pid,
+                process_group: handoff.process_group,
+                process_start_time: handoff.process_start_time,
+                state: ChildState::Running,
+                exit: None,
+            }),
+            signal_owners: AtomicUsize::new(0),
+            reap_owners: AtomicUsize::new(0),
+        });
+        if let Some(stdin) = stdin {
+            Self::spawn_agent_writer(&surface.surface_id, input, stdin)?;
+        }
+        Self::start_agent_readers(surface.clone(), stdout, stderr, handoff.stdout_pending);
+        Ok(surface)
     }
 
     /// Take over a PTY and child the previous image of this process left in
@@ -3644,16 +4024,11 @@ impl PtyManager {
             .into_iter()
             .filter(|surface| surface.is_live())
             .collect();
-        let mut refusal = live
-            .iter()
-            .find(|surface| surface.kind() == SurfaceKind::Agent)
-            .map(|surface| HandoffRefusal::AgentSurface(surface.surface_id.clone()));
-        if refusal.is_none() {
-            for surface in &live {
-                if !surface.park_reader().await && surface.is_live() {
-                    refusal = Some(HandoffRefusal::ReaderDidNotPark(surface.surface_id.clone()));
-                    break;
-                }
+        let mut refusal = None;
+        for surface in &live {
+            if !surface.park_reader().await && surface.is_live() {
+                refusal = Some(HandoffRefusal::ReaderDidNotPark(surface.surface_id.clone()));
+                break;
             }
         }
         let result = match refusal {
@@ -3675,24 +4050,32 @@ impl PtyManager {
 
     fn handoff(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
         let mut surfaces = Vec::new();
+        let mut agents = Vec::new();
         for surface in self.list() {
             if !surface.is_live() {
                 // Its child is gone; there is nothing to carry on.
                 continue;
             }
+            let spec = self.specs.read().unwrap().get(&surface.surface_id).cloned();
+            let lifetime = self.lifetime(&surface.surface_id);
             if surface.kind() == SurfaceKind::Agent {
-                return Err(HandoffRefusal::AgentSurface(surface.surface_id.clone()));
+                if let Some(handoff) = surface.agent_handoff(spec, lifetime) {
+                    agents.push(handoff);
+                }
+                continue;
             }
             if screen_engine() == ScreenEngine::Vt100 {
                 return Err(HandoffRefusal::Vt100Screen);
             }
-            let spec = self.specs.read().unwrap().get(&surface.surface_id).cloned();
-            let lifetime = self.lifetime(&surface.surface_id);
             if let Some(handoff) = surface.handoff(spec, lifetime) {
                 surfaces.push(handoff);
             }
         }
-        let carried: BTreeSet<&Vec<u8>> = surfaces.iter().map(|s| &s.surface_id).collect();
+        let carried: BTreeSet<&Vec<u8>> = surfaces
+            .iter()
+            .map(|s| &s.surface_id)
+            .chain(agents.iter().map(|a| &a.surface_id))
+            .collect();
         let exited = self
             .specs
             .read()
@@ -3720,6 +4103,7 @@ impl PtyManager {
             surfaces,
             exited,
             ensured,
+            agents,
         })
     }
 
@@ -3783,20 +4167,36 @@ impl PtyManager {
     /// A manager that carries on from the previous image of this process:
     /// same instance id, same surfaces, same children.
     ///
-    /// A surface that cannot be adopted is logged and left out. Its fd stays
-    /// open and its child keeps running until this daemon exits; closing a
-    /// number that might not be what the handoff says it is would be worse.
+    /// A surface that cannot be adopted is logged and left out. Its fds stay
+    /// open, because closing a number that might not be what the handoff says
+    /// it is would be worse. A shell keeps running until this daemon exits;
+    /// an agent child, which nothing could reach again, is ended.
     /// Must be called inside the runtime: each surface starts its reader.
     pub fn adopt(handoff: super::handoff::ManagerHandoff) -> Self {
         let mut manager = Self::new();
         if !handoff.instance_id.is_empty() {
             manager.instance_id = handoff.instance_id;
         }
-        for surface in handoff.surfaces {
-            let surface_id = surface.surface_id.clone();
-            let spec = surface.spec.clone();
-            let lifetime = surface.lifetime;
-            match PtySurface::adopt(surface) {
+        let pty = handoff.surfaces.into_iter().map(|surface| {
+            (
+                surface.surface_id.clone(),
+                surface.spec.clone(),
+                surface.lifetime,
+                None,
+                PtySurface::adopt(surface),
+            )
+        });
+        let agents = handoff.agents.into_iter().map(|agent| {
+            (
+                agent.surface_id.clone(),
+                agent.spec.clone(),
+                agent.lifetime,
+                Some((agent.pid, agent.process_group)),
+                PtySurface::adopt_agent(agent),
+            )
+        });
+        for (surface_id, spec, lifetime, agent_child, adopted) in pty.chain(agents) {
+            match adopted {
                 Ok(adopted) => {
                     manager
                         .surfaces
@@ -3818,10 +4218,17 @@ impl PtyManager {
                             .insert(surface_id, lifetime);
                     }
                 }
-                Err(error) => tracing::error!(
-                    "surface {} was not adopted from the previous daemon image: {error}",
-                    hex_short(&surface_id)
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "surface {} was not adopted from the previous daemon image: {error}",
+                        hex_short(&surface_id)
+                    );
+                    // An agent child is this process's child either way,
+                    // so ending it needs none of the numbers in doubt.
+                    if let Some(child) = agent_child {
+                        crate::live_upgrade::end_orphaned_agents(&[child]);
+                    }
+                }
             }
         }
         for (surface_id, spec, lifetime) in handoff.exited {
@@ -5137,6 +5544,18 @@ fn spawn_from_spec_with_env(
             env,
         ),
     }
+}
+
+/// Whether `fd`, named by a handoff, is an open pipe in this process.
+fn inherited_pipe(fd: RawFd) -> std::io::Result<()> {
+    // Safety: fstat on an integer into a local; a closed number fails.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFIFO {
+        return Err(std::io::Error::other(format!(
+            "fd {fd} is not an open pipe"
+        )));
+    }
+    Ok(())
 }
 
 fn hex_short(bytes: &[u8]) -> String {
@@ -9129,6 +9548,126 @@ mod tests {
         assert!(manager.remove(&surface.surface_id));
     }
 
+    /// An agent child that prints `ready`, then after one input line an
+    /// unterminated `half`, then echoes every further line.
+    const AGENT_HANDOFF_SCRIPT: &str = "printf 'ready\\n'; IFS= read -r first; printf 'half'; \
+         while IFS= read -r line; do printf '%s\\n' \"-$line\"; done";
+
+    /// After an `exec` only the numbers the handoff names are open, each
+    /// once. In one process the parked old image still owns its own, so the
+    /// new image is given copies of them.
+    fn agent_pipes_copied(handoff: &mut crate::peer::handoff::ManagerHandoff) {
+        for agent in &mut handoff.agents {
+            for fd in [
+                &mut agent.stdin_fd,
+                &mut agent.stdout_fd,
+                &mut agent.stderr_fd,
+            ] {
+                if *fd >= 0 {
+                    *fd = unsafe { libc::fcntl(*fd, libc::F_DUPFD_CLOEXEC, 0) };
+                    assert!(*fd >= 0, "copy an agent pipe");
+                }
+            }
+        }
+    }
+
+    fn agent_handoff_surface(key: &str) -> (PtyManager, Arc<PtySurface>) {
+        let manager = PtyManager::new();
+        let outcome = manager
+            .ensure(key, &agent_ensure_spec(AGENT_HANDOFF_SCRIPT))
+            .expect("ensure agent surface");
+        let surface = outcome.surface.clone();
+        (manager, surface)
+    }
+
+    /// What a daemon does across an `exec` for an agent surface: the writer
+    /// stops between inputs and the reader between reads, and the next
+    /// image carries on with the same child, the queued input and the
+    /// output that had no newline yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_agent_surface_keeps_its_child_input_and_output() {
+        let (manager, surface) = agent_handoff_surface("agent-handoff-adopt");
+        let surface_id = surface.surface_id.clone();
+        let pid = surface.pid();
+        handoff_wait("ready", || ring_bytes(&surface).ends_with(b"ready\n")).await;
+        surface.write_all(b"one\n").expect("first input");
+        // `half` has no newline, so it stays with the reader.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        // A writer that stops before an input is queued for it: the input
+        // stays queued and goes with the handoff.
+        let agent = surface.agent_io().expect("agent surface");
+        assert!(agent.input.park(READER_PARK_TIMEOUT));
+        agent.input.state().queue.push_back(b"two\n".to_vec());
+        let mut handoff = manager.park_for_handoff().await.expect("handoff");
+        assert!(handoff.surfaces.is_empty());
+        let exported = &handoff.agents[0];
+        assert_eq!(exported.pid, pid);
+        assert_eq!(exported.stdout_pending, b"half");
+        assert_eq!(exported.pending_inputs, vec![b"two\n".to_vec()]);
+        assert_eq!(exported.agent_cli, "codex");
+        assert_eq!(exported.byte_seq, surface.current_byte_seq());
+        let parked_at = exported.byte_seq;
+        let err = surface
+            .write_all(b"lost\n")
+            .expect_err("a parked surface refuses input it could not carry");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+
+        agent_pipes_copied(&mut handoff);
+        let decoded = through_a_file(handoff.clone());
+        assert_eq!(decoded, handoff);
+        drop(surface);
+        std::mem::forget(manager);
+
+        let adopted = PtyManager::adopt(decoded);
+        let surface = adopted.list().pop().expect("adopted agent surface");
+        assert_eq!(surface.kind(), SurfaceKind::Agent);
+        assert_eq!(surface.surface_id, surface_id);
+        assert_eq!(surface.pid(), pid);
+        assert!(surface.is_live());
+        assert_eq!(surface.current_byte_seq(), parked_at);
+        assert!(
+            adopted.ensured.read().unwrap().contains_key(&surface_id),
+            "the ensure record that names the agent surface goes with it"
+        );
+
+        handoff_wait("the queued input's answer", || {
+            ring_bytes(&surface).ends_with(b"half-two\n")
+        })
+        .await;
+        surface
+            .write_all(b"three\n")
+            .expect("input after the handoff");
+        handoff_wait("an answer after the handoff", || {
+            ring_bytes(&surface).ends_with(b"ready\nhalf-two\n-three\n")
+        })
+        .await;
+        assert!(adopted.remove(&surface_id));
+    }
+
+    /// A called-off handoff leaves an agent surface as it was: the reader
+    /// reads on from where it stopped and the writer takes input again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_called_off_agent_handoff_reads_and_writes_on() {
+        let (manager, surface) = agent_handoff_surface("agent-handoff-resume");
+        handoff_wait("ready", || ring_bytes(&surface).ends_with(b"ready\n")).await;
+        surface.write_all(b"one\n").expect("first input");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let handoff = manager.park_for_handoff().await.expect("handoff");
+        assert_eq!(handoff.agents.len(), 1);
+        assert!(surface.write_all(b"refused\n").is_err());
+        manager.resume_after_handoff();
+
+        surface.write_all(b"two\n").expect("input after resuming");
+        handoff_wait("the answer", || {
+            ring_bytes(&surface).ends_with(b"ready\nhalf-two\n")
+        })
+        .await;
+        assert!(surface.is_live());
+        assert!(manager.remove(&surface.surface_id));
+    }
+
     /// The handoff lands inside an escape sequence: the child has written
     /// the first half of an SGR and waits for input before the second.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9233,6 +9772,7 @@ mod tests {
             }],
             exited: vec![],
             ensured: vec![],
+            agents: vec![],
         };
         let adopted = PtyManager::adopt(handoff);
         assert!(adopted.list().is_empty());
