@@ -8352,6 +8352,96 @@
           }
         }
       }
+    },
+    "Updating Background Service": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 서비스 업데이트 중"
+          }
+        }
+      }
+    },
+    "Update Waiting": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트 대기 중"
+          }
+        }
+      }
+    },
+    "Update Not Applied": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트 적용 안 됨"
+          }
+        }
+      }
+    },
+    "Restart Now": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 다시 시작"
+          }
+        }
+      }
+    },
+    "Updating to %@ while keeping its shells running.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하고 있습니다."
+          }
+        }
+      }
+    },
+    "Updates to %@ without ending its shells once this clears: %@. Restart now to update at once.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음 문제가 해결되면 셸을 끝내지 않고 %@(으)로 업데이트합니다: %@. 바로 업데이트하려면 지금 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "Could not update to %@ while keeping its shells: %@. Restart to update.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하지 못했습니다: %@. 업데이트하려면 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "Could not update to %@ while keeping its shells. Restart to update.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸을 유지한 채 %@(으)로 업데이트하지 못했습니다. 업데이트하려면 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "This background service is too old to update while %lld shells run. It updates the next time it starts with none running, or restart now.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 백그라운드 서비스는 버전이 오래되어 셸 %lld개가 실행 중일 때는 업데이트할 수 없습니다. 실행 중인 셸 없이 다음에 시작할 때 업데이트되며, 지금 다시 시작할 수도 있습니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
