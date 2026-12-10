@@ -1584,6 +1584,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugPeerRouteProbeStatus(params: params))
         case "debug.peer.open_remote_pane":
             return v2Result(id: id, self.v2DebugPeerOpenRemotePane(params: params))
+        case "debug.peer.link_remote_pane":
+            return v2Result(id: id, self.v2DebugPeerLinkRemotePane(params: params))
         case "debug.peer.profile.set":
             return v2Result(id: id, self.v2DebugPeerProfileSet(params: params))
         case "debug.ssh_relay_suggestion":
