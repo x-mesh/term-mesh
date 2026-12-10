@@ -1028,6 +1028,37 @@ test('a server error that wraps another is translated on both levels', async () 
     '바꾸지 못했습니다. screen_unrecognized: 터미널 화면을 알아보지 못해 중단했습니다: 메뉴를 닫지 못했습니다. 터미널에서 Esc를 누르세요.');
 });
 
+test('every command catalog failure the daemon sends has a Korean entry', () => {
+  const ko = koTable();
+  const rust = fs.readFileSync(path.join(__dirname, '../daemon/term-meshd/src/http_mobile.rs'), 'utf8');
+  const messages = [...rust.matchAll(/"commands_unavailable",\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+  assert.ok(messages.includes('Codex catalog read failed'), 'the extraction finds the Codex catalog errors');
+  assert.deepEqual(messages.filter((m) => !ko[m]), []);
+});
+
+for (const [code, message, korean] of [
+  ['agent_busy', 'The model can be changed after the response finishes.', '응답이 끝난 뒤에 모델을 바꿀 수 있습니다.'],
+  ['composer_not_empty', 'The terminal input box has a draft, so the model was not changed.', '터미널 입력창에 작성 중인 글이 있어 모델을 바꾸지 않았습니다.'],
+  ['popup_open', 'Another menu is open in the terminal.', '터미널에 다른 메뉴가 열려 있습니다.'],
+]) {
+  test(`a Korean page translates the ${code} model error`, async () => {
+    const rust = fs.readFileSync(path.join(__dirname, '../daemon/term-meshd/src/mobile_model.rs'), 'utf8');
+    assert.ok(rust.includes(JSON.stringify(message)), 'the daemon still sends this text');
+    const app = page([{ ...pane(true), agent_cli: 'codex' }], {}, {}, { language: 'ko-KR' });
+    await settle();
+    app.setCommands([{name:'model', invocation:'/model', kind:'command', description:'Choose a model', source:'builtin', selectable:true, action:'pick_model'}]);
+    app.failModel({ code, message });
+    app.nodes.get('commands-toggle').dispatch('click');
+    await settle();
+    app.nodes.get('command-list').children[0].dispatch('click');
+    await settle();
+    app.nodes.get('model-list').children[0].dispatch('click');
+    await settle();
+    await settle();
+    assert.equal(app.nodes.get('model-status').textContent, `바꾸지 못했습니다. ${code}: ${korean}`);
+  });
+}
+
 test('an English browser shows daemon text as the daemon wrote it', async () => {
   const app = page([{ ...pane(true), agent_cli: 'codex' }], {}, {}, { language: 'en-US' });
   await settle();
