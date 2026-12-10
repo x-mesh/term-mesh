@@ -5,8 +5,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[test]
-fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
+fn run_mesh_request(args: &[&str], reply_id: &'static str) -> (Vec<Value>, Value) {
     let dir = tempfile::Builder::new()
         .prefix("tm-mesh-name-")
         .tempdir_in("/tmp")
@@ -49,7 +48,7 @@ fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
                      "team_name":"team","can_receive":false,"unavailable_reason":"query_owning_host"},
                 ]}),
                 Some("team.mesh.send") => json!({
-                    "state":"submitted", "request_id":"request-1",
+                    "state":"submitted", "request_id":reply_id,
                     "agent_id":request["params"]["agent_id"],
                 }),
                 other => panic!("unexpected RPC: {other:?}"),
@@ -62,14 +61,8 @@ fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
     });
 
     let output = Command::new(env!("CARGO_BIN_EXE_tm-agent"))
-        .args([
-            "--team",
-            "team",
-            "send",
-            "--mesh-name",
-            "reviewer",
-            "message",
-        ])
+        .args(["--team", "team", "send"])
+        .args(args)
         .env_clear()
         .env("HOME", dir.path())
         .env("TMPDIR", dir.path())
@@ -83,13 +76,37 @@ fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("CLI receipt");
+    (requests, receipt)
+}
+
+#[test]
+fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
+    let (requests, receipt) =
+        run_mesh_request(&["--mesh-name", "reviewer", "message"], "request-1");
     assert_eq!(requests[0]["method"], "team.recipients");
     assert_eq!(requests[1]["method"], "team.mesh.send");
     assert_eq!(
         requests[1]["params"],
         json!({"team_name":"team","agent_id":"instance-a","host_key":"key:a","text":"message"})
     );
-    let receipt: Value = serde_json::from_slice(&output.stdout).expect("CLI receipt");
     assert_eq!(receipt["state"], "submitted");
     assert_eq!(receipt["request_id"], "request-1");
+}
+
+#[test]
+fn qualified_mesh_send_forwards_and_preserves_the_callers_uuid() {
+    let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+    let (requests, receipt) = run_mesh_request(
+        &["--request-id", id, "--", "peer-a/reviewer", "message"],
+        id,
+    );
+    assert_eq!(requests[1]["method"], "team.mesh.send");
+    assert_eq!(
+        requests[1]["params"],
+        json!({"team_name":"team","agent_id":"instance-a","host_key":"key:a",
+               "text":"message","request_id":id})
+    );
+    assert_eq!(receipt["state"], "submitted");
+    assert_eq!(receipt["request_id"], id);
 }

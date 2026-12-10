@@ -115,6 +115,11 @@ def main() -> int:
             if owner_reply.ok:
                 owner_rows = json.loads(owner_reply.result_json)["recipients"]
                 assert all(row["agent_id"] != agent["agent_id"] for row in owner_rows), owner_rows
+            else:
+                assert (
+                    owner_reply.error_code == "recipient_lookup_failed"
+                    and owner_reply.error_message == f"team not found: {team}"
+                ), (owner_reply.error_code, owner_reply.error_message)
 
         pane_input = work / "pane-input"
         observer = start_raw_recorder(gui, cleanup, pane_input)

@@ -81,6 +81,9 @@ ID로 찾습니다. 다른 형식의 ID는 `send --mesh <agent-id>`로 지정합
 후보가 여럿이면 명령은 후보를 출력하고 종료합니다. 현재 팀의 에이전트
 이름으로 보내려면 `tm-agent send <agent>`를 사용합니다.
 
+호출자가 정한 UUID를 전달하려면 `tm-agent send --request-id <uuid> HOST/AGENT <text>`를 사용합니다.
+이 옵션은 mesh 전송에 적용되며 결과에서 같은 요청 ID를 확인할 수 있습니다.
+
 Mesh 응답의 `state`는 `submitted`, `delivered`, `failed` 중 하나입니다.
 `submitted`는 전송 경로의 접수를 나타냅니다. 실패 응답에는 `reason`이
 포함되며 명령은 종료 코드 1을 반환합니다. 호스트가 mesh 전송을 지원하지

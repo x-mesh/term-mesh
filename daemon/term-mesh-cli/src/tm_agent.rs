@@ -2063,6 +2063,9 @@ enum Commands {
         /// Look up a mesh agent by name across hosts
         #[arg(long, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
         mesh_name: bool,
+        /// Preserve a caller-supplied UUID in a mesh send and its receipt
+        #[arg(long, value_parser = parse_mesh_request_id, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
+        request_id: Option<String>,
         #[arg(long, conflicts_with = "expect_reply")]
         no_report: bool,
         /// Wait for an exact reply posted with `tm-agent reply --reply-to <id>`.
@@ -3944,6 +3947,23 @@ struct MeshSelector<'a> {
     lookup: MeshLookup,
 }
 
+fn is_mesh_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn parse_mesh_request_id(value: &str) -> Result<String, &'static str> {
+    is_mesh_uuid(value)
+        .then(|| value.to_owned())
+        .ok_or("request ID must be a UUID")
+}
+
 fn mesh_selector(
     target: &str,
     explicit: Option<MeshLookup>,
@@ -3958,14 +3978,7 @@ fn mesh_selector(
     let daemon_id = agent
         .split_once('@')
         .is_some_and(|(name, team)| !name.is_empty() && !team.is_empty());
-    let uuid = agent.len() == 36
-        && agent.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        });
+    let uuid = is_mesh_uuid(agent);
     if explicit.is_some() && agent.trim().is_empty() {
         return Err("expected an agent name or ID");
     }
@@ -4066,10 +4079,10 @@ fn resolve_mesh_recipient<'a>(
     }
 }
 
-fn mesh_send_result(response: Result<Value, String>) -> Value {
+fn mesh_send_result(response: Result<Value, String>, expected_id: Option<&str>) -> Value {
     let response = match response {
         Ok(response) => response,
-        Err(reason) => return mesh_failed(reason, None),
+        Err(reason) => return mesh_failed(reason, expected_id),
     };
     if rpc_response_failed(&response) {
         let error = &response["error"];
@@ -4077,10 +4090,16 @@ fn mesh_send_result(response: Result<Value, String>) -> Value {
             .as_str()
             .or_else(|| error.as_str())
             .unwrap_or("mesh_send_failed");
-        return mesh_failed(reason, error["data"]["request_id"].as_str());
+        return mesh_failed(
+            reason,
+            expected_id.or_else(|| error["data"]["request_id"].as_str()),
+        );
     }
     let receipt = &response["result"];
     let request_id = receipt["request_id"].as_str();
+    if expected_id.is_some() && request_id != expected_id {
+        return mesh_failed("invalid_mesh_receipt", expected_id);
+    }
     match receipt["state"].as_str() {
         Some(state @ ("submitted" | "delivered")) if request_id.is_some() => json!({
             "ok": true, "state": state, "delivered": state == "delivered",
@@ -4090,7 +4109,12 @@ fn mesh_send_result(response: Result<Value, String>) -> Value {
     }
 }
 
-fn send_mesh_message(selector: &MeshSelector<'_>, team: &str, text: &str) -> Value {
+fn send_mesh_message(
+    selector: &MeshSelector<'_>,
+    team: &str,
+    text: &str,
+    request_id: Option<&str>,
+) -> Value {
     if remote_leader_route().is_some() {
         return mesh_failed("mesh_send_requires_local_control_connection", None);
     }
@@ -4134,7 +4158,13 @@ fn send_mesh_message(selector: &MeshSelector<'_>, team: &str, text: &str) -> Val
     if daemon {
         params["local_backend"] = json!("daemon");
     }
-    mesh_send_result(rpc_call_timeout(&app, "team.mesh.send", params, 95))
+    if let Some(request_id) = request_id {
+        params["request_id"] = json!(request_id);
+    }
+    mesh_send_result(
+        rpc_call_timeout(&app, "team.mesh.send", params, 95),
+        request_id,
+    )
 }
 
 #[cfg(test)]
@@ -4242,27 +4272,47 @@ mod mesh_send_tests {
     }
 
     #[test]
+    fn a_caller_request_id_must_be_a_uuid_and_match_the_receipt() {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+        assert_eq!(parse_mesh_request_id(id).unwrap(), id);
+        assert!(parse_mesh_request_id("invalid").is_err());
+        let response = mesh_send_result(
+            Ok(json!({"ok":true,"result":{"state":"submitted","request_id":"other"}})),
+            Some(id),
+        );
+        assert_eq!(response["state"], "failed");
+        assert_eq!(response["reason"], "invalid_mesh_receipt");
+        assert_eq!(response["request_id"], id);
+    }
+
+    #[test]
     fn output_preserves_receipt_level_request_id_and_failure_reason() {
         for state in ["submitted", "delivered"] {
-            let response = mesh_send_result(Ok(json!({
-                "ok": true, "result": {"state": state, "delivered": false, "request_id": "r"},
-            })));
+            let response = mesh_send_result(
+                Ok(json!({
+                    "ok": true, "result": {"state": state, "delivered": false, "request_id": "r"},
+                })),
+                None,
+            );
             assert_eq!(response["state"], state);
             assert_eq!(response["delivered"], state == "delivered");
             assert_eq!(response["request_id"], "r");
             assert!(!rpc_response_failed(&response));
         }
         for reason in ["mesh_send_unsupported", "recipient_not_found"] {
-            let response = mesh_send_result(Ok(json!({
-                "ok": false, "error": {"message": reason, "data": {"request_id": "r"}},
-            })));
+            let response = mesh_send_result(
+                Ok(json!({
+                    "ok": false, "error": {"message": reason, "data": {"request_id": "r"}},
+                })),
+                None,
+            );
             assert_eq!(response["state"], "failed");
             assert_eq!(response["reason"], reason);
             assert_eq!(response["request_id"], "r");
             assert!(rpc_response_failed(&response));
         }
         assert_eq!(
-            mesh_send_result(Ok(json!({"ok": true, "result": {"delivered": true}})))["state"],
+            mesh_send_result(Ok(json!({"ok": true, "result": {"delivered": true}})), None)["state"],
             "failed"
         );
     }
@@ -4799,6 +4849,7 @@ fn main() {
         text,
         mesh,
         mesh_name,
+        request_id,
         expect_reply,
         task,
         panel,
@@ -4815,20 +4866,36 @@ fn main() {
         };
         match mesh_selector(agent, lookup) {
             Ok(Some(selector)) => {
-                let response = if *expect_reply
+                let request_id = request_id.as_deref();
+                let mut response = if *expect_reply
                     || task.is_some()
                     || panel.is_some()
                     || agent_instance_id.is_some()
                 {
                     mesh_failed("mesh targets cannot use --expect-reply, --task, --panel, or --agent-instance-id", None)
                 } else {
-                    send_mesh_message(&selector, &resolve_team_name(cli.team.as_deref()), text)
+                    send_mesh_message(
+                        &selector,
+                        &resolve_team_name(cli.team.as_deref()),
+                        text,
+                        request_id,
+                    )
                 };
+                if response["request_id"].is_null() {
+                    response["request_id"] = json!(request_id);
+                }
                 print_result(Ok(response));
                 return;
             }
             Err(reason) => {
-                print_result(Ok(mesh_failed(reason, None)));
+                print_result(Ok(mesh_failed(reason, request_id.as_deref())));
+                return;
+            }
+            Ok(None) if request_id.is_some() => {
+                print_result(Ok(mesh_failed(
+                    "--request-id requires a mesh target",
+                    request_id.as_deref(),
+                )));
                 return;
             }
             Ok(None) => {}
@@ -6005,6 +6072,7 @@ fn main() {
             agent_instance_id,
             mesh: _,
             mesh_name: _,
+            request_id: _,
         } => {
             if expect_reply && reply_timeout == 0 {
                 print_result(Err("--reply-timeout must be at least 1 second".to_string()));
