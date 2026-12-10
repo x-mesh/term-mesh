@@ -597,6 +597,19 @@ final class PeerPaneSessionTests: XCTestCase {
         )
     }
 
+    /// The notice a relay pane shows when its remote shell exits: the exit
+    /// code, or the signal when one ended it.
+    func testSurfaceExitNoticeNamesTheCodeOrTheSignal() {
+        XCTAssertEqual(
+            Workspace.remoteShellExitNotice(exitCode: 3, signal: 0),
+            "Remote shell exited (exit code 3)"
+        )
+        XCTAssertEqual(
+            Workspace.remoteShellExitNotice(exitCode: 0, signal: 9),
+            "Remote shell ended by signal 9"
+        )
+    }
+
     func testPaneHealthRequiresStartupBeforeTransportCanBeLive() {
         XCTAssertEqual(
             PeerPaneSession.derivePaneHealth(
