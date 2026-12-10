@@ -316,36 +316,30 @@ enum SSHRelaySuggestion {
     /// Resolve a saved profile's target the way ssh would, or nil when ssh
     /// cannot (a target ssh rejects, or no answer within `timeout`).
     /// `configFile` replaces the user's ssh config, for tests.
-    /// Blocking: call off the main thread.
+    ///
+    /// ssh runs in its own process group (`ProcessRun`), so a `Match exec`
+    /// command that is still running at the deadline ends with it instead of
+    /// outliving the app's interest in the answer.
     static func resolve(
         sshTarget: String,
         port: Int?,
         configFile: String? = nil,
-        timeout: DispatchTimeInterval = .seconds(2)
-    ) -> Resolved? {
+        timeout: TimeInterval = 2
+    ) async -> Resolved? {
         guard RemotePasteTransfer.validTarget(sshTarget) else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-G"]
+        let arguments = ["-G"]
             + (configFile.map { ["-F", $0] } ?? [])
             + (port.map { ["-p", String($0)] } ?? [])
             + ["--", sshTarget]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        do { try process.run() } catch { return nil }
-        // The dump is a few KB, well inside the pipe buffer, so waiting
-        // before reading cannot block ssh. A `Match exec` that hangs can.
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            return nil
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else { return nil }
-        return resolved(fromSSHConfigDump: String(decoding: data, as: UTF8.self))
+        guard let output = try? await ProcessRun.capture(
+            executable: "/usr/bin/ssh",
+            arguments: arguments,
+            timeout: timeout
+        ),
+            !output.timedOut,
+            output.status == 0
+        else { return nil }
+        return resolved(fromSSHConfigDump: output.stdoutText)
     }
 
     /// The one profile whose resolved account equals the login's, or nil.

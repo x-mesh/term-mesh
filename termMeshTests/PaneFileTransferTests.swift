@@ -695,7 +695,7 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertNil(match(Login(target: "elsewhere", loginUser: nil, port: nil)))
     }
 
-    func testSSHConfigDumpGivesTheResolvedAccount() {
+    func testSSHConfigDumpGivesTheResolvedAccount() async {
         let dump = "user deploy\nhostname 10.0.0.9\nport 2200\nidentityfile ~/.ssh/id\n"
         XCTAssertEqual(
             SSHRelaySuggestion.resolved(fromSSHConfigDump: dump),
@@ -704,11 +704,12 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertNil(SSHRelaySuggestion.resolved(fromSSHConfigDump: "hostname h\nport 22\n"))
 
         // The real ssh, with no connection made.
-        let resolved = SSHRelaySuggestion.resolve(sshTarget: "someone@relay-unit.invalid", port: 2222)
+        let resolved = await SSHRelaySuggestion.resolve(sshTarget: "someone@relay-unit.invalid", port: 2222)
         XCTAssertEqual(resolved?.host, "relay-unit.invalid")
         XCTAssertEqual(resolved?.user, "someone")
         XCTAssertEqual(resolved?.port, 2222)
-        XCTAssertNil(SSHRelaySuggestion.resolve(sshTarget: "-oProxyCommand=x", port: nil))
+        let rejected = await SSHRelaySuggestion.resolve(sshTarget: "-oProxyCommand=x", port: nil)
+        XCTAssertNil(rejected)
     }
 
     func testAnAliasFindsTheProfileForTheSameAccount() {
@@ -758,36 +759,64 @@ final class SSHRelaySuggestionTests: XCTestCase {
     }
 
     /// `ssh -G` prints the account an alias stands for without connecting.
-    func testResolveReadsTheAccountAnAliasStandsFor() throws {
+    func testResolveReadsTheAccountAnAliasStandsFor() async throws {
         let config = try sshConfigFile("""
         Host rt-alias
           HostName example.invalid
           User deploy
           Port 2222
         """)
+        let resolved = await SSHRelaySuggestion.resolve(sshTarget: "rt-alias", port: nil, configFile: config)
         XCTAssertEqual(
-            SSHRelaySuggestion.resolve(sshTarget: "rt-alias", port: nil, configFile: config),
+            resolved,
             SSHRelaySuggestion.Resolved(host: "example.invalid", user: "deploy", port: 2222)
         )
     }
 
     /// A `Match exec` that never returns must not hold the caller: resolve
     /// gives up at its deadline and answers nil.
-    func testResolveGivesUpAtItsDeadline() throws {
+    func testResolveGivesUpAtItsDeadline() async throws {
         let config = try sshConfigFile("""
-        Match exec "sleep 5"
+        Match exec "sleep 5.17"
           User never
         Host *
           HostName slow.invalid
           User deploy
         """)
         let start = Date()
-        let result = SSHRelaySuggestion.resolve(
-            sshTarget: "rt-slow", port: nil, configFile: config, timeout: .milliseconds(500)
+        let result = await SSHRelaySuggestion.resolve(
+            sshTarget: "rt-slow", port: nil, configFile: config, timeout: 0.5
         )
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertNil(result)
         XCTAssertGreaterThanOrEqual(elapsed, 0.4, "ssh ended early, so the deadline was not exercised")
         XCTAssertLessThan(elapsed, 3, "resolve waited for the Match exec instead of its deadline")
+        // The Match exec command ran in ssh's process group, so the deadline
+        // signalled it too. Signals land asynchronously; give it a second.
+        func matchExecIsRunning() throws -> Bool {
+            let pgrep = Process()
+            pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            pgrep.arguments = ["-f", "sleep 5.17"]
+            pgrep.standardOutput = FileHandle.nullDevice
+            try pgrep.run()
+            pgrep.waitUntilExit()
+            return pgrep.terminationStatus == 0
+        }
+        let gone = Date().addingTimeInterval(1)
+        while try matchExecIsRunning(), Date() < gone {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if try matchExecIsRunning() {
+            let ps = Process()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-A", "-o", "pid,pgid,ppid,stat,command"]
+            let pipe = Pipe()
+            ps.standardOutput = pipe
+            try ps.run()
+            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            ps.waitUntilExit()
+            XCTFail("the Match exec command outlived resolve: "
+                + text.split(separator: "\n").filter { $0.contains("5.17") || $0.contains("ssh -G") }.joined(separator: " | "))
+        }
     }
 }
