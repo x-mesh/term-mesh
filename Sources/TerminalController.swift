@@ -2614,6 +2614,35 @@ class TerminalController {
     func peerTeamCall(
         method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
     ) async -> String {
+        if method == "team.send", params["scope"] as? String == "published" {
+            guard let hostPrincipal else {
+                return v2Error(id: 1, code: "mesh_send_failed", message: "recipient_unavailable")
+            }
+            let request: [String: String] = [
+                "verified_fingerprint": hostPrincipal.fingerprint,
+                "agent_id": params["agent_id"] as? String ?? "",
+                "text": params["text"] as? String ?? "",
+                "request_id": params["request_id"] as? String ?? "",
+                "delivery_mode": params["delivery_mode"] as? String ?? "",
+            ]
+            guard params["team_name"] == nil else {
+                return v2Error(id: 1, code: "mesh_send_failed", message: "invalid_published_message")
+            }
+            let response = await Task.detached {
+                TermMeshDaemon.shared.rpcCallRaw(
+                    method: "team.mesh.send_published_for", params: request, timeout: 5
+                )
+            }.value
+            guard let response,
+                  let receipt = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+            else {
+                return v2Error(id: 1, code: "mesh_send_failed", message: "mesh_transport_unavailable")
+            }
+            if let reason = receipt["reason"] as? String {
+                return v2Error(id: 1, code: "mesh_send_failed", message: reason, data: receipt)
+            }
+            return v2Ok(id: 1, result: receipt)
+        }
         if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
             // A mesh send awaits the recipient's own transport; the async
             // dispatcher delivers it or fails without typing into a pane.
@@ -3719,10 +3748,18 @@ class TerminalController {
                 "request_id": requestID, "state": "failed", "delivered": false,
             ])
         }
-        guard let teamName = params["team_name"] as? String, !teamName.isEmpty,
-              let agentID = params["agent_id"] as? String, !agentID.isEmpty,
+        let published = params["scope"] as? String == "published"
+        let teamName = params["team_name"] as? String ?? ""
+        guard let agentID = params["agent_id"] as? String, !agentID.isEmpty,
               let text = params["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return failed("Expected nonempty team_name, agent_id, and text", code: "invalid_params") }
+        else { return failed("Expected nonempty agent_id and text", code: "invalid_params") }
+        if published {
+            guard params["team_name"] == nil, UUID(uuidString: agentID) != nil,
+                  let hostKey = params["host_key"] as? String, !hostKey.isEmpty
+            else { return failed("Expected a published recipient UUID and host_key", code: "invalid_params") }
+        } else if teamName.isEmpty {
+            return failed("Expected nonempty team_name, agent_id, and text", code: "invalid_params")
+        }
         let hostKey = params["host_key"] as? String
         let isLocal = params["host_key"] is NSNull
         guard isLocal || hostKey.map({ !$0.isEmpty }) == true else {
@@ -3758,10 +3795,16 @@ class TerminalController {
             if let hostKey, RemoteHostStore.shared.hosts[hostKey]?.teamHostSpec != hostSpec {
                 return failed("host_route_changed")
             }
-            let payload = try JSONSerialization.data(withJSONObject: [
-                "team_name": teamName, "agent_id": agentID, "text": text,
+            var message = [
+                "agent_id": agentID, "text": text,
                 "delivery_mode": "mesh", "request_id": requestID,
-            ])
+            ]
+            if published {
+                message["scope"] = "published"
+            } else {
+                message["team_name"] = teamName
+            }
+            let payload = try JSONSerialization.data(withJSONObject: message)
             let reply = try await Self.callMeshRecipient(
                 session: connection.session, paramsJSON: String(decoding: payload, as: UTF8.self)
             )

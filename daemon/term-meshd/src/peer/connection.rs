@@ -2878,7 +2878,7 @@ async fn run_headless_team_call(
     agents: Option<&Arc<crate::agent::AgentSessionManager>>,
     method: &str,
     params_json: &str,
-    _host_principal: Option<&HostPrincipal>,
+    host_principal: Option<&HostPrincipal>,
 ) -> TeamCallResponse {
     fn ok(result: serde_json::Value) -> TeamCallResponse {
         TeamCallResponse {
@@ -2905,6 +2905,15 @@ async fn run_headless_team_call(
             Err(e) => return err("invalid_params", format!("params_json: {e}")),
         }
     };
+    if method == "team.send" && params["scope"] == "published" {
+        let receipt = super::mesh_publications::send(manager, host_principal, &params).await;
+        if let Some(reason) = receipt["reason"].as_str() {
+            let mut response = err("mesh_send_failed", reason.to_owned());
+            response.result_json = receipt.to_string();
+            return response;
+        }
+        return ok(receipt);
+    }
     let team = params.get("team_name").and_then(|v| v.as_str());
     let agent = params.get("agent_name").and_then(|v| v.as_str());
 
