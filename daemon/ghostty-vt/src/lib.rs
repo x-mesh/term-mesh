@@ -211,6 +211,36 @@ impl Terminal {
         check(unsafe { ffi::ghostty_terminal_get(self.raw, data, out as *mut T as *mut c_void) })
     }
 
+    /// Current kitty keyboard flags for the active screen.
+    pub fn kitty_keyboard_flags(&self) -> Result<u8, Error> {
+        let mut flags = 0u8;
+        self.get(ffi::GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &mut flags)?;
+        Ok(flags)
+    }
+
+    /// Active cursor color, or the foreground when no cursor color is set.
+    pub fn cursor_color(&self) -> Result<Option<[u8; 3]>, Error> {
+        // GhosttyColorRgb is three consecutive u8 channels.
+        let mut rgb = [0; 3];
+        match self.get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, &mut rgb) {
+            Ok(()) => return Ok(Some(rgb)),
+            Err(Error::NoValue) => {}
+            Err(error) => return Err(error),
+        }
+        match self.get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, &mut rgb) {
+            Ok(()) => Ok(Some(rgb)),
+            Err(Error::NoValue) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A color in the active palette, including changes made by the PTY.
+    pub fn palette_color(&self, index: u8) -> Result<[u8; 3], Error> {
+        let mut colors = [[0; 3]; 256];
+        self.get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, &mut colors)?;
+        Ok(colors[usize::from(index)])
+    }
+
     /// Feed program output to the parser.
     pub fn write(&mut self, bytes: &[u8]) {
         // SAFETY: the pointer and length describe `bytes`, which outlives the

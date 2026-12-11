@@ -2230,6 +2230,79 @@ mod integration_tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server_task).await;
     }
 
+    #[tokio::test]
+    async fn live_queries_are_answered_once_and_not_replayed_on_reattach() {
+        let tmp = TempDir::new().unwrap();
+        let socket = tmp.path().join("peer.sock");
+        let manager = Arc::new(PtyManager::new());
+        let surface = PtySurface::spawn(
+            surface_id_from_name("kitty-replay"),
+            "kitty-replay".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                r#"
+                stty raw -echo
+                printf '\033[>7u\033[?u'
+                reply=$(dd bs=1 count=5 2>/dev/null)
+                [ "$reply" = "$(printf '\033[?7u')" ] || exit 1
+                printf '\033]12;#123456\007\033]12;?\007'
+                expected=$(printf '\033]12;rgb:1212/3434/5656\007')
+                reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+                [ "$reply" = "$expected" ] || exit 1
+                printf KITTY-ONE
+                dd bs=1 count=1 2>/dev/null && printf KITTY-EXTRA
+            "#,
+            ],
+            80,
+            24,
+            None,
+        )
+        .unwrap();
+        manager.insert_surface(surface);
+
+        let (shutdown, rx) = watch::channel(false);
+        let path = socket.clone();
+        let task =
+            tokio::spawn(async move { serve_with_manager(path, rx, manager).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !socket.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            for _ in 0..2 {
+                let (mut reader, writer, _) = attach_one(&socket, "kitty-replay").await;
+                let seen =
+                    collect_pty_until_marker(&mut reader, b"KITTY-ONE", Duration::from_secs(3))
+                        .await;
+                assert!(seen.windows(9).any(|part| part == b"KITTY-ONE"), "{seen:?}");
+                assert!(
+                    !seen.windows(4).any(|part| part == b"\x1b[?u"),
+                    "live or replay exposed the original query"
+                );
+                assert!(
+                    !seen.windows(6).any(|part| part == b"\x1b]12;?"),
+                    "live or replay exposed the original cursor color query"
+                );
+                let extra = collect_pty_until_marker(
+                    &mut reader,
+                    b"KITTY-EXTRA",
+                    Duration::from_millis(120),
+                )
+                .await;
+                assert!(![seen, extra]
+                    .concat()
+                    .windows(11)
+                    .any(|part| part == b"KITTY-EXTRA"));
+                drop(reader);
+                drop(writer);
+            }
+        })
+        .await
+        .expect("kitty query fixture did not complete");
+        shutdown.send(true).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+    }
+
     /// Read PtyData frames until `want` appears, returning everything
     /// aggregated so far — lets a test assert on what was ABSENT from the
     /// stream, which `wait_for_marker`'s bool cannot.
