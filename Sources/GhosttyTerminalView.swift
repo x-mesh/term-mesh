@@ -815,6 +815,14 @@ final class TerminalSurface: Identifiable, ObservableObject {
             surfaceConfig.io_mode = GHOSTTY_SURFACE_IO_MANUAL
             surfaceConfig.io_write_cb = RelayManualIO.writeCallback
             surfaceConfig.io_write_userdata = Unmanaged.passUnretained(manualIO).toOpaque()
+        } else {
+            // ghostty_surface_inherited_config copies the source surface's IO
+            // mode and write callback. A split or tab made from a manual-IO
+            // relay pane would otherwise start no process and send its input
+            // to that pane's remote shell.
+            surfaceConfig.io_mode = GHOSTTY_SURFACE_IO_EXEC
+            surfaceConfig.io_write_cb = nil
+            surfaceConfig.io_write_userdata = nil
         }
 #if DEBUG
         let templateFontText = String(format: "%.2f", surfaceConfig.font_size)

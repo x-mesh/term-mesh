@@ -9,12 +9,15 @@ the same bytes:
 
   1. The pane uses the delivery the environment asks for (`pty_delivery`).
   2. Typed text reaches the host unchanged.
-  3. With the kitty keyboard protocol on, Escape arrives as ESC, not as
-     `CSI 27u`. (`surface.send_key` sends Ctrl-C with no codepoint, which the
+  3. After the host program turns the kitty keyboard protocol on, Escape
+     arrives in its kitty encoding `CSI 27u`, as the host's own pane would
+     send it. (`surface.send_key` sends Ctrl-C with no codepoint, which the
      kitty encoder does not encode; RelayInputFilterTests covers CSI 99;5u.)
   4. A cursor position query in the host's output is answered once, by the
      host's own pane: the relay pane's answer is dropped before the host.
-  5. Closing the pane releases its session and host lease.
+  5. A split made from the relay pane runs its own shell: it does not
+     inherit the pane's IO mode.
+  6. Closing the pane releases its session and host lease.
 
 Loopback like test_peer_remote_pane.py: the DEBUG open attaches one of this
 app's own panes through its in-app peer server.
@@ -161,11 +164,7 @@ def main() -> int:
                 raise termmeshError("kitty keyboard mode was not mirrored to the relay pane")
             time.sleep(0.3)
             c.send_key_surface(panel_id, "escape")
-            # A lone ESC is held for the flush window, then sent as typed.
-            _expect_read("1b", "Escape under the kitty protocol")
-            leaked = [h for h in _host_reads() if h.startswith("1b5b") and h.endswith("75")]
-            if leaked:
-                raise termmeshError(f"kitty CSI u encodings reached the host: {leaked!r}")
+            _expect_read(b"\x1b[27u".hex(), "Escape under the kitty protocol")
 
             # --- 4. a query is answered once, by the host's own pane
             c.send_surface(panel_id, "P")
@@ -190,7 +189,21 @@ def main() -> int:
             except OSError:
                 pass
 
-        # --- 5. close releases the session and the lease
+        # --- 5. a split from the relay pane starts its own shell
+        c.focus_surface(panel_id)
+        split_id = c.new_split("down")
+        if not _wait(lambda: _text(c, split_id).strip() != "", timeout_s=20):
+            raise termmeshError("a split made from the relay pane never showed a shell")
+        marker = f"split-{uuid.uuid4().hex[:8]}"
+        c.send_surface(split_id, f"echo {marker}-ok\r")
+        if not _wait(lambda: f"{marker}-ok" in _text(c, split_id).replace(f"echo {marker}-ok", ""),
+                     timeout_s=10):
+            raise termmeshError(f"the split's shell did not run a command: {_text(c, split_id)[-300:]!r}")
+        if f"{marker}-ok" in _text(c, source_id):
+            raise termmeshError("the split's input reached the relay pane's host shell")
+        c.close_surface(split_id)
+
+        # --- 6. close releases the session and the lease
         c.close_surface(panel_id)
 
         def _cleaned_up():
