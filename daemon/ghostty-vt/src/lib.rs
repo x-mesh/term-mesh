@@ -211,6 +211,13 @@ impl Terminal {
         check(unsafe { ffi::ghostty_terminal_get(self.raw, data, out as *mut T as *mut c_void) })
     }
 
+    /// Current kitty keyboard flags for the active screen.
+    pub fn kitty_keyboard_flags(&self) -> Result<u8, Error> {
+        let mut flags = 0u8;
+        self.get(ffi::GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &mut flags)?;
+        Ok(flags)
+    }
+
     /// Feed program output to the parser.
     pub fn write(&mut self, bytes: &[u8]) {
         // SAFETY: the pointer and length describe `bytes`, which outlives the

@@ -31,7 +31,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Interest};
 use tokio::sync::{broadcast, watch, Notify};
 
 use super::pty;
-use super::query_filter::{ModeEvent, QueryFilter};
+use super::query_filter::{KittyQuery, ModeEvent, QueryFilter};
 
 /// Wrapper so a PTY master fd can be handed to `AsyncFd::new` without
 /// implying ownership — closing the fd is the surface's Drop's job.
@@ -776,6 +776,43 @@ impl ScreenModel {
             Screen::Ghostty(terminal) => terminal.write(bytes),
         }
         self.fed_through = end_seq;
+    }
+
+    fn feed_and_answer_kitty_queries(
+        &mut self,
+        bytes: &[u8],
+        seq: u64,
+        responses: Vec<u8>,
+        queries: &[KittyQuery],
+    ) -> Vec<u8> {
+        if queries.is_empty() {
+            self.feed(bytes, seq + bytes.len() as u64);
+            return responses;
+        }
+
+        let mut ordered = Vec::with_capacity(responses.len() + queries.len() * 7);
+        let (mut output_offset, mut reply_offset) = (0, 0);
+        for query in queries {
+            self.feed(
+                &bytes[output_offset..query.output_offset],
+                seq + query.output_offset as u64,
+            );
+            ordered.extend_from_slice(&responses[reply_offset..query.reply_offset]);
+            if let Screen::Ghostty(terminal) = &self.screen {
+                match terminal.kitty_keyboard_flags() {
+                    Ok(flags) => {
+                        use std::io::Write;
+                        let _ = write!(ordered, "\x1b[?{flags}u");
+                    }
+                    Err(error) => tracing::warn!("kitty keyboard flags unavailable: {error}"),
+                }
+            }
+            output_offset = query.output_offset;
+            reply_offset = query.reply_offset;
+        }
+        ordered.extend_from_slice(&responses[reply_offset..]);
+        self.feed(&bytes[output_offset..], seq + bytes.len() as u64);
+        ordered
     }
 
     fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
@@ -1923,11 +1960,17 @@ impl PtySurface {
                 "replay",
                 "broadcast",
             ]);
-            let mut idle_compression = pty
+            let (mut idle_compression, answer_kitty) = pty
                 .screen
                 .lock()
-                .map(|screen| IdleCompression::for_screen(&screen))
+                .map(|screen| {
+                    (
+                        IdleCompression::for_screen(&screen),
+                        screen.engine() == ScreenEngine::Ghostty,
+                    )
+                })
                 .unwrap_or_default();
+            let mut kitty_queries = Vec::new();
             loop {
                 let batch_due = broadcast_batch.deadline();
                 let compress_due = idle_compression.due();
@@ -2045,19 +2088,9 @@ impl PtySurface {
                     }
                     Ok(Ok(n)) => {
                         let filtering = std::time::Instant::now();
-                        let (bytes, responses, mode_events) = filter.process(&buf[..n]);
-                        if !responses.is_empty() {
-                            // Synthesised reply to a terminal query
-                            // (DA1/DA2/DSR/OSC 10·11). Write back to the
-                            // PTY master so the originating program sees
-                            // it on stdin without a relay round trip.
-                            if let Err(e) = pty::write_all(master_fd, &responses) {
-                                tracing::warn!(
-                                    "query reply write failed on surface {:?}: {e}",
-                                    hex_short(&reader_surface.surface_id)
-                                );
-                            }
-                        }
+                        kitty_queries.clear();
+                        let (bytes, responses, mode_events) = filter
+                            .process_live(&buf[..n], answer_kitty.then_some(&mut kitty_queries));
                         if !mode_events.is_empty() {
                             // Only take the lock when a mode actually
                             // transitioned — most PTY output carries no
@@ -2076,16 +2109,15 @@ impl PtySurface {
                             }
                         }
                         timing.add(2, filtering.elapsed());
-                        if bytes.is_empty() {
-                            continue;
-                        }
                         let feeding = std::time::Instant::now();
                         let seq = reader_surface
                             .byte_seq
                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                        reader_surface
-                            .last_output_unix_ms
-                            .store(unix_now_ms(), Ordering::Relaxed);
+                        if !bytes.is_empty() {
+                            reader_surface
+                                .last_output_unix_ms
+                                .store(unix_now_ms(), Ordering::Relaxed);
+                        }
                         // Feed the screen model BEFORE the broadcast: the
                         // attach handler captures its subscriber and then
                         // reads the snapshot, so any chunk a subscriber can
@@ -2096,8 +2128,29 @@ impl PtySurface {
                         // advances by `bytes.len()`, not the raw read size,
                         // so feeding raw would desync `fed_through` from the
                         // seq space every other consumer lives in.
-                        if let Ok(mut screen) = pty.screen.lock() {
-                            screen.feed(&bytes, seq + bytes.len() as u64);
+                        let responses = if bytes.is_empty() && kitty_queries.is_empty() {
+                            responses
+                        } else {
+                            match pty.screen.lock() {
+                                Ok(mut screen) => screen.feed_and_answer_kitty_queries(
+                                    &bytes,
+                                    seq,
+                                    responses,
+                                    &kitty_queries,
+                                ),
+                                Err(_) => responses,
+                            }
+                        };
+                        if !responses.is_empty() {
+                            if let Err(e) = pty::write_all(master_fd, &responses) {
+                                tracing::warn!(
+                                    "query reply write failed on surface {:?}: {e}",
+                                    hex_short(&reader_surface.surface_id),
+                                );
+                            }
+                        }
+                        if bytes.is_empty() {
+                            continue;
                         }
                         let chunk = PtyChunk { seq, bytes };
                         let replaying = std::time::Instant::now();
@@ -8866,6 +8919,36 @@ mod tests {
 
     /// The watermark must equal the END seq of the last fed chunk, and the
     /// snapshot/seq pair must be read atomically (both under one lock).
+    #[test]
+    fn live_kitty_queries_follow_active_screen_and_stream_order() {
+        let input = b"\x1b[?u\x1b[>7u\x1b[?u\x1b[5n\x1b[?1049h\x1b[?u\x1b[>3u\x1b[?u\x1b[?1049l\x1b[?u\x1b[<u\x1b[?u";
+        let expected = b"\x1b[?0u\x1b[?7u\x1b[0n\x1b[?0u\x1b[?3u\x1b[?7u\x1b[?0u";
+        for split in 0..=input.len() {
+            let mut filter = QueryFilter::default();
+            let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+            let mut all_replies = Vec::new();
+            let mut live = Vec::new();
+            for part in [&input[..split], &input[split..]] {
+                let mut queries = Vec::new();
+                let (bytes, replies, _) = filter.process_live(part, Some(&mut queries));
+                all_replies.extend(model.feed_and_answer_kitty_queries(
+                    &bytes,
+                    live.len() as u64,
+                    replies,
+                    &queries,
+                ));
+                live.extend(bytes);
+            }
+            assert_eq!(all_replies, expected, "split at {split}");
+            assert_eq!(live, b"\x1b[>7u\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[<u");
+            assert_eq!(model.fed_through, live.len() as u64);
+        }
+
+        let (out, reply, _) = QueryFilter::default().process_live(b"\x1b[?u", None);
+        assert_eq!(out, b"\x1b[?u");
+        assert!(reply.is_empty(), "vt100 has no kitty state to report");
+    }
+
     #[tokio::test]
     async fn screen_snapshot_watermark_matches_byte_seq() {
         const MARKER: &[u8] = b"WATERMARK-SYNC";

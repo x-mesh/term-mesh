@@ -45,6 +45,12 @@ enum State {
     OscEsc,
 }
 
+/// A live query records its position among both filtered bytes and static replies.
+pub(super) struct KittyQuery {
+    pub output_offset: usize,
+    pub reply_offset: usize,
+}
+
 /// Streaming filter for PTY output. State persists across `process()`
 /// calls so a query split across read boundaries is still recognised.
 #[derive(Debug)]
@@ -98,7 +104,16 @@ impl QueryFilter {
     ///   modes, in the order their terminating `h`/`l` byte completed
     ///   reassembly. A sequence split across `process()` calls only
     ///   yields its event(s) once the final byte lands.
+    #[cfg(test)]
     pub fn process(&mut self, input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
+        self.process_live(input, None)
+    }
+
+    pub(super) fn process_live(
+        &mut self,
+        input: &[u8],
+        mut kitty_queries: Option<&mut Vec<KittyQuery>>,
+    ) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
         let mut out = Vec::with_capacity(input.len());
         let mut responses = Vec::new();
         let mut mode_events = Vec::new();
@@ -114,7 +129,13 @@ impl QueryFilter {
                 rest = &rest[run..];
                 continue;
             }
-            self.step(b, &mut out, &mut responses, &mut mode_events);
+            self.step(
+                b,
+                &mut out,
+                &mut responses,
+                &mut mode_events,
+                &mut kitty_queries,
+            );
             rest = tail;
         }
 
@@ -128,6 +149,7 @@ impl QueryFilter {
         out: &mut Vec<u8>,
         responses: &mut Vec<u8>,
         mode_events: &mut Vec<ModeEvent>,
+        kitty_queries: &mut Option<&mut Vec<KittyQuery>>,
     ) {
         match self.state {
             State::Ground => {
@@ -157,7 +179,15 @@ impl QueryFilter {
             State::Csi => {
                 self.pending.push(b);
                 if (0x40..=0x7E).contains(&b) {
-                    if let Some(reply) = csi_query_reply(&self.pending) {
+                    if let Some(queries) = kitty_queries
+                        .as_deref_mut()
+                        .filter(|_| self.pending == b"\x1b[?u")
+                    {
+                        queries.push(KittyQuery {
+                            output_offset: out.len(),
+                            reply_offset: responses.len(),
+                        });
+                    } else if let Some(reply) = csi_query_reply(&self.pending) {
                         responses.extend_from_slice(reply);
                     } else {
                         out.extend_from_slice(&self.pending);
@@ -566,7 +596,7 @@ mod tests {
     ) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
         let (mut out, mut responses, mut events) = (Vec::new(), Vec::new(), Vec::new());
         for &b in input {
-            filter.step(b, &mut out, &mut responses, &mut events);
+            filter.step(b, &mut out, &mut responses, &mut events, &mut None);
         }
         (out, responses, events)
     }
