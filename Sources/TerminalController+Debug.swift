@@ -560,7 +560,7 @@ extension TerminalController {
             _ = v2MainExec(timeout: execBudget) {
                 guard let window = AppDelegate.shared?.mainWindow(for: windowId),
                       let responder = window.firstResponder else { return }
-                owned = AppDelegate.shared?.isCommandPaletteResponder(responder) ?? false
+                owned = AppDelegate.shared?.isCommandPaletteInputResponder(responder) ?? false
                 if owned {
                     // How long the palette was on screen without owning input.
                     // The keyboard path opens through the same SwiftUI work and
@@ -760,7 +760,7 @@ extension TerminalController {
             if let window = AppDelegate.shared?.mainWindow(for: windowId),
                let responder = window.firstResponder {
                 firstResponderInPalette =
-                    AppDelegate.shared?.isCommandPaletteResponder(responder) ?? false
+                    AppDelegate.shared?.isCommandPaletteInputResponder(responder) ?? false
             }
         }
 

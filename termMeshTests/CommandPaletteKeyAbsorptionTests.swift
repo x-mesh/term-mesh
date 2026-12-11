@@ -69,3 +69,52 @@ final class CommandPaletteKeyAbsorptionTests: XCTestCase {
         XCTAssertFalse(absorbs("a\u{1B}"))
     }
 }
+
+/// Which first responder counts as the palette owning input. The overlay
+/// container takes the first responder as the palette opens, before the search
+/// field exists; until the field has it, typed keys must still be held.
+@MainActor
+final class CommandPaletteInputResponderTests: XCTestCase {
+    /// Stands in for the field a field editor edits: AppKit sets that field as
+    /// the editor's delegate.
+    private final class EditingView: NSView, NSTextViewDelegate {}
+
+    private func overlay() -> NSView {
+        let container = NSView(frame: .zero)
+        container.identifier = commandPaletteOverlayContainerIdentifier
+        return container
+    }
+
+    func testOverlayContainerIsPaletteButNotInput() {
+        let app = AppDelegate()
+        let container = overlay()
+        XCTAssertTrue(app.isCommandPaletteResponder(container))
+        XCTAssertFalse(app.isCommandPaletteInputResponder(container))
+    }
+
+    func testFieldInsideOverlayIsInput() {
+        let app = AppDelegate()
+        let container = overlay()
+        let field = NSTextField(frame: .zero)
+        container.addSubview(field)
+        XCTAssertTrue(app.isCommandPaletteInputResponder(field))
+    }
+
+    func testFieldEditorOfOverlayFieldIsInput() {
+        let app = AppDelegate()
+        let container = overlay()
+        let field = EditingView(frame: .zero)
+        container.addSubview(field)
+        let editor = NSTextView(frame: .zero)
+        editor.isFieldEditor = true
+        editor.delegate = field
+        XCTAssertTrue(app.isCommandPaletteInputResponder(editor))
+    }
+
+    func testFieldOutsideOverlayIsNotInput() {
+        let app = AppDelegate()
+        let field = NSTextField(frame: .zero)
+        NSView(frame: .zero).addSubview(field)
+        XCTAssertFalse(app.isCommandPaletteInputResponder(field))
+    }
+}

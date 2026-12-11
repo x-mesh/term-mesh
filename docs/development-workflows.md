@@ -204,7 +204,9 @@ Useful probes (all `#if DEBUG`, see `TerminalController+Debug.swift`):
 `debug.command_palette.results` (returns `mode`, `query`, `selected_index`,
 and each row's `command_id` / `title` / `trailing_label`). It also reports
 whether the palette owns keyboard input right now — `first_responder_in_palette`,
-the AppKit answer and the one to assert on — alongside the SwiftUI focus flags
+the AppKit answer and the one to assert on. It is true only when the search or
+rename field holds the first responder, not the overlay container that holds it
+first. It comes alongside the SwiftUI focus flags
 `search_focused` / `rename_focused`, which lag and read false through runs that
 pass. The rest is navigation diagnostics: `nav_candidate_key_count`
 (n/p/j/k reaching the palette handler — typing those letters counts, arrows do

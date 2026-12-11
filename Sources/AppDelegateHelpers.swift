@@ -361,7 +361,7 @@ struct CommandPaletteDebugSnapshot {
     /// SwiftUI focus on the rename field, with the same caveat as
     /// `searchFocused`. Neither is the AppKit first responder — for "does the
     /// palette have the keyboard right now", ask
-    /// `AppDelegate.isCommandPaletteResponder(window.firstResponder)`.
+    /// `AppDelegate.isCommandPaletteInputResponder(window.firstResponder)`.
     let renameFocused: Bool
     /// How many navigation keys reached the handler and were dropped because
     /// the result list was empty at that instant.

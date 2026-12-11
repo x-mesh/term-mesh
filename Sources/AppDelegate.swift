@@ -592,7 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
               let windowId = mainWindowId(for: window),
               isCommandPaletteVisible(windowId: windowId) else { return false }
         // Once the palette owns input, SwiftUI routes keys to it directly.
-        if let responder = window.firstResponder, isCommandPaletteResponder(responder) {
+        if let responder = window.firstResponder, isCommandPaletteInputResponder(responder) {
             return false
         }
         // Mid-composition keys belong to the input method, which is why
@@ -1583,6 +1583,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         if let view = responder as? NSView {
             return isInsideCommandPaletteOverlay(view)
+        }
+        return false
+    }
+
+    /// Whether `responder` receives what is typed into the palette: its search
+    /// or rename field. Narrower than `isCommandPaletteResponder`: the overlay
+    /// container takes the first responder when the palette opens, before
+    /// the field exists, and a key that reaches the container is lost.
+    func isCommandPaletteInputResponder(_ responder: NSResponder) -> Bool {
+        if let textView = responder as? NSTextView, textView.isFieldEditor {
+            return isCommandPaletteResponder(textView)
+        }
+        if let textField = responder as? NSTextField {
+            return isInsideCommandPaletteOverlay(textField)
         }
         return false
     }
