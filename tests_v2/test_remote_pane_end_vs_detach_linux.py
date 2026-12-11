@@ -32,6 +32,7 @@ SKIP without the staged remote fixture. Run it with:
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -72,8 +73,9 @@ def _shell_running(target: str, pid: int) -> bool:
     return result.returncode == 0 and bool(stat) and not stat.startswith("Z")
 
 
-def _host_roster(target: str, remote_sock: str) -> set[str]:
-    """Hex ids of the surfaces the host's peer socket lists right now."""
+@contextlib.contextmanager
+def _host_peer(target: str, remote_sock: str):
+    """A peer client on the host's peer socket, tunnelled with `ssh -L`."""
     tunnel_dir = Path(tempfile.mkdtemp(prefix=f"tm-c4-{uuid.uuid4().hex[:8]}-", dir="/tmp"))
     local = tunnel_dir / "peer.sock"
     tunnel = subprocess.Popen(
@@ -95,13 +97,40 @@ def _host_roster(target: str, remote_sock: str) -> set[str]:
             time.sleep(0.05)
         client.connect(timeout_s=5)
         client.handshake(timeout_s=10)
-        return {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)}
+        yield client
     finally:
         client.close()
         tunnel.terminate()
         tunnel.wait(timeout=10)
         local.unlink(missing_ok=True)
         tunnel_dir.rmdir()
+
+
+def _host_roster(target: str, remote_sock: str) -> set[str]:
+    """Hex ids of the surfaces the host's peer socket lists right now."""
+    with _host_peer(target, remote_sock) as client:
+        return {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)}
+
+
+def _end_new_surfaces(target: str, remote_sock: str, before: set[str]) -> set[str]:
+    """End every host surface that is not in `before`; return those still listed.
+
+    Open makes a host shell before this test can learn its id or PID, so any
+    failure after the press can leave one behind. Nothing else creates host
+    surfaces while this test runs, so the roster difference is exactly what
+    this test made.
+    """
+    with _host_peer(target, remote_sock) as client:
+        made = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)} - before
+        for hex_id in made:
+            client.terminate_surface(bytes.fromhex(hex_id))
+    print(f"cleanup: ended {len(made)} host surface(s) made by this test")
+    deadline = time.time() + 15
+    left = _host_roster(target, remote_sock) - before
+    while left and time.time() < deadline:
+        time.sleep(1.0)
+        left = _host_roster(target, remote_sock) - before
+    return left
 
 
 def _panes(c) -> list[str]:
@@ -183,13 +212,12 @@ def main() -> int:
         print("SKIP: needs the staged remote fixture (TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1)")
         return 0
     token = uuid.uuid4().hex[:6]
-    started: list[int] = []
+    before = _host_roster(target, remote_sock)
 
     try:
         with termmesh() as c:
             # 1. Detach: the pane leaves this screen, the host keeps its shell.
             pane, surface, pid = _open_fresh(c, target, f"C4D{token}")
-            started.append(pid)
             if surface not in _host_roster(target, remote_sock) or not _shell_running(target, pid):
                 raise termmeshError(f"the new host shell {pid} (surface {surface}) is not on {target}")
             print(f"detach: pane {pane} relays host surface {surface}, shell {pid}")
@@ -205,7 +233,6 @@ def main() -> int:
 
             # 2. End on host: a second fresh shell, ended from its pane.
             pane, surface, pid = _open_fresh(c, target, f"C4E{token}")
-            started.append(pid)
             if surface not in _host_roster(target, remote_sock) or not _shell_running(target, pid):
                 raise termmeshError(f"the new host shell {pid} (surface {surface}) is not on {target}")
             print(f"end: pane {pane} relays host surface {surface}, shell {pid}")
@@ -217,11 +244,19 @@ def main() -> int:
             if not _wait(lambda: pane not in _panes(c), timeout_s=15):
                 raise termmeshError(f"End left the pane open: {_sessions(c)!r}")
             print("PASS 2: End closed the pane and removed the host shell and surface")
-    finally:
-        # Later tests of the group share this host: end the shells made here.
-        for pid in started:
-            if _shell_running(target, pid):
-                _remote(target, f"kill -HUP {pid}")
+    except BaseException:
+        # Later tests of the group share this host: end the shells made here,
+        # without hiding the failure that brought us here.
+        try:
+            left = _end_new_surfaces(target, remote_sock, before)
+            if left:
+                print(f"WARN: host surfaces made by this test are still listed: {sorted(left)}")
+        except Exception as exc:
+            print(f"WARN: could not end the host surfaces made by this test: {exc!r}")
+        raise
+    left = _end_new_surfaces(target, remote_sock, before)
+    if left:
+        raise termmeshError(f"host surfaces made by this test are still listed after cleanup: {sorted(left)}")
 
     print("PASS: on a Linux daemon host, detach keeps the shell and End removes it")
     return 0
