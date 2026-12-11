@@ -2765,8 +2765,12 @@ final class PtyTapHubExitOrderTests: XCTestCase {
         }
         var rawEnd: UInt64 = 0
         enqueue(hub, "first\r\n", rawEnd: &rawEnd)
-        let taken = await wait(batchTaken, seconds: 5)
-        XCTAssertEqual(taken, .success, "the drain never took the first batch")
+        guard await wait(batchTaken, seconds: 5) == .success else {
+            releaseBatch.signal()
+            hub.shutdown()
+            XCTFail("the drain never took the first batch")
+            return
+        }
         enqueue(hub, "second\r\n", rawEnd: &rawEnd)
         hub.recordChildExit(exitCode: 0)
 

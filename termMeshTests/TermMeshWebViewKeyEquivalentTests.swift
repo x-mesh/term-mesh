@@ -602,8 +602,8 @@ final class LanguageSettingsTests: XCTestCase {
 
     /// The sidebar's mirror card builds these as plain strings, so a missing
     /// entry shows the English source in a Korean window.
-    func testSidebarMirrorStringsAreTranslated() {
-        guard let defaults = isolatedDefaults("SidebarMirror", language: .korean) else { return }
+    func testSidebarMirrorStringsAreTranslated() throws {
+        let defaults = try XCTUnwrap(isolatedDefaults("SidebarMirror", language: .korean))
 
         for key in [
             "Open Mirror", "Connected", "Working", "Viewing", "Other Window",

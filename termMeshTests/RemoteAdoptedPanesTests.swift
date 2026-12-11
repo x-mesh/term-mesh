@@ -144,11 +144,17 @@ final class RemoteAdoptedPanesTests: XCTestCase {
         }
     }
 
-    func test_eachReachFailureHasItsOwnFirstLineExceptTheUnknownOne() {
+    func test_eachReachFailureUsesTheExpectedUserMessage() {
         typealias F = RemoteAdoptedPanes.ReachFailure
-        let messages = [F.authentication, .hostIdentityChanged, .unreachable].map(RemoteAdoptedPanes.reachFailureMessage)
-        XCTAssertEqual(Set(messages).count, 3)
-        XCTAssertEqual(RemoteAdoptedPanes.reachFailureMessage(.other), RemoteAdoptedPanes.reachFailureMessage(.unreachable))
+        let messages: [(F, String)] = [
+            (.authentication, "The host refused the SSH login."),
+            (.hostIdentityChanged, "The host's SSH identity changed. Another machine may answer at this address."),
+            (.unreachable, "Could not reach the host."),
+            (.other, "Could not reach the host."),
+        ]
+        for (failure, expected) in messages {
+            XCTAssertEqual(RemoteAdoptedPanes.reachFailureMessage(failure), expected)
+        }
     }
 
     func test_onlyAnSSHHostMissingFromTheListCountsAsRemoved() {
