@@ -8,6 +8,7 @@ draw a new frame, and that each wait fails, naming what it waited for, when
 its deadline passes.
 """
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -61,12 +62,13 @@ def fails(name, fn, needle):
 
 def main():
     # Split: A narrows at 0.2 s, B appears at 0.2 s; C keeps its frame.
-    # A and B present at 0.35 s; C never presents again.
+    # B already has contents when first read (the app counts a new pane's first
+    # read), A shows new contents at 0.35 s, and C never changes again.
     def panels(t):
         return {"A": 100, "C": 50} if t < 0.2 else {"A": 50, "B": 50, "C": 50}
 
     def presents(t):
-        return {"A": 3, "B": 0, "C": 7} if t < 0.35 else {"A": 4, "B": 1, "C": 7}
+        return {"A": 3, "B": 1, "C": 7} if t < 0.35 else {"A": 4, "B": 1, "C": 7}
 
     c = Timeline(panels, presents)
     before = c.render_snapshot()
@@ -77,6 +79,20 @@ def main():
     check("marks are counts from before the change", marks == {"A": 3, "B": 0}, repr(marks))
     c.wait_new_frame(marks, timeout_s=1.0)
     check("new frames end the wait", c.now() >= 0.35, f"{c.now():.2f}")
+
+    # A pane that closes between the layout read and its stats read counts as
+    # a change in progress, not a failure.
+    class Closing(Timeline):
+        def render_stats(self, panel=None):
+            if panel == "B" and self.now() < 0.25:
+                raise termmeshError("internal_error: Terminal surface not found")
+            return super().render_stats(panel)
+
+    c = Closing(lambda t: {"A": 150, "B": 50}, lambda t: {"A": 2 if t < 0.2 else 3})
+    before = {"frames": {"A": json.dumps(frame(100), sort_keys=True), "B": json.dumps(frame(50), sort_keys=True)},
+              "presents": {"A": 2, "B": 5}}
+    marks = c.wait_layout_settled(changed_from=before, quiet_s=0.1, timeout_s=2.0)
+    check("a closing pane delays settling instead of failing", c.now() >= 0.33 and marks == {"A": 2}, f"{c.now():.2f} {marks!r}")
 
     c = Timeline(lambda t: {"A": 100}, lambda t: {"A": 1})
     before = c.render_snapshot()

@@ -137,16 +137,24 @@ def stamp_terminals(client: termmesh, label: str) -> None:
 
 def settle_after(client: termmesh, action):
     """Run a layout action, then wait for the layout to change and settle and for
-    every terminal it resized to draw a frame at its new size."""
+    every terminal it resized to show new contents after its last resize.
+
+    A timeout raises: inside a test's try it becomes that step's error, outside
+    it the runner reports the scenario as crashed. Neither is retried."""
     before = client.render_snapshot()
     result = action()
     client.wait_new_frame(client.wait_layout_settled(changed_from=before))
     return result
 
 
+# Waits that `capture` could not finish, collected so the runner can fail the
+# scenario under its own name instead of crashing it.
+_capture_errors: List[str] = []
+
+
 def wait_stamped_frame(client: termmesh, label: str) -> None:
     """Wait until every visible terminal shows the stamp line `stamp_terminals`
-    printed, then for a frame drawn after that line appeared."""
+    printed, then for new contents after that line appeared."""
     prefix = f"TERMMESH_VIS {label.replace(chr(10), ' ').replace(chr(13), ' ').strip()} surf="
     last = client.render_snapshot()["presents"]
     pending = set(last)
@@ -154,7 +162,9 @@ def wait_stamped_frame(client: termmesh, label: str) -> None:
     deadline = time.time() + STAMP_WAIT
     while True:
         for pid in list(pending):
-            if any(line.startswith(prefix) for line in client.read_terminal_text(pid).splitlines()):
+            # The grid comes back row by row, so a narrow pane splits the line.
+            # The typed command holds the prefix once; its output makes two.
+            if "".join(client.read_terminal_text(pid).splitlines()).count(prefix) >= 2:
                 marks[pid] = last.get(pid, 0)
                 pending.discard(pid)
         if not pending:
@@ -169,7 +179,10 @@ def wait_stamped_frame(client: termmesh, label: str) -> None:
 def capture(client: termmesh, label: str):
     """Take screenshot + state snapshot. Returns (Screenshot|None, state_str)."""
     stamp_terminals(client, label)
-    wait_stamped_frame(client, label)
+    try:
+        wait_stamped_frame(client, label)
+    except Exception as e:
+        _capture_errors.append(f"CAPTURE {label}: {e}")
     ss = take_screenshot(client, label)
     state = capture_state(client)
     return ss, state
@@ -411,11 +424,19 @@ def test_a3_split_down(client: termmesh) -> StateChange:
 
 
 def _close_and_verify(client: termmesh, change: StateChange, close_idx: int,
-                      expected: int, before_label: str, after_label: str) -> StateChange:
-    """Shared logic: close a surface, verify count, verify responsiveness, capture after."""
+                      expected: int, before_label: str, after_label: str,
+                      layout_changes: bool = True) -> StateChange:
+    """Shared logic: close a surface, verify count, verify responsiveness, capture after.
+
+    `layout_changes=False` is for closing a tab that is not on screen, which
+    leaves every visible pane where it was."""
     change.before, change.before_state = capture(client, before_label)
     try:
-        settle_after(client, lambda: client.close_surface(close_idx))
+        if layout_changes:
+            settle_after(client, lambda: client.close_surface(close_idx))
+        else:
+            client.close_surface(close_idx)
+            client.wait_layout_settled()
         if not wait_surface_count(client, expected):
             change.error = f"Expected {expected} surface(s), got {surface_count(client)}"
             change.passed = False
@@ -670,7 +691,7 @@ def test_f16_nested_tabs_close_first(client: termmesh) -> StateChange:
         change.error = f"Failed to create surface: {e}"
         change.passed = False
         return change
-    return _close_and_verify(client, change, 0, 1, "f16_before", "f16_after")
+    return _close_and_verify(client, change, 0, 1, "f16_before", "f16_after", layout_changes=False)
 
 
 def test_g17_rapid_down_close_top(client: termmesh) -> StateChange:
@@ -1384,6 +1405,7 @@ def run_visual_tests():
             if attempt > 0:
                 print(f"    [RETRY] transient failure, rerunning {label}")
 
+            _capture_errors.clear()
             try:
                 change = fn(client)
             except Exception as e:
@@ -1391,6 +1413,9 @@ def run_visual_tests():
                     name=f"{label} (CRASHED)", group=label[0],
                     description=str(e), passed=False, error=str(e),
                 )
+            if _capture_errors:
+                change.passed = False
+                change.error = " | ".join(([change.error] if change.error else []) + _capture_errors)
 
             if change.passed:
                 break
