@@ -154,7 +154,7 @@
 6	tests_v2/test_sidebar_cwd_git.py
 15	tests_v2/test_sidebar_ports.py
 2	tests_v2/test_signals_auto.py
-77	tests_v2/test_socket_access.py
+10	tests_v2/test_socket_access.py
 34	tests_v2/test_split_cmd_d_ctrl_d_geometry_fuzz.py
 95	tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py
 4	tests_v2/test_split_flash_and_layout.py
