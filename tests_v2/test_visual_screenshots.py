@@ -36,10 +36,8 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 HTML_REPORT = Path(__file__).parent / "visual_report.html"
 
 # Timing constants
-SPLIT_WAIT = 0.8       # after creating a split
-CLOSE_WAIT = 0.8       # after closing a surface/pane
 SHORT_WAIT = 0.3       # focus switch / minor action
-SCREENSHOT_WAIT = 0.3  # before taking a screenshot
+STAMP_WAIT = 5.0       # for every visible terminal to print its screenshot stamp
 
 
 @dataclass
@@ -137,10 +135,41 @@ def stamp_terminals(client: termmesh, label: str) -> None:
             pass
 
 
+def settle_after(client: termmesh, action):
+    """Run a layout action, then wait for the layout to change and settle and for
+    every terminal it resized to draw a frame at its new size."""
+    before = client.render_snapshot()
+    result = action()
+    client.wait_new_frame(client.wait_layout_settled(changed_from=before))
+    return result
+
+
+def wait_stamped_frame(client: termmesh, label: str) -> None:
+    """Wait until every visible terminal shows the stamp line `stamp_terminals`
+    printed, then for a frame drawn after that line appeared."""
+    prefix = f"TERMMESH_VIS {label.replace(chr(10), ' ').replace(chr(13), ' ').strip()} surf="
+    last = client.render_snapshot()["presents"]
+    pending = set(last)
+    marks: dict = {}
+    deadline = time.time() + STAMP_WAIT
+    while True:
+        for pid in list(pending):
+            if any(line.startswith(prefix) for line in client.read_terminal_text(pid).splitlines()):
+                marks[pid] = last.get(pid, 0)
+                pending.discard(pid)
+        if not pending:
+            break
+        if time.time() >= deadline:
+            raise RuntimeError(f"no stamp line {prefix!r} within {STAMP_WAIT}s on terminal(s) {sorted(pending)}")
+        last = client.render_snapshot()["presents"]
+        time.sleep(0.03)
+    client.wait_new_frame(marks)
+
+
 def capture(client: termmesh, label: str):
     """Take screenshot + state snapshot. Returns (Screenshot|None, state_str)."""
     stamp_terminals(client, label)
-    time.sleep(SCREENSHOT_WAIT)
+    wait_stamped_frame(client, label)
     ss = take_screenshot(client, label)
     state = capture_state(client)
     return ss, state
@@ -346,12 +375,11 @@ def test_a2_split_right(client: termmesh) -> StateChange:
     )
     change.before, change.before_state = capture(client, "a2_before")
     try:
-        client.new_split("right")
+        settle_after(client, lambda: client.new_split("right"))
         change.result = "OK"
     except Exception as e:
         change.error = str(e)
         change.passed = False
-    time.sleep(SPLIT_WAIT)
     change.after, change.after_state = capture(client, "a2_after")
     if change.passed:
         change.passed = surface_count(client) == 2
@@ -369,12 +397,11 @@ def test_a3_split_down(client: termmesh) -> StateChange:
     )
     change.before, change.before_state = capture(client, "a3_before")
     try:
-        client.new_split("down")
+        settle_after(client, lambda: client.new_split("down"))
         change.result = "OK"
     except Exception as e:
         change.error = str(e)
         change.passed = False
-    time.sleep(SPLIT_WAIT)
     change.after, change.after_state = capture(client, "a3_after")
     if change.passed:
         change.passed = surface_count(client) == 2
@@ -388,8 +415,7 @@ def _close_and_verify(client: termmesh, change: StateChange, close_idx: int,
     """Shared logic: close a surface, verify count, verify responsiveness, capture after."""
     change.before, change.before_state = capture(client, before_label)
     try:
-        client.close_surface(close_idx)
-        time.sleep(CLOSE_WAIT)
+        settle_after(client, lambda: client.close_surface(close_idx))
         if not wait_surface_count(client, expected):
             change.error = f"Expected {expected} surface(s), got {surface_count(client)}"
             change.passed = False
@@ -413,8 +439,7 @@ def test_b4_close_right(client: termmesh) -> StateChange:
         description="Horizontal split → close right pane → left should survive",
         command="new_split right; close_surface 1",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     return _close_and_verify(client, change, 1, 1, "b4_before", "b4_after")
 
 
@@ -425,8 +450,7 @@ def test_b5_close_left(client: termmesh) -> StateChange:
         description="Horizontal split → close left pane → right should survive",
         command="new_split right; close_surface 0",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     return _close_and_verify(client, change, 0, 1, "b5_before", "b5_after")
 
 
@@ -437,8 +461,7 @@ def test_b6_close_bottom(client: termmesh) -> StateChange:
         description="Vertical split → close bottom pane → top should survive",
         command="new_split down; close_surface 1",
     )
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     return _close_and_verify(client, change, 1, 1, "b6_before", "b6_after")
 
 
@@ -449,8 +472,7 @@ def test_b7_close_top(client: termmesh) -> StateChange:
         description="Vertical split → close top pane → bottom should survive",
         command="new_split down; close_surface 0",
     )
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     return _close_and_verify(client, change, 0, 1, "b7_before", "b7_after")
 
 
@@ -461,12 +483,10 @@ def test_c8_3way_close_middle(client: termmesh) -> StateChange:
         description="3 horizontal panes → close middle → outer 2 should survive",
         command="split right x2; close_surface 1",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(1)
     time.sleep(SHORT_WAIT)
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     return _close_and_verify(client, change, 1, 2, "c8_before", "c8_after")
 
 
@@ -477,18 +497,15 @@ def test_c9_grid_close_topleft(client: termmesh) -> StateChange:
         description="4-pane grid → close top-left → 3 remain",
         command="split right, split each down; close_surface 0",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(0)
     time.sleep(SHORT_WAIT)
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     surfaces = client.list_surfaces()
     if len(surfaces) >= 3:
         client.focus_surface(2)
         time.sleep(SHORT_WAIT)
-        client.new_split("down")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.new_split("down"))
     return _close_and_verify(client, change, 0, 3, "c9_before", "c9_after")
 
 
@@ -499,18 +516,15 @@ def test_c10_grid_close_bottomright(client: termmesh) -> StateChange:
         description="4-pane grid → close bottom-right → 3 remain",
         command="build 2x2; close last surface",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(0)
     time.sleep(SHORT_WAIT)
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     surfaces = client.list_surfaces()
     if len(surfaces) >= 3:
         client.focus_surface(2)
         time.sleep(SHORT_WAIT)
-        client.new_split("down")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.new_split("down"))
     n = surface_count(client)
     return _close_and_verify(client, change, n - 1, n - 1, "c10_before", "c10_after")
 
@@ -522,12 +536,10 @@ def test_d11_nested_close_bottomright(client: termmesh) -> StateChange:
         description="Split right → split right down → close bottom-right",
         command="split right; focus 1; split down; close 2",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(1)
     time.sleep(SHORT_WAIT)
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     return _close_and_verify(client, change, 2, 2, "d11_before", "d11_after")
 
 
@@ -538,12 +550,10 @@ def test_d12_nested_close_top(client: termmesh) -> StateChange:
         description="Split down → split bottom right → close top (surface 0)",
         command="split down; focus 1; split right; close 0",
     )
-    client.new_split("down")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("down"))
     client.focus_surface(1)
     time.sleep(SHORT_WAIT)
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     return _close_and_verify(client, change, 0, 2, "d12_before", "d12_after")
 
 
@@ -554,16 +564,13 @@ def test_d13_4pane_close_second(client: termmesh) -> StateChange:
         description="3 horizontal splits (4 panes) → close index 1",
         command="split right x3; close_surface 1",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(1)
     time.sleep(SHORT_WAIT)
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     client.focus_surface(2)
     time.sleep(SHORT_WAIT)
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     return _close_and_verify(client, change, 1, 3, "d13_before", "d13_after")
 
 
@@ -590,8 +597,7 @@ def test_e14_browser_close_terminal(client: termmesh) -> StateChange:
     change.before, change.before_state = capture(client, "e14_before")
     try:
         # Find and close the first terminal (index 0)
-        client.close_surface(0)
-        time.sleep(CLOSE_WAIT)
+        settle_after(client, lambda: client.close_surface(0))
         change.passed = wait_surface_count(client, before_count - 1)
         if not change.passed:
             change.error = f"Expected {before_count - 1} surfaces, got {surface_count(client)}"
@@ -677,15 +683,13 @@ def test_g17_rapid_down_close_top(client: termmesh) -> StateChange:
     change.before, change.before_state = capture(client, "g17_before")
     try:
         for i in range(5):
-            client.new_split("down")
-            time.sleep(SPLIT_WAIT)
+            settle_after(client, lambda: client.new_split("down"))
             # Close the first (top) surface — wait for it to complete
-            client.close_surface(0)
+            settle_after(client, lambda: client.close_surface(0))
             if not wait_surface_count(client, 1, timeout=5.0):
                 change.error = f"Cycle {i+1}: expected 1 surface, got {surface_count(client)}"
                 change.passed = False
                 break
-            time.sleep(CLOSE_WAIT)
         if change.passed:
             blank_err = verify_all_responsive(client, "g17")
             if blank_err:
@@ -737,8 +741,7 @@ def test_g19_alternating_close_reverse(client: termmesh) -> StateChange:
     )
     directions = ["right", "down", "right", "down"]
     for d in directions:
-        client.new_split(d)
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.new_split(d))
     change.before, change.before_state = capture(client, "g19_before")
     try:
         for i in range(4, 0, -1):
@@ -746,12 +749,11 @@ def test_g19_alternating_close_reverse(client: termmesh) -> StateChange:
             if n <= 1:
                 break
             expected = n - 1
-            client.close_surface(n - 1)
+            settle_after(client, lambda: client.close_surface(n - 1))
             if not wait_surface_count(client, expected, timeout=5.0):
                 change.error = f"Close {i}: expected {expected} surfaces, got {surface_count(client)}"
                 change.passed = False
                 break
-            time.sleep(CLOSE_WAIT)
         if change.passed:
             if not wait_surface_count(client, 1, timeout=5.0):
                 change.error = f"Expected 1 surface, got {surface_count(client)}"
@@ -775,8 +777,7 @@ def test_h20_workspace_switch_back(client: termmesh) -> StateChange:
         description="Create splits, switch to new workspace, switch back — splits intact",
         command="split right; new_workspace; select_workspace 0",
     )
-    client.new_split("right")
-    time.sleep(SPLIT_WAIT)
+    settle_after(client, lambda: client.new_split("right"))
     original_count = surface_count(client)
     change.before, change.before_state = capture(client, "h20_before")
 
@@ -830,8 +831,7 @@ def test_i21_browser_drag_split_right_wait_load(client: termmesh) -> StateChange
         time.sleep(0.6)
         change.before, change.before_state = capture(client, "i21_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         # Verify we created a split (2 panes), and all views are attached.
         if pane_count(client) != 2:
@@ -863,8 +863,7 @@ def test_i22_browser_drag_split_right_immediate(client: termmesh) -> StateChange
         time.sleep(0.1)
         change.before, change.before_state = capture(client, "i22_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -901,8 +900,7 @@ def test_i23_browser_drag_split_right_webview_focused(client: termmesh) -> State
 
         change.before, change.before_state = capture(client, "i23_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -941,8 +939,7 @@ def test_i24_browser_drag_split_right_focus_bounce(client: termmesh) -> StateCha
 
         change.before, change.before_state = capture(client, "i24_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -974,8 +971,7 @@ def test_i25_browser_drag_split_right_then_switch_panes(client: termmesh) -> Sta
         time.sleep(0.4)
         change.before, change.before_state = capture(client, "i25_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -1012,8 +1008,7 @@ def test_i26_browser_drag_split_right_initial_url(client: termmesh) -> StateChan
         time.sleep(0.4)
         change.before, change.before_state = capture(client, "i26_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -1049,8 +1044,7 @@ def test_i27_browser_drag_split_right_after_reload(client: termmesh) -> StateCha
 
         change.before, change.before_state = capture(client, "i27_before_drag")
 
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
 
         if pane_count(client) != 2:
             change.passed = False
@@ -1082,10 +1076,11 @@ def test_i28_browser_drag_split_right_double_drag(client: termmesh) -> StateChan
         time.sleep(0.4)
         change.before, change.before_state = capture(client, "i28_before_drag")
 
+        settle_after(client, lambda: client.drag_surface_to_split(browser_id, "right"))
+        # The second drag may leave the layout as it was, so it waits for a
+        # quiet layout without requiring a change.
         client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
-        client.drag_surface_to_split(browser_id, "right")
-        time.sleep(SPLIT_WAIT)
+        client.wait_layout_settled(quiet_s=0.5)
 
         if pane_count(client) < 2:
             change.passed = False

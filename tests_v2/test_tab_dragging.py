@@ -426,8 +426,9 @@ def test_split_ratio_50_50(client: termmesh) -> TestResult:
         time.sleep(0.5)
 
         # Create a horizontal split
+        before_split = client.render_snapshot()
         client.new_split("right")
-        time.sleep(2.0)  # Wait for animation and layout to complete
+        client.wait_layout_settled(changed_from=before_split)
 
         # Retry logic for getting column counts
         for attempt in range(3):
@@ -623,8 +624,9 @@ def test_close_horizontal_split(client: termmesh) -> TestResult:
             return result
 
         # Create a horizontal split
+        before_split = client.render_snapshot()
         client.new_split("right")
-        time.sleep(2.0)
+        client.wait_layout_settled(changed_from=before_split)
 
         # Get surface count
         surfaces = client.list_surfaces()
@@ -712,8 +714,9 @@ def test_close_vertical_split(client: termmesh) -> TestResult:
             return result
 
         # Create a vertical split
+        before_split = client.render_snapshot()
         client.new_split("down")
-        time.sleep(2.0)
+        client.wait_layout_settled(changed_from=before_split)
 
         # Get surface count
         surfaces = client.list_surfaces()
@@ -805,8 +808,9 @@ def test_close_first_pane_vertical_split(client: termmesh) -> TestResult:
             return result
 
         # Create a vertical split (first terminal on top, second on bottom)
+        before_split = client.render_snapshot()
         client.new_split("down")
-        time.sleep(2.0)
+        client.wait_layout_settled(changed_from=before_split)
 
         # Get surface count
         surfaces = client.list_surfaces()
