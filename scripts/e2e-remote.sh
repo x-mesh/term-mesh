@@ -8,7 +8,7 @@
 #   ~/work/e2e/slot-1          worktree at a fixed path, switched per run
 #   ~/work/e2e/dd/slot-1       its DerivedData
 #   ~/work/e2e/runs/<run-id>   log and metadata of each run
-#   ~/work/e2e/lock            the run that holds the Mac (a directory)
+#   ~/work/e2e/lock            the e2e run lock (a directory)
 #
 # The slot path never changes because Xcode records absolute source paths: a
 # new path rebuilds the app from scratch (72 s on an M1 Pro) where the same
@@ -28,7 +28,7 @@ Usage:
   scripts/e2e-remote.sh unlock <host> <run-id>
   scripts/e2e-remote.sh clean  <host> [--days <n>]
 
-run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
+run      Push the commit, take the Mac's e2e run lock, switch slot-1 to the commit,
          and run scripts/run-tests-v2.sh there with <runner args>.
          --rev    commit to test (default: HEAD)
          --dirty  test HEAD plus uncommitted changes to tracked files
@@ -36,7 +36,7 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
          --prebuilt  build the app, CLI and daemon on this Mac from the
                   current checkout and send them, so the test Mac only runs
                   tests. Works for HEAD (clean) or --dirty.
-         --hold   minutes after which another run may treat the lock as
+         --hold   minutes after which another run may treat the e2e run lock as
                   stale (default: 120)
          --no-awake  do not wrap the runner in scripts/awake-run.sh. By
                   default it keeps the display on while the runner runs: the
@@ -46,6 +46,8 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
                   lock off. A run refuses to start on a locked screen
                   (exit 75).
                   (--awake is still accepted and changes nothing.)
+         Keychain check: exit 76 before the runner or 77 after it if the
+         test Mac does not return a successful response.
          --env    export KEY=VALUE to the runner on the test Mac; repeat
                   for more. Only TERMMESH_E2E_*, TERMMESH_PEER_* and
                   TERMMESH_SPLIT_* keys are accepted. When it is not given, TERMMESH_E2E_CANDIDATE_SHA
@@ -57,7 +59,7 @@ split    Run one suite across several test Macs at once: the i-th of n hosts
          once here and goes to every host. Each host's output goes to its
          own log; the exit status is non-zero when any host failed. Add
          --keep-going to the runner args to see every failure.
-unlock   Remove the lock of <run-id>, after checking that run has ended.
+unlock   Remove the e2e run lock for <run-id>, after checking that run has ended.
 clean    Delete runs and refs/e2e/* older than <n> days (default: 7).
 EOF
 }
@@ -211,7 +213,7 @@ cmd_run() {
   local origin
   origin="$(hostname -s):$(pwd)"
 
-  # The lock is a directory because mkdir is atomic. It is released by the
+  # The e2e run lock is a directory because mkdir is atomic. It is released by the
   # remote side on exit; a run killed with SIGKILL or a dropped connection
   # leaves it behind, and `unlock` removes it once that run is gone.
   remote "$host" bash -s -- "$ROOT" "$SLOT" "$run_id" "$sha" "$ghostty_sha" "$hold" "$awake" "$origin" "$runner_args" "$prebuilt" "$env_args" <<'REMOTE'
@@ -220,15 +222,48 @@ root="$HOME/$1"; slot="$2"; run_id="$3"; sha="$4"; ghostty_sha="$5"
 hold="$6"; awake="$7"; origin="$8"; runner_args="$9"; prebuilt="${10}"; env_args="${11}"
 lock="$root/lock"; run_dir="$root/runs/$run_id"; slot_dir="$root/$slot"
 
+readonly KEYCHAIN_TIMEOUT_SECONDS=8
+readonly KEYCHAIN_PRECHECK_FAILED=76
+readonly KEYCHAIN_POSTCHECK_FAILED=77
+
+keychain_responds() {
+  /usr/bin/perl -e '
+    my $seconds = shift @ARGV;
+    my $pid = fork();
+    exit 1 unless defined $pid;
+    if ($pid == 0) {
+      exec @ARGV or exit 1;
+    }
+    $SIG{ALRM} = sub { kill "KILL", $pid; exit 124; };
+    alarm $seconds;
+    exit(waitpid($pid, 0) == $pid && $? == 0 ? 0 : 1);
+  ' "$KEYCHAIN_TIMEOUT_SECONDS" "$@" > /dev/null 2>&1
+}
+
+report_keychain_failure() {
+  echo "KEYCHAIN: $(date '+%Y-%m-%d %H:%M:%S %Z') $(hostname -s) run=$run_id: $1"
+  echo "KEYCHAIN: SecurityAgent PID and elapsed time:"
+  /bin/ps -axo pid=,etime=,comm= | awk '
+    $NF ~ /(^|\/)SecurityAgent$/ {
+      printf "KEYCHAIN:   PID %s, elapsed %s\n", $1, $2;
+      found = 1
+    }
+    END { if (!found) print "KEYCHAIN:   SecurityAgent process not found" }
+  ' || true
+  echo "KEYCHAIN: Enter the Keychain password via Screen Sharing."
+  echo "KEYCHAIN: If that fails, an operator can run sudo kill -9 <securityd pid> on this test Mac, then authenticate to Keychain again."
+}
+
 if ! mkdir "$lock" 2>/dev/null; then
-  echo "e2e-remote: $(hostname -s) is held by another run:" >&2
+  echo "e2e-remote: $(hostname -s) e2e run lock is held by another run:" >&2
   cat "$lock/owner" 2>/dev/null >&2 || echo "  (no owner file)" >&2
   now=$(date +%s); expires=$(sed -n 's/^expires=//p' "$lock/owner" 2>/dev/null || echo 0)
   if [ "${expires:-0}" -lt "$now" ]; then
-    echo "e2e-remote: that lock is past its hold time; check the run, then: scripts/e2e-remote.sh unlock <host> <run-id>" >&2
+    echo "e2e-remote: the e2e run lock is past its hold time; check the run, then: scripts/e2e-remote.sh unlock <host> <run-id>" >&2
   fi
   exit 75
 fi
+trap 'rm -rf "$lock"' EXIT
 cat > "$lock/owner" <<OWNER
 run_id=$run_id
 sha=$sha
@@ -237,10 +272,15 @@ pid=$$
 started=$(date +%s)
 expires=$(( $(date +%s) + hold * 60 ))
 OWNER
-trap 'rm -rf "$lock"' EXIT
 
 mkdir -p "$run_dir"
 printf 'run_id=%s\nsha=%s\norigin=%s\nargs=%s\nenv=%s\n' "$run_id" "$sha" "$origin" "$runner_args" "$env_args" > "$run_dir/meta"
+if ! keychain_responds /usr/bin/security list-keychains; then
+  report_keychain_failure "Keychain check failed before the run (timeout: ${KEYCHAIN_TIMEOUT_SECONDS}s). Build and tests skipped." \
+    | tee -a "$run_dir/log" >&2
+  echo "status=$KEYCHAIN_PRECHECK_FAILED" >> "$run_dir/meta"
+  exit "$KEYCHAIN_PRECHECK_FAILED"
+fi
 
 git_dir="$root/term-mesh.git"
 if [ ! -d "$slot_dir" ]; then
@@ -260,8 +300,8 @@ ln -sfn "$HOME/.cache/term-mesh/ghosttykit/$ghostty_sha/GhosttyKit.xcframework" 
 dd="$root/dd/$slot"
 rm -f "$dd/prebuilt-sha"
 if [ "$prebuilt" = 1 ]; then
-  # Sent into this run's own directory before the lock was taken, so a run
-  # waiting for the lock never overwrote the files of the run holding it.
+  # Sent into this run's own directory before the e2e run lock was taken, so a run
+  # waiting for the e2e run lock never overwrote the files of the run holding it.
   products="$dd/Build/Products/Debug"
   mkdir -p "$products" "$slot_dir/daemon/target/release"
   rsync -a --delete "$run_dir/prebuilt/term-mesh DEV.app" "$products/"
@@ -304,11 +344,18 @@ while kill -0 "$runner_pid" 2>/dev/null; do
   sleep 2
 done
 wait "$runner_pid"
-status=$?
+runner_status=$?
+status=$runner_status
 sleep 1
 kill "$tail_pid" 2>/dev/null
+wait "$tail_pid" 2>/dev/null
 set -e
-echo "status=$status" >> "$run_dir/meta"
+if ! keychain_responds /usr/bin/security list-keychains; then
+  report_keychain_failure "*** Keychain stopped responding during this run. Runner exit status: $runner_status. ***" \
+    | tee -a "$run_dir/log" >&2
+  status=$KEYCHAIN_POSTCHECK_FAILED
+fi
+printf 'runner_status=%s\nstatus=%s\n' "$runner_status" "$status" >> "$run_dir/meta"
 echo "== $run_id finished with status $status =="
 exit "$status"
 REMOTE
@@ -369,7 +416,7 @@ build_here() {
 }
 
 # Send a build_here result into the run's directory on <host>. The remote
-# side moves it into the slot only after it holds the lock.
+# side moves it into the slot only after it holds the e2e run lock.
 send_build() {
   local host="$1" run_id="$2" dd="$3"
   local products="$dd/Build/Products/Debug"
@@ -435,7 +482,7 @@ cmd_split() {
     i=$((i + 1))
     [ "$st" = 0 ] || rc=1
     echo "-- $host: status $st"
-    grep -E '^(shard |passed:|failed:|skipped:)|^FAIL' "$logs/$host.log" | sed 's/^/   /' || true
+    grep -E '^(shard |passed:|failed:|skipped:|KEYCHAIN:|FAIL)' "$logs/$host.log" | sed 's/^/   /' || true
   done
   return "$rc"
 }
@@ -446,9 +493,9 @@ cmd_status() {
 root="$HOME/$1"; slot="$2"
 [ -d "$root/term-mesh.git" ] || { echo "not set up: $root"; exit 1; }
 if [ -d "$root/lock" ]; then
-  echo "lock: held"; sed 's/^/  /' "$root/lock/owner" 2>/dev/null
+  echo "e2e run lock: held"; sed 's/^/  /' "$root/lock/owner" 2>/dev/null
 else
-  echo "lock: free"
+  echo "e2e run lock: free"
 fi
 if [ -d "$root/$slot" ]; then
   echo "$slot: $(git -C "$root/$slot" rev-parse --short=9 HEAD)"
@@ -463,22 +510,22 @@ REMOTE
 }
 
 cmd_unlock() {
-  local host="$1" run_id="${2:?unlock needs the run-id shown in the lock}"
+  local host="$1" run_id="${2:?unlock needs the run-id shown in the e2e run lock}"
   remote "$host" bash -s -- "$ROOT" "$run_id" <<'REMOTE'
 set -euo pipefail
 root="$HOME/$1"; run_id="$2"; lock="$root/lock"
-[ -d "$lock" ] || { echo "lock is already free"; exit 0; }
+[ -d "$lock" ] || { echo "e2e run lock is already free"; exit 0; }
 held=$(sed -n 's/^run_id=//p' "$lock/owner" 2>/dev/null || true)
-[ "$held" = "$run_id" ] || { echo "lock is held by '$held', not '$run_id'" >&2; exit 1; }
+[ "$held" = "$run_id" ] || { echo "e2e run lock is held by '$held', not '$run_id'" >&2; exit 1; }
 pid=$(sed -n 's/^pid=//p' "$lock/owner")
 # ps, not kill -0: kill -0 fails with EPERM on another user's process, which
 # would read a live run as gone.
 if [ -n "$pid" ] && ps -p "$pid" >/dev/null 2>&1; then
-  echo "run $run_id is still running as pid $pid; not unlocking" >&2
+  echo "run $run_id is still running as pid $pid; e2e run lock stays held" >&2
   exit 1
 fi
 rm -rf "$lock"
-echo "unlocked $run_id"
+echo "released the e2e run lock for $run_id"
 REMOTE
 }
 
