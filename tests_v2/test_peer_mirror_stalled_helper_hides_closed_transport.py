@@ -16,6 +16,10 @@ the helper is stopped with SIGSTOP, so the pump parks on the production path.
 SIGSTOP also stops the helper's keystroke thread, so this does not cover the
 input half of the incident.
 
+Relay panes use the helper only when the app runs with
+TERMMESH_PEER_RELAY_MANUAL_IO=0 (the runner's --env passes it to the app);
+otherwise this test skips: a manual-IO pane has no helper to stop.
+
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
 import base64
@@ -185,6 +189,9 @@ def _resume(stopped: list) -> None:
 
 
 def main() -> int:
+    if os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") != "0":
+        print("SKIP: covers the relay helper; run with TERMMESH_PEER_RELAY_MANUAL_IO=0")
+        return 2
     stopped: list = []
     started_at = time.time()
     try:
