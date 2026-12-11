@@ -117,6 +117,29 @@ def main():
         elapsed = time.monotonic() - start
         check("wait_for_terminal_text keeps its timeout", elapsed <= 1.0, f"elapsed={elapsed:.2f} exc={exc}")
 
+    # No read starts after the caller's deadline, even when the sleep before
+    # it crosses the deadline and that read would have succeeded.
+    c = Scripted([{"text": ""}, {"text": ""}, {"text": "late"}])
+    try:
+        got = c.wait_for_terminal_text(SID, timeout_s=0.25, interval_s=0.2)
+        check("wait_for_terminal_text starts no read past its deadline", False, f"returned {got!r} after {len(c.calls)} calls")
+    except termmeshError as exc:
+        check("wait_for_terminal_text starts no read past its deadline", len(c.calls) == 2 and "no text" in str(exc), f"calls={len(c.calls)} exc={exc}")
+
+    # A retry sleep that overruns the mounting deadline ends the wait.
+    real_sleep = time.sleep
+    c = Scripted([mounting(), {"text": "late"}])
+    c.MOUNTING_WAIT_S = 0.5
+    time.sleep = lambda s: real_sleep(0.7)
+    try:
+        try:
+            got = c.read_terminal_text(SID)
+            check("mounting retry starts no call past its deadline", False, f"returned {got!r} after {len(c.calls)} calls")
+        except termmeshError as exc:
+            check("mounting retry starts no call past its deadline", c._is_mounting(exc) and len(c.calls) == 1, f"calls={len(c.calls)}")
+    finally:
+        time.sleep = real_sleep
+
     # An unscoped send pins the surface that answered "mounting".
     other_sid = "99999999-8888-7777-6666-555555555555"
     c = Scripted([mounting(other_sid), {}])

@@ -431,7 +431,11 @@ class termmesh:
                     raise
                 if "surface_id" not in params and exc.data.get("surface_id"):
                     params = dict(params, surface_id=exc.data["surface_id"])
+                last = exc
             time.sleep(interval)
+            # A sleep can overrun; never start a call past the deadline.
+            if time.time() >= deadline:
+                raise last
 
     # ---------------------------------------------------------------------
     # ID resolution helpers (index -> id)
@@ -1202,11 +1206,15 @@ class termmesh:
                 )
                 if not (not_found or self._is_mounting(exc)):
                     raise
+            remaining = deadline - time.time()
+            if remaining > 0:
+                time.sleep(min(interval_s, remaining))
+            # Re-check after the sleep: a read that starts past the deadline
+            # could return text the caller's timeout no longer allows.
             if time.time() >= deadline:
                 raise termmeshError(
                     f"surface {panel!r} rendered no text within {timeout_s}s"
                 )
-            time.sleep(interval_s)
 
     # ---------------------------------------------------------------------
     # Sidebar state
