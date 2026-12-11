@@ -9,8 +9,9 @@ the same bytes:
 
   1. The pane uses the delivery the environment asks for (`pty_delivery`).
   2. Typed text reaches the host unchanged.
-  3. With the kitty keyboard protocol on, Ctrl-C and Escape arrive as ETX and
-     ESC, not as `CSI 99;5u` / `CSI 27u`.
+  3. With the kitty keyboard protocol on, Escape arrives as ESC, not as
+     `CSI 27u`. (`surface.send_key` sends Ctrl-C with no codepoint, which the
+     kitty encoder does not encode; RelayInputFilterTests covers CSI 99;5u.)
   4. A cursor position query in the host's output is answered once, by the
      host's own pane: the relay pane's answer is dropped before the host.
   5. Closing the pane releases its session and host lease.
@@ -62,6 +63,15 @@ def _wait(predicate, timeout_s: float = 15.0, interval_s: float = 0.2) -> bool:
     return False
 
 
+def _text(c, surface_id: str) -> str:
+    # A surface can still be mounting; the socket says so with a retryable
+    # error, which here only means "no text yet".
+    try:
+        return c.read_terminal_text(surface_id)
+    except termmeshError:
+        return ""
+
+
 def _hex_lines(text: str) -> list:
     return re.findall(r"HX:([0-9a-f]+)", text)
 
@@ -73,7 +83,7 @@ def main() -> int:
     with termmesh() as c:
         sid = c.new_surface(panel_type="terminal")
         c.focus_surface(sid)
-        if not _wait(lambda: c.read_terminal_text(sid).strip() != "", timeout_s=10):
+        if not _wait(lambda: _text(c, sid).strip() != "", timeout_s=10):
             raise termmeshError(f"surface {sid} shell prompt never rendered")
 
         status = c.peer_pane_status()
@@ -116,7 +126,7 @@ def main() -> int:
                 f"pane uses {delivery!r}, expected {expected_delivery!r} "
                 f"(TERMMESH_PEER_RELAY_MANUAL_IO={os.environ.get('TERMMESH_PEER_RELAY_MANUAL_IO')!r})"
             )
-        if not _wait(lambda: c.read_terminal_text(panel_id).strip() != "", timeout_s=20):
+        if not _wait(lambda: _text(c, panel_id).strip() != "", timeout_s=20):
             raise termmeshError("remote pane never rendered any bytes")
 
         # The host side is the attached local pane: run a raw reader there that
@@ -127,13 +137,13 @@ def main() -> int:
             reader_path = f.name
         try:
             c.send_surface(source_id, f"python3 -u {reader_path}\r")
-            if not _wait(lambda: "HXREADY" in c.read_terminal_text(panel_id), timeout_s=15):
+            if not _wait(lambda: "HXREADY" in _text(c, panel_id), timeout_s=15):
                 raise termmeshError(
-                    f"hex reader did not start: {c.read_terminal_text(panel_id)[-400:]!r}"
+                    f"hex reader did not start: {_text(c, panel_id)[-400:]!r}"
                 )
 
             def _host_reads():
-                return _hex_lines(c.read_terminal_text(source_id))
+                return _hex_lines(_text(c, source_id))
 
             def _expect_read(hex_value: str, what: str):
                 if not _wait(lambda: hex_value in _host_reads(), timeout_s=10):
@@ -147,11 +157,9 @@ def main() -> int:
 
             # --- 3. kitty keyboard encodings become the bytes a shell expects
             c.send_surface(panel_id, "K")
-            if not _wait(lambda: "HXKITTY" in c.read_terminal_text(panel_id), timeout_s=10):
+            if not _wait(lambda: "HXKITTY" in _text(c, panel_id), timeout_s=10):
                 raise termmeshError("kitty keyboard mode was not mirrored to the relay pane")
             time.sleep(0.3)
-            c.send_key_surface(panel_id, "ctrl-c")
-            _expect_read("03", "Ctrl-C under the kitty protocol")
             c.send_key_surface(panel_id, "escape")
             # A lone ESC is held for the flush window, then sent as typed.
             _expect_read("1b", "Escape under the kitty protocol")
@@ -161,7 +169,7 @@ def main() -> int:
 
             # --- 4. a query is answered once, by the host's own pane
             c.send_surface(panel_id, "P")
-            if not _wait(lambda: "HXQUERY" in c.read_terminal_text(source_id), timeout_s=10):
+            if not _wait(lambda: "HXQUERY" in _text(c, source_id), timeout_s=10):
                 raise termmeshError("query trigger never ran")
 
             def _cpr_reads():
