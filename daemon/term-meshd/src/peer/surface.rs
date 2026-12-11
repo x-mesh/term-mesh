@@ -1991,6 +1991,10 @@ impl PtySurface {
                     )
                 })
                 .unwrap_or_default();
+            // A surface taken over from the previous image starts with its
+            // scrollback restored uncompressed, and a quiet one has no output
+            // to schedule a pass with.
+            idle_compression.disturbed_at(tokio::time::Instant::now());
             let mut live_queries = Vec::new();
             loop {
                 let batch_due = broadcast_batch.deadline();
@@ -9849,6 +9853,45 @@ mod tests {
         surface.write_all(b"7\n").expect("answer the read");
         handoff_wait("the child's exit", || !surface.is_live()).await;
         assert_eq!(surface.exit_info().exit_code, 7);
+    }
+
+    /// The new image restores the screen uncompressed. A surface that prints
+    /// nothing after the handoff has no output to schedule a pass with, so
+    /// its reader has to compress it on its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_quiet_surface_compresses_its_scrollback_again() {
+        if engine_refuses_handoff() {
+            return;
+        }
+        let (manager, surface) = handoff_manager(
+            "handoff-compress",
+            "stty -echo; i=0; while [ $i -lt 3000 ]; do printf '%079d\\n' $i; \
+             i=$((i+1)); done; read code; exit $code",
+        );
+        let compressed = |surface: &PtySurface| {
+            surface
+                .memory()
+                .and_then(|memory| memory.compressed_bytes)
+                .unwrap_or(0)
+        };
+        handoff_wait("the scrollback compressed before the handoff", || {
+            compressed(&surface) > 0
+        })
+        .await;
+
+        let decoded = through_a_file(manager.park_for_handoff().await.expect("handoff"));
+        drop(surface);
+        std::mem::forget(manager);
+        let adopted = PtyManager::adopt(decoded);
+        let surface = adopted.list().pop().expect("adopted surface");
+
+        handoff_wait("the adopted scrollback compressed", || {
+            compressed(&surface) > 0
+        })
+        .await;
+
+        surface.write_all(b"0\n").expect("answer the read");
+        handoff_wait("the child's exit", || !surface.is_live()).await;
     }
 
     /// A handoff that is called off (the new binary refused the trial, or
