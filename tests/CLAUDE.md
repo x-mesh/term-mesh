@@ -44,15 +44,15 @@ v2 E2E는 개발 Mac에서 `scripts/e2e-remote.sh`로 실행한다. 테스트할
 # 한 스위트를 두 Mac에 나눠 실행. i번째 Mac이 러너를 --shard i/n으로 돌린다
 ./scripts/e2e-remote.sh split mac-sub,mac-sub2 --prebuilt -- --keep-going
 
-# 잠금·슬롯·최근 실행 확인, 끝난 실행이 남긴 잠금 해제, 7일 지난 실행 정리
+# E2E 실행 잠금·슬롯·최근 실행 확인, 끝난 실행이 남긴 E2E 실행 잠금 해제, 7일 지난 실행 정리
 ./scripts/e2e-remote.sh status mac-sub
 ./scripts/e2e-remote.sh unlock mac-sub <run-id>
 ./scripts/e2e-remote.sh clean mac-sub --days 7
 ```
 
-한 실행 머신에서는 한 번에 한 실행만 돈다. 러너가 bundle id `com.termmesh.app.debug`를 쓰기 때문이다. `run`은 `~/work/e2e/lock`을 잡지 못하면 75로 끝나고 잠금을 가진 실행을 출력한다. 실행 머신에서 기능 개발을 할 때는 태그 앱(`reload.sh --tag <이름>`)만 띄운다. 태그 없는 Debug 앱은 E2E 앱과 bundle id가 같아 서로 방해한다.
+한 실행 머신에서는 한 번에 한 실행만 돈다. 러너가 bundle id `com.termmesh.app.debug`를 쓰기 때문이다. `run`은 E2E 실행 잠금(`~/work/e2e/lock`)을 잡지 못하면 75로 끝나고 이미 실행 중인 작업을 출력한다. 실행 머신에서 기능 개발을 할 때는 태그 앱(`reload.sh --tag <이름>`)만 띄운다. 태그 없는 Debug 앱은 E2E 앱과 bundle id가 같아 서로 방해한다.
 
-`run`과 `split`은 잠금을 잡은 후 실행 전후에 `security list-keychains`를 최대 8초씩 확인한다. 시작 전 실패하면 빌드와 테스트를 건너뛰고 76을, 실행 후 실패하면 테스트 결과를 보존하고 경고와 함께 77을 반환한다(`split`은 호스트별 종료 코드를 표시한다).
+`run`과 `split`은 E2E 실행 잠금을 잡은 뒤 실행 전후에 `security list-keychains`를 최대 8초씩 확인한다. 시작 전 실패하면 빌드와 테스트를 건너뛰고 76을, 실행 후 실패하면 테스트 결과를 보존하고 경고와 함께 77을 반환한다(`split`은 호스트별 종료 코드를 표시한다).
 
 `split`은 `tests_v2/e2e-durations.tsv`에 기록된 테스트별 실행 시간으로 Mac마다 걸리는 시간이 비슷해지게 나눈다. 측정값이 없는 새 테스트는 측정된 테스트들의 중앙값으로 친다. 러너는 테스트마다 `TIME <초> <파일>`을 출력하므로, 테스트 구성이 크게 바뀌면 전체 실행 로그로 측정값을 갱신해 함께 commit한다.
 
@@ -60,7 +60,7 @@ v2 E2E는 개발 Mac에서 `scripts/e2e-remote.sh`로 실행한다. 테스트할
 python3 scripts/e2e-shard.py update tests_v2/e2e-durations.tsv <run log>...
 ```
 
-로컬에서 실행을 끊어도(Ctrl-C, 연결 끊김) 실행 머신의 러너는 다음 출력을 쓰는 순간 TERM을 받아 앱을 정리하고 잠금을 푼다. 그 전까지는 `status`에 실행 중으로 보인다.
+로컬에서 실행을 끊어도(Ctrl-C, 연결 끊김) 실행 머신의 러너는 다음 출력을 쓰는 순간 TERM을 받아 앱을 정리하고 E2E 실행 잠금을 푼다. 그 전까지는 `status`에 실행 중으로 보인다.
 
 v1 스위트는 아직 실행 머신의 clone에서 직접 돌린다.
 
@@ -70,7 +70,7 @@ ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && ./scripts/awake-run.sh -- ./scri
 
 `e2e-remote.sh run`과 `split`은 기본으로 러너를 `scripts/awake-run.sh`로 감싼다. GUI 테스트에는 `--no-awake`를 쓰지 않는다. 그 밖에 실행 머신에서 돌리는 GUI·E2E(v1 스위트, `xcodebuild test`)도 같은 스크립트로 감싼다. 실행 머신은 화면 잠금을 꺼 두었지만, 10분 무입력이면 화면은 여전히 꺼진다. 꺼지거나 잠긴 화면에서는 앱 창이 합성되지 않아 실행이 중간에 실패하거나 결과가 무효가 된다. `caffeinate -i`만 따로 띄우는 것으로는 막지 못한다. 시스템 잠자기만 막고 화면 꺼짐은 막지 않는다.
 
-스크립트는 명령이 도는 동안 `caffeinate -d -i -w`로 화면을 켜 두고, 스크립트가 받은 TERM·INT·HUP은 명령에 TERM으로 넘겨 정리를 기다린다. 실행 머신에는 `--sleep-after`를 쓰지 않는다. `pmset displaysleepnow`는 잠금을 꺼 둔 Mac도 잠그므로, 다음 실행이 75로 거부된다. `--sleep-after`는 끝난 직후 화면을 끄되, 최근 5분 안에 키보드·마우스·화면 공유 입력이 있었으면 쓰는 사람이 있다고 보고 화면을 그대로 둔다. 시작 전에 화면을 깨우고, 잠금 유예가 지나 잠겨 있으면 실행하지 않고 75로 끝낸다. `run`도 E2E 잠금을 잡지 못하면 75로 끝나니 출력으로 구분한다. 화면 잠금이면 SSH로는 풀 수 없으니 재시도하지 말고 사용자에게 화면 공유로 풀어 달라고 요청한다.
+스크립트는 명령이 도는 동안 `caffeinate -d -i -w`로 화면을 켜 두고, 스크립트가 받은 TERM·INT·HUP은 명령에 TERM으로 넘겨 정리를 기다린다. 실행 머신에는 `--sleep-after`를 쓰지 않는다. `pmset displaysleepnow`는 화면 잠금을 꺼 둔 Mac도 잠그므로, 다음 실행이 75로 거부된다. `--sleep-after`는 끝난 직후 화면을 끄되, 최근 5분 안에 키보드·마우스·화면 공유 입력이 있었으면 쓰는 사람이 있다고 보고 화면을 그대로 둔다. 시작 전에 화면을 깨우고, 화면 잠금 유예가 지나 화면이 잠겨 있으면 실행하지 않고 75로 끝낸다. `run`도 E2E 실행 잠금을 잡지 못하면 75로 끝나니 출력으로 구분한다. 화면 잠금이면 SSH로는 풀 수 없으니 재시도하지 말고 사용자에게 화면 공유로 풀어 달라고 요청한다.
 
 ```bash
 ./scripts/e2e-remote.sh run mac-sub -- tests_v2/test_trigger_flash.py
