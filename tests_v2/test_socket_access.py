@@ -216,11 +216,16 @@ def _wait_for_socket(socket_path: str, timeout: float = 10.0) -> bool:
 
 def _kill_app(app_path: str = None):
     if app_path:
-        exe = os.path.join(app_path, "Contents/MacOS/term-mesh DEV")
-        subprocess.run(["pkill", "-f", exe], capture_output=True)
+        match = ["-f", os.path.join(app_path, "Contents/MacOS/term-mesh DEV")]
     else:
-        subprocess.run(["pkill", "-x", "term-mesh DEV"], capture_output=True)
-    time.sleep(1.5)
+        match = ["-x", "term-mesh DEV"]
+    subprocess.run(["pkill", *match], capture_output=True)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if subprocess.run(["pgrep", *match], capture_output=True).returncode != 0:
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"term-mesh {match[-1]} still running 10s after pkill")
 
 
 def _launch_app(app_path: str, socket_path: str, mode: str = None, extra_env: dict = None):
@@ -244,7 +249,31 @@ def _launch_app(app_path: str, socket_path: str, mode: str = None, extra_env: di
     subprocess.Popen(["open", "-na", app_path] + env_args)
     if not _wait_for_socket(socket_path):
         raise RuntimeError(f"Socket {socket_path} not created after launch")
-    time.sleep(8)
+    _wait_for_command_reply(socket_path)
+
+
+def _wait_for_command_reply(socket_path: str, timeout: float = 15.0) -> None:
+    """Wait until the new app answers a command, whatever the answer.
+
+    Every socket mode answers a v1 `ping`: PONG, an access denial, or an
+    authentication demand. Any answer means the server applies its mode to
+    commands, which is what the tests check next.
+    """
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        try:
+            sock = _raw_connect(socket_path, timeout=1.0)
+            try:
+                last = _raw_send(sock, "ping", timeout=1.0)
+            finally:
+                sock.close()
+            if last:
+                return
+        except OSError as exc:
+            last = repr(exc)
+        time.sleep(0.2)
+    raise RuntimeError(f"Socket {socket_path} gave no answer to ping within {timeout}s: {last!r}")
 
 
 # ---------------------------------------------------------------------------
