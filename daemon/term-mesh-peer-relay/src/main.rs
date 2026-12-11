@@ -389,6 +389,8 @@ enum ResponseFilterState {
     Csi,
     Osc,
     OscEsc,
+    ControlString,
+    ControlStringEsc,
 }
 
 #[derive(Debug)]
@@ -426,6 +428,11 @@ impl TerminalResponseFilter {
                     match b {
                         b'[' => self.state = ResponseFilterState::Csi,
                         b']' => self.state = ResponseFilterState::Osc,
+                        b'P' | b'_' => {
+                            out.extend_from_slice(&self.pending);
+                            self.pending.clear();
+                            self.state = ResponseFilterState::ControlString;
+                        }
                         _ => {
                             out.extend_from_slice(&self.pending);
                             self.pending.clear();
@@ -470,6 +477,19 @@ impl TerminalResponseFilter {
                         }
                     }
                 }
+                ResponseFilterState::ControlString | ResponseFilterState::ControlStringEsc => {
+                    // Stream DCS/APC without inspecting the payload or buffering it.
+                    out.push(b);
+                    self.state = match (self.state, b) {
+                        (_, 0x18 | 0x1A) | (ResponseFilterState::ControlStringEsc, b'\\') => {
+                            ResponseFilterState::Ground
+                        }
+                        (ResponseFilterState::ControlString, 0x1B) => {
+                            ResponseFilterState::ControlStringEsc
+                        }
+                        _ => ResponseFilterState::ControlString,
+                    };
+                }
                 ResponseFilterState::OscEsc => {
                     if b == b'\\' {
                         if !is_terminal_osc_response(&self.pending) {
@@ -492,7 +512,7 @@ impl TerminalResponseFilter {
         out
     }
 
-    /// True while the filter is holding any incomplete escape sequence.
+    /// True while an escape sequence still needs its completion window.
     ///
     /// A terminal response can be truncated between PTY reads (or lose its
     /// terminator when a mirrored TUI changes modes). Waiting forever in Csi /
@@ -500,10 +520,15 @@ impl TerminalResponseFilter {
     /// or permission prompt look frozen. The read loop gives every incomplete
     /// sequence the same short completion window as a lone Escape.
     fn has_pending_sequence(&self) -> bool {
-        self.state != ResponseFilterState::Ground && !self.pending.is_empty()
+        !self.pending.is_empty()
+            || matches!(
+                self.state,
+                ResponseFilterState::ControlString | ResponseFilterState::ControlStringEsc
+            )
     }
 
     /// Drain an incomplete sequence after its completion window expires.
+    /// DCS/APC bytes already went out, so expiration only resets their state.
     ///
     /// `OscEsc` has consumed the possible ST-leading Escape without placing it
     /// in `pending`, so preserve that byte as well. Returning the bytes rather
@@ -1173,6 +1198,38 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn control_string_payload_does_not_filter_responses() {
+        for introducer in [b'P', b'_'] {
+            for end in [b"\x1b\\".as_slice(), b"\x18", b"\x1a"] {
+                let mut input = vec![0x1B, introducer];
+                input.extend_from_slice(
+                    b"payload\x1b[1;1R\x1b]11;rgb:1010/1414/1818\x07\x1b\x1b\\\x1b[1;1R",
+                );
+                input.extend_from_slice(end);
+                let mut filter = super::TerminalResponseFilter::default();
+                let mut actual = Vec::new();
+                for byte in &input {
+                    actual.extend(filter.process(&[*byte]));
+                }
+                assert_eq!(actual, input);
+                assert!(!filter.has_pending_sequence());
+                assert_eq!(filter.process(b"\x1b[1;1Rx"), b"x");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unterminated_control_string_expires_without_resending_bytes() {
+        let mut filter = super::TerminalResponseFilter::default();
+        let input = b"\x1bPpartial\x1b";
+        assert_eq!(filter.process(input), input);
+        assert!(filter.has_pending_sequence());
+        assert!(filter.flush_pending_sequence().is_empty());
+        assert!(!filter.has_pending_sequence());
+        assert_eq!(filter.process(b"\x1b[1;1Rx"), b"x");
+    }
+
     #[test]
     fn output_timing_sums_each_side_and_keeps_the_longest_write() {
         let mut timing = super::OutputTiming::default();

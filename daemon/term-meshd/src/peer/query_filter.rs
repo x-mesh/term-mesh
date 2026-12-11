@@ -43,6 +43,8 @@ enum State {
     Csi,
     Osc,
     OscEsc,
+    ControlString,
+    ControlStringEsc,
 }
 
 /// Streaming filter for PTY output. State persists across `process()`
@@ -73,6 +75,8 @@ impl QueryFilter {
             State::Csi => 2,
             State::Osc => 3,
             State::OscEsc => 4,
+            State::ControlString => 5,
+            State::ControlStringEsc => 6,
         };
         (state, self.pending)
     }
@@ -85,6 +89,8 @@ impl QueryFilter {
             2 => State::Csi,
             3 => State::Osc,
             4 => State::OscEsc,
+            5 => State::ControlString,
+            6 => State::ControlStringEsc,
             _ => return None,
         };
         Some(Self { state, pending })
@@ -144,6 +150,11 @@ impl QueryFilter {
                 match b {
                     b'[' => self.state = State::Csi,
                     b']' => self.state = State::Osc,
+                    b'P' | b'_' => {
+                        out.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                        self.state = State::ControlString;
+                    }
                     _ => {
                         // ESC followed by something we don't model
                         // (keypad mode, charset select, etc.). Pass
@@ -200,6 +211,15 @@ impl QueryFilter {
                         self.state = State::Ground;
                     }
                 }
+            }
+            State::ControlString | State::ControlStringEsc => {
+                // Stream DCS/APC without inspecting the payload or buffering it.
+                out.push(b);
+                self.state = match (&self.state, b) {
+                    (_, 0x18 | 0x1A) | (State::ControlStringEsc, b'\\') => State::Ground,
+                    (State::ControlString, 0x1B) => State::ControlStringEsc,
+                    _ => State::ControlString,
+                };
             }
             State::OscEsc => {
                 if b == b'\\' {
@@ -332,6 +352,32 @@ mod tests {
 
     fn process(filter: &mut QueryFilter, input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
         filter.process(input)
+    }
+
+    #[test]
+    fn control_string_payload_does_not_trigger_queries() {
+        for introducer in [b'P', b'_'] {
+            for end in [b"\x1b\\".as_slice(), b"\x18", b"\x1a"] {
+                let mut input = vec![0x1B, introducer];
+                input.extend_from_slice(b"payload\x1b[6n\x1b]11;?\x07\x1b\x1b\\\x1b[6n");
+                input.extend_from_slice(end);
+                let mut filter = QueryFilter::default();
+                let mut actual = Vec::new();
+                for byte in &input {
+                    let (out, replies, events) = process(&mut filter, &[*byte]);
+                    actual.extend(out);
+                    assert!(replies.is_empty());
+                    assert!(events.is_empty());
+                    let (state, pending) = filter.into_parts();
+                    filter = QueryFilter::from_parts(state, pending).unwrap();
+                }
+                assert_eq!(actual, input);
+                let (out, replies, events) = process(&mut filter, b"\x1b[6n");
+                assert!(out.is_empty());
+                assert_eq!(replies, b"\x1b[1;1R");
+                assert!(events.is_empty());
+            }
+        }
     }
 
     #[test]
