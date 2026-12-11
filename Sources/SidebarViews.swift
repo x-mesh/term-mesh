@@ -1080,7 +1080,7 @@ struct SidebarProjectsSection: View {
             if !isCollapsed {
                 SidebarPeerProjectsView(
                     remoteRestoreState: remoteRestoreState,
-                    hosts: store.sortedHosts,
+                    hosts: store.peerProjectHosts,
                     store: store,
                     usesSeparatedPresentation: usesSeparatedPresentation,
                     paneExpansionCommand: PeerPaneExpansionCommand(isExpanded: false, generation: 0)
@@ -1114,7 +1114,7 @@ struct SidebarRemoteHostsSection: View, Equatable {
     }
 
     private var hasPeerPaneDetails: Bool {
-        store.sortedHosts.contains { host in
+        store.peerListHosts.contains { host in
             host.workspaces.contains { !$0.panes.isEmpty }
         }
     }
@@ -1197,7 +1197,7 @@ struct SidebarRemoteHostsSection: View, Equatable {
             .padding(.vertical, 4)
 
             if !isCollapsed {
-                if store.sortedHosts.isEmpty {
+                if store.peerListHosts.isEmpty {
                     Text("No saved hosts — click + to add")
                         .font(.system(size: 10))
                         .foregroundColor(Color.secondary.opacity(0.6))
@@ -1209,7 +1209,7 @@ struct SidebarRemoteHostsSection: View, Equatable {
                     // Hosts only. Grouping by project is now the sidebar's own
                     // axis, chosen above this section rather than inside it.
                     VStack(spacing: usesSeparatedPresentation ? 8 : 0) {
-                        ForEach(store.sortedHosts) { host in
+                        ForEach(store.peerListHosts) { host in
                             RemoteHostGroupView(
                                 host: host,
                                 store: store,

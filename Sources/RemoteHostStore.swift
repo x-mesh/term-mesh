@@ -1186,6 +1186,45 @@ final class RemoteHostStore: ObservableObject {
         }
     }
 
+    /// The rows of the sidebar's peer host list. Everything else keeps
+    /// `sortedHosts`: team routing and shell cleanup must still see this
+    /// Mac's daemon.
+    var peerListHosts: [HostEntry] {
+        Self.peerListHosts(sortedHosts) { $0.paneHostSpec.targetsThisMac }
+    }
+
+    /// The hosts the sidebar's project view groups by project.
+    var peerProjectHosts: [HostEntry] {
+        Self.peerProjectHosts(sortedHosts) { $0.paneHostSpec.targetsThisMac }
+    }
+
+    /// This Mac's daemon joins the store once the app attaches to it: for a
+    /// kept shell, or for a session it holds. Each of those already has its
+    /// own pane under Local Workspaces, and the rest of the daemon's workspace
+    /// is its built-in shell, which no one here opened. A row for it reads as
+    /// another machine running a second copy.
+    nonisolated static func peerListHosts(
+        _ hosts: [HostEntry],
+        isThisMac: (HostEntry) -> Bool
+    ) -> [HostEntry] {
+        hosts.filter { !isThisMac($0) }
+    }
+
+    /// The project view lists a host's workspaces under their projects, so
+    /// this Mac's daemon would add the same second copy there; its projects
+    /// are listed from `teams` and stay.
+    nonisolated static func peerProjectHosts(
+        _ hosts: [HostEntry],
+        isThisMac: (HostEntry) -> Bool
+    ) -> [HostEntry] {
+        hosts.map { host in
+            guard isThisMac(host) else { return host }
+            var projectsOnly = host
+            projectsOnly.workspaces = []
+            return projectsOnly
+        }
+    }
+
     /// Resolve a view-captured host value against the store's latest roster.
     /// HostEntry is a value snapshot; async cleanup must not keep reading the
     /// workspace list that was current when its sheet first opened.
