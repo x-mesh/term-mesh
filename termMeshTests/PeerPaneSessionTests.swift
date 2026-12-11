@@ -15123,15 +15123,18 @@ final class RemoteAgentReportBindingTests: XCTestCase {
         let orchestrator = TeamOrchestrator.shared
         let teamName = "report-route-gone-\(UUID().uuidString)"
         let grantID = Data(repeating: 5, count: PeerTeamLeader.grantIDBytes)
-        orchestrator.installTeamForTests(name: teamName, agents: [
+        func member(_ name: String, id: String) -> TeamOrchestrator.AgentMember {
             TeamOrchestrator.AgentMember(
-                id: "reviewer@\(teamName)", agentInstanceId: "other-1",
-                name: "reviewer", teamName: teamName, cli: "claude",
-                launchCommand: "claude", model: "sonnet", agentType: "reviewer",
+                id: "\(name)@\(teamName)", agentInstanceId: id,
+                name: name, teamName: teamName, cli: "claude",
+                launchCommand: "claude", model: "sonnet", agentType: name,
                 color: "blue", instructions: "", workspaceId: UUID(),
                 panelId: UUID(), createdAt: Date()
-            ),
-        ])
+            )
+        }
+        let survivor = member("reviewer", id: "other-1")
+        let departing = member("executor", id: "removed-1")
+        orchestrator.installTeamForTests(name: teamName, agents: [survivor, departing])
         orchestrator.remoteAgentRouteLeases["removed-1"] = TeamOrchestrator.RemoteAgentRouteLease(
             teamName: teamName, grantID: grantID
         )
@@ -15140,12 +15143,16 @@ final class RemoteAgentReportBindingTests: XCTestCase {
             orchestrator.forgetTeamForTests(teamName)
         }
 
+        XCTAssertEqual(orchestrator.remoteAgentReportAuthor(grantID: grantID)?.agentName, "executor")
+        orchestrator.installTeamForTests(name: teamName, agents: [survivor])
+        XCTAssertEqual(orchestrator.remoteAgentRouteLeases["removed-1"]?.grantID, grantID)
         // The agent left the roster; another member of the same team must
         // not inherit its grant.
         XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
 
         // The team itself is gone.
         orchestrator.forgetTeamForTests(teamName)
+        XCTAssertEqual(orchestrator.remoteAgentRouteLeases["removed-1"]?.grantID, grantID)
         XCTAssertNil(orchestrator.remoteAgentReportAuthor(grantID: grantID))
         XCTAssertEqual(
             GhosttyPaneSurfaceProvider.bindRemoteAgentReport(

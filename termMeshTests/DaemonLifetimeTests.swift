@@ -306,6 +306,43 @@ final class DaemonLifetimeTests: XCTestCase {
         XCTAssertFalse(try snapshot(older).reportsReplaceBlocker)
     }
 
+    func test_replacementPollsAfterTheConnectionClosesOrTheDaemonRefuses() {
+        let version = "test-new"
+        let old: [String: Any] = ["pid": 42, "version": "test-old", "image_started_at_ms": 100]
+        let new: [String: Any] = ["pid": 42, "version": version, "image_started_at_ms": 200]
+        let before = TermMeshDaemon.daemonStatusSnapshot(from: old)
+        let cases: [(WorktreeCreateError, [String: Any]?, TermMeshDaemon.InPlaceReplacementOutcome)] = [
+            (.daemonNotConnected, new, .replaced),
+            (.rpcError("busy"), old, .refused("busy")),
+            (.daemonNotConnected, nil, .notReplaced),
+        ]
+        for (error, eventualStatus, expected) in cases {
+            var requests: [String] = []
+            var now = Date(timeIntervalSince1970: 100)
+            var pauses = 0
+            let outcome = TermMeshDaemon.pollInPlaceReplacement(
+                before: before, appVersion: version,
+                replace: {
+                    requests.append("replace")
+                    return .failure(error)
+                },
+                status: {
+                    requests.append("status")
+                    if pauses == 2, let eventualStatus { return .success(eventualStatus) }
+                    return .failure(.daemonNotConnected)
+                },
+                now: { now },
+                pause: {
+                    pauses += 1
+                    now.addTimeInterval(10)
+                }
+            )
+            XCTAssertEqual(outcome, expected)
+            XCTAssertEqual(requests, ["replace", "status", "status", "status"])
+            XCTAssertEqual(pauses, eventualStatus == nil ? 3 : 2)
+        }
+    }
+
     /// Scripted `daemon.status` answers and `daemon.replace` outcomes, and
     /// every state the updater published.
     private final class UpdaterScript: @unchecked Sendable {

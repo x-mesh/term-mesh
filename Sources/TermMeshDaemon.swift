@@ -1173,24 +1173,39 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     ) -> InPlaceReplacementOutcome {
         replacingLock.withLock { replacing = true }
         defer { replacingLock.withLock { replacing = false } }
+        return Self.pollInPlaceReplacement(
+            before: before, appVersion: Self.appMarketingVersion,
+            replace: { rpcCallResult(method: "daemon.replace", params: ["binary": binaryPath], timeout: 125) },
+            status: { rpcCallResult(method: "daemon.status", params: [:], timeout: 2) },
+            now: Date.init,
+            pause: { Thread.sleep(forTimeInterval: 0.1) }
+        )
+    }
+
+    static func pollInPlaceReplacement(
+        before: DaemonStatusSnapshot,
+        appVersion: String?,
+        replace: () -> Result<Any, WorktreeCreateError>,
+        status: () -> Result<Any, WorktreeCreateError>,
+        now: () -> Date,
+        pause: () -> Void
+    ) -> InPlaceReplacementOutcome {
         var refusal: String?
-        if case .failure(let error) = rpcCallResult(
-            method: "daemon.replace", params: ["binary": binaryPath], timeout: 125
-        ) {
+        if case .failure(let error) = replace() {
             refusal = error.description
         }
         var after: DaemonStatusSnapshot?
-        let deadline = Date().addingTimeInterval(30)
-        while after == nil, Date() < deadline {
-            if case .success(let response) = rpcCallResult(method: "daemon.status", params: [:], timeout: 2),
+        let deadline = now().addingTimeInterval(30)
+        while after == nil, now() < deadline {
+            if case .success(let response) = status(),
                let response = response as? [String: Any] {
                 after = Self.daemonStatusSnapshot(from: response)
             } else {
-                Thread.sleep(forTimeInterval: 0.1)
+                pause()
             }
         }
         return Self.inPlaceReplacementOutcome(
-            before: before, after: after, refusal: refusal, appVersion: Self.appMarketingVersion
+            before: before, after: after, refusal: refusal, appVersion: appVersion
         )
     }
 
