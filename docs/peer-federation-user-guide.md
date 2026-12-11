@@ -333,6 +333,16 @@ For a published session, request `team.recipients` with `scope` set to
 `published` on the peer connection. Use the public recipient ID and host
 key in `team.mesh.send`. Set `scope` to `published`. Omit `team_name`.
 
+The recipient host puts a header before each published message. The
+header tells the receiving session that a session on another host sent
+the message and that its user did not type it. It shows the sender
+host's verified key fingerprint and the request ID. The sending host
+cannot set a name or an agent ID in the header. The message body follows
+between two lines that contain a boundary the recipient host chooses for
+each message. Text in the body that copies the header is part of the
+body. The header does not change what the receiving session is permitted
+to do.
+
 If the session has an active turn, the host refuses the message with
 `recipient_busy`. A successful write to managed input returns `submitted`.
 
