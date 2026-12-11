@@ -791,24 +791,22 @@ mod tests {
 
     // ── Process identity ──
 
-    /// A pid with no process behind it, chosen at runtime.
+    /// A pid that no process can hold.
     ///
-    /// Hard-coding one is not portable: macOS caps pids near 99999, but a
-    /// Linux host with a raised `kernel.pid_max` hands out 999999 to real
-    /// processes, and an assertion resting on that constant would silently
-    /// test the opposite of what it says. `kill(pid, 0)` delivers nothing and
-    /// costs one syscall, so it screens candidates before the process-table
-    /// read confirms them.
+    /// A free pid next to this one is not enough: nextest starts each test in
+    /// its own process, the kernel hands out the next pids to those siblings,
+    /// and `start_time` has one-second resolution, so a sibling started in the
+    /// same second passes the identity check. `i32::MAX` is above every pid
+    /// limit (macOS stops at 99999, Linux `kernel.pid_max` at 2^22), so nothing
+    /// can take it between the check below and the assertion that uses it.
     fn unused_pid() -> u32 {
-        let mut pid = std::process::id().saturating_add(1);
-        for _ in 0..1_000 {
-            let unreachable = unsafe { libc::kill(pid as i32, 0) } != 0;
-            if unreachable && process_start_time(pid).is_none() {
-                return pid;
-            }
-            pid = pid.saturating_add(1);
-        }
-        panic!("no unused pid found near {}", std::process::id());
+        let pid = i32::MAX as u32;
+        let unreachable = unsafe { libc::kill(pid as i32, 0) } != 0;
+        assert!(
+            unreachable && process_start_time(pid).is_none(),
+            "pid {pid} unexpectedly names a process"
+        );
+        pid
     }
 
     #[test]
