@@ -46,6 +46,8 @@ run      Push the commit, take the Mac's lock, switch slot-1 to the commit,
                   lock off. A run refuses to start on a locked screen
                   (exit 75).
                   (--awake is still accepted and changes nothing.)
+         Keychain check: exit 76 before the runner or 77 after it if the
+         test Mac does not return a successful response.
          --env    export KEY=VALUE to the runner on the test Mac; repeat
                   for more. Only TERMMESH_E2E_*, TERMMESH_PEER_* and
                   TERMMESH_SPLIT_* keys are accepted. When it is not given, TERMMESH_E2E_CANDIDATE_SHA
@@ -220,6 +222,38 @@ root="$HOME/$1"; slot="$2"; run_id="$3"; sha="$4"; ghostty_sha="$5"
 hold="$6"; awake="$7"; origin="$8"; runner_args="$9"; prebuilt="${10}"; env_args="${11}"
 lock="$root/lock"; run_dir="$root/runs/$run_id"; slot_dir="$root/$slot"
 
+readonly KEYCHAIN_TIMEOUT_SECONDS=8
+readonly KEYCHAIN_PRECHECK_FAILED=76
+readonly KEYCHAIN_POSTCHECK_FAILED=77
+
+keychain_responds() {
+  /usr/bin/perl -e '
+    my $seconds = shift @ARGV;
+    my $pid = fork();
+    exit 1 unless defined $pid;
+    if ($pid == 0) {
+      exec @ARGV or exit 1;
+    }
+    $SIG{ALRM} = sub { kill "KILL", $pid; exit 124; };
+    alarm $seconds;
+    exit(waitpid($pid, 0) == $pid && $? == 0 ? 0 : 1);
+  ' "$KEYCHAIN_TIMEOUT_SECONDS" "$@" > /dev/null 2>&1
+}
+
+report_keychain_failure() {
+  echo "KEYCHAIN: $(date '+%Y-%m-%d %H:%M:%S %Z') $(hostname -s) run=$run_id: $1"
+  echo "KEYCHAIN: SecurityAgent PID and elapsed time:"
+  /bin/ps -axo pid=,etime=,comm= | awk '
+    $NF ~ /(^|\/)SecurityAgent$/ {
+      printf "KEYCHAIN:   PID %s, elapsed %s\n", $1, $2;
+      found = 1
+    }
+    END { if (!found) print "KEYCHAIN:   SecurityAgent process not found" }
+  ' || true
+  echo "KEYCHAIN: Enter the Keychain password via Screen Sharing."
+  echo "KEYCHAIN: If that fails, an operator can run sudo kill -9 <securityd pid> on this test Mac, then authenticate to Keychain again."
+}
+
 if ! mkdir "$lock" 2>/dev/null; then
   echo "e2e-remote: $(hostname -s) is held by another run:" >&2
   cat "$lock/owner" 2>/dev/null >&2 || echo "  (no owner file)" >&2
@@ -229,6 +263,7 @@ if ! mkdir "$lock" 2>/dev/null; then
   fi
   exit 75
 fi
+trap 'rm -rf "$lock"' EXIT
 cat > "$lock/owner" <<OWNER
 run_id=$run_id
 sha=$sha
@@ -237,10 +272,15 @@ pid=$$
 started=$(date +%s)
 expires=$(( $(date +%s) + hold * 60 ))
 OWNER
-trap 'rm -rf "$lock"' EXIT
 
 mkdir -p "$run_dir"
 printf 'run_id=%s\nsha=%s\norigin=%s\nargs=%s\nenv=%s\n' "$run_id" "$sha" "$origin" "$runner_args" "$env_args" > "$run_dir/meta"
+if ! keychain_responds /usr/bin/security list-keychains; then
+  report_keychain_failure "Keychain check failed before the run (timeout: ${KEYCHAIN_TIMEOUT_SECONDS}s). Build and tests skipped." \
+    | tee -a "$run_dir/log" >&2
+  echo "status=$KEYCHAIN_PRECHECK_FAILED" >> "$run_dir/meta"
+  exit "$KEYCHAIN_PRECHECK_FAILED"
+fi
 
 git_dir="$root/term-mesh.git"
 if [ ! -d "$slot_dir" ]; then
@@ -304,11 +344,18 @@ while kill -0 "$runner_pid" 2>/dev/null; do
   sleep 2
 done
 wait "$runner_pid"
-status=$?
+runner_status=$?
+status=$runner_status
 sleep 1
 kill "$tail_pid" 2>/dev/null
+wait "$tail_pid" 2>/dev/null
 set -e
-echo "status=$status" >> "$run_dir/meta"
+if ! keychain_responds /usr/bin/security list-keychains; then
+  report_keychain_failure "*** Keychain stopped responding during this run. Runner exit status: $runner_status. ***" \
+    | tee -a "$run_dir/log" >&2
+  status=$KEYCHAIN_POSTCHECK_FAILED
+fi
+printf 'runner_status=%s\nstatus=%s\n' "$runner_status" "$status" >> "$run_dir/meta"
 echo "== $run_id finished with status $status =="
 exit "$status"
 REMOTE
@@ -435,7 +482,7 @@ cmd_split() {
     i=$((i + 1))
     [ "$st" = 0 ] || rc=1
     echo "-- $host: status $st"
-    grep -E '^(shard |passed:|failed:|skipped:)|^FAIL' "$logs/$host.log" | sed 's/^/   /' || true
+    grep -E '^(shard |passed:|failed:|skipped:|KEYCHAIN:|FAIL)' "$logs/$host.log" | sed 's/^/   /' || true
   done
   return "$rc"
 }
