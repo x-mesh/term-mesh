@@ -1416,9 +1416,12 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         // No lifetime prompt. It used to sit here as a second modal right after
         // the surface picker, and it never earned the step: the choice does not
-        // decide whether the remote PTY survives. That is settled on the host,
-        // where the surface dies once its last reference drops (`Drop for
-        // PtySurface` sends SIGHUP), and in a mirrored workspace the local
+        // decide whether the remote PTY survives. That is settled on the host
+        // by the lifetime it gave the surface when it spawned it: a declared or
+        // durable (`workspace.durable.v1`) shell outlives its last viewer, and
+        // only a temporary one is reaped, after a grace period
+        // (`reap_if_abandoned` in the daemon's peer/connection.rs). In a
+        // mirrored workspace the local
         // close forwards upstream long before any lifetime check runs
         // (`Workspace+BonsplitDelegate`'s `mirrorForwardsLocalActions` branch
         // returns first).

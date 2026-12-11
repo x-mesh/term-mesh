@@ -206,8 +206,18 @@ host. A daemon pane closes when its shell ends.
 
 ### Let the host end idle shells
 
-A host keeps each shell until the shell exits. If you want the host to end
-idle shells, set this key in `~/.term-mesh/gc.json` on the host:
+A host keeps a declared shell, and a shell that this app opened, until the
+shell exits. This is also true when no viewer is attached.
+
+There is one exception. If the client that opens the shell, or another
+client that is connected to the host at that time, does not support
+`workspace.durable.v1`, the shell is temporary. The host ends a temporary
+shell 60 seconds after its last viewer detaches. It keeps the shell if a
+viewer attaches again in those 60 seconds, if a project refers to the shell,
+or if the shell is the last pane of its workspace.
+
+If you want the host to end idle shells, set this key in
+`~/.term-mesh/gc.json` on the host:
 
 ```json
 { "reclaim_idle_shells": true }
