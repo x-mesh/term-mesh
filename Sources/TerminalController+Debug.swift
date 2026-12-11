@@ -136,9 +136,24 @@ extension TerminalController {
                 "coordinator_registered": coordinator != nil,
                 "active_sheet": coordinator?.activeSheetID ?? NSNull(),
                 "attached_sheet": window.attachedSheet != nil,
+                "attached_sheet_texts": window.attachedSheet.map { Self.visibleTexts(in: $0.contentView) } ?? [],
             ])
         }
         return result
+    }
+
+    /// The labels and button titles a sheet shows, so a test can read an
+    /// alert it cannot screenshot: window captures leave sheets out.
+    private static func visibleTexts(in view: NSView?) -> [String] {
+        guard let view, !view.isHidden else { return [] }
+        var texts: [String] = []
+        if let button = view as? NSButton, !button.title.isEmpty {
+            texts.append(button.title)
+        } else if let field = view as? NSTextField, !field.stringValue.isEmpty {
+            texts.append(field.stringValue)
+        }
+        for subview in view.subviews { texts += visibleTexts(in: subview) }
+        return texts
     }
 
     func v2DebugSheetDismiss(params: [String: Any]) -> V2CallResult {
