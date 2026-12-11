@@ -338,7 +338,7 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         assert_eq!(receipt, json!({
             "state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address
         }));
-        assert_recorded(&root.join("accepted.txt"), "one ordinary message\n").await;
+        assert_recorded(&root.join("accepted.txt"), fingerprint, &request_id, "one ordinary message").await;
 
         let local_root = root.join("local-rpc");
         std::fs::create_dir(&local_root).unwrap();
@@ -373,18 +373,41 @@ async fn dispatch_signs_live_challenge_and_peer_rejects_replay() {
         assert_eq!(accepted["result"], json!({
             "state":"submitted", "delivered":false, "request_id":request_id, "agent_id":address
         }));
-        assert_recorded(&local_root.join("accepted.txt"), "local RPC message\n").await;
+        assert_recorded(&local_root.join("accepted.txt"), fingerprint, &request_id, "local RPC message").await;
     })
     .await
     .expect("daemon proof test timed out");
 }
 
-async fn assert_recorded(path: &Path, expected: &str) {
+/// Returns the body of a published message after checking that the
+/// daemon's origin header comes first.
+fn published_body(text: &str) -> String {
+    assert!(
+        text.starts_with("[term-mesh] This message came from a session on another host"),
+        "published message has no origin header: {text:?}"
+    );
+    let (_, framed) = text.split_once("--- begin message ").unwrap();
+    let (boundary, rest) = framed.split_once(" ---\n").unwrap();
+    rest.strip_suffix(&format!("\n--- end message {boundary} ---"))
+        .unwrap_or_else(|| panic!("body does not end at boundary {boundary}: {text:?}"))
+        .to_owned()
+}
+
+async fn assert_recorded(path: &Path, fingerprint: &str, request_id: &str, body: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         if let Ok(content) = std::fs::read_to_string(path) {
-            if !content.is_empty() {
-                assert_eq!(content, expected);
+            if content.ends_with('\n') {
+                let text = content.strip_suffix('\n').unwrap();
+                assert!(
+                    text.contains(&format!("(verified): {fingerprint}\n")),
+                    "{text}"
+                );
+                assert!(
+                    text.contains(&format!("Request id: {request_id}\n")),
+                    "{text}"
+                );
+                assert_eq!(published_body(text), body);
                 break;
             }
         }
@@ -548,7 +571,7 @@ done
         });
         let (stream, address) = &mut peers[2];
         assert!(team_call(stream, 3, "team.send", payload(address, "seed")).await.ok);
-        assert_eq!(wait_for_turns(&published_root, 1).await, ["seed"]);
+        assert_eq!(wait_for_turns(&published_root, 1).await.iter().map(|text| published_body(text)).collect::<Vec<_>>(), ["seed"]);
 
         let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(SENDERS + 1));
         let mut tasks = tokio::task::JoinSet::new();
@@ -587,7 +610,7 @@ done
             }
         }
         sleep(Duration::from_millis(100)).await;
-        assert_eq!(wait_for_turns(&published_root, 1).await, ["seed"]);
+        assert_eq!(wait_for_turns(&published_root, 1).await.iter().map(|text| published_body(text)).collect::<Vec<_>>(), ["seed"]);
         assert_eq!(wait_for_turns(&team_root, total + 1).await, drained);
         assert!(rpc(&control, "headless.terminate", json!({"agent_id":id})).await["error"].is_null());
         assert!(rpc(&control, "headless.destroy_team", json!({"team_name":"load"})).await["error"].is_null());

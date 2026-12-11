@@ -30,6 +30,19 @@ def send(peer, address, text, failure=None):
         assert reply.error_message == failure, reply
     else:
         assert reply.ok and receipt["state"] == "submitted", (reply, receipt)
+    return request_id
+
+
+def published_body(content, fingerprint, request_id):
+    """Check the daemon's origin header and return the body it frames."""
+    header, framed = content.split("--- begin message ", 1)
+    assert header.startswith("[term-mesh] This message came from a session on another host"), content
+    assert f"(verified): {fingerprint}\n" in header, content
+    assert f"Request id: {request_id}\n" in header, content
+    boundary, body = framed.split(" ---\n", 1)
+    end = f"\n--- end message {boundary} ---"
+    assert body.endswith(end), content
+    return body[: -len(end)]
 
 
 def main():
@@ -81,7 +94,7 @@ for line in sys.stdin:
         address = publish()
         send(other, address, "unapproved", "recipient_unavailable")
         accepted = f"published mesh {uuid.uuid4().hex}"
-        send(approved, address, accepted)
+        accepted_id = send(approved, address, accepted)
         wait_for(transcript.exists, "managed stdin receipt")
         send(approved, address, "busy", "recipient_busy")
         owner("team.mesh.revoke", {"agent_id": agent_id})
@@ -98,9 +111,10 @@ for line in sys.stdin:
         assert publish() != stale
 
         time.sleep(2)
-        assert [json.loads(line) for line in transcript.read_text().splitlines()] == [{
-            "type": "user", "message": {"role": "user", "content": accepted},
-        }]
+        records = [json.loads(line) for line in transcript.read_text().splitlines()]
+        assert len(records) == 1, records
+        assert records[0]["type"] == "user" and records[0]["message"]["role"] == "user", records
+        assert published_body(records[0]["message"]["content"], fingerprint, accepted_id) == accepted
         assert pane_input.read_bytes() == b"", "published send wrote into the pane"
 
     print("PASS: published send was submitted once; all five refusals left stdin and pane input untouched")
