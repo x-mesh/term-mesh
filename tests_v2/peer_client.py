@@ -575,6 +575,8 @@ class TermMeshDaemon:
       - `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME` are all
         rooted under the same disposable workdir. This also isolates Linux,
         where `dirs::data_local_dir()` prefers XDG over HOME.
+      - `TERMMESH_SYNC_KEYCHAIN_DIR` -> per-fixture file storage for host and
+        sync keys, even if the parent runner has its own key directory.
       - `TERMMESH_PEER_SOCKET` -> isolated peer-protocol socket (opt-in;
         unset means no peer server at all).
       - `TERMMESH_DAEMON_UNIX_PATH` -> isolated main app-protocol socket.
@@ -648,6 +650,9 @@ class TermMeshDaemon:
         env["TERMMESH_DAEMON_UNIX_PATH"] = str(self.daemon_socket_path)
         env["TERM_MESH_HTTP_DISABLED"] = "1"
         env.update(self.extra_env)
+        env["TERMMESH_SYNC_KEYCHAIN_DIR"] = (
+            self.extra_env.get("TERMMESH_SYNC_KEYCHAIN_DIR") or str(self.workdir / "keychain")
+        )
         return env
 
     def start(self, timeout_s: float = 15.0) -> None:

@@ -59,6 +59,7 @@ def _restart_gui_host(target: str, root: str) -> None:
     env = {
         "PROJECT_DIR": f"{root}/src",
         "TERMMESH_PEER_STATE_DIR": f"{root}/state/peer-state",
+        "TERMMESH_SYNC_KEYCHAIN_DIR": f"{root}/state/keychain",
         "DAEMON_BINARY_PATH": "/tmp/term-mesh-release-relay-target/release/term-meshd",
         "TERMMESH_DAEMON_UNIX_PATH": f"{root}/term-meshd.sock",
         "TERMMESH_PEER_SERVER_PATH": f"{root}/gui-peer.sock",

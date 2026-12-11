@@ -2,7 +2,9 @@
 """Unit coverage for the typed surface.terminate.v1 Python helper."""
 
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -69,6 +71,23 @@ class TerminateHelperTests(unittest.TestCase):
         self.assertEqual(outcome.error_code, pc.pb.TERMINATE_SURFACE_ERROR_CODE_INTERNAL)
         self.assertEqual(outcome.error_stage, "terminate")
         self.assertEqual(outcome.error_context, "surface termination failed")
+
+
+class DaemonEnvironmentTests(unittest.TestCase):
+    def test_file_keychain_is_private_to_each_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "term-meshd"
+            binary.touch()
+            key = "TERMMESH_SYNC_KEYCHAIN_DIR"
+            with patch.dict(pc.os.environ, {key: str(root / "parent-keys")}):
+                for opts in ({}, {key: ""}, {key: str(root / "explicit-keys")}):
+                    daemon = pc.TermMeshDaemon(binary, root / "fixture", extra_env=opts)
+                    try:
+                        expected = opts.get(key) or str(daemon.workdir / "keychain")
+                        self.assertEqual(daemon._env()[key], expected)
+                    finally:
+                        daemon.cleanup()
 
 
 if __name__ == "__main__":
