@@ -3145,19 +3145,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func handleQuitShortcutWarning() -> Bool {
-        if !QuitWarningSettings.isEnabled() {
-            NSApp.terminate(nil)
-            return true
-        }
-
+        let prompt = DaemonOwnedPanes.quitPrompt(
+            warnsBeforeQuit: QuitWarningSettings.isEnabled(),
+            appShellsRunningWork: DaemonOwnedPanes.appShellsRunningWork()
+        )
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Quit Term-Mesh?"
-        alert.informativeText = "This will close all windows and workspaces."
+        switch prompt {
+        case .none:
+            NSApp.terminate(nil)
+            return true
+        case .general:
+            alert.informativeText = "This will close all windows and workspaces."
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Don't warn again for Cmd+Q"
+        case .endsWork(let count):
+            alert.informativeText = String(
+                format: LanguageSettings.localized(DaemonOwnedPanes.endsWorkFormat),
+                count
+            )
+        }
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Don't warn again for Cmd+Q"
 
         alert.presentAsSheet { response in
             if alert.suppressionButton?.state == .on {

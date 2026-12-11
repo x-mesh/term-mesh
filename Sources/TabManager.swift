@@ -582,6 +582,7 @@ class TabManager {
             let paneDirs = Self.collectPaneDirectories(in: workspace)
             let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
             let remotePanes = RemoteAdoptedPanes.savedReferences(in: workspace)
+            let appShellTabs = DaemonOwnedPanes.appShellTabIDs(in: workspace)
             return SavedWorkspaceState(
                 id: workspace.id,
                 title: workspace.title,
@@ -593,6 +594,7 @@ class TabManager {
                 paneDirectories: paneDirs.isEmpty ? nil : paneDirs,
                 daemonPanes: daemonPanes.isEmpty ? nil : daemonPanes,
                 remotePanes: remotePanes.isEmpty ? nil : remotePanes,
+                appShellTabs: appShellTabs,
                 splitTree: treeData,
                 focusedPaneId: workspace.bonsplitController.focusedPaneId?.id.uuidString
             )
@@ -772,8 +774,22 @@ class TabManager {
                     fallbackDirectory: fallbackDir,
                     paneDirectories: paneDirs
                 )
-                if let daemonPanes = saved.daemonPanes, !daemonPanes.isEmpty {
-                    DaemonOwnedPanes.restore(savedTree: tree, specs: daemonPanes, in: workspace)
+                let daemonRestore = DaemonOwnedPanes.restoreSpecs(
+                    savedTree: tree,
+                    daemonSpecs: saved.daemonPanes ?? [:],
+                    remoteTabIDs: Set(saved.remotePanes.map { Array($0.keys) } ?? []),
+                    appShellTabIDs: saved.appShellTabs.map(Set.init),
+                    paneDirectories: paneDirs,
+                    fallbackDirectory: fallbackDir,
+                    convertsAppShells: DaemonOwnedPanes.applies(to: workspace)
+                )
+                if !daemonRestore.specs.isEmpty {
+                    DaemonOwnedPanes.restore(
+                        savedTree: tree,
+                        specs: daemonRestore.specs,
+                        fresh: daemonRestore.fresh,
+                        in: workspace
+                    )
                 }
                 if let remotePanes = saved.remotePanes, !remotePanes.isEmpty {
                     RemoteAdoptedPanes.restore(savedTree: tree, refs: remotePanes, in: workspace)

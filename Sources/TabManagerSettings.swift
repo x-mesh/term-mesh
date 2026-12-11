@@ -94,6 +94,10 @@ struct SavedWorkspaceState: Codable {
     let daemonPanes: [String: PeerRunnerSurfaceSpec]?
     /// Remote panes adopted into this workspace, keyed like `daemonPanes` and decoded as leniently.
     let remotePanes: [String: SavedRemotePane]?
+    /// Tab ids of the terminals whose shell ran in the app, the ones a restore
+    /// may start in the daemon instead. The split tree does not say which tab
+    /// is a terminal. `nil` for sessions written before this field existed.
+    let appShellTabs: [String]?
     /// v2: Serialized bonsplit split tree (ExternalTreeNode JSON).
     let splitTree: Data?
     /// v2: Focused pane UUID string.
@@ -125,6 +129,7 @@ struct SavedWorkspaceState: Codable {
         remotePanes = try? container.decodeIfPresent(
             [String: SavedRemotePane].self, forKey: .remotePanes
         )
+        appShellTabs = try? container.decodeIfPresent([String].self, forKey: .appShellTabs)
         splitTree = try container.decodeIfPresent(Data.self, forKey: .splitTree)
         focusedPaneId = try container.decodeIfPresent(String.self, forKey: .focusedPaneId)
     }
@@ -140,6 +145,7 @@ struct SavedWorkspaceState: Codable {
         paneDirectories: [String: String]?,
         daemonPanes: [String: PeerRunnerSurfaceSpec]? = nil,
         remotePanes: [String: SavedRemotePane]? = nil,
+        appShellTabs: [String]? = nil,
         splitTree: Data?,
         focusedPaneId: String?
     ) {
@@ -153,6 +159,7 @@ struct SavedWorkspaceState: Codable {
         self.paneDirectories = paneDirectories
         self.daemonPanes = daemonPanes
         self.remotePanes = remotePanes
+        self.appShellTabs = appShellTabs
         self.splitTree = splitTree
         self.focusedPaneId = focusedPaneId
     }

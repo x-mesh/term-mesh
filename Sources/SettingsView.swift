@@ -1563,7 +1563,7 @@ struct SettingsView: View {
                     verbatimSubtitle: settingsStatusSubtitle(
                         appSettingSource(isCustom: daemonOwnedPanes != DaemonOwnedPaneSettings.defaultEnabled),
                         detail: LanguageSettings.localized(
-                            "New terminals run in the background service and come back when the app starts again. Terminals that are already open do not change."
+                            "New terminals run in the background service and come back when the app starts again. Terminals already open move there the next time the app starts."
                         )
                     )
                 ) {

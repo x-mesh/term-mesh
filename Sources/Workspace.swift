@@ -1259,15 +1259,25 @@ final class Workspace: Identifiable {
     /// every path that (re)creates a tab for an existing panel calls this.
     func syncHostBadgeForPanel(_ panelId: UUID) {
         guard let tabId = surfaceIdFromPanelId(panelId) else { return }
-        let badge = (panels[panelId] as? TerminalPanel)?.remoteHostKey.map(Self.tabHostBadge(for:))
+        let terminal = panels[panelId] as? TerminalPanel
+        let badge = terminal?.remoteHostKey.map {
+            Self.tabHostBadge(for: $0, keepsRunningAfterQuit: terminal?.daemonOwnedSurfaceSpec != nil)
+        }
         bonsplitController.updateTab(tabId, hostBadge: .some(badge))
     }
 
-    static func tabHostBadge(for hostKey: PeerPaneHostKey) -> TabHostBadge {
+    /// The chip of a shell the user opened on this machine's daemon says what
+    /// sets it apart from the other tabs: it outlives the app. The daemon's
+    /// socket name, the label of any other direct host, says nothing there.
+    static let keepsRunningAfterQuitLabel = "This Mac · keeps running after quit"
+
+    static func tabHostBadge(for hostKey: PeerPaneHostKey, keepsRunningAfterQuit: Bool = false) -> TabHostBadge {
         let color = PeerHostAccent.primaryColor(for: hostKey).usingColorSpace(.sRGB)
             ?? PeerHostAccent.primaryColor(for: hostKey)
         return TabHostBadge(
-            label: hostKey.shortLabel,
+            label: keepsRunningAfterQuit
+                ? LanguageSettings.localized(keepsRunningAfterQuitLabel)
+                : hostKey.shortLabel,
             red: Double(color.redComponent),
             green: Double(color.greenComponent),
             blue: Double(color.blueComponent)

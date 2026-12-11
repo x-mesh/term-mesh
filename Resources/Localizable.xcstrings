@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "This Mac · keeps running after quit": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac · 종료 후 유지"
+          }
+        }
+      }
+    },
+    "%lld terminal(s) running a program will end: they run in the app, not in the background service. The next launch opens them in the background service.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로그램이 실행 중인 터미널 %lld개가 종료됩니다. 백그라운드 서비스가 아니라 앱에서 실행 중인 터미널입니다. 다음에 앱을 켜면 백그라운드 서비스에서 열립니다."
+          }
+        }
+      }
+    },
     "Not running in the background service: %@": {
       "localizations": {
         "ko": {
@@ -1931,12 +1951,12 @@
         }
       }
     },
-    "New terminals run in the background service and come back when the app starts again. Terminals that are already open do not change.": {
+    "New terminals run in the background service and come back when the app starts again. Terminals already open move there the next time the app starts.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "새 터미널을 백그라운드 서비스에서 실행하고, 앱을 다시 켜면 그대로 다시 보여 줍니다. 이미 열려 있는 터미널은 바뀌지 않습니다."
+            "value": "새 터미널을 백그라운드 서비스에서 실행하고, 앱을 다시 켜면 그대로 다시 보여 줍니다. 이미 열려 있는 터미널은 다음에 앱을 켤 때 옮겨집니다."
           }
         }
       }

@@ -184,6 +184,7 @@ enum DaemonOwnedPanes {
     /// close it when that shell exits.
     static func adopt(_ panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, session: PeerPaneSession, in workspace: Workspace) {
         panel.daemonOwnedSurfaceSpec = spec
+        workspace.syncHostBadgeForPanel(panel.id)
         remember(surfaceID: session.originSurface.surfaceID, shownBy: panel.id)
         // Saved now, not at the next periodic save: the shell outlives a
         // crash of the app, and only the saved session says where it goes.
@@ -450,6 +451,42 @@ enum DaemonOwnedPanes {
             return openTab(in: workspace, pane: paneID, focus: focus)
         }
         return workspace.newTerminalSurface(inPane: paneID, focus: focus)
+    }
+
+    // MARK: - Quitting
+
+    /// What Cmd+Q asks before it quits. A pane whose shell runs in the app
+    /// ends with it, and while this setting is on the user expects the
+    /// opposite, so work running in one is asked about even when the plain
+    /// quit warning is off.
+    enum QuitPrompt: Equatable {
+        case none
+        case general
+        case endsWork(count: Int)
+    }
+
+    nonisolated static func quitPrompt(warnsBeforeQuit: Bool, appShellsRunningWork: Int) -> QuitPrompt {
+        if appShellsRunningWork > 0 { return .endsWork(count: appShellsRunningWork) }
+        return warnsBeforeQuit ? .general : .none
+    }
+
+    static let endsWorkFormat = "%lld terminal(s) running a program will end: they run in the app, not in the background service. The next launch opens them in the background service."
+
+    /// The panes in every window whose shell ends with the app, though it
+    /// would run in the daemon were the pane opened now, and that run
+    /// something.
+    static func appShellsRunningWork() -> Int {
+        guard DaemonOwnedPaneSettings.isEnabled else { return 0 }
+        var count = 0
+        for context in AppDelegate.shared?.mainWindowContexts.values.map({ $0 }) ?? [] {
+            for workspace in context.tabManager.tabs where applies(to: workspace) {
+                for case let panel as TerminalPanel in workspace.panels.values
+                where panel.daemonOwnedSurfaceSpec == nil && !panel.isRemoteOrigin && panel.needsConfirmClose() {
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     // MARK: - Shells no pane shows
@@ -761,15 +798,85 @@ enum DaemonOwnedPanes {
         return ordered.compactMap { specs[$0] }
     }
 
+    /// The terminals of `workspace` whose shell runs in the app, keyed like
+    /// `savedSpecs`.
+    static func appShellTabIDs(in workspace: Workspace) -> [String] {
+        var ids: [String] = []
+        for pane in leaves(of: workspace.bonsplitController.treeSnapshot()) {
+            for tab in pane.tabs {
+                guard let tabUUID = UUID(uuidString: tab.id),
+                      let panelID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
+                      let terminal = workspace.panels[panelID] as? TerminalPanel,
+                      terminal.daemonOwnedSurfaceSpec == nil,
+                      !terminal.isRemoteOrigin
+                else { continue }
+                ids.append(tab.id)
+            }
+        }
+        return ids
+    }
+
+    /// The shells a restore puts in a saved workspace, keyed by tab id: the
+    /// daemon-owned ones it showed, and, when `convertsAppShells`, a new one
+    /// for each terminal whose shell ran in the app. That shell ended with
+    /// the app and the restore starts another either way, so it starts where
+    /// the setting says new terminals run; otherwise the setting would never
+    /// reach a tab the user had open when they turned it on. `fresh` holds
+    /// the keys of those new shells. A pane that also showed a pane from
+    /// another machine is left as it was.
+    ///
+    /// `appShellTabIDs` names those terminals. A session written before it
+    /// was saved (`nil`) does not say which tab is a terminal, so only the
+    /// one shell the restore always starts in such a pane, for the tab the
+    /// user was looking at, is moved.
+    static func restoreSpecs(
+        savedTree: ExternalTreeNode,
+        daemonSpecs: [String: PeerRunnerSurfaceSpec],
+        remoteTabIDs: Set<String>,
+        appShellTabIDs: Set<String>?,
+        paneDirectories: [String: String],
+        fallbackDirectory: String,
+        convertsAppShells: Bool,
+        directoryExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> (specs: [String: PeerRunnerSurfaceSpec], fresh: Set<String>) {
+        guard convertsAppShells else { return (daemonSpecs, []) }
+        var specs = daemonSpecs
+        var fresh = Set<String>()
+        for pane in leaves(of: savedTree) {
+            let tabIDs = pane.tabs.map(\.id)
+            guard !tabIDs.contains(where: remoteTabIDs.contains) else { continue }
+            let converted: [String]
+            if let appShellTabIDs {
+                converted = tabIDs.filter { appShellTabIDs.contains($0) && specs[$0] == nil }
+            } else if !tabIDs.contains(where: { specs[$0] != nil }),
+                      let shown = pane.selectedTabId ?? tabIDs.first {
+                converted = [shown]
+            } else {
+                converted = []
+            }
+            for tabID in converted {
+                let directory = paneDirectories[tabID].flatMap { directoryExists($0) ? $0 : nil }
+                    ?? fallbackDirectory
+                let spec = newSurfaceSpec(startingIn: directory)
+                specs[tabID] = spec
+                fresh.insert(spec.key)
+            }
+        }
+        return (specs, fresh)
+    }
+
     /// Put the saved shells back where they were. `workspace` has just been
     /// rebuilt from `savedTree`, one app-owned shell per pane; each pane that
-    /// showed daemon-owned shells gets those instead.
+    /// showed daemon-owned shells gets those instead. A shell in `fresh` is
+    /// started rather than reattached, and when the daemon cannot start it
+    /// the pane keeps a shell of the app's own, as a new terminal does.
     static func restore(
         savedTree: ExternalTreeNode,
         specs: [String: PeerRunnerSurfaceSpec],
+        fresh: Set<String> = [],
         in workspace: Workspace
     ) {
-        for pane in layOutRestore(savedTree: savedTree, specs: specs, in: workspace) {
+        for pane in layOutRestore(savedTree: savedTree, specs: specs, fresh: fresh, in: workspace) {
             Task { @MainActor in
                 await restore(pane, in: workspace)
             }
@@ -781,6 +888,7 @@ enum DaemonOwnedPanes {
         let placeholderID: UUID
         let first: PeerRunnerSurfaceSpec
         let waiting: [(panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, hold: InputHold)]
+        var fresh: Set<String> = []
 
         var keys: [String] { [first.key] + waiting.map(\.spec.key) }
     }
@@ -794,6 +902,7 @@ enum DaemonOwnedPanes {
     static func layOutRestore(
         savedTree: ExternalTreeNode,
         specs: [String: PeerRunnerSurfaceSpec],
+        fresh: Set<String> = [],
         in workspace: Workspace
     ) -> [RestoringPane] {
         let saved = leaves(of: savedTree)
@@ -825,7 +934,13 @@ enum DaemonOwnedPanes {
             if !waiting.isEmpty {
                 workspace.bonsplitController.reselectTabQuietly(TabID(uuid: tabID))
             }
-            panes.append(RestoringPane(placeholderID: placeholderID, first: first, waiting: waiting))
+            let paneKeys = Set([first.key] + waiting.map(\.spec.key))
+            panes.append(RestoringPane(
+                placeholderID: placeholderID,
+                first: first,
+                waiting: waiting,
+                fresh: fresh.intersection(paneKeys)
+            ))
         }
         return panes
     }
@@ -925,9 +1040,38 @@ enum DaemonOwnedPanes {
     private static func restore(_ pane: RestoringPane, in workspace: Workspace) async {
         restoringKeys.formUnion(pane.keys)
         defer { restoringKeys.subtract(pane.keys) }
-        let placeholderID = pane.placeholderID
+        if pane.fresh.contains(pane.first.key) {
+            await startFresh(pane.first, replacing: pane.placeholderID, in: workspace)
+        } else {
+            await reattach(pane.first, replacing: pane.placeholderID, in: workspace)
+        }
+        for (waiting, saved, hold) in pane.waiting {
+            if pane.fresh.contains(saved.key) {
+                await startFresh(saved, waiting: waiting, hold: hold, in: workspace)
+                continue
+            }
+            do {
+                let (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
+                guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                    // Closed while waiting; the shell stays, as above.
+                    session.teardown()
+                    continue
+                }
+                workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+                adopt(waiting, spec: spec, session: session, in: workspace)
+                hold.handOver(to: session)
+            } catch {
+                RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
+                // The pane keeps the shell's spec, like `showFailure`, so a
+                // session saved while it shows still names the shell.
+                hold.fail(failureText("Could not reattach a shell kept in the background service.", error: error))
+            }
+        }
+    }
+
+    private static func reattach(_ saved: PeerRunnerSurfaceSpec, replacing placeholderID: UUID, in workspace: Workspace) async {
         do {
-            let (session, spec) = try await attachWhenDaemonIsUp(pane.first, workspaceID: workspace.id)
+            let (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
             if let panel = workspace.replaceTerminalPaneWithRemote(
                 panelId: placeholderID,
                 session: session,
@@ -946,29 +1090,69 @@ enum DaemonOwnedPanes {
             if let paneID = workspace.paneId(forPanelId: placeholderID) {
                 showFailure(
                     "Could not reattach a shell kept in the background service.",
-                    error: error, keeping: pane.first, in: workspace, pane: paneID
+                    error: error, keeping: saved, in: workspace, pane: paneID
                 )
                 (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
                 _ = workspace.closePanel(placeholderID, force: true)
             }
         }
-        for (waiting, saved, hold) in pane.waiting {
-            do {
-                let (session, spec) = try await attachWhenDaemonIsUp(saved, workspaceID: workspace.id)
-                guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
-                    // Closed while waiting; the shell stays, as above.
-                    session.teardown()
-                    continue
-                }
-                workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
-                adopt(waiting, spec: spec, session: session, in: workspace)
-                hold.handOver(to: session)
-            } catch {
-                RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
-                // The pane keeps the shell's spec, like `showFailure`, so a
-                // session saved while it shows still names the shell.
-                hold.fail(failureText("Could not reattach a shell kept in the background service.", error: error))
+    }
+
+    /// Start the shell a restore gives a tab that ran in the app. A restore
+    /// runs before the app has started the daemon, so it waits for it the way
+    /// a reattach does, not with a new terminal's deadline. When the daemon
+    /// does not come, the pane runs a shell of the app's own, as a new
+    /// terminal does, and says why.
+    private static func startFresh(_ spec: PeerRunnerSurfaceSpec, workspaceID: UUID) async -> NewShellOutcome<PeerPaneSession> {
+        do {
+            let (session, _) = try await retryingUntilDaemonIsUp(spec) { spec in
+                try await attach(spec, workspaceID: workspaceID)
             }
+            return .attached(session)
+        } catch {
+            RemoteWorkLog.warning("A restored terminal runs in the app instead of the background service: \(error)")
+            let listening = TermMeshDaemon.isListening(atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+            return .fallBack(listening ? fallbackReason(for: error) : .notRunning)
+        }
+    }
+
+    /// `startFresh` for the tab the pane already shows: its placeholder runs
+    /// a shell of the app's own, which stays when the daemon does not come.
+    private static func startFresh(_ spec: PeerRunnerSurfaceSpec, replacing placeholderID: UUID, in workspace: Workspace) async {
+        switch await startFresh(spec, workspaceID: workspace.id) {
+        case .attached(let session):
+            if let panel = workspace.replaceTerminalPaneWithRemote(
+                panelId: placeholderID,
+                session: session,
+                lifetime: .keepAlive
+            ) {
+                adopt(panel, spec: spec, session: session, in: workspace)
+            } else {
+                // Closed while the daemon came up: nothing else would show it.
+                discard(session)
+            }
+        case .fallBack(let reason):
+            guard let placeholder = workspace.panels[placeholderID] as? TerminalPanel else { return }
+            placeholder.daemonOwnedSurfaceSpec = nil
+            showFallback(reason, on: placeholder)
+        }
+    }
+
+    /// `startFresh` for one of the pane's other tabs, a waiting pane.
+    private static func startFresh(_ spec: PeerRunnerSurfaceSpec, waiting: TerminalPanel, hold: InputHold, in workspace: Workspace) async {
+        switch await startFresh(spec, workspaceID: workspace.id) {
+        case .attached(let session):
+            guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                discard(session)
+                return
+            }
+            workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+            adopt(waiting, spec: spec, session: session, in: workspace)
+            hold.handOver(to: session)
+        case .fallBack(let reason):
+            waiting.daemonOwnedSurfaceSpec = nil
+            hold.runAppShell(in: spec.cwd, shell: spec.executable)
+            showFallback(reason, on: waiting)
         }
     }
 }
