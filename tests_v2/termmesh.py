@@ -406,23 +406,32 @@ class termmesh:
             and exc.data.get("retryable") is True
         )
 
-    def _call_surface(self, method: str, params: Dict[str, Any]) -> Any:
+    def _call_surface(
+        self, method: str, params: Dict[str, Any], wait_s: Optional[float] = None
+    ) -> Any:
         """`_call` for a command that reads or writes one terminal surface.
 
         A new surface answers `unavailable` with `retryable: true` until
         Ghostty mounts it, and a test that read or typed into it on the spot
-        failed on that not-ready state. Retry only that error, and only until
-        `MOUNTING_WAIT_S`; every other error and the last mounting error after
-        the deadline propagate unchanged.
+        failed on that not-ready state. Retry only that error, and only within
+        `wait_s` (default `MOUNTING_WAIT_S`); no call starts after it. Every
+        other error and the last mounting error propagate unchanged.
+
+        A call without `surface_id` targets the focused surface. Its retries
+        name the surface that answered, so a focus change while it mounts
+        cannot send the input to another terminal.
         """
-        deadline = time.time() + self.MOUNTING_WAIT_S
+        interval = 0.1
+        deadline = time.time() + (self.MOUNTING_WAIT_S if wait_s is None else max(0.0, wait_s))
         while True:
             try:
                 return self._call(method, params)
             except termmeshError as exc:
-                if not self._is_mounting(exc) or time.time() >= deadline:
+                if not self._is_mounting(exc) or time.time() + interval >= deadline:
                     raise
-            time.sleep(0.1)
+                if "surface_id" not in params and exc.data.get("surface_id"):
+                    params = dict(params, surface_id=exc.data["surface_id"])
+            time.sleep(interval)
 
     # ---------------------------------------------------------------------
     # ID resolution helpers (index -> id)
@@ -1177,7 +1186,9 @@ class termmesh:
         deadline = time.time() + timeout_s
         while True:
             try:
-                text = self.read_terminal_text(panel)
+                text = self.read_terminal_text(
+                    panel, mounting_wait_s=max(0.0, deadline - time.time())
+                )
                 if text.strip():
                     return text
             except termmeshError as exc:
@@ -1327,13 +1338,15 @@ class termmesh:
         res = self._call("debug.terminal.is_focused", {"surface_id": sid}) or {}
         return bool(res.get("focused"))
 
-    def read_terminal_text(self, panel: Union[str, int, None] = None) -> str:
+    def read_terminal_text(
+        self, panel: Union[str, int, None] = None, mounting_wait_s: Optional[float] = None
+    ) -> str:
         params: Dict[str, Any] = {}
         if panel is not None:
             sid = self._resolve_surface_id(panel)
             params["surface_id"] = sid
         try:
-            res = self._call_surface("surface.read_text", params) or {}
+            res = self._call_surface("surface.read_text", params, wait_s=mounting_wait_s) or {}
             if "text" in res:
                 return str(res.get("text") or "")
             b64 = str(res.get("base64") or "")
