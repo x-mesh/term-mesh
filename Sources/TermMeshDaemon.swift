@@ -1027,10 +1027,15 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 env["TERM_MESH_HTTP_ADDR"] = "\(host):\(self.dashboardPort)"
             }
 
-            // Dashboard password (Bearer token auth)
-            let dashPwd = self.dashboardPassword
-            if !dashPwd.isEmpty {
-                env["TERM_MESH_HTTP_PASSWORD"] = dashPwd
+            // An unattended E2E launch must not open the login Keychain.
+            // Keep any test password already supplied in the environment.
+            let isE2ELaunch = env["TERMMESH_UI_TEST_MODE"] == "1"
+                || env["TERMMESH_E2E_STATE_DIR"]?.isEmpty == false
+            if !isE2ELaunch {
+                let dashPwd = self.dashboardPassword
+                if !dashPwd.isEmpty {
+                    env["TERM_MESH_HTTP_PASSWORD"] = dashPwd
+                }
             }
 
             // Mobile remote-control listener (opt-in, loopback only).
