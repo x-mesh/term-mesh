@@ -106,6 +106,7 @@
 		A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000038 /* RemotePasteTransfer.swift */; };
 		F17E00000000000000000001 /* PaneFileTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17E00000000000000000002 /* PaneFileTransfer.swift */; };
 		F17E000000000000000000A1 /* PaneSSHSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17E000000000000000000A2 /* PaneSSHSession.swift */; };
+		F1E5000000000000000000A1 /* RelayInputFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000A2 /* RelayInputFilter.swift */; };
 		F17E00000000000000000003 /* TerminalController+FileTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17E00000000000000000004 /* TerminalController+FileTransfer.swift */; };
 		F17E00000000000000000005 /* PaneFileTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17E00000000000000000006 /* PaneFileTransferTests.swift */; };
 		A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15100000000000000000006 /* WorkspaceRetrievalStore.swift */; };
@@ -421,6 +422,8 @@
 			FE000004A1B2C3D4E5F60718 /* PasteQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE000005A1B2C3D4E5F60718 /* PasteQueueTests.swift */; };
 			FE000008A1B2C3D4E5F60718 /* WorkspaceManualUnreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE000009A1B2C3D4E5F60718 /* WorkspaceManualUnreadTests.swift */; };
 				FB000000A1B2C3D4E5F60718 /* PeerPaneSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB000001A1B2C3D4E5F60718 /* PeerPaneSessionTests.swift */; };
+				F1E5000000000000000000B1 /* RelayInputFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000B2 /* RelayInputFilterTests.swift */; };
+				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000C2 /* RelayManualIOTests.swift */; };
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */; };
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */; };
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */; };
@@ -593,6 +596,7 @@
 			A15100000000000000000038 /* RemotePasteTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTransfer.swift; sourceTree = "<group>"; };
 			F17E00000000000000000002 /* PaneFileTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneFileTransfer.swift; sourceTree = "<group>"; };
 			F17E000000000000000000A2 /* PaneSSHSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneSSHSession.swift; sourceTree = "<group>"; };
+		F1E5000000000000000000A2 /* RelayInputFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayInputFilter.swift; sourceTree = "<group>"; };
 			F17E00000000000000000004 /* TerminalController+FileTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalController+FileTransfer.swift"; sourceTree = "<group>"; };
 			F17E00000000000000000006 /* PaneFileTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneFileTransferTests.swift; sourceTree = "<group>"; };
 			A15100000000000000000006 /* WorkspaceRetrievalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalStore.swift; sourceTree = "<group>"; };
@@ -906,6 +910,8 @@
 			FE000005A1B2C3D4E5F60718 /* PasteQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteQueueTests.swift; sourceTree = "<group>"; };
 			FE000009A1B2C3D4E5F60718 /* WorkspaceManualUnreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceManualUnreadTests.swift; sourceTree = "<group>"; };
 			FB000001A1B2C3D4E5F60718 /* PeerPaneSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerPaneSessionTests.swift; sourceTree = "<group>"; };
+			F1E5000000000000000000B2 /* RelayInputFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayInputFilterTests.swift; sourceTree = "<group>"; };
+			F1E5000000000000000000C2 /* RelayManualIOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayManualIOTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceMirrorTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerAgentCorrelationCarryTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentReplayBoundaryTests.swift; sourceTree = "<group>"; };
@@ -1103,6 +1109,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A15100000000000000000038 /* RemotePasteTransfer.swift */,
 					F17E00000000000000000002 /* PaneFileTransfer.swift */,
 					F17E000000000000000000A2 /* PaneSSHSession.swift */,
+					F1E5000000000000000000A2 /* RelayInputFilter.swift */,
 					A15100000000000000000006 /* WorkspaceRetrievalStore.swift */,
 					A15100000000000000000007 /* WorkspaceRetrievalViews.swift */,
 					A151000000000000000000D7 /* DiagnosticsActivityViews.swift */,
@@ -1444,6 +1451,8 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				FE000005A1B2C3D4E5F60718 /* PasteQueueTests.swift */,
 				FE000009A1B2C3D4E5F60718 /* WorkspaceManualUnreadTests.swift */,
 				FB000001A1B2C3D4E5F60718 /* PeerPaneSessionTests.swift */,
+				F1E5000000000000000000B2 /* RelayInputFilterTests.swift */,
+				F1E5000000000000000000C2 /* RelayManualIOTests.swift */,
 				FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */,
 				FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */,
 				FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */,
@@ -1702,6 +1711,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A15100000000000000000034 /* RemotePasteTransfer.swift in Sources */,
 					F17E00000000000000000001 /* PaneFileTransfer.swift in Sources */,
 					F17E000000000000000000A1 /* PaneSSHSession.swift in Sources */,
+					F1E5000000000000000000A1 /* RelayInputFilter.swift in Sources */,
 					A15100000000000000000002 /* WorkspaceRetrievalStore.swift in Sources */,
 					A15100000000000000000003 /* WorkspaceRetrievalViews.swift in Sources */,
 					A151000000000000000000D3 /* DiagnosticsActivityViews.swift in Sources */,
@@ -2016,6 +2026,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				FE000004A1B2C3D4E5F60718 /* PasteQueueTests.swift in Sources */,
 				FE000008A1B2C3D4E5F60718 /* WorkspaceManualUnreadTests.swift in Sources */,
 				FB000000A1B2C3D4E5F60718 /* PeerPaneSessionTests.swift in Sources */,
+				F1E5000000000000000000B1 /* RelayInputFilterTests.swift in Sources */,
+				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */,
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */,

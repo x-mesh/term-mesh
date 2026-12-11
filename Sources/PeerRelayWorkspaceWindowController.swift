@@ -2880,7 +2880,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     @MainActor
     @objc private func paneMoreButtonClicked(_ sender: PaneMoreButton) {
         let menu = NSMenu()
-        if let slot = panesBySurfaceID[sender.surfaceID], slot.session.usesRelayHelper {
+        if let slot = panesBySurfaceID[sender.surfaceID], slot.session.rendersTerminal {
             let interrupt = NSMenuItem(title: "Send Ctrl-C to pane", action: #selector(sendPaneInterrupt(_:)), keyEquivalent: "")
             interrupt.target = self
             interrupt.representedObject = sender.surfaceID
@@ -2897,7 +2897,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     @objc private func sendPaneInterrupt(_ sender: NSMenuItem) {
         guard let surfaceID = sender.representedObject as? Data,
               let slot = panesBySurfaceID[surfaceID],
-              slot.session.usesRelayHelper else {
+              slot.session.rendersTerminal else {
             showRelayOverlay(title: "Input unavailable", detail: "Ctrl-C is unavailable for this pane owner.")
             return
         }

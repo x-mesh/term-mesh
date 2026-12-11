@@ -2721,6 +2721,11 @@ final class PeerRelaySession {
         /// (listener socket, per-session secret, resize coalescer) are
         /// never created.
         case callback
+        /// Terminal pane without the helper (F1e): the pane's Ghostty surface
+        /// runs in manual IO mode and `manualIO` stands in for the helper's
+        /// socket, so every relay-path fixture except the socket, the
+        /// listener and the secret exists as it does for `.relaySocket`.
+        case manualSurface
     }
 
     private static let setupReadTimeoutSeconds: TimeInterval = 10
@@ -2896,10 +2901,12 @@ final class PeerRelaySession {
     /// the relay-only fixtures either exist for the whole session or never
     /// exist at all, so the mode cannot flip midway.
     let ptyDelivery: PtyDelivery
-    var usesRelayHelper: Bool {
-        if case .relaySocket = ptyDelivery { return true }
-        return false
-    }
+    /// A terminal pane, as opposed to an agent surface's byte stream.
+    var rendersTerminal: Bool { ptyDelivery != .callback }
+
+    /// The manual-IO surface a `.manualSurface` session feeds. Set by the
+    /// pane's owner before `start()`.
+    var manualIO: RelayManualIO?
 
     private var listenerFd: Int32 = -1
     private var relaySocket: RelaySocket?
@@ -3134,21 +3141,22 @@ final class PeerRelaySession {
     }
 
     /// Keep this pane alive across a deliberate host-transport replacement.
-    /// Relay delivery only: the helper process is what is worth keeping, and
-    /// callback (agent) panes rebuild through their own reattach path.
+    /// Terminal panes only: their surface (and the helper, when there is one)
+    /// is what is worth keeping, and callback (agent) panes rebuild through
+    /// their own reattach path.
     func awaitTransportReplacement() {
         guard Self.mayAwaitTransportReplacement(
-            ownsSession: ownsSession, usesRelayHelper: usesRelayHelper, isTorndown: isTorndown
+            ownsSession: ownsSession, rendersTerminal: rendersTerminal, isTorndown: isTorndown
         ) else { return }
         awaitingTransportReplacement = true
     }
 
     nonisolated static func mayAwaitTransportReplacement(
         ownsSession: Bool,
-        usesRelayHelper: Bool,
+        rendersTerminal: Bool,
         isTorndown: Bool
     ) -> Bool {
-        ownsSession && usesRelayHelper && !isTorndown
+        ownsSession && rendersTerminal && !isTorndown
     }
 
     /// Stop waiting for a replacement that is not coming. The parked loop
@@ -3621,7 +3629,7 @@ final class PeerRelaySession {
         case .relaySocket:
             relaySockPath = try Self.makeRelaySocketPath()
             relaySecret = Self.makeRelaySecret()
-        case .callback:
+        case .callback, .manualSurface:
             relaySockPath = ""
             relaySecret = ""
         }
@@ -3893,7 +3901,7 @@ final class PeerRelaySession {
         switch ptyDelivery {
         case .relaySocket:
             self.relayBinaryPath = Self.findRelayBinary()
-        case .callback:
+        case .callback, .manualSurface:
             // No helper will ever be spawned; don't probe the filesystem
             // for a binary this mode never runs.
             self.relayBinaryPath = ""
@@ -3923,7 +3931,7 @@ final class PeerRelaySession {
     private func releaseHostPinnedColors() {
         // Callback delivery feeds an agent session's decoder, not a terminal
         // the host's colors were pinned on.
-        guard ptyDelivery == .relaySocket else { return }
+        guard rendersTerminal else { return }
         viewerOwnsDefaultColors = true
         relayFrameWriter?.requestColorReset()
     }
@@ -4079,6 +4087,17 @@ final class PeerRelaySession {
     /// nothing dials in, no helper process exists. All this start does
     /// there is arm the diagnostics/heartbeat and the pump itself.
     func start() async throws {
+        if ptyDelivery == .manualSurface {
+            guard let manualIO else {
+                throw RelayError.ioError("manual-IO surface not connected before start")
+            }
+            scheduleFirstByteWatchdog()
+            if ownsSession, let session, let transport {
+                await startHeartbeatMonitoring(session: session, transport: transport)
+            }
+            startPumping(endpoint: .manual(manualIO))
+            return
+        }
         guard case .relaySocket = ptyDelivery else {
             #if DEBUG
             if onPtyData == nil {
@@ -4091,7 +4110,7 @@ final class PeerRelaySession {
             if ownsSession, let session, let transport {
                 await startHeartbeatMonitoring(session: session, transport: transport)
             }
-            startPumping(relay: nil)
+            startPumping(endpoint: nil)
             return
         }
         let relay = try await acceptRelay()
@@ -4119,7 +4138,7 @@ final class PeerRelaySession {
         if ownsSession, let session, let transport {
             await startHeartbeatMonitoring(session: session, transport: transport)
         }
-        startPumping(relay: relay)
+        startPumping(endpoint: .helper(relay))
     }
 
     /// Watchdog: a pane that attaches and receives nothing produces no log
@@ -4269,7 +4288,14 @@ final class PeerRelaySession {
 
     // ── Bidirectional pumping ────────────────────────────────────────
 
-    private func startPumping(relay: RelaySocket?) {
+    /// What carries a terminal pane's frames: the helper's socket, or a
+    /// manual-IO surface speaking the same frames in this process.
+    private enum RelayPumpEndpoint {
+        case helper(RelaySocket)
+        case manual(RelayManualIO)
+    }
+
+    private func startPumping(endpoint: RelayPumpEndpoint?) {
         guard let session else { return }
         let surfaceID = self.surfaceID
         let disconnect: @Sendable (String) -> Void = { [weak self] reason in
@@ -4287,12 +4313,10 @@ final class PeerRelaySession {
         // input arrives via `sendRemoteKeys`, so there is no second socket
         // to pump.
         let writer: RelayFrameWriter?
-        let reader: RelayFrameReader?
-        if let relay {
-            let liveWriter = RelayFrameWriter(
-                relay: relay,
-                logLabel: "host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12))"
-            ) { [weak self] error in
+        let reader: RelayFrameSource?
+        if let endpoint {
+            let logLabel = "host=\(hostKey?.description ?? hostDisplayName) surface=\(surfaceID.base64EncodedString().prefix(12))"
+            let onWriterFailure: @Sendable (Error) -> Void = { [weak self] error in
                 // Surface the failure instead of letting every relay I/O error look
                 // like a clean disconnect: log it (DEBUG) and fire onError so a
                 // consumer can distinguish a crash from a goodbye.
@@ -4302,10 +4326,22 @@ final class PeerRelaySession {
                 Task { @MainActor in self?.onError?(error) }
                 disconnect("writer-failure")
             }
+            let liveWriter: RelayFrameWriter
+            switch endpoint {
+            case .helper(let relay):
+                liveWriter = RelayFrameWriter(relay: relay, logLabel: logLabel, onFailure: onWriterFailure)
+                reader = RelayFrameReader(relay: relay, inputBacklog: inputBacklog)
+            case .manual(let io):
+                liveWriter = RelayFrameWriter(
+                    writeFrame: { type, payload in try io.writeFrame(type: type, payload: payload) },
+                    onFailure: onWriterFailure,
+                    budget: RelayFrameByteBudget(logLabel: logLabel)
+                )
+                reader = io.frameSource(inputBacklog: inputBacklog)
+            }
             relayFrameWriter = liveWriter
             if viewerOwnsDefaultColors { liveWriter.requestColorReset() }
             writer = liveWriter
-            reader = RelayFrameReader(relay: relay, inputBacklog: inputBacklog)
         } else {
             writer = nil
             reader = nil
@@ -4324,7 +4360,7 @@ final class PeerRelaySession {
         let gapHealScheduler: RelayGapHealScheduler?
         let noteGapForHeal: @Sendable (UInt64) async -> Void
         let noteHostResync: @Sendable () async -> Void
-        if relay != nil {
+        if endpoint != nil {
             let coalescer = RelayResizeCoalescer(
                 session: session,
                 surfaceID: surfaceID,
@@ -5047,7 +5083,7 @@ final class PeerRelaySession {
                                 now: DispatchTime.now().uptimeNanoseconds
                             ) {
                                 RemoteWorkLog.infoOffMain(
-                                    "Relay terminal write stalled — the relay helper spent \(stallMs)ms writing to the local pane (\(helperTotalOut) bytes relayed so far); the local renderer was not draining"
+                                    "Relay terminal write stalled — writing to the local pane took \(stallMs)ms (\(helperTotalOut) bytes relayed so far); the local renderer was not draining"
                                 )
                             }
                         case kTypeGoodbye:
@@ -5873,7 +5909,7 @@ final class PeerRelaySession {
                 }
                 pending = resumeTransitionGate.finishDrain(transition)
             }
-        case .relaySocket:
+        case .relaySocket, .manualSurface:
             guard let writer = relayFrameWriter else { return }
             var pending = resumeTransitionGate.abort(transition)
             while let payload = pending {
@@ -6108,4 +6144,275 @@ enum MeshHostProofDaemon {
             return result
         }.value
     }
+}
+
+
+// ── Manual-IO relay pane (F1e) ──────────────────────────────────────
+
+/// Where a relay pane's input frames come from: the helper's socket, or a
+/// manual-IO surface in this process.
+protocol RelayFrameSource: AnyObject, Sendable {
+    func frames() -> AsyncThrowingStream<(type: UInt8, payload: Data, readAtNs: UInt64), Error>
+    func stop()
+}
+
+extension RelayFrameReader: RelayFrameSource {}
+
+/// A relay pane whose Ghostty surface runs in manual IO mode, so host bytes
+/// reach Ghostty without the relay helper and its second PTY.
+///
+/// It stands in for the helper on both ends of the helper's socket: it takes
+/// PtyData frames and returns KeyInput, Resize and Stall frames. The session
+/// therefore runs the helper path unchanged around it — the frame writer and
+/// its byte budget, the color reset placement, the resize coalescer and the
+/// latency stats. Opt-in: `TERMMESH_PEER_RELAY_MANUAL_IO=1` in the app's
+/// environment; every other relay pane keeps the helper.
+final class RelayManualIO: @unchecked Sendable {
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.environment["TERMMESH_PEER_RELAY_MANUAL_IO"] == "1"
+    }
+
+    /// The helper reports a write to its PTY that took this long, at most
+    /// once per `stallReportMinIntervalNs` (its `STALL_REPORT_*` constants).
+    static let stallReportThresholdNs: UInt64 = 200_000_000
+    static let stallReportMinIntervalNs: UInt64 = 5_000_000_000
+
+    typealias Process = (ghostty_surface_t, Data) -> Void
+
+    /// Every `ghostty_surface_process_output` call runs here, one at a time,
+    /// which is the serialization the fork requires of manual-IO embedders.
+    private let feeder = DispatchQueue(label: "term-mesh.relay-manual-io.feed", qos: .userInitiated)
+    private let process: Process
+    // Feeder-only state.
+    private var surface: ghostty_surface_t?
+    private var pending: [Data] = []
+    private var retired = false
+    private var totalOut: UInt64 = 0
+    private var lastStallReportNs: UInt64?
+
+    /// Input-side state, touched only on `inputQueue`: the response filter,
+    /// its flush timer, and the frame stream the session reads.
+    private let inputQueue = DispatchQueue(label: "term-mesh.relay-manual-io.input", qos: .userInitiated)
+    private var filter = RelayInputFilter()
+    private var flushTimer: DispatchSourceTimer?
+    private var continuation: AsyncThrowingStream<(type: UInt8, payload: Data, readAtNs: UInt64), Error>.Continuation?
+    private var backlog: RelayInputBacklogTracker?
+    /// Frames produced before the session starts reading, such as the
+    /// first size: the helper's socket buffered those the same way.
+    private var early: [(type: UInt8, payload: Data, readAtNs: UInt64)] = []
+    private var inputClosed = false
+
+    /// Main-thread state: `TerminalSurface` creates and resizes on main.
+    private var lastGrid: (cols: UInt16, rows: UInt16)?
+
+    init(process: @escaping Process = RelayManualIO.processOutput) {
+        self.process = process
+    }
+
+    static func processOutput(_ surface: ghostty_surface_t, _ data: Data) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return }
+            ghostty_surface_process_output(surface, base, UInt(raw.count))
+        }
+    }
+
+    // MARK: Output
+
+    func attach(_ surface: ghostty_surface_t) {
+        feeder.async { [self] in
+            guard !retired else { return }
+            self.surface = surface
+            for chunk in pending { process(surface, chunk) }
+            pending.removeAll()
+        }
+    }
+
+    /// The frame writer's sink. A PtyData frame returns once Ghostty parsed
+    /// it, which gives the writer the backpressure a slow helper socket gave
+    /// it. GOODBYE is not written anywhere: the session disconnects right
+    /// after sending it, which ends this pane's input the way the helper's
+    /// exit did.
+    func writeFrame(type: UInt8, payload: Data) throws {
+        guard type == kTypePtyData else { return }
+        let outcome: (accepted: Bool, stall: (ms: UInt64, totalOut: UInt64)?) = feeder.sync {
+            guard !retired else { return (false, nil) }
+            let started = DispatchTime.now().uptimeNanoseconds
+            if let surface {
+                process(surface, payload)
+            } else {
+                pending.append(payload)
+            }
+            totalOut &+= UInt64(payload.count)
+            let ended = DispatchTime.now().uptimeNanoseconds
+            guard ended &- started >= Self.stallReportThresholdNs else { return (true, nil) }
+            if let last = lastStallReportNs, ended &- last < Self.stallReportMinIntervalNs {
+                return (true, nil)
+            }
+            lastStallReportNs = ended
+            return (true, ((ended &- started) / 1_000_000, totalOut))
+        }
+        guard outcome.accepted else {
+            throw RelayError.ioError("manual-IO surface closed")
+        }
+        if let stall = outcome.stall {
+            var payload = Data()
+            withUnsafeBytes(of: stall.ms.littleEndian) { payload.append(contentsOf: $0) }
+            withUnsafeBytes(of: stall.totalOut.littleEndian) { payload.append(contentsOf: $0) }
+            inputQueue.async { self.emit((kTypeStall, payload, 0)) }
+        }
+    }
+
+    /// Stops feeding and ends the input stream, then runs `free` on the main
+    /// thread once no feed is in flight. Main must never wait on the feeder:
+    /// a feed can be parked on the app mailbox that only main drains
+    /// (docs/ghostty-fork.md, section 5).
+    func retire(then free: @escaping @MainActor () -> Void) {
+        closeInput()
+        feeder.async { [self] in
+            retired = true
+            surface = nil
+            pending.removeAll()
+            DispatchQueue.main.async { MainActor.assumeIsolated { free() } }
+        }
+    }
+
+    // MARK: Input
+
+    /// Ghostty's termio thread calls this with the bytes it would have
+    /// written to a PTY: encoded keys, pastes, mouse reports, and its
+    /// answers to queries in the host's output.
+    static let writeCallback: ghostty_io_write_cb = { userdata, bytes, len in
+        guard let userdata, len > 0 else { return }
+        let io = Unmanaged<RelayManualIO>.fromOpaque(userdata).takeUnretainedValue()
+        io.receiveInput(Data(bytes: bytes, count: Int(len)))
+    }
+
+    func receiveInput(_ data: Data) {
+        let readAt = DispatchTime.now().uptimeNanoseconds
+        inputQueue.async { [self] in
+            guard !inputClosed else { return }
+            let filtered = filter.process(data)
+            if !filtered.isEmpty { emit((kTypeKeyInput, filtered, readAt)) }
+            armFlushTimer()
+        }
+    }
+
+    /// The helper waits this long for the rest of an incomplete sequence
+    /// before it sends the held bytes as typing; see `RelayInputFilter`.
+    private func armFlushTimer() {
+        flushTimer?.cancel()
+        flushTimer = nil
+        guard filter.hasPendingSequence else { return }
+        let timer = DispatchSource.makeTimerSource(queue: inputQueue)
+        timer.schedule(deadline: .now() + .milliseconds(RelayInputFilter.sequenceFlushTimeoutMs))
+        timer.setEventHandler { [weak self] in self?.flushPendingSequence() }
+        timer.resume()
+        flushTimer = timer
+    }
+
+    private func flushPendingSequence() {
+        flushTimer?.cancel()
+        flushTimer = nil
+        guard !inputClosed else { return }
+        let held = filter.flushPendingSequence()
+        guard !held.isEmpty else { return }
+        emit((kTypeKeyInput, Data(held), DispatchTime.now().uptimeNanoseconds))
+    }
+
+    /// Manual IO has no PTY and no SIGWINCH; the surface's grid is the size
+    /// the host must use. Main thread only.
+    func noteSurfaceSize(_ surface: ghostty_surface_t) {
+        let size = ghostty_surface_size(surface)
+        noteGrid(cols: size.columns, rows: size.rows)
+    }
+
+    func noteGrid(cols: UInt16, rows: UInt16) {
+        guard cols > 0, rows > 0 else { return }
+        if let lastGrid, lastGrid.cols == cols, lastGrid.rows == rows { return }
+        lastGrid = (cols, rows)
+        var payload = Data()
+        withUnsafeBytes(of: cols.littleEndian) { payload.append(contentsOf: $0) }
+        withUnsafeBytes(of: rows.littleEndian) { payload.append(contentsOf: $0) }
+        inputQueue.async { self.emit((kTypeResize, payload, 0)) }
+    }
+
+    /// The frames for the session's relay-to-host pump. One reader only.
+    func frames(inputBacklog: RelayInputBacklogTracker)
+        -> AsyncThrowingStream<(type: UInt8, payload: Data, readAtNs: UInt64), Error>
+    {
+        AsyncThrowingStream { continuation in
+            inputQueue.async { [self] in
+                guard !inputClosed, self.continuation == nil else {
+                    continuation.finish()
+                    return
+                }
+                backlog = inputBacklog
+                self.continuation = continuation
+                let buffered = early
+                early.removeAll()
+                for frame in buffered { yield(frame, to: continuation) }
+            }
+            continuation.onTermination = { @Sendable _ in self.closeInput() }
+        }
+    }
+
+    func closeInput() {
+        inputQueue.async { [self] in
+            guard !inputClosed else { return }
+            inputClosed = true
+            flushTimer?.cancel()
+            flushTimer = nil
+            early.removeAll()
+            continuation?.finish()
+            continuation = nil
+        }
+    }
+
+    private func emit(_ frame: (type: UInt8, payload: Data, readAtNs: UInt64)) {
+        guard !inputClosed else { return }
+        guard let continuation else {
+            early.append(frame)
+            return
+        }
+        yield(frame, to: continuation)
+    }
+
+    /// Same accounting as `RelayFrameReader`: count a key frame before the
+    /// yield, since a waiting consumer can dequeue inside it.
+    private func yield(
+        _ frame: (type: UInt8, payload: Data, readAtNs: UInt64),
+        to continuation: AsyncThrowingStream<(type: UInt8, payload: Data, readAtNs: UInt64), Error>.Continuation
+    ) {
+        let isKeyInput = frame.type == kTypeKeyInput
+        if isKeyInput { backlog?.noteEnqueued() }
+        switch continuation.yield(frame) {
+        case .enqueued:
+            break
+        default:
+            if isKeyInput { backlog?.noteDequeued() }
+        }
+    }
+
+    /// The frame source the session's pump reads; stopping it ends input.
+    func frameSource(inputBacklog: RelayInputBacklogTracker) -> RelayFrameSource {
+        ManualFrameSource(io: self, inputBacklog: inputBacklog)
+    }
+
+    private final class ManualFrameSource: RelayFrameSource, @unchecked Sendable {
+        let io: RelayManualIO
+        let inputBacklog: RelayInputBacklogTracker
+        init(io: RelayManualIO, inputBacklog: RelayInputBacklogTracker) {
+            self.io = io
+            self.inputBacklog = inputBacklog
+        }
+        func frames() -> AsyncThrowingStream<(type: UInt8, payload: Data, readAtNs: UInt64), Error> {
+            io.frames(inputBacklog: inputBacklog)
+        }
+        func stop() { io.closeInput() }
+    }
+
+    #if DEBUG
+    /// Test seam: true once `retire` has run on the feeder.
+    var isRetiredForTesting: Bool { feeder.sync { retired } }
+    #endif
 }

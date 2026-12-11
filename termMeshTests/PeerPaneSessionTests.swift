@@ -6119,19 +6119,19 @@ final class PeerPaneSessionTests: XCTestCase {
 
     func test_onlyRelayHelperPanesWaitForATransportReplacement() {
         XCTAssertTrue(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: true, usesRelayHelper: true, isTorndown: false
+            ownsSession: true, rendersTerminal: true, isTorndown: false
         ))
         XCTAssertFalse(
             PeerRelaySession.mayAwaitTransportReplacement(
-                ownsSession: true, usesRelayHelper: false, isTorndown: false
+                ownsSession: true, rendersTerminal: false, isTorndown: false
             ),
             "callback (agent) panes rebuild through their own reattach and must not park"
         )
         XCTAssertFalse(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: false, usesRelayHelper: true, isTorndown: false
+            ownsSession: false, rendersTerminal: true, isTorndown: false
         ))
         XCTAssertFalse(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: true, usesRelayHelper: true, isTorndown: true
+            ownsSession: true, rendersTerminal: true, isTorndown: true
         ))
     }
 

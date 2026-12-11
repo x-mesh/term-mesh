@@ -862,7 +862,7 @@ final class PeerPaneSession {
             startupState: relayStartupState,
             relayLiveness: relayLiveness,
             isTorndown: isTorndown,
-            requiresRelayStartup: relaySession.usesRelayHelper
+            requiresRelayStartup: relaySession.rendersTerminal
         )
     }
 
@@ -1097,7 +1097,8 @@ final class PeerPaneSession {
         lease: PeerPaneHostLease,
         surface: Termmesh_Peer_V1_SurfaceInfo,
         title: String,
-        spec: PeerPaneHostSpec
+        spec: PeerPaneHostSpec,
+        manualIO: Bool = false
     ) async throws -> PeerPaneSession {
         let transportGeneration = lease.transportGeneration
         let conn = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
@@ -1113,7 +1114,7 @@ final class PeerPaneSession {
                 conn,
                 surface: surface,
                 ptyDelivery: SessionHostPanes.isAgentSurfaceType(surface.surfaceType)
-                    ? .callback : .relaySocket
+                    ? .callback : (manualIO ? .manualSurface : .relaySocket)
             )
         } catch {
             await conn.cancel()
@@ -1408,6 +1409,12 @@ final class PeerPaneSession {
     /// been spawned as its shell).
     func start() async throws {
         try await relaySession.start()
+    }
+
+    /// Route this `.manualSurface` session through its pane's manual-IO
+    /// surface. Call before `start()`.
+    func connectManualIO(_ io: RelayManualIO) {
+        relaySession.manualIO = io
     }
 
     /// Explicit pane Retry uses the same pooled reset as automatic heartbeat

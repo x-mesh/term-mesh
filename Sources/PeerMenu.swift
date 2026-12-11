@@ -2195,7 +2195,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                         lease: lease,
                         surface: chosen,
                         title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
-                        spec: spec
+                        spec: spec,
+                        manualIO: RelayManualIO.isEnabled
+                            && !SessionHostPanes.isAgentSurfaceType(chosen.surfaceType)
                     )
                     registry.release(lease)
                     // Same routing as the picker flow: an agent surface gets
@@ -2443,6 +2445,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "host_instance_id": session.relaySession.hostInstanceID
                         .map { String(format: "%02x", $0) }.joined(),
                     "torn_down": session.isTorndown,
+                    // relaySocket (helper), manualSurface or callback.
+                    "pty_delivery": String(describing: session.relaySession.ptyDelivery),
                     "relay_startup_state": session.relayStartupState.rawValue,
                     "relay_liveness": session.relayLiveness.rawValue,
                     "pane_health": session.paneHealth.rawValue,
@@ -2650,7 +2654,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 lease: lease,
                 surface: match,
                 title: match.title.isEmpty ? match.workspaceName : match.title,
-                spec: spec
+                spec: spec,
+                // The replacement renders the way the dead pane did.
+                manualIO: oldSession.relaySession.ptyDelivery == .manualSurface
             )
         } catch {
             registry.release(lease)
