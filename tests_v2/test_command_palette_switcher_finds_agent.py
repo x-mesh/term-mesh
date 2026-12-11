@@ -89,10 +89,23 @@ def main() -> int:
 
             c.simulate_shortcut("enter")
             _wait(lambda: not _visible(c, window_id), message="Enter did not close the palette")
-            _wait(
-                lambda: str((c._call("surface.current", {}) or {}).get("surface_id") or "").lower() == panel_id.lower(),
-                message="Enter did not focus the agent's pane",
-            )
+            seen = []
+
+            def focused_agent_pane():
+                current = c._call("surface.current", {}) or {}
+                row = (str(current.get("workspace_id") or ""), str(current.get("surface_id") or ""))
+                if not seen or seen[-1] != row:
+                    seen.append(row)
+                return row[1].lower() == panel_id.lower()
+
+            try:
+                _wait(focused_agent_pane, message="focus")
+            except termmeshError:
+                status = c._call("team.status", {"team_name": TEAM_NAME}) or {}
+                raise termmeshError(
+                    f"Enter did not focus the agent's pane {panel_id}: focus went "
+                    f"{seen!r}; team agents {status.get('agents')!r}"
+                ) from None
         finally:
             try:
                 c._call("team.destroy", {"team_name": TEAM_NAME})
