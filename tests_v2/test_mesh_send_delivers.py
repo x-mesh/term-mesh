@@ -25,10 +25,16 @@ def main() -> int:
         start_raw_recorder(app, cleanup, pane_input)
         assert pane_input.read_bytes() == b"", "recorder received unexpected setup input"
 
-        # The recorder is a one-shot Codex stand-in. Rename only after EOF so
-        # the assertion reads a complete transcript from the receiving process.
         recorder = temp / "codex"
-        recorder.write_text("#!/bin/sh\n/bin/cat > transcript.tmp && /bin/mv transcript.tmp transcript\n")
+        recorder.write_text(
+            "#!/bin/sh\n"
+            "set -e\n"
+            "capture=$(/usr/bin/mktemp ./transcript.XXXXXX)\n"
+            "trap '/bin/rm -f \"$capture\"' EXIT\n"
+            '/bin/cat > "$capture"\n'
+            '/bin/cat "$capture" >> transcript\n'
+            '/usr/bin/touch transcript-ready\n'
+        )
         recorder.chmod(0o700)
         daemon_rpc("headless.create_team", {
             "team_name": team,
@@ -56,9 +62,10 @@ def main() -> int:
 
         transcript = temp / "transcript"
         deadline = time.monotonic() + 10
-        while not transcript.exists() and time.monotonic() < deadline:
+        ready = temp / "transcript-ready"
+        while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert transcript.exists(), "recipient process produced no transcript"
+        assert ready.exists(), "recipient process produced no transcript"
         first = transcript.read_bytes()
         assert first == (message + "\n\n").encode(), first
         time.sleep(2)

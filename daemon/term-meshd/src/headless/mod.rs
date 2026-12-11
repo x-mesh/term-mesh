@@ -5288,6 +5288,30 @@ mod tests {
         let _ = old.destroy_team("parked-team").await;
     }
 
+    #[tokio::test]
+    async fn a_destroyed_team_with_parked_agents_is_not_taken_over() {
+        let root = scoped_root();
+        let mut old = HeadlessManager::new();
+        let uuid = two_agent_team(&mut old, root.path()).await;
+        for name in ["a", "b"] {
+            old.park_agent("parked-team", name)
+                .await
+                .expect("park agent");
+        }
+
+        let mut destroyed = meta::read_team_meta(&meta::team_dir(&uuid)).expect("team metadata");
+        destroyed.destroyed_at = Some(1);
+        meta::write_team_meta(&destroyed).expect("mark team destroyed");
+
+        let mut next = HeadlessManager::new();
+        assert_eq!(
+            next.adopt_parked_team("parked-team", &uuid),
+            Err(format!("team {uuid} was destroyed"))
+        );
+        assert!(!next.teams.contains_key("parked-team"));
+        assert!(next.agents.is_empty());
+    }
+
     #[test]
     fn merge_instructions_custom_only_passes_through_verbatim() {
         // Headless watcher --spec case: no base preset, only the spec.
