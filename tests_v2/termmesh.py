@@ -134,6 +134,11 @@ class termmesh:
 
     DEFAULT_SOCKET_PATH = _default_socket_path()
 
+    # How long a surface read or input waits for a terminal that answers
+    # `unavailable` with `retryable: true` (Ghostty has not mounted it yet,
+    # or its relay helper is still starting).
+    MOUNTING_WAIT_S = 15.0
+
     def __init__(self, socket_path: str = None):
         self.socket_path = socket_path or self.DEFAULT_SOCKET_PATH
         self._socket: Optional[socket.socket] = None
@@ -392,6 +397,32 @@ class termmesh:
         if data is not None:
             raise termmeshError(f"{code}: {msg} ({data})", code=code, data=data)
         raise termmeshError(f"{code}: {msg}", code=code)
+
+    @staticmethod
+    def _is_mounting(exc: termmeshError) -> bool:
+        return (
+            exc.code == "unavailable"
+            and isinstance(exc.data, dict)
+            and exc.data.get("retryable") is True
+        )
+
+    def _call_surface(self, method: str, params: Dict[str, Any]) -> Any:
+        """`_call` for a command that reads or writes one terminal surface.
+
+        A new surface answers `unavailable` with `retryable: true` until
+        Ghostty mounts it, and a test that read or typed into it on the spot
+        failed on that not-ready state. Retry only that error, and only until
+        `MOUNTING_WAIT_S`; every other error and the last mounting error after
+        the deadline propagate unchanged.
+        """
+        deadline = time.time() + self.MOUNTING_WAIT_S
+        while True:
+            try:
+                return self._call(method, params)
+            except termmeshError as exc:
+                if not self._is_mounting(exc) or time.time() >= deadline:
+                    raise
+            time.sleep(0.1)
 
     # ---------------------------------------------------------------------
     # ID resolution helpers (index -> id)
@@ -1009,23 +1040,23 @@ class termmesh:
 
     def send(self, text: str) -> None:
         text2 = _unescape_backslash_controls(text)
-        self._call("surface.send_text", {"text": text2})
+        self._call_surface("surface.send_text", {"text": text2})
 
     def send_surface(self, surface: Union[str, int], text: str) -> None:
         sid = self._resolve_surface_id(surface)
         if not sid:
             raise termmeshError(f"Invalid surface: {surface!r}")
         text2 = _unescape_backslash_controls(text)
-        self._call("surface.send_text", {"surface_id": sid, "text": text2})
+        self._call_surface("surface.send_text", {"surface_id": sid, "text": text2})
 
     def send_key(self, key: str) -> None:
-        self._call("surface.send_key", {"key": key})
+        self._call_surface("surface.send_key", {"key": key})
 
     def send_key_surface(self, surface: Union[str, int], key: str) -> None:
         sid = self._resolve_surface_id(surface)
         if not sid:
             raise termmeshError(f"Invalid surface: {surface!r}")
-        self._call("surface.send_key", {"surface_id": sid, "key": key})
+        self._call_surface("surface.send_key", {"surface_id": sid, "key": key})
 
     def send_ctrl_c(self) -> None:
         self.send_key("ctrl-c")
@@ -1158,12 +1189,7 @@ class termmesh:
                     exc.code == "internal_error"
                     and "surface not found" in str(exc).lower()
                 )
-                mounting = (
-                    exc.code == "unavailable"
-                    and isinstance(exc.data, dict)
-                    and exc.data.get("retryable") is True
-                )
-                if not (not_found or mounting):
+                if not (not_found or self._is_mounting(exc)):
                     raise
             if time.time() >= deadline:
                 raise termmeshError(
@@ -1307,7 +1333,7 @@ class termmesh:
             sid = self._resolve_surface_id(panel)
             params["surface_id"] = sid
         try:
-            res = self._call("surface.read_text", params) or {}
+            res = self._call_surface("surface.read_text", params) or {}
             if "text" in res:
                 return str(res.get("text") or "")
             b64 = str(res.get("base64") or "")
