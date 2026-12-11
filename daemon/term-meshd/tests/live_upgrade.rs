@@ -7,6 +7,8 @@
 //! and showing the same screen: a byte lost, repeated or reordered by the
 //! replacement, or a screen rebuilt wrong, is a difference between them.
 
+mod daemon_guard;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,7 @@ struct Host {
     _home: tempfile::TempDir,
     root: PathBuf,
     child: Child,
+    _guard: daemon_guard::DaemonGuard,
 }
 
 impl Host {
@@ -83,6 +86,7 @@ impl Host {
         }
         let child = command.spawn().expect("term-meshd did not start");
         let host = Self {
+            _guard: daemon_guard::DaemonGuard::watch(&child),
             _home: home,
             root,
             child,

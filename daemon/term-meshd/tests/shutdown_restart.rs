@@ -6,6 +6,8 @@
 //! that are only worth what they do when a step stops returning, so these tests
 //! inject each hang shape and measure the gap the client would see.
 
+mod daemon_guard;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -110,6 +112,7 @@ impl Host {
         }
         let child = command.spawn().expect("term-meshd did not start");
         Daemon {
+            _guard: daemon_guard::DaemonGuard::watch(&child),
             child: Some(child),
             log: log_path,
         }
@@ -206,6 +209,7 @@ impl Host {
 struct Daemon {
     child: Option<Child>,
     log: PathBuf,
+    _guard: daemon_guard::DaemonGuard,
 }
 
 impl Daemon {
