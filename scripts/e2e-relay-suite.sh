@@ -66,6 +66,7 @@ linux_tests=(
   tests_v2/test_remote_leader_launch.py
   tests_v2/test_remote_project_name_with_space.py
   tests_v2/test_remote_leader_owner_wake.py
+  tests_v2/test_remote_pane_end_vs_detach_linux.py
 )
 gui_tests=(
   tests_v2/test_peer_mirror_reconnect_restores_viewer_grid.py
