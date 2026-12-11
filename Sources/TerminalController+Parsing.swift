@@ -152,9 +152,12 @@ extension TerminalController {
     }
 
     func resolveTabForReport(_ args: String) -> Tab? {
+        resolveTabForReport(tabOption: parseOptions(args).options["tab"])
+    }
+
+    private func resolveTabForReport(tabOption: String?) -> Tab? {
         guard let tabManager else { return nil }
-        let parsed = parseOptions(args)
-        if let tabArg = parsed.options["tab"], !tabArg.isEmpty {
+        if let tabArg = tabOption, !tabArg.isEmpty {
             if let tab = resolveTab(from: tabArg, tabManager: tabManager) {
                 return tab
             }
@@ -180,9 +183,10 @@ extension TerminalController {
         let icon = parsed.options["icon"]
         let color = parsed.options["color"]
 
+        let tabOption = parseOptions(args).options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             guard Self.shouldReplaceStatusEntry(
                 current: tab.statusEntries[key],
                 key: key,
@@ -207,9 +211,10 @@ extension TerminalController {
             return "ERROR: Missing status key — usage: clear_status <key> [--tab=X]"
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             tab.statusEntries.removeValue(forKey: key)
         }
         return "OK"
@@ -250,9 +255,10 @@ extension TerminalController {
         }
         let source = parsed.options["source"]
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             tab.logEntries.append(SidebarLogEntry(message: message, level: level, source: source, timestamp: Date()))
             let configuredLimit = UserDefaults.standard.object(forKey: "sidebarMaxLogEntries") as? Int ?? 50
             let limit = max(1, min(500, configuredLimit))
@@ -264,9 +270,10 @@ extension TerminalController {
     }
 
     func clearLog(_ args: String) -> String {
+        let tabOption = parseOptions(args).options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             tab.logEntries.removeAll()
         }
         return "OK"
@@ -324,9 +331,10 @@ extension TerminalController {
         let clamped = min(1.0, max(0.0, value))
         let label = parsed.options["label"]
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             guard Self.shouldReplaceProgress(current: tab.progress, value: clamped, label: label) else { return }
             tab.progress = SidebarProgressState(value: clamped, label: label)
         }
@@ -334,9 +342,10 @@ extension TerminalController {
     }
 
     func clearProgress(_ args: String) -> String {
+        let tabOption = parseOptions(args).options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             if tab.progress != nil {
                 tab.progress = nil
             }
@@ -367,9 +376,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let validSurfaceIds = Set(tab.panels.keys)
             tab.pruneSurfaceMetadata(validSurfaceIds: validSurfaceIds)
 
@@ -405,9 +415,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let validSurfaceIds = Set(tab.panels.keys)
             tab.pruneSurfaceMetadata(validSurfaceIds: validSurfaceIds)
 
@@ -453,9 +464,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let validSurfaceIds = Set(tab.panels.keys)
             tab.pruneSurfaceMetadata(validSurfaceIds: validSurfaceIds)
 
@@ -528,9 +540,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self, let tabManager = self.tabManager else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let validSurfaceIds = Set(tab.panels.keys)
             tab.pruneSurfaceMetadata(validSurfaceIds: validSurfaceIds)
 
@@ -690,9 +703,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let validSurfaceIds = Set(tab.panels.keys)
 
             let surfaceId: UUID
@@ -736,9 +750,10 @@ extension TerminalController {
             panelId = nil
         }
 
+        let tabOption = parsed.options["tab"]
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let tab = resolveTabForReport(args) else { return }
+            guard let tab = resolveTabForReport(tabOption: tabOption) else { return }
             let surfaceId: UUID
             if let panelId {
                 surfaceId = panelId
