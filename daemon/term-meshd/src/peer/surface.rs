@@ -31,7 +31,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Interest};
 use tokio::sync::{broadcast, watch, Notify};
 
 use super::pty;
-use super::query_filter::{KittyQuery, ModeEvent, QueryFilter};
+use super::query_filter::{LiveQuery, LiveQueryKind, ModeEvent, QueryFilter};
 
 /// Wrapper so a PTY master fd can be handed to `AsyncFd::new` without
 /// implying ownership — closing the fd is the surface's Drop's job.
@@ -778,19 +778,19 @@ impl ScreenModel {
         self.fed_through = end_seq;
     }
 
-    fn feed_and_answer_kitty_queries(
+    fn feed_and_answer_live_queries(
         &mut self,
         bytes: &[u8],
         seq: u64,
         responses: Vec<u8>,
-        queries: &[KittyQuery],
+        queries: &[LiveQuery],
     ) -> Vec<u8> {
         if queries.is_empty() {
             self.feed(bytes, seq + bytes.len() as u64);
             return responses;
         }
 
-        let mut ordered = Vec::with_capacity(responses.len() + queries.len() * 7);
+        let mut ordered = Vec::with_capacity(responses.len());
         let (mut output_offset, mut reply_offset) = (0, 0);
         for query in queries {
             self.feed(
@@ -799,12 +799,8 @@ impl ScreenModel {
             );
             ordered.extend_from_slice(&responses[reply_offset..query.reply_offset]);
             if let Screen::Ghostty(terminal) = &self.screen {
-                match terminal.kitty_keyboard_flags() {
-                    Ok(flags) => {
-                        use std::io::Write;
-                        let _ = write!(ordered, "\x1b[?{flags}u");
-                    }
-                    Err(error) => tracing::warn!("kitty keyboard flags unavailable: {error}"),
+                if let Err(error) = Self::answer_live_query(terminal, query.kind, &mut ordered) {
+                    tracing::warn!("live terminal query state unavailable: {error}");
                 }
             }
             output_offset = query.output_offset;
@@ -813,6 +809,31 @@ impl ScreenModel {
         ordered.extend_from_slice(&responses[reply_offset..]);
         self.feed(&bytes[output_offset..], seq + bytes.len() as u64);
         ordered
+    }
+
+    fn answer_live_query(
+        terminal: &ghostty_vt::Terminal,
+        kind: LiveQueryKind,
+        reply: &mut Vec<u8>,
+    ) -> Result<(), ghostty_vt::Error> {
+        use std::io::Write;
+        let (code, rgb) = match kind {
+            LiveQueryKind::KittyKeyboard => {
+                let flags = terminal.kitty_keyboard_flags()?;
+                let _ = write!(reply, "\x1b[?{flags}u");
+                return Ok(());
+            }
+            // Use the same default foreground as the daemon's OSC 10 reply.
+            LiveQueryKind::CursorColor => (12, terminal.cursor_color()?.unwrap_or([0xe5; 3])),
+            LiveQueryKind::PaletteColor(index) => (4, terminal.palette_color(index)?),
+        };
+        let [r, g, b] = rgb.map(|channel| u16::from(channel) * 257);
+        let _ = write!(reply, "\x1b]{code};");
+        if let LiveQueryKind::PaletteColor(index) = kind {
+            let _ = write!(reply, "{index};");
+        }
+        let _ = write!(reply, "rgb:{r:04x}/{g:04x}/{b:04x}\x07");
+        Ok(())
     }
 
     fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
@@ -1960,7 +1981,7 @@ impl PtySurface {
                 "replay",
                 "broadcast",
             ]);
-            let (mut idle_compression, answer_kitty) = pty
+            let (mut idle_compression, answer_live_queries) = pty
                 .screen
                 .lock()
                 .map(|screen| {
@@ -1970,7 +1991,7 @@ impl PtySurface {
                     )
                 })
                 .unwrap_or_default();
-            let mut kitty_queries = Vec::new();
+            let mut live_queries = Vec::new();
             loop {
                 let batch_due = broadcast_batch.deadline();
                 let compress_due = idle_compression.due();
@@ -2088,9 +2109,11 @@ impl PtySurface {
                     }
                     Ok(Ok(n)) => {
                         let filtering = std::time::Instant::now();
-                        kitty_queries.clear();
-                        let (bytes, responses, mode_events) = filter
-                            .process_live(&buf[..n], answer_kitty.then_some(&mut kitty_queries));
+                        live_queries.clear();
+                        let (bytes, responses, mode_events) = filter.process_live(
+                            &buf[..n],
+                            answer_live_queries.then_some(&mut live_queries),
+                        );
                         if !mode_events.is_empty() {
                             // Only take the lock when a mode actually
                             // transitioned — most PTY output carries no
@@ -2128,15 +2151,15 @@ impl PtySurface {
                         // advances by `bytes.len()`, not the raw read size,
                         // so feeding raw would desync `fed_through` from the
                         // seq space every other consumer lives in.
-                        let responses = if bytes.is_empty() && kitty_queries.is_empty() {
+                        let responses = if bytes.is_empty() && live_queries.is_empty() {
                             responses
                         } else {
                             match pty.screen.lock() {
-                                Ok(mut screen) => screen.feed_and_answer_kitty_queries(
+                                Ok(mut screen) => screen.feed_and_answer_live_queries(
                                     &bytes,
                                     seq,
                                     responses,
-                                    &kitty_queries,
+                                    &live_queries,
                                 ),
                                 Err(_) => responses,
                             }
@@ -8931,7 +8954,7 @@ mod tests {
             for part in [&input[..split], &input[split..]] {
                 let mut queries = Vec::new();
                 let (bytes, replies, _) = filter.process_live(part, Some(&mut queries));
-                all_replies.extend(model.feed_and_answer_kitty_queries(
+                all_replies.extend(model.feed_and_answer_live_queries(
                     &bytes,
                     live.len() as u64,
                     replies,
@@ -8947,6 +8970,57 @@ mod tests {
         let (out, reply, _) = QueryFilter::default().process_live(b"\x1b[?u", None);
         assert_eq!(out, b"\x1b[?u");
         assert!(reply.is_empty(), "vt100 has no kitty state to report");
+    }
+
+    #[test]
+    fn live_color_queries_report_host_defaults_then_ordered_changes() {
+        let cursor_one = b"\x1b]12;#123456\x07";
+        let palette_one = b"\x1b]4;16;#abcdef\x1b\\";
+        let cursor_two = b"\x1b]12;#010203\x1b\\";
+        let palette_two = b"\x1b]4;16;#fedcba\x07";
+        let queries = b"\x1b]12;?\x07\x1b]4;16;?\x1b\\";
+        let input = [
+            queries.as_slice(),
+            cursor_one,
+            palette_one,
+            queries,
+            cursor_two,
+            palette_two,
+            queries,
+        ]
+        .concat();
+        let expected = b"\x1b]12;rgb:e5e5/e5e5/e5e5\x07\x1b]4;16;rgb:0000/0000/0000\x07\x1b]12;rgb:1212/3434/5656\x07\x1b]4;16;rgb:abab/cdcd/efef\x07\x1b]12;rgb:0101/0202/0303\x07\x1b]4;16;rgb:fefe/dcdc/baba\x07";
+        for split in 0..=input.len() {
+            let mut filter = QueryFilter::default();
+            let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+            let mut replies_out = Vec::new();
+            let mut live = Vec::new();
+            for part in [&input[..split], &input[split..]] {
+                let mut queries = Vec::new();
+                let (bytes, replies, _) = filter.process_live(part, Some(&mut queries));
+                replies_out.extend(model.feed_and_answer_live_queries(
+                    &bytes,
+                    live.len() as u64,
+                    replies,
+                    &queries,
+                ));
+                live.extend(bytes);
+            }
+            assert_eq!(replies_out, expected, "split at {split}");
+            assert_eq!(
+                live,
+                [cursor_one.as_slice(), palette_one, cursor_two, palette_two].concat()
+            );
+        }
+
+        let invalid = b"\x1b]4;256;?\x07\x1b]4;1;?;2;?\x1b\\";
+        let mut events = Vec::new();
+        let (out, replies, _) = QueryFilter::default().process_live(invalid, Some(&mut events));
+        assert_eq!(out, invalid);
+        assert!(replies.is_empty() && events.is_empty());
+        let (out, replies, _) = QueryFilter::default().process_live(queries, None);
+        assert_eq!(out, queries, "vt100 keeps forwarding color queries");
+        assert!(replies.is_empty());
     }
 
     #[tokio::test]

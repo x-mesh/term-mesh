@@ -46,9 +46,17 @@ enum State {
 }
 
 /// A live query records its position among both filtered bytes and static replies.
-pub(super) struct KittyQuery {
+pub(super) struct LiveQuery {
     pub output_offset: usize,
     pub reply_offset: usize,
+    pub kind: LiveQueryKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LiveQueryKind {
+    KittyKeyboard,
+    CursorColor,
+    PaletteColor(u8),
 }
 
 /// Streaming filter for PTY output. State persists across `process()`
@@ -112,7 +120,7 @@ impl QueryFilter {
     pub(super) fn process_live(
         &mut self,
         input: &[u8],
-        mut kitty_queries: Option<&mut Vec<KittyQuery>>,
+        mut live_queries: Option<&mut Vec<LiveQuery>>,
     ) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
         let mut out = Vec::with_capacity(input.len());
         let mut responses = Vec::new();
@@ -134,7 +142,7 @@ impl QueryFilter {
                 &mut out,
                 &mut responses,
                 &mut mode_events,
-                &mut kitty_queries,
+                &mut live_queries,
             );
             rest = tail;
         }
@@ -149,7 +157,7 @@ impl QueryFilter {
         out: &mut Vec<u8>,
         responses: &mut Vec<u8>,
         mode_events: &mut Vec<ModeEvent>,
-        kitty_queries: &mut Option<&mut Vec<KittyQuery>>,
+        live_queries: &mut Option<&mut Vec<LiveQuery>>,
     ) {
         match self.state {
             State::Ground => {
@@ -179,13 +187,14 @@ impl QueryFilter {
             State::Csi => {
                 self.pending.push(b);
                 if (0x40..=0x7E).contains(&b) {
-                    if let Some(queries) = kitty_queries
+                    if let Some(queries) = live_queries
                         .as_deref_mut()
                         .filter(|_| self.pending == b"\x1b[?u")
                     {
-                        queries.push(KittyQuery {
+                        queries.push(LiveQuery {
                             output_offset: out.len(),
                             reply_offset: responses.len(),
+                            kind: LiveQueryKind::KittyKeyboard,
                         });
                     } else if let Some(reply) = csi_query_reply(&self.pending) {
                         responses.extend_from_slice(reply);
@@ -212,14 +221,7 @@ impl QueryFilter {
             }
             State::Osc => {
                 if b == 0x07 {
-                    if let Some(reply) = osc_query_reply(&self.pending) {
-                        responses.extend_from_slice(&reply);
-                    } else {
-                        out.extend_from_slice(&self.pending);
-                        out.push(0x07);
-                    }
-                    self.pending.clear();
-                    self.state = State::Ground;
+                    self.finish_osc(b"\x07", out, responses, live_queries);
                 } else if b == 0x1B {
                     self.state = State::OscEsc;
                 } else {
@@ -233,14 +235,7 @@ impl QueryFilter {
             }
             State::OscEsc => {
                 if b == b'\\' {
-                    if let Some(reply) = osc_query_reply(&self.pending) {
-                        responses.extend_from_slice(&reply);
-                    } else {
-                        out.extend_from_slice(&self.pending);
-                        out.extend_from_slice(b"\x1B\\");
-                    }
-                    self.pending.clear();
-                    self.state = State::Ground;
+                    self.finish_osc(b"\x1B\\", out, responses, live_queries);
                 } else {
                     // ESC inside OSC was not a String Terminator.
                     // Flush what we have and let the next iteration
@@ -253,6 +248,43 @@ impl QueryFilter {
                 }
             }
         }
+    }
+
+    fn finish_osc(
+        &mut self,
+        terminator: &[u8],
+        out: &mut Vec<u8>,
+        responses: &mut Vec<u8>,
+        live_queries: &mut Option<&mut Vec<LiveQuery>>,
+    ) {
+        let color_query = || {
+            if self.pending == b"\x1b]12;?" {
+                return Some(LiveQueryKind::CursorColor);
+            }
+            let digits = self.pending.strip_prefix(b"\x1b]4;")?.strip_suffix(b";?")?;
+            if !digits.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            std::str::from_utf8(digits)
+                .ok()?
+                .parse::<u8>()
+                .ok()
+                .map(LiveQueryKind::PaletteColor)
+        };
+        if let Some((queries, kind)) = live_queries.as_deref_mut().zip(color_query()) {
+            queries.push(LiveQuery {
+                output_offset: out.len(),
+                reply_offset: responses.len(),
+                kind,
+            });
+        } else if let Some(reply) = osc_query_reply(&self.pending) {
+            responses.extend_from_slice(&reply);
+        } else {
+            out.extend_from_slice(&self.pending);
+            out.extend_from_slice(terminator);
+        }
+        self.pending.clear();
+        self.state = State::Ground;
     }
 }
 

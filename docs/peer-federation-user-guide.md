@@ -121,6 +121,8 @@ A remote pane (relay pane) shows a host shell or a host agent in one of
 your own workspaces, next to local panes. The **Remote Work** list in the
 sidebar shows each remote pane of the workspace.
 
+For daemon-owned panes with Ghostty VT, color queries use the remote host's colors.
+
 ### Open a relay pane from an SSH session
 
 When you use `ssh` in a local pane to log in to a host that is in your host

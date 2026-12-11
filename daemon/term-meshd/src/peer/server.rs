@@ -2231,7 +2231,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    async fn live_kitty_query_is_answered_once_and_not_replayed_on_reattach() {
+    async fn live_queries_are_answered_once_and_not_replayed_on_reattach() {
         let tmp = TempDir::new().unwrap();
         let socket = tmp.path().join("peer.sock");
         let manager = Arc::new(PtyManager::new());
@@ -2245,8 +2245,13 @@ mod integration_tests {
                 stty raw -echo
                 printf '\033[>7u\033[?u'
                 reply=$(dd bs=1 count=5 2>/dev/null)
-                if [ "$reply" = "$(printf '\033[?7u')" ]; then printf KITTY-ONE; fi
-                dd bs=1 count=5 2>/dev/null && printf KITTY-EXTRA
+                [ "$reply" = "$(printf '\033[?7u')" ] || exit 1
+                printf '\033]12;#123456\007\033]12;?\007'
+                expected=$(printf '\033]12;rgb:1212/3434/5656\007')
+                reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+                [ "$reply" = "$expected" ] || exit 1
+                printf KITTY-ONE
+                dd bs=1 count=1 2>/dev/null && printf KITTY-EXTRA
             "#,
             ],
             80,
@@ -2273,6 +2278,10 @@ mod integration_tests {
                 assert!(
                     !seen.windows(4).any(|part| part == b"\x1b[?u"),
                     "live or replay exposed the original query"
+                );
+                assert!(
+                    !seen.windows(6).any(|part| part == b"\x1b]12;?"),
+                    "live or replay exposed the original cursor color query"
                 );
                 let extra = collect_pty_until_marker(
                     &mut reader,
