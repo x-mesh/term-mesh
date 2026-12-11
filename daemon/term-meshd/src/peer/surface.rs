@@ -8973,6 +8973,40 @@ mod tests {
     }
 
     #[test]
+    fn cursor_query_uses_explicit_cursor_then_foreground_then_daemon_default() {
+        let mut filter = QueryFilter::default();
+        let mut model = ScreenModel::with_engine(ScreenEngine::Ghostty, 80, 24).unwrap();
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\x1b]12;?\x07", b"\x1b]12;rgb:e5e5/e5e5/e5e5\x07"),
+            (
+                b"\x1b]10;#abcdef\x07\x1b]12;?\x07",
+                b"\x1b]12;rgb:abab/cdcd/efef\x07",
+            ),
+            (
+                b"\x1b]12;#123456\x07\x1b]10;#010203\x07\x1b]12;?\x07",
+                b"\x1b]12;rgb:1212/3434/5656\x07",
+            ),
+            (
+                b"\x1b]112\x07\x1b]12;?\x07",
+                b"\x1b]12;rgb:0101/0202/0303\x07",
+            ),
+            (
+                b"\x1b]110\x07\x1b]12;?\x07",
+                b"\x1b]12;rgb:e5e5/e5e5/e5e5\x07",
+            ),
+        ];
+        let mut seq = 0;
+        for (input, expected) in cases {
+            let mut queries = Vec::new();
+            let (bytes, replies, _) = filter.process_live(input, Some(&mut queries));
+            assert_eq!(queries.len(), 1);
+            let actual = model.feed_and_answer_live_queries(&bytes, seq, replies, &queries);
+            assert_eq!(actual.as_slice(), *expected, "input {input:?}");
+            seq += bytes.len() as u64;
+        }
+    }
+
+    #[test]
     fn live_color_queries_report_host_defaults_then_ordered_changes() {
         let cursor_one = b"\x1b]12;#123456\x07";
         let palette_one = b"\x1b]4;16;#abcdef\x1b\\";
