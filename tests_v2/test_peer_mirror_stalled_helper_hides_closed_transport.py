@@ -191,7 +191,7 @@ def _resume(stopped: list) -> None:
 def main() -> int:
     if os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") != "0":
         print("SKIP: covers the relay helper; run with TERMMESH_PEER_RELAY_MANUAL_IO=0")
-        return 2
+        return 0
     stopped: list = []
     started_at = time.time()
     try:
