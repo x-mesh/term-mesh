@@ -1067,7 +1067,8 @@ extension SessionHostPanes {
                     lease: lease,
                     surface: info,
                     title: info.title.isEmpty ? info.workspaceName : info.title,
-                    spec: spec
+                    spec: spec,
+                    manualIO: RelayManualIO.isEnabled
                 )
                 // Never steal focus: this runs on its own schedule, not
                 // because anyone asked for a pane right now.

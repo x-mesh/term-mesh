@@ -407,7 +407,7 @@ class TabManager {
     }
 
     @discardableResult
-    func addWorkspace(workingDirectory overrideWorkingDirectory: String? = nil, select: Bool = true, command: String? = nil, environment: [String: String] = [:], id: UUID? = nil) -> Workspace {
+    func addWorkspace(workingDirectory overrideWorkingDirectory: String? = nil, select: Bool = true, command: String? = nil, environment: [String: String] = [:], manualIO: RelayManualIO? = nil, id: UUID? = nil) -> Workspace {
         sentryBreadcrumb("workspace.create", data: ["tabCount": tabs.count + 1])
         let workingDirectory = normalizedWorkingDirectory(overrideWorkingDirectory) ?? preferredWorkingDirectoryForNewTab()
 
@@ -428,7 +428,8 @@ class TabManager {
             portOrdinal: ordinal,
             configTemplate: inheritedConfig,
             command: command,
-            environment: environment
+            environment: environment,
+            manualIO: manualIO
         )
 
         // term-mesh: Async worktree setup — creates worktree sandbox without blocking UI

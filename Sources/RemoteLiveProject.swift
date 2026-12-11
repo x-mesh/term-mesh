@@ -331,7 +331,8 @@ final class RemoteLiveProject {
             }
             let previous = workspace.panelID(forPeerSurfaceID: surfaceID)
             guard let session = try? await PeerPaneSession.attach(
-                lease: lease, surface: surface, title: title, spec: host.paneHostSpec
+                lease: lease, surface: surface, title: title, spec: host.paneHostSpec,
+                manualIO: RelayManualIO.isEnabled
             ) else { complete = false; continue }
             guard AppDelegate.shared?.tabManagerFor(tabId: workspace.id) === owner,
                   owner.tabs.contains(where: { $0 === workspace }) else {

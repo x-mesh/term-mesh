@@ -121,6 +121,12 @@ A remote pane (relay pane) shows a host shell or a host agent in one of
 your own workspaces, next to local panes. The **Remote Work** list in the
 sidebar shows each remote pane of the workspace.
 
+The app writes the host output of a relay pane directly into the pane. No
+relay helper process and no second PTY are in the path. Daemon-owned panes,
+adopted panes and the separate relay windows still use the relay helper. To
+use the relay helper for all relay panes, start the app with
+`TERMMESH_PEER_RELAY_MANUAL_IO=0`.
+
 For daemon-owned panes with Ghostty VT, only `OSC 12;?` and single-index
 `OSC 4;n;?` report the remote host's colors. Multi-index `OSC 4` and
 `OSC 10/11` keep their existing behavior.

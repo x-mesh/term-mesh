@@ -1459,7 +1459,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 lease: lease,
                 surface: chosen,
                 title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
-                spec: spec
+                spec: spec,
+                manualIO: RelayManualIO.isEnabled
             )
         } catch {
             registry.release(lease)
@@ -1812,7 +1813,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 lease: lease,
                 surface: Self.surfaceInfo(fromLeaf: firstLeaf),
                 title: firstLeaf.title,
-                spec: spec
+                spec: spec,
+                manualIO: RelayManualIO.isEnabled
             )
         } catch {
             registry.release(lease)
@@ -1820,10 +1822,12 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             return
         }
 
+        let firstIO = firstSession.makePaneIO()
         let workspace = tabManager.addWorkspace(
             select: select,
-            command: firstSession.relayLaunchCommand,
-            environment: firstSession.relayEnvironment
+            command: firstIO.command,
+            environment: firstIO.environment,
+            manualIO: firstIO.manualIO
         )
         let hostChip = PeerHostProfileStore.shared.displayLabel(for: spec.hostKey)
         // Distinct sidebar markers per mode — identical titles made the
@@ -1841,6 +1845,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             reportFailure("Mirror Failed", "New workspace has no terminal panel.")
             return
         }
+        if let manualIO = firstIO.manualIO { firstSession.connectManualIO(manualIO) }
         workspace.bindRemotePane(session: firstSession, to: firstPanel)
 
         if live {
@@ -1936,7 +1941,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 lease: lease,
                 surface: Self.surfaceInfo(fromLeaf: secondLeaf),
                 title: secondLeaf.title,
-                spec: spec
+                spec: spec,
+                manualIO: RelayManualIO.isEnabled
             )
         } catch {
             NSLog("[peer-mirror] leaf attach failed, skipping subtree: %@", String(describing: error))

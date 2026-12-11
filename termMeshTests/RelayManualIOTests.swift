@@ -30,6 +30,13 @@ final class RelayManualIOTests: XCTestCase {
         var all: [Data] { lock.lock(); defer { lock.unlock() }; return chunks }
     }
 
+    /// Manual IO is the default; only an explicit `0` restores the helper.
+    func test_manualIOIsOnUnlessTheEnvironmentTurnsItOff() {
+        XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: nil))
+        XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: "1"))
+        XCTAssertFalse(RelayManualIO.isEnabled(environmentValue: "0"))
+    }
+
     private func makeIO(_ recorder: Recorder) -> RelayManualIO {
         RelayManualIO(process: { _, data in recorder.record(data) })
     }
