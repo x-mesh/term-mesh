@@ -1,3 +1,4 @@
+mod daemon_guard;
 #[path = "../src/peer/framing.rs"]
 mod framing;
 
@@ -13,12 +14,24 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::{sleep, timeout};
 
-struct Fixture(Child);
+struct Fixture {
+    child: Child,
+    _guard: daemon_guard::DaemonGuard,
+}
+
+impl Fixture {
+    fn new(child: Child) -> Self {
+        Self {
+            _guard: daemon_guard::DaemonGuard::watch(&child),
+            child,
+        }
+    }
+}
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -144,7 +157,7 @@ async fn lookup(stream: &mut UnixStream, seq: u64, spoofed_fingerprint: &str) ->
 async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
     let control = root.join("control.sock");
     let peer = root.join("peer.sock");
-    let _daemon = Fixture(
+    let _daemon = Fixture::new(
         Command::new(env!("CARGO_BIN_EXE_term-meshd"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
