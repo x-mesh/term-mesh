@@ -240,11 +240,12 @@ keychain_probe() {
   ' "$KEYCHAIN_TIMEOUT_SECONDS" "$@"
 }
 
-check_login_keychain_lock() {
-  local login status login_path_pattern='^[[:space:]]*"([^"]+)"[[:space:]]*$'
-  login=$(keychain_probe /usr/bin/security login-keychain 2>/dev/null) || return 0
-  [[ "$login" =~ $login_path_pattern ]] || return 0
-  status=$(keychain_probe /usr/bin/swift - "${BASH_REMATCH[1]}" 2>/dev/null <<'SWIFT'
+login_keychain_status() {
+  local login login_path_pattern='^[[:space:]]*"([^"]+)"[[:space:]]*$'
+  [ "$(/bin/launchctl managername)" = Aqua ] || return 1
+  login=$(keychain_probe /usr/bin/security login-keychain) || return 1
+  [[ "$login" =~ $login_path_pattern ]] || return 1
+  keychain_probe /usr/bin/swift - "${BASH_REMATCH[1]}" <<'SWIFT'
 import Darwin
 import Security
 
@@ -255,13 +256,53 @@ guard CommandLine.arguments.count == 2,
       let keychain else { exit(1) }
 var status: SecKeychainStatus = 0
 guard SecKeychainGetStatus(keychain, &status) == errSecSuccess else { exit(1) }
-if status & SecKeychainStatus(kSecUnlockStateStatus) == 0 {
-    print("locked")
-}
+print(status & SecKeychainStatus(kSecUnlockStateStatus) == 0 ? "locked" : "unlocked")
 SWIFT
-  ) || return 0
+}
+
+gui_login_keychain_status() (
+  local uid domain label probe_dir deadline status
+  uid=$(/usr/bin/id -u) || return 1
+  [ "$(/usr/bin/stat -f %u /dev/console)" = "$uid" ] || return 1
+  domain="gui/$uid"
+  label="com.termmesh.e2e.keychain.$(/usr/bin/uuidgen)" || return 1
+  probe_dir=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/termmesh-keychain.XXXXXX") || return 1
+  trap 'keychain_probe /bin/launchctl bootout "$domain/$label" >/dev/null 2>&1 || true; rm -rf "$probe_dir"' EXIT
+
+  # asuser from SSH can fail to enter the Aqua audit session. A one-shot job
+  # in the GUI bootstrap domain runs both lookups in that session.
+  {
+    printf 'KEYCHAIN_TIMEOUT_SECONDS=%s\n' "$KEYCHAIN_TIMEOUT_SECONDS"
+    declare -f keychain_probe login_keychain_status
+    echo login_keychain_status
+  } > "$probe_dir/probe.sh" || return 1
+
+  local plist="$probe_dir/probe.plist"
+  /usr/bin/plutil -create xml1 "$plist" &&
+    /usr/bin/plutil -insert Label -string "$label" "$plist" &&
+    /usr/bin/plutil -insert RunAtLoad -bool YES "$plist" &&
+    /usr/bin/plutil -insert ProgramArguments -json '["/bin/bash"]' "$plist" &&
+    /usr/bin/plutil -insert ProgramArguments.1 -string "$probe_dir/probe.sh" "$plist" &&
+    /usr/bin/plutil -insert StandardOutPath -string "$probe_dir/status" "$plist" &&
+    /usr/bin/plutil -insert StandardErrorPath -string /dev/null "$plist" || return 1
+
+  keychain_probe /bin/launchctl bootstrap "$domain" "$plist" || return 1
+  deadline=$((SECONDS + KEYCHAIN_TIMEOUT_SECONDS))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if [ -f "$probe_dir/status" ] && IFS= read -r status < "$probe_dir/status"; then
+      printf '%s\n' "$status"
+      return 0
+    fi
+    /bin/sleep 0.2
+  done
+  return 1
+)
+
+check_login_keychain_lock() {
+  local status
+  status=$(gui_login_keychain_status 2>/dev/null) || return 0
   if [ "$status" = locked ]; then
-    echo "KEYCHAIN: $(date '+%Y-%m-%d %H:%M:%S %Z') $(hostname -s) run=$run_id: login keychain is locked. Continuing the E2E run."
+    echo "KEYCHAIN: $(date '+%Y-%m-%d %H:%M:%S %Z') $(hostname -s) run=$run_id: login keychain is locked in the GUI session. Continuing the E2E run."
   fi
 }
 
