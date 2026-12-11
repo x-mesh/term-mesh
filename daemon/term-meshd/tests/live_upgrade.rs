@@ -548,6 +548,7 @@ fn load_agent_script(agent: usize) -> String {
          done\n\
          IFS= read -r line || exit 1\n\
          printf 'got %s %d\\n' \"${{line%%:*}}\" ${{#line}}\n\
+         if [ $k -eq 0 ]; then : > first-answer-{agent}; fi\n\
          k=$((k+1))\n\
          done\n\
          printf 'agent-done {agent}\\n'\n\
@@ -603,23 +604,22 @@ fn a_replacement_under_load_loses_and_repeats_nothing_on_agent_surfaces() {
             viewer.type_in(id, &load_input(agent, round));
         }
     }
-    // The first answer of each agent; an input the daemon refused would
-    // come back as an error before it.
-    let mut first_answers = vec![false; AGENTS];
-    let mut seen: Vec<Vec<u8>> = vec![Vec::new(); AGENTS];
-    while first_answers.contains(&false) {
-        match viewer.next() {
-            Payload::PtyData(data) => {
-                if let Some(agent) = surfaces.iter().position(|id| *id == data.surface_id) {
-                    seen[agent].extend_from_slice(&data.payload);
-                    let needle = format!("got in-{agent}-00 ");
-                    first_answers[agent] = seen[agent]
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes());
-                }
-            }
-            Payload::Error(error) => panic!("an input was refused: {error:?}"),
-            _ => {}
+    // Wait for the first answer of each agent, which it marks with a file.
+    // The viewer's stream cannot tell: when its relay lags, the daemon skips
+    // chunks for it, and the answer can be in one of them. The viewer is
+    // still read meanwhile, so an input the daemon refused comes back as an
+    // error here.
+    let first_answers =
+        || (0..AGENTS).all(|agent| host.root.join(format!("first-answer-{agent}")).exists());
+    let deadline = Instant::now() + BUDGET;
+    while !first_answers() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for each agent's first answer\n{}",
+            host.journal()
+        );
+        if let Payload::Error(error) = viewer.next() {
+            panic!("an input was refused: {error:?}");
         }
     }
 
