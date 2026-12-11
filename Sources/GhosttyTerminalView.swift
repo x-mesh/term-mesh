@@ -401,6 +401,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
     private let workingDirectory: String?
     private let command: String?
     let additionalEnvironment: [String: String]
+    /// Set for a relay pane in manual IO mode (F1e): Ghostty gets host bytes
+    /// from this object instead of from the relay helper's PTY.
+    let manualIO: RelayManualIO?
     let hostedView: GhosttySurfaceScrollView
     private let surfaceView: GhosttyNSView
     private var lastPixelWidth: UInt32 = 0
@@ -512,8 +515,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
         configTemplate: ghostty_surface_config_s?,
         workingDirectory: String? = nil,
         command: String? = nil,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        manualIO: RelayManualIO? = nil
     ) {
+        self.manualIO = manualIO
         self.id = UUID()
         self.tabId = tabId
         self.surfaceContext = context
@@ -801,6 +806,24 @@ final class TerminalSurface: Identifiable, ObservableObject {
         surfaceCallbackContext = callbackContext
         surfaceConfig.scale_factor = scaleFactors.layer
         surfaceConfig.context = surfaceContext
+        if let manualIO {
+            // MANUAL, not MANUAL_MIRROR: Ghostty answers the host's queries
+            // here as it did through the helper's PTY, and RelayManualIO
+            // filters those answers with the helper's rules. The daemon
+            // answers only XTVERSION itself, so mirror mode would leave the
+            // other queries unanswered.
+            surfaceConfig.io_mode = GHOSTTY_SURFACE_IO_MANUAL
+            surfaceConfig.io_write_cb = RelayManualIO.writeCallback
+            surfaceConfig.io_write_userdata = Unmanaged.passUnretained(manualIO).toOpaque()
+        } else {
+            // ghostty_surface_inherited_config copies the source surface's IO
+            // mode and write callback. A split or tab made from a manual-IO
+            // relay pane would otherwise start no process and send its input
+            // to that pane's remote shell.
+            surfaceConfig.io_mode = GHOSTTY_SURFACE_IO_EXEC
+            surfaceConfig.io_write_cb = nil
+            surfaceConfig.io_write_userdata = nil
+        }
 #if DEBUG
         let templateFontText = String(format: "%.2f", surfaceConfig.font_size)
         dlog(
@@ -1179,6 +1202,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
             lastPixelHeight = hpx
             lastXScale = scaleFactors.x
             lastYScale = scaleFactors.y
+        }
+        if let manualIO {
+            manualIO.attach(createdSurface)
+            manualIO.noteSurfaceSize(createdSurface)
         }
 
         // Some GhosttyKit builds can drop inherited font_size during post-create
@@ -1572,6 +1599,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         ghostty_surface_set_size(surface, size.w, size.h)
         lastPixelWidth = size.w
         lastPixelHeight = size.h
+        manualIO?.noteSurfaceSize(surface)
         refreshRemoteSizeIndicator()
     }
 
@@ -2999,16 +3027,22 @@ final class TerminalSurface: Identifiable, ObservableObject {
         // use-after-free in async readers (e.g. AutoReplyPoller Phase 2).
         let surfaceId = id
         let coordinator = surfaceFreeCoordinator  // strong ref survives TerminalSurface deinit
+        let manualIO = self.manualIO
         Task { @MainActor in
             #if DEBUG
             dlog("surface.free.schedule surface=\(surfaceId.uuidString.prefix(8)) reason=\(reason)")
             #endif
-            coordinator.scheduleClose {
+            let schedule = { coordinator.scheduleClose {
                 #if DEBUG
                 dlog("surface.free.perform surface=\(surfaceId.uuidString.prefix(8)) reason=\(reason)")
                 #endif
                 freeGhosttySurface(surface, id: surfaceId)
                 callbackContext?.release()
+            } }
+            if let manualIO {
+                manualIO.retire { schedule() }
+            } else {
+                schedule()
             }
         }
     }
@@ -3031,6 +3065,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         let capturedSurface = surface
         let capturedContext = surfaceCallbackContext
         let capturedId = id
+        let capturedManualIO = manualIO
 
         if let s = capturedSurface {
             ghostty_surface_clear_pty_data_callback(s)
@@ -3041,7 +3076,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
             #if DEBUG
             dlog("surface.free.schedule.deinit surface=\(capturedId.uuidString.prefix(8))")
             #endif
-            coordinator.scheduleClose {
+            let schedule = { coordinator.scheduleClose {
                 #if DEBUG
                 dlog("surface.free.perform.deinit surface=\(capturedId.uuidString.prefix(8))")
                 #endif
@@ -3049,6 +3084,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
                     freeGhosttySurface(s, id: capturedId)
                 }
                 capturedContext?.release()
+            } }
+            if let capturedManualIO {
+                capturedManualIO.retire { schedule() }
+            } else {
+                schedule()
             }
         }
     }

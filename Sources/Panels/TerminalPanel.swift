@@ -141,7 +141,8 @@ final class TerminalPanel: Panel, ObservableObject {
         workingDirectory: String? = nil,
         portOrdinal: Int = 0,
         command: String? = nil,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        manualIO: RelayManualIO? = nil
     ) {
         let surface = TerminalSurface(
             tabId: workspaceId,
@@ -149,7 +150,8 @@ final class TerminalPanel: Panel, ObservableObject {
             configTemplate: configTemplate,
             workingDirectory: workingDirectory,
             command: command,
-            environment: environment
+            environment: environment,
+            manualIO: manualIO
         )
         surface.portOrdinal = portOrdinal
         self.init(workspaceId: workspaceId, surface: surface)

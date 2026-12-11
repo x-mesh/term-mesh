@@ -1876,7 +1876,8 @@ final class Workspace: Identifiable {
         skipEqualization: Bool = false,
         workingDirectory: String? = nil,
         command: String? = nil,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        manualIO: RelayManualIO? = nil
     ) -> TerminalPanel? {
         // Live mirror: the host owns the layout — forward the split and
         // create nothing locally (the host's layout push materializes
@@ -1908,7 +1909,8 @@ final class Workspace: Identifiable {
             workingDirectory: workingDirectory,
             portOrdinal: portOrdinal,
             command: command,
-            environment: environment
+            environment: environment,
+            manualIO: manualIO
         )
         panels[newPanel.id] = newPanel
         panelTitles[newPanel.id] = newPanel.displayTitle
@@ -3927,16 +3929,22 @@ final class Workspace: Identifiable {
             )
             return nil
         }
+        // A session attached for a manual-IO surface renders without the
+        // relay helper (F1e, opt-in).
+        let manualIO: RelayManualIO? = session.relaySession.ptyDelivery == .manualSurface
+            ? RelayManualIO() : nil
         guard let sourcePanelId = explicitSourcePanelId ?? focusedPanelId,
               let panel = newTerminalSplit(
                   from: sourcePanelId,
                   orientation: orientation,
                   insertFirst: insertFirst,
                   focus: focus,
-                  command: session.relayLaunchCommand,
-                  environment: session.relayEnvironment
+                  command: manualIO == nil ? session.relayLaunchCommand : nil,
+                  environment: manualIO == nil ? session.relayEnvironment : [:],
+                  manualIO: manualIO
               )
         else { return nil }
+        if let manualIO { session.connectManualIO(manualIO) }
         bindRemotePane(
             session: session,
             to: panel,

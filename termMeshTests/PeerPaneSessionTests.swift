@@ -5537,6 +5537,51 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertEqual(disposition(nil), .end, "a direct host has no tunnel to wait for")
     }
 
+    func test_reconnectReplacementKeepsTheDeadPanesDelivery() {
+        XCTAssertTrue(PeerPaneSession.replacementUsesManualIO(previous: .manualSurface))
+        XCTAssertFalse(PeerPaneSession.replacementUsesManualIO(previous: .relaySocket))
+        XCTAssertFalse(PeerPaneSession.replacementUsesManualIO(previous: .callback))
+    }
+
+    @MainActor
+    private func attachWithManualIO(surfaceType: String?) async throws -> PeerRelaySession.PtyDelivery {
+        let socketPath = "/tmp/peer-manual-io-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        _ = try host.start()
+        defer { host.stop() }
+        let registry = PeerPaneHostRegistry.shared
+        let spec = PeerPaneHostSpec.direct(sockPath: socketPath)
+        let lease = try await registry.acquire(spec)
+        defer { registry.release(lease) }
+
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        if let surfaceType { surface.surfaceType = surfaceType }
+        let pane = try await PeerPaneSession.attach(
+            lease: lease, surface: surface, title: "manual", spec: spec, manualIO: true
+        )
+        defer { pane.teardown() }
+        return pane.relaySession.ptyDelivery
+    }
+
+    @MainActor
+    func test_attachWithManualIOUsesTheManualSurfaceForATerminal() async throws {
+        let delivery = try await attachWithManualIO(surfaceType: nil)
+        guard case .manualSurface = delivery else {
+            return XCTFail("a terminal surface attached with manualIO got \(delivery)")
+        }
+    }
+
+    @MainActor
+    func test_attachWithManualIOKeepsTheCallbackForAnAgent() async throws {
+        let delivery = try await attachWithManualIO(surfaceType: SessionHostPanes.agentSurfaceType)
+        guard case .callback = delivery else {
+            return XCTFail("an agent surface must keep the callback delivery, got \(delivery)")
+        }
+    }
+
     /// The wiring, not just the predicates: a pane parked because its tunnel
     /// gave up survives a failed replacement and an automatic retire through
     /// the coordinator's own registry hooks, and only a user disconnect takes
@@ -6119,19 +6164,19 @@ final class PeerPaneSessionTests: XCTestCase {
 
     func test_onlyRelayHelperPanesWaitForATransportReplacement() {
         XCTAssertTrue(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: true, usesRelayHelper: true, isTorndown: false
+            ownsSession: true, rendersTerminal: true, isTorndown: false
         ))
         XCTAssertFalse(
             PeerRelaySession.mayAwaitTransportReplacement(
-                ownsSession: true, usesRelayHelper: false, isTorndown: false
+                ownsSession: true, rendersTerminal: false, isTorndown: false
             ),
             "callback (agent) panes rebuild through their own reattach and must not park"
         )
         XCTAssertFalse(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: false, usesRelayHelper: true, isTorndown: false
+            ownsSession: false, rendersTerminal: true, isTorndown: false
         ))
         XCTAssertFalse(PeerRelaySession.mayAwaitTransportReplacement(
-            ownsSession: true, usesRelayHelper: true, isTorndown: true
+            ownsSession: true, rendersTerminal: true, isTorndown: true
         ))
     }
 
