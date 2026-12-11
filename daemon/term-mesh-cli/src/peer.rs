@@ -2264,11 +2264,7 @@ pub fn send_key_cmd(
             })),
         },
     )?;
-    match read_envelope(&mut read_stream)?.payload {
-        Some(Payload::AttachResult(r)) if r.accepted => {}
-        Some(Payload::AttachResult(r)) => anyhow::bail!("attach rejected: {}", r.reason),
-        other => anyhow::bail!("expected AttachResult, got {other:?}"),
-    }
+    wait_for_attach_accepted(&mut read_stream)?;
 
     // Drain (discard) the host's replay/PtyData so its socket writes never
     // block and stall its read of our Input frames. Bounded so join() can't
@@ -2368,38 +2364,12 @@ pub fn snapshot_cmd(
             })),
         },
     )?;
-    match read_envelope(&mut read_stream)?.payload {
-        Some(Payload::AttachResult(r)) if r.accepted => {}
-        Some(Payload::AttachResult(r)) => anyhow::bail!("attach rejected: {}", r.reason),
-        other => anyhow::bail!("expected AttachResult, got {other:?}"),
-    }
+    wait_for_attach_accepted(&mut read_stream)?;
 
-    // Collect PtyData until the stream is quiet for one read-timeout window
+    // Collect output until the stream is quiet for one read-timeout window
     // (repaint delivered) or a hard cap elapses.
     let _ = read_stream.set_read_timeout(Some(Duration::from_millis(200)));
-    // Feed the replay through a real VT emulator and render the resulting grid,
-    // so the output is the ONE current screen — not the raw output history
-    // (which duplicates every redraw and concatenates cursor-positioned text).
-    let mut parser = vt100::Parser::new(rows as u16, cols as u16, 0);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if Instant::now() >= deadline {
-            break;
-        }
-        match read_envelope(&mut read_stream) {
-            Ok(env) => match env.payload {
-                Some(Payload::PtyData(p)) => parser.process(&p.payload),
-                Some(Payload::Goodbye(_)) => break,
-                _ => {}
-            },
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                break; // quiescent — repaint finished
-            }
-            Err(_) => break,
-        }
-    }
+    let screen = render_attached_screen(&mut read_stream, rows, cols);
 
     let _ = write_envelope(
         &mut write_stream,
@@ -2413,9 +2383,50 @@ pub fn snapshot_cmd(
     );
     let _ = write_stream.shutdown(std::net::Shutdown::Write);
 
-    // Render the current screen grid (trailing blank rows trimmed).
-    println!("{}", parser.screen().contents().trim_end());
+    println!("{screen}");
     Ok(())
+}
+
+/// Wait for the answer to an `AttachSurface`, past any host push before it.
+fn wait_for_attach_accepted(read_stream: &mut impl Read) -> anyhow::Result<()> {
+    match read_reply_envelope(read_stream)?.payload {
+        Some(Payload::AttachResult(r)) if r.accepted => Ok(()),
+        Some(Payload::AttachResult(r)) => anyhow::bail!("attach rejected: {}", r.reason),
+        other => anyhow::bail!("expected AttachResult, got {other:?}"),
+    }
+}
+
+/// The current screen of an attached surface as plain text, trailing blank
+/// rows trimmed. Reads until the stream goes quiet, ends, or 2 seconds pass.
+///
+/// Feeds the output through a VT emulator so the result is the ONE current
+/// screen, not the raw output history (which duplicates every redraw and
+/// concatenates cursor-positioned text). A host that sees
+/// `grid.snapshot.v1` in our hello sends the screen as a `GridSnapshot`, not
+/// as `PtyData`; this client advertises it, so both carry screen bytes.
+fn render_attached_screen(read_stream: &mut impl Read, rows: u32, cols: u32) -> String {
+    let mut parser = vt100::Parser::new(rows as u16, cols as u16, 0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if Instant::now() >= deadline {
+            break;
+        }
+        match read_envelope(read_stream) {
+            Ok(env) => match env.payload {
+                Some(Payload::PtyData(p)) => parser.process(&p.payload),
+                Some(Payload::GridSnapshot(g)) => parser.process(&g.ansi),
+                Some(Payload::Goodbye(_)) => break,
+                _ => {}
+            },
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                break; // quiescent — repaint finished
+            }
+            Err(_) => break,
+        }
+    }
+    parser.screen().contents().trim_end().to_string()
 }
 
 // ── benchmark (P8 measurement harness) ────────────────────────────
@@ -3032,8 +3043,8 @@ fn term_size() -> Option<(u32, u32)> {
 mod tests {
     use super::*;
     use peer_proto::v1::{
-        EnsureSurfaceError, EnsureSurfaceErrorCode, Pong, TerminateSurfaceError,
-        TerminateSurfaceErrorCode,
+        AttachResult, EnsureSurfaceError, EnsureSurfaceErrorCode, GridSnapshot, HostStats, Pong,
+        PtyData, TerminateSurfaceError, TerminateSurfaceErrorCode,
     };
     use std::os::unix::fs::PermissionsExt;
 
@@ -3139,6 +3150,68 @@ mod tests {
             Payload::Pong(p) => assert_eq!(p.nonce, 123),
             _ => panic!(),
         }
+    }
+
+    fn frames(payloads: Vec<Payload>) -> std::io::Cursor<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for (seq, payload) in payloads.into_iter().enumerate() {
+            write_envelope(
+                &mut bytes,
+                &Envelope {
+                    seq: seq as u64 + 1,
+                    correlation_id: 0,
+                    payload: Some(payload),
+                },
+            )
+            .unwrap();
+        }
+        std::io::Cursor::new(bytes)
+    }
+
+    /// The host pushes `HostStats` on its own schedule, so one can come
+    /// before the attach answer and between the screen frames. The screen
+    /// of a client that advertises `grid.snapshot.v1` is a `GridSnapshot`.
+    #[test]
+    fn snapshot_reads_the_screen_past_host_pushes() {
+        let stats = || Payload::HostStats(HostStats::default());
+        let mut stream = frames(vec![
+            stats(),
+            Payload::AttachResult(AttachResult {
+                accepted: true,
+                ..Default::default()
+            }),
+            stats(),
+            Payload::GridSnapshot(GridSnapshot {
+                cols: 80,
+                rows: 24,
+                ansi: b"\x1b[H\x1b[2JHELLO-WORLD\r\n$ ".to_vec(),
+                ..Default::default()
+            }),
+            Payload::PtyData(PtyData {
+                payload: b"echo more".to_vec(),
+                ..Default::default()
+            }),
+        ]);
+
+        wait_for_attach_accepted(&mut stream).expect("accepted past HostStats");
+        assert_eq!(
+            render_attached_screen(&mut stream, 24, 80),
+            "HELLO-WORLD\n$ echo more"
+        );
+    }
+
+    #[test]
+    fn a_rejected_attach_still_reports_its_reason() {
+        let mut stream = frames(vec![
+            Payload::HostStats(HostStats::default()),
+            Payload::AttachResult(AttachResult {
+                accepted: false,
+                reason: "no such surface".into(),
+                ..Default::default()
+            }),
+        ]);
+        let error = wait_for_attach_accepted(&mut stream).unwrap_err();
+        assert_eq!(error.to_string(), "attach rejected: no such surface");
     }
 
     #[test]
