@@ -240,14 +240,22 @@ private enum SocketPasswordResolver {
     private static let service = "com.termmesh.app.socket-control"
     private static let account = "local-socket-password"
 
-    static func resolve(explicit: String?) -> String? {
+    static func resolve(
+        explicit: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        keychainLookup: () -> String? = loadFromKeychain
+    ) -> String? {
         if let explicit = normalized(explicit), !explicit.isEmpty {
             return explicit
         }
-        if let env = normalized((ProcessInfo.processInfo.environment["TERMMESH_SOCKET_PASSWORD"] ?? ProcessInfo.processInfo.environment["CMUX_SOCKET_PASSWORD"])), !env.isEmpty {
+        if let env = normalized(environment["TERMMESH_SOCKET_PASSWORD"] ?? environment["CMUX_SOCKET_PASSWORD"]), !env.isEmpty {
             return env
         }
-        return loadFromKeychain()
+        // Match the dashboard Keychain guard in Sources/TermMeshDaemon.swift.
+        let isE2ELaunch = environment["TERMMESH_UI_TEST_MODE"] == "1"
+            || environment["TERMMESH_E2E_STATE_DIR"]?.isEmpty == false
+        guard !isE2ELaunch else { return nil }
+        return keychainLookup()
     }
 
     private static func normalized(_ value: String?) -> String? {
