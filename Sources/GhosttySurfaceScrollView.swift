@@ -460,8 +460,6 @@ final class GhosttySurfaceScrollView: NSView {
 #if DEBUG
     private var lastDropZoneOverlayLogSignature: String?
 	    private static var flashCounts: [UUID: Int] = [:]
-	    private static var drawCounts: [UUID: Int] = [:]
-	    private static var lastDrawTimes: [UUID: CFTimeInterval] = [:]
 	    private static var presentCounts: [UUID: Int] = [:]
     private static var dropOverlayShowCounts: [UUID: Int] = [:]
     private static var lastPresentTimes: [UUID: CFTimeInterval] = [:]
@@ -477,20 +475,6 @@ final class GhosttySurfaceScrollView: NSView {
 
     private static func recordFlash(for surfaceId: UUID) {
         flashCounts[surfaceId, default: 0] += 1
-    }
-
-    static func drawStats(for surfaceId: UUID) -> (count: Int, last: CFTimeInterval) {
-        (drawCounts[surfaceId, default: 0], lastDrawTimes[surfaceId, default: 0])
-    }
-
-    static func resetDrawStats() {
-        drawCounts.removeAll()
-        lastDrawTimes.removeAll()
-    }
-
-    static func recordSurfaceDraw(_ surfaceId: UUID) {
-        drawCounts[surfaceId, default: 0] += 1
-        lastDrawTimes[surfaceId] = CACurrentMediaTime()
     }
 
     private static func contentsKey(for layer: CALayer?) -> String {
@@ -2600,8 +2584,6 @@ final class GhosttySurfaceScrollView: NSView {
 
 #if DEBUG
     struct DebugRenderStats {
-        let drawCount: Int
-        let lastDrawTime: CFTimeInterval
         let metalDrawableCount: Int
         let metalLastDrawableTime: CFTimeInterval
         let presentCount: Int
@@ -2623,9 +2605,6 @@ final class GhosttySurfaceScrollView: NSView {
     func debugRenderStats() -> DebugRenderStats {
         let layerClass = surfaceView.layer.map { String(describing: type(of: $0)) } ?? "nil"
         let (metalCount, metalLast) = (surfaceView.layer as? GhosttyMetalLayer)?.debugStats() ?? (0, 0)
-        let (drawCount, lastDraw): (Int, CFTimeInterval) = surfaceView.terminalSurface.map { terminalSurface in
-            Self.drawStats(for: terminalSurface.id)
-        } ?? (0, 0)
         let (presentCount, lastPresent, contentsKey): (Int, CFTimeInterval, String) = surfaceView.terminalSurface.map { terminalSurface in
             let stats = Self.updatePresentStats(surfaceId: terminalSurface.id, layer: surfaceView.layer)
             return (stats.count, stats.last, stats.key)
@@ -2638,8 +2617,6 @@ final class GhosttySurfaceScrollView: NSView {
         let isFirstResponder = fr == surfaceView || (fr?.isDescendant(of: surfaceView) ?? false)
         let resize = surfaceView.debugResizeWriteStats()
         return DebugRenderStats(
-            drawCount: drawCount,
-            lastDrawTime: lastDraw,
             metalDrawableCount: metalCount,
             metalLastDrawableTime: metalLast,
             presentCount: presentCount,
