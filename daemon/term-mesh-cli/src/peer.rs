@@ -2264,7 +2264,7 @@ pub fn send_key_cmd(
             })),
         },
     )?;
-    wait_for_attach_accepted(&mut read_stream)?;
+    wait_for_attach_accepted(&mut read_stream, REPLY_TIMEOUT)?;
 
     // Drain (discard) the host's replay/PtyData so its socket writes never
     // block and stall its read of our Input frames. Bounded so join() can't
@@ -2364,7 +2364,7 @@ pub fn snapshot_cmd(
             })),
         },
     )?;
-    wait_for_attach_accepted(&mut read_stream)?;
+    wait_for_attach_accepted(&mut read_stream, REPLY_TIMEOUT)?;
 
     // Collect output until the stream is quiet for one read-timeout window
     // (repaint delivered) or a hard cap elapses.
@@ -2388,8 +2388,10 @@ pub fn snapshot_cmd(
 }
 
 /// Wait for the answer to an `AttachSurface`, past any host push before it.
-fn wait_for_attach_accepted(read_stream: &mut impl Read) -> anyhow::Result<()> {
-    match read_reply_envelope(read_stream)?.payload {
+fn wait_for_attach_accepted(read_stream: &mut impl Read, timeout: Duration) -> anyhow::Result<()> {
+    let reply = read_reply_envelope_within(read_stream, timeout)
+        .map_err(|error| anyhow::anyhow!("no answer to attach: {error}"))?;
+    match reply.payload {
         Some(Payload::AttachResult(r)) if r.accepted => Ok(()),
         Some(Payload::AttachResult(r)) => anyhow::bail!("attach rejected: {}", r.reason),
         other => anyhow::bail!("expected AttachResult, got {other:?}"),
@@ -2985,9 +2987,25 @@ fn install_sigwinch_pipe() -> io::Result<libc::c_int> {
 /// Only stats are skipped, matching the Swift client: an `Error` frame still
 /// reaches the caller.
 fn read_reply_envelope(read_stream: &mut impl std::io::Read) -> anyhow::Result<Envelope> {
+    read_reply_envelope_within(read_stream, REPLY_TIMEOUT)
+}
+
+/// How long a reply may take while the host keeps sending pushes. The pushes
+/// keep every single read short, so only a deadline over the whole wait ends
+/// it; the same 15 seconds as the ensure and terminate answers.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn read_reply_envelope_within(
+    read_stream: &mut impl std::io::Read,
+    timeout: Duration,
+) -> anyhow::Result<Envelope> {
+    let deadline = Instant::now() + timeout;
     loop {
         let env = read_envelope(read_stream)?;
         if matches!(env.payload, Some(Payload::HostStats(_))) {
+            if Instant::now() >= deadline {
+                anyhow::bail!("no reply from the host in {timeout:?}, only HostStats");
+            }
             continue;
         }
         return Ok(env);
@@ -3193,10 +3211,39 @@ mod tests {
             }),
         ]);
 
-        wait_for_attach_accepted(&mut stream).expect("accepted past HostStats");
+        wait_for_attach_accepted(&mut stream, REPLY_TIMEOUT).expect("accepted past HostStats");
         assert_eq!(
             render_attached_screen(&mut stream, 24, 80),
             "HELLO-WORLD\n$ echo more"
+        );
+    }
+
+    /// A reader that yields the same frame forever, like a host that only
+    /// ever pushes stats.
+    struct Repeating {
+        frame: Vec<u8>,
+        at: usize,
+    }
+
+    impl std::io::Read for Repeating {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.frame.len() - self.at);
+            buf[..n].copy_from_slice(&self.frame[self.at..self.at + n]);
+            self.at = (self.at + n) % self.frame.len();
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn an_attach_answered_only_by_host_stats_ends_at_the_deadline() {
+        let mut stream = Repeating {
+            frame: frames(vec![Payload::HostStats(HostStats::default())]).into_inner(),
+            at: 0,
+        };
+        let error = wait_for_attach_accepted(&mut stream, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "no answer to attach: no reply from the host in 50ms, only HostStats"
         );
     }
 
@@ -3210,7 +3257,7 @@ mod tests {
                 ..Default::default()
             }),
         ]);
-        let error = wait_for_attach_accepted(&mut stream).unwrap_err();
+        let error = wait_for_attach_accepted(&mut stream, REPLY_TIMEOUT).unwrap_err();
         assert_eq!(error.to_string(), "attach rejected: no such surface");
     }
 
