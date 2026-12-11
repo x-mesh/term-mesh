@@ -11,14 +11,18 @@ use std::process::{Child, Command, Stdio};
 /// `$1` is the test's pid, `$2` the daemon's. The loop runs while this shell
 /// is still the test's child, which a reused test pid cannot fake, and while
 /// the daemon is alive. A replacement `exec`s in the same pid, so the daemon
-/// pid stays valid across it. Before each signal the pid must still name a
-/// `term-meshd` image: by then the test is gone and nothing reaps the daemon,
-/// but its pid may already belong to another process.
+/// pid stays valid across it. Only a test that is gone gets a signal sent on
+/// its behalf, and before each signal the pid must still name a `term-meshd`
+/// image: nothing reaps the daemon then, but its pid may already belong to
+/// another process.
 const WATCH: &str = r#"
 t=$1 d=$2
 while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$t" ] && kill -0 "$d" 2>/dev/null; do
     sleep 1
 done
+# The daemon ended first while the test lives on. The test reaps it, and its
+# pid may already name another test's daemon, so nothing is left to do here.
+[ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$t" ] && exit 0
 is_daemon() {
     case "$(ps -o comm= -p "$d" 2>/dev/null)" in
         term-meshd | */term-meshd) return 0 ;;
