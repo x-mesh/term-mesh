@@ -98,14 +98,17 @@ def main() -> int:
                     seen.append(row)
                 return row[1].lower() == panel_id.lower()
 
-            try:
-                _wait(focused_agent_pane, message="focus")
-            except termmeshError:
-                status = c._call("team.status", {"team_name": TEAM_NAME}) or {}
-                raise termmeshError(
-                    f"Enter did not focus the agent's pane {panel_id}: focus went "
-                    f"{seen!r}; team agents {status.get('agents')!r}"
-                ) from None
+            # Not _wait: a failing surface.current must surface as itself, not
+            # as a focus miss.
+            deadline = time.time() + 10.0
+            while not focused_agent_pane():
+                if time.time() >= deadline:
+                    status = c._call("team.status", {"team_name": TEAM_NAME}) or {}
+                    raise termmeshError(
+                        f"Enter did not focus the agent's pane {panel_id}: focus went "
+                        f"{seen!r}; team agents {status.get('agents')!r}"
+                    )
+                time.sleep(0.1)
         finally:
             try:
                 c._call("team.destroy", {"team_name": TEAM_NAME})
