@@ -91,6 +91,14 @@ def main() -> int:
             lambda: str(_palette_results(client, window_a).get("mode") or "") == "switcher",
             message="cmd+p did not open switcher mode in window A",
         )
+        # `simulate_type` inserts into the window's first responder directly, so it
+        # skips the keystroke absorber that holds a person's early keys for the
+        # palette. Until the search field owns input, the overlay container holds
+        # the first responder and the token is lost there.
+        _wait_until(
+            lambda: bool(_palette_results(client, window_a).get("first_responder_in_palette")),
+            message="switcher in window A did not take input focus",
+        )
 
         client.simulate_type(token_b)
         _wait_until(
