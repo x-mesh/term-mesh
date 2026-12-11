@@ -6262,17 +6262,18 @@ final class RelayManualIO: @unchecked Sendable {
         }
     }
 
-    /// Stops feeding and ends the input stream, then runs `free` on the main
-    /// thread once no feed is in flight. Main must never wait on the feeder:
-    /// a feed can be parked on the app mailbox that only main drains
-    /// (docs/ghostty-fork.md, section 5).
+    /// Ends the input stream, then stops feeding once no feed is in flight,
+    /// then runs `free` on the main thread, in that order. Main must never
+    /// wait on the feeder: a feed can be parked on the app mailbox that only
+    /// main drains (docs/ghostty-fork.md, section 5).
     func retire(then free: @escaping @MainActor () -> Void) {
-        closeInput()
-        feeder.async { [self] in
-            retired = true
-            surface = nil
-            pending.removeAll()
-            DispatchQueue.main.async { MainActor.assumeIsolated { free() } }
+        closeInput { [self] in
+            feeder.async { [self] in
+                retired = true
+                surface = nil
+                pending.removeAll()
+                DispatchQueue.main.async { MainActor.assumeIsolated { free() } }
+            }
         }
     }
 
@@ -6356,8 +6357,10 @@ final class RelayManualIO: @unchecked Sendable {
         }
     }
 
-    func closeInput() {
+    /// `then` runs on the input queue once input is closed.
+    func closeInput(then: (() -> Void)? = nil) {
         inputQueue.async { [self] in
+            defer { then?() }
             guard !inputClosed else { return }
             inputClosed = true
             flushTimer?.cancel()
@@ -6414,5 +6417,8 @@ final class RelayManualIO: @unchecked Sendable {
     #if DEBUG
     /// Test seam: true once `retire` has run on the feeder.
     var isRetiredForTesting: Bool { feeder.sync { retired } }
+    var isInputClosedForTesting: Bool { inputQueue.sync { inputClosed } }
+    /// Test seam: runs `work` on the input queue, to hold it busy.
+    func runOnInputQueueForTesting(_ work: @escaping () -> Void) { inputQueue.async(execute: work) }
     #endif
 }

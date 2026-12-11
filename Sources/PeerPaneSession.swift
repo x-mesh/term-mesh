@@ -1379,6 +1379,13 @@ final class PeerPaneSession {
         return .rebuild
     }
 
+    /// A Reconnect's replacement pane renders the way the dead pane did.
+    nonisolated static func replacementUsesManualIO(
+        previous: PeerRelaySession.PtyDelivery
+    ) -> Bool {
+        previous == .manualSurface
+    }
+
     nonisolated static func mayRetarget(
         isTorndown: Bool,
         sameHost: Bool,

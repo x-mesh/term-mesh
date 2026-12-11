@@ -141,6 +141,38 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertEqual(recorder.all, [Data("slow".utf8)])
     }
 
+    func testRetireFreesOnlyAfterInputCloseEvenWhenInputCloseIsLate() async throws {
+        let recorder = Recorder()
+        let io = makeIO(recorder)
+        io.attach(fakeSurface)
+
+        // Hold the input queue so closing input finishes late, after the
+        // feeder is long idle.
+        let inputHeld = DispatchSemaphore(value: 0)
+        let releaseInput = DispatchSemaphore(value: 0)
+        io.runOnInputQueueForTesting {
+            inputHeld.signal()
+            releaseInput.wait()
+        }
+        XCTAssertEqual(inputHeld.wait(timeout: .now() + 2), .success)
+
+        var inputClosedAtFree: Bool?
+        let freedExpectation = expectation(description: "free runs")
+        io.retire {
+            inputClosedAtFree = io.isInputClosedForTesting
+            freedExpectation.fulfill()
+        }
+
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertNil(inputClosedAtFree, "free ran before input was closed")
+        XCTAssertFalse(io.isRetiredForTesting, "feeding stopped before input was closed")
+
+        releaseInput.signal()
+        await fulfillment(of: [freedExpectation], timeout: 2)
+        XCTAssertEqual(inputClosedAtFree, true)
+        XCTAssertTrue(io.isRetiredForTesting)
+    }
+
     func testRetireEndsTheInputStream() async throws {
         let io = makeIO(Recorder())
         let stream = io.frames(inputBacklog: RelayInputBacklogTracker())

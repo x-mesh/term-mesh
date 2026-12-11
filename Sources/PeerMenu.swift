@@ -2655,8 +2655,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 surface: match,
                 title: match.title.isEmpty ? match.workspaceName : match.title,
                 spec: spec,
-                // The replacement renders the way the dead pane did.
-                manualIO: oldSession.relaySession.ptyDelivery == .manualSurface
+                manualIO: PeerPaneSession.replacementUsesManualIO(
+                    previous: oldSession.relaySession.ptyDelivery
+                )
             )
         } catch {
             registry.release(lease)
