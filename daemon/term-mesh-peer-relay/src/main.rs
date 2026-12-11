@@ -1174,6 +1174,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn escape_ends_dcs_or_apc_before_a_new_response() {
+        // Ghostty treats ESC as a new escape sequence, not string data.
+        for prefix in [b"\x1bP1$qm".as_slice(), b"\x1b_Gi=1,a=q;AAAA"] {
+            let input = [prefix, b"\x1b[1;1R\x1b]11;rgb:1010/1414/1818\x07tail"].concat();
+            for split in 0..=input.len() {
+                let mut filter = super::TerminalResponseFilter::default();
+                let mut out = filter.process(&input[..split]);
+                out.extend(filter.process(&input[split..]));
+                assert_eq!(out, [prefix, b"tail"].concat(), "split at {split}");
+                assert!(!filter.has_pending_sequence());
+            }
+        }
+    }
+
+    #[test]
     fn output_timing_sums_each_side_and_keeps_the_longest_write() {
         let mut timing = super::OutputTiming::default();
         timing.record(Duration::from_micros(900), Duration::from_micros(150), 4096);

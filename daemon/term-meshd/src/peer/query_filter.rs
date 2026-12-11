@@ -335,6 +335,24 @@ mod tests {
     }
 
     #[test]
+    fn escape_ends_dcs_or_apc_before_a_new_query() {
+        // Ghostty's anywhere transition ends the string and enters Escape.
+        for prefix in [b"\x1bP1$qm".as_slice(), b"\x1b_Gi=1,a=q;AAAA"] {
+            let input = [prefix, b"\x1b[6n\x1b]11;?\x07tail"].concat();
+            for split in 0..=input.len() {
+                let mut filter = QueryFilter::default();
+                let (mut out, mut replies, events) = filter.process(&input[..split]);
+                let (tail, more_replies, more_events) = filter.process(&input[split..]);
+                out.extend(tail);
+                replies.extend(more_replies);
+                assert_eq!(out, [prefix, b"tail"].concat(), "split at {split}");
+                assert_eq!(replies, b"\x1b[1;1R\x1b]11;rgb:1010/1414/1818\x07");
+                assert!(events.is_empty() && more_events.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn passes_plain_text_unchanged() {
         let mut f = QueryFilter::default();
         let (out, resp, _events) = process(&mut f, b"hello world\n");
