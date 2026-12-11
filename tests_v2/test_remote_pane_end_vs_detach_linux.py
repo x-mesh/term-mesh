@@ -48,6 +48,9 @@ from peer_client import PeerClient
 from termmesh import termmesh, termmeshError
 
 PROFILE_ENV = "TERMMESH_E2E_REMOTE_LEADER_HOST_PROFILE_JSON"
+CLEANUP_TIMEOUT_S = 30.0
+# An Open pressed just before a failure can still add a host shell this long after.
+CLEANUP_QUIET_S = 5.0
 
 
 def _wait(predicate, timeout_s: float, interval_s: float = 0.25):
@@ -112,24 +115,35 @@ def _host_roster(target: str, remote_sock: str) -> set[str]:
         return {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)}
 
 
-def _end_new_surfaces(target: str, remote_sock: str, before: set[str]) -> set[str]:
+def _end_new_surfaces(target: str, remote_sock: str, before: set[str], quiet_s: float = 0.0) -> set[str]:
     """End every host surface that is not in `before`; return those still listed.
 
     Open makes a host shell before this test can learn its id or PID, so any
-    failure after the press can leave one behind. Nothing else creates host
-    surfaces while this test runs, so the roster difference is exactly what
-    this test made.
+    failure after the press can leave one behind, and an Open still in flight
+    when cleanup starts can add one after the first look. Nothing else creates
+    host surfaces while this test runs, so the roster difference is exactly
+    what this test made. Cleanup lists the roster again until the difference
+    has stayed empty for `quiet_s`, ending each new surface as it appears, and
+    gives up after CLEANUP_TIMEOUT_S.
     """
+    ended: set[str] = set()
+    deadline = time.time() + CLEANUP_TIMEOUT_S
+    empty_since = None
     with _host_peer(target, remote_sock) as client:
-        made = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)} - before
-        for hex_id in made:
-            client.terminate_surface(bytes.fromhex(hex_id))
-    print(f"cleanup: ended {len(made)} host surface(s) made by this test")
-    deadline = time.time() + 15
-    left = _host_roster(target, remote_sock) - before
-    while left and time.time() < deadline:
-        time.sleep(1.0)
-        left = _host_roster(target, remote_sock) - before
+        while True:
+            left = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)} - before
+            for hex_id in left - ended:
+                client.terminate_surface(bytes.fromhex(hex_id))
+                ended.add(hex_id)
+            now = time.time()
+            if left:
+                empty_since = None
+            elif empty_since is None:
+                empty_since = now
+            if (empty_since is not None and now - empty_since >= quiet_s) or now >= deadline:
+                break
+            time.sleep(0.5)
+    print(f"cleanup: ended {len(ended)} host surface(s) made by this test")
     return left
 
 
@@ -248,7 +262,7 @@ def main() -> int:
         # Later tests of the group share this host: end the shells made here,
         # without hiding the failure that brought us here.
         try:
-            left = _end_new_surfaces(target, remote_sock, before)
+            left = _end_new_surfaces(target, remote_sock, before, quiet_s=CLEANUP_QUIET_S)
             if left:
                 print(f"WARN: host surfaces made by this test are still listed: {sorted(left)}")
         except Exception as exc:
