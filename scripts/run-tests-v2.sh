@@ -266,6 +266,7 @@ PY
      chmod 700 '$REMOTE_FIXTURE_ROOT' '$REMOTE_FIXTURE_ROOT/state' '$REMOTE_FIXTURE_ROOT/runtime'; \
      env XDG_DATA_HOME='$REMOTE_FIXTURE_ROOT/state' XDG_RUNTIME_DIR='$REMOTE_FIXTURE_ROOT/runtime' \
        TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
+       TERMMESH_SYNC_KEYCHAIN_DIR='$REMOTE_FIXTURE_ROOT/state/keychain' \
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/opt/homebrew/opt/rust/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET='$remote_socket' \
        TERMMESH_DAEMON_UNIX_PATH='$REMOTE_FIXTURE_ROOT/term-meshd.sock' \
@@ -388,6 +389,7 @@ restart_remote_relay_fixture_for_repair() {
      rm -f \"\$root/term-meshd-peer.sock\" \"\$root/term-meshd.sock\"; \
      env XDG_DATA_HOME=\"\$root/state\" XDG_RUNTIME_DIR=\"\$root/runtime\" \
        TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
+       TERMMESH_SYNC_KEYCHAIN_DIR='$REMOTE_FIXTURE_ROOT/state/keychain' \
        PATH=/tmp/term-mesh-release-relay-target/release:\$HOME/.cargo/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH \
        TERMMESH_PEER_SOCKET=\"\$root/term-meshd-peer.sock\" \
        TERMMESH_DAEMON_UNIX_PATH=\"\$root/term-meshd.sock\" \
@@ -495,6 +497,7 @@ stage_remote_gui_fixture() {
      /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der '$REMOTE_FIXTURE_ROOT/gui.app' >/dev/null; \
      env PROJECT_DIR='$REMOTE_FIXTURE_ROOT/src' \
        TERMMESH_PEER_STATE_DIR='$REMOTE_FIXTURE_ROOT/state/peer-state' \
+       TERMMESH_SYNC_KEYCHAIN_DIR='$REMOTE_FIXTURE_ROOT/state/keychain' \
        DAEMON_BINARY_PATH=/tmp/term-mesh-release-relay-target/release/term-meshd \
        TERMMESH_DAEMON_UNIX_PATH='$REMOTE_FIXTURE_ROOT/term-meshd.sock' \
        TERMMESH_PEER_SERVER_PATH='$REMOTE_FIXTURE_ROOT/gui-peer.sock' \
@@ -605,6 +608,9 @@ export TERMMESH_E2E_REATTACH_STATE="$E2E_STATE_DIR/remote-project-reattach.json"
 # E2E daemon (and any daemon the app respawns, which inherits this env) shares
 # the production peer-workspaces.json and restores every workspace it holds.
 export TERMMESH_PEER_STATE_DIR="$E2E_STATE_DIR/peer-state"
+# Standalone unsigned daemons otherwise select the macOS protected Keychain.
+# Keep host identity and sync keys private to this run, including app respawns.
+export TERMMESH_SYNC_KEYCHAIN_DIR="$E2E_STATE_DIR/keychain"
 export TERMMESH_E2E_MOBILE_ADDR="$MOBILE_LISTENER_ADDR"
 # A test that relaunches the app respawns this exact binary with this exact env.
 export TERMMESH_APP_BIN="$APP/Contents/MacOS/term-mesh DEV"
