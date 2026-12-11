@@ -226,7 +226,7 @@ readonly KEYCHAIN_TIMEOUT_SECONDS=8
 readonly KEYCHAIN_PRECHECK_FAILED=76
 readonly KEYCHAIN_POSTCHECK_FAILED=77
 
-keychain_responds() {
+keychain_probe() {
   /usr/bin/perl -e '
     my $seconds = shift @ARGV;
     my $pid = fork();
@@ -237,7 +237,32 @@ keychain_responds() {
     $SIG{ALRM} = sub { kill "KILL", $pid; exit 124; };
     alarm $seconds;
     exit(waitpid($pid, 0) == $pid && $? == 0 ? 0 : 1);
-  ' "$KEYCHAIN_TIMEOUT_SECONDS" "$@" > /dev/null 2>&1
+  ' "$KEYCHAIN_TIMEOUT_SECONDS" "$@"
+}
+
+check_login_keychain_lock() {
+  local login status login_path_pattern='^[[:space:]]*"([^"]+)"[[:space:]]*$'
+  login=$(keychain_probe /usr/bin/security login-keychain 2>/dev/null) || return 0
+  [[ "$login" =~ $login_path_pattern ]] || return 0
+  status=$(keychain_probe /usr/bin/swift - "${BASH_REMATCH[1]}" 2>/dev/null <<'SWIFT'
+import Darwin
+import Security
+
+guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { exit(1) }
+var keychain: SecKeychain?
+guard CommandLine.arguments.count == 2,
+      SecKeychainOpen(CommandLine.arguments[1], &keychain) == errSecSuccess,
+      let keychain else { exit(1) }
+var status: SecKeychainStatus = 0
+guard SecKeychainGetStatus(keychain, &status) == errSecSuccess else { exit(1) }
+if status & SecKeychainStatus(kSecUnlockStateStatus) == 0 {
+    print("locked")
+}
+SWIFT
+  ) || return 0
+  if [ "$status" = locked ]; then
+    echo "KEYCHAIN: $(date '+%Y-%m-%d %H:%M:%S %Z') $(hostname -s) run=$run_id: login keychain is locked. Continuing the E2E run."
+  fi
 }
 
 report_keychain_failure() {
@@ -275,12 +300,14 @@ OWNER
 
 mkdir -p "$run_dir"
 printf 'run_id=%s\nsha=%s\norigin=%s\nargs=%s\nenv=%s\n' "$run_id" "$sha" "$origin" "$runner_args" "$env_args" > "$run_dir/meta"
-if ! keychain_responds /usr/bin/security list-keychains; then
+if ! keychain_probe /usr/bin/security list-keychains > /dev/null 2>&1; then
   report_keychain_failure "Keychain check failed before the run (timeout: ${KEYCHAIN_TIMEOUT_SECONDS}s). Build and tests skipped." \
     | tee -a "$run_dir/log" >&2
   echo "status=$KEYCHAIN_PRECHECK_FAILED" >> "$run_dir/meta"
   exit "$KEYCHAIN_PRECHECK_FAILED"
 fi
+
+check_login_keychain_lock | tee "$run_dir/keychain-preflight.log" >&2
 
 git_dir="$root/term-mesh.git"
 if [ ! -d "$slot_dir" ]; then
@@ -350,7 +377,7 @@ sleep 1
 kill "$tail_pid" 2>/dev/null
 wait "$tail_pid" 2>/dev/null
 set -e
-if ! keychain_responds /usr/bin/security list-keychains; then
+if ! keychain_probe /usr/bin/security list-keychains > /dev/null 2>&1; then
   report_keychain_failure "*** Keychain stopped responding during this run. Runner exit status: $runner_status. ***" \
     | tee -a "$run_dir/log" >&2
   status=$KEYCHAIN_POSTCHECK_FAILED
