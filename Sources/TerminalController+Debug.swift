@@ -2739,7 +2739,9 @@ extension TerminalController {
     /// Test-only: the banner a new terminal shows when it runs in the app
     /// because the background service could not take it. `action: "state"`
     /// (default) reports it; `"dismiss"` clicks its Dismiss button.
-    /// `daemon_owned` says whether the pane shows a background-service shell.
+    /// `daemon_owned` says whether the pane shows a background-service shell;
+    /// `pty_delivery` how its session reaches Ghostty (relaySocket for the
+    /// helper, manualSurface), or null before a session is bound.
     func v2DebugDaemonFallbackBanner(params: [String: Any]) -> V2CallResult {
         guard let surfaceId = v2UUID(params, "surface_id") else {
             return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
@@ -2761,6 +2763,9 @@ extension TerminalController {
                 "reason_code": state?.code as Any? ?? NSNull(),
                 "text": state?.text as Any? ?? NSNull(),
                 "daemon_owned": panel.daemonOwnedSurfaceSpec != nil,
+                "pty_delivery": panel.peerPaneSession.map {
+                    String(describing: $0.relaySession.ptyDelivery)
+                } as Any? ?? NSNull(),
                 "pressed": pressed,
             ]
         }

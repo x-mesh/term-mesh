@@ -4,7 +4,8 @@
 With `terminal.daemonOwnedPanes.enabled` and the daemon listening, Cmd+T
 gives a pane whose Ghostty surface runs in manual IO mode: no relay helper,
 no PTY. The control checks that pane: it is daemon-owned, its session uses
-`manualSurface`, and its shell answers what is typed into it.
+`manualSurface` (`debug.daemon_fallback_banner` reports `pty_delivery`), and
+its shell answers what is typed into it.
 
 Then the test stops the E2E daemon with SIGSTOP. Its peer socket still
 accepts connections, so the app still picks manual IO for the next pane, but
@@ -147,9 +148,9 @@ def main() -> int:
                 sid = new_tab(c, ws)
                 opened.append(sid)
                 wait_for(lambda: banner(c, sid).get("daemon_owned"), 15, "a daemon-owned pane")
-                deliveries = [row.get("pty_delivery") for row in (c.peer_pane_status().get("pane_sessions") or [])]
-                if "manualSurface" not in deliveries:
-                    fail(f"no daemon-owned pane uses manual IO: {deliveries!r}")
+                delivery = wait_for(lambda: banner(c, sid).get("pty_delivery"), 15, "the pane's session")
+                if delivery != "manualSurface":
+                    fail(f"the daemon-owned pane uses {delivery!r}, expected manualSurface")
                 daemon_id = ask_id(c, sid, DAEMON_ID, 15)
                 print(f"control: manual IO daemon-owned pane, daemon surface id {daemon_id}")
 
