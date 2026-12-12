@@ -133,8 +133,10 @@ If the daemon does not start the shell of a new pane within 3 seconds, the
 app runs the shell itself. The pane keeps its id when the daemon was not
 running or was in an update. If the daemon was running but refused the
 shell, did not answer, or could not be reached, a new pane replaces the
-waiting pane in the same tab. The keys that you typed move to the new pane,
-but the pane id changes.
+waiting pane in the same tab, and the pane id changes. The app sends the
+keys that you typed in the waiting pane to the new pane, in the order that
+you typed them. A key that you type at the moment of the change can be lost,
+or it can arrive after a key that you type in the new pane.
 
 For daemon-owned panes with Ghostty VT, only `OSC 12;?` and single-index
 `OSC 4;n;?` report the remote host's colors. Multi-index `OSC 4` and

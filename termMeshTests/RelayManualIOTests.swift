@@ -224,20 +224,39 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(waited, UInt64(RelayInputFilter.sequenceFlushTimeoutMs - 5) * 1_000_000)
     }
 
-    func testTypedInputIsTakenInOrderWithAHeldSequenceAndEndsInput() async throws {
+    func testHandedOverKeysComeBackInOrderAndLaterKeysGoToTheSink() async throws {
         let io = makeIO(Recorder())
+        let sink = TypedSink()
         io.noteGrid(cols: 80, rows: 24)
         io.receiveInput(Data("ls".utf8))
         io.receiveInput(Data("\u{1B}[2;1R".utf8))
         io.receiveInput(Data("\r".utf8))
-        io.receiveInput(Data([0x1B]))
-        // Sizes and terminal responses are not typing; the lone escape the
-        // filter still holds is.
-        XCTAssertEqual(io.takeTypedInput(), Data("ls\r\u{1B}".utf8))
-        io.receiveInput(Data("late".utf8))
-        XCTAssertEqual(io.takeTypedInput(), Data(), "input is closed once taken")
+        // Sizes and terminal responses are not typing.
+        XCTAssertEqual(io.handOverTypedInput(to: { sink.append($0) }), Data("ls\r".utf8))
+        // A key still on the termio thread at the hand-over, and one that
+        // arrives after closing the waiting pane ended its input.
+        io.receiveInput(Data("x".utf8))
+        io.closeInput()
+        io.receiveInput(Data("y".utf8))
+        let deadline = Date().addingTimeInterval(2)
+        while sink.all != Data("xy".utf8), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(sink.all, Data("xy".utf8))
         let frames = try await collect(io, count: 1, timeout: 0.2)
-        XCTAssertEqual(frames.count, 0, "a session cannot read what was handed to another pane")
+        XCTAssertEqual(frames.count, 0, "a session cannot read keys handed to another pane")
+    }
+
+    func testASequenceHeldAtTheHandOverReachesTheSinkWhenItTimesOut() async throws {
+        let io = makeIO(Recorder())
+        let sink = TypedSink()
+        io.receiveInput(Data([0x1B]))
+        XCTAssertEqual(io.handOverTypedInput(to: { sink.append($0) }), Data())
+        let deadline = Date().addingTimeInterval(2)
+        while sink.all.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(sink.all, Data([0x1B]))
     }
 
     // MARK: Size
@@ -281,4 +300,11 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ms, 200)
         XCTAssertEqual(total, 10)
     }
+}
+
+private final class TypedSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    var all: Data { lock.withLock { data } }
+    func append(_ chunk: Data) { lock.withLock { data.append(chunk) } }
 }

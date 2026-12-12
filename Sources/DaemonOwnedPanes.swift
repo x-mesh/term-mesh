@@ -655,12 +655,19 @@ enum DaemonOwnedPanes {
                 waiting?.daemonOwnedSurfaceSpec = nil
                 switch wait {
                 case .manual(let io):
-                    let typed = io.takeTypedInput()
+                    // Before the waiting pane closes: closing it ends its
+                    // input. Keys that reach `io` later go to the new pane
+                    // on main, after this turn has set `target`.
+                    let target = TypedInputTarget()
+                    let typed = io.handOverTypedInput { data in
+                        DispatchQueue.main.async { target.surface?.sendTypedInput(data) }
+                    }
                     guard let waiting, let workspace,
                           let replacement = workspace.replaceWaitingPaneWithAppShell(
                               panelId: waiting.id, directory: spec.cwd, typed: typed
                           )
                     else { return }
+                    target.surface = replacement.surface
                     showFallback(reason, on: replacement)
                 case .script(let hold):
                     hold.runAppShell(in: spec.cwd, shell: spec.executable)
@@ -668,6 +675,12 @@ enum DaemonOwnedPanes {
                 }
             }
         }
+    }
+
+    /// The pane that takes the keys typed into a waiting pane. Read and
+    /// written on main only.
+    private final class TypedInputTarget: @unchecked Sendable {
+        weak var surface: TerminalSurface?
     }
 
     /// Show `spec`, a shell the daemon already runs, in `waiting`, a pane

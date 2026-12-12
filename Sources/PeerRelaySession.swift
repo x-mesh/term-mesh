@@ -6208,6 +6208,9 @@ final class RelayManualIO: @unchecked Sendable {
     /// first size: the helper's socket buffered those the same way.
     private var early: [(type: UInt8, payload: Data, readAtNs: UInt64)] = []
     private var inputClosed = false
+    /// Where typed keys go once the pane handed them to another pane; see
+    /// `handOverTypedInput`.
+    private var typedInputSink: (@Sendable (Data) -> Void)?
 
     /// Main-thread state: `TerminalSurface` creates and resizes on main.
     private var lastGrid: (cols: UInt16, rows: UInt16)?
@@ -6350,7 +6353,7 @@ final class RelayManualIO: @unchecked Sendable {
     {
         AsyncThrowingStream { continuation in
             inputQueue.async { [self] in
-                guard !inputClosed, self.continuation == nil else {
+                guard !inputClosed, typedInputSink == nil, self.continuation == nil else {
                     continuation.finish()
                     return
                 }
@@ -6364,23 +6367,25 @@ final class RelayManualIO: @unchecked Sendable {
         }
     }
 
-    /// The keys typed before any session read them, in order, including
-    /// an incomplete sequence the filter still holds; input is closed after.
-    /// A pane that will not get its shell hands these to the pane that
-    /// replaces it. Not for the main thread's hot path: it waits on the
-    /// input queue, which never waits on main.
-    func takeTypedInput() -> Data {
+    /// Returns the keys typed before any session read them, in order, and
+    /// sends every key typed after that to `sink` instead of a session.
+    /// A pane that will not get its shell hands its keys to the pane that
+    /// replaces it this way. A key can still be on Ghostty's termio thread
+    /// when this runs, and reach this object later, even after
+    /// `closeInput`: `sink` gets it until the surface is freed, which ends
+    /// the callbacks. An incomplete sequence the filter holds goes to `sink`
+    /// when its flush timer fires, after the keys returned here. No session
+    /// can read input afterwards. Waits on the input queue, which never
+    /// waits on main.
+    func handOverTypedInput(to sink: @escaping @Sendable (Data) -> Void) -> Data {
         inputQueue.sync {
-            guard !inputClosed else { return Data() }
+            guard !inputClosed, typedInputSink == nil else { return Data() }
             var typed = Data()
             for frame in early where frame.type == kTypeKeyInput { typed.append(frame.payload) }
-            typed.append(contentsOf: filter.flushPendingSequence())
-            inputClosed = true
-            flushTimer?.cancel()
-            flushTimer = nil
             early.removeAll()
             continuation?.finish()
             continuation = nil
+            typedInputSink = sink
             return typed
         }
     }
@@ -6389,7 +6394,9 @@ final class RelayManualIO: @unchecked Sendable {
     func closeInput(then: (() -> Void)? = nil) {
         inputQueue.async { [self] in
             defer { then?() }
-            guard !inputClosed else { return }
+            // Handed-over keys keep going to the other pane until the
+            // surface is freed; see `handOverTypedInput`.
+            guard !inputClosed, typedInputSink == nil else { return }
             inputClosed = true
             flushTimer?.cancel()
             flushTimer = nil
@@ -6401,6 +6408,10 @@ final class RelayManualIO: @unchecked Sendable {
 
     private func emit(_ frame: (type: UInt8, payload: Data, readAtNs: UInt64)) {
         guard !inputClosed else { return }
+        if let typedInputSink {
+            if frame.type == kTypeKeyInput { typedInputSink(frame.payload) }
+            return
+        }
         guard let continuation else {
             early.append(frame)
             return
