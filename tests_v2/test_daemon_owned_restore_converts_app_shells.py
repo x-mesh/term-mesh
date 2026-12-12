@@ -12,7 +12,9 @@ setting on and relaunches. Each restored terminal must then be daemon-owned
 with no fallback banner, and its shell must see the daemon's 32-hex surface
 id. The browser must not have become a shell: the restored workspace holds
 exactly the three terminals. A second relaunch must reattach the same three
-shells, not start new ones.
+shells, not start new ones, each in a pane that uses manual IO (or the relay
+helper when TERMMESH_PEER_RELAY_MANUAL_IO=0): a reattach never becomes an app
+shell, so it waits with manual IO even before the daemon is up.
 """
 
 import base64
@@ -31,6 +33,7 @@ DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
 TERMINAL_COUNT = 3
+EXPECTED_DELIVERY = "relaySocket" if os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") == "0" else "manualSurface"
 
 
 def fail(msg: str) -> None:
@@ -156,6 +159,10 @@ def main() -> int:
             again = daemon_shell_ids(c, ws, 60)
             if again != ids:
                 fail(f"a second relaunch started new shells instead of reattaching: {ids} -> {again}")
+            delivery = {sid: pane_state(c, sid).get("pty_delivery") for sid in terminals(c, ws)}
+            if set(delivery.values()) != {EXPECTED_DELIVERY}:
+                fail(f"reattached terminals use {delivery}, expected {EXPECTED_DELIVERY} for all")
+            print(f"reattached terminals use {EXPECTED_DELIVERY}")
 
             c.close_workspace(ws)
             ws = None

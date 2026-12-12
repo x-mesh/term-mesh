@@ -6211,6 +6211,8 @@ final class RelayManualIO: @unchecked Sendable {
     /// Where typed keys go once the pane handed them to another pane; see
     /// `handOverTypedInput`.
     private var typedInputSink: (@Sendable (Data) -> Void)?
+    /// Set while the pane shows why it has no shell; see `showFailureNotice`.
+    private var noticeKeyHandler: (@Sendable (Data) -> Void)?
 
     /// Main-thread state: `TerminalSurface` creates and resizes on main.
     private var lastGrid: (cols: UInt16, rows: UInt16)?
@@ -6275,6 +6277,27 @@ final class RelayManualIO: @unchecked Sendable {
     /// Show `text` in the pane, as if its host had written it.
     func showNotice(_ text: String) {
         try? writeFrame(type: kTypePtyData, payload: Data(text.utf8))
+    }
+
+    /// Show `text`, a failure the pane waits on, and send every key typed
+    /// after it to `onKey` until `resumeSessionInput`. Keys typed before it
+    /// were for a shell that did not come and are dropped, so a command typed
+    /// while waiting is not read as the answer. The pane's size is still kept
+    /// for the session a retry starts.
+    func showFailureNotice(_ text: String, onKey: @escaping @Sendable (Data) -> Void) {
+        inputQueue.async { [self] in
+            guard !inputClosed, typedInputSink == nil else { return }
+            early.removeAll { $0.type == kTypeKeyInput }
+            continuation?.finish()
+            continuation = nil
+            noticeKeyHandler = onKey
+        }
+        showNotice(text)
+    }
+
+    /// End `showFailureNotice`: keys typed from now on wait for a session.
+    func resumeSessionInput() {
+        inputQueue.async { [self] in noticeKeyHandler = nil }
     }
 
     /// Ends the input stream, then stops feeding once no feed is in flight,
@@ -6358,7 +6381,7 @@ final class RelayManualIO: @unchecked Sendable {
     {
         AsyncThrowingStream { continuation in
             inputQueue.async { [self] in
-                guard !inputClosed, typedInputSink == nil, self.continuation == nil else {
+                guard !inputClosed, typedInputSink == nil, noticeKeyHandler == nil, self.continuation == nil else {
                     continuation.finish()
                     return
                 }
@@ -6415,6 +6438,10 @@ final class RelayManualIO: @unchecked Sendable {
         guard !inputClosed else { return }
         if let typedInputSink {
             if frame.type == kTypeKeyInput { typedInputSink(frame.payload) }
+            return
+        }
+        if let noticeKeyHandler, frame.type == kTypeKeyInput {
+            noticeKeyHandler(frame.payload)
             return
         }
         guard let continuation else {
