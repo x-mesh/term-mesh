@@ -1296,6 +1296,37 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         await openRemotePaneFlow(spec: spec, workspaceID: workspaceID, surfaceID: surfaceID)
     }
 
+    func openPaletteRemoteShell(_ shell: PaletteRemoteShell) async {
+        guard let host = RemoteHostStore.shared.paletteShellHost(shell) else {
+            showAlert(
+                title: LanguageSettings.localized("Pane Unavailable"),
+                body: LanguageSettings.localized("This remote pane is no longer available on the host.")
+            )
+            return
+        }
+        await openRemotePaneFlow(
+            spec: host.paneHostSpec, workspaceID: shell.workspaceID,
+            surfaceID: shell.surfaceID, paletteShell: shell
+        )
+    }
+
+    private static func verifyPaletteShell(
+        _ shell: PaletteRemoteShell, on lease: PeerPaneHostLease
+    ) async throws -> Termmesh_Peer_V1_SurfaceInfo? {
+        let connection = try await PeerRelaySession.connectAndList(hostSockPath: lease.hostSockPath)
+        defer { Task { await connection.cancel() } }
+        guard connection.hostInstanceID == shell.hostInstanceID,
+              let surface = connection.surfaces.first(where: { $0.surfaceID == shell.surfaceID }),
+              PaletteRemoteShell.accepts(surface)
+        else { return nil }
+        await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
+        let roster = try await connection.session.listWorkspaces()
+        guard let workspace = roster.first(where: { $0.workspaceID == shell.workspaceID }),
+              workspace.hasLayout, peerSurfaceIDs(workspace.layout).contains(shell.surfaceID),
+              RemoteHostStore.shared.paletteShellHost(shell) != nil else { return nil }
+        return surface
+    }
+
     /// Shared tail: lease → list surfaces → pick → attach → split into
     /// the current workspace. Returns true when a pane actually opened.
     /// Balances the browse ref on every exit; an attached pane holds its
@@ -1315,7 +1346,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         spec: PeerPaneHostSpec,
         workspaceID: Data? = nil,
         surfaceID: Data? = nil,
-        besidePanel sourcePanelId: UUID? = nil
+        besidePanel sourcePanelId: UUID? = nil,
+        paletteShell: PaletteRemoteShell? = nil
     ) async -> Bool {
         // A direct connection back into this app is not a remote pane.  Apart
         // from wasting a relay, it creates a self-attach loop whose output is
@@ -1340,7 +1372,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
         do {
-            if let workspaceID {
+            if let paletteShell {
+                surfaces = try await Self.verifyPaletteShell(paletteShell, on: lease).map { [$0] } ?? []
+            } else if let workspaceID {
                 guard let leaves = try await Self.leafSurfaces(forWorkspace: workspaceID, lease: lease) else {
                     // Stale sidebar row: the workspace was deleted (or
                     // never existed on this host) between the click and
@@ -1460,7 +1494,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 surface: chosen,
                 title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
                 spec: spec,
-                manualIO: RelayManualIO.isEnabled
+                manualIO: RelayManualIO.isEnabled,
+                expectedHostInstanceID: paletteShell?.hostInstanceID
             )
         } catch {
             registry.release(lease)

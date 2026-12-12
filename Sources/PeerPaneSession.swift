@@ -379,6 +379,7 @@ enum PeerPaneHostAcquireError: Error, CustomStringConvertible {
     case replacementUnavailable(PeerPaneHostKey)
     /// The replacement this acquire joined was dead by the time it got there.
     case replacementDied(PeerPaneHostKey)
+    case hostInstanceChanged(PeerPaneHostKey)
 
     var description: String {
         switch self {
@@ -388,6 +389,8 @@ enum PeerPaneHostAcquireError: Error, CustomStringConvertible {
             return "\(key.shortLabel)'s tunnel was replaced and no new connection came up to join"
         case .replacementDied(let key):
             return "\(key.shortLabel)'s replacement tunnel died before this connection could use it"
+        case .hostInstanceChanged(let key):
+            return "\(key.shortLabel) restarted before the pane could attach"
         }
     }
 }
@@ -1129,10 +1132,15 @@ final class PeerPaneSession {
         surface: Termmesh_Peer_V1_SurfaceInfo,
         title: String,
         spec: PeerPaneHostSpec,
-        manualIO: Bool = false
+        manualIO: Bool = false,
+        expectedHostInstanceID: Data? = nil
     ) async throws -> PeerPaneSession {
         let transportGeneration = lease.transportGeneration
         let conn = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
+        if let expectedHostInstanceID, conn.hostInstanceID != expectedHostInstanceID {
+            await conn.cancel()
+            throw PeerPaneHostAcquireError.hostInstanceChanged(lease.key)
+        }
         if lease.hostDisplayName.isEmpty {
             lease.hostDisplayName = conn.hostDisplayName
         }

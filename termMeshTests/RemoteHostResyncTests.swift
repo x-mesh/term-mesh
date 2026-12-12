@@ -1,4 +1,5 @@
 import XCTest
+import PeerProto
 
 #if canImport(term_mesh_DEV)
 @testable import term_mesh_DEV
@@ -462,6 +463,41 @@ final class PeerListThisMacTests: XCTestCase {
             RemoteTeamSummary(name: $0, teamUUID: $0, workingDirectory: "/tmp/project", projectRootPath: "/tmp/project", agentNames: [])
         }
         return host
+    }
+
+    func testRemoteShellRowsExcludeLocalDisconnectedAndUnverifiedHosts() {
+        var host = peerHost("peer", shells: 2)
+        XCTAssertTrue(PaletteRemoteShell.rows(for: host, isThisMac: false).isEmpty)
+        host.servingHostInstanceID = Data([1])
+        XCTAssertEqual(PaletteRemoteShell.rows(for: host, isThisMac: false).count, 2)
+        XCTAssertTrue(PaletteRemoteShell.rows(for: host, isThisMac: true).isEmpty)
+        host.connectionState = .saved
+        XCTAssertTrue(PaletteRemoteShell.rows(for: host, isThisMac: false).isEmpty)
+    }
+
+    func testRemoteShellIdentityIsScopedToHostAndInstance() throws {
+        var a = peerHost("a", shells: 1)
+        var b = peerHost("b", shells: 1)
+        a.servingHostInstanceID = Data([1])
+        b.servingHostInstanceID = Data([1])
+        let first = try XCTUnwrap(PaletteRemoteShell.rows(for: a, isThisMac: false).first)
+        let second = try XCTUnwrap(PaletteRemoteShell.rows(for: b, isThisMac: false).first)
+        XCTAssertEqual(first.title, second.title)
+        XCTAssertNotEqual(first.id, second.id)
+        a.servingHostInstanceID = Data([2])
+        XCTAssertNotEqual(first.id, PaletteRemoteShell.rows(for: a, isThisMac: false).first?.id)
+    }
+
+    func testRemoteShellClickRequiresAnAttachableTerminal() {
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceType = "terminal"
+        XCTAssertFalse(PaletteRemoteShell.accepts(surface))
+        surface.attachable = true
+        XCTAssertTrue(PaletteRemoteShell.accepts(surface))
+        surface.surfaceType = "agent"
+        XCTAssertFalse(PaletteRemoteShell.accepts(surface))
+        surface.surfaceType = "browser"
+        XCTAssertFalse(PaletteRemoteShell.accepts(surface))
     }
 
     func test_theHostListLeavesOutThisMacsDaemonEvenWithProjects() {
