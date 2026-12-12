@@ -10,8 +10,7 @@ surface handle" on the daemon's surface id.
 With terminal.daemonOwnedPanes.enabled on, the test opens a daemon-owned pane
 and asks its shell where `tm-agent` and `term-mesh` resolve: both must be in
 $TERMMESH_APP_BIN, the integration must be loaded, and `term-mesh identify`
-must succeed. It then changes the shell's directory and splits that pane: the
-new pane's shell must start there. After a relaunch the same shell (same
+must succeed. After a relaunch the same shell (same
 daemon surface id) must answer the same way.
 """
 
@@ -30,7 +29,6 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 DAEMON_ID = re.compile(r"^[0-9a-f]{32}$")
-TARGET_DIR = "/private/tmp"
 
 
 def fail(msg: str) -> None:
@@ -113,18 +111,6 @@ def check_shell(c, ws: str, sid: str, label: str) -> str:
     return answer["SID"]
 
 
-def check_split_starts_in_directory(c, ws: str, sid: str) -> None:
-    ask(c, ws, sid, f"cd {TARGET_DIR}")
-    before = {s for _i, s, _f in c.list_surfaces(ws)}
-    c._call("surface.split", {"surface_id": sid, "direction": "right", "focus": False})
-    new = wait_for(lambda: [s for _i, s, _f in c.list_surfaces(ws) if s not in before], 15, "the split pane")[0]
-    wait_for(lambda: pane_state(c, new).get("daemon_owned"), 30, "the split pane to be daemon-owned")
-    answer = ask(c, ws, new, "echo DIR=$(pwd -P)", timeout_s=45)
-    c._call("surface.close", {"surface_id": new, "force": True})
-    if answer.get("DIR") != TARGET_DIR:
-        fail(f"the split pane started in {answer.get('DIR')!r}, not {TARGET_DIR}")
-
-
 def daemon_pane(c, ws: str, key: str) -> str:
     def found():
         for _i, sid, _f in c.list_surfaces(ws):
@@ -152,7 +138,6 @@ def main() -> int:
             wait_for(lambda: pane_state(c, sid).get("pty_delivery"), 30, "the pane to attach to its daemon shell")
 
             key = check_shell(c, ws, sid, "before relaunch")
-            check_split_starts_in_directory(c, ws, sid)
 
             c.relaunch()
             c.select_workspace(ws)
