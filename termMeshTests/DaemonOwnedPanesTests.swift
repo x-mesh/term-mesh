@@ -82,6 +82,118 @@ final class DaemonOwnedPanesTests: XCTestCase {
         )
     }
 
+    private func twoPaneTree() -> ExternalTreeNode {
+        .split(ExternalSplitNode(
+            id: "s",
+            orientation: "horizontal",
+            dividerPosition: 0.5,
+            first: .pane(pane("left", tabs: ["a", "b", "web"], selected: "b")),
+            second: .pane(pane("right", tabs: ["c"], selected: "c"))
+        ))
+    }
+
+    func test_aRestoreLeavesAppShellsAloneWhileTheSettingIsOff() {
+        let restore = DaemonOwnedPanes.restoreSpecs(
+            savedTree: twoPaneTree(),
+            daemonSpecs: ["c": spec("kc")],
+            remoteTabIDs: [],
+            appShellTabIDs: ["a", "b"],
+            paneDirectories: [:],
+            fallbackDirectory: "/tmp",
+            convertsAppShells: false
+        )
+        XCTAssertEqual(restore.specs, ["c": spec("kc")])
+        XCTAssertTrue(restore.fresh.isEmpty)
+    }
+
+    func test_aRestoreStartsEveryAppShellInTheDaemonOnceTheSettingIsOn() throws {
+        let restore = DaemonOwnedPanes.restoreSpecs(
+            savedTree: twoPaneTree(),
+            daemonSpecs: ["c": spec("kc")],
+            remoteTabIDs: [],
+            appShellTabIDs: ["a", "b"],
+            paneDirectories: ["a": "/work/a", "b": "/gone"],
+            fallbackDirectory: "/tmp",
+            convertsAppShells: true,
+            directoryExists: { $0 != "/gone" }
+        )
+        // A tab that was not a terminal of the app, a browser here, gets no shell.
+        XCTAssertEqual(Set(restore.specs.keys), ["a", "b", "c"])
+        // The shell the daemon kept is reattached, not replaced.
+        XCTAssertEqual(restore.specs["c"], spec("kc"))
+        let a = try XCTUnwrap(restore.specs["a"])
+        let b = try XCTUnwrap(restore.specs["b"])
+        XCTAssertEqual(restore.fresh, [a.key, b.key])
+        XCTAssertNotEqual(a.key, b.key)
+        XCTAssertTrue(a.key.hasPrefix(DaemonOwnedPanes.keyPrefix))
+        XCTAssertEqual(a.cwd, "/work/a")
+        XCTAssertEqual(b.cwd, "/tmp", "a directory that no longer exists falls back")
+    }
+
+    func test_anOlderSessionMovesOnlyTheShellItsPaneAlwaysRestored() throws {
+        let restore = DaemonOwnedPanes.restoreSpecs(
+            savedTree: twoPaneTree(),
+            daemonSpecs: ["c": spec("kc")],
+            remoteTabIDs: [],
+            appShellTabIDs: nil,
+            paneDirectories: [:],
+            fallbackDirectory: "/tmp",
+            convertsAppShells: true
+        )
+        XCTAssertEqual(Set(restore.specs.keys), ["b", "c"])
+        XCTAssertEqual(restore.fresh, [try XCTUnwrap(restore.specs["b"]).key])
+    }
+
+    func test_aRestoreLeavesAPaneThatShowedAnotherMachineAsItWas() throws {
+        let restore = DaemonOwnedPanes.restoreSpecs(
+            savedTree: twoPaneTree(),
+            daemonSpecs: [:],
+            remoteTabIDs: ["a"],
+            appShellTabIDs: ["b", "c"],
+            paneDirectories: [:],
+            fallbackDirectory: "/tmp",
+            convertsAppShells: true
+        )
+        XCTAssertEqual(Set(restore.specs.keys), ["c"])
+        XCTAssertEqual(restore.fresh, [try XCTUnwrap(restore.specs["c"]).key])
+    }
+
+    func test_theSavedSessionNamesItsAppShellsAndAnOlderOneDoesNot() throws {
+        let state = SavedWorkspaceState(
+            id: UUID(), title: "Terminal 1", customTitle: nil, directory: "/tmp",
+            isPinned: false, customColor: nil, paneDirectories: nil,
+            appShellTabs: ["tab-1"], splitTree: nil, focusedPaneId: nil
+        )
+        let decoded = try JSONDecoder().decode(SavedWorkspaceState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(decoded.appShellTabs, ["tab-1"])
+        let older = #"{"title":"Terminal 1","directory":"/tmp","isPinned":false}"#
+        XCTAssertNil(try JSONDecoder().decode(SavedWorkspaceState.self, from: Data(older.utf8)).appShellTabs)
+    }
+
+    func test_quittingAsksAboutWorkThatWouldEndEvenWithTheWarningOff() {
+        XCTAssertEqual(DaemonOwnedPanes.quitPrompt(warnsBeforeQuit: false, appShellsRunningWork: 0), .none)
+        XCTAssertEqual(DaemonOwnedPanes.quitPrompt(warnsBeforeQuit: true, appShellsRunningWork: 0), .general)
+        XCTAssertEqual(DaemonOwnedPanes.quitPrompt(warnsBeforeQuit: false, appShellsRunningWork: 2), .endsWork(count: 2))
+        XCTAssertEqual(DaemonOwnedPanes.quitPrompt(warnsBeforeQuit: true, appShellsRunningWork: 1), .endsWork(count: 1))
+    }
+
+    func test_theQuitWarningAboutEndingWorkIsTranslated() {
+        let ko = String(localized: String.LocalizationValue(DaemonOwnedPanes.endsWorkFormat), bundle: .main, locale: Locale(identifier: "ko"))
+        XCTAssertNotEqual(ko, DaemonOwnedPanes.endsWorkFormat)
+        XCTAssertTrue(ko.contains("%lld"), ko)
+    }
+
+    func test_aKeptShellsTabSaysItOutlivesTheAppNotTheSocketName() {
+        let key = PeerPaneHostKey.direct(sockPath: "/tmp/term-meshd-peer.sock")
+        XCTAssertEqual(
+            Workspace.tabHostBadge(for: key, keepsRunningAfterQuit: true).label,
+            LanguageSettings.localized(Workspace.keepsRunningAfterQuitLabel)
+        )
+        XCTAssertEqual(Workspace.tabHostBadge(for: key).label, key.shortLabel)
+        let ko = String(localized: String.LocalizationValue(Workspace.keepsRunningAfterQuitLabel), bundle: .main, locale: Locale(identifier: "ko"))
+        XCTAssertNotEqual(ko, Workspace.keepsRunningAfterQuitLabel)
+    }
+
     func test_leavesAreReadLeftToRight() {
         let tree = ExternalTreeNode.split(ExternalSplitNode(
             id: "s1",
