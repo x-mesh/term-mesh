@@ -2228,16 +2228,17 @@ extension TerminalController {
     /// Test-only: drive the peer scrollback browse exactly where the wheel
     /// does — through the pane's scroll-view browse handler — so socket e2e
     /// can walk enter → page-up → page-down → exit without synthesizing
-    /// NSEvents. `up` steps into history, `at_local_top` stands in for the
-    /// "local scrollback exhausted" precondition the real wheel path reads
-    /// off the Ghostty scrollbar. Pair with `debug.peer.read_grid` to
-    /// assert what the swapped screen actually shows.
+    /// NSEvents. `up` steps into history. `at_local_top` overrides the
+    /// "local scrollback exhausted" precondition; without it the command reads
+    /// the pane's Ghostty scrollbar exactly as the real wheel path does, and
+    /// reports the value it used. Pair with `debug.peer.read_grid` to assert
+    /// what the swapped screen actually shows.
     func v2DebugPeerBrowseWheel(params: [String: Any]) -> V2CallResult {
         guard let surfaceArg = v2String(params, "surface_id") else {
             return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
         }
         let up = (params["up"] as? Bool) ?? true
-        let atLocalTop = (params["at_local_top"] as? Bool) ?? true
+        let atLocalTopOverride = params["at_local_top"] as? Bool
         var result: V2CallResult = .err(code: "not_found", message: "Surface not found", data: nil)
         _ = v2MainExec(timeout: 5) {
             guard let surface = self.resolveGridSurface(surfaceArg) else {
@@ -2247,10 +2248,50 @@ extension TerminalController {
                 result = .ok(["ok": false, "error": "no_browse_handler"])
                 return
             }
-            let consumed = MainActor.assumeIsolated {
-                handler.handleBrowseWheel(up: up, atLocalTop: atLocalTop)
+            let (consumed, atLocalTop) = MainActor.assumeIsolated {
+                let atLocalTop = atLocalTopOverride ?? surface.hostedView.isAtLocalScrollbackTop
+                return (handler.handleBrowseWheel(up: up, atLocalTop: atLocalTop), atLocalTop)
             }
-            result = .ok(["ok": true, "consumed": consumed])
+            result = .ok(["ok": true, "consumed": consumed, "at_local_top": atLocalTop])
+        }
+        return result
+    }
+
+    /// Test-only: scroll a pane's local view with a Ghostty binding, the way
+    /// shift+home and shift+page_up do, so a test can put the local
+    /// scrollback at its top or partway up before driving the wheel.
+    /// params: `surface_id`, optional `action` (`scroll_to_top`,
+    /// `scroll_page_up`, `scroll_page_down` or `scroll_to_bottom`; omit it
+    /// to only read). Returns the scrollbar Ghostty last reported, which
+    /// arrives asynchronously after a scroll, so poll until it changes.
+    /// Main thread: it runs a Ghostty binding and reads view state.
+    func v2DebugTerminalScroll(params: [String: Any]) -> V2CallResult {
+        guard let surfaceArg = v2String(params, "surface_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id", data: nil)
+        }
+        let action = v2String(params, "action")
+        let allowed: Set<String> = ["scroll_to_top", "scroll_page_up", "scroll_page_down", "scroll_to_bottom"]
+        if let action, !allowed.contains(action) {
+            return .err(code: "invalid_params", message: "Unsupported action \(action)", data: nil)
+        }
+        var result: V2CallResult = .err(code: "not_found", message: "Surface not found", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            guard let surface = self.resolveGridSurface(surfaceArg) else {
+                return
+            }
+            result = MainActor.assumeIsolated {
+                let view = surface.hostedView
+                let performed = action.map { view.debugPerformScrollBinding($0) }
+                var payload: [String: Any] = [
+                    "ok": true,
+                    "at_local_top": view.isAtLocalScrollbackTop,
+                ]
+                if let performed { payload["performed"] = performed }
+                if let bar = view.debugScrollbar {
+                    payload["scrollbar"] = ["total": bar.total, "offset": bar.offset, "len": bar.len]
+                }
+                return .ok(payload)
+            }
         }
         return result
     }

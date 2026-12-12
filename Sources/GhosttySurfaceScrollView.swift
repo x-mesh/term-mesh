@@ -117,10 +117,9 @@ private final class GhosttyScrollView: NSScrollView {
         // happens at the top of the local scrollback, so ordinary
         // scrolling is untouched until there is nowhere further to go.
         if let handler = scrollbackBrowseHandler, event.scrollingDeltaY != 0 {
-            let atLocalTop = surfaceView.scrollbar.map { $0.offset == 0 } ?? false
             if handler.handleBrowseWheel(
                 up: event.scrollingDeltaY > 0,
-                atLocalTop: atLocalTop
+                atLocalTop: surfaceView.isAtLocalScrollbackTop
             ) {
                 return
             }
@@ -385,6 +384,17 @@ final class GhosttySurfaceScrollView: NSView {
         get { scrollView.scrollbackBrowseHandler }
         set { scrollView.scrollbackBrowseHandler = newValue }
     }
+    /// What the wheel reads to decide whether it enters the peer scrollback
+    /// browse.
+    var isAtLocalScrollbackTop: Bool { surfaceView.isAtLocalScrollbackTop }
+    #if DEBUG
+    /// Test-only: run one Ghostty scroll binding on this pane's surface.
+    func debugPerformScrollBinding(_ action: String) -> Bool {
+        surfaceView.performBindingAction(action)
+    }
+    /// Test-only: the scrollbar Ghostty last reported for this pane.
+    var debugScrollbar: GhosttyScrollbar? { surfaceView.scrollbar }
+    #endif
     private let documentView: NSView
     private let surfaceView: GhosttyNSView
     private let inactiveOverlayView: GhosttyFlashOverlayView

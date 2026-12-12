@@ -3220,6 +3220,9 @@ static func focusLog(_ message: String) {
 
     weak var terminalSurface: TerminalSurface?
     var scrollbar: GhosttyScrollbar?
+    /// The local scrollback is at its oldest row, where the wheel on a peer
+    /// relay pane steps into the host's scrollback browse.
+    var isAtLocalScrollbackTop: Bool { scrollbar.map { $0.offset == 0 } ?? false }
     var cellSize: CGSize = .zero
     var desiredFocus: Bool = false
     var suppressingReparentFocus: Bool = false
