@@ -120,7 +120,13 @@ def main() -> int:
             message="cmd+p did not open switcher mode",
         )
 
-        time.sleep(0.2)
+        # `simulate_type` writes into the first responder directly and skips
+        # the keystroke absorber, so it must wait for the search field to own
+        # input instead of the overlay container.
+        _wait_until(
+            lambda: bool(_palette_results(client, window_id).get("first_responder_in_palette")),
+            message="switcher did not take input focus",
+        )
         client.simulate_type("bravo")
         _wait_until(
             lambda: "bravo" in str(_palette_results(client, window_id).get("query") or "").strip().lower(),

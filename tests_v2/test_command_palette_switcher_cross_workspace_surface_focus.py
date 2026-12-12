@@ -58,6 +58,14 @@ def _open_switcher(client: termmesh, window_id: str) -> None:
         lambda: str(_palette_results(client, window_id).get("mode") or "") == "switcher",
         message="cmd+p did not open switcher mode",
     )
+    # `simulate_type` inserts into the window's first responder directly, so it
+    # skips the keystroke absorber that holds a person's early keys for the
+    # palette. Until the search field owns input (about 100 ms after cmd+p here),
+    # the overlay container holds the first responder and the token is lost there.
+    _wait_until(
+        lambda: bool(_palette_results(client, window_id).get("first_responder_in_palette")),
+        message="switcher did not take input focus",
+    )
 
 
 def _rename_surface(client: termmesh, surface_id: str, title: str) -> None:
