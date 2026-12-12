@@ -6166,10 +6166,11 @@ extension RelayFrameReader: RelayFrameSource {}
 /// therefore runs the helper path unchanged around it — the frame writer and
 /// its byte budget, the color reset placement, the resize coalescer and the
 /// latency stats. On by default for relay panes the app creates as a new
-/// surface, and for a new daemon-owned pane while the daemon is listening;
+/// surface, for a new daemon-owned pane while the daemon is listening, and
+/// for panes that show a shell the daemon already runs (restored or reopened
+/// daemon-owned panes, restored adopted panes);
 /// `TERMMESH_PEER_RELAY_MANUAL_IO=0` in the app's environment restores the
-/// helper. Panes that start as a shell script and `exec` the helper later
-/// (restored daemon-owned and adopted panes) keep the helper either way.
+/// helper.
 final class RelayManualIO: @unchecked Sendable {
     static var isEnabled: Bool {
         isEnabled(environmentValue: ProcessInfo.processInfo.environment["TERMMESH_PEER_RELAY_MANUAL_IO"])
@@ -6391,7 +6392,17 @@ final class RelayManualIO: @unchecked Sendable {
                 early.removeAll()
                 for frame in buffered { yield(frame, to: continuation) }
             }
-            continuation.onTermination = { @Sendable _ in self.closeInput() }
+            continuation.onTermination = { @Sendable _ in self.endSessionInput() }
+        }
+    }
+
+    /// A session stopped reading, so input closes with it, unless a failure
+    /// notice ended that session (or refused to start it) and now takes the
+    /// keys typed into the pane.
+    private func endSessionInput() {
+        inputQueue.async { [self] in
+            guard noticeKeyHandler == nil else { return }
+            closeInput()
         }
     }
 

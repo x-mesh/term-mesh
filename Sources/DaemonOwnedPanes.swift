@@ -765,15 +765,18 @@ enum DaemonOwnedPanes {
     final class PanelRef: @unchecked Sendable {
         weak var panel: TerminalPanel?
         weak var workspace: Workspace?
-        init(_ panel: TerminalPanel, in workspace: Workspace?) {
+        let locate: ((UUID) -> Workspace?)?
+        init(_ panel: TerminalPanel, in workspace: Workspace?, locate: ((UUID) -> Workspace?)? = nil) {
             self.panel = panel
             self.workspace = workspace
+            self.locate = locate
         }
 
         /// Close the pane wherever it is now.
         @MainActor func close() {
             guard let panel,
-                  let home = DaemonOwnedPanes.workspace(showing: panel, preferring: workspace) else { return }
+                  let home = DaemonOwnedPanes.workspace(showing: panel, preferring: workspace, locate: locate)
+            else { return }
             _ = home.closePanel(panel.id, force: true)
         }
     }
@@ -785,8 +788,14 @@ enum DaemonOwnedPanes {
 
     /// Show `message` in `waiting`, a manual-IO pane whose shell did not
     /// come, which then closes on Return, as the script's pane does.
-    static func showFailure(_ message: String, in waiting: TerminalPanel, io: RelayManualIO, workspace: Workspace?) {
-        let ref = PanelRef(waiting, in: workspace)
+    static func showFailure(
+        _ message: String,
+        in waiting: TerminalPanel,
+        io: RelayManualIO,
+        workspace: Workspace?,
+        locate: ((UUID) -> Workspace?)? = nil
+    ) {
+        let ref = PanelRef(waiting, in: workspace, locate: locate)
         io.showFailureNotice(message + "\r\n") { typed in
             guard isReturn(typed) else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { ref.close() } }
