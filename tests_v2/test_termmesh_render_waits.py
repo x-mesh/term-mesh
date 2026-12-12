@@ -81,14 +81,15 @@ def main():
     check("new frames end the wait", c.now() >= 0.35, f"{c.now():.2f}")
 
     # A pane that closes between the layout read and its stats read counts as
-    # a change in progress, not a failure.
+    # a change in progress, not a failure. B stays listed while its stats are
+    # already gone, then leaves the layout at 0.25 s.
     class Closing(Timeline):
         def render_stats(self, panel=None):
             if panel == "B" and self.now() < 0.25:
                 raise termmeshError("internal_error: Terminal surface not found")
             return super().render_stats(panel)
 
-    c = Closing(lambda t: {"A": 150, "B": 50}, lambda t: {"A": 2 if t < 0.2 else 3})
+    c = Closing(lambda t: {"A": 150, "B": 50} if t < 0.25 else {"A": 150}, lambda t: {"A": 2 if t < 0.2 else 3})
     before = {"frames": {"A": json.dumps(frame(100), sort_keys=True), "B": json.dumps(frame(50), sort_keys=True)},
               "presents": {"A": 2, "B": 5}}
     marks = c.wait_layout_settled(changed_from=before, quiet_s=0.1, timeout_s=2.0)

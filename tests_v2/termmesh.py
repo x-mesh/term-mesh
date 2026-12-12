@@ -1422,12 +1422,12 @@ class termmesh:
 
     def render_snapshot(self, timeout_s: float = 2.0) -> Dict[str, Dict[str, Any]]:
         """Selected panel frames and terminal presentCounts, for `wait_layout_settled`."""
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         while True:
             frames, _terminals, presents, unreadable = self._render_view()
             if not unreadable:
                 return {"frames": frames, "presents": presents}
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 raise termmeshError(f"render stats unreadable for {timeout_s}s: {unreadable!r}")
             time.sleep(0.03)
 
@@ -1450,17 +1450,17 @@ class termmesh:
         nothing new and is left out. Raises termmeshError naming what it waited
         for.
         """
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         before_frames = (changed_from or {}).get("frames")
         last_frames = before_frames
         last_presents: Dict[str, int] = dict((changed_from or {}).get("presents") or {})
         marks: Dict[str, int] = {}
         changed = changed_from is None
-        stable_since = time.time()
+        stable_since = time.monotonic()
         unreadable: Dict[str, str] = {}
         while True:
             frames, terminals, presents, unreadable = self._render_view()
-            now = time.time()
+            now = time.monotonic()
             if unreadable:
                 stable_since = now
             if frames != last_frames:
@@ -1493,7 +1493,7 @@ class termmesh:
         given presentCount (from `wait_layout_settled`). A new pane passes once
         it has any contents. Raises termmeshError naming the terminals that
         showed nothing new."""
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         pending = dict(after)
         while pending:
             for pid in list(pending):
@@ -1501,7 +1501,7 @@ class termmesh:
                     del pending[pid]
             if not pending:
                 return
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 raise termmeshError(
                     f"no new frame within {timeout_s}s on terminal(s) {pending!r} (presentCount still at these values)"
                 )

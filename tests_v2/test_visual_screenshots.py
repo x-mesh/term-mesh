@@ -150,6 +150,9 @@ def settle_after(client: termmesh, action):
 # Waits that `capture` could not finish, collected so the runner can fail the
 # scenario under its own name instead of crashing it.
 _capture_errors: List[str] = []
+# Numbers each capture's stamp, so a stamp left by an earlier attempt in the
+# same terminal (a retry whose new workspace was not created) never counts.
+_stamp_seq = 0
 
 
 def wait_stamped_frame(client: termmesh, label: str) -> None:
@@ -159,7 +162,7 @@ def wait_stamped_frame(client: termmesh, label: str) -> None:
     last = client.render_snapshot()["presents"]
     pending = set(last)
     marks: dict = {}
-    deadline = time.time() + STAMP_WAIT
+    deadline = time.monotonic() + STAMP_WAIT
     while True:
         for pid in list(pending):
             # The grid comes back row by row, so a narrow pane splits the line.
@@ -169,7 +172,7 @@ def wait_stamped_frame(client: termmesh, label: str) -> None:
                 pending.discard(pid)
         if not pending:
             break
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             raise RuntimeError(f"no stamp line {prefix!r} within {STAMP_WAIT}s on terminal(s) {sorted(pending)}")
         last = client.render_snapshot()["presents"]
         time.sleep(0.03)
@@ -178,9 +181,12 @@ def wait_stamped_frame(client: termmesh, label: str) -> None:
 
 def capture(client: termmesh, label: str):
     """Take screenshot + state snapshot. Returns (Screenshot|None, state_str)."""
-    stamp_terminals(client, label)
+    global _stamp_seq
+    _stamp_seq += 1
+    stamp = f"{label} n{_stamp_seq}"
+    stamp_terminals(client, stamp)
     try:
-        wait_stamped_frame(client, label)
+        wait_stamped_frame(client, stamp)
     except Exception as e:
         _capture_errors.append(f"CAPTURE {label}: {e}")
     ss = take_screenshot(client, label)
