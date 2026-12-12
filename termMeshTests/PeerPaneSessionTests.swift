@@ -3966,6 +3966,19 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertNil(shallow.requestForWheel(up: true, step: 30, localTop: top(100)))
         XCTAssertEqual(shallow.requestForWheel(up: true, step: 30, localTop: top(130)), 154)
 
+        // Nothing on either side: an empty local scrollback and a host with
+        // no history (offset 0). The browse must not start, and the next
+        // step at the same local top must stay local instead of asking the
+        // host again; a new GridSnapshot makes it worth asking once more.
+        let bare = ScrollbackBrowse()
+        XCTAssertEqual(bare.requestForWheel(up: true, step: 30, localTop: top(0)), 24)
+        XCTAssertEqual(bare.noteChunk(effectiveOffset: 0, atTop: true),
+                       Outcome(followUp: nil, browsingAfter: false, paint: false, viewport: nil))
+        XCTAssertNil(bare.requestForWheel(up: true, step: 30, localTop: top(0)),
+                     "a host with nothing older was asked again at the same local top")
+        bare.markHostCapable()
+        XCTAssertEqual(bare.requestForWheel(up: true, step: 30, localTop: top(0)), 24)
+
         // A few older rows: show the host's top window and stop there.
         let partial = ScrollbackBrowse()
         _ = partial.requestForWheel(up: true, step: 30, localTop: top(100))

@@ -2284,10 +2284,11 @@ final class ScrollbackBrowse: @unchecked Sendable {
         defer { lock.unlock() }
         inFlight = false
         let entering = offset == nil
-        if entering, base > 0, effectiveOffset <= base {
+        if entering, effectiveOffset <= base {
             // The host's history ends at or below the local scrollback's
-            // oldest row: nothing older to show. Leave the screen and the
-            // local view alone.
+            // oldest row (offset 0 when neither side has any history):
+            // nothing older to show. Leave the screen and the local view
+            // alone.
             exhaustedBase = base
             pending = nil
             return ChunkOutcome(followUp: nil, browsingAfter: false, paint: false, viewport: nil)
@@ -2320,6 +2321,9 @@ final class ScrollbackBrowse: @unchecked Sendable {
     func markHostCapable() {
         lock.lock()
         hostCapable = true
+        // A GridSnapshot replaced the local scrollback, so an earlier
+        // "nothing older" answer no longer holds.
+        exhaustedBase = nil
         lock.unlock()
     }
 
