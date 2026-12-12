@@ -62,7 +62,7 @@ enum DaemonOwnedPanes {
     /// The account's login shell. The daemon runs it as given, so it has to be
     /// a path: `$SHELL` first, because that is what a terminal the app spawns
     /// uses, then the account database.
-    static func loginShell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    nonisolated static func loginShell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let shell = environment["SHELL"], shell.hasPrefix("/") {
             return shell
         }
@@ -122,10 +122,25 @@ enum DaemonOwnedPanes {
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         resourceURL: URL? = Bundle.main.resourceURL,
         claudeHooksEnabled: Bool = ClaudeCodeIntegrationSettings.hooksEnabled(),
-        inheritedPluginDirs: String? = ProcessInfo.processInfo.environment["CLAUDE_CODE_PLUGIN_DIRS"]
+        inheritedPluginDirs: String? = ProcessInfo.processInfo.environment["CLAUDE_CODE_PLUGIN_DIRS"],
+        shell: String = loginShell(),
+        shellIntegrationEnabled: Bool = UserDefaults.standard.object(forKey: "sidebarShellIntegration") as? Bool ?? true,
+        inherited: (String) -> String? = { ProcessInfo.processInfo.environment[$0] }
     ) -> [String: String] {
         let workspace = workspaceID.uuidString
-        var env = [
+        var env = TerminalSurface.shellIntegrationEnvironment(
+            resourceURL: resourceURL,
+            shell: shell,
+            integrationEnabled: shellIntegrationEnabled,
+            lookup: inherited
+        )
+        // The daemon refuses a value over this size, and then the pane would
+        // get no shell at all: a shell without the app's bin first is the
+        // smaller loss.
+        if let path = env["PATH"], path.utf8.count > PeerEnsureEnvironment.maximumValueUTF8Bytes {
+            env["PATH"] = nil
+        }
+        env.merge([
             "TERMMESH_WORKSPACE_ID": workspace,
             "CMUX_WORKSPACE_ID": workspace,
             "TERMMESH_TAB_ID": workspace,
@@ -133,7 +148,7 @@ enum DaemonOwnedPanes {
             "TERMMESH_SOCKET_PATH": appSocketPath,
             "CMUX_SOCKET_PATH": appSocketPath,
             "TERMMESH_DAEMON_UNIX_PATH": daemonSocketPath,
-        ]
+        ]) { _, new in new }
         if let bundleIdentifier, !bundleIdentifier.isEmpty {
             env["TERMMESH_BUNDLE_ID"] = bundleIdentifier
             env["CMUX_BUNDLE_ID"] = bundleIdentifier

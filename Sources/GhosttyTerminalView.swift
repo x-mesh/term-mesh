@@ -934,17 +934,6 @@ final class TerminalSurface: Identifiable, ObservableObject {
             env[pluginDirsKey] = pluginDirs
         }
 
-        if let cliBinPath = Bundle.main.resourceURL?.appendingPathComponent("bin").path {
-            let currentPath = env["PATH"]
-                ?? getenv("PATH").map { String(cString: $0) }
-                ?? ProcessInfo.processInfo.environment["PATH"]
-                ?? ""
-            if !currentPath.split(separator: ":").contains(Substring(cliBinPath)) {
-                let separator = currentPath.isEmpty ? "" : ":"
-                env["PATH"] = "\(cliBinPath)\(separator)\(currentPath)"
-            }
-        }
-
         func appendEnvPath(_ key: String, path: String, defaultValue: String? = nil) {
             guard !path.isEmpty else { return }
             var current = env[key]
@@ -994,44 +983,18 @@ final class TerminalSurface: Identifiable, ObservableObject {
             appendEnvPath("MANPATH", path: resourceURL.appendingPathComponent("man").path)
         }
 
-        // Shell integration: inject ZDOTDIR wrapper for zsh shells.
-        let shellIntegrationEnabled = UserDefaults.standard.object(forKey: "sidebarShellIntegration") as? Bool ?? true
-        if shellIntegrationEnabled,
-           let integrationDir = Bundle.main.resourceURL?.appendingPathComponent("shell-integration").path {
-            env["TERMMESH_SHELL_INTEGRATION"] = "1"
-            env["CMUX_SHELL_INTEGRATION"] = "1"
-            env["TERMMESH_SHELL_INTEGRATION_DIR"] = integrationDir
-            env["CMUX_SHELL_INTEGRATION_DIR"] = integrationDir
-
-            let shell = (env["SHELL"]?.isEmpty == false ? env["SHELL"] : nil)
-                ?? getenv("SHELL").map { String(cString: $0) }
-                ?? ProcessInfo.processInfo.environment["SHELL"]
-                ?? "/bin/zsh"
-            let shellName = URL(fileURLWithPath: shell).lastPathComponent
-            if shellName == "zsh" {
-                let candidateZdotdir = (env["ZDOTDIR"]?.isEmpty == false ? env["ZDOTDIR"] : nil)
-                    ?? getenv("ZDOTDIR").map { String(cString: $0) }
-                    ?? (ProcessInfo.processInfo.environment["ZDOTDIR"]?.isEmpty == false ? ProcessInfo.processInfo.environment["ZDOTDIR"] : nil)
-
-                if let candidateZdotdir, !candidateZdotdir.isEmpty {
-                    var isGhosttyInjected = false
-                    let ghosttyResources = (env["GHOSTTY_RESOURCES_DIR"]?.isEmpty == false ? env["GHOSTTY_RESOURCES_DIR"] : nil)
-                        ?? getenv("GHOSTTY_RESOURCES_DIR").map { String(cString: $0) }
-                        ?? (ProcessInfo.processInfo.environment["GHOSTTY_RESOURCES_DIR"]?.isEmpty == false ? ProcessInfo.processInfo.environment["GHOSTTY_RESOURCES_DIR"] : nil)
-                    if let ghosttyResources {
-                        let ghosttyZdotdir = URL(fileURLWithPath: ghosttyResources)
-                            .appendingPathComponent("shell-integration/zsh").path
-                        isGhosttyInjected = (candidateZdotdir == ghosttyZdotdir)
-                    }
-                    if !isGhosttyInjected {
-                        env["TERMMESH_ZSH_ZDOTDIR"] = candidateZdotdir
-                        env["CMUX_ZSH_ZDOTDIR"] = candidateZdotdir
-                    }
-                }
-
-                env["ZDOTDIR"] = integrationDir
-            }
+        let integrationLookup: (String) -> String? = { key in
+            (env[key]?.isEmpty == false ? env[key] : nil)
+                ?? getenv(key).map { String(cString: $0) }
+                ?? (ProcessInfo.processInfo.environment[key]?.isEmpty == false ? ProcessInfo.processInfo.environment[key] : nil)
         }
+        let integrationEnvironment = Self.shellIntegrationEnvironment(
+            resourceURL: Bundle.main.resourceURL,
+            shell: integrationLookup("SHELL") ?? "/bin/zsh",
+            integrationEnabled: UserDefaults.standard.object(forKey: "sidebarShellIntegration") as? Bool ?? true,
+            lookup: integrationLookup
+        )
+        env.merge(integrationEnvironment) { _, new in new }
 
         if !env.isEmpty {
             envVars.reserveCapacity(env.count)
@@ -1282,6 +1245,51 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// Claude Code would load two plugins with the same name. Returns nil when
     /// the key should stay unset, and "" when filtering emptied an inherited
     /// value, so Ghostty does not inherit the app's value again.
+    /// The variables that put this app's CLIs first on PATH and load
+    /// term-mesh's shell integration through the zsh ZDOTDIR wrapper. A shell
+    /// the daemon runs for this app gets them too
+    /// (`DaemonOwnedPanes.shellEnvironment`): it does not start through
+    /// Ghostty, so nothing else gives it the integration, and without it the
+    /// login files leave another install's `tm-agent` first on PATH.
+    /// `lookup` reads the value the shell would otherwise inherit.
+    nonisolated static func shellIntegrationEnvironment(
+        resourceURL: URL?,
+        shell: String,
+        integrationEnabled: Bool,
+        lookup: (String) -> String?
+    ) -> [String: String] {
+        var env: [String: String] = [:]
+        if let cliBinPath = resourceURL?.appendingPathComponent("bin").path {
+            let currentPath = lookup("PATH") ?? ""
+            if !currentPath.split(separator: ":").contains(Substring(cliBinPath)) {
+                let separator = currentPath.isEmpty ? "" : ":"
+                env["PATH"] = "\(cliBinPath)\(separator)\(currentPath)"
+            }
+        }
+        guard integrationEnabled,
+              let integrationDir = resourceURL?.appendingPathComponent("shell-integration").path
+        else { return env }
+        env["TERMMESH_SHELL_INTEGRATION"] = "1"
+        env["CMUX_SHELL_INTEGRATION"] = "1"
+        env["TERMMESH_SHELL_INTEGRATION_DIR"] = integrationDir
+        env["CMUX_SHELL_INTEGRATION_DIR"] = integrationDir
+        guard URL(fileURLWithPath: shell).lastPathComponent == "zsh" else { return env }
+        if let candidateZdotdir = lookup("ZDOTDIR"), !candidateZdotdir.isEmpty {
+            var isGhosttyInjected = false
+            if let ghosttyResources = lookup("GHOSTTY_RESOURCES_DIR") {
+                let ghosttyZdotdir = URL(fileURLWithPath: ghosttyResources)
+                    .appendingPathComponent("shell-integration/zsh").path
+                isGhosttyInjected = (candidateZdotdir == ghosttyZdotdir)
+            }
+            if !isGhosttyInjected {
+                env["TERMMESH_ZSH_ZDOTDIR"] = candidateZdotdir
+                env["CMUX_ZSH_ZDOTDIR"] = candidateZdotdir
+            }
+        }
+        env["ZDOTDIR"] = integrationDir
+        return env
+    }
+
     nonisolated static func claudePluginDirs(
         inherited: String?,
         bundlePluginPath: String?,
