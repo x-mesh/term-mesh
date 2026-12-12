@@ -55,6 +55,31 @@ def main() -> int:
         assert _wait(lambda: app.current_workspace() == local, 5), "the usual Cmd+P scope lost local switching"
 
         app._call("debug.command_palette.toggle", {"window_id": window})
+        query("@")
+
+        def select_remote_shells():
+            snapshot = app.command_palette_results(window, limit=30)
+            if snapshot.get("mode") != "peers" or snapshot.get("query") != "":
+                return False
+            for index, row in enumerate(snapshot.get("results") or []):
+                if row["command_id"] != "peer.remote-shells":
+                    continue
+                selected = snapshot["selected_index"]
+                if selected == index:
+                    return True
+                app.simulate_shortcut("down" if selected < index else "up")
+                return False
+            return False
+
+        assert _wait(select_remote_shells, 5), "empty @ scope did not offer a selectable Remote Shells row"
+        app.simulate_shortcut("enter")
+
+        def entered_remote_shells():
+            snapshot = app.command_palette_results(window, limit=30)
+            # The debug query omits the scope prefix: this pair represents @@.
+            return snapshot.get("mode") == "remoteShells" and snapshot.get("query") == ""
+
+        assert _wait(entered_remote_shells, 5), "selecting Remote Shells did not enter the empty @@ scope"
         query("@@" + token)
         rows = _wait(lambda: rows if len(rows := visible_rows("remoteShells") or []) == 2 else None, 10)
         assert rows and all(row["command_id"].startswith("remote-shell.") for row in rows), rows

@@ -11647,6 +11647,42 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
         _ = hostTask
     }
 
+    @MainActor
+    func test_paletteShellNeverAttachesAfterTheHostInstanceChanges() async throws {
+        let socketPath = "/tmp/peer-palette-(getpid())-(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        host.hostInstanceID = Data(repeating: 0xA1, count: 16)
+        let hostTask = try host.start()
+        defer { host.stop() }
+
+        let registry = PeerPaneHostRegistry.shared
+        let spec = PeerPaneHostSpec.direct(sockPath: socketPath)
+        let lease = try await registry.acquire(spec)
+        defer { registry.release(lease) }
+
+        let verified = try await PeerRelaySession.connect(hostSockPath: socketPath)
+        let expected = verified.hostInstanceID
+        XCTAssertEqual(expected, Data(repeating: 0xA1, count: 16))
+        await verified.cancel()
+        host.hostInstanceID = Data(repeating: 0xB2, count: 16)
+
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.surfaceType = "terminal"
+        do {
+            let pane = try await PeerPaneSession.attach(
+                lease: lease, surface: surface, title: "shell", spec: spec,
+                expectedHostInstanceID: expected
+            )
+            pane.teardown()
+            XCTFail("Attach accepted a replacement host")
+        } catch PeerPaneHostAcquireError.hostInstanceChanged(let key) {
+            XCTAssertEqual(key, spec.hostKey)
+        }
+        XCTAssertTrue(host.attachResumeSeqs().isEmpty, "AttachSurface reached the replacement host")
+        _ = hostTask
+    }
+
     /// Disconnect Host followed by any acquire of the same host — not only a
     /// sidebar Connect — must announce itself as the replacement, or panes
     /// parked on the retired lease wait for a reconnect that already
