@@ -55,6 +55,14 @@ impl AsRawFd for BorrowedMasterFd {
 const READ_BUF_SIZE: usize = 65536;
 const BROADCAST_BATCH_MAX_BYTES: usize = READ_BUF_SIZE;
 const BROADCAST_BATCH_WINDOW: Duration = Duration::from_millis(50);
+/// A batch still waiting for more bytes goes out once the PTY has given
+/// nothing for this long. Output that keeps coming refills the PTY within
+/// microseconds, so a flood still leaves in 64 KiB batches under the window
+/// above; only the tail of a burst stops waiting. Without it the last
+/// partial batch of every burst waited out the whole window: measured on a
+/// 12.6 MB `cat` in a relay pane, the viewer got its last byte 52 ms after
+/// the command ended, 6 ms with a 5 ms window.
+const BROADCAST_BATCH_QUIET: Duration = Duration::from_millis(3);
 const INTERACTIVE_OUTPUT_EPOCH: Duration = Duration::from_millis(50);
 const INTERACTIVE_OUTPUT_BUDGET_BYTES: usize = 4 * 1024;
 static MONOTONIC_ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
@@ -257,11 +265,21 @@ struct PtyBroadcastBatch {
     interactive_until: Option<tokio::time::Instant>,
     interactive_immediate_bytes: usize,
     interactive_bypass_active: bool,
+    /// When the pending batch goes out if no more output comes; only
+    /// meaningful while `pending` holds bytes.
+    quiet_due: Option<tokio::time::Instant>,
 }
 
 impl PtyBroadcastBatch {
+    /// The next time the reader must flush: the window's end, or earlier
+    /// once the pending batch has seen no new output for
+    /// [`BROADCAST_BATCH_QUIET`].
     fn deadline(&self) -> Option<tokio::time::Instant> {
-        self.deadline
+        let quiet = self.pending.as_ref().and(self.quiet_due);
+        match (self.deadline, quiet) {
+            (Some(window), Some(quiet)) => Some(window.min(quiet)),
+            (window, quiet) => window.or(quiet),
+        }
     }
 
     fn submit_at(
@@ -270,6 +288,7 @@ impl PtyBroadcastBatch {
         now: tokio::time::Instant,
         interactive: bool,
     ) -> PtyBroadcastBatchOutput {
+        self.quiet_due = Some(now + BROADCAST_BATCH_QUIET);
         let interactive_active = self.interactive_until.is_some_and(|until| now < until);
         if interactive && !interactive_active {
             self.interactive_until = Some(now + INTERACTIVE_OUTPUT_EPOCH);
@@ -6080,6 +6099,7 @@ mod tests {
             interactive_until: Some(now + INTERACTIVE_OUTPUT_EPOCH),
             interactive_immediate_bytes: 0,
             interactive_bypass_active: true,
+            quiet_due: None,
         };
         let output = batch_output(batch.submit_at(
             PtyChunk {
@@ -6104,6 +6124,88 @@ mod tests {
                 .sum::<usize>(),
             BROADCAST_BATCH_MAX_BYTES + 1
         );
+    }
+
+    #[test]
+    fn pty_broadcast_batch_sends_the_tail_once_output_pauses() {
+        let start = tokio::time::Instant::now();
+        let at = |micros| start + Duration::from_micros(micros);
+        let mut batch = PtyBroadcastBatch::default();
+        let first = PtyChunk {
+            seq: 0,
+            bytes: b"a".to_vec(),
+        };
+        assert_eq!(
+            batch.submit_at(first.clone(), at(0), false),
+            PtyBroadcastBatchOutput::One(first)
+        );
+        let tail = PtyChunk {
+            seq: 1,
+            bytes: b"tail".to_vec(),
+        };
+        assert_eq!(
+            batch.submit_at(tail.clone(), at(1_000), false),
+            PtyBroadcastBatchOutput::None
+        );
+        // The tail waits for the quiet time after its own arrival, not for
+        // the window that began with the first chunk.
+        let due = batch.deadline().expect("pending tail has a deadline");
+        assert_eq!(due, at(1_000) + BROADCAST_BATCH_QUIET);
+        assert!(due < at(0) + BROADCAST_BATCH_WINDOW);
+        assert_eq!(batch.flush_due_at(due), PtyBroadcastBatchOutput::One(tail));
+        // Nothing is pending, so only the window remains.
+        assert_eq!(batch.deadline(), Some(due + BROADCAST_BATCH_WINDOW));
+    }
+
+    #[test]
+    fn pty_broadcast_batch_flood_keeps_full_batches_and_the_window_cap() {
+        let start = tokio::time::Instant::now();
+        let at = |micros| start + Duration::from_micros(micros);
+        let mut batch = PtyBroadcastBatch::default();
+        let mut sent = Vec::new();
+        let mut seq = 0u64;
+        // A flood: 1 KiB reads 20 us apart. The quiet time never passes
+        // between two reads, so batches leave only when full.
+        for step in 0..(4 * BROADCAST_BATCH_MAX_BYTES / 1024) as u64 {
+            let now = at(step * 20);
+            if let Some(due) = batch.deadline() {
+                assert!(due > now, "flushed mid-flood at step {step}");
+            }
+            let chunk = PtyChunk {
+                seq,
+                bytes: vec![b'f'; 1024],
+            };
+            seq += 1024;
+            sent.extend(batch_output(batch.submit_at(chunk, now, false)));
+        }
+        assert_eq!(sent[0].bytes.len(), 1024, "first chunk goes out at once");
+        assert!(sent[1..]
+            .iter()
+            .all(|chunk| chunk.bytes.len() == BROADCAST_BATCH_MAX_BYTES));
+
+        // Small output that never pauses for the quiet time still leaves by
+        // the window's end.
+        let mut batch = PtyBroadcastBatch::default();
+        let first = PtyChunk {
+            seq: 0,
+            bytes: b"x".to_vec(),
+        };
+        batch.submit_at(first, at(0), false);
+        for step in 1..=60u64 {
+            let now = at(step * 1_000);
+            if batch.deadline().is_some_and(|due| due <= now) {
+                break;
+            }
+            batch.submit_at(
+                PtyChunk {
+                    seq: step,
+                    bytes: b"x".to_vec(),
+                },
+                now,
+                false,
+            );
+        }
+        assert_eq!(batch.deadline(), Some(at(0) + BROADCAST_BATCH_WINDOW));
     }
 
     #[test]
