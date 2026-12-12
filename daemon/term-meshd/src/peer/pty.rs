@@ -636,6 +636,26 @@ pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// The longest a full PTY input queue makes [`write_all`] wait before it
+/// tries the write again. `poll` normally returns as soon as the child reads,
+/// well before this.
+const WRITE_RETRY_WAIT: Duration = Duration::from_millis(1);
+
+/// Wait until `master_fd` takes more input, or `limit` passes. A macOS PTY
+/// accepts about 1 KB per write, so a fixed 1 ms sleep after each refusal
+/// held large input to about 0.6 MB/s: a 4 MiB write took 6–7 s, against
+/// 0.4 s waiting on `POLLOUT`. The result is ignored: the caller writes
+/// again either way, and that write reports a hangup or a bad fd.
+fn wait_writable(master_fd: RawFd, limit: Duration) {
+    let mut pollfd = libc::pollfd {
+        fd: master_fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // Safety: one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut pollfd, 1, limit.as_millis() as libc::c_int) };
+}
+
 pub fn write_all(master_fd: RawFd, bytes: &[u8]) -> io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
@@ -661,7 +681,7 @@ pub fn write_all(master_fd: RawFd, bytes: &[u8]) -> io::Result<()> {
         match err.raw_os_error() {
             Some(libc::EINTR) => continue,
             Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK => {
-                std::thread::sleep(Duration::from_millis(1));
+                wait_writable(master_fd, WRITE_RETRY_WAIT);
                 continue;
             }
             _ => return Err(err),
