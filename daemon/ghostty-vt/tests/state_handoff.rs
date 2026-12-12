@@ -307,3 +307,24 @@ fn damaged_state_is_refused() {
     newer[8..10].copy_from_slice(&2u16.to_le_bytes());
     assert!(decode(&newer).is_err(), "unknown format version");
 }
+
+/// A daemon replaced by an image with a larger scrollback limit decodes the
+/// old state under the new options: no row is lost, and the history then grows
+/// to the new limit.
+#[test]
+fn state_decoded_under_a_larger_limit_keeps_its_rows_and_grows() {
+    let source = history();
+    let before = source.scrollback_rows();
+    assert!(before >= OPTS.scrollback_lines, "{before}");
+    let larger = Options {
+        scrollback_lines: 10_000,
+        ..OPTS
+    };
+    let bytes = source.encode_state().expect("encode state");
+    let mut t =
+        Terminal::decode_state(&bytes, larger, CONTINUATION_MAX_BYTES).expect("decode state");
+    assert_eq!(t.scrollback_rows(), before);
+    feed(&mut t, &corpus(6000, 16000, 100));
+    let after = t.scrollback_rows();
+    assert!(after >= larger.scrollback_lines, "{after}");
+}
