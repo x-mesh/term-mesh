@@ -137,7 +137,7 @@ For parallel/isolated builds (e.g., testing a feature alongside the main app), u
 ./scripts/reload.sh --tag fix-blur-effect
 ```
 
-This creates an isolated app with its own name, bundle ID, socket, and derived data path so it runs side-by-side with the main app. Important: use a non-`/tmp` derived data path if you need xcframework resolution (the script handles this automatically).
+This creates an isolated app with its own name, bundle ID, socket, and derived data path so it runs side-by-side with the main app. The tagged app also keeps its session, project declarations, and host profiles in `<peer state dir>/app` through `TERMMESH_E2E_STATE_DIR`. It does not read or write the production session file, and it starts without saved host profiles. `reloads.sh` does the same for the Release app. Important: use a non-`/tmp` derived data path if you need xcframework resolution (the script handles this automatically).
 
 Before launching a new tagged run, clean up any older tags you started in this session (quit old tagged app + remove its `/tmp` socket/derived data).
 

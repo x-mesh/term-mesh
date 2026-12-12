@@ -154,6 +154,15 @@ staging_peer_state_dir() {
   echo "${APP_SUPPORT_DIR}/term-meshd-$1-state"
 }
 
+# The app keeps its session, project declarations and host profiles under
+# `TERMMESH_E2E_STATE_DIR`, and without it in the paths every build on the
+# machine shares: a staging app restored the production app's session and wrote
+# its own layout over it every 30 seconds. Nested in the peer state directory so
+# the cleanup that removes one removes both.
+staging_app_state_dir() {
+  echo "$(staging_peer_state_dir "$1")/app"
+}
+
 # Writes the isolated socket and state paths into the copied app's
 # LSEnvironment. A function so the cleanup test can run it on a scratch plist.
 write_staging_launch_env() {
@@ -165,12 +174,15 @@ write_staging_launch_env() {
     || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_SOCKET_PATH string \"${TERMMESH_SOCKET}\"" "$plist"
   /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$plist" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_E2E_STATE_DIR \"${TERMMESH_APP_STATE_DIR}\"" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_E2E_STATE_DIR string \"${TERMMESH_APP_STATE_DIR}\"" "$plist"
 }
 
 STAGING_SLUG="${TAG_SLUG:-staging}"
 APP_SUPPORT_DIR="$HOME/Library/Application Support/term-mesh"
 TERMMESH_DAEMON_SOCKET="${APP_SUPPORT_DIR}/term-meshd-${STAGING_SLUG}.sock"
 TERMMESH_PEER_STATE_DIR="$(staging_peer_state_dir "$STAGING_SLUG")"
+TERMMESH_APP_STATE_DIR="$(staging_app_state_dir "$STAGING_SLUG")"
 TERMMESH_SOCKET="$(staging_socket_path "$BUNDLE_ID")"
 
 # Guards the one rm -rf below: only a path this script chose is reclaimable, and
@@ -408,7 +420,7 @@ OPEN_CLEAN_ENV=(
 # (LSEnvironment requires app restart to pick up plist changes).
 # STAGING is an isolated verification instance, so allow external tooling
 # (e.g. `tm-agent` run from a non-term-mesh shell) to drive it over the socket.
-"${OPEN_CLEAN_ENV[@]}" TERMMESH_SOCKET_PATH="$TERMMESH_SOCKET" TERMMESH_DAEMON_UNIX_PATH="$TERMMESH_DAEMON_SOCKET" TERMMESH_PEER_STATE_DIR="$TERMMESH_PEER_STATE_DIR" open "$APP_PATH" --env TERMMESH_SOCKET_MODE=allowAll
+"${OPEN_CLEAN_ENV[@]}" TERMMESH_SOCKET_PATH="$TERMMESH_SOCKET" TERMMESH_DAEMON_UNIX_PATH="$TERMMESH_DAEMON_SOCKET" TERMMESH_PEER_STATE_DIR="$TERMMESH_PEER_STATE_DIR" TERMMESH_E2E_STATE_DIR="$TERMMESH_APP_STATE_DIR" open "$APP_PATH" --env TERMMESH_SOCKET_MODE=allowAll
 osascript -e "tell application id \"${BUNDLE_ID}\" to activate" || true
 
 echo "socket: ${TERMMESH_SOCKET}"

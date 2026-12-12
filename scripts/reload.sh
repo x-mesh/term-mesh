@@ -143,6 +143,15 @@ tag_peer_state_dir() {
   echo "$HOME/Library/Application Support/term-mesh/term-meshd-dev-$1-state"
 }
 
+# The app keeps its session, project declarations and host profiles under
+# `TERMMESH_E2E_STATE_DIR`, and without it in the paths every build on the
+# machine shares: a tag app restored the production app's session and wrote its
+# own layout over it every 30 seconds. Nested in the peer state directory so
+# the cleanup that removes one removes both.
+tag_app_state_dir() {
+  echo "$(tag_peer_state_dir "$1")/app"
+}
+
 remove_tag_artifacts() {
   local tag="$1"
   local path="${TAG_TMP_ROOT}/term-mesh-${tag}"
@@ -779,6 +788,9 @@ if [[ -n "$TAG" && "$APP_NAME" != "$SEARCH_APP_NAME" ]]; then
       TERMMESH_PEER_STATE_DIR="$(tag_peer_state_dir "$TAG_SLUG")"
       /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_PEER_STATE_DIR \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST" 2>/dev/null \
         || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_PEER_STATE_DIR string \"${TERMMESH_PEER_STATE_DIR}\"" "$INFO_PLIST"
+      TERMMESH_APP_STATE_DIR="$(tag_app_state_dir "$TAG_SLUG")"
+      /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERMMESH_E2E_STATE_DIR \"${TERMMESH_APP_STATE_DIR}\"" "$INFO_PLIST" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERMMESH_E2E_STATE_DIR string \"${TERMMESH_APP_STATE_DIR}\"" "$INFO_PLIST"
       /usr/libexec/PlistBuddy -c "Set :LSEnvironment:TERM_MESH_MOBILE_ADDR \"${TERM_MESH_MOBILE_ADDR}\"" "$INFO_PLIST" 2>/dev/null \
         || /usr/libexec/PlistBuddy -c "Add :LSEnvironment:TERM_MESH_MOBILE_ADDR string \"${TERM_MESH_MOBILE_ADDR}\"" "$INFO_PLIST"
     fi
@@ -919,11 +931,13 @@ if [[ -n "${TAG_SLUG:-}" && -n "${TERMMESH_SOCKET:-}" ]]; then
     "TERMMESH_SOCKET_PATH=$TERMMESH_SOCKET" \
     "TERMMESH_DAEMON_UNIX_PATH=$TERMMESH_DAEMON_SOCKET" \
     "TERMMESH_DEBUG_LOG=$TERMMESH_DEBUG_LOG" \
+    "TERMMESH_E2E_STATE_DIR=$(tag_app_state_dir "$TAG_SLUG")" \
     "TERM_MESH_MOBILE_ADDR=${TERM_MESH_MOBILE_ADDR:-}"
 elif [[ -n "${TAG_SLUG:-}" ]]; then
   open_clean ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
     "TERMMESH_TAG=$TAG_SLUG" \
-    "TERMMESH_DEBUG_LOG=$TERMMESH_DEBUG_LOG"
+    "TERMMESH_DEBUG_LOG=$TERMMESH_DEBUG_LOG" \
+    "TERMMESH_E2E_STATE_DIR=$(tag_app_state_dir "$TAG_SLUG")"
 else
   echo "/tmp/term-mesh-debug.log" > /tmp/term-mesh-last-debug-log-path || true
   open_clean ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"}

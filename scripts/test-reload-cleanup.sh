@@ -37,6 +37,8 @@ seed_tag() {
   : > "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}.sock"
   mkdir -p "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state"
   : > "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state/peer-workspaces.json"
+  mkdir -p "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state/app"
+  : > "$HOME/Library/Application Support/term-mesh/term-meshd-dev-${tag}-state/app/session.json"
 }
 
 echo "safe_managed_tag_path"
@@ -355,6 +357,8 @@ echo "tag_peer_state_dir"
   ln -s "$SB/nowhere" "$(tag_peer_state_dir danglingstate)"
   tag_artifacts_exist danglingstate && r=yes || r=no
   check "a dangling peer state link counts as a tag artifact" "$r" "yes"
+  check "keeps the tag app's own state inside its peer state directory" "$(tag_app_state_dir alpha)" \
+    "$HOME/Library/Application Support/term-mesh/term-meshd-dev-alpha-state/app"
   exit $FAIL
 ) || FAIL=$((FAIL + $?))
 
