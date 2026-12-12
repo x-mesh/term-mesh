@@ -282,17 +282,56 @@ enum RemoteAdoptedPanes {
         }
     }
 
+    /// How a pane waits for its remote shell: a manual-IO surface while
+    /// manual IO is on, which keeps what is typed until the session reads it,
+    /// otherwise `RemotePaneHold`. Neither ever becomes a local shell.
+    enum Wait {
+        case script(RemotePaneHold)
+        case manual(RelayManualIO)
+
+        @MainActor static func current() -> Wait {
+            RelayManualIO.isEnabled ? .manual(RelayManualIO()) : .script(RemotePaneHold())
+        }
+
+        var command: String? {
+            if case .script(let hold) = self { return hold.command }
+            return nil
+        }
+
+        var environment: [String: String] {
+            if case .script(let hold) = self { return hold.environment }
+            return [:]
+        }
+
+        var manualIO: RelayManualIO? {
+            if case .manual(let io) = self { return io }
+            return nil
+        }
+    }
+
+    /// What a key typed at a failure notice asks for: `r` another try, any
+    /// other key to close the pane, as `RemotePaneHold` reads it.
+    enum NoticeAnswer: Equatable {
+        case retry
+        case close
+    }
+
+    nonisolated static func noticeAnswer(_ typed: Data) -> NoticeAnswer? {
+        guard let first = typed.first else { return nil }
+        return first == UInt8(ascii: "r") || first == UInt8(ascii: "R") ? .retry : .close
+    }
+
     /// One waiting pane and the shell it stands for.
-    private final class Waiting {
+    private final class Waiting: @unchecked Sendable {
         let panel: TerminalPanel
         let ref: SavedRemotePane
-        let hold: RemotePaneHold
+        let wait: Wait
         var inFlight = false
 
-        init(panel: TerminalPanel, ref: SavedRemotePane, hold: RemotePaneHold) {
+        init(panel: TerminalPanel, ref: SavedRemotePane, wait: Wait) {
             self.panel = panel
             self.ref = ref
-            self.hold = hold
+            self.wait = wait
         }
     }
 
@@ -319,12 +358,15 @@ enum RemoteAdoptedPanes {
             else { continue }
             var waiting: [(tabID: String, waiting: Waiting)] = []
             for (tabID, ref) in plan.refs {
-                let hold = RemotePaneHold()
+                let wait = Wait.current()
                 guard let panel = workspace.newRemoteTerminalTab(
-                    inPane: paneID, command: hold.command, environment: hold.environment
+                    inPane: paneID,
+                    command: wait.command,
+                    environment: wait.environment,
+                    manualIO: wait.manualIO
                 ) else { continue }
                 panel.pendingRemotePane = ref
-                waiting.append((tabID, Waiting(panel: panel, ref: ref, hold: hold)))
+                waiting.append((tabID, Waiting(panel: panel, ref: ref, wait: wait)))
             }
             guard !waiting.isEmpty else { continue }
             let placeholder = workspace.panels[placeholderID] as? TerminalPanel
@@ -386,8 +428,14 @@ enum RemoteAdoptedPanes {
         let spec = ref.host.spec
         func fail(_ message: String, _ error: Error? = nil) {
             RemoteWorkLog.error("Could not reattach a remote shell on \(spec.hostKey): \(message) \(error.map { "\($0)" } ?? "")")
-            waiting.hold.fail(failureText(message, cause: error, ref: ref))
-            watchForRetry(waiting, in: workspace)
+            let text = failureText(message, cause: error, ref: ref)
+            switch waiting.wait {
+            case .script(let hold):
+                hold.fail(text)
+                watchForRetry(waiting, hold: hold, in: workspace)
+            case .manual(let io):
+                answerNotice(text, io: io, waiting: waiting, in: workspace)
+            }
         }
         let registry = PeerPaneHostRegistry.shared
         let lease: PeerPaneHostLease
@@ -432,7 +480,10 @@ enum RemoteAdoptedPanes {
         }
         let session: PeerPaneSession
         do {
-            session = try await PeerPaneSession.attach(lease: lease, surface: surface, title: ref.title, spec: spec)
+            session = try await PeerPaneSession.attach(
+                lease: lease, surface: surface, title: ref.title, spec: spec,
+                manualIO: waiting.wait.manualIO != nil
+            )
         } catch {
             registry.release(lease)
             fail("Could not attach to the shell on the host.", error)
@@ -445,20 +496,54 @@ enum RemoteAdoptedPanes {
             session.teardown()
             return
         }
-        workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
-        panel.pendingRemotePane = nil
-        waiting.hold.handOver(to: session)
+        switch waiting.wait {
+        case .script(let hold):
+            workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
+            panel.pendingRemotePane = nil
+            hold.handOver(to: session)
+        case .manual(let io):
+            // Before the session starts: its first read takes the keys typed
+            // while the pane waited.
+            session.connectManualIO(io)
+            workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
+            panel.pendingRemotePane = nil
+        }
+    }
+
+    /// Show `text` in a manual-IO waiting pane and act on the next key:
+    /// `r` runs the attach again in the same pane, any other key closes it.
+    private static func answerNotice(_ text: String, io: RelayManualIO, waiting: Waiting, in workspace: Workspace) {
+        let ref = DaemonOwnedPanes.PanelRef(waiting.panel, in: workspace)
+        io.showFailureNotice(text + "\r\n") { typed in
+            guard let answer = noticeAnswer(typed) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch answer {
+                    case .close:
+                        ref.close()
+                    case .retry:
+                        guard let panel = ref.panel,
+                              let home = DaemonOwnedPanes.workspace(showing: panel, preferring: ref.workspace),
+                              panel.pendingRemotePane != nil
+                        else { return }
+                        io.showNotice("retrying...\r\n")
+                        io.resumeSessionInput()
+                        Task { @MainActor in await attach(waiting, in: home) }
+                    }
+                }
+            }
+        }
     }
 
     /// After a failure, run the attach again when the pane's key asks for it,
     /// for as long as the pane exists and has not attached.
-    private static func watchForRetry(_ waiting: Waiting, in workspace: Workspace) {
+    private static func watchForRetry(_ waiting: Waiting, hold: RemotePaneHold, in workspace: Workspace) {
         Task { @MainActor [weak workspace] in
             while let workspace,
                   (workspace.panels[waiting.panel.id] as? TerminalPanel) === waiting.panel,
                   waiting.panel.pendingRemotePane != nil {
-                if FileManager.default.fileExists(atPath: waiting.hold.retryPath) {
-                    try? FileManager.default.removeItem(atPath: waiting.hold.retryPath)
+                if FileManager.default.fileExists(atPath: hold.retryPath) {
+                    try? FileManager.default.removeItem(atPath: hold.retryPath)
                     await attach(waiting, in: workspace)
                     return
                 }

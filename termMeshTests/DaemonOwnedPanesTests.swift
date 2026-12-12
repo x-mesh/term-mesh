@@ -327,6 +327,52 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(io.handOverTypedInput { _ in }, Data(), "the keys went to the new pane")
     }
 
+    func test_aFailedWaitingPaneClosesOnReturnWhereverItIsNow() async throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let a = tabs.addWorkspace(select: false)
+        let b = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
+        let (waiting, io) = try waitingPane(in: b)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        DaemonOwnedPanes.showFailure("gone", in: waiting, io: io, workspace: b)
+        io.receiveInput(Data("q".utf8))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(b.panels[waiting.id] === waiting, "only Return closes it")
+
+        io.receiveInput(Data("\r".utf8))
+        let deadline = Date().addingTimeInterval(2)
+        while b.panels[waiting.id] != nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNil(b.panels[waiting.id])
+    }
+
+    func test_onlyReturnAnswersAFailureNotice() {
+        XCTAssertTrue(DaemonOwnedPanes.isReturn(Data("\r".utf8)))
+        XCTAssertTrue(DaemonOwnedPanes.isReturn(Data("\n".utf8)))
+        XCTAssertFalse(DaemonOwnedPanes.isReturn(Data("q".utf8)))
+        XCTAssertFalse(DaemonOwnedPanes.isReturn(Data()))
+    }
+
+    func test_aRestoreWaitsForEachReattachedShellInAManualIOPane() throws {
+        try XCTSkipUnless(RelayManualIO.isEnabled, "manual IO is turned off in this environment")
+        let tabs = TabManager(persistsSessionState: false)
+        let workspace = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(workspace) }
+        let saved = ExternalTreeNode.pane(pane("p", tabs: ["a", "b", "c"], selected: "a"))
+        let specs = ["a": spec("ka"), "b": spec("kb"), "c": spec("kc")]
+
+        let restoring = DaemonOwnedPanes.layOutRestore(savedTree: saved, specs: specs, in: workspace)
+
+        let waiting = try XCTUnwrap(restoring.first).waiting
+        XCTAssertEqual(waiting.map(\.spec.key), ["kb", "kc"])
+        XCTAssertTrue(
+            waiting.allSatisfy { $0.wait.manualIO != nil && $0.wait.command == nil },
+            "a reattach never becomes an app shell, so it needs no PTY even before the daemon is up"
+        )
+    }
+
     func test_aWaitingPaneThatIsGoneKeepsItsKeys() throws {
         let tabs = TabManager(persistsSessionState: false)
         let a = tabs.addWorkspace(select: false)

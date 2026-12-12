@@ -273,6 +273,41 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertEqual(frames.map(\.payload), [Data([80, 0, 24, 0]), Data([0x34, 0x12, 0xCD, 0xAB])])
     }
 
+    func testAFailureNoticeTakesOnlyTheKeysTypedAfterIt() async throws {
+        let recorder = Recorder()
+        let io = makeIO(recorder)
+        io.attach(fakeSurface)
+        let answers = TypedSink()
+        io.receiveInput(Data("ls\r".utf8))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        io.showFailureNotice("gone\r\n") { answers.append($0) }
+        io.receiveInput(Data("\r".utf8))
+        let deadline = Date().addingTimeInterval(2)
+        while answers.all.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(answers.all, Data("\r".utf8), "the command typed while waiting is not the answer")
+        XCTAssertEqual(recorder.all, [Data("gone\r\n".utf8)])
+        let frames = try await collect(io, count: 1, timeout: 0.2)
+        XCTAssertEqual(frames.count, 0, "no session reads input while the notice shows")
+    }
+
+    func testKeysAfterARetryGoToTheNextSessionWithThePaneSize() async throws {
+        let io = makeIO(Recorder())
+        let answers = TypedSink()
+        io.noteGrid(cols: 80, rows: 24)
+        io.receiveInput(Data("x".utf8))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        io.showFailureNotice("gone\r\n") { answers.append($0) }
+        io.resumeSessionInput()
+        io.receiveInput(Data("y".utf8))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let frames = try await collect(io, count: 2)
+        XCTAssertEqual(frames.map(\.type), [resize, keyInput])
+        XCTAssertEqual(frames.last?.payload, Data("y".utf8))
+        XCTAssertEqual(answers.all, Data())
+    }
+
     func testFramesBeforeTheReaderStartsAreKeptInOrder() async throws {
         let io = makeIO(Recorder())
         io.noteGrid(cols: 100, rows: 30)

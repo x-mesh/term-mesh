@@ -12,6 +12,15 @@ final class RemoteAdoptedPanesTests: XCTestCase {
         try JSONDecoder().decode(SavedRemotePane.self, from: JSONEncoder().encode(pane))
     }
 
+    func test_rRetriesAFailedPaneAndAnyOtherKeyClosesIt() {
+        XCTAssertEqual(RemoteAdoptedPanes.noticeAnswer(Data("r".utf8)), .retry)
+        XCTAssertEqual(RemoteAdoptedPanes.noticeAnswer(Data("R".utf8)), .retry)
+        XCTAssertEqual(RemoteAdoptedPanes.noticeAnswer(Data("\r".utf8)), .close)
+        XCTAssertEqual(RemoteAdoptedPanes.noticeAnswer(Data("q".utf8)), .close)
+        XCTAssertEqual(RemoteAdoptedPanes.noticeAnswer(Data("\u{1B}[A".utf8)), .close)
+        XCTAssertNil(RemoteAdoptedPanes.noticeAnswer(Data()))
+    }
+
     func test_aDirectPaneReferenceSurvivesJSON() throws {
         let pane = SavedRemotePane(
             host: .direct(sockPath: "/tmp/peer.sock"),

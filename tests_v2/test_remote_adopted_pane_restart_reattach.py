@@ -12,6 +12,11 @@ shell's PID through the pane, then restarts the local app twice.
    restart that pane says the shell is no longer running, and still holds that
    one tab.
 
+The restored pane uses manual IO (the relay helper when
+TERMMESH_PEER_RELAY_MANUAL_IO=0). A manual-IO pane answers its notice itself:
+`r` tries again in the same pane, which says the shell is gone again, and
+Return closes the pane.
+
 A restart keeps the panes but brings back one local shell per pane, so local
 tabs beyond the first are not compared.
 
@@ -40,6 +45,8 @@ from termmesh import termmesh, termmeshError
 
 PROFILE_ENV = "TERMMESH_E2E_REMOTE_LEADER_HOST_PROFILE_JSON"
 GONE_TEXT = "This shell is no longer running on the host."
+MANUAL_IO = os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") != "0"
+EXPECTED_DELIVERY = "manualSurface" if MANUAL_IO else "relaySocket"
 
 
 def _wait(predicate, timeout_s: float, interval_s: float = 0.25):
@@ -195,6 +202,9 @@ def main() -> int:
             )
         if not _remote_alive(target, remote_pid):
             raise termmeshError(f"remote shell {remote_pid} died across the restart")
+        deliveries = {s.get("pty_delivery") for s in sessions}
+        if deliveries != {EXPECTED_DELIVERY}:
+            raise termmeshError(f"the reattached pane uses {deliveries!r}, expected {EXPECTED_DELIVERY}")
         print(f"PASS reattach: pane {next(s for s, p in answered.items() if p == remote_id)} "
               f"runs remote shell {remote_id}")
 
@@ -221,6 +231,18 @@ def main() -> int:
         if live:
             raise termmeshError(f"a remote pane is still live after its shell ended: {live!r}")
         print(f"PASS shell gone: pane {gone} reports it and holds no local shell")
+
+        if MANUAL_IO:
+            # --- 3. the notice answers r and Return in the manual-IO pane
+            c.send_surface(gone, "r")
+            if _wait(lambda: _text(c, gone).count(GONE_TEXT) >= 2 or None, timeout_s=30, interval_s=0.5) is None:
+                raise termmeshError(f"r did not try again in the pane: {_text(c, gone)[-400:]!r}")
+            if "retrying..." not in _text(c, gone):
+                raise termmeshError(f"the retry was not shown: {_text(c, gone)[-400:]!r}")
+            c.send_surface(gone, "\r")
+            if _wait(lambda: gone not in _surfaces(c) or None, timeout_s=10) is None:
+                raise termmeshError(f"Return did not close the pane: {_surfaces(c)!r}")
+            print(f"PASS notice: r retried in pane {gone} and Return closed it")
     return 0
 
 
