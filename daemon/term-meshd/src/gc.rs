@@ -348,6 +348,9 @@ pub struct GcPaths {
     pub ghosttykit_cache: PathBuf,
     pub cargo_target_cache: PathBuf,
     pub swiftpm_cache: PathBuf,
+    pub xcode_derived_data: PathBuf,
+    pub cargo_config: PathBuf,
+    pub cargo_build_dir_idle_days: u64,
     pub checkout_roots: Vec<PathBuf>,
     /// `reclaim_idle_shells` in `gc.json`: the periodic sweep also ends
     /// idle peer shells, by the rules of the `peer_surfaces` category.
@@ -369,6 +372,9 @@ impl GcPaths {
             ghosttykit_cache: home.join(".cache").join("term-mesh").join("ghosttykit"),
             cargo_target_cache: build_cache.join("cargo-target"),
             swiftpm_cache: build_cache.join("SourcePackages"),
+            xcode_derived_data: home.join("Library/Developer/Xcode/DerivedData"),
+            cargo_config: home.join(".cargo/config.toml"),
+            cargo_build_dir_idle_days: 14,
             checkout_roots: Vec::new(),
             reclaim_idle_shells: false,
         }
@@ -386,6 +392,7 @@ struct GcConfig {
     /// Off unless set: ending a shell loses whatever it held.
     #[serde(default)]
     reclaim_idle_shells: bool,
+    cargo_build_dir_idle_days: Option<u64>,
 }
 
 pub const GC_CONFIG_FILE: &str = "gc.json";
@@ -395,6 +402,9 @@ pub fn default_paths() -> Option<GcPaths> {
         let mut paths = GcPaths::from_home(&home);
         let config = load_config(&home.join(".term-mesh").join(GC_CONFIG_FILE));
         paths.reclaim_idle_shells = config.reclaim_idle_shells;
+        if let Some(days) = config.cargo_build_dir_idle_days {
+            paths.cargo_build_dir_idle_days = days;
+        }
         paths.checkout_roots =
             checkout_roots(config, &home.join(".term-mesh").join(GC_CONFIG_FILE));
         paths
@@ -977,13 +987,15 @@ fn scan_build_caches(
         ],
     );
     report.note = Some(
-        "tag/shared caches are reported; Cargo target directories of inactive worktrees and primary repositories are reclaimable"
+        "tag/shared caches are reported; inactive Cargo targets, orphaned DerivedData, and stale Cargo build-dir caches are reclaimable"
             .into(),
     );
     if !opts.deep {
         report.note = Some("pass deep=true to size build caches".into());
         return report;
     }
+
+    scan_extra_build_caches(paths, now, &mut report);
 
     // Tagged debug builds: /tmp/term-mesh-<tag> carrying Xcode derived data.
     if let Ok(entries) = fs::read_dir(&paths.tmp) {
@@ -1151,6 +1163,229 @@ fn scan_build_caches(
     }
 
     report
+}
+
+fn scan_extra_build_caches(paths: &GcPaths, now: SystemTime, report: &mut GcCategoryReport) {
+    let mut xcode_files = None;
+    if cfg!(target_os = "macos") && !is_symlink(&paths.xcode_derived_data) {
+        report.roots.push(display(&paths.xcode_derived_data));
+        for dir in real_subdirectories(&paths.xcode_derived_data) {
+            if orphaned_derived_data(&dir) {
+                let open_files = xcode_files.get_or_insert_with(xcode_open_build_files);
+                let active = fs::canonicalize(&dir).map_or(true, |resolved| {
+                    open_files.iter().any(|file| file.starts_with(&resolved))
+                });
+                push_extra_cache(
+                    report,
+                    &dir,
+                    now,
+                    "orphaned_xcode_derived_data",
+                    active,
+                    None,
+                );
+            }
+        }
+    }
+
+    let Some(root) = cargo_build_dir_root(&paths.cargo_config) else {
+        return;
+    };
+    // Reject symlinked roots and ancestors; the hash glob must not redirect.
+    if fs::canonicalize(&root).ok().as_deref() != Some(root.as_path()) {
+        return;
+    }
+    report.roots.push(display(&root));
+    let min_age = Duration::from_secs(paths.cargo_build_dir_idle_days.saturating_mul(86_400));
+    let is_hex = |path: &Path, len| {
+        let name = file_name(path);
+        name.len() == len && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    for bucket in real_subdirectories(&root)
+        .into_iter()
+        .filter(|p| is_hex(p, 2))
+    {
+        for dir in real_subdirectories(&bucket)
+            .into_iter()
+            .filter(|p| is_hex(p, 14))
+        {
+            push_extra_cache(
+                report,
+                &dir,
+                now,
+                "stale_cargo_build_dir",
+                false,
+                Some(min_age),
+            );
+        }
+    }
+}
+
+fn push_extra_cache(
+    report: &mut GcCategoryReport,
+    path: &Path,
+    now: SystemTime,
+    reason: &str,
+    active: bool,
+    min_age: Option<Duration>,
+) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let newest = newest_cache_write(path, &metadata);
+    let age = newest.and_then(|time| now.duration_since(time).ok());
+    if min_age.is_some_and(|minimum| age.is_none_or(|age| age < minimum)) {
+        return;
+    }
+    let mut blockers = Vec::new();
+    if active || build_running(path) {
+        blockers.push("build_running".into());
+    } else if age.is_none_or(|age| age < RECENT_BUILD_WINDOW) {
+        blockers.push("recently_built".into());
+    }
+    report.push(GcCandidate {
+        path: display(path),
+        bytes: dir_size(path),
+        modified_ms: newest.map_or_else(|| modified_ms(&metadata), system_time_ms),
+        kind: "directory".into(),
+        branch: None,
+        reasons: vec![reason.into(), "regenerable".into()],
+        blockers,
+        identity: Some(file_identity(&metadata)),
+    });
+}
+
+/// Check nested build output as well as the directory itself. Building can
+/// overwrite an existing file without changing any of its parents' mtimes.
+fn newest_cache_write(path: &Path, metadata: &fs::Metadata) -> Option<SystemTime> {
+    let mut newest = metadata.modified().ok()?;
+    let mut visited = 0;
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            visited += 1;
+            if visited > SIZE_WALK_BUDGET {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            newest = newest.max(metadata.modified().ok()?);
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Some(newest)
+}
+
+fn orphaned_derived_data(dir: &Path) -> bool {
+    let plist = dir.join("info.plist");
+    if !bounded_regular_file(&plist) {
+        return false;
+    }
+    let Ok(result) = std::process::Command::new("/usr/bin/plutil")
+        .args([
+            "-extract",
+            "WorkspacePath",
+            "raw",
+            "-expect",
+            "string",
+            "-o",
+            "-",
+        ])
+        .arg(&plist)
+        .output()
+    else {
+        return false;
+    };
+    let Ok(value) = std::str::from_utf8(&result.stdout) else {
+        return false;
+    };
+    let workspace = Path::new(value.strip_suffix('\n').unwrap_or(value));
+    result.status.success()
+        && workspace.is_absolute()
+        && fs::symlink_metadata(workspace)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn xcode_open_build_files() -> Vec<PathBuf> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system
+        .processes()
+        .iter()
+        .filter(|(_, process)| {
+            let name = process.name().to_string_lossy().to_ascii_lowercase();
+            name == "xcodebuild" || name.contains("buildservice")
+        })
+        .flat_map(|(pid, _)| crate::proc_files::open_file_paths(pid.as_u32()))
+        .collect()
+}
+
+fn bounded_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+}
+
+fn cargo_build_dir_root(config: &Path) -> Option<PathBuf> {
+    if !bounded_regular_file(config) {
+        return None;
+    }
+    parse_cargo_build_dir_root(&fs::read_to_string(config).ok()?)
+}
+
+/// Accept Cargo's ordinary single-line [build] setting. Decline multiline
+/// strings, ambiguous spellings, and templates that do not name our hash
+/// layout. A partial TOML match must never broaden the deletion scope.
+fn parse_cargo_build_dir_root(config: &str) -> Option<PathBuf> {
+    if config.contains("\"\"\"") || config.contains("'''") {
+        return None;
+    }
+    let mut in_build = false;
+    let mut root = None;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_build = line.split('#').next()?.trim() == "[build]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !in_build || key.trim() != "build-dir" {
+            continue;
+        }
+        if root.is_some() {
+            return None;
+        }
+        let value = value.trim_start();
+        let (path, rest) = if let Some(literal) = value.strip_prefix('\'') {
+            let (path, rest) = literal.split_once('\'')?;
+            (path.to_owned(), rest)
+        } else {
+            let mut stream = serde_json::Deserializer::from_str(value).into_iter::<String>();
+            let path = stream.next()?.ok()?;
+            (path, &value[stream.byte_offset()..])
+        };
+        if !rest.trim().is_empty() && !rest.trim_start().starts_with('#') {
+            return None;
+        }
+        let prefix = path
+            .strip_suffix("{workspace-path-hash}")?
+            .strip_suffix('/')?;
+        let path = Path::new(prefix);
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || prefix.contains(['{', '}'])
+        {
+            return None;
+        }
+        root = Some(path.to_path_buf());
+    }
+    root
 }
 
 /// A Cargo target directory touched within this window may belong to a build
@@ -3779,6 +4014,155 @@ mod tests {
 
         execute_sweep(&paths, &plan, true, false, &refs).unwrap();
         assert!(target.exists());
+    }
+
+    #[test]
+    fn cargo_build_dir_templates_must_point_to_the_workspace_hash_layout() {
+        for value in [
+            "[build]
+ build-dir = '/tmp/cache with spaces/{workspace-path-hash}' # retained
+",
+            "[build] # cargo
+ build-dir = \"/tmp/cache with spaces/{workspace-path-hash}\"
+",
+        ] {
+            assert_eq!(
+                parse_cargo_build_dir_root(value),
+                Some(PathBuf::from("/tmp/cache with spaces"))
+            );
+        }
+        for value in [
+            "",
+            "[net]
+build-dir = '/tmp/cache/{workspace-path-hash}'",
+            "[build]
+build-dir = '/tmp/cache'",
+            "[build]
+build-dir = '/tmp/cache/{workspace-path-hash}/debug'",
+            "[build]
+build-dir = 'relative/{workspace-path-hash}'",
+            "[build]
+build-dir = '/{workspace-path-hash}'",
+            "[build]
+build-dir = '/tmp/../cache/{workspace-path-hash}'",
+        ] {
+            assert_eq!(parse_cargo_build_dir_root(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn stale_cargo_build_dirs_require_config_and_keep_recent_or_locked_builds() {
+        use std::os::unix::io::AsRawFd;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let paths = paths_for(&root);
+        let cache = root.join("builds");
+        let old = cache.join("ab/0123456789abcd");
+        let locked = cache.join("ab/123456789abcde");
+        let recent = cache.join("ab/23456789abcdef");
+        let wrong = cache.join("ab/not-a-hash");
+        let stale = SystemTime::now() - Duration::from_secs(15 * 86_400);
+        for dir in [&old, &locked, &recent, &wrong] {
+            let profile = dir.join("debug");
+            fs::create_dir_all(&profile).unwrap();
+            let lock = profile.join(".cargo-build-lock");
+            fs::write(&lock, b"").unwrap();
+            for path in [&profile, dir, &lock] {
+                filetime_set(path, stale);
+            }
+        }
+        fs::write(recent.join("debug/recent-output"), b"fresh").unwrap();
+        let lock = fs::File::open(locked.join("debug/.cargo-build-lock")).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        let refs = GcRefs::default();
+        let opts = deep(CATEGORY_BUILD_CACHES);
+        assert!(root_target_candidate(&build_plan(&paths, &opts, &refs), &old).is_none());
+        fs::create_dir_all(paths.cargo_config.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.cargo_config,
+            format!(
+                "[build]
+build-dir = '{}/{{workspace-path-hash}}'
+",
+                cache.display()
+            ),
+        )
+        .unwrap();
+
+        let plan = build_plan(&paths, &opts, &refs);
+        assert!(root_target_candidate(&plan, &old).unwrap().reclaimable());
+        assert_eq!(
+            root_target_candidate(&plan, &locked).unwrap().blockers,
+            ["build_running"]
+        );
+        assert!(root_target_candidate(&plan, &recent).is_none());
+        assert!(root_target_candidate(&plan, &wrong).is_none());
+        assert!(root_target_candidate(
+            &build_plan(&paths, &only(CATEGORY_BUILD_CACHES), &refs),
+            &old
+        )
+        .is_none());
+        execute_sweep(&paths, &plan, false, false, &refs).unwrap();
+        assert!(old.exists(), "preview must not delete");
+        execute_sweep(&paths, &plan, true, false, &refs).unwrap();
+        assert!(!old.exists());
+        assert!(locked.exists() && recent.exists() && wrong.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn derived_data_needs_a_readable_orphaned_workspace_and_no_recent_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths_for(temp.path());
+        let existing = temp.path().join("live.xcworkspace");
+        fs::create_dir(&existing).unwrap();
+        let missing = temp.path().join("gone.xcworkspace");
+        let make_plist = |name: &str, workspace: &Path| {
+            let dir = paths.xcode_derived_data.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let plist = dir.join("info.plist");
+            fs::write(
+                &plist,
+                format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>WorkspacePath</key><string>{}</string></dict></plist>"#, workspace.display()),
+            ).unwrap();
+            (dir, plist)
+        };
+        let (old, plist) = make_plist("Old-cache", &missing);
+        let stale = SystemTime::now() - RECENT_BUILD_WINDOW - Duration::from_secs(60);
+        filetime_set(&old, stale);
+        filetime_set(&plist, stale);
+        let (orphan, orphan_plist) =
+            make_plist("Orphan-cache", &temp.path().join("absent.xcodeproj"));
+        filetime_set(&orphan, stale);
+        filetime_set(&orphan_plist, stale);
+        let (live, _) = make_plist("Live-cache", &existing);
+        let (recent, _) = make_plist("Recent-cache", &missing);
+        let invalid = paths.xcode_derived_data.join("Bad-cache");
+        let absent = paths.xcode_derived_data.join("No-plist");
+        fs::create_dir(&invalid).unwrap();
+        fs::create_dir(&absent).unwrap();
+        fs::write(invalid.join("info.plist"), "invalid").unwrap();
+
+        let refs = GcRefs::default();
+        let plan = build_plan(&paths, &deep(CATEGORY_BUILD_CACHES), &refs);
+        assert!(root_target_candidate(&plan, &old).unwrap().reclaimable());
+        assert_eq!(
+            root_target_candidate(&plan, &recent).unwrap().blockers,
+            ["recently_built"]
+        );
+        for keep in [&live, &invalid, &absent] {
+            assert!(root_target_candidate(&plan, keep).is_none());
+        }
+
+        // If the checkout is restored after planning, apply must recheck it.
+        fs::create_dir(&missing).unwrap();
+        execute_sweep(&paths, &plan, true, false, &refs).unwrap();
+        assert!(old.exists());
+        assert!(!orphan.exists());
     }
 
     #[test]
