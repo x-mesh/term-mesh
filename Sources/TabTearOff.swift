@@ -319,7 +319,7 @@ extension AppDelegate {
                     surface: sourceSession.originSurface,
                     title: sourceSession.surfaceTitle,
                     spec: sourceSession.originSpec,
-                    manualIO: RelayManualIO.isEnabled
+                    manualIO: sourceSession.copyUsesManualIO
                 )
             } catch {
                 RemoteWorkLog.info("Remote pane tear-off failed: \(error.localizedDescription)")

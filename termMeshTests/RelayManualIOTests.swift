@@ -35,6 +35,9 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: nil))
         XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: "1"))
         XCTAssertFalse(RelayManualIO.isEnabled(environmentValue: "0"))
+        // Any other value, empty or "false" included, keeps the default.
+        XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: ""))
+        XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: "false"))
     }
 
     private func makeIO(_ recorder: Recorder) -> RelayManualIO {

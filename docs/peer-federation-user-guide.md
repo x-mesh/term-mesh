@@ -123,7 +123,8 @@ sidebar shows each remote pane of the workspace.
 
 The app writes the host output of a relay pane directly into the pane. No
 relay helper process and no second PTY are in the path. Daemon-owned panes,
-adopted panes and the separate relay windows still use the relay helper. To
+adopted panes and the separate relay windows still use the relay helper. A
+host agent pane shows agent events, not a terminal, and uses neither. To
 use the relay helper for all relay panes, start the app with
 `TERMMESH_PEER_RELAY_MANUAL_IO=0`.
 

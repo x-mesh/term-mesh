@@ -5586,6 +5586,16 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertTrue(io.environment.isEmpty)
     }
 
+    /// A torn-off copy follows the pane it copies even when the default
+    /// (manual IO, unless the environment says `0`) differs.
+    @MainActor
+    func test_copyOfAPaneKeepsItsDelivery() async throws {
+        let helperCopy = try await attachPane(surfaceType: nil, manualIO: false) { $0.copyUsesManualIO }
+        XCTAssertFalse(helperCopy)
+        let manualCopy = try await attachPane(surfaceType: nil, manualIO: true) { $0.copyUsesManualIO }
+        XCTAssertTrue(manualCopy)
+    }
+
     @MainActor
     func test_paneIOForAHelperSessionRunsTheHelper() async throws {
         let (io, launch) = try await attachPane(surfaceType: nil, manualIO: false) {

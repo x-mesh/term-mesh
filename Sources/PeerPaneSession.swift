@@ -852,6 +852,13 @@ final class PeerPaneSession {
         let manualIO: RelayManualIO?
     }
 
+    /// Whether another view of this pane's surface, such as a tab torn off
+    /// into a new window, uses manual IO: the same delivery as this pane,
+    /// not the current default.
+    var copyUsesManualIO: Bool {
+        Self.replacementUsesManualIO(previous: relaySession.ptyDelivery)
+    }
+
     func makePaneIO() -> PaneIO {
         if relaySession.ptyDelivery == .manualSurface {
             return PaneIO(command: nil, environment: [:], manualIO: RelayManualIO())
