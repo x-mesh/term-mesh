@@ -1004,6 +1004,18 @@ def obsolete_release_branches(version: str) -> list[str]:
     return found
 
 
+def debug_check_derived_data(version: str) -> Path:
+    # Xcode's default DerivedData is keyed by the checkout path, so each release
+    # worktree left a ~4.7 GB directory behind after cleanup removed the checkout.
+    return Path("/tmp") / f"term-mesh-release-{version}-debug"
+
+
+def debug_check_build_command(version: str) -> list[str]:
+    return ["xcodebuild", "-project", "GhosttyTabs.xcodeproj", "-scheme", "term-mesh",
+            "-configuration", "Debug", "-destination", "platform=macOS",
+            "-derivedDataPath", str(debug_check_derived_data(version)), "build"]
+
+
 def cleanup(state: dict[str, Any], *, keep_worktrees: bool) -> None:
     """Reclaim the release checkouts once verify passed.
 
@@ -1036,6 +1048,10 @@ def cleanup(state: dict[str, Any], *, keep_worktrees: bool) -> None:
         run("git", "branch", "-D", name, check=False)
         (stuck_branches if git("branch", "--list", name) else branches).append(name)
     receipt: dict[str, Any] = {"worktrees": worktrees, "branches": branches}
+    derived = debug_check_derived_data(state["version"])
+    if derived.exists():
+        shutil.rmtree(derived, ignore_errors=True)
+        receipt["failed_derived_data" if derived.exists() else "derived_data"] = [str(derived)]
     if stuck_worktrees:
         receipt["failed_worktrees"] = stuck_worktrees
     if stuck_branches:
@@ -1141,8 +1157,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         elif f"term-mesh@{state['version']}" not in git("-C", str(wt), "log", "-1", "--format=%s"):
             raise ReleaseError("release metadata is clean but the release commit is missing")
         run("bash", "scripts/test-ghostty-kit-guard.sh", cwd=wt)
-        run("xcodebuild", "-project", "GhosttyTabs.xcodeproj", "-scheme", "term-mesh",
-            "-configuration", "Debug", "-destination", "platform=macOS", "build", cwd=wt)
+        run(*debug_check_build_command(state["version"]), cwd=wt)
         # The daemon links the prebuilt libghostty-vt; a missing asset stops the
         # release here instead of inside cargo.
         run("bash", "scripts/fetch-libghostty-vt.sh", cwd=wt)
