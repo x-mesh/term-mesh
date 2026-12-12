@@ -137,9 +137,15 @@ For parallel/isolated builds (e.g., testing a feature alongside the main app), u
 ./scripts/reload.sh --tag fix-blur-effect
 ```
 
-This creates an isolated app with its own name, bundle ID, socket, and derived data path so it runs side-by-side with the main app. The tagged app also keeps its session, project declarations, and host profiles in `<peer state dir>/app` through `TERMMESH_E2E_STATE_DIR`. It does not read or write the production session file, and it starts without saved host profiles. `reloads.sh` does the same for the Release app. Important: use a non-`/tmp` derived data path if you need xcframework resolution (the script handles this automatically).
+The tag gives the app its own name, bundle ID, socket, and DerivedData path.
+Both `reload.sh` and `reloads.sh` store the app's session, projects, and host profiles in `<peer state dir>/app`.
+A new tag starts with empty state. If you reuse a tag, the app can restore its saved session and host profiles.
 
-Before launching a new tagged run, clean up any older tags you started in this session (quit old tagged app + remove its `/tmp` socket/derived data).
+For Debug, run `./scripts/reload.sh --tag <tag> --cleanup` to stop the app and remove its managed files.
+For Release, run `./scripts/reloads.sh --tag <tag> --cleanup`.
+Both commands remove the tag's app state together with its peer state, sockets, and managed build files.
+To start the same tag with empty state, run its cleanup command first.
+Use a DerivedData path outside `/tmp` if you need Xcode to resolve XCFrameworks.
 
 
 ## Debug event log

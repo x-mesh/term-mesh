@@ -362,6 +362,42 @@ echo "tag_peer_state_dir"
   exit $FAIL
 ) || FAIL=$((FAIL + $?))
 
+echo "Debug tag launch environment"
+(
+  sandbox
+  ALLOW_ALL=0
+  USER_ENV=("TERMMESH_E2E_STATE_DIR=$SB/caller-state")
+  TAG_SLUG=alpha
+  TERMMESH_DAEMON_SOCKET="$SB/daemon.sock"
+  TERMMESH_DEBUG_LOG="$SB/debug.log"
+
+  # Exercise the launch argument assembly without building or opening an app.
+  launch_fragment="$SB/debug-launch.sh"
+  awk '
+    /^# Build optional env vars for the open command/ { emit=1 }
+    /^# `open` returns before LaunchServices/ { exit }
+    emit { print }
+  ' "$SCRIPT_DIR/reload.sh" > "$launch_fragment"
+  open_clean() {
+    state_dir=""
+    local arg
+    for arg in "$@"; do
+      if [[ "$arg" == TERMMESH_E2E_STATE_DIR=* ]]; then
+        state_dir="${arg#*=}"
+      fi
+    done
+  }
+
+  for TERMMESH_SOCKET in "$SB/app.sock" ""; do
+    state_dir=""
+    # shellcheck source=/dev/null
+    source "$launch_fragment"
+    check "tag app state overrides the caller's state at open_clean (socket: ${TERMMESH_SOCKET:-unset})" \
+      "$state_dir" "$(tag_app_state_dir alpha)"
+  done
+  exit $FAIL
+) || FAIL=$((FAIL + $?))
+
 echo
 if [[ "$FAIL" -eq 0 ]]; then
   echo "reload cleanup: all checks passed"
