@@ -6166,9 +6166,10 @@ extension RelayFrameReader: RelayFrameSource {}
 /// therefore runs the helper path unchanged around it — the frame writer and
 /// its byte budget, the color reset placement, the resize coalescer and the
 /// latency stats. On by default for relay panes the app creates as a new
-/// surface; `TERMMESH_PEER_RELAY_MANUAL_IO=0` in the app's environment
-/// restores the helper. Panes that start as a shell script and `exec` the
-/// helper later (daemon-owned and adopted panes) keep the helper either way.
+/// surface, and for a new daemon-owned pane while the daemon is listening;
+/// `TERMMESH_PEER_RELAY_MANUAL_IO=0` in the app's environment restores the
+/// helper. Panes that start as a shell script and `exec` the helper later
+/// (restored daemon-owned and adopted panes) keep the helper either way.
 final class RelayManualIO: @unchecked Sendable {
     static var isEnabled: Bool {
         isEnabled(environmentValue: ProcessInfo.processInfo.environment["TERMMESH_PEER_RELAY_MANUAL_IO"])
@@ -6360,6 +6361,27 @@ final class RelayManualIO: @unchecked Sendable {
                 for frame in buffered { yield(frame, to: continuation) }
             }
             continuation.onTermination = { @Sendable _ in self.closeInput() }
+        }
+    }
+
+    /// The keys typed before any session read them, in order, including
+    /// an incomplete sequence the filter still holds; input is closed after.
+    /// A pane that will not get its shell hands these to the pane that
+    /// replaces it. Not for the main thread's hot path: it waits on the
+    /// input queue, which never waits on main.
+    func takeTypedInput() -> Data {
+        inputQueue.sync {
+            guard !inputClosed else { return Data() }
+            var typed = Data()
+            for frame in early where frame.type == kTypeKeyInput { typed.append(frame.payload) }
+            typed.append(contentsOf: filter.flushPendingSequence())
+            inputClosed = true
+            flushTimer?.cancel()
+            flushTimer = nil
+            early.removeAll()
+            continuation?.finish()
+            continuation = nil
+            return typed
         }
     }
 

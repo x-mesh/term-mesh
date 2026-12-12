@@ -4001,12 +4001,35 @@ final class Workspace: Identifiable {
             environment: io.environment,
             manualIO: io.manualIO
         )
+        swapTerminalPanel(oldPanel, tabId: tabId, for: replacement, configTemplate: inheritedConfig)
 
+        if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
+        bindRemotePane(
+            session: session,
+            to: replacement,
+            lifetime: lifetime,
+            bindingRole: bindingRole
+        )
+        if bonsplitController.selectedTab(inPane: paneId)?.id == tabId {
+            applyTabSelection(tabId: tabId, inPane: paneId)
+        }
+        return replacement
+    }
+
+    /// Put `replacement` in the tab that shows `oldPanel`, and close
+    /// `oldPanel` with everything this workspace kept for it.
+    private func swapTerminalPanel(
+        _ oldPanel: TerminalPanel,
+        tabId: TabID,
+        for replacement: TerminalPanel,
+        configTemplate: ghostty_surface_config_s?
+    ) {
+        let oldPanelId = oldPanel.id
         panels[replacement.id] = replacement
         panelTitles[replacement.id] = replacement.displayTitle
         seedTerminalInheritanceFontPoints(
             panelId: replacement.id,
-            configTemplate: inheritedConfig
+            configTemplate: configTemplate
         )
         surfaceIdToPanelId[tabId] = replacement.id
         bonsplitController.updateTab(
@@ -4022,38 +4045,55 @@ final class Workspace: Identifiable {
             isPinned: false
         )
 
-        AutoReplyPoller.shared.forget(panelId: panelId)
-        PeerHostCoordinator.shared.invalidateTapHub(forSurfaceId: panelId)
-        TerminalController.shared.v2CleanupSurface(panelId)
-        retrievalStore.removeBinding(panelID: panelId)
-        panels.removeValue(forKey: panelId)
-        panelDirectories.removeValue(forKey: panelId)
-        panelGitBranches.removeValue(forKey: panelId)
-        panelTitles.removeValue(forKey: panelId)
-        panelCustomTitles.removeValue(forKey: panelId)
-        pinnedPanelIds.remove(panelId)
-        manualUnreadPanelIds.remove(panelId)
-        manualUnreadMarkedAt.removeValue(forKey: panelId)
-        panelSubscriptions.removeValue(forKey: panelId)
-        surfaceTTYNames.removeValue(forKey: panelId)
-        surfaceListeningPorts.removeValue(forKey: panelId)
-        PortScanner.shared.unregisterPanel(workspaceId: id, panelId: panelId)
-        terminalInheritanceFontPointsByPanelId.removeValue(forKey: panelId)
-        if lastTerminalConfigInheritancePanelId == panelId {
+        AutoReplyPoller.shared.forget(panelId: oldPanelId)
+        PeerHostCoordinator.shared.invalidateTapHub(forSurfaceId: oldPanelId)
+        TerminalController.shared.v2CleanupSurface(oldPanelId)
+        retrievalStore.removeBinding(panelID: oldPanelId)
+        panels.removeValue(forKey: oldPanelId)
+        panelDirectories.removeValue(forKey: oldPanelId)
+        panelGitBranches.removeValue(forKey: oldPanelId)
+        panelTitles.removeValue(forKey: oldPanelId)
+        panelCustomTitles.removeValue(forKey: oldPanelId)
+        pinnedPanelIds.remove(oldPanelId)
+        manualUnreadPanelIds.remove(oldPanelId)
+        manualUnreadMarkedAt.removeValue(forKey: oldPanelId)
+        panelSubscriptions.removeValue(forKey: oldPanelId)
+        surfaceTTYNames.removeValue(forKey: oldPanelId)
+        surfaceListeningPorts.removeValue(forKey: oldPanelId)
+        PortScanner.shared.unregisterPanel(workspaceId: id, panelId: oldPanelId)
+        terminalInheritanceFontPointsByPanelId.removeValue(forKey: oldPanelId)
+        if lastTerminalConfigInheritancePanelId == oldPanelId {
             lastTerminalConfigInheritancePanelId = nil
         }
         oldPanel.close()
+    }
 
-        if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
-        bindRemotePane(
-            session: session,
-            to: replacement,
-            lifetime: lifetime,
-            bindingRole: bindingRole
+    /// Replace `panelId`, a new daemon-owned pane whose shell the daemon did
+    /// not start, with a shell the app runs in `directory`, in the same tab.
+    /// `typed` is what the user typed into the waiting pane. The pane's id
+    /// changes: only a pane that was waiting with a manual-IO surface comes
+    /// here, since that surface has no PTY a shell could take over.
+    func replaceWaitingPaneWithAppShell(panelId: UUID, directory: String, typed: Data) -> TerminalPanel? {
+        guard let oldPanel = panels[panelId] as? TerminalPanel,
+              let tabId = surfaceIdFromPanelId(panelId),
+              let paneId = paneId(forPanelId: panelId)
+        else { return nil }
+        let inheritedConfig = inheritedTerminalConfig(preferredPanelId: panelId, inPane: paneId)
+        let wasFocused = focusedPanelId == panelId
+        let replacement = TerminalPanel(
+            workspaceId: id,
+            context: GHOSTTY_SURFACE_CONTEXT_TAB,
+            configTemplate: inheritedConfig,
+            workingDirectory: directory,
+            portOrdinal: portOrdinal
         )
+        panelDirectories[replacement.id] = directory
+        swapTerminalPanel(oldPanel, tabId: tabId, for: replacement, configTemplate: inheritedConfig)
+        replacement.surface.sendTypedInput(typed)
         if bonsplitController.selectedTab(inPane: paneId)?.id == tabId {
             applyTabSelection(tabId: tabId, inPane: paneId)
         }
+        if wasFocused { replacement.focus() }
         return replacement
     }
 

@@ -277,6 +277,27 @@ final class DaemonOwnedPanesTests: XCTestCase {
         try FileManager.default.removeItem(atPath: file + ".failed")
     }
 
+    func test_aNewPaneUsesManualIOOnlyWhileTheDaemonCanTakeItsShell() {
+        typealias Wait = DaemonOwnedPanes.PaneWait
+        XCTAssertTrue(Wait.usesManualIO(enabled: true, daemonIsListening: true, daemonIsBeingReplaced: false))
+        // These panes may fall back to an app shell, which only a pane with
+        // a PTY becomes in place, under the same id.
+        XCTAssertFalse(Wait.usesManualIO(enabled: true, daemonIsListening: false, daemonIsBeingReplaced: false))
+        XCTAssertFalse(Wait.usesManualIO(enabled: true, daemonIsListening: true, daemonIsBeingReplaced: true))
+        XCTAssertFalse(Wait.usesManualIO(enabled: false, daemonIsListening: true, daemonIsBeingReplaced: false))
+    }
+
+    func test_aPaneWaitingWithManualIORunsNoScript() {
+        let manual = DaemonOwnedPanes.PaneWait.manual(RelayManualIO())
+        XCTAssertNil(manual.command)
+        XCTAssertEqual(manual.environment, [:])
+        XCTAssertNotNil(manual.manualIO)
+        let script = DaemonOwnedPanes.PaneWait.script(DaemonOwnedPanes.InputHold())
+        XCTAssertNotNil(script.command)
+        XCTAssertNotNil(script.environment["TERMMESH_HOLD_FILE"])
+        XCTAssertNil(script.manualIO)
+    }
+
     func test_aShellTheDaemonRunsIsToldHowToReachThisApp() throws {
         let workspace = UUID()
         let env = DaemonOwnedPanes.shellEnvironment(

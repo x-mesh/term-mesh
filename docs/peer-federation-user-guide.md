@@ -122,11 +122,19 @@ your own workspaces, next to local panes. The **Remote Work** list in the
 sidebar shows each remote pane of the workspace.
 
 The app writes the host output of a relay pane directly into the pane. No
-relay helper process and no second PTY are in the path. Daemon-owned panes,
-adopted panes and the separate relay windows still use the relay helper. A
-host agent pane shows agent events, not a terminal, and uses neither. To
-use the relay helper for all relay panes, start the app with
-`TERMMESH_PEER_RELAY_MANUAL_IO=0`.
+relay helper process and no second PTY are in the path. A new daemon-owned
+pane also works this way when the daemon is running and not in an update.
+Restored daemon-owned panes, adopted panes and the separate relay windows
+still use the relay helper. A host agent pane shows agent events, not a
+terminal, and uses neither. To use the relay helper for all relay panes,
+start the app with `TERMMESH_PEER_RELAY_MANUAL_IO=0`.
+
+If the daemon does not start the shell of a new pane within 3 seconds, the
+app runs the shell itself. The pane keeps its id when the daemon was not
+running or was in an update. If the daemon was running but refused the
+shell, did not answer, or could not be reached, a new pane replaces the
+waiting pane in the same tab. The keys that you typed move to the new pane,
+but the pane id changes.
 
 For daemon-owned panes with Ghostty VT, only `OSC 12;?` and single-index
 `OSC 4;n;?` report the remote host's colors. Multi-index `OSC 4` and

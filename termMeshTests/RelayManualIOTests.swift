@@ -224,6 +224,22 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(waited, UInt64(RelayInputFilter.sequenceFlushTimeoutMs - 5) * 1_000_000)
     }
 
+    func testTypedInputIsTakenInOrderWithAHeldSequenceAndEndsInput() async throws {
+        let io = makeIO(Recorder())
+        io.noteGrid(cols: 80, rows: 24)
+        io.receiveInput(Data("ls".utf8))
+        io.receiveInput(Data("\u{1B}[2;1R".utf8))
+        io.receiveInput(Data("\r".utf8))
+        io.receiveInput(Data([0x1B]))
+        // Sizes and terminal responses are not typing; the lone escape the
+        // filter still holds is.
+        XCTAssertEqual(io.takeTypedInput(), Data("ls\r\u{1B}".utf8))
+        io.receiveInput(Data("late".utf8))
+        XCTAssertEqual(io.takeTypedInput(), Data(), "input is closed once taken")
+        let frames = try await collect(io, count: 1, timeout: 0.2)
+        XCTAssertEqual(frames.count, 0, "a session cannot read what was handed to another pane")
+    }
+
     // MARK: Size
 
     func testGridChangesBecomeResizeFramesAndRepeatsAreDropped() async throws {
