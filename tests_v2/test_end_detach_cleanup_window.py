@@ -24,11 +24,13 @@ class Surface:
 class FakeHost:
     """`appear` maps a surface hex id to the time it shows up in the roster."""
 
-    def __init__(self, appear, list_delay=0.0):
+    def __init__(self, appear, list_delay=0.0, terminate_delay=0.0):
         self.appear = appear
         self.list_delay = list_delay
+        self.terminate_delay = terminate_delay
         self.terminated = []
         self.list_timeouts = []
+        self.terminate_calls = []
         self.start = time.monotonic()
 
     def now(self):
@@ -44,6 +46,11 @@ class FakeHost:
         return [Surface(h) for h, at in self.appear.items() if at <= t and h not in self.terminated]
 
     def terminate_surface(self, surface_id, timeout_s=10.0):
+        self.terminate_calls.append((time.monotonic(), timeout_s))
+        if self.terminate_delay > timeout_s:
+            time.sleep(timeout_s)
+            raise PeerClientError("timed out waiting for expected envelope")
+        time.sleep(self.terminate_delay)
         self.terminated.append(surface_id.hex())
 
 
@@ -93,6 +100,29 @@ def main():
     check("a silent host fails the cleanup", raised)
     check("the deadline bounds a call to the host", took < 1.0 + 0.3 and max(host.list_timeouts) <= 1.0,
           f"took={took:.2f} timeouts={host.list_timeouts}")
+
+    # Each End gets only the time left: after a slow listing, the timeout it is
+    # given still ends at the cleanup's deadline.
+    host = FakeHost({"aa": 0.0, "bb": 0.0}, list_delay=0.4)
+    t0 = time.monotonic()
+    ended, left, took = run(host, set(), quiet_s=0.0, timeout_s=1.5)
+    late = [round(at + timeout - (t0 + 1.5), 3) for at, timeout in host.terminate_calls]
+    check("End calls get a timeout", len(host.terminate_calls) == 2, f"{host.terminate_calls}")
+    check("no End timeout runs past the deadline", all(x <= 0.05 for x in late) and all(t < 1.5 for _, t in host.terminate_calls),
+          f"overrun={late} timeouts={[t for _, t in host.terminate_calls]}")
+
+    # A host that lists but never answers End: cleanup fails within its deadline.
+    host = FakeHost({"aa": 0.0}, terminate_delay=60.0)
+    t0 = time.monotonic()
+    try:
+        _drain_new_surfaces(host, set(), 0.0, 1.0)
+        raised = False
+    except PeerClientError:
+        raised = True
+    took = time.monotonic() - t0
+    check("an End the host never answers fails the cleanup", raised)
+    check("the deadline bounds an End call", took < 1.0 + 0.3 and host.terminate_calls[0][1] <= 1.0,
+          f"took={took:.2f} calls={host.terminate_calls}")
 
     print("PASS: cleanup waits out late shells and keeps its deadline")
     return 0
