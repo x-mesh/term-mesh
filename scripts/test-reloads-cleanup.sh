@@ -40,6 +40,8 @@ echo x > "$DD/Build/Products/Release/marker"
 : > "$SANDBOX/term-mesh-staging-testtag.sock"
 mkdir -p "$SB_SUPPORT/term-meshd-testtag-state" "$SB_SUPPORT/term-meshd-othertag-state"
 : > "$SB_SUPPORT/term-meshd-testtag-state/peer-workspaces.json"
+mkdir -p "$SB_SUPPORT/term-meshd-testtag-state/app"
+: > "$SB_SUPPORT/term-meshd-testtag-state/app/session.json"
 : > "$SB_SUPPORT/term-meshd-othertag-state/peer-workspaces.json"
 OUT="$(run_cleanup --tag testtag --cleanup)"
 check "derived data removed" "$([[ -e "$DD" ]] && echo present || echo gone)" "gone"
@@ -65,6 +67,17 @@ probe_state() {
 }
 check "tagged"       "$(probe_state leakrel)" "$SB_SUPPORT/term-meshd-leakrel-state"
 check "bare staging" "$(probe_state staging)" "$SB_SUPPORT/term-meshd-staging-state"
+echo "== the staging app's own state sits inside the peer state =="
+probe_app_state() {
+  bash -c '
+    set -euo pipefail
+    APP_SUPPORT_DIR="'"$SB_SUPPORT"'"
+    '"$(sed -n '/^staging_peer_state_dir()/,/^}/p;/^staging_app_state_dir()/,/^}/p' "$SCRIPT")"'
+    staging_app_state_dir "$1"
+  ' _ "$1"
+}
+check "tagged app state"       "$(probe_app_state leakrel)" "$SB_SUPPORT/term-meshd-leakrel-state/app"
+check "bare staging app state" "$(probe_app_state staging)" "$SB_SUPPORT/term-meshd-staging-state/app"
 echo "== staging launch environment lands in the app's Info.plist =="
 # Runs the function reloads.sh uses on the copied app's plist, then reads the
 # values back, so a dropped or misspelled key fails here instead of only after
@@ -74,7 +87,7 @@ PLIST="$SANDBOX/Info.plist"
 write_env() {
   bash -c '
     set -euo pipefail
-    TERMMESH_DAEMON_SOCKET="$2" TERMMESH_SOCKET="$3" TERMMESH_PEER_STATE_DIR="$4"
+    TERMMESH_DAEMON_SOCKET="$2" TERMMESH_SOCKET="$3" TERMMESH_PEER_STATE_DIR="$4" TERMMESH_APP_STATE_DIR="$4/app"
     '"$(sed -n '/^write_staging_launch_env()/,/^}/p' "$SCRIPT")"'
     write_staging_launch_env "$1"
   ' _ "$PLIST" "$@"
@@ -84,11 +97,13 @@ write_env "$SB_SUPPORT/term-meshd-envtag.sock" "$SANDBOX/term-mesh-staging-envta
 check "daemon socket"    "$(read_env TERMMESH_DAEMON_UNIX_PATH)" "$SB_SUPPORT/term-meshd-envtag.sock"
 check "app socket"       "$(read_env TERMMESH_SOCKET_PATH)"      "$SANDBOX/term-mesh-staging-envtag.sock"
 check "peer state dir"   "$(read_env TERMMESH_PEER_STATE_DIR)"   "$SB_SUPPORT/term-meshd-envtag-state"
+check "app state dir"    "$(read_env TERMMESH_E2E_STATE_DIR)"    "$SB_SUPPORT/term-meshd-envtag-state/app"
 # A rebuilt staging app keeps the plist it was copied from, so a second run
 # must overwrite the values rather than fail on the existing keys.
 write_env "$SB_SUPPORT/term-meshd-envtag2.sock" "$SANDBOX/term-mesh-staging-envtag2.sock" "$SB_SUPPORT/term-meshd-envtag2-state"
 check "rewrite replaces the peer state dir" "$(read_env TERMMESH_PEER_STATE_DIR)" "$SB_SUPPORT/term-meshd-envtag2-state"
 check "rewrite replaces the daemon socket"  "$(read_env TERMMESH_DAEMON_UNIX_PATH)" "$SB_SUPPORT/term-meshd-envtag2.sock"
+check "rewrite replaces the app state dir"  "$(read_env TERMMESH_E2E_STATE_DIR)" "$SB_SUPPORT/term-meshd-envtag2-state/app"
 case "$OUT" in *"reclaimed staging build testtag"*) ok "reports reclaim" ;; *) bad "reports reclaim: $OUT" ;; esac
 
 echo "== refuses a caller-owned --derived-data =="
