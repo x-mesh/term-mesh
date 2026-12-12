@@ -655,26 +655,66 @@ enum DaemonOwnedPanes {
                 waiting?.daemonOwnedSurfaceSpec = nil
                 switch wait {
                 case .manual(let io):
-                    // Before the waiting pane closes: closing it ends its
-                    // input. Keys that reach `io` later go to the new pane
-                    // on main, after this turn has set `target`.
-                    let target = TypedInputTarget()
-                    let typed = io.handOverTypedInput { data in
-                        DispatchQueue.main.async { target.surface?.sendTypedInput(data) }
-                    }
-                    guard let waiting, let workspace,
-                          let replacement = workspace.replaceWaitingPaneWithAppShell(
-                              panelId: waiting.id, directory: spec.cwd, typed: typed
-                          )
-                    else { return }
-                    target.surface = replacement.surface
-                    showFallback(reason, on: replacement)
+                    guard let waiting else { return }
+                    _ = fallBackToAppShell(waiting, io: io, directory: spec.cwd, reason: reason, in: workspace)
                 case .script(let hold):
                     hold.runAppShell(in: spec.cwd, shell: spec.executable)
                     if let waiting { showFallback(reason, on: waiting) }
                 }
             }
         }
+    }
+
+    /// Replace `waiting`, a manual-IO pane whose shell the daemon did not
+    /// start, with a shell the app runs, wherever the pane is now: the user
+    /// can drag it to another workspace while it waits. Returns the new
+    /// pane, or nil when there is none. A pane that is gone is left alone;
+    /// one that cannot be replaced keeps its keys and says why it has no
+    /// shell.
+    @discardableResult
+    static func fallBackToAppShell(
+        _ waiting: TerminalPanel,
+        io: RelayManualIO,
+        directory: String,
+        reason: FallbackReason,
+        in workspace: Workspace?,
+        locate: ((UUID) -> Workspace?)? = nil
+    ) -> TerminalPanel? {
+        let home: Workspace?
+        if let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting {
+            home = workspace
+        } else if let locate {
+            home = locate(waiting.id)
+        } else {
+            home = AppDelegate.shared?.locateSurface(surfaceId: waiting.id).flatMap { located in
+                located.tabManager.tabs.first { $0.id == located.workspaceId }
+            }
+        }
+        // Closed while it waited: nothing shows the keys any more.
+        guard let home, (home.panels[waiting.id] as? TerminalPanel) === waiting else { return nil }
+        // Keys that reach `io` after the hand-over go to the new pane on
+        // main, after this turn has set `target`.
+        let target = TypedInputTarget()
+        guard let replacement = home.replaceWaitingPaneWithAppShell(
+            panelId: waiting.id,
+            directory: directory,
+            handOver: {
+                io.handOverTypedInput { data in
+                    DispatchQueue.main.async { target.surface?.sendTypedInput(data) }
+                }
+            }
+        ) else {
+            RemoteWorkLog.error("A new terminal could not be replaced by a shell of the app")
+            let notice = "\r\n" + LanguageSettings.localized(
+                "Could not start a shell for this terminal. Close it and open a new one."
+            ) + "\r\n"
+            io.showNotice(notice)
+            showFallback(reason, on: waiting)
+            return nil
+        }
+        target.surface = replacement.surface
+        showFallback(reason, on: replacement)
+        return replacement
     }
 
     /// The pane that takes the keys typed into a waiting pane. Read and

@@ -6272,6 +6272,11 @@ final class RelayManualIO: @unchecked Sendable {
         }
     }
 
+    /// Show `text` in the pane, as if its host had written it.
+    func showNotice(_ text: String) {
+        try? writeFrame(type: kTypePtyData, payload: Data(text.utf8))
+    }
+
     /// Ends the input stream, then stops feeding once no feed is in flight,
     /// then runs `free` on the main thread, in that order. Main must never
     /// wait on the feeder: a feed can be parked on the app mailbox that only

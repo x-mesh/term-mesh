@@ -298,6 +298,62 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNil(script.manualIO)
     }
 
+    /// A manual-IO pane waiting in workspace `b`, with "ab" typed into it.
+    private func waitingPane(in workspace: Workspace) throws -> (TerminalPanel, RelayManualIO) {
+        let io = RelayManualIO(process: { _, _ in })
+        let paneID = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
+        let waiting = try XCTUnwrap(
+            workspace.newRemoteTerminalTab(inPane: paneID, command: nil, environment: [:], manualIO: io)
+        )
+        io.receiveInput(Data("ab".utf8))
+        return (waiting, io)
+    }
+
+    func test_aWaitingPaneDraggedToAnotherWorkspaceFallsBackThere() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let a = tabs.addWorkspace(select: false)
+        let b = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
+        let (waiting, io) = try waitingPane(in: b)
+        let panelsOfA = Set(a.panels.keys)
+
+        let replacement = try XCTUnwrap(DaemonOwnedPanes.fallBackToAppShell(
+            waiting, io: io, directory: NSHomeDirectory(), reason: .noAnswer, in: a, locate: { _ in b }
+        ))
+
+        XCTAssertNil(b.panels[waiting.id])
+        XCTAssertTrue(b.panels[replacement.id] === replacement)
+        XCTAssertEqual(Set(a.panels.keys), panelsOfA)
+        XCTAssertEqual(io.handOverTypedInput { _ in }, Data(), "the keys went to the new pane")
+    }
+
+    func test_aWaitingPaneThatIsGoneKeepsItsKeys() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let a = tabs.addWorkspace(select: false)
+        let b = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
+        let (waiting, io) = try waitingPane(in: b)
+
+        XCTAssertNil(DaemonOwnedPanes.fallBackToAppShell(
+            waiting, io: io, directory: NSHomeDirectory(), reason: .noAnswer, in: a, locate: { _ in nil }
+        ))
+
+        XCTAssertTrue(b.panels[waiting.id] === waiting)
+        XCTAssertEqual(io.handOverTypedInput { _ in }, Data("ab".utf8), "nothing took the keys")
+    }
+
+    func test_aWorkspaceHandsOverNoKeysForAPaneItCannotReplace() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let workspace = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(workspace) }
+        var handedOver = false
+        let replacement = workspace.replaceWaitingPaneWithAppShell(
+            panelId: UUID(), directory: NSHomeDirectory(), handOver: { handedOver = true; return Data() }
+        )
+        XCTAssertNil(replacement)
+        XCTAssertFalse(handedOver)
+    }
+
     func test_aShellTheDaemonRunsIsToldHowToReachThisApp() throws {
         let workspace = UUID()
         let env = DaemonOwnedPanes.shellEnvironment(

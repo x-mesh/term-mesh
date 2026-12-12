@@ -4070,14 +4070,21 @@ final class Workspace: Identifiable {
 
     /// Replace `panelId`, a new daemon-owned pane whose shell the daemon did
     /// not start, with a shell the app runs in `directory`, in the same tab.
-    /// `typed` is what the user typed into the waiting pane. The pane's id
-    /// changes: only a pane that was waiting with a manual-IO surface comes
-    /// here, since that surface has no PTY a shell could take over.
-    func replaceWaitingPaneWithAppShell(panelId: UUID, directory: String, typed: Data) -> TerminalPanel? {
+    /// `handOver` returns what the user typed into the waiting pane; it runs
+    /// only once the pane is known to be replaceable, so a pane this
+    /// workspace cannot replace keeps its keys. The pane's id changes: only a
+    /// pane that was waiting with a manual-IO surface comes here, since that
+    /// surface has no PTY a shell could take over.
+    func replaceWaitingPaneWithAppShell(
+        panelId: UUID,
+        directory: String,
+        handOver: () -> Data
+    ) -> TerminalPanel? {
         guard let oldPanel = panels[panelId] as? TerminalPanel,
               let tabId = surfaceIdFromPanelId(panelId),
               let paneId = paneId(forPanelId: panelId)
         else { return nil }
+        let typed = handOver()
         let inheritedConfig = inheritedTerminalConfig(preferredPanelId: panelId, inPane: paneId)
         let wasFocused = focusedPanelId == panelId
         let replacement = TerminalPanel(
