@@ -855,6 +855,36 @@ class ReleaseStateMachineTests(unittest.TestCase):
         self.assertEqual(state["steps"]["cleanup"]["branches"], [])
         self.assertEqual(state["steps"]["cleanup"]["failed_branches"], ["chore/release-v0.213.0"])
 
+    def test_debug_check_build_writes_derived_data_outside_xcode_default(self):
+        command = release.debug_check_build_command("0.213.0")
+        derived = release.debug_check_derived_data("0.213.0")
+        self.assertEqual(command[command.index("-derivedDataPath") + 1], str(derived))
+        self.assertNotIn("Library/Developer/Xcode/DerivedData", str(derived))
+
+    def test_cleanup_removes_the_debug_check_derived_data(self):
+        with tempfile.TemporaryDirectory() as directory, unittest.mock.patch.dict(
+            "os.environ", {"TERMMESH_RELEASE_STATE_DIR": directory}
+        ):
+            derived = Path(directory) / "check-dd"
+            (derived / "Build").mkdir(parents=True)
+            state = {"schema": 1, "version": "0.213.0",
+                     "release_branch": "chore/release-v0.213.0",
+                     "steps": {name: {"status": "pending"} for name in release.STEP_ORDER}}
+            with unittest.mock.patch.object(
+                release, "obsolete_release_worktrees", return_value=[],
+            ), unittest.mock.patch.object(
+                release, "obsolete_release_branches", return_value=[],
+            ), unittest.mock.patch.object(
+                release, "debug_check_derived_data", return_value=derived,
+            ), unittest.mock.patch.object(
+                release, "RELEASE_WORKTREES", Path(directory) / "worktrees",
+            ), unittest.mock.patch.object(
+                release, "git", self._fake_git(),
+            ), unittest.mock.patch.object(release, "run", return_value=""):
+                release.cleanup(state, keep_worktrees=False)
+            self.assertFalse(derived.exists())
+            self.assertEqual(state["steps"]["cleanup"]["derived_data"], [str(derived)])
+
     def test_remove_worktree_reports_absent_removed_and_failed(self):
         """The primitive that actually deletes, exercised rather than mocked out."""
         with tempfile.TemporaryDirectory() as directory:
