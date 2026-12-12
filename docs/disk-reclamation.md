@@ -99,6 +99,17 @@ tm-agent gc sweep --apply                   # actually reclaim
   cargo process holds the target's build lock. `recently_built` applies when
   cargo wrote to the target in the last hour.
   `gc status` has no `--deep` flag, so use `gc plan --deep` to see them.
+- On macOS, `--deep` lists orphaned Xcode DerivedData directories. The scan
+  requires a readable `info.plist` with an absolute `WorkspacePath` that no
+  longer exists. An active Xcode build or a write within the last hour blocks
+  removal.
+- `--deep` also checks the Cargo `build.build-dir` template in
+  `~/.cargo/config.toml`. Use an absolute root followed by
+  `/{workspace-path-hash}`. The scan checks only two-level hexadecimal
+  workspace cache directories under that root. The newest write must be at
+  least 14 days old by default. Set `cargo_build_dir_idle_days` in
+  `~/.term-mesh/gc.json` to change this age. Active Cargo locks and writes
+  within the last hour block removal. Add `--apply` to remove eligible caches.
 - `peer_surfaces` lists the shells of the daemon on this machine. The scan
   includes this category only when you name it with `--category peer_surfaces`.
   A plain `gc sweep --apply` does not end shells.
