@@ -429,6 +429,58 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
     }
 
+    func test_aShellTheDaemonRunsGetsTheAppsCLIsFirstAndTheShellIntegration() throws {
+        let inherited = ["PATH": "/opt/homebrew/bin:/usr/bin", "ZDOTDIR": "/Users/me/.config/zsh"]
+        let env = DaemonOwnedPanes.shellEnvironment(
+            workspaceID: UUID(),
+            appSocketPath: "/tmp/app.sock",
+            daemonSocketPath: "/tmp/daemon.sock",
+            bundleIdentifier: "com.example",
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            claudeHooksEnabled: true,
+            inheritedPluginDirs: nil,
+            shell: "/bin/zsh",
+            shellIntegrationEnabled: true,
+            inherited: { inherited[$0] }
+        )
+        XCTAssertEqual(env["PATH"], "/App/Resources/bin:/opt/homebrew/bin:/usr/bin")
+        XCTAssertEqual(env["TERMMESH_SHELL_INTEGRATION"], "1")
+        XCTAssertEqual(env["TERMMESH_SHELL_INTEGRATION_DIR"], "/App/Resources/shell-integration")
+        XCTAssertEqual(env["ZDOTDIR"], "/App/Resources/shell-integration", "the zsh wrapper loads the integration")
+        XCTAssertEqual(env["TERMMESH_ZSH_ZDOTDIR"], "/Users/me/.config/zsh", "the wrapper still reads the user's files")
+        XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
+    }
+
+    func test_aDaemonShellThatIsNotZshGetsNoZdotdirAndAPathTooLongIsLeftOut() throws {
+        let longPath = (0..<400).map { "/opt/tool\($0)/bin" }.joined(separator: ":")
+        let env = DaemonOwnedPanes.shellEnvironment(
+            workspaceID: UUID(),
+            appSocketPath: "/tmp/app.sock",
+            daemonSocketPath: "/tmp/daemon.sock",
+            bundleIdentifier: "com.example",
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            claudeHooksEnabled: true,
+            inheritedPluginDirs: nil,
+            shell: "/bin/bash",
+            shellIntegrationEnabled: true,
+            inherited: { $0 == "PATH" ? longPath : nil }
+        )
+        XCTAssertNil(env["ZDOTDIR"])
+        XCTAssertEqual(env["TERMMESH_SHELL_INTEGRATION"], "1")
+        XCTAssertNil(env["PATH"], "the daemon would refuse it and start no shell")
+        XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
+    }
+
+    func test_turningTheShellIntegrationOffLeavesOnlyThePath() {
+        let env = TerminalSurface.shellIntegrationEnvironment(
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            shell: "/bin/zsh",
+            integrationEnabled: false,
+            lookup: { $0 == "PATH" ? "/App/Resources/bin:/usr/bin" : nil }
+        )
+        XCTAssertEqual(env, [:], "the app's bin is already first")
+    }
+
     func test_aRestartIsAskedAboutWhileTheDaemonRunsShells() {
         func status(connected: Bool, liveSurfaces: Int?) -> TermMeshDaemon.DaemonStatus {
             var status = TermMeshDaemon.DaemonStatus(

@@ -11,6 +11,10 @@ _termmesh_send() {
 # The app's reply is not read: success means delivered, not accepted.
 _termmesh_send_checked() {
     local payload="$1"
+    # A shell the daemon runs carries the daemon's 32-hex surface id, not the
+    # app's pane UUID, and the app's report commands take only the latter.
+    # Count it as delivered, so a caller that retries does not.
+    [[ "${TERMMESH_PANEL_ID:-$CMUX_PANEL_ID}" =~ ^[0-9a-f]{32}$ ]] && return 0
     if command -v ncat >/dev/null 2>&1; then
         printf '%s\n' "$payload" | ncat -U "${TERMMESH_SOCKET_PATH:-$CMUX_SOCKET_PATH}" --send-only 2>/dev/null
     elif command -v socat >/dev/null 2>&1; then
