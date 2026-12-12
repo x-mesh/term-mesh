@@ -433,8 +433,11 @@ Override knobs:
   attach" injects Ctrl-L on every attach to fix this at the cost
   of a visible redraw on the host's local viewer too. Off by
   default.
-- **Scrollback on attach** — only the live viewport is replayed;
-  scrollback is lost.
+- **Scrollback history** — if you scroll up past the top of the
+  local scrollback, the app shows older rows from the host, one page
+  for each wheel step. The host keeps 10,000 rows for each surface.
+  To change this limit, set `TERMMESH_PEER_SCROLLBACK_ROWS` (0 to
+  10,000) in the daemon environment before the surface starts.
 - **Authentication** — anything that can reach the host's Unix
   socket (or SSH into the host) can attach. Production deployment
   needs a pairing / token step.

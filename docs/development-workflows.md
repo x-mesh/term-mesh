@@ -59,7 +59,8 @@ With the `ghostty` engine, the daemon compresses the scrollback of a surface tha
 250 ms. `tm-agent daemon surface-memory` prints the memory of each PTY surface: the scrollback rows,
 the resident bytes and compressed bytes of the screen model, and the bytes in the replay buffer. The
 `vt100` engine does not report the screen model bytes, and the table shows `-` for them. Add `--json`
-for the raw `peer.surface_memory` result.
+for the raw `peer.surface_memory` result. `TERMMESH_PEER_SCROLLBACK_ROWS` sets the scrollback rows of
+each new surface (default and maximum 10,000).
 
 Run build and test commands so their own exit status is visible. Do not use pipelines such as
 `cargo build | tail` without `set -o pipefail`: a successful `tail` masks a missing or failed
