@@ -449,8 +449,9 @@ Override knobs:
   to see older rows from the daemon, one page for each wheel step.
   The daemon keeps 10,000 rows for each surface. To change this
   limit, set `TERMMESH_PEER_SCROLLBACK_ROWS` (0 to 10,000) in the
-  daemon environment before the surface starts. An app host does not
-  send older rows.
+  daemon environment before the surface starts. An app host sends
+  older rows only after it resends the screen because its output queue
+  filled. These rows come from the scrollback of the host pane.
 - **Authentication** — anything that can reach the host's Unix
   socket (or SSH into the host) can attach. Production deployment
   needs a pairing / token step.

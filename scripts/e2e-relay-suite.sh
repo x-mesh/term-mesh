@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Run the relay E2E tests that need a staged remote fixture. A plain suite run
 # skips them because each needs a fixture host and several environment
-# variables; this script runs them in three groups through e2e-remote.sh.
+# variables; this script runs them in groups through e2e-remote.sh.
 #
 #   linux        Project reattach and remote leader tests against a Linux peer
 #                (a Rust daemon owns the Project there)
 #   gui          GUI session-owner tests against a second test Mac
 #   localhost    GUI session-owner tests whose fixture is the runner itself
+#   scrollback   scrollback browse on an app host, whose queue the app's own
+#                write delay overflows
 #   backpressure the bounded-output gate, with the release delay settings
 #
 # The fixture Mac also runs an E2E app, so this script holds its e2e-remote
@@ -18,7 +20,7 @@ usage() {
 Usage:
   scripts/e2e-relay-suite.sh [--runner <host>] [--linux-peer <ssh target>]
                              [--mac-peer <host>] [--rev <rev>]
-                             [--groups linux,gui,localhost,backpressure] [--prebuilt]
+                             [--groups linux,gui,localhost,scrollback,backpressure] [--prebuilt]
                              [--receipt-dir <dir on the runner>]
 
 Defaults: --runner mac-sub2, --linux-peer root@jw11, --mac-peer mac-sub,
@@ -34,7 +36,7 @@ runner="mac-sub2"
 linux_peer="root@jw11"
 mac_peer="mac-sub"
 rev="HEAD"
-groups="linux,gui,localhost,backpressure"
+groups="linux,gui,localhost,scrollback,backpressure"
 prebuilt=()
 receipt_dir=""
 while [ $# -gt 0 ]; do
@@ -126,8 +128,8 @@ IFS=, read -r -a group_list <<<"$groups"
 [ "${#group_list[@]}" -gt 0 ] || { echo "e2e-relay-suite: --groups is empty" >&2; exit 2; }
 for g in "${group_list[@]}"; do
   case "$g" in
-    linux|gui|localhost|backpressure) ;;
-    *) echo "e2e-relay-suite: unknown group '$g' (linux, gui, localhost, backpressure)" >&2; exit 2 ;;
+    linux|gui|localhost|scrollback|backpressure) ;;
+    *) echo "e2e-relay-suite: unknown group '$g' (linux, gui, localhost, scrollback, backpressure)" >&2; exit 2 ;;
   esac
 done
 
@@ -160,6 +162,10 @@ case ",$groups," in *,localhost,*)
     --env TERMMESH_E2E_GUI_SESSION_OWNER_FIXTURE=1 \
     --env TERMMESH_E2E_REMOTE_FIXTURE_SSH_TARGET=localhost \
     -- --keep-going "${localhost_tests[@]}"
+esac
+case ",$groups," in *,scrollback,*)
+  run_group scrollback --env TERMMESH_E2E_PEER_SERVER_WRITE_DELAY_MS=1000 \
+    -- tests_v2/test_peer_app_host_scrollback_browse.py
 esac
 case ",$groups," in *,gui,*|*,backpressure,*)
   if lock_mac_peer; then

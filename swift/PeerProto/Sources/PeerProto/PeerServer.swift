@@ -181,6 +181,10 @@ public struct PeerSurfaceAttachment: Sendable {
     /// outbound queue evicts data. The returned host boundary is the exact
     /// filtered sequence immediately after the rendered ANSI screen.
     public let resync: (@Sendable () async -> PeerSurfaceResync?)?
+    /// Renders the scrollback window a viewer asks for with a
+    /// `ScrollbackRequest`, given the requested offset in rows. `nil` when
+    /// the provider keeps no scrollback to browse.
+    public let scrollback: (@Sendable (UInt32) async -> PeerSurfaceScrollback?)?
     /// Payload-free input-path telemetry hooks. They are attachment-local so
     /// one viewer can never complete another viewer's timing sample.
     public let observeInputPathRawCallback: @Sendable (UInt64, UInt64) -> Void
@@ -208,6 +212,7 @@ public struct PeerSurfaceAttachment: Sendable {
         workspaceMeta: PeerWorkspaceMeta? = nil,
         initialByteSeq: UInt64 = 0,
         resync: (@Sendable () async -> PeerSurfaceResync?)? = nil,
+        scrollback: (@Sendable (UInt32) async -> PeerSurfaceScrollback?)? = nil,
         observeInputPathRawCallback: @escaping @Sendable (UInt64, UInt64) -> Void = { _, _ in },
         observeInputPathDelivery: @escaping @Sendable (UInt64, UInt64) -> Void = { _, _ in },
         invalidateInputPath: @escaping @Sendable () -> Void = {},
@@ -221,6 +226,7 @@ public struct PeerSurfaceAttachment: Sendable {
         self.workspaceMeta = workspaceMeta
         self.initialByteSeq = initialByteSeq
         self.resync = resync
+        self.scrollback = scrollback
         self.observeInputPathRawCallback = observeInputPathRawCallback
         self.observeInputPathDelivery = observeInputPathDelivery
         self.invalidateInputPath = invalidateInputPath
@@ -254,6 +260,23 @@ public struct PeerSurfaceResync: Sendable, Equatable {
     public init(ansi: Data, hostByteSeq: UInt64) {
         self.ansi = ansi
         self.hostByteSeq = hostByteSeq
+    }
+}
+
+/// One rendered scrollback window, what a `ScrollbackChunk` carries: a
+/// full-screen replacement (clear+home first) whose bottom sits
+/// `effectiveOffset` rows above the live screen's bottom.
+public struct PeerSurfaceScrollback: Sendable, Equatable {
+    public let ansi: Data
+    public let effectiveOffset: UInt32
+    public let atTop: Bool
+    public let totalRows: UInt32
+
+    public init(ansi: Data, effectiveOffset: UInt32, atTop: Bool, totalRows: UInt32) {
+        self.ansi = ansi
+        self.effectiveOffset = effectiveOffset
+        self.atTop = atTop
+        self.totalRows = totalRows
     }
 }
 
@@ -3644,6 +3667,25 @@ actor PeerServerSession {
 
         case (.ready, .goodbye):
             return
+
+        case (.ready, .scrollbackRequest(let request)):
+            // The grid model only, as on the daemon (`connection.rs`): only a
+            // client that renders the typed snapshot has the empty local
+            // scrollback these windows fill.
+            guard clientCapabilities.has(PeerCapability.gridSnapshotV1),
+                  let attachment = attachments[request.surfaceID] else { return }            // Always answer: the viewer holds every later wheel step until
+            // this chunk arrives, so an unanswered request stalls browsing.
+            let window = await attachment.scrollback?(request.offsetRows)
+                ?? PeerSurfaceScrollback(ansi: Data(), effectiveOffset: 0, atTop: true, totalRows: 0)
+            try await sendEnvelopeWithCorrelation(env.seq) { inner in
+                var chunk = Termmesh_Peer_V1_ScrollbackChunk()
+                chunk.surfaceID = request.surfaceID
+                chunk.offsetRows = window.effectiveOffset
+                chunk.ansi = window.ansi
+                chunk.atTop = window.atTop
+                chunk.totalScrollbackRows = window.totalRows
+                inner.scrollbackChunk = chunk
+            }
 
         case (.ready, _):
             // Remaining payloads (DataAck, Error inbound, etc.) are either

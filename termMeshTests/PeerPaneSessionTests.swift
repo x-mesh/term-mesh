@@ -3876,6 +3876,45 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertEqual(trim(""), Data())
     }
 
+    func testScrollbackWindowCutsOneScreenOffTheTopOfTheTail() {
+        func window(
+            _ tail: String, screenRows: Int, offset: Int, requested: UInt32? = nil, history: Int
+        ) -> PeerSurfaceScrollback {
+            peerScrollbackWindow(
+                tail: Data(tail.utf8), screenRows: screenRows, offset: offset,
+                requestedOffset: requested ?? UInt32(offset), historyRows: history
+            )
+        }
+        let clearHome = "\u{1b}[H\u{1b}[J"
+        let reset = "\u{1b}[0m"
+
+        // Five rows read, three on screen, two rows up.
+        let up = window("1\r\n2\r\n3\r\n4\r\n5", screenRows: 3, offset: 2, history: 10)
+        XCTAssertEqual(up.ansi, Data("\(clearHome)1\r\n2\r\n3\(reset)".utf8))
+        XCTAssertEqual(up.effectiveOffset, 2)
+        XCTAssertFalse(up.atTop)
+        XCTAssertEqual(up.totalRows, 10)
+
+        // Offset 0 is the live screen alone, its trailing blank rows trimmed
+        // so the cursor ends on the prompt row.
+        let live = window("$ ls\r\n$ \r\n\r\n", screenRows: 4, offset: 0, history: 10)
+        XCTAssertEqual(live.ansi, Data("\(clearHome)$ ls\r\n$ \(reset)".utf8))
+        XCTAssertEqual(live.effectiveOffset, 0)
+
+        // Asked past the oldest row: the caller clamped the read to history.
+        let top = window("1\r\n2\r\n3\r\n4", screenRows: 2, offset: 2, requested: 9, history: 2)
+        XCTAssertEqual(top.ansi, Data("\(clearHome)1\r\n2\(reset)".utf8))
+        XCTAssertEqual(top.effectiveOffset, 2)
+        XCTAssertTrue(top.atTop)
+
+        // The byte cap halved the read: nothing changes on screen and the
+        // offset stays where it was asked, so the view cannot jump down.
+        let halved = window("7\r\n8\r\n9", screenRows: 2, offset: 6, history: 50)
+        XCTAssertEqual(halved.ansi, Data())
+        XCTAssertEqual(halved.effectiveOffset, 6)
+        XCTAssertTrue(halved.atTop, "a window the cap cut short must stop further upward steps")
+    }
+
     func testDumpsShareLineStructureComparesLineCounts() {
         func share(_ styled: String, _ plain: String) -> Bool {
             peerTerminalDumpsShareLineStructure(styled: Data(styled.utf8), plain: Data(plain.utf8))
