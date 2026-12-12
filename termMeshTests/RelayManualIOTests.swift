@@ -292,6 +292,39 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertEqual(frames.count, 0, "no session reads input while the notice shows")
     }
 
+    func testAFailureNoticeEndsTheSessionAlreadyReadingInput() async throws {
+        let io = makeIO(Recorder())
+        let answers = TypedSink()
+        let stream = io.frames(inputBacklog: RelayInputBacklogTracker())
+        let box = FrameBox()
+        let ended = DoneFlag()
+        let reader = Task {
+            for try await frame in stream { box.append(frame) }
+            ended.set()
+        }
+        defer { reader.cancel() }
+        io.receiveInput(Data("x".utf8))
+        let started = Date().addingTimeInterval(2)
+        while box.all.isEmpty, Date() < started {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(box.all.map(\.payload), [Data("x".utf8)], "the session was reading input")
+
+        io.showFailureNotice("gone\r\n") { answers.append($0) }
+        let endBy = Date().addingTimeInterval(2)
+        while !ended.isSet, Date() < endBy {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(ended.isSet, "the notice ends the stream the session was reading")
+        io.receiveInput(Data("\r".utf8))
+        let deadline = Date().addingTimeInterval(2)
+        while answers.all.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(answers.all, Data("\r".utf8), "keys after the notice answer it")
+        XCTAssertEqual(box.all.count, 1, "the ended session read nothing after the notice")
+    }
+
     func testKeysAfterARetryGoToTheNextSessionWithThePaneSize() async throws {
         let io = makeIO(Recorder())
         let answers = TypedSink()
@@ -335,6 +368,13 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ms, 200)
         XCTAssertEqual(total, 10)
     }
+}
+
+private final class DoneFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    var isSet: Bool { lock.withLock { done } }
+    func set() { lock.withLock { done = true } }
 }
 
 private final class TypedSink: @unchecked Sendable {

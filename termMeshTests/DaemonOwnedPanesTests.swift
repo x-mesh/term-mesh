@@ -334,18 +334,25 @@ final class DaemonOwnedPanesTests: XCTestCase {
         defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
         let (waiting, io) = try waitingPane(in: b)
         try await Task.sleep(nanoseconds: 50_000_000)
+        let locate: (UUID) -> Workspace? = { id in [a, b].first { $0.panels[id] != nil } }
 
-        DaemonOwnedPanes.showFailure("gone", in: waiting, io: io, workspace: b)
+        DaemonOwnedPanes.showFailure("gone", in: waiting, io: io, workspace: b, locate: locate)
+        let moved = try XCTUnwrap(b.detachSurface(panelId: waiting.id))
+        let paneOfA = try XCTUnwrap(a.bonsplitController.allPaneIds.first)
+        XCTAssertNotNil(a.attachDetachedSurface(moved, inPane: paneOfA, focus: false))
+        XCTAssertNil(b.panels[waiting.id])
+        XCTAssertTrue(a.panels[waiting.id] === waiting, "the waiting pane is in workspace a now")
+
         io.receiveInput(Data("q".utf8))
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(b.panels[waiting.id] === waiting, "only Return closes it")
+        XCTAssertTrue(a.panels[waiting.id] === waiting, "only Return closes it")
 
         io.receiveInput(Data("\r".utf8))
         let deadline = Date().addingTimeInterval(2)
-        while b.panels[waiting.id] != nil, Date() < deadline {
+        while a.panels[waiting.id] != nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertNil(b.panels[waiting.id])
+        XCTAssertNil(a.panels[waiting.id], "Return closes it in the workspace it was moved to")
     }
 
     func test_onlyReturnAnswersAFailureNotice() {
