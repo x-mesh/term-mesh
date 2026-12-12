@@ -627,6 +627,13 @@ pub(crate) fn engine_refuses_handoff() -> bool {
     screen_engine() == ScreenEngine::Vt100
 }
 
+/// Whether the daemon answers live terminal queries itself. Only the Ghostty
+/// engine keeps the state; under vt100 a query goes on to the viewer.
+#[cfg(test)]
+pub(crate) fn engine_answers_live_queries() -> bool {
+    screen_engine() == ScreenEngine::Ghostty
+}
+
 fn screen_engine() -> ScreenEngine {
     // Unit tests build surfaces without passing through `main`, so the first
     // surface reads the variable here. The daemon has validated it by then.

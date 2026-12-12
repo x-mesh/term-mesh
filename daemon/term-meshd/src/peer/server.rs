@@ -2235,25 +2235,34 @@ mod integration_tests {
         let tmp = TempDir::new().unwrap();
         let socket = tmp.path().join("peer.sock");
         let manager = Arc::new(PtyManager::new());
-        let surface = PtySurface::spawn(
-            surface_id_from_name("kitty-replay"),
-            "kitty-replay".into(),
-            "/bin/sh",
-            &[
-                "-c",
-                r#"
+        let daemon_answers = crate::peer::surface::engine_answers_live_queries();
+        // Under vt100 only an attached viewer can answer, so the shell waits
+        // for one before it asks.
+        let wait_for_viewer = if daemon_answers {
+            ""
+        } else {
+            "dd bs=1 count=1 >/dev/null 2>&1"
+        };
+        let script = format!(
+            r#"
                 stty raw -echo
+                {wait_for_viewer}
                 printf '\033[>7u\033[?u'
                 reply=$(dd bs=1 count=5 2>/dev/null)
                 [ "$reply" = "$(printf '\033[?7u')" ] || exit 1
                 printf '\033]12;#123456\007\033]12;?\007'
                 expected=$(printf '\033]12;rgb:1212/3434/5656\007')
-                reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+                reply=$(dd bs=1 count="${{#expected}}" 2>/dev/null)
                 [ "$reply" = "$expected" ] || exit 1
                 printf KITTY-ONE
                 dd bs=1 count=1 2>/dev/null && printf KITTY-EXTRA
-            "#,
-            ],
+            "#
+        );
+        let surface = PtySurface::spawn(
+            surface_id_from_name("kitty-replay"),
+            "kitty-replay".into(),
+            "/bin/sh",
+            &["-c", &script],
             80,
             24,
             None,
@@ -2269,8 +2278,40 @@ mod integration_tests {
             while !socket.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            for _ in 0..2 {
-                let (mut reader, writer, _) = attach_one(&socket, "kitty-replay").await;
+            for round in 0..2 {
+                let (mut reader, mut writer, surface_id) =
+                    attach_one(&socket, "kitty-replay").await;
+                if !daemon_answers && round == 0 {
+                    // vt100 keeps no kitty or color state, so the viewer
+                    // gets each live query and answers it, as a terminal does.
+                    send_viewer_keys(&mut writer, 9, &surface_id, b"g").await;
+                    let asked =
+                        collect_pty_until_marker(&mut reader, b"\x1b[?u", Duration::from_secs(3))
+                            .await;
+                    assert!(asked.windows(4).any(|part| part == b"\x1b[?u"), "{asked:?}");
+                    send_viewer_keys(&mut writer, 10, &surface_id, b"\x1b[?7u").await;
+                    let asked =
+                        collect_pty_until_marker(&mut reader, b"\x1b]12;?", Duration::from_secs(3))
+                            .await;
+                    assert!(
+                        asked.windows(6).any(|part| part == b"\x1b]12;?"),
+                        "{asked:?}"
+                    );
+                    send_viewer_keys(
+                        &mut writer,
+                        11,
+                        &surface_id,
+                        b"\x1b]12;rgb:1212/3434/5656\x07",
+                    )
+                    .await;
+                    let seen =
+                        collect_pty_until_marker(&mut reader, b"KITTY-ONE", Duration::from_secs(3))
+                            .await;
+                    assert!(seen.windows(9).any(|part| part == b"KITTY-ONE"), "{seen:?}");
+                    drop(reader);
+                    drop(writer);
+                    continue;
+                }
                 let seen =
                     collect_pty_until_marker(&mut reader, b"KITTY-ONE", Duration::from_secs(3))
                         .await;
@@ -2301,6 +2342,27 @@ mod integration_tests {
         .expect("kitty query fixture did not complete");
         shutdown.send(true).unwrap();
         let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+    }
+
+    async fn send_viewer_keys(
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        seq: u64,
+        surface_id: &[u8],
+        keys: &[u8],
+    ) {
+        write_envelope(
+            writer,
+            &Envelope {
+                seq,
+                correlation_id: 0,
+                payload: Some(Payload::Input(Input {
+                    surface_id: surface_id.to_vec(),
+                    kind: Some(peer_proto::v1::input::Kind::Keys(keys.to_vec())),
+                })),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     /// Read PtyData frames until `want` appears, returning everything
