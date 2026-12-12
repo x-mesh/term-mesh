@@ -3915,6 +3915,65 @@ final class PeerPaneSessionTests: XCTestCase {
         XCTAssertTrue(halved.atTop, "a window the cap cut short must stop further upward steps")
     }
 
+    func testScrollbackBrowseContinuesAboveTheLocalScrollback() {
+        typealias Outcome = ScrollbackBrowse.ChunkOutcome
+        func top(_ history: UInt32) -> ScrollbackBrowse.LocalTop {
+            ScrollbackBrowse.LocalTop(historyRows: history, screenRows: 24)
+        }
+
+        // Empty local scrollback (the #1327 path): enter one screen up, show
+        // the window, and leave on the live screen at the bottom.
+        let empty = ScrollbackBrowse()
+        XCTAssertNil(empty.requestForWheel(up: true, step: 30, localTop: nil), "not at the local top")
+        XCTAssertEqual(empty.requestForWheel(up: true, step: 30, localTop: top(0)), 24)
+        XCTAssertEqual(empty.noteChunk(effectiveOffset: 24, atTop: false),
+                       Outcome(followUp: nil, browsingAfter: true, paint: true, viewport: .bottom))
+        XCTAssertEqual(empty.requestForWheel(up: false, step: 30, localTop: nil), 0)
+        XCTAssertEqual(empty.noteChunk(effectiveOffset: 0, atTop: false),
+                       Outcome(followUp: nil, browsingAfter: false, paint: true, viewport: nil))
+
+        // 100 local history rows: the first window sits right above the
+        // oldest local row whatever the host's step is, and coming back down
+        // past it returns to the local top instead of asking for rows the
+        // pane already holds.
+        let held = ScrollbackBrowse()
+        XCTAssertEqual(held.requestForWheel(up: true, step: 30, localTop: top(100)), 124)
+        XCTAssertEqual(held.noteChunk(effectiveOffset: 124, atTop: false),
+                       Outcome(followUp: nil, browsingAfter: true, paint: true, viewport: .bottom))
+        XCTAssertEqual(held.requestForWheel(up: true, step: 30, localTop: nil), 154)
+        XCTAssertEqual(held.noteChunk(effectiveOffset: 154, atTop: false).viewport, nil)
+        XCTAssertEqual(held.requestForWheel(up: false, step: 30, localTop: nil), 124)
+        _ = held.noteChunk(effectiveOffset: 124, atTop: false)
+        XCTAssertEqual(held.requestForWheel(up: false, step: 30, localTop: nil), 0)
+        XCTAssertEqual(held.noteChunk(effectiveOffset: 0, atTop: false),
+                       Outcome(followUp: nil, browsingAfter: false, paint: true, viewport: .top))
+
+        // Typing leaves on the live screen, not the local top.
+        let typed = ScrollbackBrowse()
+        _ = typed.requestForWheel(up: true, step: 30, localTop: top(100))
+        _ = typed.noteChunk(effectiveOffset: 124, atTop: false)
+        XCTAssertEqual(typed.requestForExit(), 0)
+        XCTAssertEqual(typed.noteChunk(effectiveOffset: 0, atTop: false).viewport, nil)
+
+        // The host has nothing older than the local rows: paint nothing, end
+        // the browse, and leave the next wheel at that local top to the local
+        // view. More local rows later make it worth asking again.
+        let shallow = ScrollbackBrowse()
+        XCTAssertEqual(shallow.requestForWheel(up: true, step: 30, localTop: top(100)), 124)
+        XCTAssertEqual(shallow.noteChunk(effectiveOffset: 100, atTop: true),
+                       Outcome(followUp: nil, browsingAfter: false, paint: false, viewport: nil))
+        XCTAssertFalse(shallow.isBrowsing)
+        XCTAssertNil(shallow.requestForWheel(up: true, step: 30, localTop: top(100)))
+        XCTAssertEqual(shallow.requestForWheel(up: true, step: 30, localTop: top(130)), 154)
+
+        // A few older rows: show the host's top window and stop there.
+        let partial = ScrollbackBrowse()
+        _ = partial.requestForWheel(up: true, step: 30, localTop: top(100))
+        XCTAssertEqual(partial.noteChunk(effectiveOffset: 110, atTop: true),
+                       Outcome(followUp: nil, browsingAfter: true, paint: true, viewport: .bottom))
+        XCTAssertNil(partial.requestForWheel(up: true, step: 30, localTop: nil))
+    }
+
     func testDumpsShareLineStructureComparesLineCounts() {
         func share(_ styled: String, _ plain: String) -> Bool {
             peerTerminalDumpsShareLineStructure(styled: Data(styled.utf8), plain: Data(plain.utf8))
