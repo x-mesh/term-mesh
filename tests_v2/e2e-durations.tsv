@@ -163,7 +163,7 @@
 3	tests_v2/test_surface_tear_off_new_window.py
 4	tests_v2/test_surface_tear_off_relay_viewer_copy.py
 21	tests_v2/test_surface_teardown_latency.py
-98	tests_v2/test_tab_dragging.py
+91	tests_v2/test_tab_dragging.py
 2	tests_v2/test_tab_workspace_action_naming.py
 5	tests_v2/test_task_uncommitted_report.py
 1	tests_v2/test_team_agent_message_routing.py
@@ -187,7 +187,7 @@
 10	tests_v2/test_tmux_compat_matrix.py
 2	tests_v2/test_trigger_flash.py
 2	tests_v2/test_update_timing.py
-139	tests_v2/test_visual_screenshots.py
+97	tests_v2/test_visual_screenshots.py
 4	tests_v2/test_visual_typing_char_by_char.py
 2	tests_v2/test_watch_duplicate_warning.py
 1	tests_v2/test_watch_leader_target.py

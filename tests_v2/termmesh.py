@@ -1395,6 +1395,118 @@ class termmesh:
         # Server wraps LayoutDebugResponse under "layout".
         return dict(res.get("layout") or {})
 
+    def _render_view(self) -> Tuple[Dict[str, str], List[str], Dict[str, int], Dict[str, str]]:
+        """Frames of the selected panels, the visible terminals among them, those
+        terminals' presentCount, and the terminals whose stats could not be read
+        (a pane closing between the two reads), read now.
+
+        presentCount counts changes of the layer's contents seen by successive
+        reads, so a new pane's first read already counts its first contents."""
+        frames: Dict[str, str] = {}
+        terminals: List[str] = []
+        for p in self.layout_debug().get("selectedPanels") or []:
+            pid = p.get("panelId")
+            if not pid:
+                continue
+            frames[pid] = json.dumps(p.get("viewFrame"), sort_keys=True)
+            if p.get("panelType") == "terminal" and p.get("inWindow") and not p.get("hidden"):
+                terminals.append(pid)
+        presents: Dict[str, int] = {}
+        unreadable: Dict[str, str] = {}
+        for pid in terminals:
+            try:
+                presents[pid] = int(self.render_stats(pid).get("presentCount", 0) or 0)
+            except termmeshError as exc:
+                unreadable[pid] = str(exc)
+        return frames, terminals, presents, unreadable
+
+    def render_snapshot(self, timeout_s: float = 2.0) -> Dict[str, Dict[str, Any]]:
+        """Selected panel frames and terminal presentCounts, for `wait_layout_settled`."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            frames, _terminals, presents, unreadable = self._render_view()
+            if not unreadable:
+                return {"frames": frames, "presents": presents}
+            if time.monotonic() >= deadline:
+                raise termmeshError(f"render stats unreadable for {timeout_s}s: {unreadable!r}")
+            time.sleep(0.03)
+
+    def wait_layout_settled(
+        self,
+        changed_from: Optional[Dict[str, Dict[str, Any]]] = None,
+        quiet_s: float = 0.15,
+        timeout_s: float = 5.0,
+        poll_s: float = 0.03,
+    ) -> Dict[str, int]:
+        """Wait until the selected panels' frames have not changed for `quiet_s`.
+
+        With `changed_from` (a `render_snapshot()` taken before an action), first
+        wait for the frames to differ from it, so a layout that has not started
+        to change yet does not count as settled. A terminal whose stats cannot
+        be read (closing) counts as a change still in progress. Returns, for
+        each visible terminal whose frame differs from `changed_from` or is
+        new, its presentCount at the poll before its frame last changed; pass
+        that to `wait_new_frame`. A terminal whose frame did not change draws
+        nothing new and is left out. Raises termmeshError naming what it waited
+        for.
+        """
+        deadline = time.monotonic() + timeout_s
+        before_frames = (changed_from or {}).get("frames")
+        last_frames = before_frames
+        last_presents: Dict[str, int] = dict((changed_from or {}).get("presents") or {})
+        marks: Dict[str, int] = {}
+        changed = changed_from is None
+        stable_since = time.monotonic()
+        unreadable: Dict[str, str] = {}
+        while True:
+            frames, terminals, presents, unreadable = self._render_view()
+            now = time.monotonic()
+            if unreadable:
+                stable_since = now
+            if frames != last_frames:
+                for pid in terminals:
+                    if last_frames is None or last_frames.get(pid) != frames.get(pid):
+                        marks[pid] = last_presents.get(pid, 0)
+                if before_frames is not None and frames != before_frames:
+                    changed = True
+                last_frames = frames
+                stable_since = now
+            last_presents = presents
+            if changed and now - stable_since >= quiet_s:
+                if before_frames is None:
+                    return {}
+                return {
+                    pid: marks[pid]
+                    for pid in terminals
+                    if pid in marks and before_frames.get(pid) != frames.get(pid)
+                }
+            if now >= deadline:
+                if not changed:
+                    raise termmeshError(f"layout never changed from {before_frames!r} within {timeout_s}s")
+                raise termmeshError(
+                    f"layout still changing after {timeout_s}s: {frames!r}; unreadable: {unreadable!r}"
+                )
+            time.sleep(poll_s)
+
+    def wait_new_frame(self, after: Dict[str, int], timeout_s: float = 2.0, poll_s: float = 0.03) -> None:
+        """Wait until each terminal in `after` shows new layer contents past the
+        given presentCount (from `wait_layout_settled`). A new pane passes once
+        it has any contents. Raises termmeshError naming the terminals that
+        showed nothing new."""
+        deadline = time.monotonic() + timeout_s
+        pending = dict(after)
+        while pending:
+            for pid in list(pending):
+                if int(self.render_stats(pid).get("presentCount", 0) or 0) > pending[pid]:
+                    del pending[pid]
+            if not pending:
+                return
+            if time.monotonic() >= deadline:
+                raise termmeshError(
+                    f"no new frame within {timeout_s}s on terminal(s) {pending!r} (presentCount still at these values)"
+                )
+            time.sleep(poll_s)
+
     def panel_snapshot_reset(self, panel: Union[str, int]) -> None:
         sid = self._resolve_surface_id(panel)
         self._call("debug.panel_snapshot.reset", {"surface_id": sid})
