@@ -5861,6 +5861,16 @@ fn main() {
                         serde_json::from_str::<Value>(&e).unwrap_or_else(|_| json!({"message": e}));
                     json!({"ok": false, "error": err})
                 });
+            if team::app_team_not_found(&status) {
+                if let Some(headless) = team_headless_daemon_socket()
+                    .and_then(|daemon_sock| {
+                        rpc_call_timeout(&daemon_sock, "headless.list", json!({}), 5).ok()
+                    })
+                    .and_then(|list| team::headless_team_status(&team, &list))
+                {
+                    status = headless;
+                }
+            }
 
             // Compact version check: "app_sha:cli_sha" + match flag
             let version_info = if let Ok(info) = rpc_call(&sock, "system.info", json!({})) {
@@ -5992,15 +6002,16 @@ fn main() {
             eprintln!("Destroying team '{team}'...");
             cleanup_old_results(&team);
             // Also destroy headless team if it exists
-            if let Some(daemon_sock) = team_headless_daemon_socket() {
-                let _ = rpc_call_timeout(
+            let headless = team_headless_daemon_socket().map(|daemon_sock| {
+                rpc_call_timeout(
                     &daemon_sock,
                     "headless.destroy_team",
                     json!({ "team_name": team }),
                     5,
-                );
-            }
-            rpc_call(&sock, "team.destroy", json!({ "team_name": team }))
+                )
+            });
+            let app = rpc_call(&sock, "team.destroy", json!({ "team_name": team }));
+            team::destroy_outcome(&team, headless, app)
         }
         Commands::List => {
             if remote_leader_route().is_some() {

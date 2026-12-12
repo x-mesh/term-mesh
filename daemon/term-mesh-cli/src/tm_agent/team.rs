@@ -333,6 +333,148 @@ pub(crate) fn run_add_headless(
     }
 }
 
+/// `tm-agent create --headless` creates the team in the daemon only; the app
+/// never registers it. The app therefore answers `team.status` and
+/// `team.destroy` for such a team with `not_found`.
+pub(crate) fn app_team_not_found(resp: &Value) -> bool {
+    resp["ok"] == json!(false) && resp["error"]["code"].as_str() == Some("not_found")
+}
+
+/// Builds a `team.status`-shaped answer from the daemon's `headless.list`
+/// for a team the app does not know. `None` when the daemon has no agent in
+/// that team, so the caller keeps the app's `not_found`.
+pub(crate) fn headless_team_status(team: &str, list: &Value) -> Option<Value> {
+    let agents: Vec<Value> = list["result"]
+        .as_array()?
+        .iter()
+        .filter(|agent| agent["team_name"].as_str() == Some(team))
+        .cloned()
+        .collect();
+    if agents.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "ok": true,
+        "result": {
+            "team_name": team,
+            "headless": true,
+            "agents": agents,
+        },
+    }))
+}
+
+/// The answer `tm-agent destroy` prints. It is the app's answer unless the
+/// app does not know the team and the daemon destroyed it as a headless team.
+pub(crate) fn destroy_outcome(
+    team: &str,
+    headless: Option<Result<Value, String>>,
+    app: Result<Value, String>,
+) -> Result<Value, String> {
+    let headless_destroyed = match &headless {
+        Some(Ok(resp)) if resp["result"]["status"].as_str() == Some("ok") => Some(resp),
+        _ => None,
+    };
+    match (&app, headless_destroyed) {
+        (Ok(app_resp), Some(resp)) if app_team_not_found(app_resp) => Ok(json!({
+            "ok": true,
+            "result": {
+                "team_name": team,
+                "headless": true,
+                "team_uuid": resp["result"]["team_uuid"],
+                "archived_path": resp["result"]["archived_path"],
+            },
+        })),
+        _ => app,
+    }
+}
+
+#[cfg(test)]
+mod headless_team_fallback_tests {
+    use super::*;
+
+    fn not_found() -> Value {
+        json!({ "id": 1, "ok": false, "error": { "code": "not_found", "message": "Team not found" } })
+    }
+
+    #[test]
+    fn status_falls_back_to_the_daemon_agents_of_that_team() {
+        let list = json!({ "id": 1, "result": [
+            { "id": "executor@l1235", "name": "executor", "team_name": "l1235" },
+            { "id": "other@x", "name": "other", "team_name": "x" },
+            { "id": "explorer@l1235", "name": "explorer", "team_name": "l1235" },
+        ]});
+        assert!(app_team_not_found(&not_found()));
+        let status = headless_team_status("l1235", &list).expect("headless team");
+        assert_eq!(status["ok"], json!(true));
+        assert_eq!(status["result"]["headless"], json!(true));
+        let names: Vec<&str> = status["result"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|agent| agent["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["executor", "explorer"]);
+    }
+
+    #[test]
+    fn status_keeps_not_found_when_the_daemon_has_no_such_team() {
+        let list = json!({ "id": 1, "result": [{ "name": "other", "team_name": "x" }] });
+        assert_eq!(headless_team_status("l1235", &list), None);
+        assert_eq!(
+            headless_team_status("l1235", &json!({ "id": 1, "error": {} })),
+            None
+        );
+    }
+
+    #[test]
+    fn only_an_app_not_found_counts() {
+        assert!(!app_team_not_found(&json!({ "ok": true, "result": {} })));
+        assert!(!app_team_not_found(
+            &json!({ "ok": false, "error": { "code": "no_app" } })
+        ));
+    }
+
+    #[test]
+    fn destroy_reports_success_when_the_daemon_destroyed_a_headless_team() {
+        let headless = json!({ "id": 1, "result": {
+            "status": "ok", "team_uuid": "5900dfb0", "archived_path": "/tmp/a.json" } });
+        let out = destroy_outcome("l1235", Some(Ok(headless)), Ok(not_found())).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["result"]["headless"], json!(true));
+        assert_eq!(out["result"]["team_uuid"], json!("5900dfb0"));
+    }
+
+    #[test]
+    fn destroy_keeps_the_app_answer_otherwise() {
+        let app_ok = json!({ "ok": true, "result": { "destroyed": true } });
+        let headless_missing = json!({ "id": 1, "error": { "message": "team_not_found: l1235" } });
+        // A GUI team: the app answer stands even if the daemon call failed.
+        assert_eq!(
+            destroy_outcome(
+                "l1235",
+                Some(Ok(headless_missing.clone())),
+                Ok(app_ok.clone())
+            )
+            .unwrap(),
+            app_ok
+        );
+        // Neither knows the team: not_found stands.
+        assert_eq!(
+            destroy_outcome("l1235", Some(Ok(headless_missing)), Ok(not_found())).unwrap(),
+            not_found()
+        );
+        // No daemon socket, or a transport error: not_found stands.
+        assert_eq!(
+            destroy_outcome("l1235", None, Ok(not_found())).unwrap(),
+            not_found()
+        );
+        assert_eq!(
+            destroy_outcome("l1235", Some(Err("timeout".into())), Ok(not_found())).unwrap(),
+            not_found()
+        );
+    }
+}
+
 #[cfg(test)]
 mod watcher_spec_tests {
     use super::*;
