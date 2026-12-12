@@ -118,6 +118,45 @@ struct RemoteTeamSummary: Identifiable, Equatable {
     }
 }
 
+struct PaletteRemoteShell: Identifiable, Equatable {
+    let hostID: String
+    let socketPath: String
+    let hostInstanceID: Data
+    let workspaceID: Data
+    let surfaceID: Data
+    let title: String
+    let hostTitle: String
+    let workspaceTitle: String
+
+    var id: String {
+        "\(hostID):\(hostInstanceID.base64EncodedString()):\(workspaceID.base64EncodedString()):\(surfaceID.base64EncodedString())"
+    }
+
+    static func accepts(_ surface: Termmesh_Peer_V1_SurfaceInfo) -> Bool {
+        surface.attachable && surface.surfaceType == "terminal"
+    }
+
+    static func rows(for host: HostEntry, isThisMac: Bool) -> [Self] {
+        guard host.isConnected, !isThisMac, !host.activeSockPath.isEmpty,
+              !host.servingHostInstanceID.isEmpty else { return [] }
+        let agentIDs = Set(host.teams.flatMap { team in
+            [team.leaderSurfaceID] + team.members.map(\.surfaceID)
+        })
+        return host.workspaces.flatMap { workspace in
+            workspace.panes.compactMap { pane in
+                guard !workspace.id.isEmpty, !pane.id.isEmpty, pane.columns > 0, pane.rows > 0,
+                      !agentIDs.contains(pane.id) else { return nil }
+                return Self(
+                    hostID: host.id, socketPath: host.activeSockPath,
+                    hostInstanceID: host.servingHostInstanceID, workspaceID: workspace.id,
+                    surfaceID: pane.id, title: pane.title, hostTitle: host.displayName,
+                    workspaceTitle: workspace.title
+                )
+            }
+        }
+    }
+}
+
 struct RemotePaneSummary: Identifiable, Equatable {
     let id: Data
     /// Every tab surface in this pane, including the active surface.
@@ -606,6 +645,7 @@ struct HostEntry: Identifiable, Equatable {
     /// login shell happens to resolve, so creation UI can explain capability
     /// fallback before launching work on the host.
     var servingAppVersion: String? = nil
+    var servingHostInstanceID = Data()
     /// Remote path this host names as the owner of sessions that outlive it
     /// (`Hello.session_host_socket`).
     ///
@@ -744,6 +784,7 @@ struct HostEntry: Identifiable, Equatable {
         connectionStartedAt = nil
         supportsWorkspaceLifecycle = nil
         servingAppVersion = nil
+        servingHostInstanceID = Data()
         sessionHostRemoteSockPath = nil
         teamHostReadiness = .unresolved
     }
@@ -2470,6 +2511,7 @@ final class RemoteHostStore: ObservableObject {
                     self.hosts[key]?.supportsWorkspaceLifecycle =
                         conn.hostCapabilities.has(PeerCapability.workspaceLifecycleV1)
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
+                    self.hosts[key]?.servingHostInstanceID = conn.hostInstanceID
                     self.logUnavailableFeatures(
                         key: key,
                         version: conn.hostAppVersion,
@@ -3616,6 +3658,16 @@ final class RemoteHostStore: ObservableObject {
                 spec: spec, workspaceID: workspace.id, surfaceID: pane.id
             )
         }
+    }
+
+    func paletteShellHost(_ shell: PaletteRemoteShell) -> HostEntry? {
+        guard let host = hosts[shell.hostID],
+              host.activeSockPath == shell.socketPath,
+              host.servingHostInstanceID == shell.hostInstanceID,
+              PaletteRemoteShell.rows(for: host, isThisMac: host.paneHostSpec.targetsThisMac)
+                .contains(where: { $0.workspaceID == shell.workspaceID && $0.surfaceID == shell.surfaceID })
+        else { return nil }
+        return host
     }
 
     /// Open this host workspace as a main-window workspace mirror.

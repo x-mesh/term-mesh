@@ -25,6 +25,7 @@ enum CommandPaletteListScope: String {
     /// things depending on which row is selected, so surfaces stay in the
     /// sidebar's "Open Surface as Pane…", where the choice is explicit.
     case peers
+    case remoteShells
 }
 
 struct CommandPaletteRenameTarget: Equatable {

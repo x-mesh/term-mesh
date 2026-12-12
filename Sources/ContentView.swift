@@ -318,6 +318,7 @@ struct ContentView: View {
     /// this prefix, and typing it by hand inside an already-open palette
     /// switches scope without reopening.
     private static let commandPalettePeersPrefix = "@"
+    private static let commandPaletteRemoteShellsPrefix = "@@"
     private static let minimumSidebarWidth: CGFloat = 186
     private static let maximumSidebarWidthRatio: CGFloat = 1.0 / 3.0
 
@@ -3194,6 +3195,9 @@ struct ContentView: View {
         if commandPaletteQuery.hasPrefix(Self.commandPaletteCommandsPrefix) {
             return .commands
         }
+        if commandPaletteQuery.hasPrefix(Self.commandPaletteRemoteShellsPrefix) {
+            return .remoteShells
+        }
         if commandPaletteQuery.hasPrefix(Self.commandPalettePeersPrefix) {
             return .peers
         }
@@ -3214,6 +3218,8 @@ struct ContentView: View {
                 : "Search workspaces and tabs"
         case .peers:
             return "Search peer workspaces"
+        case .remoteShells:
+            return LanguageSettings.localized("Search remote shells")
         }
     }
 
@@ -3225,6 +3231,8 @@ struct ContentView: View {
             return "No workspaces or tabs match your search."
         case .peers:
             return "No peer workspaces match your search."
+        case .remoteShells:
+            return LanguageSettings.localized("No remote shells match your search.")
         }
     }
 
@@ -3238,6 +3246,9 @@ struct ContentView: View {
         case .peers:
             let suffix = String(commandPaletteQuery.dropFirst(Self.commandPalettePeersPrefix.count))
             return suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .remoteShells:
+            return commandPaletteQuery.dropFirst(Self.commandPaletteRemoteShellsPrefix.count)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -3249,6 +3260,8 @@ struct ContentView: View {
             return commandPaletteSwitcherEntries()
         case .peers:
             return commandPalettePeerEntries()
+        case .remoteShells:
+            return commandPaletteRemoteShellEntries()
         }
     }
 
@@ -3358,6 +3371,35 @@ struct ContentView: View {
         return nil
     }
 
+    private func commandPaletteRemoteShellEntries() -> [CommandPaletteCommand] {
+        var openShells = Set<RelayLocalSurfaceViews.Key>()
+        for context in commandPaletteSwitcherWindowContexts() {
+            for workspace in context.tabManager.tabs {
+                for panel in workspace.panels.values {
+                    guard let session = (panel as? TerminalPanel)?.peerPaneSession,
+                          !session.relaySession.hostInstanceID.isEmpty else { continue }
+                    openShells.insert(.init(
+                        hostInstanceID: session.relaySession.hostInstanceID,
+                        surfaceID: session.originSurface.surfaceID
+                    ))
+                }
+            }
+        }
+        return RemoteHostStore.shared.peerListHosts.flatMap { host in
+            PaletteRemoteShell.rows(for: host, isThisMac: false).compactMap { shell -> CommandPaletteCommand? in
+                guard !openShells.contains(.init(
+                    hostInstanceID: shell.hostInstanceID, surfaceID: shell.surfaceID
+                )) else { return nil }
+                return CommandPaletteCommand(
+                    id: "remote-shell.\(shell.id)", rank: 0, title: shell.title,
+                    subtitle: "\(shell.hostTitle) · \(shell.workspaceTitle)",
+                    shortcutHint: nil, keywords: [], dismissOnRun: true,
+                    action: { Task { await PeerClientCoordinator.shared.openPaletteRemoteShell(shell) } }
+                )
+            }
+        }
+    }
+
     /// Peer workspaces, most-recently-connected host first.
     ///
     /// The sidebar deliberately sorts hosts by name so rows don't shuffle
@@ -3393,6 +3435,15 @@ struct ContentView: View {
 
         var entries: [CommandPaletteCommand] = []
         var nextRank = 0
+
+        if commandPaletteQueryForMatching.isEmpty {
+            entries.append(CommandPaletteCommand(
+                id: "peer.remote-shells", rank: Int.max,
+                title: LanguageSettings.localized("Remote Shells"),
+                subtitle: "@@", shortcutHint: nil, keywords: [], dismissOnRun: false,
+                action: { commandPaletteQuery = Self.commandPaletteRemoteShellsPrefix }
+            ))
+        }
 
         for host in hosts {
             let hostName = host.displayName
