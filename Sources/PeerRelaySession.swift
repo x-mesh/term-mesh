@@ -2164,10 +2164,52 @@ final class RelayResumeTransitionGate: @unchecked Sendable {
 /// otherwise live output paints over the browsed history). Same
 /// NSLock-box shape as `RelayResumeTransitionGate`, for the same reason: the pump
 /// touches this per chunk and must not pay a MainActor hop.
-private final class ScrollbackBrowse: @unchecked Sendable {
+final class ScrollbackBrowse: @unchecked Sendable {
+    /// Where the pane's local view has to move after a chunk is painted.
+    enum LocalViewportMove: Equatable {
+        /// A host window is on the active screen; show it.
+        case bottom
+        /// The browse came back down to where it started; show the oldest
+        /// local row again.
+        case top
+    }
+
+    struct ChunkOutcome: Equatable {
+        /// The parked follow-up request to send, if any.
+        var followUp: UInt32?
+        /// False once the live screen (offset 0) is back on display.
+        var browsingAfter: Bool
+        /// False when the chunk must not reach the screen: the host has no
+        /// row older than the local scrollback already holds.
+        var paint: Bool
+        var viewport: LocalViewportMove?
+    }
+
+    /// The local view at its oldest row.
+    struct LocalTop: Equatable {
+        /// Rows in the local scrollback above the screen.
+        var historyRows: UInt32
+        /// Rows the local view shows.
+        var screenRows: UInt32
+    }
+
     private let lock = NSLock()
     /// Rows above the live bottom currently displayed. nil = live screen.
     private var offset: UInt32?
+    /// Local history rows when the browse started. The local scrollback
+    /// mirrors the host's last rows in order, so a host window at offset
+    /// `base` shows what the local top shows; the browse asks only for
+    /// windows above it.
+    private var base: UInt32 = 0
+    /// The lowest offset whose window holds no local row: the window right
+    /// above the local top.
+    private var floor: UInt32 = 0
+    /// A `base` the host had nothing older than. The wheel at that same
+    /// local top is left to the local view instead of asking again.
+    private var exhaustedBase: UInt32?
+    /// The pending offset-0 request returns to the local top, not the live
+    /// bottom.
+    private var returningToLocalTop = false
     /// The host said the last rendered window is its oldest history.
     private var atTop = false
     /// One request on the wire at a time; wheel steps meanwhile land in
@@ -2184,23 +2226,35 @@ private final class ScrollbackBrowse: @unchecked Sendable {
     /// Turn a wheel step into the offset that should be requested now, or
     /// nil when nothing should be sent (mid-flight steps park in
     /// `pending`; upward steps at the top are dropped).
-    func requestForWheel(up: Bool, step: UInt32, atLocalTop: Bool) -> UInt32? {
+    /// `localTop` is set only when the local view is at its oldest row.
+    func requestForWheel(up: Bool, step: UInt32, localTop: LocalTop?) -> UInt32? {
         lock.lock()
         defer { lock.unlock() }
         switch offset {
         case nil:
             // Enter only on an upward step when the local scrollback is
             // already exhausted — downward wheel on the live screen is
-            // none of our business.
-            guard up && atLocalTop else { return nil }
-            return stage(step)
+            // none of our business. The first window is the one right above
+            // the oldest local row.
+            guard up, let localTop, exhaustedBase != localTop.historyRows else { return nil }
+            base = localTop.historyRows
+            floor = localTop.historyRows &+ max(localTop.screenRows, 1)
+            returningToLocalTop = false
+            return stage(floor)
         case .some(let current):
             if up {
                 guard !atTop else { return nil }
                 return stage(current &+ step)
             }
-            // Downward: toward (and at 0, back onto) the live screen.
-            return stage(current > step ? current - step : 0)
+            // Downward: back at or below the rows the pane already holds,
+            // restore the live screen and hand the wheel back to the local
+            // view where the browse started.
+            let next = current > step ? current - step : 0
+            guard next >= floor else {
+                returningToLocalTop = base > 0
+                return stage(0)
+            }
+            return stage(next)
         }
     }
 
@@ -2209,6 +2263,7 @@ private final class ScrollbackBrowse: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard offset != nil else { return nil }
+        returningToLocalTop = false
         return stage(0)
     }
 
@@ -2222,22 +2277,37 @@ private final class ScrollbackBrowse: @unchecked Sendable {
         return wanted
     }
 
-    /// Record an arrived chunk. Returns the parked follow-up request to
-    /// send, if any. `browsingAfter` is false once the live screen (offset
-    /// 0) is back on display.
-    func noteChunk(effectiveOffset: UInt32, atTop: Bool) -> (followUp: UInt32?, browsingAfter: Bool) {
+    /// Record an arrived chunk: what to send next, whether to paint it, and
+    /// where the local view has to go.
+    func noteChunk(effectiveOffset: UInt32, atTop: Bool) -> ChunkOutcome {
         lock.lock()
         defer { lock.unlock() }
         inFlight = false
+        let entering = offset == nil
+        if entering, base > 0, effectiveOffset <= base {
+            // The host's history ends at or below the local scrollback's
+            // oldest row: nothing older to show. Leave the screen and the
+            // local view alone.
+            exhaustedBase = base
+            pending = nil
+            return ChunkOutcome(followUp: nil, browsingAfter: false, paint: false, viewport: nil)
+        }
         self.atTop = atTop
         offset = effectiveOffset == 0 ? nil : effectiveOffset
+        var viewport: LocalViewportMove?
+        if offset == nil {
+            if returningToLocalTop { viewport = .top }
+            returningToLocalTop = false
+        } else if entering {
+            viewport = .bottom
+        }
         if let next = pending, next != effectiveOffset {
             pending = nil
             inFlight = true
-            return (next, offset != nil)
+            return ChunkOutcome(followUp: next, browsingAfter: offset != nil, paint: true, viewport: viewport)
         }
         pending = nil
-        return (nil, offset != nil)
+        return ChunkOutcome(followUp: nil, browsingAfter: offset != nil, paint: true, viewport: viewport)
     }
 
     /// The host proved itself grid-snapshot-capable (sent a typed
@@ -2266,6 +2336,10 @@ private final class ScrollbackBrowse: @unchecked Sendable {
         atTop = false
         inFlight = false
         pending = nil
+        base = 0
+        floor = 0
+        exhaustedBase = nil
+        returningToLocalTop = false
         lock.unlock()
     }
 }
@@ -2276,7 +2350,8 @@ private final class ScrollbackBrowse: @unchecked Sendable {
 @MainActor
 protocol PeerScrollbackBrowseHandling: AnyObject {
     /// Returns true when the event was consumed by the browse.
-    func handleBrowseWheel(up: Bool, atLocalTop: Bool) -> Bool
+    /// `localTop`: set only when the local view is at its oldest row.
+    func handleBrowseWheel(up: Bool, localTop: ScrollbackBrowse.LocalTop?) -> Bool
 }
 
 // ── PeerRelaySession ─────────────────────────────────────────────────
@@ -3035,6 +3110,8 @@ final class PeerRelaySession {
     /// Scrollback browse state (tmux copy-mode model). Shared with the
     /// pump task, hence a lock box rather than MainActor state.
     private let scrollbackBrowse = ScrollbackBrowse()
+    /// Runs a Ghostty scroll binding on the pane that shows this session.
+    var localViewportAction: ((String) -> Void)?
 
     // Guards against piling up concurrent reconnect attempts if the
     // debounce and throttle heal paths both fire before the first one
@@ -4880,22 +4957,27 @@ final class PeerRelaySession {
                         // screen again). The render is a full replacement —
                         // clear+home first — so it goes down the same relay
                         // byte pipe as everything else.
-                        let (followUp, browsing) = scrollbackBrowse.noteChunk(
+                        let outcome = scrollbackBrowse.noteChunk(
                             effectiveOffset: effOffset,
                             atTop: atTop
                         )
-                        do {
-                            try await writer.enqueue(type: kTypePtyData, payload: ansi)
-                        } catch {
-                            endReason = "hostToRelay-enqueue-failed error=\(error)"
-                            break pumpLoop
+                        if outcome.paint {
+                            do {
+                                try await writer.enqueue(type: kTypePtyData, payload: ansi)
+                            } catch {
+                                endReason = "hostToRelay-enqueue-failed error=\(error)"
+                                break pumpLoop
+                            }
+                        }
+                        if let move = outcome.viewport {
+                            await MainActor.run { self.moveLocalViewport(move) }
                         }
                         #if DEBUG
-                        dlog("peer.relay.scrollback offset=\(effOffset) atTop=\(atTop) browsing=\(browsing)")
+                        dlog("peer.relay.scrollback offset=\(effOffset) atTop=\(atTop) browsing=\(outcome.browsingAfter) paint=\(outcome.paint)")
                         #endif
                         // A wheel step that landed mid-flight parked its
                         // target; chase it now that the wire is free.
-                        if let next = followUp {
+                        if let next = outcome.followUp {
                             try? await session.requestScrollback(
                                 surfaceID: mySurfaceID,
                                 offsetRows: next
@@ -6086,13 +6168,23 @@ extension PeerRelaySession: PeerScrollbackBrowseHandling {
     /// Wheel steps arrive from the pane's scroll-view wrapper. Page-sized
     /// steps (the remote viewport height) keep request volume low — the
     /// same granularity tmux's PageUp browsing has.
-    func handleBrowseWheel(up: Bool, atLocalTop: Bool) -> Bool {
+    /// Run a Ghostty scroll binding on this pane's local view (set by the
+    /// workspace that shows the pane). The browse paints host windows on the
+    /// active screen, so the view must sit at the bottom to show them.
+    func moveLocalViewport(_ move: ScrollbackBrowse.LocalViewportMove) {
+        switch move {
+        case .bottom: localViewportAction?("scroll_to_bottom")
+        case .top: localViewportAction?("scroll_to_top")
+        }
+    }
+
+    func handleBrowseWheel(up: Bool, localTop: ScrollbackBrowse.LocalTop?) -> Bool {
         guard scrollbackBrowse.isHostCapable else { return false }
         let step = max(3, remoteRows)
         guard let offset = scrollbackBrowse.requestForWheel(
             up: up,
             step: step,
-            atLocalTop: atLocalTop
+            localTop: localTop
         ) else {
             // Consumed silently while browsing (a parked mid-flight step),
             // untouched otherwise (let the local scrollback scroll).

@@ -2228,10 +2228,12 @@ extension TerminalController {
     /// Test-only: drive the peer scrollback browse exactly where the wheel
     /// does — through the pane's scroll-view browse handler — so socket e2e
     /// can walk enter → page-up → page-down → exit without synthesizing
-    /// NSEvents. `up` steps into history. `at_local_top` overrides the
-    /// "local scrollback exhausted" precondition; without it the command reads
-    /// the pane's Ghostty scrollbar exactly as the real wheel path does, and
-    /// reports the value it used. Pair with `debug.peer.read_grid` to assert
+    /// NSEvents. `up` steps into history. Without `at_local_top` the command
+    /// reads the pane's Ghostty scrollbar exactly as the real wheel path does
+    /// (local top, and how many rows the local scrollback holds) and reports
+    /// what it used. `at_local_top: true` treats the local scrollback as empty
+    /// and at its top, with the view's own screen rows; `false` as not at its
+    /// top. Pair with `debug.peer.read_grid` to assert
     /// what the swapped screen actually shows.
     func v2DebugPeerBrowseWheel(params: [String: Any]) -> V2CallResult {
         guard let surfaceArg = v2String(params, "surface_id") else {
@@ -2248,11 +2250,23 @@ extension TerminalController {
                 result = .ok(["ok": false, "error": "no_browse_handler"])
                 return
             }
-            let (consumed, atLocalTop) = MainActor.assumeIsolated {
-                let atLocalTop = atLocalTopOverride ?? surface.hostedView.isAtLocalScrollbackTop
-                return (handler.handleBrowseWheel(up: up, atLocalTop: atLocalTop), atLocalTop)
+            let (consumed, localTop) = MainActor.assumeIsolated {
+                let localTop: ScrollbackBrowse.LocalTop?
+                switch atLocalTopOverride {
+                case .some(true):
+                    let screenRows = surface.hostedView.debugScrollbar.map { UInt32(clamping: $0.len) } ?? 0
+                    localTop = ScrollbackBrowse.LocalTop(historyRows: 0, screenRows: screenRows)
+                case .some(false): localTop = nil
+                case nil: localTop = surface.hostedView.localScrollbackTop
+                }
+                return (handler.handleBrowseWheel(up: up, localTop: localTop), localTop)
             }
-            result = .ok(["ok": true, "consumed": consumed, "at_local_top": atLocalTop])
+            var payload: [String: Any] = ["ok": true, "consumed": consumed, "at_local_top": localTop != nil]
+            if let localTop {
+                payload["local_top_rows"] = localTop.historyRows
+                payload["local_screen_rows"] = localTop.screenRows
+            }
+            result = .ok(payload)
         }
         return result
     }

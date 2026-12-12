@@ -3223,6 +3223,16 @@ static func focusLog(_ message: String) {
     /// The local scrollback is at its oldest row, where the wheel on a peer
     /// relay pane steps into the host's scrollback browse.
     var isAtLocalScrollbackTop: Bool { scrollbar.map { $0.offset == 0 } ?? false }
+    /// The local view at its oldest row, nil anywhere else. The local
+    /// scrollback holds the host's last rows, so its rows tell a peer
+    /// scrollback browse which host rows the pane already has.
+    var localScrollbackTop: ScrollbackBrowse.LocalTop? {
+        guard let bar = scrollbar, bar.offset == 0 else { return nil }
+        return ScrollbackBrowse.LocalTop(
+            historyRows: UInt32(clamping: bar.total > bar.len ? bar.total - bar.len : 0),
+            screenRows: UInt32(clamping: bar.len)
+        )
+    }
     var cellSize: CGSize = .zero
     var desiredFocus: Bool = false
     var suppressingReparentFocus: Bool = false
