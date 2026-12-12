@@ -679,7 +679,10 @@ fn resize_screen_then_pty(
 /// again (an app restart), these rows are all the history it can show, so
 /// the default is the ceiling. With the Ghostty engine at 80 cols, 10,000
 /// rows held 7.4 MB uncompressed while output streamed and 0.6 MB (plain
-/// text) to 1.1 MB (colored) once compressed after output stopped.
+/// text) to 1.1 MB (colored) once compressed after output stopped. The vt100
+/// engine (`TERMMESH_PEER_SCREEN_ENGINE=vt100`) never compresses; an older
+/// estimate put it at ~2.9 KB per row at 80 cols, ~29 MB for a full surface
+/// (not measured).
 const SCROLLBACK_ROWS_DEFAULT: usize = 10_000;
 /// Hard ceiling for the env override — scrollback is per-surface memory.
 const SCROLLBACK_ROWS_MAX: usize = 10_000;
