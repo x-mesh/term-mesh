@@ -94,7 +94,7 @@ enum DaemonOwnedPanes {
 
     /// Have the daemon run `spec`, or find the shell it already runs under
     /// that key, and attach to it.
-    static func attach(_ spec: PeerRunnerSurfaceSpec, workspaceID: UUID) async throws -> PeerPaneSession {
+    static func attach(_ spec: PeerRunnerSurfaceSpec, workspaceID: UUID, manualIO: Bool = false) async throws -> PeerPaneSession {
         let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
         let hostSpec = PeerPaneHostSpec.direct(sockPath: sockPath)
         let registry = PeerPaneHostRegistry.shared
@@ -105,7 +105,8 @@ enum DaemonOwnedPanes {
             surfaceSpec: spec,
             attachment: PeerRunnerAttachment(title: "Terminal", lifetime: .keepAlive),
             hostSpec: hostSpec,
-            environment: shellEnvironment(workspaceID: workspaceID)
+            environment: shellEnvironment(workspaceID: workspaceID),
+            manualIO: manualIO
         ).session
     }
 
@@ -362,6 +363,48 @@ enum DaemonOwnedPanes {
         }
     }
 
+    /// How a new pane waits for its shell. While the daemon is listening the
+    /// pane is a manual-IO surface: the daemon's bytes reach Ghostty without
+    /// the relay helper, and `RelayManualIO` keeps what is typed until the
+    /// session reads it. Otherwise it waits with `InputHold`, whose PTY can
+    /// become the app's own shell in place, keeping the pane and its id. A
+    /// manual-IO pane has no PTY, so on the rare fallback after all (the
+    /// daemon was listening but refused, did not answer or could not be
+    /// reached) it is replaced by a new pane, with a new id.
+    enum PaneWait {
+        case script(InputHold)
+        case manual(RelayManualIO)
+
+        @MainActor static func forNewShell() -> PaneWait {
+            usesManualIO(
+                enabled: RelayManualIO.isEnabled,
+                daemonIsListening: TermMeshDaemon.isListening(
+                    atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath
+                ),
+                daemonIsBeingReplaced: TermMeshDaemon.shared.isReplacingInPlace
+            ) ? .manual(RelayManualIO()) : .script(InputHold())
+        }
+
+        static func usesManualIO(enabled: Bool, daemonIsListening: Bool, daemonIsBeingReplaced: Bool) -> Bool {
+            enabled && daemonIsListening && !daemonIsBeingReplaced
+        }
+
+        var command: String? {
+            if case .script(let hold) = self { return hold.command }
+            return nil
+        }
+
+        var environment: [String: String] {
+            if case .script(let hold) = self { return hold.environment }
+            return [:]
+        }
+
+        var manualIO: RelayManualIO? {
+            if case .manual(let io) = self { return io }
+            return nil
+        }
+    }
+
     /// Split `sourcePanelID` with a shell the daemon owns.
     ///
     /// A failure is shown in the new pane and starts nothing there: a shell
@@ -377,16 +420,17 @@ enum DaemonOwnedPanes {
         focus: Bool = true
     ) -> TerminalPanel? {
         let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: sourcePanelID))
-        let hold = InputHold()
+        let wait = PaneWait.forNewShell()
         guard let waiting = workspace.newTerminalSplit(
             from: sourcePanelID,
             orientation: orientation,
             insertFirst: insertFirst,
             focus: focus,
-            command: hold.command,
-            environment: hold.environment
+            command: wait.command,
+            environment: wait.environment,
+            manualIO: wait.manualIO
         ) else { return nil }
-        fill(waiting, with: spec, isNew: true, hold: hold, in: workspace)
+        fillNew(waiting, with: spec, wait: wait, in: workspace)
         return waiting
     }
 
@@ -403,11 +447,14 @@ enum DaemonOwnedPanes {
         let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
             .flatMap { workspace.panelIdFromSurfaceId($0.id) }
         let directory = neighbour.map { startDirectory(in: workspace, nextTo: $0) } ?? NSHomeDirectory()
-        let hold = InputHold()
+        // Reopening a shell the daemon already runs waits as long as it takes
+        // and never falls back, so it keeps the script that shows a failure.
+        let wait: PaneWait = existing == nil ? .forNewShell() : .script(InputHold())
         guard let waiting = workspace.newRemoteTerminalTab(
             inPane: paneID,
-            command: hold.command,
-            environment: hold.environment
+            command: wait.command,
+            environment: wait.environment,
+            manualIO: wait.manualIO
         ) else { return nil }
         if let index {
             _ = workspace.reorderSurface(panelId: waiting.id, toIndex: index)
@@ -418,13 +465,12 @@ enum DaemonOwnedPanes {
             waiting.focus()
             workspace.applyTabSelection(tabId: tabID, inPane: paneID)
         }
-        fill(
-            waiting,
-            with: existing ?? newSurfaceSpec(startingIn: directory),
-            isNew: existing == nil,
-            hold: hold,
-            in: workspace
-        )
+        switch (existing, wait) {
+        case (let existing?, .script(let hold)):
+            fillExisting(waiting, with: existing, hold: hold, in: workspace)
+        default:
+            fillNew(waiting, with: newSurfaceSpec(startingIn: directory), wait: wait, in: workspace)
+        }
         return waiting
     }
 
@@ -556,55 +602,137 @@ enum DaemonOwnedPanes {
         adopt(replacement, spec: spec, session: session, in: workspace)
     }
 
-    /// Put a shell the daemon owns in `waiting`, a pane created with `hold`'s
-    /// command. `directory` is where the shell starts.
-    static func fill(_ waiting: TerminalPanel, startingIn directory: String, hold: InputHold, in workspace: Workspace) {
-        fill(waiting, with: newSurfaceSpec(startingIn: directory), isNew: true, hold: hold, in: workspace)
+    /// Put a new shell the daemon owns in `waiting`, a pane created the way
+    /// `wait` says. `directory` is where the shell starts.
+    static func fill(_ waiting: TerminalPanel, startingIn directory: String, wait: PaneWait, in workspace: Workspace) {
+        fillNew(waiting, with: newSurfaceSpec(startingIn: directory), wait: wait, in: workspace)
     }
 
-    private static func fill(
+    private static func fillNew(
         _ waiting: TerminalPanel,
         with spec: PeerRunnerSurfaceSpec,
-        isNew: Bool,
-        hold: InputHold,
+        wait: PaneWait,
         in workspace: Workspace
     ) {
         // Recorded on the waiting pane too, so a session saved in between
         // still leads back to the shell.
         waiting.daemonOwnedSurfaceSpec = spec
         let workspaceID = workspace.id
-        if isNew {
-            Task { @MainActor [weak waiting, weak workspace] in
-                let outcome = await attachNewShell(
-                    isListening: {
-                        TermMeshDaemon.isListening(atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath)
-                    },
-                    daemonIsBeingReplaced: { TermMeshDaemon.shared.isReplacingInPlace },
-                    daemonIsWanted: { TermMeshDaemon.shared.daemonRunIntended },
-                    attach: { try await attach(spec, workspaceID: workspaceID) },
-                    lateSuccess: { session in
-                        RemoteWorkLog.info("The background service started a shell after its pane stopped waiting; ending it")
-                        discard(session)
-                    }
-                )
-                switch outcome {
-                case .attached(let session):
-                    guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
-                        discard(session)
-                        return
-                    }
+        let manualIO = wait.manualIO != nil
+        Task { @MainActor [weak waiting, weak workspace] in
+            let outcome = await attachNewShell(
+                isListening: {
+                    TermMeshDaemon.isListening(atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+                },
+                daemonIsBeingReplaced: { TermMeshDaemon.shared.isReplacingInPlace },
+                daemonIsWanted: { TermMeshDaemon.shared.daemonRunIntended },
+                attach: { try await attach(spec, workspaceID: workspaceID, manualIO: manualIO) },
+                lateSuccess: { session in
+                    RemoteWorkLog.info("The background service started a shell after its pane stopped waiting; ending it")
+                    discard(session)
+                }
+            )
+            switch outcome {
+            case .attached(let session):
+                guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                    discard(session)
+                    return
+                }
+                switch wait {
+                case .manual(let io):
+                    // Before the session starts: its first read takes the
+                    // keys typed while the pane waited.
+                    session.connectManualIO(io)
+                    workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
+                    adopt(waiting, spec: spec, session: session, in: workspace)
+                case .script(let hold):
                     workspace.bindRemotePane(session: session, to: waiting, lifetime: .keepAlive)
                     adopt(waiting, spec: spec, session: session, in: workspace)
                     hold.handOver(to: session)
-                case .fallBack(let reason):
-                    RemoteWorkLog.warning("A new terminal runs in the app instead of the background service: \(reason.rawValue)")
-                    waiting?.daemonOwnedSurfaceSpec = nil
+                }
+            case .fallBack(let reason):
+                RemoteWorkLog.warning("A new terminal runs in the app instead of the background service: \(reason.rawValue)")
+                waiting?.daemonOwnedSurfaceSpec = nil
+                switch wait {
+                case .manual(let io):
+                    guard let waiting else { return }
+                    _ = fallBackToAppShell(waiting, io: io, directory: spec.cwd, reason: reason, in: workspace)
+                case .script(let hold):
                     hold.runAppShell(in: spec.cwd, shell: spec.executable)
                     if let waiting { showFallback(reason, on: waiting) }
                 }
             }
-            return
         }
+    }
+
+    /// Replace `waiting`, a manual-IO pane whose shell the daemon did not
+    /// start, with a shell the app runs, wherever the pane is now: the user
+    /// can drag it to another workspace while it waits. Returns the new
+    /// pane, or nil when there is none. A pane that is gone is left alone;
+    /// one that cannot be replaced keeps its keys and says why it has no
+    /// shell.
+    @discardableResult
+    static func fallBackToAppShell(
+        _ waiting: TerminalPanel,
+        io: RelayManualIO,
+        directory: String,
+        reason: FallbackReason,
+        in workspace: Workspace?,
+        locate: ((UUID) -> Workspace?)? = nil
+    ) -> TerminalPanel? {
+        let home: Workspace?
+        if let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting {
+            home = workspace
+        } else if let locate {
+            home = locate(waiting.id)
+        } else {
+            home = AppDelegate.shared?.locateSurface(surfaceId: waiting.id).flatMap { located in
+                located.tabManager.tabs.first { $0.id == located.workspaceId }
+            }
+        }
+        // Closed while it waited: nothing shows the keys any more.
+        guard let home, (home.panels[waiting.id] as? TerminalPanel) === waiting else { return nil }
+        // Keys that reach `io` after the hand-over go to the new pane on
+        // main, after this turn has set `target`.
+        let target = TypedInputTarget()
+        guard let replacement = home.replaceWaitingPaneWithAppShell(
+            panelId: waiting.id,
+            directory: directory,
+            handOver: {
+                io.handOverTypedInput { data in
+                    DispatchQueue.main.async { target.surface?.sendTypedInput(data) }
+                }
+            }
+        ) else {
+            RemoteWorkLog.error("A new terminal could not be replaced by a shell of the app")
+            let notice = "\r\n" + LanguageSettings.localized(
+                "Could not start a shell for this terminal. Close it and open a new one."
+            ) + "\r\n"
+            io.showNotice(notice)
+            showFallback(reason, on: waiting)
+            return nil
+        }
+        target.surface = replacement.surface
+        showFallback(reason, on: replacement)
+        return replacement
+    }
+
+    /// The pane that takes the keys typed into a waiting pane. Read and
+    /// written on main only.
+    private final class TypedInputTarget: @unchecked Sendable {
+        weak var surface: TerminalSurface?
+    }
+
+    /// Show `spec`, a shell the daemon already runs, in `waiting`, a pane
+    /// created with `hold`'s command.
+    private static func fillExisting(
+        _ waiting: TerminalPanel,
+        with spec: PeerRunnerSurfaceSpec,
+        hold: InputHold,
+        in workspace: Workspace
+    ) {
+        waiting.daemonOwnedSurfaceSpec = spec
+        let workspaceID = workspace.id
         Task { @MainActor [weak waiting, weak workspace] in
             do {
                 let session = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID).session

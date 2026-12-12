@@ -446,6 +446,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
     private var lastXScale: CGFloat = 0
     private var lastYScale: CGFloat = 0
     private var pendingTextQueue: [Data] = []
+    /// Keys typed into another pane, waiting for this surface to exist.
+    private var pendingTypedInput = Data()
     private var pendingTextBytes: Int = 0
     private let maxPendingTextBytes = 1_048_576
     private var backgroundSurfaceStartQueued = false
@@ -1226,6 +1228,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
 
         flushPendingTextIfNeeded()
+        if !pendingTypedInput.isEmpty {
+            let typed = pendingTypedInput
+            pendingTypedInput = Data()
+            writeTypedInput(typed, to: createdSurface)
+        }
 
         // Register the PTY data callback so we can detect when the child
         // process (claude / codex / shell) starts writing output — that's
@@ -2113,6 +2120,25 @@ final class TerminalSurface: Identifiable, ObservableObject {
             return
         }
         writeTextData(data, to: surface)
+    }
+
+    /// Write keys typed into another pane as if typed here. Unlike
+    /// `sendText` this is not a paste: no bracketed paste, no paste
+    /// protection prompt for a Return among them.
+    func sendTypedInput(_ data: Data) {
+        guard !data.isEmpty else { return }
+        guard let surface else {
+            pendingTypedInput.append(data)
+            return
+        }
+        writeTypedInput(data, to: surface)
+    }
+
+    private func writeTypedInput(_ data: Data, to surface: ghostty_surface_t) {
+        data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress?.assumingMemoryBound(to: CChar.self) else { return }
+            ghostty_surface_text_input(surface, baseAddress, UInt(rawBuffer.count))
+        }
     }
 
     /// Paste a local Shelf image into this terminal. Remote panes use the same

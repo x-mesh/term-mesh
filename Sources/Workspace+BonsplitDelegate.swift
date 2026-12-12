@@ -843,14 +843,15 @@ extension Workspace: BonsplitDelegate {
             inPane: originalPane
         )
 
-        let daemonHold = DaemonOwnedPanes.applies(to: self) ? DaemonOwnedPanes.InputHold() : nil
+        let daemonWait = DaemonOwnedPanes.applies(to: self) ? DaemonOwnedPanes.PaneWait.forNewShell() : nil
         let newPanel = TerminalPanel(
             workspaceId: id,
             context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
             configTemplate: inheritedConfig,
             portOrdinal: portOrdinal,
-            command: daemonHold?.command,
-            environment: daemonHold?.environment ?? [:]
+            command: daemonWait?.command,
+            environment: daemonWait?.environment ?? [:],
+            manualIO: daemonWait?.manualIO
         )
         panels[newPanel.id] = newPanel
         panelTitles[newPanel.id] = newPanel.displayTitle
@@ -872,11 +873,11 @@ extension Workspace: BonsplitDelegate {
 
         surfaceIdToPanelId[newTabId] = newPanel.id
         normalizePinnedTabs(in: newPane)
-        if let daemonHold {
+        if let daemonWait {
             DaemonOwnedPanes.fill(
                 newPanel,
                 startingIn: DaemonOwnedPanes.startDirectory(in: self, nextTo: sourcePanelId),
-                hold: daemonHold,
+                wait: daemonWait,
                 in: self
             )
         }

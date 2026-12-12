@@ -1206,6 +1206,7 @@ final class PeerPaneSession {
         hostSpec: PeerPaneHostSpec,
         agentCli: String = "",
         environment: [String: String] = [:],
+        manualIO: Bool = false,
         onEnsured: () -> Void = {},
         onAgentPostEnsureFailure: ((Data) -> Void)? = nil
     ) async throws -> (session: PeerPaneSession, outcome: PeerEnsureSurfaceOutcome) {
@@ -1288,7 +1289,7 @@ final class PeerPaneSession {
             relay = try await PeerRelaySession.attach(
                 conn,
                 surface: exactSurface,
-                ptyDelivery: isAgent ? .callback : .relaySocket
+                ptyDelivery: isAgent ? .callback : (manualIO ? .manualSurface : .relaySocket)
             )
         } catch {
             await conn.cancel()

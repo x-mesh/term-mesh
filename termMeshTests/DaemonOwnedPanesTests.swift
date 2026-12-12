@@ -277,6 +277,83 @@ final class DaemonOwnedPanesTests: XCTestCase {
         try FileManager.default.removeItem(atPath: file + ".failed")
     }
 
+    func test_aNewPaneUsesManualIOOnlyWhileTheDaemonCanTakeItsShell() {
+        typealias Wait = DaemonOwnedPanes.PaneWait
+        XCTAssertTrue(Wait.usesManualIO(enabled: true, daemonIsListening: true, daemonIsBeingReplaced: false))
+        // These panes may fall back to an app shell, which only a pane with
+        // a PTY becomes in place, under the same id.
+        XCTAssertFalse(Wait.usesManualIO(enabled: true, daemonIsListening: false, daemonIsBeingReplaced: false))
+        XCTAssertFalse(Wait.usesManualIO(enabled: true, daemonIsListening: true, daemonIsBeingReplaced: true))
+        XCTAssertFalse(Wait.usesManualIO(enabled: false, daemonIsListening: true, daemonIsBeingReplaced: false))
+    }
+
+    func test_aPaneWaitingWithManualIORunsNoScript() {
+        let manual = DaemonOwnedPanes.PaneWait.manual(RelayManualIO())
+        XCTAssertNil(manual.command)
+        XCTAssertEqual(manual.environment, [:])
+        XCTAssertNotNil(manual.manualIO)
+        let script = DaemonOwnedPanes.PaneWait.script(DaemonOwnedPanes.InputHold())
+        XCTAssertNotNil(script.command)
+        XCTAssertNotNil(script.environment["TERMMESH_HOLD_FILE"])
+        XCTAssertNil(script.manualIO)
+    }
+
+    /// A manual-IO pane waiting in workspace `b`, with "ab" typed into it.
+    private func waitingPane(in workspace: Workspace) throws -> (TerminalPanel, RelayManualIO) {
+        let io = RelayManualIO(process: { _, _ in })
+        let paneID = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
+        let waiting = try XCTUnwrap(
+            workspace.newRemoteTerminalTab(inPane: paneID, command: nil, environment: [:], manualIO: io)
+        )
+        io.receiveInput(Data("ab".utf8))
+        return (waiting, io)
+    }
+
+    func test_aWaitingPaneDraggedToAnotherWorkspaceFallsBackThere() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let a = tabs.addWorkspace(select: false)
+        let b = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
+        let (waiting, io) = try waitingPane(in: b)
+        let panelsOfA = Set(a.panels.keys)
+
+        let replacement = try XCTUnwrap(DaemonOwnedPanes.fallBackToAppShell(
+            waiting, io: io, directory: NSHomeDirectory(), reason: .noAnswer, in: a, locate: { _ in b }
+        ))
+
+        XCTAssertNil(b.panels[waiting.id])
+        XCTAssertTrue(b.panels[replacement.id] === replacement)
+        XCTAssertEqual(Set(a.panels.keys), panelsOfA)
+        XCTAssertEqual(io.handOverTypedInput { _ in }, Data(), "the keys went to the new pane")
+    }
+
+    func test_aWaitingPaneThatIsGoneKeepsItsKeys() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let a = tabs.addWorkspace(select: false)
+        let b = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
+        let (waiting, io) = try waitingPane(in: b)
+
+        XCTAssertNil(DaemonOwnedPanes.fallBackToAppShell(
+            waiting, io: io, directory: NSHomeDirectory(), reason: .noAnswer, in: a, locate: { _ in nil }
+        ))
+
+        XCTAssertTrue(b.panels[waiting.id] === waiting)
+        XCTAssertEqual(io.handOverTypedInput { _ in }, Data("ab".utf8), "nothing took the keys")
+    }
+
+    func test_aWorkspaceHandsOverNoKeysForAPaneItCannotReplace() throws {
+        let tabs = TabManager(persistsSessionState: false)
+        let workspace = tabs.addWorkspace(select: false)
+        defer { tabs.closeWorkspace(workspace) }
+        var handedOver = false
+        let replacement = workspace.replaceWaitingPaneWithAppShell(
+            panelId: UUID(), directory: NSHomeDirectory(), handOver: { handedOver = true; return Data() }
+        )
+        XCTAssertNil(replacement)
+        XCTAssertFalse(handedOver)
+    }
+
     func test_aShellTheDaemonRunsIsToldHowToReachThisApp() throws {
         let workspace = UUID()
         let env = DaemonOwnedPanes.shellEnvironment(

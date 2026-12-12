@@ -21,6 +21,16 @@
         }
       }
     },
+    "Could not start a shell for this terminal. Close it and open a new one.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 터미널의 셸을 시작하지 못했습니다. 닫고 새로 여세요."
+          }
+        }
+      }
+    },
     "Not running in the background service: %@": {
       "localizations": {
         "ko": {

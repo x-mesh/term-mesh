@@ -509,15 +509,16 @@ class TabManager {
         guard DaemonOwnedPaneSettings.isEnabled else {
             return addWorkspace(workingDirectory: workingDirectory, select: select)
         }
-        let hold = DaemonOwnedPanes.InputHold()
+        let wait = DaemonOwnedPanes.PaneWait.forNewShell()
         let workspace = addWorkspace(
             workingDirectory: workingDirectory,
             select: select,
-            command: hold.command,
-            environment: hold.environment
+            command: wait.command,
+            environment: wait.environment,
+            manualIO: wait.manualIO
         )
         if let first = workspace.focusedPanelId, let waiting = workspace.panels[first] as? TerminalPanel {
-            DaemonOwnedPanes.fill(waiting, startingIn: workspace.currentDirectory, hold: hold, in: workspace)
+            DaemonOwnedPanes.fill(waiting, startingIn: workspace.currentDirectory, wait: wait, in: workspace)
         }
         return workspace
     }
