@@ -5965,7 +5965,8 @@ extension TeamOrchestrator {
                 lease: lease,
                 surface: surface,
                 title: "Leader",
-                spec: Self.requireTeamHostSpec(host)
+                spec: Self.requireTeamHostSpec(host),
+                manualIO: RelayManualIO.isEnabled
             )
         } catch {
             // The surface is on the host's own roster; only this attach failed.
@@ -6450,7 +6451,8 @@ extension TeamOrchestrator {
                 lease: lease,
                 surface: surface,
                 title: title,
-                spec: Self.requireTeamHostSpec(host)
+                spec: Self.requireTeamHostSpec(host),
+                manualIO: RelayManualIO.isEnabled
             )
         } catch {
             PeerPaneHostRegistry.shared.release(lease)
@@ -7666,7 +7668,8 @@ extension TeamOrchestrator {
                 lease: lease,
                 surface: chosen,
                 title: agentName,
-                spec: Self.requireTeamHostSpec(host)
+                spec: Self.requireTeamHostSpec(host),
+                manualIO: RelayManualIO.isEnabled
             )
             registry.release(lease)
             guard let opened = workspace.openRemotePane(

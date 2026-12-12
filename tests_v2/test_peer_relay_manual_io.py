@@ -2,10 +2,10 @@
 """A relay pane carries the same input to the host with or without the relay
 helper.
 
-Run once with TERMMESH_PEER_RELAY_MANUAL_IO=1 in the runner's environment (the
-pane's Ghostty surface then runs in manual IO mode and the app filters its
-input) and once without it (the helper filters it). Both runs must deliver
-the same bytes:
+Run once as is (manual IO is the default: the pane's Ghostty surface runs in
+manual IO mode and the app filters its input) and once with
+TERMMESH_PEER_RELAY_MANUAL_IO=0 in the runner's environment (the helper
+filters it). Both runs must deliver the same bytes:
 
   1. The pane uses the delivery the environment asks for (`pty_delivery`).
   2. Typed text reaches the host unchanged.
@@ -81,7 +81,7 @@ def _hex_lines(text: str) -> list:
 
 def main() -> int:
     expected_delivery = (
-        "manualSurface" if os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") == "1" else "relaySocket"
+        "relaySocket" if os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") == "0" else "manualSurface"
     )
     with termmesh() as c:
         sid = c.new_surface(panel_type="terminal")

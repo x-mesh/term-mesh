@@ -6165,11 +6165,17 @@ extension RelayFrameReader: RelayFrameSource {}
 /// PtyData frames and returns KeyInput, Resize and Stall frames. The session
 /// therefore runs the helper path unchanged around it — the frame writer and
 /// its byte budget, the color reset placement, the resize coalescer and the
-/// latency stats. Opt-in: `TERMMESH_PEER_RELAY_MANUAL_IO=1` in the app's
-/// environment; every other relay pane keeps the helper.
+/// latency stats. On by default for relay panes the app creates as a new
+/// surface; `TERMMESH_PEER_RELAY_MANUAL_IO=0` in the app's environment
+/// restores the helper. Panes that start as a shell script and `exec` the
+/// helper later (daemon-owned and adopted panes) keep the helper either way.
 final class RelayManualIO: @unchecked Sendable {
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.environment["TERMMESH_PEER_RELAY_MANUAL_IO"] == "1"
+        isEnabled(environmentValue: ProcessInfo.processInfo.environment["TERMMESH_PEER_RELAY_MANUAL_IO"])
+    }
+
+    static func isEnabled(environmentValue: String?) -> Bool {
+        environmentValue != "0"
     }
 
     /// The helper reports a write to its PTY that took this long, at most

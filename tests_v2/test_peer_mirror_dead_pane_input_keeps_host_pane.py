@@ -7,8 +7,13 @@ and in a live mirror that close was forwarded to the host as ClosePane, ending
 the live host pane the dead view was showing. Seen in production as a host
 "ssh" pane vanishing right after a reconnect left its mirror pane dead.
 
+A manual-IO pane (the default; TERMMESH_PEER_RELAY_MANUAL_IO=0 restores the
+helper) has no helper and no "press any key to close" state. The same input
+must still leave the host pane and the dead view in place.
+
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
+import os
 import sys
 import time
 from pathlib import Path
@@ -83,7 +88,10 @@ def main() -> int:
             raise termmeshError(f"relay never reported ended: {_mirror_pane(c, victim)!r}")
         # The bug needs Ghostty's "press any key to close" state, which only
         # exists once the relay helper process has exited.
-        if not _wait(lambda: _mirror_pane(c, victim).get("child_process_exited") is True, timeout_s=15):
+        uses_helper = os.environ.get("TERMMESH_PEER_RELAY_MANUAL_IO") == "0"
+        if uses_helper and not _wait(
+            lambda: _mirror_pane(c, victim).get("child_process_exited") is True, timeout_s=15
+        ):
             raise termmeshError(
                 f"relay helper never exited, so input cannot exercise the close path: "
                 f"{_mirror_pane(c, victim)!r}"

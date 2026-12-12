@@ -849,6 +849,30 @@ final class PeerPaneSession {
     // Pane-command plumbing for TerminalPanel creation (t2).
     var relayLaunchCommand: String { relaySession.relayLaunchCommand }
     var relayEnvironment: [String: String] { relaySession.relayEnvironment }
+
+    /// What a new pane for this session is created with: the relay helper
+    /// as its shell, or, for a `.manualSurface` session, a manual-IO surface
+    /// with no shell. Pass `manualIO` to `connectManualIO` before binding.
+    struct PaneIO {
+        let command: String?
+        let environment: [String: String]
+        let manualIO: RelayManualIO?
+    }
+
+    /// Whether another view of this pane's surface, such as a tab torn off
+    /// into a new window, uses manual IO: the same delivery as this pane,
+    /// not the current default.
+    var copyUsesManualIO: Bool {
+        Self.replacementUsesManualIO(previous: relaySession.ptyDelivery)
+    }
+
+    func makePaneIO() -> PaneIO {
+        if relaySession.ptyDelivery == .manualSurface {
+            return PaneIO(command: nil, environment: [:], manualIO: RelayManualIO())
+        }
+        return PaneIO(command: relayLaunchCommand, environment: relayEnvironment, manualIO: nil)
+    }
+
     var isRelayStarted: Bool { relayStartupState == .started && !isTorndown }
 
     /// Where this pane's transport stands RIGHT NOW.

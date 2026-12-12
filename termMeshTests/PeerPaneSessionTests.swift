@@ -5545,6 +5545,15 @@ final class PeerPaneSessionTests: XCTestCase {
 
     @MainActor
     private func attachWithManualIO(surfaceType: String?) async throws -> PeerRelaySession.PtyDelivery {
+        try await attachPane(surfaceType: surfaceType, manualIO: true) { $0.relaySession.ptyDelivery }
+    }
+
+    @MainActor
+    private func attachPane<T>(
+        surfaceType: String?,
+        manualIO: Bool,
+        read: (PeerPaneSession) -> T
+    ) async throws -> T {
         let socketPath = "/tmp/peer-manual-io-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
         let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
         _ = try host.start()
@@ -5560,10 +5569,41 @@ final class PeerPaneSessionTests: XCTestCase {
         surface.rows = 24
         if let surfaceType { surface.surfaceType = surfaceType }
         let pane = try await PeerPaneSession.attach(
-            lease: lease, surface: surface, title: "manual", spec: spec, manualIO: true
+            lease: lease, surface: surface, title: "manual", spec: spec, manualIO: manualIO
         )
         defer { pane.teardown() }
-        return pane.relaySession.ptyDelivery
+        return read(pane)
+    }
+
+    /// A pane for a manual-surface session is a shell-less manual-IO surface;
+    /// one for a helper session runs the helper. Every pane-creating path
+    /// builds its panel from `makePaneIO`.
+    @MainActor
+    func test_paneIOForAManualSurfaceSessionHasNoShell() async throws {
+        let io = try await attachPane(surfaceType: nil, manualIO: true) { $0.makePaneIO() }
+        XCTAssertNotNil(io.manualIO)
+        XCTAssertNil(io.command)
+        XCTAssertTrue(io.environment.isEmpty)
+    }
+
+    /// A torn-off copy follows the pane it copies even when the default
+    /// (manual IO, unless the environment says `0`) differs.
+    @MainActor
+    func test_copyOfAPaneKeepsItsDelivery() async throws {
+        let helperCopy = try await attachPane(surfaceType: nil, manualIO: false) { $0.copyUsesManualIO }
+        XCTAssertFalse(helperCopy)
+        let manualCopy = try await attachPane(surfaceType: nil, manualIO: true) { $0.copyUsesManualIO }
+        XCTAssertTrue(manualCopy)
+    }
+
+    @MainActor
+    func test_paneIOForAHelperSessionRunsTheHelper() async throws {
+        let (io, launch) = try await attachPane(surfaceType: nil, manualIO: false) {
+            ($0.makePaneIO(), $0.relayLaunchCommand)
+        }
+        XCTAssertNil(io.manualIO)
+        XCTAssertEqual(io.command, launch)
+        XCTAssertNotNil(io.environment["TERMMESH_PEER_RELAY_SOCKET"])
     }
 
     @MainActor

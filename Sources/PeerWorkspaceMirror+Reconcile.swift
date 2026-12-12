@@ -216,7 +216,8 @@ extension PeerWorkspaceMirrorController {
                     lease: lease,
                     surface: Self.surfaceInfo(fromTab: tab),
                     title: tab.title,
-                    spec: spec
+                    spec: spec,
+                    manualIO: RelayManualIO.isEnabled
                 )
                 newSessions[tab.surfaceID] = session
             } catch {
@@ -265,14 +266,17 @@ extension PeerWorkspaceMirrorController {
                     session.teardown()
                     continue
                 }
+                let io = session.makePaneIO()
                 guard let panel = workspace2.newRemoteTerminalTab(
                     inPane: anchor,
-                    command: session.relayLaunchCommand,
-                    environment: session.relayEnvironment
+                    command: io.command,
+                    environment: io.environment,
+                    manualIO: io.manualIO
                 ) else {
                     session.teardown()
                     continue
                 }
+                if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
                 workspace2.bindRemotePane(session: session, to: panel)
                 panelBySurfaceID[tab.surfaceID] = panel.id
                 spawnedCount += 1

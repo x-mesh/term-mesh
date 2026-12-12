@@ -608,7 +608,8 @@ final class Workspace: Identifiable {
         portOrdinal: Int = 0,
         configTemplate: ghostty_surface_config_s? = nil,
         command: String? = nil,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        manualIO: RelayManualIO? = nil
     ) {
         // Installs the reconnect observer and retries durable peer-agent
         // tombstones restored from a previous app run.
@@ -658,7 +659,8 @@ final class Workspace: Identifiable {
             workingDirectory: hasWorkingDirectory ? trimmedWorkingDirectory : nil,
             portOrdinal: portOrdinal,
             command: command,
-            environment: environment
+            environment: environment,
+            manualIO: manualIO
         )
         panels[terminalPanel.id] = terminalPanel
         panelTitles[terminalPanel.id] = terminalPanel.displayTitle
@@ -2141,8 +2143,9 @@ final class Workspace: Identifiable {
     /// `newTerminalSurface(inPane:)`'s panel bookkeeping; never focuses.
     func newRemoteTerminalTab(
         inPane paneId: PaneID,
-        command: String,
-        environment: [String: String]
+        command: String?,
+        environment: [String: String],
+        manualIO: RelayManualIO? = nil
     ) -> TerminalPanel? {
         let newPanel = TerminalPanel(
             workspaceId: id,
@@ -2150,7 +2153,8 @@ final class Workspace: Identifiable {
             configTemplate: inheritedTerminalConfig(inPane: paneId),
             portOrdinal: portOrdinal,
             command: command,
-            environment: environment
+            environment: environment,
+            manualIO: manualIO
         )
         panels[newPanel.id] = newPanel
         panelTitles[newPanel.id] = newPanel.displayTitle
@@ -3474,7 +3478,8 @@ final class Workspace: Identifiable {
                         lease: sourceSession.lease,
                         surface: sourceSession.originSurface,
                         title: sourceSession.surfaceTitle,
-                        spec: sourceSession.originSpec
+                        spec: sourceSession.originSpec,
+                        manualIO: RelayManualIO.isEnabled
                     )
                     let isDestinationWritable = !self.mirrorForwardsLocalActions
                     guard Self.finalizeExternalRemotePaneDrop(
@@ -3745,13 +3750,16 @@ final class Workspace: Identifiable {
         session: PeerPaneSession,
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> Bool {
+        let io = session.makePaneIO()
         guard let placement = materializeExternalRemotePane(
-            command: session.relayLaunchCommand,
-            environment: session.relayEnvironment,
+            command: io.command,
+            environment: io.environment,
+            manualIO: io.manualIO,
             destination: destination
         )
         else { return false }
 
+        if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
         bindRemotePane(session: session, to: placement.panel)
         bonsplitController.focusPane(placement.finalPane)
         bonsplitController.selectTab(placement.tabId)
@@ -3771,8 +3779,9 @@ final class Workspace: Identifiable {
     /// mutation separate makes insert, split, and rollback behavior directly
     /// verifiable without fabricating a network session.
     func materializeExternalRemotePane(
-        command: String,
+        command: String?,
         environment: [String: String],
+        manualIO: RelayManualIO? = nil,
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> ExternalRemotePanePlacement? {
         let targetPane: PaneID
@@ -3784,7 +3793,8 @@ final class Workspace: Identifiable {
               let panel = newRemoteTerminalTab(
                   inPane: targetPane,
                   command: command,
-                  environment: environment
+                  environment: environment,
+                  manualIO: manualIO
               ),
               let tabId = surfaceIdFromPanelId(panel.id)
         else { return nil }
@@ -3929,22 +3939,19 @@ final class Workspace: Identifiable {
             )
             return nil
         }
-        // A session attached for a manual-IO surface renders without the
-        // relay helper (F1e, opt-in).
-        let manualIO: RelayManualIO? = session.relaySession.ptyDelivery == .manualSurface
-            ? RelayManualIO() : nil
+        let io = session.makePaneIO()
         guard let sourcePanelId = explicitSourcePanelId ?? focusedPanelId,
               let panel = newTerminalSplit(
                   from: sourcePanelId,
                   orientation: orientation,
                   insertFirst: insertFirst,
                   focus: focus,
-                  command: manualIO == nil ? session.relayLaunchCommand : nil,
-                  environment: manualIO == nil ? session.relayEnvironment : [:],
-                  manualIO: manualIO
+                  command: io.command,
+                  environment: io.environment,
+                  manualIO: io.manualIO
               )
         else { return nil }
-        if let manualIO { session.connectManualIO(manualIO) }
+        if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
         bindRemotePane(
             session: session,
             to: panel,
@@ -3974,13 +3981,15 @@ final class Workspace: Identifiable {
             preferredPanelId: panelId,
             inPane: paneId
         )
+        let io = session.makePaneIO()
         let replacement = TerminalPanel(
             workspaceId: id,
             context: GHOSTTY_SURFACE_CONTEXT_TAB,
             configTemplate: inheritedConfig,
             portOrdinal: portOrdinal,
-            command: session.relayLaunchCommand,
-            environment: session.relayEnvironment
+            command: io.command,
+            environment: io.environment,
+            manualIO: io.manualIO
         )
 
         panels[replacement.id] = replacement
@@ -4025,6 +4034,7 @@ final class Workspace: Identifiable {
         }
         oldPanel.close()
 
+        if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
         bindRemotePane(
             session: session,
             to: replacement,
@@ -4855,7 +4865,8 @@ final class Workspace: Identifiable {
                     lease: sourceSession.lease,
                     surface: sourceSession.originSurface,
                     title: sourceSession.surfaceTitle,
-                    spec: sourceSession.originSpec
+                    spec: sourceSession.originSpec,
+                    manualIO: RelayManualIO.isEnabled
                 )
                 guard let panel = targetWorkspace.openRemoteAgentPane(
                     session: linkedSession,
@@ -4879,7 +4890,8 @@ final class Workspace: Identifiable {
                 lease: sourceSession.lease,
                 surface: sourceSession.originSurface,
                 title: sourceSession.surfaceTitle,
-                spec: sourceSession.originSpec
+                spec: sourceSession.originSpec,
+                manualIO: RelayManualIO.isEnabled
             )
             guard let linked = targetWorkspace.openRemotePane(
                 session: linkedSession,
