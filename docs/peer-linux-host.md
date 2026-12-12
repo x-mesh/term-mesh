@@ -203,6 +203,17 @@ TERMMESH_PEER_MAX_CONNECTIONS to allow more
 Read once at startup, so a change needs a daemon restart. A value that is not a
 positive integer is ignored with a warning and the default is used.
 
+#### Scrollback rows
+
+`TERMMESH_PEER_SCROLLBACK_ROWS` sets how many rows of scrollback the host
+keeps for each surface (default 10,000, maximum 10,000). A client that attaches
+again, for example after an app restart, gets older rows only from this
+scrollback. Set `0` to keep no scrollback.
+
+The daemon reads the value when it starts a surface, so a change applies only to
+new surfaces. A value above 10,000 becomes 10,000. A value that is not a number
+is ignored and the default is used.
+
 For a real tmux replacement without the installer, register it under systemd
 by hand the same way `install-linux.sh` does:
 

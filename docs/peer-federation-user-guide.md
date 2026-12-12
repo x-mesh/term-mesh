@@ -443,8 +443,14 @@ Override knobs:
   attach" injects Ctrl-L on every attach to fix this at the cost
   of a visible redraw on the host's local viewer too. Off by
   default.
-- **Scrollback on attach** — only the live viewport is replayed;
-  scrollback is lost.
+- **Scrollback on attach** — a new attach, for example after an app
+  restart, clears the local scrollback of the pane. If the host is a
+  `term-meshd` daemon, scroll up past the top of the local scrollback
+  to see older rows from the daemon, one page for each wheel step.
+  The daemon keeps 10,000 rows for each surface. To change this
+  limit, set `TERMMESH_PEER_SCROLLBACK_ROWS` (0 to 10,000) in the
+  daemon environment before the surface starts. An app host does not
+  send older rows.
 - **Authentication** — anything that can reach the host's Unix
   socket (or SSH into the host) can attach. Production deployment
   needs a pairing / token step.

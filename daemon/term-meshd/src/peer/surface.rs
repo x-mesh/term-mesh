@@ -675,12 +675,15 @@ fn resize_screen_then_pty(
 }
 
 /// Rows of host-side scrollback kept per surface for the on-demand
-/// scrollback path (tmux copy-mode model). Matches tmux's own
-/// `history-limit` default. At 80 cols a row costs ~2.9 KB once actually
-/// scrolled into — ~5.8 MB per busy surface — but allocation is lazy
-/// (vt100 grows the deque as lines scroll out), so idle surfaces pay
-/// nothing.
-const SCROLLBACK_ROWS_DEFAULT: usize = 2000;
+/// scrollback path (tmux copy-mode model). After a relay pane attaches
+/// again (an app restart), these rows are all the history it can show, so
+/// the default is the ceiling. With the Ghostty engine at 80 cols, 10,000
+/// rows held 7.4 MB uncompressed while output streamed and 0.6 MB (plain
+/// text) to 1.1 MB (colored) once compressed after output stopped. The vt100
+/// engine (`TERMMESH_PEER_SCREEN_ENGINE=vt100`) never compresses; an older
+/// estimate put it at ~2.9 KB per row at 80 cols, ~29 MB for a full surface
+/// (not measured).
+const SCROLLBACK_ROWS_DEFAULT: usize = 10_000;
 /// Hard ceiling for the env override — scrollback is per-surface memory.
 const SCROLLBACK_ROWS_MAX: usize = 10_000;
 
@@ -690,12 +693,17 @@ const SCROLLBACK_ROWS_MAX: usize = 10_000;
 /// construction, so unlike the replay-ring capacity this cannot change on
 /// a live surface.
 fn scrollback_rows_from_env() -> usize {
-    match std::env::var("TERMMESH_PEER_SCROLLBACK_ROWS") {
-        Ok(raw) => match raw.trim().parse::<usize>() {
-            Ok(n) => n.min(SCROLLBACK_ROWS_MAX),
-            Err(_) => SCROLLBACK_ROWS_DEFAULT,
-        },
-        Err(_) => SCROLLBACK_ROWS_DEFAULT,
+    scrollback_rows_from(
+        std::env::var("TERMMESH_PEER_SCROLLBACK_ROWS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn scrollback_rows_from(raw: Option<&str>) -> usize {
+    match raw.map(|raw| raw.trim().parse::<usize>()) {
+        Some(Ok(n)) => n.min(SCROLLBACK_ROWS_MAX),
+        _ => SCROLLBACK_ROWS_DEFAULT,
     }
 }
 
@@ -5743,6 +5751,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn scrollback_rows_default_to_the_ceiling_and_clamp_overrides() {
+        assert_eq!(scrollback_rows_from(None), 10_000);
+        assert_eq!(scrollback_rows_from(Some("not a number")), 10_000);
+        assert_eq!(scrollback_rows_from(Some(" 2000 ")), 2_000);
+        assert_eq!(scrollback_rows_from(Some("0")), 0);
+        assert_eq!(scrollback_rows_from(Some("50000")), SCROLLBACK_ROWS_MAX);
+    }
+
     fn batch_output(output: PtyBroadcastBatchOutput) -> Vec<PtyChunk> {
         match output {
             PtyBroadcastBatchOutput::None => Vec::new(),
@@ -9331,6 +9348,8 @@ mod tests {
     #[test]
     fn idle_compression_stays_off_for_vt100() {
         let mut model = model_with_history(ScreenEngine::Vt100);
+        let rows = model.memory().0;
+        assert!(rows > 0);
         let mut idle = IdleCompression::for_screen(&model);
         assert!(!idle.is_on());
         let now = tokio::time::Instant::now();
@@ -9338,7 +9357,7 @@ mod tests {
         idle.disturbed_at(now);
         assert_eq!(idle.due(), None);
         assert_eq!(idle.step(&mut model, now), None);
-        assert_eq!(model.memory(), (2000, None));
+        assert_eq!(model.memory(), (rows, None));
     }
 
     /// End to end through the reader task: a surface that goes quiet reports
