@@ -57,6 +57,13 @@ enum PeerPaneHostSpec: Hashable, Sendable {
         return (sockPath as NSString).standardizingPath
             == (PeerFederationSettings.socketPath as NSString).standardizingPath
     }
+
+    /// This app's peer server or this machine's daemon: an endpoint whose
+    /// panes are this Mac's, not another machine's.
+    @MainActor
+    var targetsThisMac: Bool {
+        targetsLocalPeerServer || Workspace.isLocalSessionHost(self)
+    }
 }
 
 enum PeerPaneHostKey: Hashable, CustomStringConvertible, Sendable {

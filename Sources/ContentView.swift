@@ -3707,7 +3707,7 @@ struct ContentView: View {
         var sources: [CommandPaletteRemoteWorkspaceSource] = []
         for host in RemoteHostStore.shared.sortedHosts where host.isConnected {
             let spec = host.paneHostSpec
-            guard !spec.targetsLocalPeerServer else { continue }
+            guard !spec.targetsThisMac else { continue }
             let switcherHost = Self.commandPaletteSwitcherHost(for: spec.hostKey)
             for workspace in host.workspaces
             where coordinator.mirroredWorkspace(forHostKey: spec.hostKey, hostWorkspaceID: workspace.id) == nil {

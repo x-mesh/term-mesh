@@ -435,3 +435,67 @@ final class RemoteHostResyncTests: XCTestCase {
         XCTAssertNil(registry.activeLease(forKey: spec.hostKey))
     }
 }
+
+/// This Mac's daemon is in the store as soon as the app attaches to it, but
+/// what it runs is this Mac's: the peer lists must not show it as another
+/// machine.
+@MainActor
+final class PeerListThisMacTests: XCTestCase {
+    private func peerHost(_ id: String, shells: Int, projects: [String] = []) -> HostEntry {
+        let panes = (0..<shells).map { index in
+            RemotePaneSummary(
+                id: Data([UInt8(index)]), surfaceIDs: [Data([UInt8(index)])], title: "local-pane-\(index)",
+                workingDirectoryPath: "/tmp/project", workingDirectoryName: "project",
+                projectRootPath: "/tmp/project", tabCount: 1, columns: 80, rows: 24, isBusy: false
+            )
+        }
+        var host = HostEntry(
+            id: id, displayName: id, connectionState: .connected,
+            workspaces: [WorkspaceSummary(
+                id: Data(id.utf8), title: "peer-host", hostSockPath: "/tmp/\(id).sock",
+                windowID: Data(), windowTitle: "", isDefault: true,
+                paneCount: panes.count, surfaceCount: panes.count, busyCount: 0, panes: panes
+            )],
+            activeSockPath: "/tmp/\(id).sock"
+        )
+        host.teams = projects.map {
+            RemoteTeamSummary(name: $0, teamUUID: $0, workingDirectory: "/tmp/project", projectRootPath: "/tmp/project", agentNames: [])
+        }
+        return host
+    }
+
+    func test_theHostListLeavesOutThisMacsDaemonEvenWithProjects() {
+        let hosts = [
+            peerHost("mac-studio", shells: 2),
+            peerHost("this-mac", shells: 4, projects: ["project"]),
+            peerHost("jw-server", shells: 1),
+        ]
+
+        let listed = RemoteHostStore.peerListHosts(hosts) { $0.id == "this-mac" }
+
+        XCTAssertEqual(listed, [hosts[0], hosts[2]])
+    }
+
+    func test_theProjectViewKeepsThisMacsProjectsButNotItsShells() {
+        let hosts = [peerHost("this-mac", shells: 4, projects: ["project"]), peerHost("mac-studio", shells: 2)]
+
+        let listed = RemoteHostStore.peerProjectHosts(hosts) { $0.id == "this-mac" }
+
+        XCTAssertEqual(listed.map(\.id), ["this-mac", "mac-studio"])
+        XCTAssertEqual(listed[0].workspaces, [])
+        XCTAssertEqual(listed[0].teams, hosts[0].teams)
+        XCTAssertEqual(listed[1], hosts[1])
+    }
+
+    func test_onlyThisMachinesDaemonAndPeerServerCountAsThisMac() {
+        let daemon = TermMeshDaemon.shared.daemonPeerSocketPath
+        XCTAssertFalse(daemon.isEmpty)
+
+        XCTAssertTrue(PeerPaneHostSpec.direct(sockPath: daemon).targetsThisMac)
+        XCTAssertTrue(PeerPaneHostSpec.direct(sockPath: PeerFederationSettings.socketPath).targetsThisMac)
+        XCTAssertFalse(PeerPaneHostSpec.direct(sockPath: "/tmp/another-daemon-peer.sock").targetsThisMac)
+        XCTAssertFalse(PeerPaneHostSpec.ssh(
+            target: "mac-studio", remoteSockPath: daemon, port: nil, identityFile: nil
+        ).targetsThisMac)
+    }
+}

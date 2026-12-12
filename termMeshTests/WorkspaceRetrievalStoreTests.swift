@@ -99,12 +99,37 @@ final class WorkspaceRetrievalStoreTests: XCTestCase {
         )
     }
 
-    private func makePane() -> WorkspaceRemotePaneRecord {
+    func test_aShellKeptByThisMacsDaemonIsNotListedAsRemoteWork() {
+        let store = WorkspaceRetrievalStore(workspaceID: UUID(), defaults: isolatedDefaults())
+        let kept = makePane(onThisMac: true)
+        store.registerPane(kept)
+
+        XCTAssertTrue(store.listedPanes.isEmpty)
+        store.markEnded(panelID: kept.panelID, message: "exited")
+        XCTAssertEqual(store.pane(panelID: kept.panelID)?.state, .closed)
+    }
+
+    func test_onlyThisMacsPanesLeaveTheRemoteWorkList() {
+        let remote = makePane()
+        let kept = makePane(onThisMac: true)
+
+        XCTAssertEqual(WorkspaceRetrievalStore.listedPanes([remote]), [remote])
+        XCTAssertEqual(WorkspaceRetrievalStore.listedPanes([kept, remote]), [remote])
+    }
+
+    private func isolatedDefaults() -> UserDefaults {
+        let suite = "WorkspaceRetrievalStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    private func makePane(onThisMac: Bool = false) -> WorkspaceRemotePaneRecord {
         WorkspaceRemotePaneRecord(
             id: RemotePaneID(), panelID: UUID(), sessionID: RemoteSessionID(),
             hostLabel: "jw-server", sshTarget: "root@jw-server", title: "executor",
             remoteRoot: "/srv/project", lifetime: .temporary, bindingRole: .owned,
-            state: .running
+            state: .running, isOnThisMac: onThisMac
         )
     }
 }
