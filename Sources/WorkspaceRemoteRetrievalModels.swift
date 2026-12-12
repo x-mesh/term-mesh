@@ -72,6 +72,9 @@ struct WorkspaceRemotePaneRecord: Identifiable, Hashable, Sendable {
     var lifetime: RemotePaneLifetime
     let bindingRole: PaneBindingRole
     var state: RemotePaneLifecycleState
+    /// Served by this Mac's own daemon, such as a shell kept running after
+    /// quit: a local terminal that travels the relay path, not remote work.
+    var isOnThisMac = false
 }
 
 enum RemotePaneLifecycleState: String, Codable, Sendable {

@@ -4065,7 +4065,8 @@ final class Workspace: Identifiable {
                 remoteRoot: session.originSurface.cwd,
                 lifetime: lifetime,
                 bindingRole: bindingRole,
-                state: .running
+                state: .running,
+                isOnThisMac: session.originSpec.targetsThisMac
             )
         )
         if !session.surfaceTitle.isEmpty {

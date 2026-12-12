@@ -49,7 +49,7 @@ struct WorkspaceRetrievalSidebarSection: View {
     }
 
     var body: some View {
-        if store.visiblePresentations.contains(.sidebar), !store.panes.isEmpty {
+        if store.visiblePresentations.contains(.sidebar), !store.listedPanes.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Label("Remote Work", systemImage: "point.3.connected.trianglepath.dotted")
@@ -60,7 +60,7 @@ struct WorkspaceRetrievalSidebarSection: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 7)
 
-                ForEach(store.panes) { pane in
+                ForEach(store.listedPanes) { pane in
                     Button {
                         store.selectedPaneID = pane.id
                         DiagnosticsWindowController.shared.show(section: .live)
@@ -150,7 +150,7 @@ struct WorkspaceRetrievalChrome<Content: View>: View {
                 // A failed remote-pane action (link, terminate) can land after
                 // its menu is gone. It is the one thing that still claims space
                 // here, and only while there is something to say.
-                if let message = store.errorMessage, !store.panes.isEmpty {
+                if let message = store.errorMessage, !store.listedPanes.isEmpty {
                     RetrievalErrorBanner(message: message) {
                         store.errorMessage = nil
                     }
@@ -158,7 +158,7 @@ struct WorkspaceRetrievalChrome<Content: View>: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if !store.panes.isEmpty {
+                if !store.listedPanes.isEmpty {
                     HStack {
                         Spacer()
                         RetrievalPresentationBar(store: store)
