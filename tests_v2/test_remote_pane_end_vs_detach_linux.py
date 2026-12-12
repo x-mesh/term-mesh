@@ -49,8 +49,9 @@ from termmesh import termmesh, termmeshError
 
 PROFILE_ENV = "TERMMESH_E2E_REMOTE_LEADER_HOST_PROFILE_JSON"
 CLEANUP_TIMEOUT_S = 30.0
-# An Open pressed just before a failure can still add a host shell this long after.
-CLEANUP_QUIET_S = 5.0
+# Open only acknowledges the click. Its task still needs to connect, send
+# the split and wait for the new surface (spawnSurface polls for 10 seconds).
+FAILED_OPEN_OBSERVATION_S = 30.0
 
 
 def _wait(predicate, timeout_s: float, interval_s: float = 0.25):
@@ -115,23 +116,28 @@ def _host_roster(target: str, remote_sock: str) -> set[str]:
         return {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)}
 
 
-def _drain_new_surfaces(client, before: set[str], quiet_s: float, timeout_s: float) -> tuple[set[str], set[str]]:
+def _drain_new_surfaces(
+    client, before: set[str], quiet_s: float, timeout_s: float, *, observe_s: float = 0.0,
+) -> tuple[set[str], set[str]]:
     """End host surfaces not in `before` until none has appeared for `quiet_s`.
 
+    When Open may be in flight, do not return before `observe_s` has passed.
     Returns (ended, left): the surfaces this call ended and those the last look
     still listed. Every call to the host gets only the time left before
     `timeout_s`, so a host that stops answering cannot hold cleanup past it.
     """
     ended: set[str] = set()
     left: set[str] = set()
-    deadline = time.monotonic() + timeout_s
+    started = time.monotonic()
+    observe_until = started + observe_s
+    deadline = started + timeout_s
     empty_since = None
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         left = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=min(10.0, remaining))} - before
-        for hex_id in left - ended:
+        for hex_id in sorted(left):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -142,26 +148,23 @@ def _drain_new_surfaces(client, before: set[str], quiet_s: float, timeout_s: flo
             empty_since = None
         elif empty_since is None:
             empty_since = now
-        if (empty_since is not None and now - empty_since >= quiet_s) or now >= deadline:
+        quiet = empty_since is not None and now - empty_since >= quiet_s
+        if (now >= observe_until and quiet) or now >= deadline:
             break
         time.sleep(min(0.5, max(0.0, deadline - now)))
     return ended, left
 
 
-def _end_new_surfaces(target: str, remote_sock: str, before: set[str], quiet_s: float = 0.0) -> set[str]:
-    """End every host surface that is not in `before`; return those still listed.
-
-    Open makes a host shell before this test can learn its id or PID, so any
-    failure after the press can leave one behind, and an Open still in flight
-    when cleanup starts can add one after the first look. Nothing else creates
-    host surfaces while this test runs, so the roster difference is exactly
-    what this test made. Cleanup lists the roster again until the difference
-    has stayed empty for `quiet_s`, ending each new surface as it appears, and
-    gives up after CLEANUP_TIMEOUT_S.
-    """
+def _end_new_surfaces(
+    target: str, remote_sock: str, before: set[str], observe_s: float = 0.0,
+) -> set[str]:
+    """End this test's host surfaces, with extra observation for an incomplete Open."""
     with _host_peer(target, remote_sock) as client:
-        ended, left = _drain_new_surfaces(client, before, quiet_s, CLEANUP_TIMEOUT_S)
-    print(f"cleanup: ended {len(ended)} host surface(s) made by this test")
+        ended, left = _drain_new_surfaces(
+            client, before, quiet_s=0.0, timeout_s=observe_s + CLEANUP_TIMEOUT_S,
+            observe_s=observe_s,
+        )
+    print(f"cleanup: requested End for {len(ended)} host surface(s) made by this test")
     return left
 
 
@@ -191,7 +194,7 @@ def _shell_identity(c, sid: str, label: str) -> tuple[int, str] | None:
     return int(match.group(1)), match.group(2).replace("-", "").lower()
 
 
-def _open_fresh(c, target: str, label: str) -> tuple[str, str, int]:
+def _open_fresh(c, target: str, label: str, mark_open_pending) -> tuple[str, str, int]:
     """Press the ssh relay offer's Open; return (pane, host surface hex, shell PID)."""
     ssh_pane = c.new_split("right")
     if not _wait(lambda: c.read_terminal_text(ssh_pane).strip(), timeout_s=15):
@@ -204,6 +207,7 @@ def _open_fresh(c, target: str, label: str) -> tuple[str, str, int]:
 
     panes_before = set(_panes(c))
     sessions_before = {s["surface_id"] for s in _sessions(c)}
+    mark_open_pending()
     pressed = c._call("debug.ssh_relay_suggestion", {"surface_id": ssh_pane, "action": "open"})
     if not pressed.get("pressed"):
         raise termmeshError(f"the offer's Open button was not pressed: {pressed!r}")
@@ -245,11 +249,17 @@ def main() -> int:
         return 0
     token = uuid.uuid4().hex[:6]
     before = _host_roster(target, remote_sock)
+    open_pending = False
+
+    def mark_open_pending() -> None:
+        nonlocal open_pending
+        open_pending = True
 
     try:
         with termmesh() as c:
             # 1. Detach: the pane leaves this screen, the host keeps its shell.
-            pane, surface, pid = _open_fresh(c, target, f"C4D{token}")
+            pane, surface, pid = _open_fresh(c, target, f"C4D{token}", mark_open_pending)
+            open_pending = False
             if surface not in _host_roster(target, remote_sock) or not _shell_running(target, pid):
                 raise termmeshError(f"the new host shell {pid} (surface {surface}) is not on {target}")
             print(f"detach: pane {pane} relays host surface {surface}, shell {pid}")
@@ -264,7 +274,8 @@ def main() -> int:
             print("PASS 1: detach closed the pane and kept the host shell and surface")
 
             # 2. End on host: a second fresh shell, ended from its pane.
-            pane, surface, pid = _open_fresh(c, target, f"C4E{token}")
+            pane, surface, pid = _open_fresh(c, target, f"C4E{token}", mark_open_pending)
+            open_pending = False
             if surface not in _host_roster(target, remote_sock) or not _shell_running(target, pid):
                 raise termmeshError(f"the new host shell {pid} (surface {surface}) is not on {target}")
             print(f"end: pane {pane} relays host surface {surface}, shell {pid}")
@@ -280,7 +291,10 @@ def main() -> int:
         # Later tests of the group share this host: end the shells made here,
         # without hiding the failure that brought us here.
         try:
-            left = _end_new_surfaces(target, remote_sock, before, quiet_s=CLEANUP_QUIET_S)
+            left = _end_new_surfaces(
+                target, remote_sock, before,
+                observe_s=FAILED_OPEN_OBSERVATION_S if open_pending else 0.0,
+            )
             if left:
                 print(f"WARN: host surfaces made by this test are still listed: {sorted(left)}")
         except Exception as exc:
