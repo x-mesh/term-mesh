@@ -3043,6 +3043,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                     return ptr
                 })
             },
+            scrollback: { [weakTS, sfcPtrKey] offsetRows in
+                await MainActor.run { () -> PeerSurfaceScrollback? in
+                    guard let ptr = weakTS.value?.surface,
+                          UInt(bitPattern: ptr) == sfcPtrKey else { return nil }
+                    return readPaneScrollbackWindow(ptr, offsetRows: offsetRows)
+                }
+            },
             observeInputPathRawCallback: { boundary, timestamp in
                 inputPathTracker.observeRawCallback(boundary: boundary, at: timestamp)
             },
@@ -5300,6 +5307,99 @@ private func readPaneSnapshotWithRawOutputSequence(
         snapshot.append(Data(bytes: text, count: Int(out.text_len)))
     }
     return (snapshot, rawEnd)
+}
+
+/// Bytes a scrollback window read may format before Ghostty halves the rows
+/// it reads. Large enough for `peerScrollbackMaxRows` rows of plain shell
+/// output, so the cap only bites on heavily styled history.
+private let peerScrollbackReadMaxBytes = 8 * 1_024 * 1_024
+
+/// History rows a viewer can browse, the daemon's ceiling
+/// (`SCROLLBACK_ROWS_MAX`). Each window formats every row below it on the
+/// main actor, so this also bounds the cost of the deepest step.
+let peerScrollbackMaxRows = 10_000
+
+/// The scrollback window a viewer's `ScrollbackRequest` asks for: one
+/// screenful whose bottom sits `offsetRows` above the live screen's bottom,
+/// the window the daemon renders from its own screen model
+/// (`scrollback_render`). Offset 0 is the live screen, which ends a browse.
+@MainActor
+private func readPaneScrollbackWindow(_ surface: ghostty_surface_t, offsetRows: UInt32) -> PeerSurfaceScrollback? {
+    var bar = ghostty_surface_scrollbar_s()
+    guard ghostty_surface_scrollbar(surface, &bar), bar.len > 0 else { return nil }
+    let screenRows = Int(bar.len)
+    let historyRows = min(bar.total > bar.len ? Int(bar.total - bar.len) : 0, peerScrollbackMaxRows)
+    if offsetRows > 0 && historyRows == 0 {
+        // No history, as on the alternate screen: the daemon answers the same.
+        return PeerSurfaceScrollback(ansi: Data(), effectiveOffset: 0, atTop: true, totalRows: 0)
+    }
+    let offset = min(Int(offsetRows), historyRows)
+    var out = ghostty_text_s()
+    guard ghostty_surface_read_screen_tail_vt(
+        surface, UInt(offset + screenRows), UInt(peerScrollbackReadMaxBytes), &out
+    ) else {
+        return nil
+    }
+    defer { ghostty_surface_free_text(surface, &out) }
+    var tail = Data()
+    if let text = out.text, out.text_len > 0 {
+        tail = Data(bytes: text, count: Int(out.text_len))
+    }
+    return peerScrollbackWindow(
+        tail: tail, screenRows: screenRows, offset: offset,
+        requestedOffset: offsetRows, historyRows: historyRows
+    )
+}
+
+/// Cuts one screenful off the top of a VT tail of `offset + screenRows`
+/// rows. Ghostty exports only a tail read, so the window is the first
+/// `screenRows` rows of a tail that ends at the live screen's bottom. The
+/// untrimmed VT tail separates rows with CR LF and puts none after the last
+/// row, so its row count is exact.
+///
+/// Trailing blank rows are trimmed, as the daemon's render trims them, so the
+/// cursor stays on the last content row when the live screen comes back.
+///
+/// When the byte cap made Ghostty halve the rows it read, no window at this
+/// offset fits. The answer then changes nothing on screen and reports the
+/// top, so the view does not jump toward the live screen.
+func peerScrollbackWindow(
+    tail: Data, screenRows: Int, offset: Int, requestedOffset: UInt32, historyRows: Int
+) -> PeerSurfaceScrollback {
+    var rows: [Data] = []
+    var start = tail.startIndex
+    var index = tail.startIndex
+    while index < tail.endIndex {
+        let next = tail.index(after: index)
+        if tail[index] == 0x0D, next < tail.endIndex, tail[next] == 0x0A {
+            rows.append(tail[start..<index])
+            index = tail.index(after: next)
+            start = index
+        } else {
+            index = next
+        }
+    }
+    rows.append(tail[start..<tail.endIndex])
+    let total = UInt32(clamping: historyRows)
+    guard rows.count >= offset + screenRows else {
+        return PeerSurfaceScrollback(
+            ansi: Data(), effectiveOffset: UInt32(clamping: offset), atTop: true, totalRows: total
+        )
+    }
+    let body = Data(rows.prefix(screenRows).joined(separator: Data([0x0D, 0x0A])))
+    // Home, then erase below, as the daemon's render starts. ED 2 would push
+    // the window on screen into the viewer's scrollback, so every browsed
+    // window would show up there again after the browse.
+    var ansi = Data([0x1B, 0x5B, 0x48, 0x1B, 0x5B, 0x4A])
+    ansi.append(peerTerminalTrimTrailingBlankRows(body))
+    // The tail carries cell styles across rows; the window cuts them off.
+    ansi.append(contentsOf: [0x1B, 0x5B, 0x30, 0x6D])
+    return PeerSurfaceScrollback(
+        ansi: ansi,
+        effectiveOffset: UInt32(clamping: offset),
+        atTop: offset >= historyRows || offset < Int(requestedOffset),
+        totalRows: total
+    )
 }
 
 /// Drops only the CR LF pairs at the end of a VT dump. Ghostty can emit blank

@@ -143,6 +143,57 @@ private actor GapResyncTestProvider: PeerSurfaceProvider {
     }
 }
 
+private actor ScrollbackTestProvider: PeerSurfaceProvider {
+    let surfaceID = Data(repeating: 0x5B, count: 16)
+    let rendersScrollback: Bool
+    private var continuation: AsyncStream<PtyTapChunk>.Continuation?
+
+    init(rendersScrollback: Bool) {
+        self.rendersScrollback = rendersScrollback
+    }
+
+    func supportsAtomicResync() async -> Bool { true }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] {
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = surfaceID
+        surface.title = "scrollback"
+        surface.cols = 80
+        surface.rows = 24
+        surface.attachable = true
+        return [surface]
+    }
+
+    func attach(
+        surfaceID: Data,
+        clientCols: UInt32,
+        clientRows: UInt32,
+        resumeFromSeq: UInt64
+    ) async -> PeerSurfaceAttachment? {
+        guard surfaceID == self.surfaceID else { return nil }
+        let pair = AsyncStream<PtyTapChunk>.makeStream()
+        continuation = pair.continuation
+        let scrollback: (@Sendable (UInt32) async -> PeerSurfaceScrollback?)? = rendersScrollback
+            ? { offset in
+                PeerSurfaceScrollback(
+                    ansi: Data("window-\(offset)".utf8),
+                    effectiveOffset: min(offset, 100), atTop: offset >= 100, totalRows: 100
+                )
+            }
+            : nil
+        return PeerSurfaceAttachment(
+            byteStream: pair.stream,
+            input: { _ in },
+            scrollback: scrollback,
+            detach: { pair.continuation.finish() }
+        )
+    }
+
+    func finish() {
+        continuation?.finish()
+    }
+}
+
 private actor NativeBurstProvider: PeerSurfaceProvider {
     let surfaceID = Data(repeating: 0xD6, count: 16)
     let chunkSize = 43_750
@@ -1278,6 +1329,69 @@ final class PeerServerTests: XCTestCase {
         try? await session.sendGoodbye(reason: "gap resync done")
         await transport.close()
         await server.stop()
+    }
+
+    /// The viewer holds every later wheel step until a ScrollbackRequest is
+    /// answered, so an app host that dropped the request froze scrollback
+    /// browsing on its panes after the first step.
+    func testScrollbackRequestIsAnsweredWithTheProvidersWindow() async throws {
+        for (rendersScrollback, expected) in [
+            (true, (offset: UInt32(7), ansi: Data("window-7".utf8), atTop: false, total: UInt32(100))),
+            (false, (offset: UInt32(0), ansi: Data(), atTop: true, total: UInt32(0))),
+        ] {
+            let sockPath = "/tmp/tm-peer-scrollback-\(UUID().uuidString.prefix(8)).sock"
+            defer { try? FileManager.default.removeItem(atPath: sockPath) }
+            let provider = ScrollbackTestProvider(rendersScrollback: rendersScrollback)
+            let server = PeerServer(socketPath: sockPath, provider: provider)
+            try await server.start()
+
+            let deadline = Date().addingTimeInterval(2)
+            while !FileManager.default.fileExists(atPath: sockPath) {
+                if Date() > deadline { return XCTFail("no socket") }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+
+            let transport = try await UnixSocketTransport.connect(socketPath: sockPath)
+            let session = PeerSession(transport: transport)
+            _ = try await session.handshake()
+            let surfaceID = await provider.surfaceID
+            _ = try await session.attachSurface(id: surfaceID, cols: 80, rows: 24)
+            try await session.requestScrollback(surfaceID: surfaceID, offsetRows: 7)
+
+            // A dropped request must fail here, not hang the suite.
+            let chunk = try await withThrowingTaskGroup(of: (UInt32, Data, Bool, UInt32)?.self) { group in
+                group.addTask {
+                    for _ in 0..<5 {
+                        switch try await session.receiveNextMessage() {
+                        case .scrollbackChunk(let sid, let offset, let ansi, let atTop, let total) where sid == surfaceID:
+                            return (offset, ansi, atTop, total)
+                        case .goodbye, .error:
+                            return nil
+                        default:
+                            continue
+                        }
+                    }
+                    return nil
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    return nil
+                }
+                let first = try await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+
+            XCTAssertEqual(chunk?.0, expected.offset, "rendersScrollback=\(rendersScrollback)")
+            XCTAssertEqual(chunk?.1, expected.ansi, "rendersScrollback=\(rendersScrollback)")
+            XCTAssertEqual(chunk?.2, expected.atTop, "rendersScrollback=\(rendersScrollback)")
+            XCTAssertEqual(chunk?.3, expected.total, "rendersScrollback=\(rendersScrollback)")
+
+            await provider.finish()
+            try? await session.sendGoodbye(reason: "scrollback test done")
+            await transport.close()
+            await server.stop()
+        }
     }
 
     /// A connection left open after its only stream ended still answered
