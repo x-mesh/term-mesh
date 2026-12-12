@@ -115,6 +115,39 @@ def _host_roster(target: str, remote_sock: str) -> set[str]:
         return {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)}
 
 
+def _drain_new_surfaces(client, before: set[str], quiet_s: float, timeout_s: float) -> tuple[set[str], set[str]]:
+    """End host surfaces not in `before` until none has appeared for `quiet_s`.
+
+    Returns (ended, left): the surfaces this call ended and those the last look
+    still listed. Every call to the host gets only the time left before
+    `timeout_s`, so a host that stops answering cannot hold cleanup past it.
+    """
+    ended: set[str] = set()
+    left: set[str] = set()
+    deadline = time.monotonic() + timeout_s
+    empty_since = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        left = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=min(10.0, remaining))} - before
+        for hex_id in left - ended:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            client.terminate_surface(bytes.fromhex(hex_id), timeout_s=min(10.0, remaining))
+            ended.add(hex_id)
+        now = time.monotonic()
+        if left:
+            empty_since = None
+        elif empty_since is None:
+            empty_since = now
+        if (empty_since is not None and now - empty_since >= quiet_s) or now >= deadline:
+            break
+        time.sleep(min(0.5, max(0.0, deadline - now)))
+    return ended, left
+
+
 def _end_new_surfaces(target: str, remote_sock: str, before: set[str], quiet_s: float = 0.0) -> set[str]:
     """End every host surface that is not in `before`; return those still listed.
 
@@ -126,23 +159,8 @@ def _end_new_surfaces(target: str, remote_sock: str, before: set[str], quiet_s: 
     has stayed empty for `quiet_s`, ending each new surface as it appears, and
     gives up after CLEANUP_TIMEOUT_S.
     """
-    ended: set[str] = set()
-    deadline = time.time() + CLEANUP_TIMEOUT_S
-    empty_since = None
     with _host_peer(target, remote_sock) as client:
-        while True:
-            left = {bytes(s.surface_id).hex() for s in client.list_surfaces(timeout_s=10)} - before
-            for hex_id in left - ended:
-                client.terminate_surface(bytes.fromhex(hex_id))
-                ended.add(hex_id)
-            now = time.time()
-            if left:
-                empty_since = None
-            elif empty_since is None:
-                empty_since = now
-            if (empty_since is not None and now - empty_since >= quiet_s) or now >= deadline:
-                break
-            time.sleep(0.5)
+        ended, left = _drain_new_surfaces(client, before, quiet_s, CLEANUP_TIMEOUT_S)
     print(f"cleanup: ended {len(ended)} host surface(s) made by this test")
     return left
 
