@@ -4043,8 +4043,6 @@ extension TerminalController {
 
     struct RenderStatsResponse: Codable {
         let panelId: String
-        let drawCount: Int
-        let lastDrawTime: Double
         let metalDrawableCount: Int
         let metalLastDrawableTime: Double
         let presentCount: Int
@@ -4091,8 +4089,6 @@ extension TerminalController {
             let stats = terminalPanel.hostedView.debugRenderStats()
             let payload = RenderStatsResponse(
                 panelId: panelId.uuidString,
-                drawCount: stats.drawCount,
-                lastDrawTime: stats.lastDrawTime,
                 metalDrawableCount: stats.metalDrawableCount,
                 metalLastDrawableTime: stats.metalLastDrawableTime,
                 presentCount: stats.presentCount,
