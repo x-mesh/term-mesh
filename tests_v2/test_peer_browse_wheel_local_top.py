@@ -33,6 +33,7 @@ mac-sub, never on a development host.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -129,6 +130,7 @@ def _continues(c, sid: str) -> dict:
     # Ghostty reports the scrollbar asynchronously after the view moves.
     after = _wait(lambda: (lambda s: s if _at_bottom(s) else None)(_scroll(c, sid)), 3) or _scroll(c, sid)
     rows = _numbers(window or "")
+    window_sha1 = hashlib.sha1(window.encode()).hexdigest() if window else None
     down = _wheel(c, sid, False)
     back = _wait(lambda: (lambda s: s if s.get("at_local_top") else None)(_scroll(c, sid)), 5)
     time.sleep(0.5)
@@ -139,6 +141,10 @@ def _continues(c, sid: str) -> dict:
         "oldest_local": oldest_local,
         "wheel": wheel,
         "window_rows": [rows[0], rows[-1]] if rows else None,
+        # Whole-screen comparison: a change without numbered rows still counts.
+        "screen_changed": window is not None,
+        "top_sha1": hashlib.sha1(top_grid.encode()).hexdigest(),
+        "window_sha1": window_sha1,
         "view_at_bottom": _at_bottom(after),
         "contiguous": bool(rows) and rows == list(range(rows[0], rows[0] + len(rows))),
         "continues_above": bool(rows) and oldest_local is not None and rows[-1] == oldest_local - 1,
@@ -153,13 +159,25 @@ def _nothing_older_failures(r: dict) -> list[str]:
     failures = []
     if r["wheel"].get("consumed") is not True:
         failures.append("the step at the local top did not ask the host")
-    if r["window_rows"] is not None:
-        failures.append(f"the screen changed to host rows {r['window_rows']}")
+    if r["screen_changed"]:
+        failures.append(f"the screen changed (sha1 {r['top_sha1']} -> {r['window_sha1']}, "
+                        f"host rows {r['window_rows']})")
     if (r["down_wheel"] or {}).get("consumed") is not False:
         failures.append("the next step was still swallowed")
     if not r["back_at_local_top"]:
         failures.append("the view left the local top")
     return failures
+
+
+def _app_host_failures(r: dict) -> list[str]:
+    """How many rows reach the pane after the last heal varies from run to run
+    (the write delay lasts only the app's first seconds, and a heal can come
+    early). When the pane already holds the app host's whole window, the host
+    has nothing older and the wheel must say so."""
+    if (r["local_top_rows"] or 0) >= APP_HOST_ROW_LIMIT:
+        return [f"app host (local {r['local_top_rows']} rows, nothing older): {f}"
+                for f in _nothing_older_failures(r)]
+    return [f"app host: {f}" for f in _continue_failures(r)]
 
 
 def _continue_failures(r: dict) -> list[str]:
@@ -216,11 +234,12 @@ def _full_pane_evidence(c, pane: str, row: dict, top_grid: str, first_grid: str,
     still finds older rows on the host. Collected only on that failure: one
     run in many has shown the pane 48 rows short, and the cause is open."""
     surface_id = row.get("surface_id")
+    host_id = base64.b64decode(surface_id).hex() if surface_id else None
     host = None
     try:
         rows = daemon_call("peer.surface_memory", {})
         rows = rows.get("surfaces", rows) if isinstance(rows, dict) else rows
-        host = next((r for r in rows or [] if r.get("surface_id") == surface_id), rows)
+        host = next((r for r in rows or [] if r.get("surface_id") == host_id), rows)
     except termmeshError as exc:
         host = f"peer.surface_memory failed: {exc}"
     bar = _scroll(c, pane).get("scrollbar") or {}
@@ -335,15 +354,7 @@ def main() -> int:
                 # The browse maps local rows to host rows by count; rows the
                 # pane holds twice shift every window by that many rows.
                 failures.append(f"app host: the local scrollback holds {app['local_duplicate_rows']} duplicate rows")
-            # How many rows reach the pane after the last heal varies from run to
-            # run (the write delay lasts only the app's first seconds, and a heal
-            # can come early). When the pane already holds the app host's whole
-            # window, the host has nothing older and the wheel must say so.
-            if (app["local_top_rows"] or 0) >= APP_HOST_ROW_LIMIT:
-                failures += [f"app host (local {app['local_top_rows']} rows, nothing older): {f}"
-                             for f in _nothing_older_failures(app)]
-            else:
-                failures += [f"app host: {f}" for f in _continue_failures(app)]
+            failures += _app_host_failures(app)
             if daemon["mid_wheel"].get("at_local_top") is not False or daemon["mid_wheel"].get("consumed") is not False \
                     or not daemon["mid_unchanged"]:
                 failures.append("daemon host: a step partway up the local scrollback was taken by the browse")
