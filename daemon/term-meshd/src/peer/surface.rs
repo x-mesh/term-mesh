@@ -116,6 +116,12 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 // still take ~10s while that backlog drained. Capping at 64 chunks keeps the
 // ahead-buffer near the pre-coalescing ~4 MB, bounding post-interrupt drain.
 pub(super) const BROADCAST_CAPACITY: usize = 64;
+/// The PTY reader yields to the runtime after this many reads in a row.
+/// A subscriber woken by a send sits in the reader worker's LIFO slot, which
+/// other workers cannot steal, so it runs only when the reader yields; while
+/// the PTY stays readable the reader never waits. Yielding well inside
+/// BROADCAST_CAPACITY lets the subscriber drain before it lags.
+const PTY_READS_PER_YIELD: u32 = 16;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
 /// attached" case without turning the daemon into an unbounded terminal
@@ -2004,6 +2010,7 @@ impl PtySurface {
                 };
 
             let mut buf = vec![0u8; READ_BUF_SIZE];
+            let mut reads_since_yield: u32 = 0;
             let mut broadcast_batch = PtyBroadcastBatch::default();
             // One debug line per burst of output: where the reader's time
             // went between the PTY and the broadcast.
@@ -2235,6 +2242,11 @@ impl PtySurface {
                         let sent = std::time::Instant::now();
                         timing.add(5, sent - broadcasting);
                         timing.event(chunk_len, reading, sent);
+                        reads_since_yield += 1;
+                        if reads_since_yield >= PTY_READS_PER_YIELD {
+                            reads_since_yield = 0;
+                            tokio::task::yield_now().await;
+                        }
                     }
                     Ok(Err(e)) => {
                         tracing::warn!(
@@ -6364,6 +6376,50 @@ mod tests {
             "{frames} frames exceed the outgoing queue budget"
         );
         surface.hangup();
+    }
+
+    // Linux hands a 4 MB flood to the reader in a few milliseconds, and the
+    // reader sends 65+ chunks without waiting. A spawned subscriber (as a
+    // relay is) must still get to run before BROADCAST_CAPACITY chunks queue.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pty_reader_lets_a_spawned_subscriber_keep_up_with_a_flood() {
+        const TOTAL_BYTES: usize = 4 * 1024 * 1024;
+        let surface = PtySurface::spawn(
+            surface_id_from_name("broadcast-flood-spawned"),
+            "broadcast-flood-spawned".into(),
+            "/bin/sh",
+            &["-c", "stty raw -echo; exec cat"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn");
+        let mut receiver = surface.subscribe();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let subscriber = tokio::spawn(async move {
+            let (mut total, mut lagged) = (0usize, 0u64);
+            while total < TOTAL_BYTES {
+                match tokio::time::timeout(Duration::from_secs(10), receiver.recv()).await {
+                    Ok(Ok(chunk)) => total += chunk.bytes.len(),
+                    Ok(Err(broadcast::error::RecvError::Lagged(n))) => lagged += n,
+                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
+                }
+            }
+            (total, lagged)
+        });
+        let writer = surface.clone();
+        let input = vec![b'x'; TOTAL_BYTES];
+        tokio::task::spawn_blocking(move || writer.write_all(&input))
+            .await
+            .expect("writer task")
+            .expect("write flood");
+        let (total, lagged) = subscriber.await.expect("subscriber task");
+        surface.hangup();
+        assert_eq!(
+            lagged, 0,
+            "a spawned subscriber lagged by {lagged} chunks after {total} bytes"
+        );
+        assert_eq!(total, TOTAL_BYTES);
     }
 
     fn ensure_spec() -> SurfaceSpec {
