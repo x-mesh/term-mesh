@@ -33,6 +33,7 @@ mac-sub, never on a development host.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -42,12 +43,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import daemon_call, termmesh, termmeshError
 from test_peer_app_host_scrollback_browse import (
     PEER_LOG, _adopted_live, _host_uuid, _open_adopted, _text,
 )
 
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
+# An untagged Debug app logs here (DebugEventLog.resolveLogPath picks the bundle id).
+APP_DEBUG_LOG = Path("/tmp/cmux-debug-com.termmesh.app.debug.log")
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 # The app host serves at most this many rows of history
 # (peerScrollbackMaxRows in GhosttyPaneSurfaceProvider.swift).
@@ -204,8 +207,49 @@ def _app_host(c) -> dict:
     return result
 
 
+def _log_size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+def _full_pane_evidence(c, pane: str, row: dict, top_grid: str, first_grid: str, log_start: int) -> dict:
+    """What the host and the pane hold when a pane that should hold every row
+    still finds older rows on the host. Collected only on that failure: one
+    run in many has shown the pane 48 rows short, and the cause is open."""
+    surface_id = row.get("surface_id")
+    host = None
+    try:
+        rows = daemon_call("peer.surface_memory", {})
+        rows = rows.get("surfaces", rows) if isinstance(rows, dict) else rows
+        host = next((r for r in rows or [] if r.get("surface_id") == surface_id), rows)
+    except termmeshError as exc:
+        host = f"peer.surface_memory failed: {exc}"
+    bar = _scroll(c, pane).get("scrollbar") or {}
+    local = c._call("debug.peer.read_grid", {"surface_id": pane, "vt_rows": int(bar.get("total", 0)) + 10}) or {}
+    local_rows = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", local.get("grid_vt") or "").splitlines()
+    top = top_grid.splitlines()[:8]
+    log = APP_DEBUG_LOG.read_bytes()[log_start:] if APP_DEBUG_LOG.exists() else b""
+    relay = [l.decode(errors="replace")[:240] for l in log.splitlines()
+             if b"peer.relay." in l and b"backpressure" not in l]
+    status = next((r for r in c.peer_pane_status().get("pane_sessions") or []
+                   if r.get("surface_id") == surface_id), None)
+    return {
+        "local_scrollbar": bar,
+        "local_vt_rows": len(local_rows),
+        "local_top_lines": top,
+        "local_top_sha1": hashlib.sha1("\n".join(top).encode()).hexdigest(),
+        "local_first_lines": local_rows[:8],
+        "host_surface_memory": host,
+        "host_rows_above_local_top": first_grid.splitlines()[:8],
+        "daemon_scrollback_rows_env": os.environ.get("TERMMESH_PEER_SCROLLBACK_ROWS", "unset (default 10000)"),
+        "pane_status": status,
+        "relay_log": relay[-40:],
+        "relay_log_path": str(APP_DEBUG_LOG),
+    }
+
+
 def _daemon_host(c) -> dict:
     before = {r.get("surface_id") for r in c.peer_pane_status().get("pane_sessions") or []}
+    log_start = _log_size(APP_DEBUG_LOG)
     workspace = c.current_workspace()
     pane = c.new_surface(panel_type="terminal")
     row = _wait(lambda: next((r for r in c.peer_pane_status().get("pane_sessions") or []
@@ -233,8 +277,12 @@ def _daemon_host(c) -> dict:
     top, top_grid = _to_local_top(c, pane)
     first = _wheel(c, pane, True)
     time.sleep(1.5)
-    stays = _grid(c, pane) == top_grid and _scroll(c, pane).get("at_local_top") is True
+    first_grid = _grid(c, pane)
+    stays = first_grid == top_grid and _scroll(c, pane).get("at_local_top") is True
     second = _wheel(c, pane, True)
+    evidence = None
+    if not stays or second.get("consumed") is not False:
+        evidence = _full_pane_evidence(c, pane, row, top_grid, first_grid, log_start)
     _scroll(c, pane, "scroll_to_bottom")
 
     # A fresh second view holds only the host's screen; new output refills it.
@@ -260,6 +308,7 @@ def _daemon_host(c) -> dict:
         "full_first_wheel": first,
         "full_stays": stays,
         "full_second_wheel": second,
+        "full_evidence": evidence,
         "linked": continued,
     }
 
