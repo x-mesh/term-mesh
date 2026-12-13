@@ -21,7 +21,9 @@ Daemon host:
 App host (loopback): the host queue overflows (the relay suite's scrollback
 group sets TERMMESH_E2E_PEER_SERVER_WRITE_DELAY_MS) and its GridSnapshot
 clears the pane's local scrollback. New output then refills it, and at its
-top the browse continues with the host rows right above.
+top the browse continues with the host rows right above. When the rows that
+arrived after the last heal already fill the app host's 10,000-row window,
+the host has nothing older and the wheel must leave the screen alone.
 
 `test_peer_app_host_scrollback_browse.py` covers the path with an empty local
 scrollback.
@@ -47,6 +49,9 @@ from test_peer_app_host_scrollback_browse import (
 
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
+# The app host serves at most this many rows of history
+# (peerScrollbackMaxRows in GhosttyPaneSurfaceProvider.swift).
+APP_HOST_ROW_LIMIT = 10_000
 
 
 def _wait(pred, timeout_s: float, step_s: float = 0.1):
@@ -137,6 +142,21 @@ def _continues(c, sid: str) -> dict:
         "down_wheel": down,
         "back_at_local_top": back is not None and back_grid == top_grid,
     }
+
+
+def _nothing_older_failures(r: dict) -> list[str]:
+    """At the local top with nothing older on the host: the step asks the host
+    once, the screen stays, and the browse leaves the next step alone."""
+    failures = []
+    if r["wheel"].get("consumed") is not True:
+        failures.append("the step at the local top did not ask the host")
+    if r["window_rows"] is not None:
+        failures.append(f"the screen changed to host rows {r['window_rows']}")
+    if (r["down_wheel"] or {}).get("consumed") is not False:
+        failures.append("the next step was still swallowed")
+    if not r["back_at_local_top"]:
+        failures.append("the view left the local top")
+    return failures
 
 
 def _continue_failures(r: dict) -> list[str]:
@@ -266,7 +286,15 @@ def main() -> int:
                 # The browse maps local rows to host rows by count; rows the
                 # pane holds twice shift every window by that many rows.
                 failures.append(f"app host: the local scrollback holds {app['local_duplicate_rows']} duplicate rows")
-            failures += [f"app host: {f}" for f in _continue_failures(app)]
+            # How many rows reach the pane after the last heal varies from run to
+            # run (the write delay lasts only the app's first seconds, and a heal
+            # can come early). When the pane already holds the app host's whole
+            # window, the host has nothing older and the wheel must say so.
+            if (app["local_top_rows"] or 0) >= APP_HOST_ROW_LIMIT:
+                failures += [f"app host (local {app['local_top_rows']} rows, nothing older): {f}"
+                             for f in _nothing_older_failures(app)]
+            else:
+                failures += [f"app host: {f}" for f in _continue_failures(app)]
             if daemon["mid_wheel"].get("at_local_top") is not False or daemon["mid_wheel"].get("consumed") is not False \
                     or not daemon["mid_unchanged"]:
                 failures.append("daemon host: a step partway up the local scrollback was taken by the browse")
