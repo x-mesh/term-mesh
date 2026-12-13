@@ -885,6 +885,40 @@ class ReleaseStateMachineTests(unittest.TestCase):
             self.assertFalse(derived.exists())
             self.assertEqual(state["steps"]["cleanup"]["derived_data"], [str(derived)])
 
+    def test_cleanup_records_derived_data_it_could_not_remove(self):
+        """A DerivedData directory that will not go away is reported, not raised:
+        cleanup runs after the release is complete and must not fail it."""
+        def stubborn_rmtree(path, ignore_errors=False, **_):
+            if not ignore_errors:
+                raise PermissionError(f"cannot remove {path}")
+
+        with tempfile.TemporaryDirectory() as directory, unittest.mock.patch.dict(
+            "os.environ", {"TERMMESH_RELEASE_STATE_DIR": directory}
+        ):
+            derived = Path(directory) / "check-dd"
+            (derived / "Build").mkdir(parents=True)
+            state = {"schema": 1, "version": "0.213.0",
+                     "release_branch": "chore/release-v0.213.0",
+                     "steps": {name: {"status": "pending"} for name in release.STEP_ORDER}}
+            with unittest.mock.patch.object(
+                release, "obsolete_release_worktrees", return_value=[],
+            ), unittest.mock.patch.object(
+                release, "obsolete_release_branches", return_value=[],
+            ), unittest.mock.patch.object(
+                release, "debug_check_derived_data", return_value=derived,
+            ), unittest.mock.patch.object(
+                release, "RELEASE_WORKTREES", Path(directory) / "worktrees",
+            ), unittest.mock.patch.object(
+                release, "git", self._fake_git(),
+            ), unittest.mock.patch.object(
+                release, "run", return_value="",
+            ), unittest.mock.patch.object(release.shutil, "rmtree", stubborn_rmtree):
+                release.cleanup(state, keep_worktrees=False)
+            self.assertTrue(derived.exists())
+            receipt = state["steps"]["cleanup"]
+            self.assertEqual(receipt["failed_derived_data"], [str(derived)])
+            self.assertNotIn("derived_data", receipt)
+
     def test_remove_worktree_reports_absent_removed_and_failed(self):
         """The primitive that actually deletes, exercised rather than mocked out."""
         with tempfile.TemporaryDirectory() as directory:

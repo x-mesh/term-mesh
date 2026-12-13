@@ -1245,8 +1245,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// Claude Code would load two plugins with the same name. Returns nil when
     /// the key should stay unset, and "" when filtering emptied an inherited
     /// value, so Ghostty does not inherit the app's value again.
-    /// The variables that put this app's CLIs first on PATH and load
-    /// term-mesh's shell integration through the zsh ZDOTDIR wrapper. A shell
+    /// The variables that add this app's CLIs to PATH and load term-mesh's
+    /// shell integration through the zsh ZDOTDIR wrapper. The app's `bin` goes
+    /// in front only when PATH lacks it; a PATH that already has it keeps its
+    /// order, because the shell's rc files can reorder PATH afterwards. A shell
     /// the daemon runs for this app gets them too
     /// (`DaemonOwnedPanes.shellEnvironment`): it does not start through
     /// Ghostty, so nothing else gives it the integration, and without it the

@@ -309,8 +309,8 @@ fn damaged_state_is_refused() {
 }
 
 /// A daemon replaced by an image with a larger scrollback limit decodes the
-/// old state under the new options: no row is lost, and the history then grows
-/// to the new limit.
+/// old state under the new options: no row is lost, the history then grows to
+/// the new limit, and it stops there.
 #[test]
 fn state_decoded_under_a_larger_limit_keeps_its_rows_and_grows() {
     let source = history();
@@ -327,4 +327,14 @@ fn state_decoded_under_a_larger_limit_keeps_its_rows_and_grows() {
     feed(&mut t, &corpus(6000, 16000, 100));
     let after = t.scrollback_rows();
     assert!(after >= larger.scrollback_lines, "{after}");
+    // Far more output than the limit holds. The limit rounds up to whole
+    // pages (2,400 rows here for 2,000), so allow a quarter over it; a
+    // terminal that decoded with no line limit grows past 50,000 rows.
+    feed(&mut t, &corpus(16000, 40000, 100));
+    let saturated = t.scrollback_rows();
+    assert!(
+        saturated <= larger.scrollback_lines * 5 / 4,
+        "{saturated} rows kept under a {} row limit",
+        larger.scrollback_lines
+    );
 }

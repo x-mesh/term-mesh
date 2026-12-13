@@ -481,6 +481,21 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(env, [:], "the app's bin is already first")
     }
 
+    func test_theAppsBinGoesFirstOnlyWhenPathLacksIt() {
+        func path(inherited: String) -> String? {
+            TerminalSurface.shellIntegrationEnvironment(
+                resourceURL: URL(fileURLWithPath: "/App/Resources"),
+                shell: "/bin/zsh",
+                integrationEnabled: false,
+                lookup: { $0 == "PATH" ? inherited : nil }
+            )["PATH"]
+        }
+        XCTAssertEqual(path(inherited: "/opt/homebrew/bin:/usr/bin"),
+                       "/App/Resources/bin:/opt/homebrew/bin:/usr/bin")
+        XCTAssertNil(path(inherited: "/opt/homebrew/bin:/App/Resources/bin:/usr/bin"),
+                     "a PATH that already has the app's bin keeps its order")
+    }
+
     func test_aRestartIsAskedAboutWhileTheDaemonRunsShells() {
         func status(connected: Bool, liveSurfaces: Int?) -> TermMeshDaemon.DaemonStatus {
             var status = TermMeshDaemon.DaemonStatus(
