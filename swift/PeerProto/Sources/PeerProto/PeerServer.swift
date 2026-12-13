@@ -2023,6 +2023,12 @@ public actor PtyDataCoalescer {
     private var pendingCallbackEvents: [PtyTapCallback] = []
     private var flushTask: Task<Void, Never>?
     private var stopped = false
+    // Sends run one at a time, in the order they were started. A send
+    // suspends inside the actor, so without this a window flush still
+    // writing could be overtaken by `flushRemaining()` (the writer then sent
+    // a GridSnapshot ahead of older PtyData) or by a cap flush.
+    private var sending = false
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameters:
     ///   - windowMs: coalescing window once armed by a leading-edge send.
@@ -2079,7 +2085,7 @@ public actor PtyDataCoalescer {
             // Idle → active: send unbuffered (leading edge) so an
             // isolated write incurs zero coalescing delay, then arm the
             // window to catch whatever follows within it.
-            guard await send(bytes, startSeq, callbackEvents) else {
+            guard await sendInOrder(bytes, startSeq, callbackEvents) else {
                 await fail()
                 return false
             }
@@ -2114,13 +2120,18 @@ public actor PtyDataCoalescer {
     /// coalesced bytes are never silently lost on pane/session teardown —
     /// see `pumpByteStream`'s call site for why this alone covers every
     /// teardown path.
+    /// Also waits for a send that started earlier and is still writing, so
+    /// whatever the caller sends next lands after every byte submitted so far.
     @discardableResult
     public func flushRemaining() async -> Bool {
         guard !stopped else { return false }
         flushTask?.cancel()
         flushTask = nil
         armed = false
-        return await flushLocked()
+        guard await flushLocked() else { return false }
+        await acquireSend()
+        releaseSend()
+        return !stopped
     }
 
     private func arm() {
@@ -2159,11 +2170,35 @@ public actor PtyDataCoalescer {
         let callbackEvents = pendingCallbackEvents
         pending = Data()
         pendingCallbackEvents.removeAll(keepingCapacity: true)
-        guard await send(payload, seq, callbackEvents) else {
+        guard await sendInOrder(payload, seq, callbackEvents) else {
             await fail()
             return false
         }
         return true
+    }
+
+    private func sendInOrder(_ payload: Data, _ seq: UInt64, _ callbackEvents: [PtyTapCallback]) async -> Bool {
+        await acquireSend()
+        defer { releaseSend() }
+        guard !stopped else { return false }
+        return await send(payload, seq, callbackEvents)
+    }
+
+    private func acquireSend() async {
+        guard sending else {
+            sending = true
+            return
+        }
+        await withCheckedContinuation { sendWaiters.append($0) }
+    }
+
+    /// Hands the turn to the oldest waiter, or frees it.
+    private func releaseSend() {
+        if sendWaiters.isEmpty {
+            sending = false
+        } else {
+            sendWaiters.removeFirst().resume()
+        }
     }
 
     private func fail() async {
