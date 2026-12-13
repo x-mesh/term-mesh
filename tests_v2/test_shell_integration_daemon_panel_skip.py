@@ -71,6 +71,8 @@ def main() -> int:
             # Only the exact 32-hex form is the daemon's; anything else still sends.
             for near in (DAEMON_ID[:-1], DAEMON_ID.upper()):
                 rc, sent = send(shell, near, stub_dir, log)
+                if rc != 0:
+                    failures.append(f"{shell} {near!r}: rc={rc}, want 0")
                 if "report_pwd /tmp" not in sent:
                     failures.append(f"{shell} {near!r}: socket got {sent!r}, want the report")
 
