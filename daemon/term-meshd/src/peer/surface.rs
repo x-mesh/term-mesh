@@ -118,9 +118,12 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 pub(super) const BROADCAST_CAPACITY: usize = 64;
 /// The PTY reader yields to the runtime after this many reads in a row.
 /// A subscriber woken by a send sits in the reader worker's LIFO slot, which
-/// other workers cannot steal, so it runs only when the reader yields; while
-/// the PTY stays readable the reader never waits. Yielding well inside
-/// BROADCAST_CAPACITY lets the subscriber drain before it lags.
+/// other workers cannot steal, and while the PTY stays readable the reader
+/// never waits, so the subscriber may not run until the reader yields.
+/// Yielding inside BROADCAST_CAPACITY gives it a chance to drain; it is not a
+/// guarantee, and a subscriber that still falls behind gets `Lagged` and
+/// resyncs as before. On jw11 (Linux) a 4 MB flood lagged a spawned
+/// subscriber in 8 of 20 runs without this, 0 of 20 with it.
 const PTY_READS_PER_YIELD: u32 = 16;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
@@ -6379,10 +6382,12 @@ mod tests {
     }
 
     // Linux hands a 4 MB flood to the reader in a few milliseconds, and the
-    // reader sends 65+ chunks without waiting. A spawned subscriber (as a
-    // relay is) must still get to run before BROADCAST_CAPACITY chunks queue.
+    // reader sends 65+ chunks without waiting. With the reader yielding every
+    // PTY_READS_PER_YIELD reads, a spawned subscriber (as a relay is) did not
+    // lag on this schedule. Yielding does not guarantee that it runs, so this
+    // checks the observed schedule, not a bound.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pty_reader_lets_a_spawned_subscriber_keep_up_with_a_flood() {
+    async fn a_spawned_subscriber_does_not_lag_behind_a_flood_with_reader_yields() {
         const TOTAL_BYTES: usize = 4 * 1024 * 1024;
         let surface = PtySurface::spawn(
             surface_id_from_name("broadcast-flood-spawned"),
