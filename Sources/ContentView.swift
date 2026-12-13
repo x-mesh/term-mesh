@@ -246,7 +246,8 @@ struct ContentView: View {
     @State private var titlebarGitBranch: String = ""
     @State private var titlebarGitDirty: Bool = false
     @State private var titlebarGitDirtyCount: Int = 0
-    @State private var titlebarWorktreeName: String = ""
+    @State private var titlebarStableName: String = ""
+    @State private var titlebarHasWorktree: Bool = false
     @State private var titlebarIsWorktree: Bool = false
     @State private var titlebarDirBasename: String = ""
     @State private var titlebarHostKey: PeerPaneHostKey? = nil
@@ -1022,7 +1023,13 @@ struct ContentView: View {
     }
 
     private var titlebarLocalBranchAndDirectory: some View {
-        HStack(spacing: 8) {
+        let labels = Self.titlebarNameLabels(
+            chipShown: !titlebarGitBranch.isEmpty,
+            name: titlebarStableName,
+            directory: titlebarDirBasename,
+            isWorktree: titlebarHasWorktree
+        )
+        return HStack(spacing: 8) {
             if !titlebarGitBranch.isEmpty {
                 HStack(spacing: 5) {
                     Image(systemName: titlebarIsWorktree ? "arrow.triangle.swap" : "arrow.triangle.branch")
@@ -1031,11 +1038,11 @@ struct ContentView: View {
                     Text(titlebarGitBranch)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundColor(titlebarIsWorktree ? .cyan.opacity(0.9) : titlebarColor(opacity: 0.85))
-                    if !titlebarWorktreeName.isEmpty {
+                    if !labels.chipName.isEmpty {
                         Text("⋮")
                             .font(.system(size: 11))
                             .foregroundColor(titlebarColor(opacity: 0.4))
-                        Text(titlebarWorktreeName)
+                        Text(labels.chipName)
                             .font(.system(size: 11, weight: .regular, design: .monospaced))
                             .foregroundColor(titlebarColor(opacity: 0.65))
                     }
@@ -1047,8 +1054,8 @@ struct ContentView: View {
                 }
                 .modifier(TitlebarChipBackground(appearance: cardChromeAppearance, shape: .rounded))
             }
-            if !titlebarDirBasename.isEmpty {
-                Text(titlebarDirBasename)
+            if !labels.directoryLabel.isEmpty {
+                Text(labels.directoryLabel)
                     .font(.system(size: 11, weight: .regular))
                     .foregroundColor(titlebarColor(opacity: 0.6))
             }
@@ -1568,6 +1575,38 @@ struct ContentView: View {
         return "\(h)h \(m)m"
     }
 
+    /// The name after the Git chip's separator, or in the directory slot when
+    /// there is no chip: the user's name, then the agent's, then the
+    /// worktree's or the directory's. It never falls back to the focused
+    /// pane's terminal title, which changes with every command.
+    static func titlebarStableName(
+        customTitle: String?,
+        agentTitle: String?,
+        worktreeName: String?,
+        directory: String
+    ) -> String {
+        for candidate in [customTitle, agentTitle, worktreeName] {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return (directory as NSString).lastPathComponent
+    }
+
+    /// What the Git chip shows after its separator, and what the directory
+    /// slot beside it shows. Without a chip the name takes the directory
+    /// slot. A worktree's directory stays hidden beside the chip (its name is
+    /// internal), and a directory equal to the name is shown once.
+    static func titlebarNameLabels(
+        chipShown: Bool,
+        name: String,
+        directory: String,
+        isWorktree: Bool
+    ) -> (chipName: String, directoryLabel: String) {
+        guard chipShown else { return ("", name) }
+        let besideChip = isWorktree || directory == name ? "" : directory
+        return (name, besideChip)
+    }
+
     private func updateTitlebarText() {
         // Snapshot every @Published / KeyPath we read up front so the
         // hot path does ONE pass over the workspace's published state
@@ -1582,7 +1621,8 @@ struct ContentView: View {
             titlebarGitFallbackGeneration &+= 1
             if !titlebarText.isEmpty { titlebarText = "" }
             if !titlebarGitBranch.isEmpty { titlebarGitBranch = "" }
-            if !titlebarWorktreeName.isEmpty { titlebarWorktreeName = "" }
+            if !titlebarStableName.isEmpty { titlebarStableName = "" }
+            if titlebarHasWorktree { titlebarHasWorktree = false }
             if titlebarIsWorktree { titlebarIsWorktree = false }
             if !titlebarDirBasename.isEmpty { titlebarDirBasename = "" }
             if titlebarHostKey != nil { titlebarHostKey = nil }
@@ -1607,6 +1647,7 @@ struct ContentView: View {
         let snapIsInsideWorktree = tab.isInsideWorktree
         let snapHostKey = tab.dominantRemoteHostKey
         let snapCustomTitle = tab.customTitle
+        let snapAgentTitle = tab.agentTitle
         let snapListeningPorts = tab.listeningPorts
         let snapCreatedAt = tab.createdAt
         #if DEBUG
@@ -1691,27 +1732,17 @@ struct ContentView: View {
                 }
             }
         }
-        // Worktree name — show user-friendly name from customTitle, not internal name
         let hasWorktree = (snapWorktreeName != nil && !snapWorktreeName!.isEmpty)
             || snapIsInsideWorktree
-        let wtName: String
-        if hasWorktree {
-            if let customTitle = snapCustomTitle, !customTitle.isEmpty {
-                wtName = customTitle
-            } else if let rawWtName = snapWorktreeName, !rawWtName.isEmpty {
-                wtName = rawWtName
-            } else {
-                // Fallback: derive from directory
-                wtName = "worktree"
-            }
-        } else {
-            wtName = ""
-        }
-        if titlebarWorktreeName != wtName { titlebarWorktreeName = wtName }
-
-        // Directory basename — skip when the workspace is a worktree (dirname is internal and redundant)
-        let rawDirBase = (snapCurrentDir as NSString).lastPathComponent
-        let dirBase = hasWorktree ? "" : rawDirBase
+        if titlebarHasWorktree != hasWorktree { titlebarHasWorktree = hasWorktree }
+        let stableName = Self.titlebarStableName(
+            customTitle: snapCustomTitle,
+            agentTitle: snapAgentTitle,
+            worktreeName: snapWorktreeName,
+            directory: snapCurrentDir
+        )
+        if titlebarStableName != stableName { titlebarStableName = stableName }
+        let dirBase = (snapCurrentDir as NSString).lastPathComponent
         if titlebarDirBasename != dirBase { titlebarDirBasename = dirBase }
 
         // Remote pane host chip — "keys go to a remote host" signal,
