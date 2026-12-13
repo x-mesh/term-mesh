@@ -77,9 +77,14 @@ enum DaemonOwnedPanes {
     /// is split from, wherever that shell runs.
     static func startDirectory(in workspace: Workspace, nextTo panelID: UUID) -> String {
         let panel = workspace.panels[panelID] as? TerminalPanel
-        if panel?.daemonOwnedSurfaceSpec != nil {
-            // A daemon-owned shell reports its directory the way a remote
-            // one does, and it is a directory on this machine.
+        if let panel, panel.daemonOwnedSurfaceSpec != nil {
+            // The shell runs on this machine, so Ghostty takes its OSC 7 and
+            // that report is current right after a cd. The daemon's answer is
+            // asked for only on focus or attach, so it is the fallback, for a
+            // shell that does not report.
+            if let directory = panel.surface.reportedWorkingDirectory, !directory.isEmpty {
+                return directory
+            }
             if let directory = workspace.remotePaneLocations[panelID]?.directory, !directory.isEmpty {
                 return directory
             }
@@ -139,6 +144,16 @@ enum DaemonOwnedPanes {
         // smaller loss.
         if let path = env["PATH"], path.utf8.count > PeerEnsureEnvironment.maximumValueUTF8Bytes {
             env["PATH"] = nil
+        }
+        // The integration wrapper loads Ghostty's own integration, which
+        // reports the directory with OSC 7, only when this is set. A daemon
+        // the app did not start (the E2E runner's, or one from another copy
+        // of the app) does not carry this app's value. Like PATH, a value the
+        // daemon would refuse is left out: a shell without OSC 7 beats none.
+        if env["TERMMESH_SHELL_INTEGRATION"] == "1",
+           let ghosttyResources = inherited("GHOSTTY_RESOURCES_DIR"), !ghosttyResources.isEmpty,
+           ghosttyResources.utf8.count <= PeerEnsureEnvironment.maximumValueUTF8Bytes {
+            env["GHOSTTY_RESOURCES_DIR"] = ghosttyResources
         }
         env.merge([
             "TERMMESH_WORKSPACE_ID": workspace,

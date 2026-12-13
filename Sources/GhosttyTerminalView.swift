@@ -542,6 +542,11 @@ final class TerminalSurface: Identifiable, ObservableObject {
         surfaceView.markedText.length > 0
     }
 
+    /// The directory this surface's shell last reported with OSC 7.
+    var reportedWorkingDirectory: String? {
+        surfaceView.reportedWorkingDirectory()
+    }
+
 
     func updateWorkspaceId(_ newTabId: UUID) {
         tabId = newTabId
