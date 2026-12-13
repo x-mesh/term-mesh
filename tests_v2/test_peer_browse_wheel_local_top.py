@@ -33,6 +33,8 @@ mac-sub, never on a development host.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -42,12 +44,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import daemon_call, termmesh, termmeshError
 from test_peer_app_host_scrollback_browse import (
     PEER_LOG, _adopted_live, _host_uuid, _open_adopted, _text,
 )
 
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
+# An untagged Debug app logs here (DebugEventLog.resolveLogPath picks the bundle id).
+APP_DEBUG_LOG = Path("/tmp/cmux-debug-com.termmesh.app.debug.log")
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 # The app host serves at most this many rows of history
 # (peerScrollbackMaxRows in GhosttyPaneSurfaceProvider.swift).
@@ -126,6 +130,7 @@ def _continues(c, sid: str) -> dict:
     # Ghostty reports the scrollbar asynchronously after the view moves.
     after = _wait(lambda: (lambda s: s if _at_bottom(s) else None)(_scroll(c, sid)), 3) or _scroll(c, sid)
     rows = _numbers(window or "")
+    window_sha1 = hashlib.sha1(window.encode()).hexdigest() if window else None
     down = _wheel(c, sid, False)
     back = _wait(lambda: (lambda s: s if s.get("at_local_top") else None)(_scroll(c, sid)), 5)
     time.sleep(0.5)
@@ -136,6 +141,10 @@ def _continues(c, sid: str) -> dict:
         "oldest_local": oldest_local,
         "wheel": wheel,
         "window_rows": [rows[0], rows[-1]] if rows else None,
+        # Whole-screen comparison: a change without numbered rows still counts.
+        "screen_changed": window is not None,
+        "top_sha1": hashlib.sha1(top_grid.encode()).hexdigest(),
+        "window_sha1": window_sha1,
         "view_at_bottom": _at_bottom(after),
         "contiguous": bool(rows) and rows == list(range(rows[0], rows[0] + len(rows))),
         "continues_above": bool(rows) and oldest_local is not None and rows[-1] == oldest_local - 1,
@@ -150,13 +159,25 @@ def _nothing_older_failures(r: dict) -> list[str]:
     failures = []
     if r["wheel"].get("consumed") is not True:
         failures.append("the step at the local top did not ask the host")
-    if r["window_rows"] is not None:
-        failures.append(f"the screen changed to host rows {r['window_rows']}")
+    if r["screen_changed"]:
+        failures.append(f"the screen changed (sha1 {r['top_sha1']} -> {r['window_sha1']}, "
+                        f"host rows {r['window_rows']})")
     if (r["down_wheel"] or {}).get("consumed") is not False:
         failures.append("the next step was still swallowed")
     if not r["back_at_local_top"]:
         failures.append("the view left the local top")
     return failures
+
+
+def _app_host_failures(r: dict) -> list[str]:
+    """How many rows reach the pane after the last heal varies from run to run
+    (the write delay lasts only the app's first seconds, and a heal can come
+    early). When the pane already holds the app host's whole window, the host
+    has nothing older and the wheel must say so."""
+    if (r["local_top_rows"] or 0) >= APP_HOST_ROW_LIMIT:
+        return [f"app host (local {r['local_top_rows']} rows, nothing older): {f}"
+                for f in _nothing_older_failures(r)]
+    return [f"app host: {f}" for f in _continue_failures(r)]
 
 
 def _continue_failures(r: dict) -> list[str]:
@@ -204,8 +225,50 @@ def _app_host(c) -> dict:
     return result
 
 
+def _log_size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+def _full_pane_evidence(c, pane: str, row: dict, top_grid: str, first_grid: str, log_start: int) -> dict:
+    """What the host and the pane hold when a pane that should hold every row
+    still finds older rows on the host. Collected only on that failure: one
+    run in many has shown the pane 48 rows short, and the cause is open."""
+    surface_id = row.get("surface_id")
+    host_id = base64.b64decode(surface_id).hex() if surface_id else None
+    host = None
+    try:
+        rows = daemon_call("peer.surface_memory", {})
+        rows = rows.get("surfaces", rows) if isinstance(rows, dict) else rows
+        host = next((r for r in rows or [] if r.get("surface_id") == host_id), rows)
+    except termmeshError as exc:
+        host = f"peer.surface_memory failed: {exc}"
+    bar = _scroll(c, pane).get("scrollbar") or {}
+    local = c._call("debug.peer.read_grid", {"surface_id": pane, "vt_rows": int(bar.get("total", 0)) + 10}) or {}
+    local_rows = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", local.get("grid_vt") or "").splitlines()
+    top = top_grid.splitlines()[:8]
+    log = APP_DEBUG_LOG.read_bytes()[log_start:] if APP_DEBUG_LOG.exists() else b""
+    relay = [l.decode(errors="replace")[:240] for l in log.splitlines()
+             if b"peer.relay." in l and b"backpressure" not in l]
+    status = next((r for r in c.peer_pane_status().get("pane_sessions") or []
+                   if r.get("surface_id") == surface_id), None)
+    return {
+        "local_scrollbar": bar,
+        "local_vt_rows": len(local_rows),
+        "local_top_lines": top,
+        "local_top_sha1": hashlib.sha1("\n".join(top).encode()).hexdigest(),
+        "local_first_lines": local_rows[:8],
+        "host_surface_memory": host,
+        "host_rows_above_local_top": first_grid.splitlines()[:8],
+        "daemon_scrollback_rows_env": os.environ.get("TERMMESH_PEER_SCROLLBACK_ROWS", "unset (default 10000)"),
+        "pane_status": status,
+        "relay_log": relay[-40:],
+        "relay_log_path": str(APP_DEBUG_LOG),
+    }
+
+
 def _daemon_host(c) -> dict:
     before = {r.get("surface_id") for r in c.peer_pane_status().get("pane_sessions") or []}
+    log_start = _log_size(APP_DEBUG_LOG)
     workspace = c.current_workspace()
     pane = c.new_surface(panel_type="terminal")
     row = _wait(lambda: next((r for r in c.peer_pane_status().get("pane_sessions") or []
@@ -233,8 +296,12 @@ def _daemon_host(c) -> dict:
     top, top_grid = _to_local_top(c, pane)
     first = _wheel(c, pane, True)
     time.sleep(1.5)
-    stays = _grid(c, pane) == top_grid and _scroll(c, pane).get("at_local_top") is True
+    first_grid = _grid(c, pane)
+    stays = first_grid == top_grid and _scroll(c, pane).get("at_local_top") is True
     second = _wheel(c, pane, True)
+    evidence = None
+    if not stays or second.get("consumed") is not False:
+        evidence = _full_pane_evidence(c, pane, row, top_grid, first_grid, log_start)
     _scroll(c, pane, "scroll_to_bottom")
 
     # A fresh second view holds only the host's screen; new output refills it.
@@ -260,6 +327,7 @@ def _daemon_host(c) -> dict:
         "full_first_wheel": first,
         "full_stays": stays,
         "full_second_wheel": second,
+        "full_evidence": evidence,
         "linked": continued,
     }
 
@@ -286,15 +354,7 @@ def main() -> int:
                 # The browse maps local rows to host rows by count; rows the
                 # pane holds twice shift every window by that many rows.
                 failures.append(f"app host: the local scrollback holds {app['local_duplicate_rows']} duplicate rows")
-            # How many rows reach the pane after the last heal varies from run to
-            # run (the write delay lasts only the app's first seconds, and a heal
-            # can come early). When the pane already holds the app host's whole
-            # window, the host has nothing older and the wheel must say so.
-            if (app["local_top_rows"] or 0) >= APP_HOST_ROW_LIMIT:
-                failures += [f"app host (local {app['local_top_rows']} rows, nothing older): {f}"
-                             for f in _nothing_older_failures(app)]
-            else:
-                failures += [f"app host: {f}" for f in _continue_failures(app)]
+            failures += _app_host_failures(app)
             if daemon["mid_wheel"].get("at_local_top") is not False or daemon["mid_wheel"].get("consumed") is not False \
                     or not daemon["mid_unchanged"]:
                 failures.append("daemon host: a step partway up the local scrollback was taken by the browse")
