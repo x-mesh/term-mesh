@@ -495,6 +495,37 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
     }
 
+    func test_aGhosttyResourcesPathOfExactlyTheDaemonsLimitIsKept() throws {
+        func environment(resources: String) -> [String: String] {
+            DaemonOwnedPanes.shellEnvironment(
+                workspaceID: UUID(),
+                appSocketPath: "/tmp/app.sock",
+                daemonSocketPath: "/tmp/daemon.sock",
+                bundleIdentifier: "com.example",
+                resourceURL: URL(fileURLWithPath: "/App/Resources"),
+                claudeHooksEnabled: true,
+                inheritedPluginDirs: nil,
+                shell: "/bin/zsh",
+                shellIntegrationEnabled: true,
+                inherited: { $0 == "GHOSTTY_RESOURCES_DIR" ? resources : nil }
+            )
+        }
+        func path(from prefix: String, bytes: Int) -> String {
+            prefix + String(repeating: "r", count: bytes - prefix.utf8.count)
+        }
+        let limit = PeerEnsureEnvironment.maximumValueUTF8Bytes
+        // The limit counts UTF-8 bytes: each of these Hangul letters is three.
+        let hangul = "/Users/사용자/앱 자원/"
+        for prefix in ["/", hangul] {
+            let exact = path(from: prefix, bytes: limit)
+            XCTAssertEqual(exact.utf8.count, limit)
+            let kept = environment(resources: exact)
+            XCTAssertEqual(kept["GHOSTTY_RESOURCES_DIR"], exact, "a value of exactly \(limit) bytes is one the daemon accepts")
+            XCTAssertNoThrow(try PeerEnsureEnvironment.validate(kept))
+            XCTAssertNil(environment(resources: path(from: prefix, bytes: limit + 1))["GHOSTTY_RESOURCES_DIR"])
+        }
+    }
+
     func test_aDaemonShellWithTheIntegrationOffIsNotHandedGhosttysResources() {
         let env = DaemonOwnedPanes.shellEnvironment(
             workspaceID: UUID(),
