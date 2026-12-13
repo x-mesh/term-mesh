@@ -148,9 +148,11 @@ enum DaemonOwnedPanes {
         // The integration wrapper loads Ghostty's own integration, which
         // reports the directory with OSC 7, only when this is set. A daemon
         // the app did not start (the E2E runner's, or one from another copy
-        // of the app) does not carry this app's value.
+        // of the app) does not carry this app's value. Like PATH, a value the
+        // daemon would refuse is left out: a shell without OSC 7 beats none.
         if env["TERMMESH_SHELL_INTEGRATION"] == "1",
-           let ghosttyResources = inherited("GHOSTTY_RESOURCES_DIR"), !ghosttyResources.isEmpty {
+           let ghosttyResources = inherited("GHOSTTY_RESOURCES_DIR"), !ghosttyResources.isEmpty,
+           ghosttyResources.utf8.count <= PeerEnsureEnvironment.maximumValueUTF8Bytes {
             env["GHOSTTY_RESOURCES_DIR"] = ghosttyResources
         }
         env.merge([

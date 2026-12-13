@@ -476,6 +476,25 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
     }
 
+    func test_aGhosttyResourcesPathTooLongForTheDaemonIsLeftOut() throws {
+        let longPath = "/" + String(repeating: "r", count: PeerEnsureEnvironment.maximumValueUTF8Bytes)
+        let env = DaemonOwnedPanes.shellEnvironment(
+            workspaceID: UUID(),
+            appSocketPath: "/tmp/app.sock",
+            daemonSocketPath: "/tmp/daemon.sock",
+            bundleIdentifier: "com.example",
+            resourceURL: URL(fileURLWithPath: "/App/Resources"),
+            claudeHooksEnabled: true,
+            inheritedPluginDirs: nil,
+            shell: "/bin/zsh",
+            shellIntegrationEnabled: true,
+            inherited: { $0 == "GHOSTTY_RESOURCES_DIR" ? longPath : nil }
+        )
+        XCTAssertNil(env["GHOSTTY_RESOURCES_DIR"], "the daemon would refuse it and start no shell")
+        XCTAssertEqual(env["TERMMESH_SHELL_INTEGRATION"], "1")
+        XCTAssertNoThrow(try PeerEnsureEnvironment.validate(env))
+    }
+
     func test_aDaemonShellWithTheIntegrationOffIsNotHandedGhosttysResources() {
         let env = DaemonOwnedPanes.shellEnvironment(
             workspaceID: UUID(),
