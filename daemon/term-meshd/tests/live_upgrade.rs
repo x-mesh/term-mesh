@@ -1169,6 +1169,18 @@ fn a_replacement_from_another_bundle_moves_path_with_it() {
     let host = Host::start_binary(&old_daemon, &[("PATH", path.as_str())]);
     host.wait_for_output(1);
     let pid = host.status()["pid"].as_u64().expect("pid");
+    // macOS `ps -E` prints the environment after the command. Linux procps
+    // rejects `-E`, and there the environment is in /proc/<pid>/environ.
+    #[cfg(target_os = "linux")]
+    let path_of = |pid: u64| {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("environ");
+        environ
+            .split(|byte| *byte == 0)
+            .find_map(|entry| entry.strip_prefix(b"PATH="))
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .expect("the daemon's PATH")
+    };
+    #[cfg(not(target_os = "linux"))]
     let path_of = |pid: u64| {
         let out = std::process::Command::new("ps")
             .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
