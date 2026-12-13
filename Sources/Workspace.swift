@@ -4143,6 +4143,9 @@ final class Workspace: Identifiable {
         // the handler refuses to engage until the host sends a typed
         // snapshot, so legacy hosts keep plain local scrolling).
         panel.hostedView.scrollbackBrowseHandler = session.relaySession
+        session.relaySession.localViewportAction = { [weak panel] action in
+            _ = panel?.performBindingAction(action)
+        }
         syncHostBadgeForPanel(panel.id)
         recordRemotePaneLocation(
             panelId: panel.id,

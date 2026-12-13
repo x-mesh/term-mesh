@@ -1570,6 +1570,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugResetFlashCounts())
         case "debug.peer.browse_wheel":
             return v2Result(id: id, self.v2DebugPeerBrowseWheel(params: params))
+        case "debug.terminal.scroll":
+            return v2Result(id: id, self.v2DebugTerminalScroll(params: params))
         case "debug.peer.inject_input":
             return v2Result(id: id, self.v2DebugPeerInjectInput(params: params))
         case "debug.paste.remote_file":

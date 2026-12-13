@@ -8,7 +8,8 @@
 #   gui          GUI session-owner tests against a second test Mac
 #   localhost    GUI session-owner tests whose fixture is the runner itself
 #   scrollback   scrollback browse on an app host, whose queue the app's own
-#                write delay overflows
+#                write delay overflows, and its continuation above the local
+#                scrollback on app and daemon hosts
 #   backpressure the bounded-output gate, with the release delay settings
 #
 # The fixture Mac also runs an E2E app, so this script holds its e2e-remote
@@ -165,7 +166,8 @@ case ",$groups," in *,localhost,*)
 esac
 case ",$groups," in *,scrollback,*)
   run_group scrollback --env TERMMESH_E2E_PEER_SERVER_WRITE_DELAY_MS=1000 \
-    -- tests_v2/test_peer_app_host_scrollback_browse.py
+    -- --keep-going tests_v2/test_peer_app_host_scrollback_browse.py \
+    tests_v2/test_peer_browse_wheel_local_top.py
 esac
 case ",$groups," in *,gui,*|*,backpressure,*)
   if lock_mac_peer; then
