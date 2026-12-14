@@ -4221,6 +4221,21 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 .map(|fingerprint| crate::peer::mesh_host_proof::HostPrincipal { fingerprint });
             Ok(crate::peer::mesh_publications::send(&ctx.headless, principal.as_ref(), &req.params).await)
         }
+        "team.mesh.reply_grant.issue" => {
+            Ok(crate::peer::mesh_reply_grants::issue(&ctx.headless, req.params.clone()).await)
+        }
+        "team.mesh.reply_grant.settle" => crate::peer::mesh_reply_grants::settle(&req.params).await,
+        // The app's GUI peer server verified the replying host and passes its
+        // fingerprint here, as `team.mesh.send_published_for` does. Only the
+        // app calls this private socket, so an app-owned sender comes back
+        // as a claim for the app to deliver and settle.
+        "team.mesh.reply_for" => {
+            let principal = req.params["verified_fingerprint"]
+                .as_str()
+                .and_then(|value| crate::peer::mesh_publications::fingerprint(value).ok())
+                .map(|fingerprint| crate::peer::mesh_host_proof::HostPrincipal { fingerprint });
+            Ok(crate::peer::mesh_reply_grants::reply(&ctx.headless, principal.as_ref(), &req.params, true).await)
+        }
         "team.mesh.published_for" => {
             let principal = req.params["verified_fingerprint"]
                 .as_str()

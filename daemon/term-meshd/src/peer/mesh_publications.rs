@@ -10,14 +10,14 @@ use super::mesh_host_proof::HostPrincipal;
 use crate::headless::{AgentInfo, HeadlessManager};
 
 const GRANT_LIFETIME: Duration = Duration::from_secs(3600);
-#[derive(Clone, Copy)]
-struct Clock {
-    monotonic: Instant,
-    wall: SystemTime,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Clock {
+    pub(crate) monotonic: Instant,
+    pub(crate) wall: SystemTime,
 }
 
 impl Clock {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self {
             monotonic: Instant::now(),
             wall: SystemTime::now(),
@@ -29,13 +29,13 @@ type Grants = HashMap<(String, [u8; 32]), Grant>;
 static PUBLICATIONS: LazyLock<Mutex<Grants>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Generation {
+pub(crate) struct Generation {
     pid: u32,
     started_at: u64,
 }
 
 impl Generation {
-    fn current(info: &AgentInfo) -> Option<Self> {
+    pub(crate) fn current(info: &AgentInfo) -> Option<Self> {
         Some(Self {
             pid: info.pid,
             started_at: managed_process_start(info.pid)?,
@@ -154,7 +154,10 @@ enum Permission {
     Send,
 }
 
-async fn standalone_session(manager: &mut HeadlessManager, agent_id: &str) -> Option<AgentInfo> {
+pub(crate) async fn standalone_session(
+    manager: &mut HeadlessManager,
+    agent_id: &str,
+) -> Option<AgentInfo> {
     let info = manager.status(agent_id).await.ok()?;
     (info.team_name.is_empty()
         && matches!(info.cli.as_str(), "claude" | "codex")

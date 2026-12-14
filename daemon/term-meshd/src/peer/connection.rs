@@ -1057,6 +1057,39 @@ async fn reader_loop(
                             None
                         }
                     }
+                } else if request.method == super::mesh_reply_grants::METHOD {
+                    // Kept out of `TEAM_CALL_ALLOWED_METHODS`: that list also
+                    // decides what a scoped leader grant may reach. A reply is
+                    // authorized only by a one-shot grant bound to the
+                    // verified host key of this connection.
+                    Some(match host.team_manager() {
+                        Some(manager) => {
+                            let receipt = match serde_json::from_str::<serde_json::Value>(
+                                &request.params_json,
+                            ) {
+                                Ok(params) => {
+                                    super::mesh_reply_grants::reply(
+                                        &manager,
+                                        host_principal.as_ref(),
+                                        &params,
+                                        false,
+                                    )
+                                    .await
+                                }
+                                Err(_) => serde_json::json!({
+                                    "state": "failed", "delivered": false,
+                                    "reason": "invalid_reply",
+                                }),
+                            };
+                            mesh_reply_response(receipt)
+                        }
+                        None => TeamCallResponse {
+                            ok: false,
+                            result_json: String::new(),
+                            error_code: "mesh_reply_failed".to_string(),
+                            error_message: "reply_unsupported".to_string(),
+                        },
+                    })
                 } else if !team_call_allowed(&request.method) {
                     Some(TeamCallResponse {
                         ok: false,
@@ -3151,6 +3184,23 @@ async fn run_headless_team_call(
 
 const MESH_SEND_CAPABILITY: &str = "team.mesh_send.v1";
 
+/// A peer reply answer: `ok` only when the reply was submitted, with the
+/// receipt in `result_json` either way so the replying host can show the
+/// exact reason.
+fn mesh_reply_response(receipt: serde_json::Value) -> TeamCallResponse {
+    let reason = receipt["reason"].as_str().map(str::to_owned);
+    TeamCallResponse {
+        ok: reason.is_none(),
+        result_json: receipt.to_string(),
+        error_code: if reason.is_some() {
+            "mesh_reply_failed".to_string()
+        } else {
+            String::new()
+        },
+        error_message: reason.unwrap_or_default(),
+    }
+}
+
 fn host_hello(seq_counter: &AtomicU64, has_teams: bool, host_instance_id: &[u8]) -> Envelope {
     let display = std::env::var(HOST_DISPLAY_NAME_ENV)
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -3172,6 +3222,7 @@ fn host_hello(seq_counter: &AtomicU64, has_teams: bool, host_instance_id: &[u8])
                     has_teams || (c != capability::TEAM_ROSTER_V1 && c != capability::TEAM_CALL_V1)
                 })
                 .chain(has_teams.then(|| MESH_SEND_CAPABILITY.to_owned()))
+                .chain(has_teams.then(|| super::mesh_reply_grants::CAPABILITY.to_owned()))
                 .collect(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             cli_bin_dirs: executable_bin_dir().into_iter().collect(),
@@ -5197,7 +5248,38 @@ mod team_leader_capability_tests {
                     .any(|cap| cap == super::MESH_SEND_CAPABILITY),
                 has_teams
             );
+            assert_eq!(
+                hello
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == super::super::mesh_reply_grants::CAPABILITY),
+                has_teams
+            );
         }
+    }
+
+    #[test]
+    fn a_mesh_reply_answer_is_ok_only_when_submitted_and_always_carries_the_receipt() {
+        let submitted = super::mesh_reply_response(serde_json::json!({
+            "state": "submitted", "delivered": false, "request_id": "r",
+        }));
+        assert!(submitted.ok);
+        assert!(submitted.error_code.is_empty());
+        let failed = super::mesh_reply_response(serde_json::json!({
+            "state": "failed", "delivered": false, "request_id": "r", "reason": "reply_grant_used",
+        }));
+        assert!(!failed.ok);
+        assert_eq!(failed.error_code, "mesh_reply_failed");
+        assert_eq!(failed.error_message, "reply_grant_used");
+        let receipt: serde_json::Value = serde_json::from_str(&failed.result_json).unwrap();
+        assert_eq!(receipt["reason"], "reply_grant_used");
+    }
+
+    #[test]
+    fn the_reply_method_is_not_a_generic_or_leader_scoped_team_call() {
+        let method = super::super::mesh_reply_grants::METHOD;
+        assert!(!super::team_call_allowed(method));
+        assert!(!super::team_leader_call_allowed(method));
     }
 
     #[test]
