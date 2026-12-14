@@ -26,23 +26,11 @@ use std::time::Duration;
 
 use peer_proto::v1::SurfaceInfo;
 use sha2::{Digest, Sha256};
-use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Interest};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::{broadcast, watch, Notify};
 
 use super::pty;
 use super::query_filter::{LiveQuery, LiveQueryKind, ModeEvent, QueryFilter};
-
-/// Wrapper so a PTY master fd can be handed to `AsyncFd::new` without
-/// implying ownership — closing the fd is the surface's Drop's job.
-#[derive(Debug)]
-struct BorrowedMasterFd(RawFd);
-
-impl AsRawFd for BorrowedMasterFd {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0
-    }
-}
 
 // 64 KiB (was 4096): read the PTY master in larger gulps so an output flood
 // produces fewer, larger PtyChunks instead of thousands of tiny ones. Each
@@ -116,15 +104,25 @@ const AGENT_STDERR_TAIL_BYTES: usize = 8 * 1024;
 // still take ~10s while that backlog drained. Capping at 64 chunks keeps the
 // ahead-buffer near the pre-coalescing ~4 MB, bounding post-interrupt drain.
 pub(super) const BROADCAST_CAPACITY: usize = 64;
-/// The PTY reader yields to the runtime after this many reads in a row.
-/// A subscriber woken by a send sits in the reader worker's LIFO slot, which
-/// other workers cannot steal, and while the PTY stays readable the reader
-/// never waits, so the subscriber may not run until the reader yields.
-/// Yielding inside BROADCAST_CAPACITY gives it a chance to drain; it is not a
-/// guarantee, and a subscriber that still falls behind gets `Lagged` and
-/// resyncs as before. On jw11 (Linux) a 4 MB flood lagged a spawned
-/// subscriber in 8 of 20 runs without this, 0 of 20 with it.
-const PTY_READS_PER_YIELD: u32 = 16;
+/// The PTY pump hands a burst to the reader in pieces of at least this many
+/// bytes, so the reader wakes once per piece rather than once per PTY read.
+/// With 32 KiB and the linger below, a 12.8 MB `cat` in a daemon pane took
+/// about 122 ms on an Apple M-series Mac, against about 139 ms for a reader
+/// thread that processed each PTY read itself.
+const PTY_PUMP_FLUSH_BYTES: usize = 32 * 1024;
+/// How long the pump waits for more output after a read finds the PTY empty
+/// before it hands over a part piece. A child that is still writing refills
+/// the PTY within microseconds; one byte of key echo waits this long at most.
+const PTY_PUMP_LINGER: Duration = Duration::from_micros(50);
+/// How often a reader that stops its pump checks whether the pump is done.
+const PTY_PUMP_STOP_POLL: Duration = Duration::from_millis(1);
+/// macOS reports EIO between a child's fork and exec as well as at the end,
+/// and poll reports such a PTY readable at once: wait this long, not spin.
+const PTY_EIO_RETRY: Duration = Duration::from_millis(1);
+/// The reader thread feeds the screen engine, so it gets the stack a tokio
+/// worker has; the pump only copies bytes.
+const PTY_READER_STACK_BYTES: usize = 2 << 20;
+const PTY_PUMP_STACK_BYTES: usize = 256 << 10;
 /// Default bytes of recent PTY output replayed to a newly attached relay.
 /// This covers the common "shell prompt printed before the SSH relay
 /// attached" case without turning the daemon into an unbounded terminal
@@ -1157,16 +1155,6 @@ impl IdleCompression {
     }
 }
 
-/// Sleep until `due`, or forever when there is nothing to wait for. Lets a
-/// `select!` arm name an optional deadline without unwrapping it: the arm's
-/// future is built even when its `if` guard is false.
-async fn sleep_until_due(due: Option<tokio::time::Instant>) {
-    match due {
-        Some(due) => tokio::time::sleep_until(due).await,
-        None => std::future::pending().await,
-    }
-}
-
 /// What one PTY surface holds in memory, for `peer.surface_memory`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SurfaceMemory {
@@ -1218,14 +1206,12 @@ struct PtyIo {
     /// the reader loop per chunk and by attach-time snapshot reads; never
     /// held across an await.
     screen: Mutex<ScreenModel>,
-    /// Tells the reader task that another task touched the screen in a way
-    /// that leaves it worth compressing again (see
-    /// [`IdleCompression::disturbed_at`]). The reader owns the timing, so
-    /// this only wakes it.
-    compress_kick: Notify,
-    /// Asks the reader task to stop between two reads and leave its filter
-    /// in `park` (see [`PtySurface::park_reader`]).
-    park_request: Notify,
+    /// Requests for the reader thread: `WAKE_COMPRESS` when another task
+    /// touched the screen in a way that leaves it worth compressing again
+    /// (see [`IdleCompression::disturbed_at`]; the reader owns the timing,
+    /// so this only wakes it), and `WAKE_PARK` to stop it between two reads
+    /// and leave its filter in `park` (see [`PtySurface::park_reader`]).
+    wake: ReaderWake,
     park: Mutex<ReaderPark>,
     parked: Notify,
 }
@@ -1239,6 +1225,509 @@ struct ReaderPark {
     wanted: bool,
     /// `QueryFilter::into_parts` of a reader that has stopped.
     filter: Option<(u8, Vec<u8>)>,
+}
+
+const WAKE_PARK: u8 = 1;
+const WAKE_COMPRESS: u8 = 2;
+const WAKE_CANCEL: u8 = 4;
+
+/// Stops a reader thread when the tokio runtime that started it shuts down,
+/// as a reader task used to be cancelled. Lives in a task on that runtime;
+/// the runtime drops it at shutdown, and the task drops it when the reader
+/// ends first.
+struct ReaderCancel {
+    cancelled: Arc<AtomicBool>,
+    surface: std::sync::Weak<PtySurface>,
+}
+
+impl Drop for ReaderCancel {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(pty) = self
+            .surface
+            .upgrade()
+            .as_deref()
+            .and_then(PtySurface::pty_io)
+        {
+            pty.wake.signal(WAKE_CANCEL);
+        }
+    }
+}
+
+/// Requests for a PTY reader thread, and a pipe it polls next to its input
+/// so that a request reaches it while it waits. A request takes effect
+/// between two reads.
+struct ReaderWake {
+    flags: std::sync::atomic::AtomicU8,
+    read_fd: RawFd,
+    write_fd: RawFd,
+}
+
+impl ReaderWake {
+    fn new() -> std::io::Result<Self> {
+        let (read_fd, write_fd) = pty::cloexec_pipe()?;
+        let wake = Self {
+            flags: std::sync::atomic::AtomicU8::new(0),
+            read_fd,
+            write_fd,
+        };
+        pty::set_nonblocking(read_fd)?;
+        pty::set_nonblocking(write_fd)?;
+        Ok(wake)
+    }
+
+    fn signal(&self, request: u8) {
+        self.flags.fetch_or(request, Ordering::AcqRel);
+        // Safety: one byte into the nonblocking pipe this struct owns. A
+        // full pipe already holds a wake, so a failed write loses nothing.
+        unsafe { libc::write(self.write_fd, [1u8].as_ptr() as *const _, 1) };
+    }
+
+    fn take(&self) -> u8 {
+        self.flags.swap(0, Ordering::AcqRel)
+    }
+
+    fn drain(&self) {
+        let mut sink = [0u8; 64];
+        // Safety: reading the nonblocking pipe this struct owns.
+        while unsafe { libc::read(self.read_fd, sink.as_mut_ptr() as *mut _, sink.len()) } > 0 {}
+    }
+}
+
+impl Drop for ReaderWake {
+    fn drop(&mut self) {
+        // Safety: both ends belong to this struct, and the reader thread
+        // holds the surface, so no reader polls them any more.
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+/// What the reader thread keeps between two passes over the PTY's output.
+struct PtyOutput {
+    filter: QueryFilter,
+    broadcast_batch: PtyBroadcastBatch,
+    /// One debug line per burst of output: where the reader's time went
+    /// between its input and the broadcast.
+    timing: super::burst_timing::BurstTiming<6>,
+    idle_compression: IdleCompression,
+    answer_live_queries: bool,
+    live_queries: Vec<LiveQuery>,
+}
+
+impl PtyOutput {
+    fn new(pty: &PtyIo, filter: QueryFilter) -> Self {
+        let (mut idle_compression, answer_live_queries) = pty
+            .screen
+            .lock()
+            .map(|screen| {
+                (
+                    IdleCompression::for_screen(&screen),
+                    screen.engine() == ScreenEngine::Ghostty,
+                )
+            })
+            .unwrap_or_default();
+        // A surface taken over from the previous image starts with its
+        // scrollback restored uncompressed, and a quiet one has no output
+        // to schedule a pass with.
+        idle_compression.disturbed_at(tokio::time::Instant::now());
+        Self {
+            filter,
+            broadcast_batch: PtyBroadcastBatch::default(),
+            timing: super::burst_timing::BurstTiming::new([
+                "wait",
+                "read",
+                "filter",
+                "feed",
+                "replay",
+                "broadcast",
+            ]),
+            idle_compression,
+            answer_live_queries,
+            live_queries: Vec::new(),
+        }
+    }
+
+    /// One pass over `raw`, bytes of the PTY in the order the child wrote
+    /// them: filter, query answers, screen feed, replay, broadcast.
+    fn process(
+        &mut self,
+        surface: &PtySurface,
+        pty: &PtyIo,
+        tx: &broadcast::Sender<PtyChunk>,
+        raw: &[u8],
+        reading: std::time::Instant,
+    ) {
+        let filtering = std::time::Instant::now();
+        self.live_queries.clear();
+        let (bytes, responses, mode_events) = self.filter.process_live(
+            raw,
+            self.answer_live_queries.then_some(&mut self.live_queries),
+        );
+        if !mode_events.is_empty() {
+            // Only take the lock when a mode actually transitioned — most PTY
+            // output carries no DECSET/DECRST, so the hot path stays
+            // lock-free.
+            if let Ok(mut modes) = pty.modes.lock() {
+                for event in mode_events {
+                    match event {
+                        ModeEvent::Set(mode) => {
+                            modes.insert(mode);
+                        }
+                        ModeEvent::Reset(mode) => {
+                            modes.remove(&mode);
+                        }
+                    }
+                }
+            }
+        }
+        self.timing.add(2, filtering.elapsed());
+        let feeding = std::time::Instant::now();
+        let seq = surface
+            .byte_seq
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if !bytes.is_empty() {
+            surface
+                .last_output_unix_ms
+                .store(unix_now_ms(), Ordering::Relaxed);
+        }
+        // Feed the screen model BEFORE the broadcast: the attach handler
+        // captures its subscriber and then reads the snapshot, so any chunk a
+        // subscriber can observe must already be in the screen — otherwise a
+        // snapshot could lag `live_min_seq` and the viewer would apply a
+        // stale screen over newer live bytes. Only the FILTERED bytes are
+        // fed: `byte_seq` advances by `bytes.len()`, not the raw read size,
+        // so feeding raw would desync `fed_through` from the seq space every
+        // other consumer lives in.
+        let responses = if bytes.is_empty() && self.live_queries.is_empty() {
+            responses
+        } else {
+            match pty.screen.lock() {
+                Ok(mut screen) => {
+                    screen.feed_and_answer_live_queries(&bytes, seq, responses, &self.live_queries)
+                }
+                Err(_) => responses,
+            }
+        };
+        // The answers to every query in this pass, in the order the queries
+        // came, before the reader reads on.
+        if !responses.is_empty() {
+            if let Err(e) = pty::write_all(pty.master_fd, &responses) {
+                tracing::warn!(
+                    "query reply write failed on surface {:?}: {e}",
+                    hex_short(&surface.surface_id),
+                );
+            }
+        }
+        if bytes.is_empty() {
+            return;
+        }
+        let chunk = PtyChunk { seq, bytes };
+        let replaying = std::time::Instant::now();
+        self.timing.add(3, replaying - feeding);
+        if let Ok(mut replay) = surface.replay.lock() {
+            replay.push_pty(&chunk);
+        }
+        let broadcasting = std::time::Instant::now();
+        self.timing.add(4, broadcasting - replaying);
+        let chunk_len = chunk.bytes.len();
+        let now = tokio::time::Instant::now();
+        self.idle_compression.output_at(now);
+        send_broadcast_batch_output(
+            tx,
+            self.broadcast_batch
+                .submit_at(chunk, now, surface.has_recent_interactive_input()),
+        );
+        let sent = std::time::Instant::now();
+        self.timing.add(5, sent - broadcasting);
+        self.timing.event(chunk_len, reading, sent);
+    }
+
+    /// Nothing to read: do the idle work that is due, then wait for input,
+    /// a wake or the next timer.
+    fn wait(&mut self, surface: &PtySurface, pty: &PtyIo, src_fd: RawFd) {
+        let now = tokio::time::Instant::now();
+        if let Some(line) = self.timing.take_ended(std::time::Instant::now()) {
+            tracing::debug!(
+                "pty reader burst on surface {}: {line}",
+                hex_short(&surface.surface_id)
+            );
+        }
+        if self.idle_compression.due().is_some_and(|due| due <= now) {
+            let outcome = pty
+                .screen
+                .lock()
+                .ok()
+                .and_then(|mut screen| self.idle_compression.step(&mut screen, now));
+            if outcome == Some(ghostty_vt::CompressStep::Unsupported) {
+                tracing::warn!(
+                    "scrollback compression is not supported here; surface {:?} keeps its scrollback uncompressed",
+                    hex_short(&surface.surface_id)
+                );
+            }
+        }
+        let due = [
+            self.broadcast_batch.deadline(),
+            self.idle_compression.due(),
+            self.timing.ends_at().map(tokio::time::Instant::from_std),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let timeout_ms: libc::c_int = match due {
+            None => -1,
+            // Rounded up, so a timer is due when poll returns.
+            Some(due) => due
+                .saturating_duration_since(now)
+                .as_micros()
+                .div_ceil(1000)
+                .min(libc::c_int::MAX as u128) as libc::c_int,
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: src_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: pty.wake.read_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let waiting = std::time::Instant::now();
+        // Safety: two valid pollfds on the stack.
+        unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+        self.timing.add_wait(0, waiting.elapsed());
+        if fds[1].revents != 0 {
+            pty.wake.drain();
+        }
+    }
+}
+
+/// A thread that reads a PTY into a pipe for the surface's reader thread. It
+/// holds what it reads until it has [`PTY_PUMP_FLUSH_BYTES`], or until the
+/// PTY stays empty for [`PTY_PUMP_LINGER`], so the reader wakes once per
+/// batch and not once per PTY read. The pipe bounds how far it reads ahead:
+/// when the reader falls behind, the pump blocks and the child does too.
+struct ReadPump {
+    /// The nonblocking read end, for the reader thread.
+    read_fd: RawFd,
+    stop: Arc<AtomicBool>,
+    stop_w: RawFd,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl ReadPump {
+    fn start(master_fd: RawFd, surface: &Arc<PtySurface>) -> std::io::Result<Self> {
+        let label = hex_short(&surface.surface_id);
+        let surface = Arc::downgrade(surface);
+        Self::start_on(master_fd, &label, move || {
+            surface.upgrade().is_none_or(|s| s.child_has_exited())
+        })
+    }
+
+    /// `child_exited` tells an EIO at the end of the PTY from the one macOS
+    /// gives between fork and exec.
+    fn start_on(
+        src_fd: RawFd,
+        label: &str,
+        child_exited: impl Fn() -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let close = |fds: &[RawFd]| {
+            for fd in fds {
+                // Safety: closing fds this function created.
+                unsafe { libc::close(*fd) };
+            }
+        };
+        let (read_fd, write_fd) = pty::cloexec_pipe()?;
+        let (stop_r, stop_w) = match pty::cloexec_pipe() {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                close(&[read_fd, write_fd]);
+                return Err(e);
+            }
+        };
+        let all = [read_fd, write_fd, stop_r, stop_w];
+        if let Err(e) = pty::set_nonblocking(read_fd).and(pty::set_nonblocking(stop_r)) {
+            close(&all);
+            return Err(e);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let pump_stop = stop.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("pty-pump-{label}"))
+            .stack_size(PTY_PUMP_STACK_BYTES)
+            .spawn(move || {
+                pump_pty(src_fd, write_fd, stop_r, &pump_stop, child_exited);
+                // Safety: closing the ends this pump owns. The reader sees
+                // the end of the pipe after the last byte the pump read.
+                unsafe {
+                    libc::close(write_fd);
+                    libc::close(stop_r);
+                }
+                let _ = done_tx.send(());
+            });
+        if let Err(e) = spawned {
+            close(&all);
+            return Err(e);
+        }
+        Ok(Self {
+            read_fd,
+            stop,
+            stop_w,
+            done,
+        })
+    }
+
+    /// Stop the pump and return every byte it read from the PTY that the
+    /// reader has not read from the pipe yet.
+    fn stop_and_drain(self) -> Vec<Vec<u8>> {
+        self.stop.store(true, Ordering::Release);
+        // Safety: one byte into the stop pipe wakes the pump's poll.
+        unsafe { libc::write(self.stop_w, [1u8].as_ptr() as *const _, 1) };
+        let mut chunks = Vec::new();
+        let mut buf = vec![0u8; READ_BUF_SIZE];
+        let mut pump_done = false;
+        loop {
+            // Safety: reading the nonblocking pipe end this struct owns.
+            let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n > 0 {
+                chunks.push(buf[..n as usize].to_vec());
+                continue;
+            }
+            // The pump closes its end after its last write.
+            if n == 0 || pump_done {
+                break;
+            }
+            // Empty for now: the pump may still be writing what it holds,
+            // or blocked on a full pipe this loop is draining.
+            pump_done = self.done.recv_timeout(PTY_PUMP_STOP_POLL).is_ok();
+        }
+        // Safety: closing the ends this struct owns.
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.stop_w);
+        }
+        chunks
+    }
+}
+
+/// The pump thread's loop: PTY to pipe until the PTY ends, the pipe breaks
+/// or `stop` is set. What it holds when it stops goes into the pipe first.
+fn pump_pty(
+    src_fd: RawFd,
+    write_fd: RawFd,
+    stop_r: RawFd,
+    stop: &AtomicBool,
+    child_exited: impl Fn() -> bool,
+) {
+    let mut buf = vec![0u8; READ_BUF_SIZE];
+    let mut pend: Vec<u8> = Vec::with_capacity(PTY_PUMP_FLUSH_BYTES + READ_BUF_SIZE);
+    let flush = |pend: &mut Vec<u8>| -> bool {
+        let mut rest = &pend[..];
+        while !rest.is_empty() {
+            // Safety: blocking write to the pipe this pump owns.
+            let w = unsafe { libc::write(write_fd, rest.as_ptr() as *const _, rest.len()) };
+            if w < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return false;
+            }
+            rest = &rest[w as usize..];
+        }
+        pend.clear();
+        true
+    };
+    while !stop.load(Ordering::Acquire) {
+        // Safety: read on the nonblocking PTY master into `buf`.
+        let n = unsafe { libc::read(src_fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+        if n > 0 {
+            pend.extend_from_slice(&buf[..n as usize]);
+            if pend.len() >= PTY_PUMP_FLUSH_BYTES && !flush(&mut pend) {
+                return;
+            }
+            continue;
+        }
+        if n == 0 {
+            break;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EAGAIN) | Some(libc::EINTR) => {}
+            // macOS: EIO between fork and exec too, and poll reports such an
+            // fd readable at once.
+            Some(libc::EIO) if !child_exited() => {
+                std::thread::sleep(PTY_EIO_RETRY);
+                continue;
+            }
+            _ => break,
+        }
+        if !pend.is_empty() {
+            // A child that is still writing refills the PTY within
+            // microseconds: wait that long before handing over a part batch.
+            if wait_readable(src_fd, PTY_PUMP_LINGER) {
+                continue;
+            }
+            if !flush(&mut pend) {
+                return;
+            }
+            continue;
+        }
+        let mut fds = [
+            libc::pollfd {
+                fd: src_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop_r,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // Safety: two valid pollfds on the stack.
+        unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+    }
+    flush(&mut pend);
+}
+
+/// Wait up to `timeout` for `fd` to be readable. `select` takes
+/// microseconds where `poll` takes milliseconds, so it is used for an fd
+/// that fits an `fd_set`.
+fn wait_readable(fd: RawFd, timeout: Duration) -> bool {
+    let us = timeout.as_micros().min(i64::MAX as u128) as i64;
+    if (0..libc::FD_SETSIZE as RawFd).contains(&fd) {
+        // Safety: an fd_set on the stack for one fd below FD_SETSIZE.
+        unsafe {
+            let mut set: libc::fd_set = std::mem::zeroed();
+            libc::FD_ZERO(&mut set);
+            libc::FD_SET(fd, &mut set);
+            let mut tv = libc::timeval {
+                tv_sec: (us / 1_000_000) as _,
+                tv_usec: (us % 1_000_000) as _,
+            };
+            libc::select(
+                fd + 1,
+                &mut set,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut tv,
+            ) > 0
+        }
+    } else {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = (us as u64).div_ceil(1000).min(libc::c_int::MAX as u64) as libc::c_int;
+        // Safety: one valid pollfd on the stack.
+        unsafe { libc::poll(&mut pfd, 1, ms) > 0 }
+    }
 }
 
 /// Agent-specific state: the child's stdin write end plus the CLI label
@@ -1957,8 +2446,7 @@ impl PtySurface {
                 modes: Mutex::new(BTreeSet::new()),
                 size_requests: Mutex::new(SizeArbiter::default()),
                 screen: Mutex::new(ScreenModel::new(cols, rows)?),
-                compress_kick: Notify::new(),
-                park_request: Notify::new(),
+                wake: ReaderWake::new()?,
                 park: Mutex::new(ReaderPark::default()),
                 parked: Notify::new(),
             }),
@@ -1978,303 +2466,197 @@ impl PtySurface {
         Ok(surface)
     }
 
-    /// Start the task that reads this surface's PTY. `filter` is where the
+    /// Start the thread that reads this surface's PTY. `filter` is where the
     /// previous reader of the same PTY stopped, or a fresh filter for a new
     /// one.
     ///
-    /// tokio::spawn (not spawn_blocking) with AsyncFd so the reactor can
-    /// cancel it on runtime shutdown. The blocking variant used in 2.3B-a
-    /// hung runtime drop whenever the child was long-lived, because an
-    /// in-flight `read(2)` can't be interrupted from outside.
+    /// A [`ReadPump`] thread drains the PTY into a pipe, and this thread
+    /// reads the pipe. The filter, the screen feed and the broadcast then do
+    /// not stand between two reads of the PTY, so the child can write on
+    /// while the output before it is processed. Neither thread is a runtime
+    /// task, so a runtime shutdown does not wait on a blocked `read(2)`.
     fn start_pty_reader(
         reader_surface: Arc<PtySurface>,
         tx: broadcast::Sender<PtyChunk>,
-        mut filter: QueryFilter,
+        filter: QueryFilter,
     ) {
-        tokio::spawn(async move {
-            let mut output_finished = OutputFinishedGuard(Some(reader_surface.clone()));
-            let Some(pty) = reader_surface.pty_io() else {
-                // Structurally impossible: this task is spawned only by the
-                // PTY constructor above. Guarded rather than unwrapped so a
-                // future refactor cannot turn it into a reader-task panic.
-                tracing::error!("PTY reader spawned on a non-PTY surface");
-                return;
+        let failed_surface = reader_surface.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (reader_done, reader_ended) = tokio::sync::oneshot::channel::<()>();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let cancel = ReaderCancel {
+                cancelled: cancelled.clone(),
+                surface: Arc::downgrade(&reader_surface),
             };
-            let master_fd = pty.master_fd;
-            let async_fd =
-                match AsyncFd::with_interest(BorrowedMasterFd(master_fd), Interest::READABLE) {
-                    Ok(fd) => fd,
-                    Err(e) => {
-                        tracing::error!("AsyncFd registration failed: {e}");
-                        reader_surface.hangup();
-                        reader_surface.mark_dead("pty_async_fd_registration_failed");
-                        return;
-                    }
-                };
+            runtime.spawn(async move {
+                let _cancel = cancel;
+                let _ = reader_ended.await;
+            });
+        }
+        let spawned = std::thread::Builder::new()
+            .name(format!(
+                "pty-reader-{}",
+                hex_short(&reader_surface.surface_id)
+            ))
+            .stack_size(PTY_READER_STACK_BYTES)
+            .spawn(move || {
+                let _reader_done = reader_done;
+                reader_surface.read_pty(tx, filter, &cancelled);
+            });
+        if let Err(e) = spawned {
+            tracing::error!("PTY reader thread spawn failed: {e}");
+            failed_surface.hangup();
+            failed_surface.mark_dead("pty_reader_thread_spawn_failed");
+        }
+    }
 
-            let mut buf = vec![0u8; READ_BUF_SIZE];
-            let mut reads_since_yield: u32 = 0;
-            let mut broadcast_batch = PtyBroadcastBatch::default();
-            // One debug line per burst of output: where the reader's time
-            // went between the PTY and the broadcast.
-            let mut timing = super::burst_timing::BurstTiming::new([
-                "wait",
-                "read",
-                "filter",
-                "feed",
-                "replay",
-                "broadcast",
-            ]);
-            let (mut idle_compression, answer_live_queries) = pty
-                .screen
-                .lock()
-                .map(|screen| {
-                    (
-                        IdleCompression::for_screen(&screen),
-                        screen.engine() == ScreenEngine::Ghostty,
-                    )
-                })
-                .unwrap_or_default();
-            // A surface taken over from the previous image starts with its
-            // scrollback restored uncompressed, and a quiet one has no output
-            // to schedule a pass with.
-            idle_compression.disturbed_at(tokio::time::Instant::now());
-            let mut live_queries = Vec::new();
-            loop {
-                let batch_due = broadcast_batch.deadline();
-                let compress_due = idle_compression.due();
-                let burst_end = timing.ends_at().map(tokio::time::Instant::from_std);
-                let waiting_since = std::time::Instant::now();
-                // In order: a batch that is due goes out, then output is
-                // read, and only a surface with neither does idle work.
-                let ready = tokio::select! {
-                    biased;
-                    _ = pty.park_request.notified() => {
+    /// The body of the reader thread. Ends at the PTY's end of file, when
+    /// [`PtySurface::park_reader`] stops it between two reads, or when the
+    /// runtime that started it shuts down (`cancelled`).
+    fn read_pty(
+        self: Arc<Self>,
+        tx: broadcast::Sender<PtyChunk>,
+        filter: QueryFilter,
+        cancelled: &AtomicBool,
+    ) {
+        let mut output_finished = OutputFinishedGuard(Some(self.clone()));
+        let Some(pty) = self.pty_io() else {
+            // Structurally impossible: this thread is started only for a
+            // PTY surface. Guarded rather than unwrapped so a future refactor
+            // cannot turn it into a reader panic.
+            tracing::error!("PTY reader spawned on a non-PTY surface");
+            return;
+        };
+        let master_fd = pty.master_fd;
+        pty.wake.drain();
+        let start_pump = || match ReadPump::start(master_fd, &self) {
+            Ok(pump) => Some(pump),
+            Err(e) => {
+                // Without the pump this thread reads the PTY itself: slower
+                // under a flood, the same bytes in the same order.
+                tracing::warn!(
+                    "PTY pump did not start on surface {}, reading the PTY directly: {e}",
+                    hex_short(&self.surface_id)
+                );
+                None
+            }
+        };
+        let mut pump = start_pump();
+        let mut output = PtyOutput::new(pty, filter);
+        let mut buf = vec![0u8; READ_BUF_SIZE];
+        loop {
+            let flags = pty.wake.take();
+            if cancelled.load(Ordering::Acquire) {
+                // As a cancelled reader task did: stop and let go of the
+                // surface, whose Drop then hangs up the child.
+                if let Some(pump) = pump.take() {
+                    drop(pump.stop_and_drain());
+                }
+                return;
+            }
+            if flags & WAKE_PARK != 0 && pty.park.lock().is_ok_and(|park| park.wanted) {
+                // Every byte the pump took from the PTY is processed before
+                // the park, so what the child writes from here on waits in
+                // the PTY and nowhere else.
+                if let Some(pump) = pump.take() {
+                    for chunk in pump.stop_and_drain() {
+                        output.process(&self, pty, &tx, &chunk, std::time::Instant::now());
+                    }
+                }
+                match pty.park.lock() {
+                    Ok(mut park) if park.wanted => {
                         // Between two reads: the screen, the ring and the
-                        // filter all describe the same byte position. What
-                        // the child writes from here on waits in the PTY.
-                        let Ok(mut park) = pty.park.lock() else { continue };
-                        if !park.wanted {
-                            continue;
-                        }
-                        send_broadcast_batch_output(&tx, broadcast_batch.flush_remaining());
+                        // filter all describe the same byte position.
+                        send_broadcast_batch_output(&tx, output.broadcast_batch.flush_remaining());
                         output_finished.0.take();
-                        park.filter = Some(filter.into_parts());
+                        park.filter = Some(output.filter.into_parts());
                         drop(park);
                         pty.parked.notify_one();
                         return;
                     }
-                    _ = sleep_until_due(batch_due), if batch_due.is_some() => {
-                        let flushing = std::time::Instant::now();
-                        // Woken by the batch timer, not by output: the
-                        // PTY stayed empty, so this is still waiting.
-                        timing.add_wait(0, flushing - waiting_since);
-                        send_broadcast_batch_output(
-                            &tx,
-                            broadcast_batch.flush_due_at(tokio::time::Instant::now()),
-                        );
-                        timing.add_between(5, flushing, std::time::Instant::now());
-                        continue;
-                    }
-                    ready = async_fd.readable() => ready,
-                    _ = sleep_until_due(burst_end), if burst_end.is_some() => {
-                        if let Some(line) = timing.take_ended(std::time::Instant::now()) {
-                            tracing::debug!(
-                                "pty reader burst on surface {}: {line}",
-                                hex_short(&reader_surface.surface_id)
-                            );
-                        }
-                        continue;
-                    }
-                    _ = pty.compress_kick.notified(), if idle_compression.is_on() => {
-                        idle_compression.disturbed_at(tokio::time::Instant::now());
-                        continue;
-                    }
-                    _ = sleep_until_due(compress_due), if compress_due.is_some() => {
-                        let outcome = pty.screen.lock().ok().and_then(|mut screen| {
-                            idle_compression.step(&mut screen, tokio::time::Instant::now())
-                        });
-                        if outcome == Some(ghostty_vt::CompressStep::Unsupported) {
-                            tracing::warn!(
-                                "scrollback compression is not supported here; surface {:?} keeps its scrollback uncompressed",
-                                hex_short(&reader_surface.surface_id)
-                            );
-                        }
-                        continue;
-                    }
-                };
-                timing.add_wait(0, waiting_since.elapsed());
-                let mut guard = match ready {
-                    Ok(g) => g,
-                    Err(e) => {
-                        tracing::warn!(
-                            "AsyncFd readable error on surface {:?}: {e}",
-                            hex_short(&reader_surface.surface_id)
-                        );
-                        break;
-                    }
-                };
-
-                let reading = std::time::Instant::now();
-                let result = guard.try_io(|inner| {
-                    // Safety: libc::read on a registered, nonblocking fd.
-                    let n = unsafe {
-                        libc::read(inner.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len())
-                    };
-                    if n < 0 {
-                        let err = std::io::Error::last_os_error();
-                        match err.raw_os_error() {
-                            // AsyncFd will re-register and wait for readability.
-                            Some(libc::EAGAIN) => Err(err),
-                            Some(libc::EIO) => {
-                                // macOS reports EIO both for "child has
-                                // exited" AND transiently during the brief
-                                // gap between fork and exec. Distinguish
-                                // via WNOHANG waitpid: if the child is still
-                                // running, treat EIO as EAGAIN (ask AsyncFd
-                                // to re-register). If it has exited, real EOF.
-                                if reader_surface.child_has_exited() {
-                                    Ok(0)
-                                } else {
-                                    Err(std::io::Error::from_raw_os_error(libc::EAGAIN))
-                                }
-                            }
-                            _ => Err(err),
-                        }
-                    } else {
-                        Ok(n as usize)
-                    }
-                });
-
-                timing.add(1, reading.elapsed());
-                match result {
-                    Ok(Ok(0)) => {
-                        tracing::info!(
-                            "PTY reader EOF on surface {:?}",
-                            hex_short(&reader_surface.surface_id)
-                        );
-                        break;
-                    }
-                    Ok(Ok(n)) => {
-                        let filtering = std::time::Instant::now();
-                        live_queries.clear();
-                        let (bytes, responses, mode_events) = filter.process_live(
-                            &buf[..n],
-                            answer_live_queries.then_some(&mut live_queries),
-                        );
-                        if !mode_events.is_empty() {
-                            // Only take the lock when a mode actually
-                            // transitioned — most PTY output carries no
-                            // DECSET/DECRST, so the hot path stays lock-free.
-                            if let Ok(mut modes) = pty.modes.lock() {
-                                for event in mode_events {
-                                    match event {
-                                        ModeEvent::Set(mode) => {
-                                            modes.insert(mode);
-                                        }
-                                        ModeEvent::Reset(mode) => {
-                                            modes.remove(&mode);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        timing.add(2, filtering.elapsed());
-                        let feeding = std::time::Instant::now();
-                        let seq = reader_surface
-                            .byte_seq
-                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                        if !bytes.is_empty() {
-                            reader_surface
-                                .last_output_unix_ms
-                                .store(unix_now_ms(), Ordering::Relaxed);
-                        }
-                        // Feed the screen model BEFORE the broadcast: the
-                        // attach handler captures its subscriber and then
-                        // reads the snapshot, so any chunk a subscriber can
-                        // observe must already be in the screen — otherwise
-                        // a snapshot could lag `live_min_seq` and the viewer
-                        // would apply a stale screen over newer live bytes.
-                        // Only the FILTERED bytes are fed: `byte_seq`
-                        // advances by `bytes.len()`, not the raw read size,
-                        // so feeding raw would desync `fed_through` from the
-                        // seq space every other consumer lives in.
-                        let responses = if bytes.is_empty() && live_queries.is_empty() {
-                            responses
-                        } else {
-                            match pty.screen.lock() {
-                                Ok(mut screen) => screen.feed_and_answer_live_queries(
-                                    &bytes,
-                                    seq,
-                                    responses,
-                                    &live_queries,
-                                ),
-                                Err(_) => responses,
-                            }
-                        };
-                        if !responses.is_empty() {
-                            if let Err(e) = pty::write_all(master_fd, &responses) {
-                                tracing::warn!(
-                                    "query reply write failed on surface {:?}: {e}",
-                                    hex_short(&reader_surface.surface_id),
-                                );
-                            }
-                        }
-                        if bytes.is_empty() {
-                            continue;
-                        }
-                        let chunk = PtyChunk { seq, bytes };
-                        let replaying = std::time::Instant::now();
-                        timing.add(3, replaying - feeding);
-                        if let Ok(mut replay) = reader_surface.replay.lock() {
-                            replay.push_pty(&chunk);
-                        }
-                        let broadcasting = std::time::Instant::now();
-                        timing.add(4, broadcasting - replaying);
-                        let chunk_len = chunk.bytes.len();
-                        let now = tokio::time::Instant::now();
-                        idle_compression.output_at(now);
-                        send_broadcast_batch_output(
-                            &tx,
-                            broadcast_batch.submit_at(
-                                chunk,
-                                now,
-                                reader_surface.has_recent_interactive_input(),
-                            ),
-                        );
-                        let sent = std::time::Instant::now();
-                        timing.add(5, sent - broadcasting);
-                        timing.event(chunk_len, reading, sent);
-                        reads_since_yield += 1;
-                        if reads_since_yield >= PTY_READS_PER_YIELD {
-                            reads_since_yield = 0;
-                            tokio::task::yield_now().await;
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(
-                            "PTY read error on surface {:?}: {e}",
-                            hex_short(&reader_surface.surface_id)
-                        );
-                        break;
-                    }
-                    Err(_would_block) => continue,
+                    // Called off while the pump stopped: read on.
+                    _ => pump = start_pump(),
                 }
             }
-            send_broadcast_batch_output(&tx, broadcast_batch.flush_remaining());
-            // The final bytes are in replay+broadcast. Say so before reaping:
-            // a relay may already have seen the surface die through
-            // `child_has_exited()` and be waiting for them. Reap off the async
-            // worker so EOF cannot leave a zombie when waitpid(WNOHANG) loses
-            // the process-exit race.
-            reader_surface.finish_output();
-            let reap_surface = reader_surface.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                reap_surface.finish_after_eof("pty_eof");
-                reap_surface.mark_dead("pty_eof");
-            })
-            .await;
-        });
+            if flags & WAKE_COMPRESS != 0 && output.idle_compression.is_on() {
+                output
+                    .idle_compression
+                    .disturbed_at(tokio::time::Instant::now());
+            }
+            // In order: a batch that is due goes out, then output is read,
+            // and only a surface with neither does idle work.
+            let now = tokio::time::Instant::now();
+            if output
+                .broadcast_batch
+                .deadline()
+                .is_some_and(|due| due <= now)
+            {
+                let flushing = std::time::Instant::now();
+                send_broadcast_batch_output(&tx, output.broadcast_batch.flush_due_at(now));
+                output
+                    .timing
+                    .add_between(5, flushing, std::time::Instant::now());
+            }
+
+            let src_fd = pump.as_ref().map_or(master_fd, |pump| pump.read_fd);
+            let reading = std::time::Instant::now();
+            // Safety: libc::read on a nonblocking fd this surface owns, into
+            // a buffer of `buf.len()` bytes.
+            let n = unsafe { libc::read(src_fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+            output.timing.add(1, reading.elapsed());
+            if n > 0 {
+                output.process(&self, pty, &tx, &buf[..n as usize], reading);
+                continue;
+            }
+            if n == 0 {
+                tracing::info!(
+                    "PTY reader EOF on surface {:?}",
+                    hex_short(&self.surface_id)
+                );
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EAGAIN) | Some(libc::EINTR) => {}
+                // macOS reports EIO both for "child has exited" AND
+                // transiently between fork and exec. Only the PTY itself
+                // gives EIO; the pump handles it the same way.
+                Some(libc::EIO) if pump.is_none() => {
+                    if self.child_has_exited() {
+                        tracing::info!(
+                            "PTY reader EOF on surface {:?}",
+                            hex_short(&self.surface_id)
+                        );
+                        break;
+                    }
+                    // poll reports such an fd readable at once.
+                    std::thread::sleep(PTY_EIO_RETRY);
+                    continue;
+                }
+                _ => {
+                    tracing::warn!(
+                        "PTY read error on surface {:?}: {err}",
+                        hex_short(&self.surface_id)
+                    );
+                    break;
+                }
+            }
+            output.wait(&self, pty, src_fd);
+        }
+        if let Some(pump) = pump.take() {
+            // After an end of file the pump has stopped and this is empty;
+            // after a read error it is what the pump still held.
+            for chunk in pump.stop_and_drain() {
+                output.process(&self, pty, &tx, &chunk, std::time::Instant::now());
+            }
+        }
+        send_broadcast_batch_output(&tx, output.broadcast_batch.flush_remaining());
+        // The final bytes are in replay+broadcast. Say so before reaping: a
+        // relay may already have seen the surface die through
+        // `child_has_exited()` and be waiting for them.
+        self.finish_output();
+        self.finish_after_eof("pty_eof");
+        self.mark_dead("pty_eof");
     }
 
     /// Spawn a non-PTY agent child owned through three anonymous pipes.
@@ -3106,7 +3488,7 @@ impl PtySurface {
         }
         let (ansi, effective, total) = screen.scrollback_window(offset_rows)?;
         // Rendering history decompressed the pages it read.
-        pty.compress_kick.notify_one();
+        pty.wake.signal(WAKE_COMPRESS);
         let at_top = effective >= total || effective < offset_rows;
         Some((ansi, effective, at_top, total))
     }
@@ -3214,7 +3596,7 @@ impl PtySurface {
             })
         })?;
         // A resize reflows the scrollback, which leaves it uncompressed.
-        pty.compress_kick.notify_one();
+        pty.wake.signal(WAKE_COMPRESS);
         Ok(())
     }
 
@@ -3842,7 +4224,7 @@ impl PtySurface {
             Ok(mut park) => park.wanted = true,
             Err(_) => return false,
         }
-        pty.park_request.notify_one();
+        pty.wake.signal(WAKE_PARK);
         let _ = tokio::time::timeout(READER_PARK_TIMEOUT, pty.parked.notified()).await;
         is_parked()
     }
@@ -4198,8 +4580,7 @@ impl PtySurface {
                 modes: Mutex::new(handoff.modes.into_iter().collect()),
                 size_requests: Mutex::new(SizeArbiter::default()),
                 screen: Mutex::new(screen),
-                compress_kick: Notify::new(),
-                park_request: Notify::new(),
+                wake: ReaderWake::new()?,
                 park: Mutex::new(ReaderPark::default()),
                 parked: Notify::new(),
             }),
@@ -6382,12 +6763,12 @@ mod tests {
     }
 
     // Linux hands a 4 MB flood to the reader in a few milliseconds, and the
-    // reader sends 65+ chunks without waiting. With the reader yielding every
-    // PTY_READS_PER_YIELD reads, a spawned subscriber (as a relay is) did not
-    // lag on this schedule. Yielding does not guarantee that it runs, so this
-    // checks the observed schedule, not a bound.
+    // reader sends 65+ chunks without waiting. A spawned subscriber (as a
+    // relay is) must still drain them before BROADCAST_CAPACITY queue up. The
+    // reader runs on its own thread, so it no longer holds a runtime worker
+    // the subscriber needs; this checks the observed schedule, not a bound.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_spawned_subscriber_does_not_lag_behind_a_flood_with_reader_yields() {
+    async fn a_spawned_subscriber_does_not_lag_behind_a_flood() {
         const TOTAL_BYTES: usize = 4 * 1024 * 1024;
         let surface = PtySurface::spawn(
             surface_id_from_name("broadcast-flood-spawned"),
@@ -6425,6 +6806,391 @@ mod tests {
             "a spawned subscriber lagged by {lagged} chunks after {total} bytes"
         );
         assert_eq!(total, TOTAL_BYTES);
+    }
+
+    /// Kills the child when a test returns or panics, so that a writer that
+    /// a parked reader left blocked on a full PTY returns too. A child
+    /// blocked on that full PTY can outlive SIGHUP, so this ends it with
+    /// `shutdown_forcibly`, which escalates to SIGKILL.
+    struct HangUpOnDrop(Arc<PtySurface>);
+
+    impl Drop for HangUpOnDrop {
+        fn drop(&mut self) {
+            self.0.shutdown_forcibly();
+        }
+    }
+
+    /// `write_all` for a test flood: it gives up once the child is gone, so
+    /// a test that fails while the reader is parked still ends.
+    fn flood(surface: &PtySurface, bytes: &[u8]) -> std::io::Result<()> {
+        let fd = surface.pty_io().expect("a PTY surface").master_fd;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            // Safety: a write from a live slice to the surface's master fd.
+            let n = unsafe { libc::write(fd, rest.as_ptr() as *const _, rest.len()) };
+            if n > 0 {
+                rest = &rest[n as usize..];
+                continue;
+            }
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EAGAIN) | Some(libc::EINTR) if surface.is_live() => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                _ => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
+    fn raw_cat(name: &str) -> Arc<PtySurface> {
+        PtySurface::spawn(
+            surface_id_from_name(name),
+            name.into(),
+            "/bin/sh",
+            &["-c", "stty raw -echo; exec cat"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn cat")
+    }
+
+    fn is_close_on_exec(fd: RawFd) -> bool {
+        // Safety: F_GETFD on an fd the caller holds open.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        flags >= 0 && flags & libc::FD_CLOEXEC != 0
+    }
+
+    /// A source pipe whose read end is nonblocking, as a PTY master is.
+    fn pump_source() -> (RawFd, RawFd) {
+        let (read_fd, write_fd) = pty::cloexec_pipe().expect("source pipe");
+        pty::set_nonblocking(read_fd).expect("nonblocking source");
+        (read_fd, write_fd)
+    }
+
+    fn close_fds(fds: &[RawFd]) {
+        for fd in fds {
+            // Safety: closing fds the test created.
+            unsafe { libc::close(*fd) };
+        }
+    }
+
+    /// Read `want` bytes from a nonblocking fd, waiting while it is empty.
+    fn read_exactly(fd: RawFd, want: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(want);
+        let mut buf = vec![0u8; READ_BUF_SIZE];
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while out.len() < want {
+            let room = buf.len().min(want - out.len());
+            // Safety: read into a buffer of at least `room` bytes.
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut _, room) };
+            if n > 0 {
+                out.extend_from_slice(&buf[..n as usize]);
+                continue;
+            }
+            assert!(n != 0, "source ended after {} of {want} bytes", out.len());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out after {} of {want} bytes",
+                out.len()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        out
+    }
+
+    /// I4 at the pump: what the pump took from its source is either in what
+    /// `stop_and_drain` returns or still in the source, in order, wherever
+    /// the pump was when it was stopped (reading, lingering, or blocked on a
+    /// full pipe while it held a batch).
+    #[test]
+    fn a_stopped_pump_hands_back_every_byte_it_read() {
+        const TOTAL: usize = 512 * 1024;
+        let data: Vec<u8> = (0..TOTAL).map(|i| (i % 251) as u8).collect();
+        let mut held_some = false;
+        for round in 0..12u64 {
+            let (src_r, src_w) = pump_source();
+            let input = data.clone();
+            let writer = std::thread::spawn(move || pty::write_all(src_w, &input));
+            let pump = ReadPump::start_on(src_r, "stop-test", || false).expect("pump");
+            std::thread::sleep(Duration::from_millis(round * round));
+            let drained = pump.stop_and_drain().concat();
+            held_some |= !drained.is_empty() && drained.len() < TOTAL;
+            let rest = read_exactly(src_r, TOTAL - drained.len());
+            writer.join().expect("writer").expect("write source");
+            close_fds(&[src_r, src_w]);
+            assert_eq!([drained, rest].concat(), data, "round {round}");
+        }
+        assert!(held_some, "no round stopped the pump while it held bytes");
+    }
+
+    /// I6 at the pump: at the end of its source the pump writes what it holds
+    /// and closes the pipe, so the reader reads every byte, then the end.
+    #[test]
+    fn a_pump_passes_on_the_end_of_its_source_after_the_last_byte() {
+        // A source that has ended before the pump starts, smaller than one
+        // batch, so the pump meets the end while it holds every byte; and a
+        // source that is still written while the pump reads it.
+        for (total, ended_first) in [(20_000, true), (300 * 1024 + 7, false)] {
+            pump_to_the_end(total, ended_first);
+        }
+    }
+
+    fn pump_to_the_end(total: usize, ended_first: bool) {
+        let data: Vec<u8> = (0..total).map(|i| (i % 253) as u8).collect();
+        let (src_r, src_w) = pump_source();
+        let input = data.clone();
+        let write = move || {
+            let written = pty::write_all(src_w, &input);
+            close_fds(&[src_w]);
+            written
+        };
+        let writer = if ended_first {
+            write().expect("write source");
+            None
+        } else {
+            Some(std::thread::spawn(write))
+        };
+        let pump = ReadPump::start_on(src_r, "eof-test", || true).expect("pump");
+        let got = read_exactly(pump.read_fd, total);
+        if let Some(writer) = writer {
+            writer.join().expect("writer").expect("write source");
+        }
+        let mut probe = [0u8; 1];
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            // Safety: one-byte read from the pump's nonblocking read end.
+            let n = unsafe { libc::read(pump.read_fd, probe.as_mut_ptr() as *mut _, 1) };
+            assert!(n <= 0, "the pump wrote past the end of its source");
+            if n == 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "pump never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(pump.stop_and_drain().is_empty());
+        close_fds(&[src_r]);
+        assert_eq!(got, data);
+    }
+
+    /// A handoff `exec` must not pass the reader's pipes to the new image,
+    /// and no child may inherit them.
+    #[test]
+    fn the_reader_pipes_are_close_on_exec() {
+        let wake = ReaderWake::new().expect("wake pipe");
+        assert!(is_close_on_exec(wake.read_fd));
+        assert!(is_close_on_exec(wake.write_fd));
+        let (src_r, src_w) = pump_source();
+        let pump = ReadPump::start_on(src_r, "cloexec-test", || false).expect("pump");
+        assert!(is_close_on_exec(pump.read_fd));
+        assert!(is_close_on_exec(pump.stop_w));
+        assert!(pump.stop_and_drain().is_empty());
+        close_fds(&[src_r, src_w]);
+    }
+
+    /// I1: a chunk reaches subscribers only after the screen holds it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscriber_never_sees_a_chunk_the_screen_lacks() {
+        const TOTAL: u64 = 1024 * 1024;
+        let surface = raw_cat("feed-before-broadcast");
+        let _hang_up = HangUpOnDrop(surface.clone());
+        let mut receiver = surface.subscribe();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let writer = surface.clone();
+        let input: Vec<u8> = (0..TOTAL).map(|i| b'a' + (i % 26) as u8).collect();
+        tokio::task::spawn_blocking(move || flood(&writer, &input))
+            .await
+            .expect("writer task")
+            .expect("write");
+        let (mut checked, mut end) = (0, 0);
+        while end < TOTAL {
+            match tokio::time::timeout(Duration::from_secs(10), receiver.recv()).await {
+                Ok(Ok(chunk)) => {
+                    end = chunk.seq + chunk.bytes.len() as u64;
+                    let (_, fed_through) = surface.screen_snapshot().expect("snapshot");
+                    assert!(
+                        fed_through >= end,
+                        "chunk ending at {end} broadcast before the screen held it ({fed_through})"
+                    );
+                    checked += 1;
+                }
+                // Missing chunks do not matter here; the order of the rest does.
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+                other => panic!("after byte {end}: {other:?}"),
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    /// I3: the answers to queries go to the child in the order of the
+    /// queries, also when output the pump hands over in several pieces lies
+    /// between them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn query_answers_follow_the_order_of_the_queries() {
+        let out = std::env::temp_dir().join(format!(
+            "tm-query-order-{}-{}",
+            std::process::id(),
+            unix_now_ms()
+        ));
+        let script = format!(
+            "stty raw -echo; \
+             head -c 40000 /dev/zero | tr '\\0' x; printf '\\033[c'; \
+             head -c 40000 /dev/zero | tr '\\0' y; printf '\\033[5n'; \
+             head -c 40000 /dev/zero | tr '\\0' z; printf '\\033[>c'; \
+             head -c 21 > '{}'; sleep 5",
+            out.display()
+        );
+        let surface = PtySurface::spawn(
+            surface_id_from_name("query-order"),
+            "query-order".into(),
+            "/bin/sh",
+            &["-c", &script],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn");
+        handoff_wait("the child's copy of the answers", || {
+            std::fs::metadata(&out).is_ok_and(|meta| meta.len() == 21)
+        })
+        .await;
+        let answers = std::fs::read(&out).expect("answers");
+        let _ = std::fs::remove_file(&out);
+        surface.hangup();
+        assert_eq!(answers, b"\x1b[?1;2c\x1b[0n\x1b[>1;95;0c");
+    }
+
+    /// I4 and I5 on a live surface: a park mid-flood stops the reader only
+    /// after it has broadcast every byte it counted, and across parks no
+    /// byte is lost, doubled or reordered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn parks_in_a_flood_keep_every_byte_and_broadcast_it_first() {
+        const TOTAL: usize = 4 * 1024 * 1024;
+        const PARKS: usize = 8;
+        let surface = raw_cat("park-in-flood");
+        let _hang_up = HangUpOnDrop(surface.clone());
+        let mut receiver = surface.subscribe();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let input: Vec<u8> = (0..TOTAL).map(|i| b'a' + (i % 23) as u8).collect();
+        let writer = surface.clone();
+        let sent = input.clone();
+        let writing = tokio::task::spawn_blocking(move || flood(&writer, &sent));
+        let mut got = Vec::with_capacity(TOTAL);
+        let take = |chunk: PtyChunk, got: &mut Vec<u8>| {
+            assert_eq!(chunk.seq, got.len() as u64, "a gap or an overlap");
+            got.extend_from_slice(&chunk.bytes);
+        };
+        let mut parks = 0;
+        while got.len() < TOTAL {
+            let chunk = match tokio::time::timeout(Duration::from_secs(10), receiver.recv()).await {
+                Ok(Ok(chunk)) => chunk,
+                other => panic!("after {} bytes: {other:?}", got.len()),
+            };
+            take(chunk, &mut got);
+            if parks < PARKS && got.len() > (parks + 1) * TOTAL / (PARKS + 2) {
+                assert!(surface.park_reader().await, "the reader parks");
+                let parked_at = surface.current_byte_seq();
+                loop {
+                    match receiver.try_recv() {
+                        Ok(chunk) => take(chunk, &mut got),
+                        Err(broadcast::error::TryRecvError::Empty) => break,
+                        Err(e) => panic!("after {} bytes: {e:?}", got.len()),
+                    }
+                }
+                assert_eq!(
+                    got.len() as u64,
+                    parked_at,
+                    "a parked reader has broadcast every byte it counted"
+                );
+                surface.resume_reader();
+                parks += 1;
+            }
+        }
+        writing.await.expect("writer task").expect("write");
+        assert_eq!(parks, PARKS);
+        assert!(got == input, "the bytes differ from what the child wrote");
+    }
+
+    /// I5 and I6: at the end of file the last bytes, also those the pump
+    /// still held, are in the ring before the surface reports its output
+    /// finished, and the surface then dies.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_end_of_file_delivers_every_byte_then_ends_the_surface() {
+        let surface = PtySurface::spawn(
+            surface_id_from_name("pump-eof"),
+            "pump-eof".into(),
+            "/bin/sh",
+            &["-c", "head -c 300000 /dev/zero | tr '\\0' x; printf END"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        assert!(surface.output_finished_by(deadline).await);
+        let mut expected = vec![b'x'; 300_000];
+        expected.extend_from_slice(b"END");
+        assert!(ring_bytes(&surface) == expected, "the ring misses bytes");
+        handoff_wait("the surface's end", || !surface.is_live()).await;
+    }
+
+    /// A reader thread lets go of its surface when the runtime that started
+    /// it shuts down, as a cancelled reader task did. Without this, every
+    /// test runtime left a reader with its PTY and pipes open, and the test
+    /// process ran out of fds on Linux.
+    #[test]
+    fn a_reader_stops_when_its_runtime_shuts_down() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let surface = runtime.block_on(async { raw_cat("reader-runtime-end") });
+        let weak = Arc::downgrade(&surface);
+        drop(surface);
+        assert!(weak.upgrade().is_some(), "the reader holds its surface");
+        drop(runtime);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while weak.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader let go of its surface after the runtime ended"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// I7: with nobody subscribed the reader reads on, and a later
+    /// subscriber gets the output from where the surface is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_with_no_subscriber_reads_on() {
+        const TOTAL: u64 = 1024 * 1024;
+        let surface = raw_cat("no-subscriber");
+        let _hang_up = HangUpOnDrop(surface.clone());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let writer = surface.clone();
+        tokio::task::spawn_blocking(move || flood(&writer, &vec![b'q'; TOTAL as usize]))
+            .await
+            .expect("writer task")
+            .expect("write");
+        handoff_wait("the whole flood", || surface.current_byte_seq() == TOTAL).await;
+        let mut receiver = surface.subscribe();
+        surface.write_all(b"after").expect("write");
+        // The tail of the flood can still wait in the broadcast batch, and
+        // the new bytes can join it.
+        let mut tail = Vec::new();
+        let mut end = 0;
+        while end < TOTAL + 5 {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .expect("a chunk in time")
+                .expect("a chunk");
+            end = chunk.seq + chunk.bytes.len() as u64;
+            tail.extend_from_slice(&chunk.bytes);
+        }
+        assert_eq!(end, TOTAL + 5);
+        assert!(tail.ends_with(b"after"));
     }
 
     fn ensure_spec() -> SurfaceSpec {
