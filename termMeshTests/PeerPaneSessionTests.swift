@@ -12953,6 +12953,95 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
             Data(repeating: 3, count: 32), sequence: base, forHost: host,
             fingerprint: { _ in older }, defaults: defaults
         ))
+    }
+
+    /// The key a real handshake's challenge carried is the key the store
+    /// fingerprints and saves for that host (#1348 L4): connect, read the
+    /// connection's key, record it, and find it in UserDefaults.
+    @MainActor
+    func testHandshakeKeyIsFingerprintedAndSavedForTheHost() async throws {
+        let socket = "/tmp/tm-meshkey-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let hostKey = Data((0..<32).map { UInt8($0) })
+        let server = PeerServer(socketPath: socket, provider: MeshKeyHostProvider(publicKey: hostKey))
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let connection = try await PeerRelaySession.connect(hostSockPath: socket)
+        defer { Task { await connection.cancel() } }
+        let peerKey = try XCTUnwrap(connection.meshHostPeerKey, "the handshake kept the challenge key")
+        XCTAssertEqual(peerKey, hostKey)
+        XCTAssertGreaterThan(connection.meshHostKeySequence, 0)
+
+        let suite = "termmesh.test.meshkey.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "test-host-\(UUID().uuidString)"
+        let fingerprint = String(repeating: "e", count: 64)
+        let fingerprinted = SeenKeys()
+        let task = try XCTUnwrap(RemoteHostStore.shared.recordMeshHostKey(
+            peerKey, sequence: connection.meshHostKeySequence, forHost: host,
+            fingerprint: { key in
+                await fingerprinted.add(key)
+                return fingerprint
+            },
+            defaults: defaults
+        ))
+        await task.value
+        let seen = await fingerprinted.keys
+        XCTAssertEqual(seen, [hostKey])
+        let saved = defaults.dictionary(forKey: MeshHostFingerprints.defaultsKey) as? [String: String]
+        XCTAssertEqual(saved?[host], fingerprint)
+    }
+
+    /// `mesh-reply` takes the first usable slot among the candidate ids and
+    /// otherwise reports why; a reply counts only when the sender's host
+    /// submitted it.
+    func testMeshReplySlotSelectionAndReceiptReasons() {
+        let fingerprint = String(repeating: "f", count: 64)
+        let usable: [String: Any] = [
+            "request_id": "44DCECC3-DB10-43B1-AEF4-3145D61C293D",
+            "peer_fingerprint": fingerprint, "route_host_key": "mac-a",
+        ]
+        XCTAssertEqual(
+            try TerminalController.meshReplySlot(from: [["reason": "reply_slot_not_found"], usable]).get(),
+            TerminalController.MeshReplySlot(
+                requestID: "44DCECC3-DB10-43B1-AEF4-3145D61C293D",
+                peerFingerprint: fingerprint, routeHostKey: "mac-a"
+            )
+        )
+        let refusal = { (answers: [[String: Any]]) -> String? in
+            if case let .failure(refused) = TerminalController.meshReplySlot(from: answers) { return refused.reason }
+            return nil
+        }
+        XCTAssertEqual(refusal([]), "reply_slot_not_found")
+        XCTAssertEqual(
+            refusal([["reason": "reply_slot_expired"], ["reason": "reply_slot_not_found"]]),
+            "reply_slot_expired"
+        )
+        var badKey = usable
+        badKey["peer_fingerprint"] = "short"
+        XCTAssertEqual(refusal([badKey]), "reply_slot_not_found")
+        var noRoute = usable
+        noRoute["route_host_key"] = ""
+        XCTAssertEqual(refusal([noRoute]), "reply_slot_not_found")
+
+        var ok = Termmesh_Peer_V1_TeamCallResponse()
+        ok.ok = true
+        XCTAssertNil(TerminalController.meshReplyFailure(response: ok, receipt: ["state": "submitted"]))
+        XCTAssertEqual(
+            TerminalController.meshReplyFailure(response: ok, receipt: ["state": "claimed"]),
+            "invalid_reply_receipt"
+        )
+        var refused = Termmesh_Peer_V1_TeamCallResponse()
+        refused.errorCode = "mesh_reply_failed"
+        refused.errorMessage = "reply_grant_used"
+        XCTAssertEqual(
+            TerminalController.meshReplyFailure(response: refused, receipt: ["reason": "reply_grant_expired"]),
+            "reply_grant_expired"
+        )
+        XCTAssertEqual(TerminalController.meshReplyFailure(response: refused, receipt: nil), "reply_grant_used")
+    }
 
     /// A Mac host takes mesh replies, refuses one without request id or text
     /// before reaching the daemon, and maps a team agent's delivery failure to
@@ -15626,4 +15715,33 @@ private extension Result where Failure == PeerTeamCallFailure {
         if case .failure(let failure) = self { return failure.code }
         return nil
     }
+}
+
+private actor SeenKeys {
+    private(set) var keys: [Data] = []
+    func add(_ key: Data) { keys.append(key) }
+}
+
+/// A peer host that sends `publicKey` in its mesh host-proof challenge and
+/// accepts any proof, so a handshake succeeds with or without a local daemon.
+private actor MeshKeyHostProvider: PeerSurfaceProvider {
+    let publicKey: Data
+    init(publicKey: Data) { self.publicKey = publicKey }
+
+    func meshHostPublicKey() async -> Data? { publicKey }
+
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? {
+        PeerMeshHostPrincipal(fingerprint: String(repeating: "1", count: 64))
+    }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
+
+    func attach(
+        surfaceID: Data,
+        clientCols: UInt32,
+        clientRows: UInt32,
+        resumeFromSeq: UInt64
+    ) async -> PeerSurfaceAttachment? { nil }
 }
