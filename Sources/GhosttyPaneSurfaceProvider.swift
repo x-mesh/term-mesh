@@ -2354,6 +2354,17 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     /// or Claude inbox, or fails without typing into a pane.
     func supportsMeshSend() async -> Bool { true }
 
+    /// A reply reaches the daemon's grant store with the connection's verified
+    /// host key; the app delivers the leader board and team agent cases.
+    func supportsMeshReply() async -> Bool { true }
+
+    func receiveMeshReply(paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal) async -> String {
+        guard let data = paramsJSON.data(using: .utf8),
+              let params = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return PeerTeamCall.meshReplyReceipt(paramsJSON: paramsJSON, reason: "invalid_reply") }
+        return await TerminalController.shared.peerMeshReply(params: params, hostPrincipal: hostPrincipal)
+    }
+
     func readClaudeBackground(
         surfaceID: Data,
         sessionID: String?,

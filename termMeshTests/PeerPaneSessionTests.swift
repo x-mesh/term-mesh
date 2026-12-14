@@ -12953,6 +12953,29 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
             Data(repeating: 3, count: 32), sequence: base, forHost: host,
             fingerprint: { _ in older }, defaults: defaults
         ))
+
+    /// A Mac host takes mesh replies, refuses one without request id or text
+    /// before reaching the daemon, and maps a team agent's delivery failure to
+    /// the receipt reasons the daemon host uses.
+    @MainActor
+    func testMacHostTakesMeshRepliesAndMapsAgentFailures() async throws {
+        let provider = GhosttyPaneSurfaceProvider()
+        let supported = await provider.supportsMeshReply()
+        XCTAssertTrue(supported)
+        let principal = try XCTUnwrap(PeerMeshHostPrincipal(fingerprint: String(repeating: "b", count: 64)))
+        for params in [#"{"text":"x"}"#, #"{"request_id":"r"}"#, "not json"] {
+            let receipt = await provider.receiveMeshReply(paramsJSON: params, hostPrincipal: principal)
+            let response = PeerTeamCall.meshReplyResponse(receipt: receipt)
+            XCTAssertFalse(response.ok, params)
+            XCTAssertEqual(response.errorMessage, "invalid_reply", params)
+        }
+        XCTAssertEqual(TerminalController.meshReplyFailure(forAgentReason: "recipient_not_found"), "reply_sender_gone")
+        XCTAssertEqual(TerminalController.meshReplyFailure(forAgentReason: "team_not_found"), "reply_sender_gone")
+        XCTAssertEqual(TerminalController.meshReplyFailure(forAgentReason: "session_not_running"), "reply_sender_busy")
+        XCTAssertEqual(
+            TerminalController.meshReplyFailure(forAgentReason: "worker_inbox_requires_team_authority"),
+            "reply_sender_unavailable"
+        )
     }
 
     /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge

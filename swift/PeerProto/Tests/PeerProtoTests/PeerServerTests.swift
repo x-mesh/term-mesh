@@ -1814,6 +1814,103 @@ final class PeerServerTests: XCTestCase {
         XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.teamMeshSendV1))
     }
 
+    /// A reply reaches the provider only on a connection with a verified host
+    /// key, carries that key and not a value from the params, and never goes
+    /// through the generic team dispatcher.
+    func testMeshReplyNeedsAVerifiedHostKeyAndBypassesTheTeamDispatcher() async throws {
+        let socket = "/tmp/tm-peer-reply-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let provider = MeshReplyProvider(receives: true)
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let params = #"{"request_id":"r-1","text":"answer","host_principal":"forged"}"#
+
+        let legacyTransport = try await UnixSocketTransport.connect(socketPath: socket)
+        let legacy = PeerSession(transport: legacyTransport)
+        let legacyInfo = try await legacy.handshake()
+        XCTAssertTrue(legacyInfo.hostCapabilities.has(PeerCapability.teamMeshReplyV1))
+        let refused = try await legacy.callTeam(
+            method: PeerTeamCall.meshReplyMethod, paramsJSON: params
+        )
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(refused.errorCode, PeerTeamCall.ErrorCode.meshReplyFailed)
+        XCTAssertEqual(refused.errorMessage, "reply_grant_not_found")
+        XCTAssertTrue(refused.resultJson.contains(#""request_id":"r-1""#), refused.resultJson)
+        let unseen = await provider.replies
+        XCTAssertTrue(unseen.isEmpty)
+        await legacyTransport.close()
+
+        let signedTransport = try await UnixSocketTransport.connect(socketPath: socket)
+        let signed = PeerSession(transport: signedTransport)
+        _ = try await signed.handshake(options: PeerSessionOptions(
+            meshHostSigner: { _, nonce in
+                PeerMeshHostProof(sender: Data(repeating: 2, count: 32), signature: nonce + nonce)
+            }
+        ))
+        let accepted = try await signed.callTeam(
+            method: PeerTeamCall.meshReplyMethod, paramsJSON: params
+        )
+        XCTAssertTrue(accepted.ok, accepted.errorMessage)
+        XCTAssertTrue(accepted.resultJson.contains(#""state":"submitted""#), accepted.resultJson)
+        let replies = await provider.replies
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertEqual(replies.first?.principal.fingerprint, String(repeating: "a", count: 64))
+        XCTAssertEqual(replies.first?.paramsJSON, params)
+        let generic = await provider.lastCall
+        XCTAssertNil(generic)
+        await signedTransport.close()
+    }
+
+    func testMeshReplyIsAdvertisedOnlyWhenTheProviderReceivesIt() async throws {
+        let socket = "/tmp/tm-peer-replycap-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        let provider = MeshReplyProvider(receives: false)
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        let session = PeerSession(transport: transport)
+        let info = try await session.handshake(options: PeerSessionOptions(
+            meshHostSigner: { _, nonce in
+                PeerMeshHostProof(sender: Data(repeating: 2, count: 32), signature: nonce + nonce)
+            }
+        ))
+        XCTAssertTrue(info.hostCapabilities.has(PeerCapability.teamCallV1))
+        XCTAssertFalse(info.hostCapabilities.has(PeerCapability.teamMeshReplyV1))
+        let response = try await session.callTeam(
+            method: PeerTeamCall.meshReplyMethod, paramsJSON: #"{"request_id":"r-2","text":"x"}"#
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.errorMessage, "reply_unsupported")
+        let replies = await provider.replies
+        XCTAssertTrue(replies.isEmpty)
+        XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.teamMeshReplyV1))
+        XCTAssertFalse(PeerTeamCall.isAllowed(PeerTeamCall.meshReplyMethod))
+        await transport.close()
+    }
+
+    func testMeshReplyResponseIsOkOnlyForASubmittedReceipt() {
+        let ok = PeerTeamCall.meshReplyResponse(
+            receipt: #"{"state":"submitted","delivered":false,"request_id":"r"}"#
+        )
+        XCTAssertTrue(ok.ok)
+        XCTAssertTrue(ok.errorCode.isEmpty)
+        for receipt in [
+            #"{"state":"failed","delivered":false,"request_id":"r","reason":"reply_grant_used"}"#,
+            #"{"state":"claimed","request_id":"r"}"#,
+            "not json",
+        ] {
+            let response = PeerTeamCall.meshReplyResponse(receipt: receipt)
+            XCTAssertFalse(response.ok, receipt)
+            XCTAssertEqual(response.errorCode, PeerTeamCall.ErrorCode.meshReplyFailed)
+            XCTAssertEqual(response.resultJson, receipt)
+        }
+        let unreadable = PeerTeamCall.meshReplyReceipt(paramsJSON: "{", reason: "invalid_reply")
+        XCTAssertTrue(unreadable.contains(#""request_id":null"#), unreadable)
+        XCTAssertTrue(unreadable.contains(#""reason":"invalid_reply""#), unreadable)
+    }
+
     func testSurfaceBackgroundCallsRequireAttachmentAndReachTheProvider() async throws {
         let socket = "/tmp/tm-peer-bg-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socket) }
@@ -2752,6 +2849,54 @@ private actor MeshSendProvider: PeerSurfaceProvider {
     ) async -> Result<String, PeerTeamCallFailure>? {
         lastCall = (method, paramsJSON)
         return .success(#"{"state":"submitted"}"#)
+    }
+}
+
+private actor MeshReplyProvider: PeerSurfaceProvider {
+    let receives: Bool
+    private(set) var replies: [(paramsJSON: String, principal: PeerMeshHostPrincipal)] = []
+    private(set) var lastCall: (method: String, paramsJSON: String)?
+
+    init(receives: Bool) { self.receives = receives }
+
+    func meshHostPublicKey() async -> Data? { Data(repeating: 1, count: 32) }
+
+    func verifyMeshHostProof(
+        _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
+    ) async -> PeerMeshHostPrincipal? {
+        guard proof.sender == Data(repeating: 2, count: 32),
+              proof.signature == nonce + nonce else { return nil }
+        return PeerMeshHostPrincipal(fingerprint: String(repeating: "a", count: 64))
+    }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
+
+    func attach(
+        surfaceID: Data,
+        clientCols: UInt32,
+        clientRows: UInt32,
+        resumeFromSeq: UInt64
+    ) async -> PeerSurfaceAttachment? { nil }
+
+    func listTeams() async -> [Termmesh_Peer_V1_Team] {
+        var team = Termmesh_Peer_V1_Team()
+        team.name = "live-team"
+        return [team]
+    }
+
+    func supportsMeshReply() async -> Bool { receives }
+
+    func receiveMeshReply(paramsJSON: String, hostPrincipal: PeerMeshHostPrincipal) async -> String {
+        replies.append((paramsJSON, hostPrincipal))
+        return #"{"state":"submitted","delivered":false,"request_id":"r-1"}"#
+    }
+
+    func callTeamMethod(
+        _ method: String,
+        paramsJSON: String
+    ) async -> Result<String, PeerTeamCallFailure>? {
+        lastCall = (method, paramsJSON)
+        return .success("{}")
     }
 }
 
