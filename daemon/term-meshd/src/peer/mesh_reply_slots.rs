@@ -3,7 +3,8 @@
 //! When the sending host offers one answer and the app here can route back
 //! to it, the app records a slot before it delivers the request. The slot
 //! names the sending host's verified fingerprint and the registered host key
-//! this app opens a route with. `tm-agent mesh-reply` reads it to know where
+//! this app opens a route with. Another host cannot replace it before its
+//! deadline. `tm-agent mesh-reply` reads it to know where
 //! the answer goes; the sending host alone decides whether the answer is
 //! still allowed, so a slot stays until its deadline and is never spent here.
 //!
@@ -44,10 +45,17 @@ fn active(now: Clock, deadline: Clock) -> bool {
 }
 
 impl Store {
+    /// The first sending host to record a key keeps it until the deadline.
+    /// A request id is not secret, so a record from another host must not
+    /// move the answer's route; the same host recording again only renews.
     fn record(&mut self, key: Key, slot: Slot, now: Clock) -> Result<(), &'static str> {
         self.slots.retain(|_, slot| active(now, slot.deadline));
-        if !self.slots.contains_key(&key) && self.slots.len() >= MAX_SLOTS {
-            return Err("reply_slot_full");
+        match self.slots.get(&key) {
+            Some(existing) if existing.peer_fingerprint != slot.peer_fingerprint => {
+                return Err("reply_slot_conflict")
+            }
+            None if self.slots.len() >= MAX_SLOTS => return Err("reply_slot_full"),
+            _ => {}
         }
         self.slots.insert(key, slot);
         Ok(())
@@ -198,6 +206,44 @@ mod tests {
         );
         let other = json!({"request_id": REQUEST, "agent_id": "instance-b"});
         assert_eq!(get_at(&store, other, now)["reason"], "reply_slot_not_found");
+    }
+
+    #[test]
+    fn another_host_cannot_take_over_a_slot_but_the_same_host_can_renew_it() {
+        let mut store = Store::default();
+        let now = Clock::now();
+        assert!(record_at(&mut store, record_params(60), now)
+            .get("reason")
+            .is_none());
+        let mut intruder = record_params(600);
+        intruder["peer_fingerprint"] = json!("cd".repeat(32));
+        intruder["route_host_key"] = json!("key:intruder");
+        assert_eq!(
+            record_at(&mut store, intruder.clone(), now)["reason"],
+            "reply_slot_conflict"
+        );
+        let get = json!({"request_id": REQUEST, "agent_id": "instance-a"});
+        assert_eq!(get_at(&store, get.clone(), now)["route_host_key"], "key:a");
+        assert_eq!(get_at(&store, get.clone(), now)["peer_fingerprint"], fp());
+
+        let mut renewed = record_params(120);
+        renewed["request_id"] = json!(REQUEST.to_lowercase());
+        assert!(record_at(&mut store, renewed, after(now, 30))
+            .get("reason")
+            .is_none());
+        assert_eq!(
+            get_at(&store, get.clone(), after(now, 149))["route_host_key"],
+            "key:a"
+        );
+
+        // Once the first slot is over, the key is free again.
+        assert!(record_at(&mut store, intruder, after(now, 150))
+            .get("reason")
+            .is_none());
+        assert_eq!(
+            get_at(&store, get, after(now, 150))["route_host_key"],
+            "key:intruder"
+        );
     }
 
     #[test]

@@ -12891,14 +12891,68 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         let other = String(repeating: "b", count: 64)
         var table = MeshHostFingerprints(["junk": "not-a-fingerprint", "z": fp])
         XCTAssertEqual(table.byHost, ["z": fp])
-        XCTAssertFalse(table.record("bad", forHost: "a"))
-        XCTAssertTrue(table.record(fp, forHost: "a"))
-        XCTAssertFalse(table.record(fp, forHost: "a"), "no change, nothing to save")
-        XCTAssertTrue(table.record(other, forHost: "b"))
+        XCTAssertTrue(table.begin(forHost: "a", sequence: 1))
+        XCTAssertFalse(table.record("bad", forHost: "a", sequence: 1))
+        XCTAssertTrue(table.record(fp, forHost: "a", sequence: 1))
+        XCTAssertFalse(table.record(fp, forHost: "a", sequence: 1), "no change, nothing to save")
+        XCTAssertTrue(table.begin(forHost: "b", sequence: 2))
+        XCTAssertTrue(table.record(other, forHost: "b", sequence: 2))
         XCTAssertEqual(table.host(for: fp) { _ in true }, "a")
         XCTAssertEqual(table.host(for: fp) { $0 != "a" }, "z")
         XCTAssertNil(table.host(for: fp) { _ in false })
         XCTAssertNil(table.host(for: String(repeating: "c", count: 64)) { _ in true })
+    }
+
+    /// Of two handshakes with one host, the key seen later wins, whichever
+    /// fingerprint lookup finishes last; a key seen earlier never starts.
+    func testMeshHostFingerprintsKeepTheKeySeenLast() {
+        let older = String(repeating: "a", count: 64)
+        let newer = String(repeating: "b", count: 64)
+        var table = MeshHostFingerprints([:])
+        XCTAssertTrue(table.begin(forHost: "h", sequence: 5))
+        XCTAssertTrue(table.begin(forHost: "h", sequence: 7))
+        XCTAssertTrue(table.record(newer, forHost: "h", sequence: 7))
+        XCTAssertFalse(table.record(older, forHost: "h", sequence: 5), "an older key finished late")
+        XCTAssertEqual(table.byHost["h"], newer)
+        XCTAssertFalse(table.begin(forHost: "h", sequence: 6))
+        XCTAssertFalse(table.begin(forHost: "h", sequence: 7))
+    }
+
+    /// The store saves the fingerprint the daemon gives for a handshake key,
+    /// and an older handshake whose lookup ends last does not overwrite it.
+    @MainActor
+    func testRemoteHostStoreSavesTheFingerprintOfTheNewestHandshake() async throws {
+        let suite = "termmesh.test.meshfp.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "test-host-\(UUID().uuidString)"
+        let store = RemoteHostStore.shared
+        let older = String(repeating: "c", count: 64)
+        let newer = String(repeating: "d", count: 64)
+        let (olderGate, release) = AsyncStream<Void>.makeStream()
+        let base = UInt64.max / 2 + UInt64.random(in: 0..<1_000_000)
+        let slow = try XCTUnwrap(store.recordMeshHostKey(
+            Data(repeating: 1, count: 32), sequence: base, forHost: host,
+            fingerprint: { _ in
+                for await _ in olderGate { break }
+                return older
+            },
+            defaults: defaults
+        ))
+        let fast = try XCTUnwrap(store.recordMeshHostKey(
+            Data(repeating: 2, count: 32), sequence: base + 1, forHost: host,
+            fingerprint: { _ in newer }, defaults: defaults
+        ))
+        await fast.value
+        release.yield()
+        await slow.value
+        XCTAssertEqual(store.meshHostFingerprints.byHost[host], newer)
+        let saved = defaults.dictionary(forKey: MeshHostFingerprints.defaultsKey) as? [String: String]
+        XCTAssertEqual(saved?[host], newer)
+        XCTAssertNil(store.recordMeshHostKey(
+            Data(repeating: 3, count: 32), sequence: base, forHost: host,
+            fingerprint: { _ in older }, defaults: defaults
+        ))
     }
 
     /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge

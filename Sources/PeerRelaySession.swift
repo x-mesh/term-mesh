@@ -108,6 +108,9 @@ struct PeerRelayConnection: Sendable {
     /// The host key the host sent in its mesh host-proof challenge, or nil
     /// when it sent none. Trusted as far as the route this connection took.
     var meshHostPeerKey: Data? = nil
+    /// When this process saw `meshHostPeerKey`, relative to every other
+    /// handshake: a larger value saw its key later.
+    var meshHostKeySequence: UInt64 = 0
 
     func cancel() async {
         try? await session.sendGoodbye(reason: "peer-relay picker cancelled")
@@ -3628,7 +3631,8 @@ final class PeerRelaySession {
             session: connection.session,
             transport: connection.transport,
             surfaces: surfaces,
-            meshHostPeerKey: connection.meshHostPeerKey
+            meshHostPeerKey: connection.meshHostPeerKey,
+            meshHostKeySequence: connection.meshHostKeySequence
         )
     }
 
@@ -3674,7 +3678,8 @@ final class PeerRelaySession {
             session: session,
             transport: transport,
             surfaces: [],
-            meshHostPeerKey: peerKey.value
+            meshHostPeerKey: peerKey.value,
+            meshHostKeySequence: peerKey.sequence
         )
     }
 
@@ -6210,15 +6215,31 @@ extension PeerRelaySession: PeerScrollbackBrowseHandling {
     }
 }
 
-/// The host key a handshake's signer saw, read once the handshake returns.
+/// The host key a handshake's signer saw, read once the handshake returns,
+/// with the order in which this process saw it.
 final class MeshHostPeerKey: @unchecked Sendable {
+    private static let counterLock = NSLock()
+    private static var counter: UInt64 = 0
+
     private let lock = NSLock()
     private var key: Data?
+    private var seen: UInt64 = 0
 
     func record(_ key: Data) {
+        Self.counterLock.lock()
+        Self.counter += 1
+        let order = Self.counter
+        Self.counterLock.unlock()
         lock.lock()
         self.key = key
+        seen = order
         lock.unlock()
+    }
+
+    var sequence: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return seen
     }
 
     var value: Data? {

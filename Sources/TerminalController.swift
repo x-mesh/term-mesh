@@ -3965,7 +3965,9 @@ class TerminalController {
                 return failed("host_route_changed")
             }
             if let hostKey, let peerKey = connection.meshHostPeerKey {
-                RemoteHostStore.shared.recordMeshHostKey(peerKey, forHost: hostKey)
+                RemoteHostStore.shared.recordMeshHostKey(
+                    peerKey, sequence: connection.meshHostKeySequence, forHost: hostKey
+                )
             }
             var message: [String: Any] = [
                 "agent_id": agentID, "text": text,

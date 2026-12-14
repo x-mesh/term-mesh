@@ -882,14 +882,28 @@ struct HostEntry: Identifiable, Equatable {
 struct MeshHostFingerprints: Equatable {
     static let defaultsKey = "meshHostKeyFingerprints"
     private(set) var byHost: [String: String]
+    /// The latest handshake order whose key is being fingerprinted for each
+    /// host, so a slower lookup for an older key cannot land after a newer one.
+    private var newestSeen: [String: UInt64] = [:]
 
     init(_ byHost: [String: String]) {
         self.byHost = byHost.filter { PeerMeshHostPrincipal(fingerprint: $0.value) != nil }
     }
 
-    /// Records a fingerprint; true when that changed what is stored.
-    mutating func record(_ fingerprint: String, forHost key: String) -> Bool {
-        guard PeerMeshHostPrincipal(fingerprint: fingerprint) != nil, byHost[key] != fingerprint else { return false }
+    /// Starts recording a key seen at `sequence`; false when a key seen at
+    /// the same time or later already started.
+    mutating func begin(forHost key: String, sequence: UInt64) -> Bool {
+        guard sequence > newestSeen[key, default: 0] else { return false }
+        newestSeen[key] = sequence
+        return true
+    }
+
+    /// Records a fingerprint for the key `begin` accepted at `sequence`; true
+    /// when that changed what is stored.
+    mutating func record(_ fingerprint: String, forHost key: String, sequence: UInt64) -> Bool {
+        guard newestSeen[key] == sequence, PeerMeshHostPrincipal(fingerprint: fingerprint) != nil,
+              byHost[key] != fingerprint
+        else { return false }
         byHost[key] = fingerprint
         return true
     }
@@ -1022,12 +1036,21 @@ final class RemoteHostStore: ObservableObject {
         UserDefaults.standard.dictionary(forKey: MeshHostFingerprints.defaultsKey) as? [String: String] ?? [:]
     )
 
-    func recordMeshHostKey(_ publicKey: Data, forHost key: String) {
-        Task { @MainActor in
-            guard let fingerprint = await MeshHostProofDaemon.fingerprint(publicKey: publicKey),
-                  self.meshHostFingerprints.record(fingerprint, forHost: key)
+    /// Records the fingerprint of a host key a handshake saw at `sequence`
+    /// (`PeerRelayConnection.meshHostKeySequence`). Of two overlapping
+    /// connections, the one that saw its key later wins.
+    @discardableResult
+    func recordMeshHostKey(
+        _ publicKey: Data, sequence: UInt64, forHost key: String,
+        fingerprint: @escaping (Data) async -> String? = { await MeshHostProofDaemon.fingerprint(publicKey: $0) },
+        defaults: UserDefaults = .standard
+    ) -> Task<Void, Never>? {
+        guard meshHostFingerprints.begin(forHost: key, sequence: sequence) else { return nil }
+        return Task { @MainActor in
+            guard let fingerprint = await fingerprint(publicKey),
+                  self.meshHostFingerprints.record(fingerprint, forHost: key, sequence: sequence)
             else { return }
-            UserDefaults.standard.set(self.meshHostFingerprints.byHost, forKey: MeshHostFingerprints.defaultsKey)
+            defaults.set(self.meshHostFingerprints.byHost, forKey: MeshHostFingerprints.defaultsKey)
         }
     }
 
@@ -2558,7 +2581,7 @@ final class RemoteHostStore: ObservableObject {
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
                     self.hosts[key]?.servingHostInstanceID = conn.hostInstanceID
                     if let peerKey = conn.meshHostPeerKey {
-                        self.recordMeshHostKey(peerKey, forHost: key)
+                        self.recordMeshHostKey(peerKey, sequence: conn.meshHostKeySequence, forHost: key)
                     }
                     self.logUnavailableFeatures(
                         key: key,
