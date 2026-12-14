@@ -3029,12 +3029,11 @@ async fn run_headless_team_call(
                 }
                 let request_id = params["request_id"]
                     .as_str()
-                    .and_then(|value| uuid::Uuid::parse_str(value).ok())
-                    .map(|value| value.to_string());
+                    .filter(|value| uuid::Uuid::parse_str(value).is_ok());
                 let framed = super::mesh_publications::origin_framed(
                     text,
                     host_principal.map(|principal| &principal.fingerprint),
-                    request_id.as_deref().unwrap_or("unavailable"),
+                    request_id.unwrap_or("unavailable"),
                     &uuid::Uuid::new_v4().simple().to_string(),
                     "through a team mesh route",
                 );
@@ -5783,7 +5782,7 @@ mod team_task_diff_tests {
     }
 
     #[tokio::test]
-    async fn mesh_send_labels_a_verified_sender() {
+    async fn mesh_send_labels_a_verified_sender_and_preserves_request_id() {
         let principal = HostPrincipal {
             fingerprint: [0xA5; 32],
         };
@@ -5831,12 +5830,14 @@ mod team_task_diff_tests {
         drop(locked);
 
         let text = "one mesh message";
+        let request_id = "aBcDeF01-2345-4789-aBcD-ef0123456789";
         let response = run_headless_team_call(
             &manager,
             None,
             "team.send",
             &serde_json::json!({
                 "delivery_mode": "mesh", "team_name": "mesh", "agent_id": agent.id, "text": text,
+                "request_id": request_id,
             })
             .to_string(),
             principal,
@@ -5859,6 +5860,12 @@ mod team_task_diff_tests {
         .expect("recipient did not record mesh input");
         assert!(recorded.starts_with("[term-mesh]"));
         assert!(recorded.lines().any(|line| line == identity), "{recorded}");
+        assert!(
+            recorded
+                .lines()
+                .any(|line| line.strip_prefix("Request id: ") == Some(request_id)),
+            "{recorded}"
+        );
         let body = recorded.split_once("--- begin message ").unwrap().1;
         let (begin, _) = body.split_once('\n').unwrap();
         let boundary = begin.strip_suffix(" ---").unwrap();
