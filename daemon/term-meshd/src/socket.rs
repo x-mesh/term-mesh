@@ -4225,6 +4225,10 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             Ok(crate::peer::mesh_reply_grants::issue(&ctx.headless, req.params.clone()).await)
         }
         "team.mesh.reply_grant.settle" => crate::peer::mesh_reply_grants::settle(&req.params).await,
+        "team.mesh.reply_slot.record" => {
+            Ok(crate::peer::mesh_reply_slots::record(req.params.clone()).await)
+        }
+        "team.mesh.reply_slot.get" => Ok(crate::peer::mesh_reply_slots::get(req.params.clone()).await),
         // The app's GUI peer server verified the replying host and passes its
         // fingerprint here, as `team.mesh.send_published_for` does. Only the
         // app calls this private socket, so an app-owned sender comes back

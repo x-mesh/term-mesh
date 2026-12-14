@@ -3744,6 +3744,158 @@ class TerminalController {
         ]
     }
 
+    /// What a mesh send asks for its recipient's one answer
+    /// (`docs/mesh-reply-grant.md` 9.1): `reply` (default true),
+    /// `reply_ttl_seconds` (1 to 3600, default 900) and the `sender` the
+    /// caller claims to be.
+    struct MeshReplyRequest {
+        static let defaultTTLSeconds = 900
+        static let maxTTLSeconds = 3600
+        var offer: Bool
+        var ttlSeconds: Int
+        var sender: [String: Any]?
+    }
+
+    /// A JSON integer, refusing the booleans `JSONSerialization` also gives
+    /// as `NSNumber`.
+    nonisolated static func meshJSONInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let int = number.intValue
+        return NSNumber(value: int) == number ? int : nil
+    }
+
+    /// The reply request in mesh send params, or nil when a field is invalid.
+    nonisolated static func meshReplyRequest(_ params: [String: Any]) -> MeshReplyRequest? {
+        var offer = true
+        if let reply = params["reply"] {
+            guard let number = reply as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            offer = number.boolValue
+        }
+        var ttl = MeshReplyRequest.defaultTTLSeconds
+        if let supplied = params["reply_ttl_seconds"] {
+            guard let value = meshJSONInt(supplied), (1...MeshReplyRequest.maxTTLSeconds).contains(value)
+            else { return nil }
+            ttl = value
+        }
+        return MeshReplyRequest(offer: offer, ttlSeconds: ttl, sender: params["sender"] as? [String: Any])
+    }
+
+    /// The sender a mesh send may grant an answer to, as this app checked it:
+    /// a leader by the team's request token, an agent by a live instance whose
+    /// pane is the one named. The result never carries the token. An agent
+    /// has no secret, so its check stops a mistake, not a forgery; a local
+    /// caller can already write to a local agent with `tm-agent send`.
+    nonisolated static func verifiedMeshReplySender(
+        _ claimed: [String: Any]?,
+        leaderTokenValid: (_ team: String, _ token: String) -> Bool,
+        agentPaneMatches: (_ team: String, _ instance: String, _ panel: String) -> Bool
+    ) -> [String: String]? {
+        guard let claimed, let team = claimed["team_name"] as? String, !team.isEmpty else { return nil }
+        switch claimed["kind"] as? String {
+        case "leader":
+            guard let token = claimed["leader_request_token"] as? String, !token.isEmpty,
+                  leaderTokenValid(team, token)
+            else { return nil }
+            return ["kind": "leader", "team_name": team]
+        case "agent":
+            guard let instance = claimed["agent_instance_id"] as? String, !instance.isEmpty,
+                  let panel = claimed["panel_id"] as? String, !panel.isEmpty,
+                  agentPaneMatches(team, instance, panel)
+            else { return nil }
+            return ["kind": "agent", "team_name": team, "agent_instance_id": instance]
+        default:
+            return nil
+        }
+    }
+
+    private func verifiedMeshReplySender(_ claimed: [String: Any]?) -> [String: String]? {
+        Self.verifiedMeshReplySender(
+            claimed,
+            leaderTokenValid: { team, token in
+                TeamDataStore.shared.isAuthorizedLeaderRequestToken(teamName: team, token: token)
+            },
+            agentPaneMatches: { team, instance, panel in
+                TeamOrchestrator.shared.teams[team]?.agents.contains {
+                    $0.agentInstanceId == instance
+                        && $0.panelId.map { $0.uuidString.caseInsensitiveCompare(panel) == .orderedSame } == true
+                } == true
+            }
+        )
+    }
+
+    /// The `reply_offer` for a remote mesh send, or nil: only for a checked
+    /// sender, to a host that advertised `team.mesh_reply.v1` and sent its key.
+    nonisolated static func meshReplyOffer(
+        ttlSeconds: Int, sender: [String: String]?, hostCapabilities: PeerCapabilities, peerKey: Data?
+    ) -> [String: Any]? {
+        guard sender != nil, peerKey?.count == 32,
+              hostCapabilities.has(PeerCapability.teamMeshReplyV1)
+        else { return nil }
+        return ["ttl_seconds": ttlSeconds]
+    }
+
+    /// The lifetime of the grant for a receipt, or nil when the recipient
+    /// made no reply slot (`docs/mesh-reply-grant.md` 9.2).
+    nonisolated static func meshReplyGrantTTL(offeredTTL: Int, receipt: [String: Any]) -> Int? {
+        guard let slot = receipt["reply_slot"] as? [String: Any],
+              let ttl = meshJSONInt(slot["ttl_seconds"]), ttl > 0
+        else { return nil }
+        return min(offeredTTL, ttl)
+    }
+
+    /// Asks this host's daemon for the grant. The daemon computes the
+    /// recipient's fingerprint from its key, as it does for a proof.
+    private static func issueMeshReplyGrant(
+        requestID: String, peerKey: Data, sender: [String: String], ttlSeconds: Int
+    ) async -> Bool {
+        let peerKeyHex = RemoteAdoptedPanes.hex(peerKey)
+        let raw = await Task.detached {
+            TermMeshDaemon.shared.rpcCallRaw(method: "team.mesh.reply_grant.issue", params: [
+                "request_id": requestID, "peer_public_key": peerKeyHex,
+                "sender": sender, "ttl_seconds": ttlSeconds,
+            ], timeout: 5)
+        }.value
+        guard let raw,
+              let result = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+        else { return false }
+        return result["reason"] == nil && result["fingerprint"] is String
+    }
+
+    /// The answer time a peer's `reply_offer` asks for, or nil when the
+    /// request has no valid offer and id (`docs/mesh-reply-grant.md` 9.2).
+    nonisolated static func meshReplyOfferTTL(_ params: [String: Any]) -> Int? {
+        guard let requestID = params["request_id"] as? String, UUID(uuidString: requestID) != nil,
+              let offer = params["reply_offer"] as? [String: Any],
+              let ttl = meshJSONInt(offer["ttl_seconds"]), (1...MeshReplyRequest.maxTTLSeconds).contains(ttl)
+        else { return nil }
+        return ttl
+    }
+
+    /// Records a reply slot in this host's daemon when the sender offered an
+    /// answer and this app has a registered route back to the sender's
+    /// verified host. Returns the slot's lifetime, or nil when there is none,
+    /// so the message then carries no answer command.
+    private func recordMeshReplySlot(
+        params: [String: Any], agentID: String, hostPrincipal: PeerMeshHostPrincipal?
+    ) async -> Int? {
+        guard let hostPrincipal, let ttl = Self.meshReplyOfferTTL(params),
+              let requestID = params["request_id"] as? String,
+              let route = RemoteHostStore.shared.meshRouteHostKey(forFingerprint: hostPrincipal.fingerprint)
+        else { return nil }
+        let raw = await Task.detached {
+            TermMeshDaemon.shared.rpcCallRaw(method: "team.mesh.reply_slot.record", params: [
+                "request_id": requestID, "agent_id": agentID,
+                "peer_fingerprint": hostPrincipal.fingerprint, "route_host_key": route,
+                "ttl_seconds": ttl,
+            ], timeout: 5)
+        }.value
+        guard let raw,
+              let result = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              result["reason"] == nil, result["expires_at_ms"] != nil
+        else { return nil }
+        return ttl
+    }
+
     func asyncTeamMeshRoute(params: [String: Any], id: Any?) async -> String {
         let requestID: String
         if let supplied = params["request_id"] {
@@ -3780,6 +3932,9 @@ class TerminalController {
         if params["local_backend"] != nil && (!isLocal || !["app", "daemon"].contains(params["local_backend"] as? String ?? "")) {
             return failed("local_backend must be app or daemon and requires a local host_key", code: "invalid_params")
         }
+        guard let replyRequest = Self.meshReplyRequest(params) else {
+            return failed("reply must be a boolean and reply_ttl_seconds 1 to 3600", code: "invalid_params")
+        }
 
         if isLocal, backend == "app" {
             if let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text) {
@@ -3787,8 +3942,11 @@ class TerminalController {
             }
             return v2Ok(id: id, result: [
                 "request_id": requestID, "agent_id": agentID, "state": "submitted", "delivered": false,
+                "reply_offered": false,
             ])
         }
+        // A send on this host needs no way back; the recipient can send.
+        let replySender = replyRequest.offer && !isLocal ? verifiedMeshReplySender(replyRequest.sender) : nil
 
         let hostSpec: PeerPaneHostSpec
         if let hostKey {
@@ -3806,7 +3964,12 @@ class TerminalController {
             if let hostKey, RemoteHostStore.shared.hosts[hostKey]?.teamHostSpec != hostSpec {
                 return failed("host_route_changed")
             }
-            var message = [
+            if let hostKey, let peerKey = connection.meshHostPeerKey {
+                RemoteHostStore.shared.recordMeshHostKey(
+                    peerKey, sequence: connection.meshHostKeySequence, forHost: hostKey
+                )
+            }
+            var message: [String: Any] = [
                 "agent_id": agentID, "text": text,
                 "delivery_mode": "mesh", "request_id": requestID,
             ]
@@ -3815,6 +3978,11 @@ class TerminalController {
             } else {
                 message["team_name"] = teamName
             }
+            let replyOffer = Self.meshReplyOffer(
+                ttlSeconds: replyRequest.ttlSeconds, sender: replySender,
+                hostCapabilities: connection.hostCapabilities, peerKey: connection.meshHostPeerKey
+            )
+            if let replyOffer { message["reply_offer"] = replyOffer }
             let payload = try JSONSerialization.data(withJSONObject: message)
             let reply = try await Self.callMeshRecipient(
                 session: connection.session, paramsJSON: String(decoding: payload, as: UTF8.self)
@@ -3825,9 +3993,17 @@ class TerminalController {
                   receipt["agent_id"] as? String == agentID,
                   let state = receipt["state"] as? String, ["submitted", "delivered"].contains(state)
             else { return failed("invalid_mesh_receipt") }
+            var replyOffered = false
+            // The message is in; a grant that fails to issue only means no answer.
+            if replyOffer != nil, let replySender, let peerKey = connection.meshHostPeerKey,
+               let ttl = Self.meshReplyGrantTTL(offeredTTL: replyRequest.ttlSeconds, receipt: receipt) {
+                replyOffered = await Self.issueMeshReplyGrant(
+                    requestID: requestID, peerKey: peerKey, sender: replySender, ttlSeconds: ttl
+                )
+            }
             return v2Ok(id: id, result: [
                 "request_id": requestID, "agent_id": agentID, "state": state,
-                "delivered": state == "delivered",
+                "delivered": state == "delivered", "reply_offered": replyOffered,
             ])
         } catch PeerSessionError.capabilityNotNegotiated(_) {
             return failed("mesh_send_unsupported")
@@ -3850,15 +4026,21 @@ class TerminalController {
             else {
                 return v2Error(id: id, code: "invalid_params", message: "Mesh send requires team_name, agent_id, and text")
             }
+            let replyTTL = fromPeer ? await recordMeshReplySlot(
+                params: params, agentID: agentID, hostPrincipal: hostPrincipal
+            ) : nil
             let origin = fromPeer ? TeamOrchestrator.MeshMessageOrigin(
-                hostPrincipal: hostPrincipal, requestID: params["request_id"] as? String
+                hostPrincipal: hostPrincipal, requestID: params["request_id"] as? String,
+                replyTTLSeconds: replyTTL
             ) : nil
             if let reason = await TeamOrchestrator.shared.sendMeshText(
                 teamName: teamName, agentID: agentID, text: text, origin: origin
             ) {
                 return v2Error(id: id, code: "mesh_send_failed", message: reason)
             }
-            return v2Ok(id: id, result: Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"]))
+            var receipt = Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"])
+            if let replyTTL { receipt["reply_slot"] = ["ttl_seconds": replyTTL] }
+            return v2Ok(id: id, result: receipt)
         }
         guard let teamName = params["team_name"] as? String else {
             return v2Error(id: id, code: "invalid_params", message: "Missing team_name")

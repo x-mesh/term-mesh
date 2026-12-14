@@ -111,6 +111,20 @@ fn mesh_name_dispatches_the_named_recipient_instead_of_a_matching_id() {
 }
 
 #[test]
+fn no_reply_tells_the_app_not_to_offer_an_answer() {
+    let (requests, receipt) = run_mesh_request(
+        &["--no-reply", "--mesh-name", "reviewer", "message"],
+        "request-1",
+    );
+    assert_eq!(
+        requests[1]["params"],
+        json!({"team_name":"team","agent_id":"instance-a","host_key":"key:a",
+               "text":"message","reply":false})
+    );
+    assert_eq!(receipt["reply_offered"], false);
+}
+
+#[test]
 fn qualified_mesh_send_forwards_and_preserves_the_callers_uuid() {
     let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
     let (requests, receipt) = run_mesh_request(

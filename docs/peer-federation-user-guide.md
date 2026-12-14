@@ -327,6 +327,31 @@ A GUI peer can receive mesh messages for its own team agents. If the app
 routes team work to a session owner, the CLI sends to that owner.
 Use the team address book for the host that holds the agent.
 
+### Let the recipient answer once
+
+A mesh send from a team leader or a team agent can let the recipient
+answer one time. Both hosts must support mesh answers
+(`team.mesh_reply.v1`). The answer goes only to the leader or agent that
+sent the message. A leader gets the answer on its request board.
+
+The recipient can answer for 15 minutes. To change this time, use
+`--reply-ttl SECONDS` with a value from 1 to 3600. To send without an
+answer, use `--no-reply`. The receipt shows `reply_offered: true` when
+the recipient can answer.
+
+```bash
+tm-agent --team review send --reply-ttl 3600 'studio/reviewer' 'Review this patch.'
+tm-agent --team review send --no-reply 'studio/reviewer' 'For your information.'
+```
+
+The recipient host sends the answer on its own route to your host. For
+this reason, the recipient host must have your host registered. It must
+also have connected to your host at least one time, because it finds the
+route by the host key that it saw on that connection. If the recipient
+host never connected to your host, the first message has no answer
+command. A Linux daemon host has no registered hosts, so its agents
+cannot answer.
+
 ### Send from mobile Chat
 
 Set up access as described in the

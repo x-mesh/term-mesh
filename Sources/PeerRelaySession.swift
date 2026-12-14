@@ -105,6 +105,12 @@ struct PeerRelayConnection: Sendable {
     let session: PeerSession
     let transport: UnixSocketTransport
     let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
+    /// The host key the host sent in its mesh host-proof challenge, or nil
+    /// when it sent none. Trusted as far as the route this connection took.
+    var meshHostPeerKey: Data? = nil
+    /// When this process saw `meshHostPeerKey`, relative to every other
+    /// handshake: a larger value saw its key later.
+    var meshHostKeySequence: UInt64 = 0
 
     func cancel() async {
         try? await session.sendGoodbye(reason: "peer-relay picker cancelled")
@@ -3624,7 +3630,9 @@ final class PeerRelaySession {
             hostInstanceID: connection.hostInstanceID,
             session: connection.session,
             transport: connection.transport,
-            surfaces: surfaces
+            surfaces: surfaces,
+            meshHostPeerKey: connection.meshHostPeerKey,
+            meshHostKeySequence: connection.meshHostKeySequence
         )
     }
 
@@ -3635,11 +3643,13 @@ final class PeerRelaySession {
         // Cancelling a correlated ensure then shuts down the socket, which
         // wakes a suspended read before the caller releases its tunnel lease.
         let session = PeerSession(transport: transport)
+        let peerKey = MeshHostPeerKey()
         let info: PeerSessionInfo
         do {
             info = try await session.handshake(options: PeerSessionOptions(
                 meshHostSigner: { recipient, nonce in
-                    await MeshHostProofDaemon.sign(recipient: recipient, nonce: nonce)
+                    peerKey.record(recipient)
+                    return await MeshHostProofDaemon.sign(recipient: recipient, nonce: nonce)
                 }
             ))
         } catch {
@@ -3667,7 +3677,9 @@ final class PeerRelaySession {
             hostInstanceID: info.hostInstanceID,
             session: session,
             transport: transport,
-            surfaces: []
+            surfaces: [],
+            meshHostPeerKey: peerKey.value,
+            meshHostKeySequence: peerKey.sequence
         )
     }
 
@@ -6203,6 +6215,40 @@ extension PeerRelaySession: PeerScrollbackBrowseHandling {
     }
 }
 
+/// The host key a handshake's signer saw, read once the handshake returns,
+/// with the order in which this process saw it.
+final class MeshHostPeerKey: @unchecked Sendable {
+    private static let counterLock = NSLock()
+    private static var counter: UInt64 = 0
+
+    private let lock = NSLock()
+    private var key: Data?
+    private var seen: UInt64 = 0
+
+    func record(_ key: Data) {
+        Self.counterLock.lock()
+        Self.counter += 1
+        let order = Self.counter
+        Self.counterLock.unlock()
+        lock.lock()
+        self.key = key
+        seen = order
+        lock.unlock()
+    }
+
+    var sequence: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return seen
+    }
+
+    var value: Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return key
+    }
+}
+
 enum MeshHostProofDaemon {
     static func publicKey() async -> Data? {
         let response = await call("mesh.host_proof.public_key", params: [:])
@@ -6230,6 +6276,15 @@ enum MeshHostProofDaemon {
             "signature": RemoteAdoptedPanes.hex(proof.signature),
         ])
         return response["fingerprint"].flatMap(PeerMeshHostPrincipal.init(fingerprint:))
+    }
+
+    /// The fingerprint of another host's key, computed by the daemon as it
+    /// computes a verified principal.
+    static func fingerprint(publicKey: Data) async -> String? {
+        let response = await call("mesh.host_proof.fingerprint", params: [
+            "public_key": RemoteAdoptedPanes.hex(publicKey),
+        ])
+        return response["fingerprint"].flatMap(PeerMeshHostPrincipal.init(fingerprint:))?.fingerprint
     }
 
     private static func call(_ method: String, params: [String: String]) async -> [String: String] {

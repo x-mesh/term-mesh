@@ -2246,6 +2246,17 @@ enum Commands {
         /// instead of after it ends. Unlike `stop`, the turn goes on.
         #[arg(long, conflicts_with_all = ["mesh", "mesh_name"])]
         join_turn: bool,
+        /// Mesh only: do not let the recipient answer this message once.
+        #[arg(long, conflicts_with_all = ["task", "expect_reply", "panel", "agent_instance_id"])]
+        no_reply: bool,
+        /// Mesh only: seconds the recipient may answer once (default 900).
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            value_parser = clap::value_parser!(u32).range(1..=3600),
+            conflicts_with_all = ["no_reply", "task", "expect_reply", "panel", "agent_instance_id"]
+        )]
+        reply_ttl: Option<u32>,
     },
     /// Broadcast instruction to all agents
     Broadcast {
@@ -4257,9 +4268,52 @@ fn mesh_send_result(response: Result<Value, String>, expected_id: Option<&str>) 
         Some(state @ ("submitted" | "delivered")) if request_id.is_some() => json!({
             "ok": true, "state": state, "delivered": state == "delivered",
             "request_id": request_id, "agent_id": receipt["agent_id"],
+            "reply_offered": receipt["reply_offered"].as_bool().unwrap_or(false),
         }),
         _ => mesh_failed("invalid_mesh_receipt", request_id),
     }
+}
+
+/// Whether a mesh send offers the recipient one answer, and for how long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeshReplyOptions {
+    offer: bool,
+    ttl_seconds: Option<u32>,
+}
+
+fn mesh_reply_options(command: &Commands) -> MeshReplyOptions {
+    match command {
+        Commands::Send {
+            no_reply,
+            reply_ttl,
+            ..
+        } => MeshReplyOptions {
+            offer: !*no_reply,
+            ttl_seconds: *reply_ttl,
+        },
+        _ => MeshReplyOptions {
+            offer: false,
+            ttl_seconds: None,
+        },
+    }
+}
+
+/// Who sends, as the pane's environment says. The app checks it before it
+/// grants the recipient an answer: a leader by its request token, an agent
+/// by its instance and pane. Any other caller sends without a sender.
+fn mesh_sender(env: impl Fn(&str) -> Option<String>) -> Option<Value> {
+    let get = |name: &str| env(name).filter(|value| !value.trim().is_empty());
+    let team = get("TERMMESH_TEAM")?;
+    if let Some(token) = get("TERMMESH_LEADER_REQUEST_TOKEN") {
+        return Some(json!({
+            "kind": "leader", "team_name": team, "leader_request_token": token,
+        }));
+    }
+    let instance = get("TERMMESH_AGENT_INSTANCE_ID")?;
+    let panel = get("TERMMESH_PANEL_ID").or_else(|| get("TERMMESH_SURFACE_ID"))?;
+    Some(json!({
+        "kind": "agent", "team_name": team, "agent_instance_id": instance, "panel_id": panel,
+    }))
 }
 
 fn send_mesh_message(
@@ -4267,6 +4321,7 @@ fn send_mesh_message(
     team: &str,
     text: &str,
     request_id: Option<&str>,
+    reply: MeshReplyOptions,
 ) -> Value {
     if remote_leader_route().is_some() {
         return mesh_failed("mesh_send_requires_local_control_connection", None);
@@ -4314,6 +4369,17 @@ fn send_mesh_message(
     if let Some(request_id) = request_id {
         params["request_id"] = json!(request_id);
     }
+    // An answer is the default; old apps ignore these fields.
+    if !reply.offer {
+        params["reply"] = json!(false);
+    } else {
+        if let Some(ttl) = reply.ttl_seconds {
+            params["reply_ttl_seconds"] = json!(ttl);
+        }
+        if let Some(sender) = mesh_sender(|name| env::var(name).ok()) {
+            params["sender"] = sender;
+        }
+    }
     mesh_send_result(
         rpc_call_timeout(&app, "team.mesh.send", params, 95),
         request_id,
@@ -4336,6 +4402,8 @@ where
         task,
         panel,
         agent_instance_id,
+        no_reply,
+        reply_ttl,
         ..
     } = command
     else {
@@ -4370,6 +4438,10 @@ where
             "--request-id requires a mesh target",
             request_id,
         )),
+        Ok(None) if *no_reply || reply_ttl.is_some() => Some(mesh_failed(
+            "--no-reply and --reply-ttl require a mesh target",
+            None,
+        )),
         Ok(None) => None,
     }
 }
@@ -4377,6 +4449,96 @@ where
 #[cfg(test)]
 mod mesh_send_tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_send_names_its_sender_from_the_pane_environment() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert_eq!(
+            mesh_sender(env(&[
+                ("TERMMESH_TEAM", "t"),
+                ("TERMMESH_LEADER_REQUEST_TOKEN", "tok"),
+                ("TERMMESH_AGENT_INSTANCE_ID", "i"),
+            ])),
+            Some(json!({"kind": "leader", "team_name": "t", "leader_request_token": "tok"}))
+        );
+        assert_eq!(
+            mesh_sender(env(&[
+                ("TERMMESH_TEAM", "t"),
+                ("TERMMESH_AGENT_INSTANCE_ID", "i"),
+                ("TERMMESH_PANEL_ID", "p"),
+            ])),
+            Some(
+                json!({"kind": "agent", "team_name": "t", "agent_instance_id": "i", "panel_id": "p"})
+            )
+        );
+        assert_eq!(
+            mesh_sender(env(&[
+                ("TERMMESH_TEAM", "t"),
+                ("TERMMESH_AGENT_INSTANCE_ID", "i")
+            ])),
+            None,
+            "an agent without a pane id is not a sender"
+        );
+        assert_eq!(
+            mesh_sender(env(&[("TERMMESH_LEADER_REQUEST_TOKEN", "tok")])),
+            None,
+            "no team, no sender"
+        );
+    }
+
+    #[test]
+    fn reply_flags_apply_to_mesh_targets_only() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["tm-agent", "send"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+        };
+        let offered = parse(&["--mesh", "a", "x"]).unwrap();
+        assert_eq!(
+            mesh_reply_options(&offered.command),
+            MeshReplyOptions {
+                offer: true,
+                ttl_seconds: None
+            }
+        );
+        let ttl = parse(&["--mesh", "--reply-ttl", "60", "a", "x"]).unwrap();
+        assert_eq!(mesh_reply_options(&ttl.command).ttl_seconds, Some(60));
+        let off = parse(&["--mesh", "--no-reply", "a", "x"]).unwrap();
+        assert!(!mesh_reply_options(&off.command).offer);
+        for bad in [
+            &["--mesh", "--reply-ttl", "0", "a", "x"][..],
+            &["--mesh", "--reply-ttl", "3601", "a", "x"],
+            &["--mesh", "--no-reply", "--reply-ttl", "60", "a", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let local = parse(&["--no-reply", "reviewer", "x"]).unwrap();
+        let response = mesh_send_command(&local.command, |_, _, _| unreachable!()).unwrap();
+        assert_eq!(response["state"], "failed");
+    }
+
+    #[test]
+    fn a_mesh_receipt_says_whether_the_recipient_may_answer() {
+        let receipt = |extra: Value| {
+            let mut result = json!({"request_id": "r", "agent_id": "a", "state": "submitted"});
+            for (key, value) in extra.as_object().unwrap() {
+                result[key] = value.clone();
+            }
+            mesh_send_result(Ok(json!({"ok": true, "result": result})), Some("r"))
+        };
+        assert_eq!(receipt(json!({}))["reply_offered"], false);
+        assert_eq!(
+            receipt(json!({"reply_offered": true}))["reply_offered"],
+            true
+        );
+    }
 
     #[test]
     fn mesh_targets_support_qualified_names_and_lookup_ids() {
@@ -5241,12 +5403,14 @@ fn main() {
         return;
     }
 
+    let reply = mesh_reply_options(&cli.command);
     if let Some(response) = mesh_send_command(&cli.command, |selector, text, request_id| {
         send_mesh_message(
             selector,
             &resolve_team_name(cli.team.as_deref()),
             text,
             request_id,
+            reply,
         )
     }) {
         print_result(Ok(response));
@@ -6385,6 +6549,8 @@ fn main() {
             mesh: _,
             mesh_name: _,
             request_id: _,
+            no_reply: _,
+            reply_ttl: _,
         } => {
             if expect_reply && reply_timeout == 0 {
                 print_result(Err("--reply-timeout must be at least 1 second".to_string()));

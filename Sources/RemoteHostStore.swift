@@ -878,6 +878,42 @@ struct HostEntry: Identifiable, Equatable {
     }
 }
 
+/// Registered host key → host key fingerprint seen on the last connection.
+struct MeshHostFingerprints: Equatable {
+    static let defaultsKey = "meshHostKeyFingerprints"
+    private(set) var byHost: [String: String]
+    /// The latest handshake order whose key is being fingerprinted for each
+    /// host, so a slower lookup for an older key cannot land after a newer one.
+    private var newestSeen: [String: UInt64] = [:]
+
+    init(_ byHost: [String: String]) {
+        self.byHost = byHost.filter { PeerMeshHostPrincipal(fingerprint: $0.value) != nil }
+    }
+
+    /// Starts recording a key seen at `sequence`; false when a key seen at
+    /// the same time or later already started.
+    mutating func begin(forHost key: String, sequence: UInt64) -> Bool {
+        guard sequence > newestSeen[key, default: 0] else { return false }
+        newestSeen[key] = sequence
+        return true
+    }
+
+    /// Records a fingerprint for the key `begin` accepted at `sequence`; true
+    /// when that changed what is stored.
+    mutating func record(_ fingerprint: String, forHost key: String, sequence: UInt64) -> Bool {
+        guard newestSeen[key] == sequence, PeerMeshHostPrincipal(fingerprint: fingerprint) != nil,
+              byHost[key] != fingerprint
+        else { return false }
+        byHost[key] = fingerprint
+        return true
+    }
+
+    /// The first host, in key order, with `fingerprint` that `routable` accepts.
+    func host(for fingerprint: String, routable: (String) -> Bool) -> String? {
+        byHost.filter { $0.value == fingerprint }.keys.sorted().first(where: routable)
+    }
+}
+
 @MainActor
 final class RemoteHostStore: ObservableObject {
     static let shared = RemoteHostStore()
@@ -991,6 +1027,38 @@ final class RemoteHostStore: ObservableObject {
     }
 
     @Published private(set) var hosts: [String: HostEntry] = [:]
+
+    /// The host key fingerprint each registered host showed when this app
+    /// last connected to it, kept across launches. A mesh recipient uses it
+    /// to find its own route back to a verified sender
+    /// (`docs/mesh-reply-grant.md` 9.5).
+    private(set) var meshHostFingerprints = MeshHostFingerprints(
+        UserDefaults.standard.dictionary(forKey: MeshHostFingerprints.defaultsKey) as? [String: String] ?? [:]
+    )
+
+    /// Records the fingerprint of a host key a handshake saw at `sequence`
+    /// (`PeerRelayConnection.meshHostKeySequence`). Of two overlapping
+    /// connections, the one that saw its key later wins.
+    @discardableResult
+    func recordMeshHostKey(
+        _ publicKey: Data, sequence: UInt64, forHost key: String,
+        fingerprint: @escaping (Data) async -> String? = { await MeshHostProofDaemon.fingerprint(publicKey: $0) },
+        defaults: UserDefaults = .standard
+    ) -> Task<Void, Never>? {
+        guard meshHostFingerprints.begin(forHost: key, sequence: sequence) else { return nil }
+        return Task { @MainActor in
+            guard let fingerprint = await fingerprint(publicKey),
+                  self.meshHostFingerprints.record(fingerprint, forHost: key, sequence: sequence)
+            else { return }
+            defaults.set(self.meshHostFingerprints.byHost, forKey: MeshHostFingerprints.defaultsKey)
+        }
+    }
+
+    /// The registered host this app can open a team route to whose key has
+    /// `fingerprint`, or nil.
+    func meshRouteHostKey(forFingerprint fingerprint: String) -> String? {
+        meshHostFingerprints.host(for: fingerprint) { self.hosts[$0]?.teamHostSpec != nil }
+    }
     @Published private(set) var expandSignal = ExpandSignal()
     private var workspaceRosterGenerations: [String: UInt64] = [:]
 
@@ -2512,6 +2580,9 @@ final class RemoteHostStore: ObservableObject {
                         conn.hostCapabilities.has(PeerCapability.workspaceLifecycleV1)
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
                     self.hosts[key]?.servingHostInstanceID = conn.hostInstanceID
+                    if let peerKey = conn.meshHostPeerKey {
+                        self.recordMeshHostKey(peerKey, sequence: conn.meshHostKeySequence, forHost: key)
+                    }
                     self.logUnavailableFeatures(
                         key: key,
                         version: conn.hostAppVersion,
