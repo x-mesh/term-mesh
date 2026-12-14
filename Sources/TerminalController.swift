@@ -2706,10 +2706,13 @@ class TerminalController {
     /// MainActor on a semaphore: data-only work stays on `teamDataQueue`,
     /// and UI methods cooperatively hop only inside their existing handlers.
     func peerTeamCommandAsync(
-        method: String, params: [String: Any], hostPrincipal _: PeerMeshHostPrincipal? = nil
+        method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
     ) async -> String {
         if method == "team.recipients" || method == "team.mesh.send" {
             return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
+        }
+        if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
+            return await asyncTeamSend(params: params, id: 1, fromPeer: true, hostPrincipal: hostPrincipal)
         }
         if Self.teamDataCommands.contains(method) {
             return teamDataQueue.sync {
@@ -3835,7 +3838,10 @@ class TerminalController {
         }
     }
 
-    private func asyncTeamSend(params: [String: Any], id: Any?) async -> String {
+    private func asyncTeamSend(
+        params: [String: Any], id: Any?, fromPeer: Bool = false,
+        hostPrincipal: PeerMeshHostPrincipal? = nil
+    ) async -> String {
         if let mode = params["delivery_mode"] {
             guard mode as? String == "mesh",
                   let teamName = params["team_name"] as? String, !teamName.isEmpty,
@@ -3844,7 +3850,12 @@ class TerminalController {
             else {
                 return v2Error(id: id, code: "invalid_params", message: "Mesh send requires team_name, agent_id, and text")
             }
-            if let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text) {
+            let origin = fromPeer ? TeamOrchestrator.MeshMessageOrigin(
+                hostPrincipal: hostPrincipal, requestID: (params["request_id"] as? String).flatMap(UUID.init(uuidString:))
+            ) : nil
+            if let reason = await TeamOrchestrator.shared.sendMeshText(
+                teamName: teamName, agentID: agentID, text: text, origin: origin
+            ) {
                 return v2Error(id: id, code: "mesh_send_failed", message: reason)
             }
             return v2Ok(id: id, result: Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"]))

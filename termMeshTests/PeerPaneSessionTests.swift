@@ -12900,7 +12900,11 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
             "delivery_mode": "mesh", "request_id": requestID,
         ]), encoding: .utf8))
 
-        switch await GhosttyPaneSurfaceProvider().callTeamMethod("team.send", paramsJSON: json) {
+        let fingerprint = String(repeating: "a5", count: 32)
+        let principal = try XCTUnwrap(PeerMeshHostPrincipal(fingerprint: fingerprint))
+        switch await GhosttyPaneSurfaceProvider().callTeamMethod(
+            "team.send", paramsJSON: json, hostPrincipal: principal
+        ) {
         case .success(let body):
             let receipt = try XCTUnwrap(
                 JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any], body
@@ -12915,6 +12919,25 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
             XCTFail("the host reported no team subsystem")
         }
         try await waitForFile(worker.file, toContain: text)
+        let recorded = try String(contentsOf: worker.file, encoding: .utf8)
+        XCTAssertTrue(recorded.contains("Sender host key fingerprint (verified): " + fingerprint))
+        XCTAssertTrue(recorded.contains("Request id: " + requestID))
+        XCTAssertEqual(AgentSession.Speaker.mesh.displayLabel, "mesh")
+    }
+
+    @MainActor
+    func testLocalMeshTextRemainsPersonInputWithoutAHeader() async throws {
+        let worker = try installMeshWorker()
+        defer { worker.teardown() }
+        let text = "local mesh message"
+        let reason = await TeamOrchestrator.shared.sendMeshText(
+            teamName: worker.teamName, agentID: "worker-id", text: text
+        )
+        XCTAssertNil(reason)
+        try await waitForFile(worker.file, toContain: text)
+        let recorded = try String(contentsOf: worker.file, encoding: .utf8)
+        XCTAssertFalse(recorded.contains("[term-mesh]"), recorded)
+
     }
 
     /// The sender's side of a mesh send to another host: the route picks the

@@ -67,7 +67,8 @@ def main() -> int:
             time.sleep(0.1)
         assert ready.exists(), "recipient process produced no transcript"
         first = transcript.read_bytes()
-        assert first == (message + "\n\n").encode(), first
+        framed = first.decode()
+        assert framed.startswith("[term-mesh]") and f"\n{message}\n--- end message " in framed, framed
         time.sleep(2)
         assert transcript.read_bytes() == first, "another turn reached the recipient"
         assert pane_input.read_bytes() == b"", "mesh send reached the terminal"

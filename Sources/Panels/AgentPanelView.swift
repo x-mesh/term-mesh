@@ -1230,7 +1230,7 @@ private struct Instruction: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(speaker == .person ? "you" : "leader")
+                Text(speaker.displayLabel)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tint)
                 if let id = read.taskId {
@@ -2439,7 +2439,7 @@ enum TranscriptSelection {
         entries.compactMap { entry -> String? in
             switch entry {
             case .said(_, let speaker, let text):
-                return "\(speaker == .person ? "you" : "leader"): \(text)"
+                return "\(speaker.displayLabel): \(text)"
             case .answered(_, let text):
                 return text
             case .thought(_, let body):

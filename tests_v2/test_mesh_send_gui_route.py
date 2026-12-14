@@ -154,7 +154,8 @@ def main() -> int:
 
         first = wait_for(recorded_turn, "GUI native receiver transcript", timeout=10)
         [turn] = [json.loads(line) for line in first[len(baseline):].splitlines()]
-        assert [item["text"] for item in turn if item["type"] == "text"] == [message], turn
+        [framed] = [item["text"] for item in turn if item["type"] == "text"]
+        assert framed.startswith("[term-mesh]") and f"\n{message}\n--- end message " in framed, turn
         time.sleep(2)
         assert transcript.read_bytes() == first, "another turn reached the GUI recipient"
         assert pane_input.read_bytes() == b"", "mesh send typed into the GUI terminal"
