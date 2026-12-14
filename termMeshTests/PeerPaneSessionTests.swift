@@ -12838,6 +12838,52 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         ), 60)
     }
 
+    /// A recipient reads the answer time from a valid offer on a request
+    /// with a UUID id, and nothing else.
+    func testMeshReplyOfferTTLNeedsAValidOfferAndRequestID() {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D"
+        XCTAssertEqual(TerminalController.meshReplyOfferTTL(
+            ["request_id": id, "reply_offer": ["ttl_seconds": 600]]
+        ), 600)
+        for bad: [String: Any] in [
+            ["request_id": id],
+            ["request_id": "not-a-uuid", "reply_offer": ["ttl_seconds": 600]],
+            ["request_id": id, "reply_offer": ["ttl_seconds": 0]],
+            ["request_id": id, "reply_offer": ["ttl_seconds": 3601]],
+            ["request_id": id, "reply_offer": ["ttl_seconds": true]],
+            ["request_id": id, "reply_offer": 600],
+        ] {
+            XCTAssertNil(TerminalController.meshReplyOfferTTL(bad), "\(bad)")
+        }
+    }
+
+    /// The answer command appears only with a recorded slot, after the
+    /// verified lines, with the request id as the sender spelled it.
+    @MainActor
+    func testMeshOriginAddsTheAnswerCommandOnlyWithASlot() throws {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D"
+        let principal = try XCTUnwrap(PeerMeshHostPrincipal(fingerprint: String(repeating: "a", count: 64)))
+        let offered = TeamOrchestrator.MeshMessageOrigin(
+            hostPrincipal: principal, requestID: id, replyTTLSeconds: 61
+        ).frame("body", boundary: "B")
+        let lines = offered.components(separatedBy: "\n")
+        XCTAssertEqual(lines[2], "Request id: \(id)")
+        XCTAssertEqual(lines[3], "You may answer once, within 2 minutes: tm-agent mesh-reply \(id) '<text>'")
+        XCTAssertEqual(
+            lines[4],
+            "The answer goes only to the session that sent this request. Do not answer unless the task calls for it."
+        )
+        XCTAssertTrue(lines[5].hasPrefix("The message body is between"))
+        XCTAssertEqual(lines[6], "--- begin message B ---")
+        for origin in [
+            TeamOrchestrator.MeshMessageOrigin(hostPrincipal: principal, requestID: id),
+            TeamOrchestrator.MeshMessageOrigin(hostPrincipal: principal, requestID: "bad", replyTTLSeconds: 60),
+            TeamOrchestrator.MeshMessageOrigin(hostPrincipal: principal, requestID: id, replyTTLSeconds: 0),
+        ] {
+            XCTAssertFalse(origin.frame("body", boundary: "B").contains("mesh-reply"))
+        }
+    }
+
     /// A recipient finds its route back by the fingerprint each registered
     /// host showed on its last connection, and only to a host it can route to.
     func testMeshHostFingerprintsFindARouteByFingerprint() {

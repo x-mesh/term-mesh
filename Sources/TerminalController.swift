@@ -3861,6 +3861,41 @@ class TerminalController {
         return result["reason"] == nil && result["fingerprint"] is String
     }
 
+    /// The answer time a peer's `reply_offer` asks for, or nil when the
+    /// request has no valid offer and id (`docs/mesh-reply-grant.md` 9.2).
+    nonisolated static func meshReplyOfferTTL(_ params: [String: Any]) -> Int? {
+        guard let requestID = params["request_id"] as? String, UUID(uuidString: requestID) != nil,
+              let offer = params["reply_offer"] as? [String: Any],
+              let ttl = meshJSONInt(offer["ttl_seconds"]), (1...MeshReplyRequest.maxTTLSeconds).contains(ttl)
+        else { return nil }
+        return ttl
+    }
+
+    /// Records a reply slot in this host's daemon when the sender offered an
+    /// answer and this app has a registered route back to the sender's
+    /// verified host. Returns the slot's lifetime, or nil when there is none,
+    /// so the message then carries no answer command.
+    private func recordMeshReplySlot(
+        params: [String: Any], agentID: String, hostPrincipal: PeerMeshHostPrincipal?
+    ) async -> Int? {
+        guard let hostPrincipal, let ttl = Self.meshReplyOfferTTL(params),
+              let requestID = params["request_id"] as? String,
+              let route = RemoteHostStore.shared.meshRouteHostKey(forFingerprint: hostPrincipal.fingerprint)
+        else { return nil }
+        let raw = await Task.detached {
+            TermMeshDaemon.shared.rpcCallRaw(method: "team.mesh.reply_slot.record", params: [
+                "request_id": requestID, "agent_id": agentID,
+                "peer_fingerprint": hostPrincipal.fingerprint, "route_host_key": route,
+                "ttl_seconds": ttl,
+            ], timeout: 5)
+        }.value
+        guard let raw,
+              let result = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              result["reason"] == nil, result["expires_at_ms"] != nil
+        else { return nil }
+        return ttl
+    }
+
     func asyncTeamMeshRoute(params: [String: Any], id: Any?) async -> String {
         let requestID: String
         if let supplied = params["request_id"] {
@@ -3989,15 +4024,21 @@ class TerminalController {
             else {
                 return v2Error(id: id, code: "invalid_params", message: "Mesh send requires team_name, agent_id, and text")
             }
+            let replyTTL = fromPeer ? await recordMeshReplySlot(
+                params: params, agentID: agentID, hostPrincipal: hostPrincipal
+            ) : nil
             let origin = fromPeer ? TeamOrchestrator.MeshMessageOrigin(
-                hostPrincipal: hostPrincipal, requestID: params["request_id"] as? String
+                hostPrincipal: hostPrincipal, requestID: params["request_id"] as? String,
+                replyTTLSeconds: replyTTL
             ) : nil
             if let reason = await TeamOrchestrator.shared.sendMeshText(
                 teamName: teamName, agentID: agentID, text: text, origin: origin
             ) {
                 return v2Error(id: id, code: "mesh_send_failed", message: reason)
             }
-            return v2Ok(id: id, result: Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"]))
+            var receipt = Self.meshSendReceipt(agentID: agentID, requestID: params["request_id"])
+            if let replyTTL { receipt["reply_slot"] = ["ttl_seconds": replyTTL] }
+            return v2Ok(id: id, result: receipt)
         }
         guard let teamName = params["team_name"] as? String else {
             return v2Error(id: id, code: "invalid_params", message: "Missing team_name")
