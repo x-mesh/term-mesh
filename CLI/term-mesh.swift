@@ -1040,21 +1040,47 @@ struct TermMeshCLI {
             let leading = Array(rem0[..<terminator])
             let byAgent = leading.contains("--by-agent")
             let clear = leading.contains("--clear")
-            let titleArgs = leading.filter { $0 != "--by-agent" && $0 != "--clear" }
-                + rem0[min(terminator + 1, rem0.count)...]
+            let conditional = leading.contains("--if-unnamed")
+            let settings = leading.filter { $0.hasPrefix("--claude-auto-name=") }
+            let titleArgs = leading.filter {
+                !["--by-agent", "--clear", "--if-unnamed"].contains($0) && !$0.hasPrefix("--claude-auto-name=")
+            } + rem0[min(terminator + 1, rem0.count)...]
             let title = titleArgs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            if clear {
-                guard byAgent else { throw CLIError(message: "--clear requires --by-agent") }
+            if !settings.isEmpty {
+                guard settings.count == 1, ["--claude-auto-name=on", "--claude-auto-name=off"].contains(settings[0]),
+                      !byAgent, !clear, !conditional, title.isEmpty else {
+                    throw CLIError(message: "--claude-auto-name=on or =off takes no title or rename flags")
+                }
+            } else if clear {
+                guard byAgent, !conditional else { throw CLIError(message: "--clear requires --by-agent and cannot use --if-unnamed") }
                 guard title.isEmpty else { throw CLIError(message: "--clear takes no title") }
             } else if title.isEmpty {
                 throw CLIError(message: "\(command) requires a title")
             }
+            if conditional && (!byAgent || wsArg == nil || clear) {
+                throw CLIError(message: "--if-unnamed requires --by-agent and an explicit --workspace")
+            }
             let wsId = try resolveWorkspaceId(workspaceArg, client: client)
             var params: [String: Any] = ["workspace_id": wsId]
-            if !clear { params["title"] = title }
-            if byAgent { params["source"] = "agent" }
-            if clear { params["clear"] = true }
+            if let setting = settings.first {
+                params["claude_auto_name_enabled"] = setting == "--claude-auto-name=on"
+            } else {
+                if !clear { params["title"] = title }
+                if byAgent { params["source"] = "agent" }
+                if clear { params["clear"] = true }
+                if conditional {
+                    // An older app silently ignores unknown rename parameters.
+                    guard try claudeAutoNameEligibility(workspaceID: wsId, client: client) != nil else {
+                        throw CLIError(message: "The workspace does not support conditional automatic naming")
+                    }
+                    params["claude_auto_name_if_unnamed"] = true
+                }
+            }
             let payload = try client.sendV2(method: "workspace.rename", params: params)
+            if conditional, !jsonOutput, payload["title_applied"] as? Bool != true {
+                print("Workspace name unchanged")
+                return
+            }
             printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: v2OKSummary(payload, idFormat: idFormat, kinds: ["workspace"]))
 
         case "current-workspace":
@@ -3601,6 +3627,8 @@ struct TermMeshCLI {
             return """
             Usage: term-mesh rename-workspace [--workspace <id|ref>] [--by-agent] [--] <title>
                    term-mesh rename-workspace [--workspace <id|ref>] --by-agent --clear
+                   term-mesh rename-workspace [--workspace <id|ref>] --claude-auto-name=on|off
+                   term-mesh rename-workspace --workspace <id|ref> --by-agent --if-unnamed -- <name>
 
             Rename a workspace. Defaults to the current workspace.
             tmux-compatible alias: rename-window
@@ -3613,6 +3641,8 @@ struct TermMeshCLI {
               --workspace <id|ref>   Workspace to rename (default: current workspace)
               --by-agent             Set the agent's name instead of the user's
               --clear                With --by-agent, remove the agent's name
+              --claude-auto-name=on|off  Enable or disable the Claude naming hint for this workspace (default: off)
+              --if-unnamed           Set a Claude name once if enabled and still unnamed
 
             Example:
               term-mesh rename-workspace "backend logs"
@@ -3880,6 +3910,7 @@ struct TermMeshCLI {
             Flags:
               --workspace <id|ref>   Target workspace (default: $TERMMESH_WORKSPACE_ID)
               --surface <id|ref>     Target surface (default: $TERMMESH_SURFACE_ID)
+              --workspace-name-hint  For SessionStart, offer the opt-in naming hint
 
             Example:
               echo '{"session_id":"abc"}' | term-mesh claude-hook session-start
@@ -4470,6 +4501,35 @@ struct TermMeshCLI {
         }
     }
 
+    private func claudeAutoNameEligibility(workspaceID: String, client: SocketClient) throws -> Bool? {
+        let listed = try client.sendV2(method: "workspace.list", params: ["workspace_id": workspaceID])
+        let workspaces = listed["workspaces"] as? [[String: Any]] ?? []
+        return workspaces.first {
+            ($0["id"] as? String)?.caseInsensitiveCompare(workspaceID) == .orderedSame
+        }?["claude_auto_name_eligible"] as? Bool
+    }
+
+    private func claudeWorkspaceNameHint(
+        workspaceArg: String?, surfaceArg: String?, client: SocketClient
+    ) -> String? {
+        guard let workspaceArg, let workspaceID = UUID(uuidString: workspaceArg)?.uuidString,
+              let surfaceArg, let surfaceID = UUID(uuidString: surfaceArg)?.uuidString,
+              (try? claudeAutoNameEligibility(workspaceID: workspaceID, client: client)) == true,
+              let listed = try? client.sendV2(method: "surface.list", params: ["workspace_id": workspaceID]),
+              listed["workspace_id"] as? String == workspaceID,
+              let surfaces = listed["surfaces"] as? [[String: Any]],
+              surfaces.contains(where: { $0["id"] as? String == surfaceID && $0["type"] as? String == "terminal" })
+        else { return nil }
+
+        let instruction = """
+        Workspace naming is enabled for this term-mesh workspace. On the first actual task request, choose a short name of two to four lowercase words joined by hyphens. Try once using normal tool permissions: term-mesh rename-workspace --workspace \(workspaceID) --by-agent --if-unnamed -- <name>. Replace <name> with the chosen name. If the command is denied or the workspace is no longer eligible, continue the user's task without naming it.
+        """
+        return jsonString(["hookSpecificOutput": [
+            "hookEventName": "SessionStart",
+            "additionalContext": instruction
+        ]])
+    }
+
     private func runClaudeHook(commandArgs: [String], client: SocketClient) throws {
         let subcommand = commandArgs.first?.lowercased() ?? "help"
         let hookArgs = Array(commandArgs.dropFirst())
@@ -4531,7 +4591,12 @@ struct TermMeshCLI {
                 icon: "bolt.fill",
                 color: "#4C8DFF"
             )
-            print("OK")
+            if subcommand == "session-start", hookArgs.contains("--workspace-name-hint"),
+               let hint = claudeWorkspaceNameHint(workspaceArg: workspaceArg, surfaceArg: surfaceArg, client: client) {
+                print(hint)
+            } else {
+                print("OK")
+            }
 
         case "inbox-register":
             reportClaudeInbox(surfaceArg: surfaceArg, workspaceId: fallbackWorkspaceId, parsedInput: parsedInput, client: client)
@@ -5223,6 +5288,7 @@ struct TermMeshCLI {
           close-workspace --workspace <id|ref>
           select-workspace --workspace <id|ref>
           rename-workspace [--workspace <id|ref>] [--by-agent] <title>
+          rename-workspace [--workspace <id|ref>] --claude-auto-name=on|off
           rename-window [--workspace <id|ref>] <title>
           current-workspace
           read-screen [--workspace <id|ref>] [--surface <id|ref>] [--scrollback] [--lines <n>]

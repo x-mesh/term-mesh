@@ -22,7 +22,9 @@ if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ] && [ "$CLAUDE_CODE_ENTRYPOINT" != "cli" 
 fi
 
 case "$event" in
-    session-start|stop|notification)
+    session-start)
+        exec term-mesh claude-hook session-start --workspace-name-hint ;;
+    stop|notification)
         exec term-mesh claude-hook "$event" ;;
     question-capture|question-answered|question-cancelled)
         exec tm-agent claude-question "${event#question-}" ;;

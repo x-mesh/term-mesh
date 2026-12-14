@@ -16,6 +16,113 @@ final class WorkspaceAgentTitleTests: XCTestCase {
         Workspace(title: "Terminal", workingDirectory: NSTemporaryDirectory())
     }
 
+    func testClaudeAutomaticNamingRequiresOptInAndOnlyWritesOnce() {
+        let ws = workspace()
+        XCTAssertFalse(ws.applyClaudeAutoName("fix-login"))
+        ws.claudeAutoNameEnabled = true
+        XCTAssertFalse(ws.applyClaudeAutoName("not a slug"))
+        XCTAssertTrue(ws.applyClaudeAutoName("fix-login"))
+        XCTAssertEqual(ws.agentTitle, "fix-login")
+        XCTAssertFalse(ws.applyClaudeAutoName("replace-login"))
+        ws.setAgentTitle(nil)
+        ws.claudeAutoNameEnabled = false
+        ws.claudeAutoNameEnabled = true
+        XCTAssertFalse(ws.applyClaudeAutoName("replace-login"))
+        XCTAssertNil(ws.agentTitle)
+    }
+
+    func testClaudeAutomaticNamingPreservesBothKindsOfExistingName() {
+        let ws = workspace()
+        ws.claudeAutoNameEnabled = true
+        ws.setCustomTitle("My Workspace")
+        XCTAssertFalse(ws.applyClaudeAutoName("fix-login"))
+        XCTAssertEqual(ws.title, "My Workspace")
+        ws.setCustomTitle(nil)
+        XCTAssertFalse(ws.applyClaudeAutoName("fix-login"))
+
+        let agentNamed = workspace()
+        agentNamed.claudeAutoNameEnabled = true
+        agentNamed.setAgentTitle("existing-name")
+        XCTAssertFalse(agentNamed.applyClaudeAutoName("fix-login"))
+        XCTAssertEqual(agentNamed.title, "existing-name")
+    }
+
+    func testClaudeAutomaticNamingAttemptSurvivesSessionRestore() throws {
+        let before = TabManager(persistsSessionState: false)
+        let ws = try XCTUnwrap(before.tabs.first)
+        ws.claudeAutoNameEnabled = true
+        XCTAssertTrue(ws.applyClaudeAutoName("fix-login"))
+        ws.setAgentTitle(nil)
+        let saved = before.savedSessionState()
+        let after = TabManager(persistsSessionState: false)
+        after.restoreSessionForTests(saved)
+        let restored = try XCTUnwrap(after.tabs.first(where: { $0.id == ws.id }))
+        XCTAssertTrue(restored.claudeAutoNameEnabled)
+        XCTAssertTrue(restored.claudeAutoNameAttempted)
+        XCTAssertFalse(restored.applyClaudeAutoName("second-name"))
+    }
+
+    func testV2RenameAcceptsAutoNameSettingsAndRejectsConflictingFields() throws {
+        let manager = TabManager(persistsSessionState: false)
+        let ws = try XCTUnwrap(manager.tabs.first)
+        let controller = TerminalController.shared
+        let previous = controller.tabManager
+        controller.setActiveTabManager(manager)
+        defer { controller.setActiveTabManager(previous) }
+
+        let base: [String: Any] = ["workspace_id": ws.id.uuidString, "claude_auto_name_enabled": true]
+        let originalTitle = ws.title
+        guard case .ok = controller.v2WorkspaceRename(params: base) else {
+            return XCTFail("workspace.rename refused an explicit auto-name setting")
+        }
+        XCTAssertTrue(ws.claudeAutoNameEnabled)
+        XCTAssertEqual(ws.title, originalTitle)
+
+        let conflicts: [[String: Any]] = [
+            ["title": "replace-title"],
+            ["clear": true],
+            ["source": "agent"],
+            ["claude_auto_name_if_unnamed": true],
+        ]
+        for conflicting in conflicts {
+            let params = base.merging(conflicting) { _, new in new }
+            guard case .err(let code, _, _) = controller.v2WorkspaceRename(params: params) else {
+                XCTFail("workspace.rename accepted conflicting fields: " + String(describing: conflicting))
+                continue
+            }
+            XCTAssertEqual(code, "invalid_params")
+            XCTAssertTrue(ws.claudeAutoNameEnabled)
+            XCTAssertEqual(ws.title, originalTitle)
+            XCTAssertFalse(ws.claudeAutoNameAttempted)
+        }
+
+        var disable = base
+        disable["claude_auto_name_enabled"] = false
+        guard case .ok = controller.v2WorkspaceRename(params: disable) else {
+            return XCTFail("workspace.rename refused to disable auto-name")
+        }
+        XCTAssertFalse(ws.claudeAutoNameEnabled)
+    }
+
+    func testClaudeAutomaticNamingCanMakeItsFirstAttemptAfterRestore() throws {
+        let before = TabManager(persistsSessionState: false)
+        let ws = try XCTUnwrap(before.tabs.first)
+        ws.claudeAutoNameEnabled = true
+        XCTAssertFalse(ws.claudeAutoNameAttempted)
+
+        let data = try JSONEncoder().encode(before.savedSessionState())
+        let saved = try JSONDecoder().decode(SavedSessionState.self, from: data)
+        let after = TabManager(persistsSessionState: false)
+        after.restoreSessionForTests(saved)
+
+        let restored = try XCTUnwrap(after.tabs.first(where: { $0.id == ws.id }))
+        XCTAssertTrue(restored.claudeAutoNameEnabled)
+        XCTAssertFalse(restored.claudeAutoNameAttempted)
+        XCTAssertTrue(restored.applyClaudeAutoName("fix-login"))
+        XCTAssertEqual(restored.agentTitle, "fix-login")
+        XCTAssertFalse(restored.applyClaudeAutoName("second-name"))
+    }
+
     // MARK: - Precedence
 
     func test_anAgentNameOutranksTheTerminalTitle() {

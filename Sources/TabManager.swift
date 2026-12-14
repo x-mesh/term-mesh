@@ -590,6 +590,8 @@ class TabManager {
                 title: workspace.title,
                 customTitle: workspace.customTitle,
                 agentTitle: workspace.agentTitle,
+                claudeAutoNameEnabled: workspace.claudeAutoNameEnabled ? true : nil,
+                claudeAutoNameAttempted: workspace.claudeAutoNameAttempted ? true : nil,
                 directory: workspace.currentDirectory,
                 isPinned: workspace.isPinned,
                 customColor: workspace.customColor,
@@ -758,6 +760,10 @@ class TabManager {
                 : nil
             let workspace = addWorkspace(
                 workingDirectory: rootDir, select: false, id: restoredID
+            )
+            workspace.restoreClaudeAutoName(
+                enabled: saved.claudeAutoNameEnabled ?? false,
+                attempted: saved.claudeAutoNameAttempted ?? false
             )
             if let agentTitle = saved.agentTitle {
                 workspace.setAgentTitle(agentTitle)
@@ -1136,6 +1142,23 @@ class TabManager {
         if selectedTabId == tabId {
             updateWindowTitle(for: tabs[index])
         }
+    }
+
+    func setClaudeAutoName(for workspace: Workspace, enabled: Bool) {
+        workspace.claudeAutoNameEnabled = enabled
+        scheduleSessionSave()
+    }
+
+    func applyClaudeAutoName(_ title: String, to workspace: Workspace) -> Bool {
+        let attemptedBefore = workspace.claudeAutoNameAttempted
+        let applied = workspace.applyClaudeAutoName(title)
+        if applied, selectedTabId == workspace.id {
+            updateWindowTitle(for: workspace)
+        }
+        if workspace.claudeAutoNameAttempted != attemptedBefore {
+            scheduleSessionSave()
+        }
+        return applied
     }
 
     func setAgentTitle(tabId: UUID, title: String?) {

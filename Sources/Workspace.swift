@@ -39,6 +39,8 @@ final class Workspace: Identifiable {
     /// typed always wins, and above the focused pane's terminal title, so the
     /// agent's name is not replaced by every title the pane sets.
     var agentTitle: String?
+    var claudeAutoNameEnabled = false
+    private(set) var claudeAutoNameAttempted = false
     var isPinned: Bool = false
     var customColor: String?  // hex string, e.g. "#C0392B"
     /// Injected config provider (defaults to singleton for backward compatibility).
@@ -1438,6 +1440,32 @@ final class Workspace: Identifiable {
 
     var hasAssignedName: Bool {
         hasCustomTitle || agentTitle != nil
+    }
+
+    var canAutoNameFromClaude: Bool {
+        claudeAutoNameEnabled && !claudeAutoNameAttempted && !hasAssignedName
+    }
+
+    nonisolated static func isClaudeAutoName(_ title: String) -> Bool {
+        let words = title.split(separator: "-", omittingEmptySubsequences: false)
+        return title.utf8.count <= 64 && (2...4).contains(words.count) && words.allSatisfy { word in
+            !word.isEmpty && word.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) }
+        }
+    }
+
+    func restoreClaudeAutoName(enabled: Bool, attempted: Bool) {
+        claudeAutoNameEnabled = enabled
+        claudeAutoNameAttempted = attempted
+    }
+
+    func applyClaudeAutoName(_ title: String) -> Bool {
+        guard claudeAutoNameEnabled, !claudeAutoNameAttempted, Self.isClaudeAutoName(title) else {
+            return false
+        }
+        claudeAutoNameAttempted = true
+        guard !hasAssignedName else { return false }
+        setAgentTitle(title)
+        return true
     }
 
     private var resolvedTitle: String {

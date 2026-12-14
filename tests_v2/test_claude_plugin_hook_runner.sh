@@ -56,7 +56,10 @@ expect_silent() {
     [ ! -s "$LOG" ] || fail "$event $*: expected no call, got '$(cat "$LOG")'"
 }
 
-expect_call session-start      "term-mesh claude-hook session-start"
+expect_call session-start      "term-mesh claude-hook session-start --workspace-name-hint"
+expect_silent session-start TERMMESH_TEAM_AGENT=1
+expect_silent session-start CLAUDE_CODE_ENTRYPOINT=sdk-cli
+expect_silent session-start TERMMESH_CLAUDE_HOOKS_DISABLED=1
 expect_call stop               "term-mesh claude-hook stop"
 expect_call notification       "term-mesh claude-hook notification"
 expect_call question-capture   "tm-agent claude-question capture"

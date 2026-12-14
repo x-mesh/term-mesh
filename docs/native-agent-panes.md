@@ -177,3 +177,22 @@ VERIFY (stale CLI 이름·동작 불일치):
 rg -n 'agentPipeTransport|Agent Panes|Native Agent|cursor-agent|tm-agent-bridge' AGENTS.md CLAUDE.md CHANGELOG.md docs/native-agent-panes.md docs/spike/agent-pipe-render.md
 xcodebuild -project GhosttyTabs.xcodeproj -scheme term-mesh-unit -configuration Debug -destination 'platform=macOS' -only-testing:termMeshTests/AgentSessionTests -only-testing:termMeshTests/AgentPipeCompletionTests test
 ```
+
+
+## Optional Claude workspace names
+
+Automatic workspace names are off by default.
+Run this command in a workspace to enable its hint.
+
+```sh
+term-mesh rename-workspace --claude-auto-name=on
+```
+
+Start a Claude Code CLI session in the workspace.
+The hook asks Claude to try a short name on the first task.
+The name contains two to four words with hyphens.
+The command uses the verified workspace ID and the agent name field.
+It honors the tool permission settings and preserves a name that already exists.
+
+Use `--claude-auto-name=off` to disable the hint. A naming attempt that
+reaches the app stays recorded when you clear the name or restore the workspace.

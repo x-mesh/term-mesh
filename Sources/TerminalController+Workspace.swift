@@ -20,6 +20,7 @@ extension TerminalController {
                     "title": ws.title,
                     "custom_title": v2OrNull(ws.customTitle),
                     "agent_title": v2OrNull(ws.agentTitle),
+                    "claude_auto_name_eligible": ws.canAutoNameFromClaude,
                     "selected": ws.id == tabManager.selectedTabId,
                     "pinned": ws.isPinned
                 ]
@@ -494,12 +495,18 @@ extension TerminalController {
         guard source == "user" || source == "agent" else {
             return .err(code: "invalid_params", message: "source must be \"user\" or \"agent\"", data: nil)
         }
+        let setClaudeAutoName = params["claude_auto_name_enabled"] as? Bool
+        let conditional = (params["claude_auto_name_if_unnamed"] as? Bool) == true
         let clear = (params["clear"] as? Bool) == true
         if clear, source != "agent" {
             return .err(code: "invalid_params", message: "clear is only valid with source \"agent\"", data: nil)
         }
         let title = (v2String(params, "title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if clear != title.isEmpty {
+        if setClaudeAutoName != nil {
+            guard source == "user", !clear, !conditional, title.isEmpty else {
+                return .err(code: "invalid_params", message: "Auto-name settings take no title", data: nil)
+            }
+        } else if clear != title.isEmpty {
             return .err(
                 code: "invalid_params",
                 message: clear ? "clear takes no title" : "Missing or invalid title",
@@ -507,16 +514,27 @@ extension TerminalController {
             )
         }
 
+        if conditional && (source != "agent" || clear || !Workspace.isClaudeAutoName(title)) {
+            return .err(code: "invalid_params", message: "Auto-name requires 2–4 lowercase hyphenated words", data: nil)
+        }
+
         var renamed = false
+        var titleApplied = false
         var effectiveTitle = title
         var customTitle: String?
         var agentTitle: String?
         v2MainSync {
             guard let workspace = tabManager.tabs.first(where: { $0.id == workspaceId }) else { return }
-            if source == "agent" {
+            if let setClaudeAutoName {
+                tabManager.setClaudeAutoName(for: workspace, enabled: setClaudeAutoName)
+            } else if conditional {
+                titleApplied = tabManager.applyClaudeAutoName(title, to: workspace)
+            } else if source == "agent" {
                 tabManager.setAgentTitle(tabId: workspaceId, title: clear ? nil : title)
+                titleApplied = true
             } else {
                 tabManager.setCustomTitle(tabId: workspaceId, title: title)
+                titleApplied = true
             }
             effectiveTitle = workspace.title
             customTitle = workspace.customTitle
@@ -539,6 +557,7 @@ extension TerminalController {
             "window_ref": v2Ref(kind: .window, uuid: windowId),
             "title": effectiveTitle,
             "source": source,
+            "title_applied": titleApplied,
             "custom_title": v2OrNull(customTitle),
             "agent_title": v2OrNull(agentTitle)
         ])
