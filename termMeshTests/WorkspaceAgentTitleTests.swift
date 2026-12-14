@@ -145,4 +145,68 @@ final class WorkspaceAgentTitleTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: object)
         return try JSONDecoder().decode(SavedWorkspaceState.self, from: data)
     }
+
+    // MARK: - Titlebar name
+
+    private func stableName(
+        custom: String? = nil,
+        agent: String? = nil,
+        worktree: String? = nil,
+        directory: String = "/Users/me/src/repo"
+    ) -> String {
+        ContentView.titlebarStableName(
+            customTitle: custom,
+            agentTitle: agent,
+            worktreeName: worktree,
+            directory: directory
+        )
+    }
+
+    func test_titlebarNameRanksUserThenAgentThenWorktreeThenDirectory() {
+        XCTAssertEqual(stableName(custom: "user name", agent: "agent-name", worktree: "wt"), "user name")
+        XCTAssertEqual(stableName(agent: "agent-name", worktree: "wt"), "agent-name")
+        XCTAssertEqual(stableName(worktree: "wt"), "wt")
+        XCTAssertEqual(stableName(), "repo")
+    }
+
+    func test_titlebarNameSkipsBlankNames() {
+        XCTAssertEqual(stableName(custom: "  ", agent: "\n", worktree: ""), "repo")
+    }
+
+    func test_titlebarNameIgnoresTheTerminalTitle() {
+        let ws = workspace()
+        ws.applyProcessTitle("✳ Running tests")
+        let name = ContentView.titlebarStableName(
+            customTitle: ws.customTitle,
+            agentTitle: ws.agentTitle,
+            worktreeName: ws.worktreeName,
+            directory: ws.currentDirectory
+        )
+        XCTAssertNotEqual(name, "✳ Running tests")
+        XCTAssertEqual(name, (ws.currentDirectory as NSString).lastPathComponent)
+    }
+
+    func test_aGitWorkspaceWithoutANameShowsTheDirectoryOnceInTheChip() {
+        let labels = ContentView.titlebarNameLabels(chipShown: true, name: "repo", directory: "repo", isWorktree: false)
+        XCTAssertEqual(labels.chipName, "repo")
+        XCTAssertEqual(labels.directoryLabel, "")
+    }
+
+    func test_aNamedGitWorkspaceShowsTheNameInTheChipAndTheDirectoryBesideIt() {
+        let labels = ContentView.titlebarNameLabels(chipShown: true, name: "agent-name", directory: "repo", isWorktree: false)
+        XCTAssertEqual(labels.chipName, "agent-name")
+        XCTAssertEqual(labels.directoryLabel, "repo")
+    }
+
+    func test_aWorktreeKeepsItsDirectoryHiddenBesideTheChip() {
+        let labels = ContentView.titlebarNameLabels(chipShown: true, name: "user name", directory: "feat-x", isWorktree: true)
+        XCTAssertEqual(labels.chipName, "user name")
+        XCTAssertEqual(labels.directoryLabel, "")
+    }
+
+    func test_withoutAGitChipTheNameTakesTheDirectorySlot() {
+        let labels = ContentView.titlebarNameLabels(chipShown: false, name: "agent-name", directory: "notes", isWorktree: false)
+        XCTAssertEqual(labels.chipName, "")
+        XCTAssertEqual(labels.directoryLabel, "agent-name")
+    }
 }
