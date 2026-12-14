@@ -3851,7 +3851,7 @@ class TerminalController {
                 return v2Error(id: id, code: "invalid_params", message: "Mesh send requires team_name, agent_id, and text")
             }
             let origin = fromPeer ? TeamOrchestrator.MeshMessageOrigin(
-                hostPrincipal: hostPrincipal, requestID: (params["request_id"] as? String).flatMap(UUID.init(uuidString:))
+                hostPrincipal: hostPrincipal, requestID: params["request_id"] as? String
             ) : nil
             if let reason = await TeamOrchestrator.shared.sendMeshText(
                 teamName: teamName, agentID: agentID, text: text, origin: origin

@@ -12893,7 +12893,7 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
     func testGUIPeerMeshSendDeliversToARunningWorkerAndAnswersWithTheReceipt() async throws {
         let worker = try installMeshWorker()
         defer { worker.teardown() }
-        let requestID = UUID().uuidString
+        let requestID = "aBcDeF01-2345-4789-aBcD-ef0123456789"
         let text = "mesh hello \(UUID().uuidString.prefix(8))"
         let json = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: [
             "team_name": worker.teamName, "agent_id": "worker-id", "text": text,
