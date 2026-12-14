@@ -177,7 +177,14 @@ stage_remote_relay_fixture() {
   fixture_id="${candidate_sha:0:12}-$E2E_RUN_ID"
   REMOTE_FIXTURE_ROOT="/tmp/term-mesh-release-relay-$fixture_id"
   REMOTE_AGENT_CLI_BACKUP="/tmp/term-mesh-release-relay-cli-$fixture_id"
-  if ! ssh "$REMOTE_FIXTURE_SSH_TARGET" 'test -x "$HOME/.local/bin/claude"'; then
+  cli_check=0
+  ssh "$REMOTE_FIXTURE_SSH_TARGET" 'test -x "$HOME/.local/bin/claude"' || cli_check=$?
+  # ssh exits 255 when it cannot connect or authenticate (a dead ssh-agent,
+  # an unreachable host); that is not a missing CLI on the peer.
+  if [ "$cli_check" -eq 255 ]; then
+    echo "ERROR: cannot reach the fixture host over ssh: $REMOTE_FIXTURE_SSH_TARGET" >&2
+    exit 1
+  elif [ "$cli_check" -ne 0 ]; then
     echo "ERROR: peer agent CLI must be executable before staging the fixture" >&2
     exit 1
   fi
