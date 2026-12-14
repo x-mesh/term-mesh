@@ -12994,6 +12994,48 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertEqual(saved?[host], fingerprint)
     }
 
+    /// A daemon forward is taken only with this launch's token and a well
+    /// formed fingerprint, and only the mesh fields go on to the send path.
+    func testMeshTeamForwardNeedsTheTokenAndPassesOnlyMeshFields() throws {
+        let token = MeshAppRoute.token
+        let fingerprint = String(repeating: "a", count: 64)
+        let forward: [String: Any] = [
+            "delivery_mode": "mesh", "team_name": "t", "agent_id": "a", "text": "hi",
+            "request_id": "44DCECC3-DB10-43B1-AEF4-3145D61C293D", "reply_offer": ["ttl_seconds": 60],
+            "verified_fingerprint": fingerprint, "route_token": token, "scope": "published",
+        ]
+        let taken = try XCTUnwrap(TerminalController.meshTeamForward(forward, token: token))
+        XCTAssertEqual(taken.principal.fingerprint, fingerprint)
+        XCTAssertEqual(Set(taken.params.keys), ["delivery_mode", "team_name", "agent_id", "text", "request_id", "reply_offer"])
+        XCTAssertGreaterThanOrEqual(token.count, 32)
+
+        var wrongToken = forward
+        wrongToken["route_token"] = String(token.dropLast()) + "x"
+        var noToken = forward
+        noToken["route_token"] = nil
+        var badFingerprint = forward
+        badFingerprint["verified_fingerprint"] = "forged"
+        var notMesh = forward
+        notMesh["delivery_mode"] = "direct"
+        for params in [wrongToken, noToken, badFingerprint, notMesh] {
+            XCTAssertNil(TerminalController.meshTeamForward(params, token: token))
+        }
+    }
+
+    /// A Hello renews the daemon's route only when none is in flight and the
+    /// last success is missing or old.
+    func testMeshAppRouteRenewsOnlyWhenDue() {
+        let now = Date()
+        let interval = MeshAppRoute.refreshInterval
+        XCTAssertTrue(MeshAppRoute.renewalDue(registeredAt: nil, inFlight: false, hasSocket: true, now: now))
+        XCTAssertFalse(MeshAppRoute.renewalDue(registeredAt: nil, inFlight: false, hasSocket: false, now: now))
+        XCTAssertFalse(MeshAppRoute.renewalDue(registeredAt: nil, inFlight: true, hasSocket: true, now: now))
+        XCTAssertFalse(MeshAppRoute.renewalDue(
+            registeredAt: now.addingTimeInterval(-interval / 2), inFlight: false, hasSocket: true, now: now))
+        XCTAssertTrue(MeshAppRoute.renewalDue(
+            registeredAt: now.addingTimeInterval(-interval), inFlight: false, hasSocket: true, now: now))
+    }
+
     /// A settle the daemon does not confirm is retried within the claim lease
     /// and reported as unsettled when every attempt fails (#1349 L2).
     func testMeshReplySettleRetriesWithinTheLeaseAndReportsFailure() async {

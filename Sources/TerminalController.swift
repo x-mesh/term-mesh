@@ -2568,6 +2568,7 @@ class TerminalController {
         "team.send",
         "team.mesh.send",
         "team.mesh.reply.send",
+        "team.mesh.send_team_for",
         "team.leader.send",
         "team.broadcast",
         "team.read",
@@ -2832,7 +2833,8 @@ class TerminalController {
     func peerTeamCommandAsync(
         method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
     ) async -> String {
-        if method == "team.recipients" || method == "team.mesh.send" || method == "team.mesh.reply.send" {
+        if method == "team.recipients" || method == "team.mesh.send" || method == "team.mesh.reply.send"
+            || method == MeshAppRoute.forwardMethod {
             return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
         }
         if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
@@ -3100,6 +3102,8 @@ class TerminalController {
             return await asyncTeamMeshRoute(params: params, id: id)
         case "team.mesh.reply.send":
             return await asyncTeamMeshReplySend(params: params, id: id)
+        case MeshAppRoute.forwardMethod:
+            return await asyncTeamMeshSendTeamFor(params: params, id: id)
         case "team.leader.send":
             return await asyncTeamLeaderSend(params: params, id: id)
         case "team.broadcast":
@@ -4253,6 +4257,38 @@ class TerminalController {
         if let reason = receipt?["reason"] as? String, !reason.isEmpty { return reason }
         if !response.errorMessage.isEmpty { return response.errorMessage }
         return response.errorCode.isEmpty ? "invalid_reply_receipt" : response.errorCode
+    }
+
+    /// `team.mesh.send_team_for`: a mesh send another host made to this Mac
+    /// that reached this app's daemon (the session owner it advertises). Only
+    /// the daemon holds the token, so only it can name a verified host here;
+    /// the message then goes the way a direct peer's mesh send does.
+    private func asyncTeamMeshSendTeamFor(params: [String: Any], id: Any?) async -> String {
+        guard let request = Self.meshTeamForward(params, token: MeshAppRoute.token) else {
+            return v2Error(id: id, code: "mesh_send_failed", message: "team_not_found")
+        }
+        return await asyncTeamSend(
+            params: request.params, id: id, fromPeer: true, hostPrincipal: request.principal
+        )
+    }
+
+    /// The peer's mesh fields and the proved host from a daemon forward, or
+    /// nil unless the token is this launch's and the fingerprint is well formed.
+    nonisolated static func meshTeamForward(
+        _ params: [String: Any], token: String
+    ) -> (params: [String: Any], principal: PeerMeshHostPrincipal)? {
+        guard let given = params["route_token"] as? String,
+              given.utf8.count == token.utf8.count,
+              zip(given.utf8, token.utf8).reduce(0, { $0 | ($1.0 ^ $1.1) }) == 0,
+              let fingerprint = params["verified_fingerprint"] as? String,
+              let principal = PeerMeshHostPrincipal(fingerprint: fingerprint),
+              params["delivery_mode"] as? String == "mesh"
+        else { return nil }
+        var forwarded: [String: Any] = ["delivery_mode": "mesh"]
+        for key in ["team_name", "agent_id", "text", "request_id", "reply_offer"] {
+            if let value = params[key] { forwarded[key] = value }
+        }
+        return (forwarded, principal)
     }
 
     private func asyncTeamSend(
@@ -9007,5 +9043,87 @@ private extension String {
     var nilIfBlankTC: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// This app as the team mesh recipient its daemon forwards to. The app
+/// advertises the daemon's peer socket as its session owner, so another
+/// host's mesh send for an app team arrives at the daemon; the daemon hands it
+/// here with `forwardMethod` and this launch's token.
+enum MeshAppRoute {
+    static let forwardMethod = "team.mesh.send_team_for"
+    /// Random per launch; only this app and its daemon know it.
+    static let token = UUID().uuidString + UUID().uuidString
+    /// How long a successful registration is trusted before a Hello renews it.
+    static let refreshInterval: TimeInterval = 30
+
+    private struct State {
+        var controlSocket: String?
+        var registeredAt: Date?
+        var inFlight = false
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Records where this app's control socket listens. Called when the
+    /// socket server starts.
+    static func setControlSocket(_ path: String) {
+        state.withLock {
+            if $0.controlSocket != path { $0.registeredAt = nil }
+            $0.controlSocket = path
+        }
+    }
+
+    /// Registers the route now, as on a daemon (re)connect: a restarted or
+    /// upgraded daemon has forgotten it.
+    static func register(socketPath: String) {
+        setControlSocket(socketPath)
+        send(force: true)
+    }
+
+    /// Renews the route when it is older than `refreshInterval`. The peer
+    /// server calls this on each Hello that names the daemon as the session
+    /// owner, the one moment another host is told to send there. Tests launch
+    /// the app without the daemon event subscription, so registration cannot
+    /// depend on it.
+    static func refreshIfStale(now: Date = Date()) {
+        send(force: false, now: now)
+    }
+
+    /// Whether a renewal is due: a socket is known, nothing is in flight, and
+    /// the last success is missing or older than the interval.
+    static func renewalDue(registeredAt: Date?, inFlight: Bool, hasSocket: Bool, now: Date) -> Bool {
+        guard hasSocket, !inFlight else { return false }
+        guard let registeredAt else { return true }
+        return now.timeIntervalSince(registeredAt) >= refreshInterval
+    }
+
+    private static func send(force: Bool, now: Date = Date()) {
+        let socketPath: String? = state.withLock {
+            guard let socket = $0.controlSocket,
+                  force || renewalDue(registeredAt: $0.registeredAt, inFlight: $0.inFlight,
+                                      hasSocket: true, now: now)
+            else { return nil }
+            $0.inFlight = true
+            return socket
+        }
+        guard let socketPath else { return }
+        Task.detached {
+            let answer = TermMeshDaemon.shared.rpcCallRaw(
+                method: "team.mesh.app_route.set",
+                params: ["socket_path": socketPath, "token": token], timeout: 2
+            )
+            let registered = answer.flatMap { raw in
+                (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+            }.map { ($0["result"] as? [String: Any])?["registered"] as? Bool == true
+                || $0["registered"] as? Bool == true } ?? false
+            state.withLock {
+                $0.inFlight = false
+                if registered, $0.controlSocket == socketPath { $0.registeredAt = Date() }
+            }
+            if !registered {
+                Logger.team.info("mesh app route not registered: \(answer ?? "no daemon answer", privacy: .public)")
+            }
+        }
     }
 }

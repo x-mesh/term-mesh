@@ -12,6 +12,7 @@ pub(crate) mod fd_limit;
 pub mod framing;
 pub mod handoff;
 pub mod layout;
+pub(crate) mod mesh_app_route;
 pub(crate) mod mesh_host_proof;
 pub(crate) mod mesh_publications;
 pub(crate) mod mesh_reply_grants;

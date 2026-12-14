@@ -539,7 +539,13 @@ final class PeerHostCoordinator: NSObject {
         // Resolved per Hello rather than decided here: this server usually
         // finishes starting before the daemon has bound its socket, so any
         // answer available at this line is a guess.
-        config.resolveSessionHostSocket = { TermMeshDaemon.shared.advertisedSessionHostSocket }
+        config.resolveSessionHostSocket = {
+            let owner = TermMeshDaemon.shared.advertisedSessionHostSocket
+            // A host told to send to the daemon reaches this app's teams only
+            // through the route the daemon holds for this app.
+            if !owner.isEmpty { MeshAppRoute.refreshIfStale() }
+            return owner
+        }
         // How loaded this Mac is, for a viewer's titlebar and its low-disk
         // badge. The daemon beside this app already samples all of it for the
         // resource monitor, so this reads that rather than starting a second
