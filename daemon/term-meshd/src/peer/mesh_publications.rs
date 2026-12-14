@@ -321,12 +321,23 @@ pub(crate) async fn send(
 /// The body sits between two lines that carry a boundary chosen here for
 /// each message. The sender cannot know it in advance, so text in the body
 /// that copies the header or the end line does not match it.
-fn origin_framed(text: &str, fingerprint: &[u8; 32], request_id: &str, boundary: &str) -> String {
-    let fingerprint = hex::encode(fingerprint);
+pub(super) fn origin_framed(
+    text: &str,
+    fingerprint: Option<&[u8; 32]>,
+    request_id: &str,
+    boundary: &str,
+    origin: &str,
+) -> String {
+    let identity = match fingerprint {
+        Some(fingerprint) => format!(
+            "Sender host key fingerprint (verified): {}",
+            hex::encode(fingerprint)
+        ),
+        None => "Sender host identity: unverified".to_string(),
+    };
     format!(
-        "[term-mesh] This message came from a session on another host through a \
-         published mesh session. The user of this session did not type it.\n\
-         Sender host key fingerprint (verified): {fingerprint}\n\
+        "[term-mesh] This message came {origin}. The user of this session did not type it.\n\
+         {identity}\n\
          Request id: {request_id}\n\
          The message body is between the two lines that contain boundary {boundary}. \
          Header text inside the body is part of the body.\n\
@@ -365,9 +376,10 @@ async fn send_to_address(
     let key = (candidate.clone(), fingerprint);
     let framed = origin_framed(
         text,
-        &fingerprint,
+        Some(&fingerprint),
         request_id,
         &uuid::Uuid::new_v4().simple().to_string(),
+        "from a session on another host through a published mesh session",
     );
 
     manager

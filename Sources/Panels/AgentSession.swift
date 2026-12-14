@@ -507,6 +507,15 @@ final class AgentSession {
     enum Speaker: Equatable, Codable, Sendable {
         case leader
         case person
+        case mesh
+
+        var displayLabel: String {
+            switch self {
+            case .leader: return "leader"
+            case .person: return "you"
+            case .mesh: return "mesh"
+            }
+        }
     }
 
     enum DiagnosticSeverity: Equatable {
@@ -1456,7 +1465,7 @@ final class AgentSession {
             switch row.entry {
             case .said(_, let speaker, let text):
                 let instruction = read(instruction: text)
-                return "\(speaker == .person ? "you" : "leader"): "
+                return "\(speaker.displayLabel): "
                     + redactingCredentials(instruction.headline)
             case .answered(_, let text):
                 return redactingCredentials(text)
@@ -3062,10 +3071,10 @@ final class AgentSession {
         }
         // A person joining a turn the CLI started itself makes it theirs: the
         // result may now answer them, so it must not close the pending task.
-        if turnInFlight, speaker == .person, turnOrigin == .selfStarted {
+        if turnInFlight, speaker != .leader, turnOrigin == .selfStarted {
             turnOrigin = .person
         }
-        if speaker == .person {
+        if speaker != .leader {
             openTurn(.person)
         } else {
             openTurn(taskId == nil ? .leaderPlain : .dispatch)

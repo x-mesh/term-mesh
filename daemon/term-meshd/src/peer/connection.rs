@@ -3027,7 +3027,17 @@ async fn run_headless_team_call(
                 if let Some(reason) = manager.recipient_unavailable_reason(target) {
                     return err("mesh_send_failed", reason.into());
                 }
-                return match manager.send_message(target, &format!("{text}\n")).await {
+                let request_id = params["request_id"]
+                    .as_str()
+                    .filter(|value| uuid::Uuid::parse_str(value).is_ok());
+                let framed = super::mesh_publications::origin_framed(
+                    text,
+                    host_principal.map(|principal| &principal.fingerprint),
+                    request_id.unwrap_or("unavailable"),
+                    &uuid::Uuid::new_v4().simple().to_string(),
+                    "through a team mesh route",
+                );
+                return match manager.send_message(target, &format!("{framed}\n")).await {
                     Ok(()) => ok(serde_json::json!({
                         "sent": true, "text_delivered": true, "return_required": false,
                         "delivery_scope": "transport_write", "agent_id": target,
@@ -5772,7 +5782,26 @@ mod team_task_diff_tests {
     }
 
     #[tokio::test]
-    async fn mesh_send_writes_the_exact_text_to_a_running_recipient() {
+    async fn mesh_send_labels_a_verified_sender_and_preserves_request_id() {
+        let principal = HostPrincipal {
+            fingerprint: [0xA5; 32],
+        };
+        assert_team_mesh_origin(
+            Some(&principal),
+            &format!(
+                "Sender host key fingerprint (verified): {}",
+                "a5".repeat(32)
+            ),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mesh_send_labels_an_unverified_sender() {
+        assert_team_mesh_origin(None, "Sender host identity: unverified").await;
+    }
+
+    async fn assert_team_mesh_origin(principal: Option<&HostPrincipal>, identity: &str) {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -5801,15 +5830,17 @@ mod team_task_diff_tests {
         drop(locked);
 
         let text = "one mesh message";
+        let request_id = "aBcDeF01-2345-4789-aBcD-ef0123456789";
         let response = run_headless_team_call(
             &manager,
             None,
             "team.send",
             &serde_json::json!({
                 "delivery_mode": "mesh", "team_name": "mesh", "agent_id": agent.id, "text": text,
+                "request_id": request_id,
             })
             .to_string(),
-            None,
+            principal,
         )
         .await;
         assert!(response.ok, "{}", response.error_message);
@@ -5827,7 +5858,21 @@ mod team_task_diff_tests {
         })
         .await
         .expect("recipient did not record mesh input");
-        assert_eq!(recorded, format!("{text}\n\n"));
+        assert!(recorded.starts_with("[term-mesh]"));
+        assert!(recorded.lines().any(|line| line == identity), "{recorded}");
+        assert!(
+            recorded
+                .lines()
+                .any(|line| line.strip_prefix("Request id: ") == Some(request_id)),
+            "{recorded}"
+        );
+        let body = recorded.split_once("--- begin message ").unwrap().1;
+        let (begin, _) = body.split_once('\n').unwrap();
+        let boundary = begin.strip_suffix(" ---").unwrap();
+        assert_eq!(
+            body,
+            format!("{boundary} ---\n{text}\n--- end message {boundary} ---\n\n")
+        );
     }
 
     #[tokio::test]

@@ -101,7 +101,9 @@ def main() -> int:
 
         first = wait_for(recorded_turn, "recipient transcript", timeout=10)
         [record] = [json.loads(line) for line in first.splitlines()]
-        assert record["type"] == "user" and record["message"]["content"] == message + "\n", record
+        framed = record["message"]["content"]
+        assert record["type"] == "user" and framed.startswith("[term-mesh]"), record
+        assert f"\n{message}\n--- end message " in framed, record
         time.sleep(2)
         assert transcript.read_bytes() == first, "another turn reached the recipient"
         assert pane_input.read_bytes() == b"", "mesh send reached the recorder pane"
