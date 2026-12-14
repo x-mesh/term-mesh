@@ -130,8 +130,16 @@ fn with_local_key(key: &SigningKey, method: &str, params: &Value) -> anyhow::Res
     let recipient = key.verifying_key().to_bytes();
     match method {
         "mesh.host_proof.public_key" => Ok(json!({"public_key": hex::encode(recipient)})),
+        // With `public_key`, another host's key: the app records the
+        // fingerprint of each host it connects to, to find a route back to it
+        // from a verified principal.
         "mesh.host_proof.fingerprint" => {
-            Ok(json!({"fingerprint": blake3::hash(&recipient).to_hex().as_str()}))
+            let key = if params.get("public_key").is_some() {
+                hex_param::<32>(params, "public_key")?
+            } else {
+                recipient
+            };
+            Ok(json!({"fingerprint": blake3::hash(&key).to_hex().as_str()}))
         }
         "mesh.host_proof.sign" => {
             let challenge = Challenge {
@@ -195,6 +203,37 @@ mod tests {
             json!({"fingerprint": blake3::hash(sender.verifying_key().as_bytes()).to_hex().as_str()})
         );
         assert!(with_local_key(&sender, "mesh.host_proof.verify", &request).is_err());
+    }
+
+    #[test]
+    fn the_fingerprint_of_another_key_matches_the_principal_a_proof_gives() {
+        let local = SigningKey::from_bytes(&[7; 32]);
+        let other = SigningKey::from_bytes(&[8; 32]);
+        let own = with_local_key(&local, "mesh.host_proof.fingerprint", &json!({})).unwrap();
+        assert_eq!(
+            own["fingerprint"],
+            blake3::hash(local.verifying_key().as_bytes())
+                .to_hex()
+                .as_str()
+        );
+        let theirs = with_local_key(
+            &local,
+            "mesh.host_proof.fingerprint",
+            &json!({"public_key": hex::encode(other.verifying_key().as_bytes())}),
+        )
+        .unwrap();
+        assert_eq!(
+            theirs["fingerprint"],
+            blake3::hash(other.verifying_key().as_bytes())
+                .to_hex()
+                .as_str()
+        );
+        assert!(with_local_key(
+            &local,
+            "mesh.host_proof.fingerprint",
+            &json!({"public_key": "zz"})
+        )
+        .is_err());
     }
 
     #[test]

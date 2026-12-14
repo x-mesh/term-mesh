@@ -12761,6 +12761,100 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertTrue(supported)
     }
 
+    /// A mesh send offers its recipient one answer by default, for 900 s;
+    /// `reply` and `reply_ttl_seconds` must have the right JSON types.
+    func testMeshReplyRequestDefaultsAndBounds() throws {
+        let parse = { (params: [String: Any]) in TerminalController.meshReplyRequest(params) }
+        let plain = try XCTUnwrap(parse([:]))
+        XCTAssertTrue(plain.offer)
+        XCTAssertEqual(plain.ttlSeconds, 900)
+        XCTAssertFalse(try XCTUnwrap(parse(["reply": false])).offer)
+        XCTAssertEqual(try XCTUnwrap(parse(["reply_ttl_seconds": 3600])).ttlSeconds, 3600)
+        for bad: [String: Any] in [
+            ["reply_ttl_seconds": 0], ["reply_ttl_seconds": 3601], ["reply_ttl_seconds": true],
+            ["reply_ttl_seconds": 1.5], ["reply_ttl_seconds": "60"], ["reply": 1], ["reply": "false"],
+        ] {
+            XCTAssertNil(parse(bad), "\(bad)")
+        }
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(#"{"reply":true,"reply_ttl_seconds":60}"#.utf8)
+        ) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(parse(decoded)).ttlSeconds, 60)
+    }
+
+    /// The grant names only a sender this app checked, never its token.
+    func testMeshReplySenderIsCheckedBeforeAGrantNamesIt() {
+        let leaderOK: (String, String) -> Bool = { $0 == "t" && $1 == "tok" }
+        let paneOK: (String, String, String) -> Bool = { $0 == "t" && $1 == "i" && $2 == "p" }
+        let check = { (claimed: [String: Any]?) in
+            TerminalController.verifiedMeshReplySender(
+                claimed, leaderTokenValid: leaderOK, agentPaneMatches: paneOK
+            )
+        }
+        XCTAssertEqual(
+            check(["kind": "leader", "team_name": "t", "leader_request_token": "tok"]),
+            ["kind": "leader", "team_name": "t"]
+        )
+        XCTAssertNil(check(["kind": "leader", "team_name": "t", "leader_request_token": "wrong"]))
+        XCTAssertEqual(
+            check(["kind": "agent", "team_name": "t", "agent_instance_id": "i", "panel_id": "p"]),
+            ["kind": "agent", "team_name": "t", "agent_instance_id": "i"]
+        )
+        XCTAssertNil(check(["kind": "agent", "team_name": "t", "agent_instance_id": "i", "panel_id": "other"]))
+        XCTAssertNil(check(["kind": "published", "team_name": "t"]))
+        XCTAssertNil(check(nil))
+    }
+
+    /// An offer goes only with a checked sender, to a host that advertised
+    /// `team.mesh_reply.v1` and sent its key; a grant follows only a slot.
+    func testMeshReplyOfferNeedsTheCapabilityAKeyAndASlot() {
+        let sender = ["kind": "leader", "team_name": "t"]
+        let key = Data(repeating: 7, count: 32)
+        let replying = PeerCapabilities([PeerCapability.teamMeshReplyV1])
+        XCTAssertEqual(
+            TerminalController.meshReplyOffer(
+                ttlSeconds: 60, sender: sender, hostCapabilities: replying, peerKey: key
+            )?["ttl_seconds"] as? Int,
+            60
+        )
+        XCTAssertNil(TerminalController.meshReplyOffer(
+            ttlSeconds: 60, sender: sender, hostCapabilities: PeerCapabilities([]), peerKey: key
+        ))
+        XCTAssertNil(TerminalController.meshReplyOffer(
+            ttlSeconds: 60, sender: sender, hostCapabilities: replying, peerKey: nil
+        ))
+        XCTAssertNil(TerminalController.meshReplyOffer(
+            ttlSeconds: 60, sender: nil, hostCapabilities: replying, peerKey: key
+        ))
+        XCTAssertNil(TerminalController.meshReplyGrantTTL(offeredTTL: 60, receipt: [:]))
+        XCTAssertNil(TerminalController.meshReplyGrantTTL(
+            offeredTTL: 60, receipt: ["reply_slot": ["ttl_seconds": true]]
+        ))
+        XCTAssertEqual(TerminalController.meshReplyGrantTTL(
+            offeredTTL: 60, receipt: ["reply_slot": ["ttl_seconds": 30]]
+        ), 30)
+        XCTAssertEqual(TerminalController.meshReplyGrantTTL(
+            offeredTTL: 60, receipt: ["reply_slot": ["ttl_seconds": 900]]
+        ), 60)
+    }
+
+    /// A recipient finds its route back by the fingerprint each registered
+    /// host showed on its last connection, and only to a host it can route to.
+    func testMeshHostFingerprintsFindARouteByFingerprint() {
+        let fp = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        var table = MeshHostFingerprints(["junk": "not-a-fingerprint", "z": fp])
+        XCTAssertEqual(table.byHost, ["z": fp])
+        XCTAssertFalse(table.record("bad", forHost: "a"))
+        XCTAssertTrue(table.record(fp, forHost: "a"))
+        XCTAssertFalse(table.record(fp, forHost: "a"), "no change, nothing to save")
+        XCTAssertTrue(table.record(other, forHost: "b"))
+        XCTAssertEqual(table.host(for: fp) { _ in true }, "a")
+        XCTAssertEqual(table.host(for: fp) { $0 != "a" }, "z")
+        XCTAssertNil(table.host(for: fp) { _ in false })
+        XCTAssertNil(table.host(for: String(repeating: "c", count: 64)) { _ in true })
+    }
+
     /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge
     /// with `mesh_send_requires_async_peer_route`. It now reaches the same
     /// mesh dispatcher as the local socket, which answers with the

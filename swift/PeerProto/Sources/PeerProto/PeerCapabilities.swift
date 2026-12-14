@@ -119,6 +119,10 @@ public enum PeerCapability {
     /// the HOST only, and only beside `team.call.v1`: it is not in `supported`,
     /// which the client Hello also sends.
     public static let teamMeshSendV1 = "team.mesh_send.v1"
+    /// The host takes `reply_offer` on a mesh `team.send` and answers with
+    /// `reply_slot`, and takes `team.mesh.reply` for a request it sent.
+    /// Advertised by a HOST only once both directions work.
+    public static let teamMeshReplyV1 = "team.mesh_reply.v1"
     /// The host answers `surface.transcript` over `team.call.v1`'s envelope.
     /// Separate because that capability is withheld from a host with no teams,
     /// and reading a pane's transcript has nothing to do with teams.

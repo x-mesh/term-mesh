@@ -878,6 +878,28 @@ struct HostEntry: Identifiable, Equatable {
     }
 }
 
+/// Registered host key → host key fingerprint seen on the last connection.
+struct MeshHostFingerprints: Equatable {
+    static let defaultsKey = "meshHostKeyFingerprints"
+    private(set) var byHost: [String: String]
+
+    init(_ byHost: [String: String]) {
+        self.byHost = byHost.filter { PeerMeshHostPrincipal(fingerprint: $0.value) != nil }
+    }
+
+    /// Records a fingerprint; true when that changed what is stored.
+    mutating func record(_ fingerprint: String, forHost key: String) -> Bool {
+        guard PeerMeshHostPrincipal(fingerprint: fingerprint) != nil, byHost[key] != fingerprint else { return false }
+        byHost[key] = fingerprint
+        return true
+    }
+
+    /// The first host, in key order, with `fingerprint` that `routable` accepts.
+    func host(for fingerprint: String, routable: (String) -> Bool) -> String? {
+        byHost.filter { $0.value == fingerprint }.keys.sorted().first(where: routable)
+    }
+}
+
 @MainActor
 final class RemoteHostStore: ObservableObject {
     static let shared = RemoteHostStore()
@@ -991,6 +1013,29 @@ final class RemoteHostStore: ObservableObject {
     }
 
     @Published private(set) var hosts: [String: HostEntry] = [:]
+
+    /// The host key fingerprint each registered host showed when this app
+    /// last connected to it, kept across launches. A mesh recipient uses it
+    /// to find its own route back to a verified sender
+    /// (`docs/mesh-reply-grant.md` 9.5).
+    private(set) var meshHostFingerprints = MeshHostFingerprints(
+        UserDefaults.standard.dictionary(forKey: MeshHostFingerprints.defaultsKey) as? [String: String] ?? [:]
+    )
+
+    func recordMeshHostKey(_ publicKey: Data, forHost key: String) {
+        Task { @MainActor in
+            guard let fingerprint = await MeshHostProofDaemon.fingerprint(publicKey: publicKey),
+                  self.meshHostFingerprints.record(fingerprint, forHost: key)
+            else { return }
+            UserDefaults.standard.set(self.meshHostFingerprints.byHost, forKey: MeshHostFingerprints.defaultsKey)
+        }
+    }
+
+    /// The registered host this app can open a team route to whose key has
+    /// `fingerprint`, or nil.
+    func meshRouteHostKey(forFingerprint fingerprint: String) -> String? {
+        meshHostFingerprints.host(for: fingerprint) { self.hosts[$0]?.teamHostSpec != nil }
+    }
     @Published private(set) var expandSignal = ExpandSignal()
     private var workspaceRosterGenerations: [String: UInt64] = [:]
 
@@ -2512,6 +2557,9 @@ final class RemoteHostStore: ObservableObject {
                         conn.hostCapabilities.has(PeerCapability.workspaceLifecycleV1)
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
                     self.hosts[key]?.servingHostInstanceID = conn.hostInstanceID
+                    if let peerKey = conn.meshHostPeerKey {
+                        self.recordMeshHostKey(peerKey, forHost: key)
+                    }
                     self.logUnavailableFeatures(
                         key: key,
                         version: conn.hostAppVersion,
