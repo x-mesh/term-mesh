@@ -2715,9 +2715,12 @@ impl PtySurface {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
-        // Safety: setsid is async-signal-safe; nothing else runs pre-exec.
+        let original_nofile = super::fd_limit::ensure_raised();
+        // Safety: setsid and setrlimit are single system calls; nothing else
+        // runs pre-exec.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                super::fd_limit::restore_in_child(original_nofile.as_ref());
                 if libc::setsid() == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
