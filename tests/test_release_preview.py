@@ -219,6 +219,19 @@ class HomebrewCaskTests(unittest.TestCase):
         ).stdout
         self.assertIn('version "0.314.0"', published)
 
+    def test_an_upgrade_quits_the_app_and_leaves_the_daemon_running(self):
+        # The relaunched app replaces term-meshd in place and keeps its shells.
+        self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
+        self.assertEqual(self.cask("0.316.0-preview.1", "preview").returncode, 0)
+        for token in ("term-mesh", "term-mesh@preview"):
+            body = (self.tap / f"Casks/{token}.rb").read_text()
+            self.assertIn('uninstall quit: "com.termmesh.app"\n', body)
+            self.assertIn('args:         ["-x", "term-mesh"]', body)
+            code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+            self.assertNotIn("term-meshd", code)
+            proc = subprocess.run(("ruby", "-c", str(self.tap / f"Casks/{token}.rb")), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_stable_does_not_create_a_preview_cask(self):
         self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
         self.assertFalse((self.tap / "Casks/term-mesh@preview.rb").exists())

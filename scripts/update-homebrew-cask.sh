@@ -143,9 +143,13 @@ ${livecheck_block}
   # Fresh installs never run the uninstall stanza below, so a hand-installed
   # copy could still be holding the bundle when brew moves the new one in.
   # pkill matches on process name only, so unlike AppleScript it can never
-  # put up a GUI prompt — see the uninstall comment for why that matters. The
-  # daemon deliberately outlives an ordinary quit while serving peers, but an
-  # upgrade must replace it or the new app adopts an old protocol process.
+  # put up a GUI prompt — see the uninstall comment for why that matters.
+  #
+  # Leave term-meshd running. It owns the PTYs of daemon panes, so killing it
+  # ends every shell and agent in them. The relaunched app finds the older
+  # daemon and replaces it in place with the bundled binary
+  # (\`daemon.replace\`, docs/daemon-live-replace.md), which keeps the shells.
+  # A daemon too old for that keeps running until its shells end.
   #
   # Scope it to the bundle this install actually replaces. Matching on process
   # name alone means an unguarded preflight kills every running term-mesh on
@@ -158,9 +162,6 @@ ${livecheck_block}
                             args:         ["-x", "term-mesh"],
                             must_succeed: false
       sleep 2 if quit.success?
-      system_command "/usr/bin/pkill",
-                     args: ["-f", "^#{appdir}/term-mesh[.]app/Contents/Resources/bin/term-meshd$"],
-                     must_succeed: false
     end
   end
 
@@ -186,13 +187,11 @@ ${livecheck_block}
   # resolve the name, and it puts up a blocking "choose application" chooser.
   # The upgrade then hangs until a human dismisses it — \`must_succeed: false\`
   # does not help, because the call never returns at all.
-  uninstall quit: "com.termmesh.app",
-            script: {
-              executable: "/usr/bin/pkill",
-              args: ["-f", "^#{appdir}/term-mesh[.]app/Contents/Resources/bin/term-meshd$"],
-              must_succeed: false,
-              sudo: false,
-            }
+  #
+  # brew runs this stanza from the cask that is already installed, so a
+  # daemon kill here outlives its removal by one upgrade. Do not add one back:
+  # see the preflight comment.
+  uninstall quit: "com.termmesh.app"
 
   zap trash: [
     "~/.term-mesh",
