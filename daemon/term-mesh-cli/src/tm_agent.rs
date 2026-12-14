@@ -2400,6 +2400,22 @@ enum Commands {
         #[arg(long, default_value_t = 30)]
         lines: u32,
     },
+    /// Answer once a mesh request this session received from another host.
+    /// The request's header names the command; the answer goes only to the
+    /// session that sent the request.
+    MeshReply {
+        /// The request id from the message header.
+        request_id: String,
+        /// The answer text.
+        #[arg(
+            required_unless_present = "message_file",
+            conflicts_with = "message_file"
+        )]
+        text: Vec<String>,
+        /// Read the answer from a UTF-8 file (`-` for stdin).
+        #[arg(long, value_name = "PATH")]
+        message_file: Option<PathBuf>,
+    },
     /// Reply to leader with auto-report
     Reply {
         text: Vec<String>,
@@ -4316,6 +4332,95 @@ fn mesh_sender(env: impl Fn(&str) -> Option<String>) -> Option<Value> {
     }))
 }
 
+/// The ids this session may have been addressed by: a team agent by its
+/// instance, a leader by its pane. The app tries each against the reply
+/// slots this host recorded.
+fn mesh_reply_agent_ids(env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for name in [
+        "TERMMESH_AGENT_INSTANCE_ID",
+        "TERMMESH_PANEL_ID",
+        "TERMMESH_SURFACE_ID",
+    ] {
+        if let Some(value) = env(name).map(|value| value.trim().to_owned()) {
+            if !value.is_empty() && !ids.contains(&value) {
+                ids.push(value);
+            }
+        }
+    }
+    ids
+}
+
+fn mesh_reply_text(words: &[String], file: Option<&Path>) -> Result<String, String> {
+    let text = match file {
+        Some(path) if path == Path::new("-") => {
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|error| format!("message_file_unreadable: {error}"))?;
+            text
+        }
+        Some(path) => {
+            fs::read_to_string(path).map_err(|error| format!("message_file_unreadable: {error}"))?
+        }
+        None => words.join(" "),
+    };
+    if text.trim().is_empty() {
+        return Err("invalid_reply".to_owned());
+    }
+    Ok(text)
+}
+
+fn mesh_reply_result(response: Result<Value, String>, request_id: &str) -> Value {
+    let response = match response {
+        Ok(response) => response,
+        Err(reason) => return mesh_failed(reason, Some(request_id)),
+    };
+    if rpc_response_failed(&response) {
+        let error = &response["error"];
+        let reason = error["message"]
+            .as_str()
+            .or_else(|| error.as_str())
+            .unwrap_or("mesh_reply_failed");
+        return mesh_failed(reason, Some(request_id));
+    }
+    let receipt = &response["result"];
+    match (receipt["state"].as_str(), receipt["request_id"].as_str()) {
+        (Some("submitted"), Some(id)) if id.eq_ignore_ascii_case(request_id) => json!({
+            "ok": true, "state": "submitted", "delivered": false, "request_id": id,
+        }),
+        _ => mesh_failed("invalid_reply_receipt", Some(request_id)),
+    }
+}
+
+fn send_mesh_reply(request_id: &str, text: &str, agent_ids: &[String]) -> Value {
+    if remote_leader_route().is_some() {
+        return mesh_failed(
+            "mesh_reply_requires_local_control_connection",
+            Some(request_id),
+        );
+    }
+    if agent_ids.is_empty() {
+        return mesh_failed("reply_slot_not_found", Some(request_id));
+    }
+    let app = resolve_remote_app_socket()
+        .map(PathBuf::from)
+        .filter(is_socket_alive)
+        .or_else(|| resolve_app_socket(None).map(PathBuf::from));
+    let Some(app) = app else {
+        return mesh_failed("app_socket_not_found", Some(request_id));
+    };
+    mesh_reply_result(
+        rpc_call_timeout(
+            &app,
+            "team.mesh.reply.send",
+            json!({ "request_id": request_id, "text": text, "agent_ids": agent_ids }),
+            95,
+        ),
+        request_id,
+    )
+}
+
 fn send_mesh_message(
     selector: &MeshSelector<'_>,
     team: &str,
@@ -4449,6 +4554,82 @@ where
 #[cfg(test)]
 mod mesh_send_tests {
     use super::*;
+
+    #[test]
+    fn mesh_reply_parses_text_or_a_file_but_not_both() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["tm-agent", "mesh-reply"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+        };
+        let words = parse(&["44dcecc3-db10-43b1-aef4-3145d61c293d", "all", "done"]).unwrap();
+        assert!(matches!(
+            words.command,
+            Commands::MeshReply { ref text, message_file: None, .. } if text == &["all", "done"]
+        ));
+        let file = parse(&["r", "--message-file", "-"]).unwrap();
+        assert!(matches!(
+            file.command,
+            Commands::MeshReply { message_file: Some(ref path), .. } if path == Path::new("-")
+        ));
+        assert!(parse(&["r"]).is_err(), "an answer needs text");
+        assert!(parse(&["r", "x", "--message-file", "f"]).is_err());
+        assert_eq!(
+            mesh_reply_text(&["  ".to_owned()], None),
+            Err("invalid_reply".to_owned())
+        );
+    }
+
+    #[test]
+    fn mesh_reply_names_the_ids_this_session_answers_to() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert_eq!(
+            mesh_reply_agent_ids(env(&[
+                ("TERMMESH_AGENT_INSTANCE_ID", "inst"),
+                ("TERMMESH_PANEL_ID", "PANE"),
+                ("TERMMESH_SURFACE_ID", "PANE"),
+            ])),
+            vec!["inst".to_owned(), "PANE".to_owned()]
+        );
+        assert!(mesh_reply_agent_ids(env(&[("TERMMESH_PANEL_ID", " ")])).is_empty());
+    }
+
+    #[test]
+    fn mesh_reply_reports_the_host_receipt_or_its_reason() {
+        let id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+        let ok = mesh_reply_result(
+            Ok(json!({"result": {"state": "submitted", "request_id": id}})),
+            &id.to_lowercase(),
+        );
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["request_id"], id);
+        let refused = mesh_reply_result(
+            Ok(json!({"error": {"code": "mesh_reply_failed", "message": "reply_grant_used"}})),
+            id,
+        );
+        assert_eq!(refused["reason"], "reply_grant_used");
+        assert_eq!(refused["request_id"], id);
+        let other = mesh_reply_result(
+            Ok(json!({"result": {"state": "submitted", "request_id": "other"}})),
+            id,
+        );
+        assert_eq!(other["reason"], "invalid_reply_receipt");
+        assert_eq!(
+            mesh_reply_result(Err("app_socket_not_found".into()), id)["reason"],
+            "app_socket_not_found"
+        );
+        assert_eq!(
+            send_mesh_reply(id, "x", &[])["reason"],
+            "reply_slot_not_found"
+        );
+    }
 
     #[test]
     fn a_mesh_send_names_its_sender_from_the_pane_environment() {
@@ -5403,6 +5584,24 @@ fn main() {
         return;
     }
 
+    if let Commands::MeshReply {
+        request_id,
+        text,
+        message_file,
+    } = &cli.command
+    {
+        let response = match mesh_reply_text(text, message_file.as_deref()) {
+            Ok(text) => send_mesh_reply(
+                request_id,
+                &text,
+                &mesh_reply_agent_ids(|name| env::var(name).ok()),
+            ),
+            Err(reason) => mesh_failed(reason, Some(request_id)),
+        };
+        print_result(Ok(response));
+        return;
+    }
+
     let reply = mesh_reply_options(&cli.command);
     if let Some(response) = mesh_send_command(&cli.command, |selector, text, request_id| {
         send_mesh_message(
@@ -6015,6 +6214,7 @@ fn main() {
         Commands::Remote(_) => unreachable!("remote command exits before detect_socket()"),
         Commands::File(_) => unreachable!("file command exits before detect_socket()"),
         Commands::Recipients { .. } => unreachable!("recipient lookup exits before team dispatch"),
+        Commands::MeshReply { .. } => unreachable!("mesh reply exits before team dispatch"),
         Commands::Status => {
             // Inject version info into the team.status response JSON
             let mut status = rpc_call(&sock, "team.status", json!({ "team_name": team }))

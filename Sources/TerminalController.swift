@@ -2567,6 +2567,7 @@ class TerminalController {
         "team.destroy",
         "team.send",
         "team.mesh.send",
+        "team.mesh.reply.send",
         "team.leader.send",
         "team.broadcast",
         "team.read",
@@ -2792,7 +2793,7 @@ class TerminalController {
     func peerTeamCommandAsync(
         method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
     ) async -> String {
-        if method == "team.recipients" || method == "team.mesh.send" {
+        if method == "team.recipients" || method == "team.mesh.send" || method == "team.mesh.reply.send" {
             return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
         }
         if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
@@ -2972,7 +2973,7 @@ class TerminalController {
         method: String, agentCount: Int
     ) -> TimeInterval {
         if method == "team.repair_collaboration" { return 240 }
-        if method == "team.mesh.send" { return 90 }
+        if method == "team.mesh.send" || method == "team.mesh.reply.send" { return 90 }
         return max(5.0, 5.0 + Double(max(0, agentCount - 1)) * 0.5)
     }
 
@@ -3058,6 +3059,8 @@ class TerminalController {
             return await asyncTeamSend(params: params, id: id)
         case "team.mesh.send":
             return await asyncTeamMeshRoute(params: params, id: id)
+        case "team.mesh.reply.send":
+            return await asyncTeamMeshReplySend(params: params, id: id)
         case "team.leader.send":
             return await asyncTeamLeaderSend(params: params, id: id)
         case "team.broadcast":
@@ -4096,6 +4099,121 @@ class TerminalController {
         } catch {
             return failed("mesh_transport_unavailable")
         }
+    }
+
+    /// `team.mesh.reply.send`: answer once a mesh request this host received.
+    /// The reply slot (`team.mesh.reply_slot.get`) names the sender's verified
+    /// host and this app's registered route to it. The reply goes only over
+    /// that route, only when the host there shows the same key, and only to a
+    /// host that advertised `team.mesh_reply.v1`.
+    private func asyncTeamMeshReplySend(params: [String: Any], id: Any?) async -> String {
+        let suppliedID = params["request_id"] as? String
+        func failed(_ reason: String, code: String = "mesh_reply_failed") -> String {
+            v2Error(id: id, code: code, message: reason, data: [
+                "request_id": suppliedID as Any? ?? NSNull(), "state": "failed", "delivered": false,
+            ])
+        }
+        guard let requestID = suppliedID, UUID(uuidString: requestID) != nil,
+              let text = params["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let agentIDs = params["agent_ids"] as? [String],
+              !agentIDs.isEmpty, agentIDs.count <= 4, agentIDs.allSatisfy({ !$0.isEmpty })
+        else { return failed("Expected a request_id UUID, nonempty text, and 1 to 4 agent_ids", code: "invalid_params") }
+
+        let slots = await Task.detached { () -> [[String: Any]] in
+            agentIDs.compactMap { agentID in
+                TermMeshDaemon.shared.rpcCallRaw(
+                    method: "team.mesh.reply_slot.get",
+                    params: ["request_id": requestID, "agent_id": agentID], timeout: 5
+                ).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            }
+        }.value
+        let slot: MeshReplySlot
+        switch Self.meshReplySlot(from: slots) {
+        case let .success(found): slot = found
+        case let .failure(refusal): return failed(refusal.reason)
+        }
+
+        guard let host = RemoteHostStore.shared.hosts[slot.routeHostKey],
+              let hostSpec = host.teamHostSpec
+        else { return failed("reply_route_unavailable") }
+        do {
+            let lease = try await PeerPaneHostRegistry.shared.acquire(hostSpec)
+            defer { PeerPaneHostRegistry.shared.release(lease) }
+            let connection = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
+            defer { Task { await connection.cancel() } }
+            if RemoteHostStore.shared.hosts[slot.routeHostKey]?.teamHostSpec != hostSpec {
+                return failed("reply_route_unavailable")
+            }
+            guard let peerKey = connection.meshHostPeerKey else { return failed("reply_route_mismatch") }
+            RemoteHostStore.shared.recordMeshHostKey(
+                peerKey, sequence: connection.meshHostKeySequence, forHost: slot.routeHostKey
+            )
+            // The route is only a registered address; the key it reaches must
+            // be the key that sent the request, or the answer would go to
+            // whoever holds that address now.
+            guard await MeshHostProofDaemon.fingerprint(publicKey: peerKey) == slot.peerFingerprint else {
+                return failed("reply_route_mismatch")
+            }
+            let payload = try JSONSerialization.data(withJSONObject: ["request_id": slot.requestID, "text": text])
+            try Task.checkCancellation()
+            let reply = try await connection.session.callTeam(
+                method: PeerTeamCall.meshReplyMethod,
+                paramsJSON: String(decoding: payload, as: UTF8.self),
+                requiring: PeerCapability.teamMeshReplyV1,
+                timeoutSeconds: 20
+            )
+            let receipt = try? JSONSerialization.jsonObject(with: Data(reply.resultJson.utf8)) as? [String: Any]
+            if let reason = Self.meshReplyFailure(response: reply, receipt: receipt) { return failed(reason) }
+            return v2Ok(id: id, result: [
+                "request_id": slot.requestID, "state": "submitted", "delivered": false,
+            ])
+        } catch PeerSessionError.capabilityNotNegotiated(_) {
+            return failed("reply_unsupported")
+        } catch is CancellationError {
+            return failed("request_cancelled")
+        } catch {
+            return failed("mesh_transport_unavailable")
+        }
+    }
+
+    struct MeshReplySlot: Equatable {
+        let requestID: String
+        let peerFingerprint: String
+        let routeHostKey: String
+    }
+
+    struct MeshReplySlotRefusal: Error, Equatable {
+        let reason: String
+    }
+
+    /// The first usable slot among the daemon's answers for each candidate
+    /// recipient id, or the most telling refusal: an expired slot says more
+    /// than a missing one.
+    nonisolated static func meshReplySlot(
+        from answers: [[String: Any]]
+    ) -> Result<MeshReplySlot, MeshReplySlotRefusal> {
+        var reason = "reply_slot_not_found"
+        for answer in answers {
+            if let requestID = answer["request_id"] as? String,
+               let fingerprint = answer["peer_fingerprint"] as? String,
+               PeerMeshHostPrincipal(fingerprint: fingerprint) != nil,
+               let route = answer["route_host_key"] as? String, !route.isEmpty {
+                return .success(MeshReplySlot(requestID: requestID, peerFingerprint: fingerprint, routeHostKey: route))
+            }
+            if answer["reason"] as? String == "reply_slot_expired" { reason = "reply_slot_expired" }
+        }
+        return .failure(MeshReplySlotRefusal(reason: reason))
+    }
+
+    /// The reason a `team.mesh.reply` answer failed, or nil when the sender's
+    /// host took it: an ok call whose receipt says `submitted`.
+    nonisolated static func meshReplyFailure(
+        response: Termmesh_Peer_V1_TeamCallResponse, receipt: [String: Any]?
+    ) -> String? {
+        if response.ok, receipt?["state"] as? String == "submitted", receipt?["reason"] == nil { return nil }
+        if let reason = receipt?["reason"] as? String, !reason.isEmpty { return reason }
+        if !response.errorMessage.isEmpty { return response.errorMessage }
+        return response.errorCode.isEmpty ? "invalid_reply_receipt" : response.errorCode
     }
 
     private func asyncTeamSend(
