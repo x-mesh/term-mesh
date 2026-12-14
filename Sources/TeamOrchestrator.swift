@@ -7668,8 +7668,22 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
+    /// The text and speaker a mesh message is delivered with. `preframed`
+    /// text already carries a mesh header (a reply the daemon framed), so it
+    /// is never framed a second time; it and an `origin`-framed message are
+    /// both spoken as `.mesh`, never as the person at the keyboard. Neither
+    /// path can produce `.leader`: a mesh message carries no team authority.
+    static func meshDelivery(
+        _ text: String, origin: MeshMessageOrigin?, preframed: Bool
+    ) -> (text: String, speaker: AgentSession.Speaker) {
+        if preframed { return (text, .mesh) }
+        if let origin { return (origin.frame(text), .mesh) }
+        return (text, .person)
+    }
+
     func sendMeshText(
-        teamName: String, agentID: String, text: String, origin: MeshMessageOrigin? = nil
+        teamName: String, agentID: String, text: String, origin: MeshMessageOrigin? = nil,
+        preframed: Bool = false
     ) async -> String? {
         guard !Task.isCancelled else { return "request_cancelled" }
         guard let team = teams[teamName] else { return "team_not_found" }
@@ -7685,13 +7699,13 @@ final class TeamOrchestrator: ObservableObject {
             return "recipient_not_found"
         }
 
-        let deliveredText = origin?.frame(text) ?? text
+        let (deliveredText, speaker) = Self.meshDelivery(text, origin: origin, preframed: preframed)
         switch route {
         case let .unavailable(reason):
             return reason
         case let .native(session):
             do {
-                _ = try session.send(deliveredText, from: origin == nil ? .person : .mesh)
+                _ = try session.send(deliveredText, from: speaker)
                 return nil
             } catch {
                 return "native_write_failed"

@@ -12978,6 +12978,35 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         )
     }
 
+    /// A reply the daemon already framed is spoken as mesh without a second
+    /// header; an origin frames once; plain text stays the person's.
+    @MainActor
+    func testMeshDeliveryFramesOnceAndNeverSpeaksAsThePersonForMesh() {
+        let principal = PeerMeshHostPrincipal(fingerprint: String(repeating: "c", count: 64))
+        let origin = TeamOrchestrator.MeshMessageOrigin(
+            hostPrincipal: principal, requestID: UUID().uuidString
+        )
+        let framedReply = "[term-mesh] Reply from a session on another host\nbody"
+
+        let reply = TeamOrchestrator.meshDelivery(framedReply, origin: nil, preframed: true)
+        XCTAssertEqual(reply.text, framedReply)
+        XCTAssertEqual(reply.speaker, .mesh)
+
+        let both = TeamOrchestrator.meshDelivery(framedReply, origin: origin, preframed: true)
+        XCTAssertEqual(both.text, framedReply, "a preframed reply must not be framed again")
+        XCTAssertEqual(both.speaker, .mesh)
+
+        let message = TeamOrchestrator.meshDelivery("hello", origin: origin, preframed: false)
+        XCTAssertEqual(message.speaker, .mesh)
+        XCTAssertEqual(message.text.components(separatedBy: "--- begin message").count, 2)
+        XCTAssertTrue(message.text.contains("\nhello\n"))
+
+        let plain = TeamOrchestrator.meshDelivery("hello", origin: nil, preframed: false)
+        XCTAssertEqual(plain.text, "hello")
+        XCTAssertEqual(plain.speaker, .person)
+        XCTAssertEqual(AgentSession.Speaker.mesh.displayLabel, "mesh")
+    }
+
     /// A GUI peer's mesh `team.send` used to stop at the synchronous bridge
     /// with `mesh_send_requires_async_peer_route`. It now reaches the same
     /// mesh dispatcher as the local socket, which answers with the

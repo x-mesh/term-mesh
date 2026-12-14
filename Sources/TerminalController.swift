@@ -2678,7 +2678,11 @@ class TerminalController {
             return code == "not_found" ? "reply_sender_gone" : "reply_sender_unavailable"
         case "agent":
             guard let agentID = sender["agent_instance_id"] as? String else { return "reply_sender_unavailable" }
-            let reason = await TeamOrchestrator.shared.sendMeshText(teamName: teamName, agentID: agentID, text: text)
+            // The daemon already framed the reply; deliver it as mesh speech
+            // without a second header.
+            let reason = await TeamOrchestrator.shared.sendMeshText(
+                teamName: teamName, agentID: agentID, text: text, preframed: true
+            )
             return reason.map(Self.meshReplyFailure(forAgentReason:))
         default:
             return "reply_sender_unavailable"
