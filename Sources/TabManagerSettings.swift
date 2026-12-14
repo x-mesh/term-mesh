@@ -83,6 +83,8 @@ struct SavedWorkspaceState: Codable {
     let customTitle: String?
     /// Optional for sessions written before agents could name a workspace.
     let agentTitle: String?
+    let claudeAutoNameEnabled: Bool?
+    let claudeAutoNameAttempted: Bool?
     let directory: String
     let isPinned: Bool
     let customColor: String?
@@ -117,6 +119,8 @@ struct SavedWorkspaceState: Codable {
         title = try container.decode(String.self, forKey: .title)
         customTitle = try container.decodeIfPresent(String.self, forKey: .customTitle)
         agentTitle = try? container.decodeIfPresent(String.self, forKey: .agentTitle)
+        claudeAutoNameEnabled = try? container.decodeIfPresent(Bool.self, forKey: .claudeAutoNameEnabled)
+        claudeAutoNameAttempted = try? container.decodeIfPresent(Bool.self, forKey: .claudeAutoNameAttempted)
         directory = try container.decode(String.self, forKey: .directory)
         isPinned = try container.decode(Bool.self, forKey: .isPinned)
         customColor = try container.decodeIfPresent(String.self, forKey: .customColor)
@@ -139,6 +143,8 @@ struct SavedWorkspaceState: Codable {
         title: String,
         customTitle: String?,
         agentTitle: String? = nil,
+        claudeAutoNameEnabled: Bool? = nil,
+        claudeAutoNameAttempted: Bool? = nil,
         directory: String,
         isPinned: Bool,
         customColor: String?,
@@ -153,6 +159,8 @@ struct SavedWorkspaceState: Codable {
         self.title = title
         self.customTitle = customTitle
         self.agentTitle = agentTitle
+        self.claudeAutoNameEnabled = claudeAutoNameEnabled
+        self.claudeAutoNameAttempted = claudeAutoNameAttempted
         self.directory = directory
         self.isPinned = isPinned
         self.customColor = customColor
