@@ -212,9 +212,11 @@ extension PeerWorkspaceMirrorController {
             }
             #endif
             do {
-                let session = try await PeerPaneSession.attach(
+                let session = try await PeerPaneSession.attachRosterLeaf(
                     lease: lease,
                     surface: Self.surfaceInfo(fromTab: tab),
+                    sessionOwnerSurfaceID: tab.sessionOwnerSurfaceID,
+                    sessionHostSockPath: sessionHostSockPath,
                     title: tab.title,
                     spec: spec,
                     manualIO: RelayManualIO.isEnabled
@@ -648,6 +650,10 @@ extension PeerWorkspaceMirrorController {
         let title: String
         let cols: UInt32
         let rows: UInt32
+        /// The host daemon's id for a daemon-owned pane; empty otherwise.
+        /// `surfaceID` stays the host app's id, which the mirror keys and
+        /// forwards by.
+        var sessionOwnerSurfaceID = Data()
     }
 
     /// Every tab of a host pane, in host order. A host that predates
@@ -658,14 +664,23 @@ extension PeerWorkspaceMirrorController {
     ) -> [MirroredTab] {
         var seen = Set<Data>()
         var out: [MirroredTab] = []
-        func add(_ surfaceID: Data, _ title: String) {
+        func add(_ surfaceID: Data, _ title: String, _ sessionOwnerSurfaceID: Data) {
             guard !surfaceID.isEmpty, seen.insert(surfaceID).inserted else { return }
-            out.append(MirroredTab(surfaceID: surfaceID, title: title, cols: pane.cols, rows: pane.rows))
+            out.append(MirroredTab(
+                surfaceID: surfaceID, title: title, cols: pane.cols, rows: pane.rows,
+                sessionOwnerSurfaceID: sessionOwnerSurfaceID
+            ))
         }
         for tab in pane.tabs {
-            add(tab.surfaceID, tab.surfaceID == pane.surfaceID ? pane.title : tab.title)
+            let isActive = tab.surfaceID == pane.surfaceID
+            add(
+                tab.surfaceID,
+                isActive ? pane.title : tab.title,
+                tab.sessionOwnerSurfaceID.isEmpty && isActive
+                    ? pane.sessionOwnerSurfaceID : tab.sessionOwnerSurfaceID
+            )
         }
-        add(pane.surfaceID, pane.title)
+        add(pane.surfaceID, pane.title, pane.sessionOwnerSurfaceID)
         return out
     }
 

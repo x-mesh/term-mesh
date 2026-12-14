@@ -3670,11 +3670,14 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
     private func collectWorkspaces() -> [Termmesh_Peer_V1_Workspace] {
         var result: [Termmesh_Peer_V1_Workspace] = []
+        let sessionOwnerAdvertised = !TermMeshDaemon.shared.advertisedSessionHostSocket.isEmpty
         for ctx in allWindowContexts() {
             let windowIDBytes = withUnsafeBytes(of: ctx.windowId.uuid) { Data($0) }
             for workspace in ctx.tabManager.tabs {
                 let tree = workspace.bonsplitController.treeSnapshot()
-                guard let layout = translateBonsplitNode(tree, workspace: workspace) else {
+                guard let layout = translateBonsplitNode(
+                    tree, workspace: workspace, sessionOwnerAdvertised: sessionOwnerAdvertised
+                ) else {
                     continue
                 }
                 var ws = Termmesh_Peer_V1_Workspace()
@@ -3689,6 +3692,23 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         return result
     }
 
+    /// The surface id on this Mac's own daemon for a daemon-owned pane, nil
+    /// for any other pane. Such a pane renders through a relay like a remote
+    /// one, so `isRemoteOrigin` holds for it, but its shell is local: listing
+    /// it cannot loop back to another Mac. A client attaches it on the
+    /// session-owner daemon (`WorkspacePane.session_owner_surface_id`).
+    static func sessionOwnerSurfaceID(of terminal: TerminalPanel, advertised: Bool) -> Data? {
+        // Without an advertised session-owner socket no client can reach
+        // the daemon, so the pane stays out of the roster as before.
+        guard advertised,
+              terminal.daemonOwnedSurfaceSpec != nil,
+              let session = terminal.peerPaneSession,
+              Workspace.isLocalSessionHost(session.originSpec)
+        else { return nil }
+        let surfaceID = session.originSurface.surfaceID
+        return surfaceID.isEmpty ? nil : surfaceID
+    }
+
     /// Walk a bonsplit `ExternalTreeNode` and produce the corresponding
     /// `WorkspaceLayout` proto. Pane leaves are dereferenced via
     /// `workspace.surfaceIdToPanelId` to find the underlying
@@ -3698,15 +3718,19 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     /// of a split drop, the split itself is folded out.
     private func translateBonsplitNode(
         _ node: ExternalTreeNode,
-        workspace: Workspace
+        workspace: Workspace,
+        sessionOwnerAdvertised: Bool
     ) -> Termmesh_Peer_V1_WorkspaceLayout? {
+        func sessionOwnerSurfaceID(_ terminal: TerminalPanel) -> Data? {
+            Self.sessionOwnerSurfaceID(of: terminal, advertised: sessionOwnerAdvertised)
+        }
         switch node {
         case .pane(let pane):
             guard let selectedTabIDStr = pane.selectedTabId ?? pane.tabs.first?.id,
                   let tabUUID = UUID(uuidString: selectedTabIDStr),
                   let panelUUID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
                   let terminal = workspace.panels[panelUUID] as? TerminalPanel,
-                  !terminal.isRemoteOrigin,
+                  !terminal.isRemoteOrigin || sessionOwnerSurfaceID(terminal) != nil,
                   let sfcPtr = terminal.surface.surface
             else {
                 // An unrealized pane is dropped here, which is why a workspace
@@ -3719,6 +3743,9 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             var paneMsg = Termmesh_Peer_V1_WorkspacePane()
             paneMsg.surfaceID = surfaceIDBytes(ts.id)
             paneMsg.title = workspace.panelTitles[terminal.id] ?? "Terminal"
+            if let daemonSurfaceID = sessionOwnerSurfaceID(terminal) {
+                paneMsg.sessionOwnerSurfaceID = daemonSurfaceID
+            }
             let sz = ghostty_surface_size(sfcPtr)
             paneMsg.cols = UInt32(sz.columns)
             paneMsg.rows = UInt32(sz.rows)
@@ -3732,12 +3759,15 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 guard let tUUID = UUID(uuidString: tab.id),
                       let pUUID = workspace.surfaceIdToPanelId[TabID(uuid: tUUID)],
                       let term = workspace.panels[pUUID] as? TerminalPanel,
-                      !term.isRemoteOrigin,
+                      !term.isRemoteOrigin || sessionOwnerSurfaceID(term) != nil,
                       term.surface.surface != nil
                 else { return nil }
                 var t = Termmesh_Peer_V1_PaneTab()
                 t.surfaceID = surfaceIDBytes(term.surface.id)
                 t.title = workspace.panelTitles[term.id] ?? "Terminal"
+                if let daemonSurfaceID = sessionOwnerSurfaceID(term) {
+                    t.sessionOwnerSurfaceID = daemonSurfaceID
+                }
                 return t
             }
             var layout = Termmesh_Peer_V1_WorkspaceLayout()
@@ -3745,8 +3775,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             return layout
 
         case .split(let split):
-            let firstChild = translateBonsplitNode(split.first, workspace: workspace)
-            let secondChild = translateBonsplitNode(split.second, workspace: workspace)
+            let firstChild = translateBonsplitNode(
+                split.first, workspace: workspace, sessionOwnerAdvertised: sessionOwnerAdvertised
+            )
+            let secondChild = translateBonsplitNode(
+                split.second, workspace: workspace, sessionOwnerAdvertised: sessionOwnerAdvertised
+            )
             // If one side has nothing attachable, fold the split out
             // and surface only the populated child.
             switch (firstChild, secondChild) {

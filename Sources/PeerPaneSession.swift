@@ -1509,3 +1509,62 @@ final class PeerPaneSession {
         RemoteWorkLog.infoOffMain("Remote pane closed: \(surfaceTitle) on \(lease.key)")
     }
 }
+
+/// A roster leaf is daemon-owned, but the host gave no session-owner socket
+/// to reach that daemon on.
+struct PeerSessionOwnerUnavailable: Error, CustomStringConvertible {
+    let hostKey: PeerPaneHostKey
+    var description: String {
+        "the host's pane is held by its daemon, and it advertised no session-owner socket (\(hostKey))"
+    }
+}
+
+extension PeerPaneHostSpec {
+    /// The endpoint for the host's session-owner daemon, reached the way this
+    /// spec reaches the host app: over the same SSH target, or directly when
+    /// the host is this machine. Nil when the host advertised none, or when it
+    /// names this same endpoint (the daemon is the host).
+    func sessionOwner(sockPath: String) -> PeerPaneHostSpec? {
+        guard sockPath.hasPrefix("/") else { return nil }
+        let owner: PeerPaneHostSpec
+        switch self {
+        case .direct:
+            owner = .direct(sockPath: sockPath)
+        case let .ssh(target, _, port, identityFile):
+            owner = .ssh(target: target, remoteSockPath: sockPath, port: port, identityFile: identityFile)
+        }
+        return owner.hostKey == hostKey ? nil : owner
+    }
+}
+
+extension PeerPaneSession {
+    /// Attach one roster leaf. A daemon-owned leaf (`sessionOwnerSurfaceID`
+    /// set) is attached on the host's session-owner daemon, so the viewer
+    /// does not depend on the host app and the daemon PTY has one owner of
+    /// its size. Any other leaf is attached on `lease`, as before.
+    static func attachRosterLeaf(
+        lease: PeerPaneHostLease,
+        surface: Termmesh_Peer_V1_SurfaceInfo,
+        sessionOwnerSurfaceID: Data,
+        sessionHostSockPath: String,
+        title: String,
+        spec: PeerPaneHostSpec,
+        manualIO: Bool = false
+    ) async throws -> PeerPaneSession {
+        guard !sessionOwnerSurfaceID.isEmpty else {
+            return try await attach(lease: lease, surface: surface, title: title, spec: spec, manualIO: manualIO)
+        }
+        guard let ownerSpec = spec.sessionOwner(sockPath: sessionHostSockPath) else {
+            throw PeerSessionOwnerUnavailable(hostKey: spec.hostKey)
+        }
+        let registry = PeerPaneHostRegistry.shared
+        let ownerLease = try await registry.acquire(ownerSpec)
+        // The attached session retains the lease itself.
+        defer { registry.release(ownerLease) }
+        var ownerSurface = surface
+        ownerSurface.surfaceID = sessionOwnerSurfaceID
+        return try await attach(
+            lease: ownerLease, surface: ownerSurface, title: title, spec: ownerSpec, manualIO: manualIO
+        )
+    }
+}

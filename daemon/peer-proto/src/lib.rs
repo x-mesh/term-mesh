@@ -61,6 +61,11 @@ pub mod capability {
     /// Session panes created by a negotiated client survive detach while the
     /// daemon remains alive, and a workspace may intentionally become empty.
     pub const WORKSPACE_DURABLE_V1: &str = "workspace.durable.v1";
+    /// Client-advertised: it attaches a layout leaf carrying
+    /// `session_owner_surface_id` on the host's session-owner daemon. Only a
+    /// Mac host acts on it; this daemon is the session owner and never sets
+    /// the field.
+    pub const WORKSPACE_SESSION_OWNER_PANES_V1: &str = "workspace.session-owner-panes.v1";
     /// The host can deterministically create or reuse a daemon-owned PTY
     /// surface from an explicit `EnsureSurfaceRequest` specification.
     pub const SURFACE_ENSURE_V1: &str = "surface.ensure.v1";

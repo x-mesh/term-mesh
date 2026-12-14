@@ -303,6 +303,40 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         XCTAssertEqual(tabs.map(\.surfaceID), [Data([1]), Data([9])])
     }
 
+    func test_mirroredTabs_carryTheHostDaemonIDOfADaemonOwnedTab() {
+        var node = tabbedLeaf(active: 2, tabs: [1, 2, 3])
+        node.pane.sessionOwnerSurfaceID = Data([0xB2])
+        node.pane.tabs[2].sessionOwnerSurfaceID = Data([0xB3])
+        let tabs = PeerWorkspaceMirrorController.mirroredTabs(of: node.pane)
+        // Keyed by the host app's id; the daemon id rides along for attach.
+        XCTAssertEqual(tabs.map(\.surfaceID), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(tabs.map(\.sessionOwnerSurfaceID), [Data(), Data([0xB2]), Data([0xB3])])
+    }
+
+    func test_sessionOwnerSpec_reachesTheDaemonTheWayTheHostIsReached() {
+        let ssh = PeerPaneHostSpec.ssh(
+            target: "mac-sub2", remoteSockPath: "/tmp/term-mesh-peer-501/peer.sock",
+            port: 2222, identityFile: "/k"
+        )
+        XCTAssertEqual(
+            ssh.sessionOwner(sockPath: "/var/folders/x/T/term-meshd-peer.sock"),
+            .ssh(target: "mac-sub2", remoteSockPath: "/var/folders/x/T/term-meshd-peer.sock",
+                 port: 2222, identityFile: "/k")
+        )
+        XCTAssertEqual(
+            PeerPaneHostSpec.direct(sockPath: "/tmp/a.sock").sessionOwner(sockPath: "/tmp/d.sock"),
+            .direct(sockPath: "/tmp/d.sock")
+        )
+    }
+
+    func test_sessionOwnerSpec_isNilWithoutAUsableSocket() {
+        let ssh = PeerPaneHostSpec.ssh(target: "h", remoteSockPath: "/tmp/d.sock", port: nil, identityFile: nil)
+        XCTAssertNil(ssh.sessionOwner(sockPath: ""))
+        XCTAssertNil(ssh.sessionOwner(sockPath: "relative.sock"))
+        // A daemon host names itself: there is nowhere else to go.
+        XCTAssertNil(ssh.sessionOwner(sockPath: "/tmp/d.sock"))
+    }
+
     func test_mirroredSurfaceIDs_includesInactiveTabs() {
         let layout = split("horizontal", 0.5, id: 9, tabbedLeaf(active: 1, tabs: [1, 4]), leaf(2))
         XCTAssertEqual(

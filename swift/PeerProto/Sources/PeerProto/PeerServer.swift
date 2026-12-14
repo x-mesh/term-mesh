@@ -2839,6 +2839,7 @@ actor PeerServerSession {
         layout: Termmesh_Peer_V1_WorkspaceLayout
     ) async throws {
         guard state == .ready else { return }
+        guard let layout = rosterLayout(layout) else { return }
         try await sendEnvelope { env in
             var changed = Termmesh_Peer_V1_WorkspaceLayoutChanged()
             changed.workspaceID = workspaceID
@@ -2907,11 +2908,28 @@ actor PeerServerSession {
         _ workspaces: [Termmesh_Peer_V1_Workspace]
     ) async throws {
         guard state == .ready, workspaceListSubscribed else { return }
+        let workspaces = rosterWorkspaces(workspaces)
         try await sendEnvelope { env in
             var changed = Termmesh_Peer_V1_WorkspaceListChanged()
             changed.workspaces = workspaces
             env.workspaceListChanged = changed
         }
+    }
+
+    /// The roster as this client may see it: without daemon-owned leaves
+    /// unless it can attach them (`PeerSessionOwnerPanes`).
+    private func rosterWorkspaces(
+        _ workspaces: [Termmesh_Peer_V1_Workspace]
+    ) -> [Termmesh_Peer_V1_Workspace] {
+        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
+            ? workspaces : PeerSessionOwnerPanes.stripped(workspaces)
+    }
+
+    private func rosterLayout(
+        _ layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> Termmesh_Peer_V1_WorkspaceLayout? {
+        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
+            ? layout : PeerSessionOwnerPanes.stripped(layout)
     }
 
     private func teardownAttachments() async {
@@ -3136,7 +3154,7 @@ actor PeerServerSession {
             }
 
         case (.ready, .listWorkspaces):
-            let workspaces = await provider.listWorkspaces()
+            let workspaces = rosterWorkspaces(await provider.listWorkspaces())
             try await sendEnvelopeWithCorrelation(env.seq) { inner in
                 var list = Termmesh_Peer_V1_WorkspaceList()
                 list.workspaces = workspaces
