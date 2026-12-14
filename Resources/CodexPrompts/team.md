@@ -176,3 +176,19 @@ tm-agent inbox
 ```
 
 When delegating work, prefer `delegate` over `send` because it creates a trackable task and lets the leader wait, collect, and synthesize results.
+
+## Agent on another host (mesh)
+
+Use mesh to send text to an agent in a team that another connected host owns. For your own team members on another Mac, use `send`/`delegate`: the member answers with `tm-agent reply`, and the reply comes back to you. A mesh recipient's `tm-agent reply` goes to its own team's leader, not to you.
+
+```bash
+tm-agent --team <team> recipients --app            # recipients the app sees; check can_receive
+tm-agent --team <team> send 'HOST/AGENT' '<text>'  # HOST is the host_key or the exact host name
+tm-agent --team <team> send --mesh-name reviewer '<text>'   # find a name across hosts
+tm-agent --team <team> send --mesh <AGENT_ID> '<text>'      # exact ID from recipients
+```
+
+- The result is `submitted` or `failed`. `submitted` means the host wrote the text to the agent's managed input. It does not mean the agent started a turn.
+- If you need an answer, say in the message how to answer, and check for it. `--expect-reply` does not work with mesh.
+- Mesh makes one attempt. After a timeout, check the recipient before you send again, or it can get two copies. Pass `--request-id <UUID>` to match a send to its receipt.
+- If `--mesh-name` matches more than one agent, nothing is sent. Use `HOST/AGENT` or `--mesh`.
