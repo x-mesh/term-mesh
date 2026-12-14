@@ -498,6 +498,29 @@ mod tests {
         assert!(store.settle(fresh.claim_id, true, after_lease));
     }
 
+    /// A lease only lets ANOTHER reply take the grant. Until one does, a late
+    /// settle still counts: a reply the app delivered slowly uses the grant
+    /// up, so it cannot be delivered twice, and a late failure reopens it.
+    #[test]
+    fn a_late_settle_counts_until_another_reply_takes_the_grant() {
+        let now = clock();
+        let k = key(1);
+        let after_lease = later(now, CLAIM_LEASE + Duration::from_secs(1));
+
+        let mut store = Store::default();
+        store.issue(k, app("agent"), DEFAULT_TTL, now).unwrap();
+        let slow = store.claim(&k, now).unwrap();
+        assert!(store.settle(slow.claim_id, true, after_lease));
+        assert_eq!(store.claim(&k, after_lease), Err("reply_grant_used"));
+        assert!(!store.settle(slow.claim_id, true, after_lease));
+
+        let mut store = Store::default();
+        store.issue(k, app("agent"), DEFAULT_TTL, now).unwrap();
+        let slow = store.claim(&k, now).unwrap();
+        assert!(store.settle(slow.claim_id, false, after_lease));
+        assert!(store.claim(&k, after_lease).is_ok());
+    }
+
     #[test]
     fn a_grant_expires_on_either_clock_and_reports_why() {
         let now = clock();
@@ -517,6 +540,20 @@ mod tests {
             wall: now.wall,
         };
         assert_eq!(store.claim(&k, rolled_back), Err("reply_grant_expired"));
+
+        // Monotonic clock paused (sleep) while the wall clock passed the deadline.
+        let mut store = Store::default();
+        store.issue(k, app("leader"), ttl, now).unwrap();
+        let slept = Clock {
+            monotonic: now.monotonic + Duration::from_secs(1),
+            wall: now.wall + ttl,
+        };
+        assert_eq!(store.claim(&k, slept), Err("reply_grant_expired"));
+        // One second before either clock reaches it, the grant still answers.
+        let mut store = Store::default();
+        store.issue(k, app("leader"), ttl, now).unwrap();
+        let almost = later(now, ttl - Duration::from_secs(1));
+        assert!(store.claim(&k, almost).is_ok());
 
         // Long after expiry the grant is gone entirely.
         let gone = later(now, ttl + TOMBSTONE + Duration::from_secs(1));

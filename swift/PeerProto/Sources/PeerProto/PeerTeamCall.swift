@@ -89,9 +89,49 @@ public enum PeerTeamCall {
         allowedMethods.contains(method)
     }
 
+    /// One answer to a mesh request this host sent. It is deliberately NOT in
+    /// `allowedMethods`: the right to call it comes from a one-shot grant the
+    /// host issued for the connection's verified host key, not from being a
+    /// peer, so the server routes it to `receiveMeshReply` before the
+    /// allow-list check and the provider's generic team dispatcher never sees
+    /// it.
+    public static let meshReplyMethod = "team.mesh.reply"
+
     public enum ErrorCode {
         public static let methodNotAllowed = "method_not_allowed"
+        public static let meshReplyFailed = "mesh_reply_failed"
         public static let invalidParams = "invalid_params"
         public static let hostError = "host_error"
+    }
+}
+
+extension PeerTeamCall {
+    /// A failed `team.mesh.reply` receipt for `reason`, naming the request the
+    /// params named (or none, when they cannot be read).
+    public static func meshReplyReceipt(paramsJSON: String, reason: String) -> String {
+        let params = paramsJSON.data(using: .utf8)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        var receipt: [String: Any] = ["state": "failed", "delivered": false, "reason": reason]
+        receipt["request_id"] = (params?["request_id"] as? String) ?? NSNull()
+        let data = (try? JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The call response that carries a `team.mesh.reply` receipt: ok only
+    /// when the receipt names no failure reason, and the receipt itself in
+    /// `result_json` either way, the same shape the daemon host answers.
+    public static func meshReplyResponse(receipt: String) -> Termmesh_Peer_V1_TeamCallResponse {
+        let object = receipt.data(using: .utf8)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        var response = Termmesh_Peer_V1_TeamCallResponse()
+        response.resultJson = receipt
+        if let object, object["reason"] == nil, object["state"] as? String == "submitted" {
+            response.ok = true
+        } else {
+            response.ok = false
+            response.errorCode = ErrorCode.meshReplyFailed
+            response.errorMessage = (object?["reason"] as? String) ?? "invalid_receipt"
+        }
+        return response
     }
 }

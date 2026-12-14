@@ -246,6 +246,31 @@ mod tests {
         );
     }
 
+    /// The same sending host may renew its slot through another registered
+    /// route (its address changed); the answer then takes the newest route,
+    /// and the deadline moves with it.
+    #[test]
+    fn the_same_host_renewing_through_another_route_moves_the_answer_route() {
+        let mut store = Store::default();
+        let now = Clock::now();
+        assert!(record_at(&mut store, record_params(60), now)
+            .get("reason")
+            .is_none());
+        let mut moved = record_params(120);
+        moved["route_host_key"] = json!("key:a-new-address");
+        assert!(record_at(&mut store, moved, after(now, 30))
+            .get("reason")
+            .is_none());
+        let get = json!({"request_id": REQUEST, "agent_id": "instance-a"});
+        let slot = get_at(&store, get.clone(), after(now, 100));
+        assert_eq!(slot["route_host_key"], "key:a-new-address");
+        assert_eq!(slot["peer_fingerprint"], fp());
+        assert_eq!(
+            get_at(&store, get, after(now, 150))["reason"],
+            "reply_slot_expired"
+        );
+    }
+
     #[test]
     fn record_refuses_bad_fields() {
         let mut store = Store::default();
