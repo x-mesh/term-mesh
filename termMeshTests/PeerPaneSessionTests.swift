@@ -12994,6 +12994,38 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertEqual(saved?[host], fingerprint)
     }
 
+    /// A settle the daemon does not confirm is retried within the claim lease
+    /// and reported as unsettled when every attempt fails (#1349 L2).
+    func testMeshReplySettleRetriesWithinTheLeaseAndReportsFailure() async {
+        let calls = SettleCalls()
+        let slept = SettleCalls()
+        let failing = await TerminalController.settleMeshReplyClaim(
+            claimID: "c", delivered: true,
+            sleep: { await slept.add("\($0)") },
+            call: { params in
+                await calls.add("\(params["claim_id"] ?? "")/\(params["delivered"] ?? "")")
+                return nil
+            }
+        )
+        XCTAssertFalse(failing)
+        let attempts = await calls.items
+        XCTAssertEqual(attempts.count, TerminalController.meshReplySettleDelays.count)
+        XCTAssertEqual(Set(attempts), ["c/true"])
+        let pauses = await slept.items
+        XCTAssertEqual(pauses.count, TerminalController.meshReplySettleDelays.count - 1)
+        let budget = TerminalController.meshReplySettleDelays.reduce(Duration.zero, +)
+            + .seconds(2 * TerminalController.meshReplySettleDelays.count)
+        XCTAssertLessThan(budget, .seconds(30), "the retries must end inside the daemon's claim lease")
+
+        let answers = SettleAnswers([nil, #"{"settled":false}"#, "not json", #"{"settled":true,"state":"used"}"#])
+        let eventually = await TerminalController.settleMeshReplyClaim(
+            claimID: "c", delivered: true, sleep: { _ in }, call: { _ in await answers.next() }
+        )
+        XCTAssertTrue(eventually)
+        let used = await answers.used
+        XCTAssertEqual(used, 4, "it stops at the first confirmed settle")
+    }
+
     /// `mesh-reply` takes the first usable slot among the candidate ids and
     /// otherwise reports why; a reply counts only when the sender's host
     /// submitted it.
@@ -15744,4 +15776,19 @@ private actor MeshKeyHostProvider: PeerSurfaceProvider {
         clientRows: UInt32,
         resumeFromSeq: UInt64
     ) async -> PeerSurfaceAttachment? { nil }
+}
+
+private actor SettleCalls {
+    private(set) var items: [String] = []
+    func add(_ item: String) { items.append(item) }
+}
+
+private actor SettleAnswers {
+    private var answers: [String?]
+    private(set) var used = 0
+    init(_ answers: [String?]) { self.answers = answers }
+    func next() -> String? {
+        used += 1
+        return answers.isEmpty ? nil : answers.removeFirst()
+    }
 }

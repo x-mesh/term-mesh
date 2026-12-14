@@ -2649,16 +2649,55 @@ class TerminalController {
         else { return failed("reply_sender_unavailable") }
 
         let reason = await deliverMeshReply(sender: sender, text: framed, requestID: canonicalID)
-        let settle: [String: Any] = ["claim_id": claimID, "delivered": reason == nil]
-        _ = await Task.detached {
-            TermMeshDaemon.shared.rpcCallRaw(method: "team.mesh.reply_grant.settle", params: settle, timeout: 5)
-        }.value
+        let delivered = reason == nil
+        let settled = await Self.settleMeshReplyClaim(claimID: claimID, delivered: delivered) { params in
+            await Task.detached {
+                TermMeshDaemon.shared.rpcCallRaw(method: "team.mesh.reply_grant.settle", params: params, timeout: 2)
+            }.value
+        }
+        if !settled {
+            // The claim stays in flight until its lease ends. After a delivered
+            // reply that window is the one way it could be delivered twice, so
+            // say so where an operator looks and in the receipt.
+            Logger.team.error(
+                "mesh reply \(canonicalID, privacy: .public) delivered=\(delivered) but the daemon never settled claim \(claimID, privacy: .public)"
+            )
+        }
         if let reason {
             return PeerTeamCall.meshReplyReceipt(
                 paramsJSON: Self.jsonString(["request_id": canonicalID]), reason: reason
             )
         }
-        return Self.jsonString(["state": "submitted", "delivered": false, "request_id": canonicalID])
+        return Self.jsonString([
+            "state": "submitted", "delivered": false, "request_id": canonicalID, "settled": settled,
+        ])
+    }
+
+    /// The pauses before each settle attempt. With a 2 s call timeout the
+    /// whole budget (about 14 s) ends well inside the daemon's 30 s claim
+    /// lease, so a claim settled late is never one another reply took over.
+    nonisolated static let meshReplySettleDelays: [Duration] = [
+        .zero, .milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2),
+    ]
+
+    /// Settles a reply claim, retrying a failed or unanswered call within the
+    /// claim lease. True once the daemon confirms `settled: true`.
+    nonisolated static func settleMeshReplyClaim(
+        claimID: String, delivered: Bool,
+        delays: [Duration] = meshReplySettleDelays,
+        sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        call: ([String: Any]) async -> String?
+    ) async -> Bool {
+        let params: [String: Any] = ["claim_id": claimID, "delivered": delivered]
+        for delay in delays {
+            if delay > .zero { await sleep(delay) }
+            if let raw = await call(params),
+               let answer = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+               answer["settled"] as? Bool == true {
+                return true
+            }
+        }
+        return false
     }
 
     /// Hands a framed reply to the leader request board or a team agent's
