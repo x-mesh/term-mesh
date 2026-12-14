@@ -292,6 +292,25 @@ fn coded_error(kind: io::ErrorKind, code: &str) -> io::Error {
 }
 
 fn exec_handshake_pipe() -> io::Result<(RawFd, RawFd)> {
+    let (read_fd, write_fd) = new_cloexec_pipe()?;
+    if let Err(error) = set_nonblocking(read_fd) {
+        close_fd(read_fd);
+        close_fd(write_fd);
+        return Err(error);
+    }
+    Ok((read_fd, write_fd))
+}
+
+/// A pipe whose two ends no child can inherit. On macOS the flag is set
+/// after `pipe(2)`, so this holds the lock `spawn` forks under: a PTY child
+/// forked between the two calls would otherwise keep both ends open.
+pub(super) fn cloexec_pipe() -> io::Result<(RawFd, RawFd)> {
+    #[cfg(not(target_os = "linux"))]
+    let _fork_fd_guard = lock_fork_fd();
+    new_cloexec_pipe()
+}
+
+fn new_cloexec_pipe() -> io::Result<(RawFd, RawFd)> {
     let mut fds = [-1; 2];
 
     #[cfg(target_os = "linux")]
@@ -312,11 +331,6 @@ fn exec_handshake_pipe() -> io::Result<(RawFd, RawFd)> {
             close_fd(fds[1]);
             return Err(error);
         }
-    }
-    if let Err(error) = set_nonblocking(fds[0]) {
-        close_fd(fds[0]);
-        close_fd(fds[1]);
-        return Err(error);
     }
     Ok((fds[0], fds[1]))
 }

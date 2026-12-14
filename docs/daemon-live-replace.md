@@ -165,7 +165,9 @@ connects.
 2. The daemon runs `<binary> --check-handoff <file>`. The binary must exit
    with status 0 and print the handoff format version that this daemon
    writes. If it does not, the daemon stops here.
-3. The daemon stops each PTY reader between two reads. For an agent
+3. The daemon stops each PTY reader between two reads. The reader first
+   stops its pump thread and processes every byte that the pump read (see
+   [`daemon-pty-reader.md`](daemon-pty-reader.md)). For an agent
    surface, it stops the stdin writer between two inputs and the stdout
    reader between two reads. It examines the
    refusal conditions again, because step 2 can take time. It also compares
