@@ -55,6 +55,7 @@ pub fn spawn(
     cwd: Option<&str>,
     env: &[(String, String)],
 ) -> io::Result<PtyChild> {
+    let original_nofile = super::fd_limit::ensure_raised();
     // Allocate all CStrings before forking; in the child we can only
     // call async-signal-safe functions.
     let c_cmd = CString::new(command)
@@ -121,6 +122,7 @@ pub fn spawn(
         unsafe {
             libc::close(exec_read_fd);
             reset_signal_state();
+            super::fd_limit::restore_in_child(original_nofile.as_ref());
             if let Some(cwd_ptr) = c_cwd.as_ref().map(|c| c.as_ptr()) {
                 if libc::chdir(cwd_ptr) != 0 {
                     let errno = current_errno();
@@ -987,6 +989,70 @@ mod tests {
         assert!(
             report.contains("CLEAN"),
             "probe never reported; cannot conclude the fd was not inherited — got: {report:?}"
+        );
+    }
+
+    /// A pane shell gets the open-file limit the daemon started with, not the
+    /// one the daemon raised for itself.
+    #[test]
+    fn a_child_gets_the_open_file_limit_the_daemon_started_with() {
+        let out = super::super::fd_limit::run_test_with_soft_limit(
+            "peer::pty::tests::child_open_file_limit_probe",
+            256,
+            &[("TERMMESH_TEST_EXPECT_CHILD_NOFILE", "256")],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "probe under a soft limit of 256:\n{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The child half of the test above. It does nothing unless that test
+    /// started it with the expected limit in the environment.
+    #[test]
+    fn child_open_file_limit_probe() {
+        let Ok(expected) = std::env::var("TERMMESH_TEST_EXPECT_CHILD_NOFILE") else {
+            return;
+        };
+        let child = spawn_shell(None, "printf 'NOFILE=%s;' \"$(ulimit -n)\"; sleep 1").unwrap();
+        let mut own = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut own) }, 0);
+
+        let mut report = String::new();
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(20));
+            let mut buf = [0u8; 128];
+            let n = unsafe {
+                let fl = libc::fcntl(child.master_fd, libc::F_GETFL, 0);
+                libc::fcntl(child.master_fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                libc::read(
+                    child.master_fd,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n > 0 {
+                report.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+            }
+            if report.contains(';') {
+                break;
+            }
+        }
+        teardown(child.master_fd, child.pid);
+
+        assert!(
+            own.rlim_cur > 256,
+            "the daemon kept a soft limit of {}",
+            own.rlim_cur
+        );
+        assert!(
+            report.contains(&format!("NOFILE={expected};")),
+            "child limit report: {report:?}"
         );
     }
 

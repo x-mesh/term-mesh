@@ -356,6 +356,7 @@ async fn async_main() -> anyhow::Result<()> {
             .unwrap_or(0)
     });
     tracing::info!("term-meshd starting");
+    peer::fd_limit::ensure_raised();
 
     // Bound teardown ourselves. Every per-step limit below adds up to less
     // than this budget, and the budget is far under the unit's

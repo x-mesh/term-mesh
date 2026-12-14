@@ -29,6 +29,16 @@ bounded.
 Each PTY surface has two threads and three pipes while its reader runs. All
 pipe ends are close-on-exec. No child and no replacement image gets them.
 
+With the PTY master, a surface holds seven fds. A soft limit of 256 open
+files, the common macOS default, stops at about 35 surfaces. For this
+reason, the daemon raises its soft limit to the smallest of the hard limit,
+10240 and `kern.maxfilesperproc` on macOS. It does this at start and before
+its first PTY, so tests get it too. If the raise fails, the daemon logs a
+warning and keeps its limit. Pane shells and agent children get the limit
+that the daemon started with. The tests are
+`the_surface_cap_fits_under_a_soft_open_file_limit_of_256` and
+`a_child_gets_the_open_file_limit_the_daemon_started_with`.
+
 If the pump does not start, for example because the daemon has no free file
 descriptor, the reader thread reads the PTY itself. The bytes and their order
 do not change. The daemon logs a warning.

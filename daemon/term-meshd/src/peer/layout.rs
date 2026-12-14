@@ -5125,6 +5125,25 @@ mod tests {
         assert_eq!(host.pty.list().len(), PeerHost::MAX_PEER_SURFACES);
     }
 
+    /// Under the common macOS soft limit of 256 open files the daemon still
+    /// opens every surface the cap allows: it raises its own limit before
+    /// the first PTY. Each named test runs in a child started with that limit.
+    #[test]
+    fn the_surface_cap_fits_under_a_soft_open_file_limit_of_256() {
+        for name in [
+            "peer::layout::tests::split_pane_stops_at_surface_cap",
+            "peer::layout::tests::create_workspace_at_max_peer_surfaces_skips_seed_and_stays_empty",
+        ] {
+            let out = crate::peer::fd_limit::run_test_with_soft_limit(name, 256, &[]);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{name} under a soft limit of 256:\n{stdout}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
     /// R8 end to end inside the daemon: split spawns a real login shell,
     /// hanging that shell up (as if the user typed `exit`) must remove
     /// its pane from the tree and schedule a push — without touching the

@@ -8,6 +8,7 @@
 pub mod background_log;
 pub(crate) mod burst_timing;
 pub mod connection;
+pub(crate) mod fd_limit;
 pub mod framing;
 pub mod handoff;
 pub mod layout;
