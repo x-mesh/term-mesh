@@ -121,17 +121,21 @@ KNOWN_TEAMS: set[str] = {FORGED_TEAM}
 def _all_messages(c) -> list[dict]:
     """Every team message the leader app holds: its listed teams, plus the
     adopted team and the forged name even when no listed team has them."""
-    teams = c._call("team.list", {}) or []
+    # A lookup that fails raises: an absence check must not pass because the
+    # board could not be read.
+    teams = c._call("team.list", {})
     if isinstance(teams, dict):
-        teams = teams.get("teams") or []
+        teams = teams.get("teams")
+    if not isinstance(teams, list):
+        raise termmeshError(f"team.list returned no team list: {teams!r}")
     names = {t.get("team_name") or t.get("name") for t in teams if isinstance(t, dict)}
     out = []
     for name in sorted(n for n in names | KNOWN_TEAMS if n):
-        try:
-            listing = c._call("team.message.list", {"team_name": name}) or {}
-        except termmeshError:
-            continue
-        for m in listing.get("messages") or []:
+        listing = c._call("team.message.list", {"team_name": name})
+        messages = listing.get("messages") if isinstance(listing, dict) else None
+        if not isinstance(messages, list):
+            raise termmeshError(f"team.message.list {name} returned no message list: {listing!r}")
+        for m in messages:
             out.append({**m, "_team": name})
     return out
 
@@ -144,6 +148,20 @@ def _reply_cmd(tm_agent: str, marker: str, flags: str = "") -> str:
     """`tm-agent reply` with the worker reply contract's STATUS header."""
     body = f"$(printf 'STATUS: DONE\\n\\n%s' {shlex.quote(marker)})"
     return f"{tm_agent} reply {flags} \"{body}\"".replace("  ", " ")
+
+
+# How tm-agent reports a reply the leader app refused. The app refuses with
+# forged_agent or forged_team; the reverse route does not carry that code to
+# tm-agent today, which then prints the codeless form. Either is a refusal.
+def _refused_as_forged(rc: int, out: str, code: str) -> bool:
+    return (
+        rc == 1
+        and '"code": "report_not_recorded"' in out
+        and (
+            f"remote leader proxy [{code}]" in out
+            or "remote leader proxy returned non-ok" in out
+        )
+    )
 
 
 def main() -> int:
@@ -159,6 +177,7 @@ def main() -> int:
         return 0
 
     route_names: list[str] = []
+    preexisting: set[str] = set()
     failures: list[str] = []
     with termmesh() as c:
         workspace = c.current_workspace()
@@ -212,8 +231,11 @@ def main() -> int:
                 if line.startswith("ENV:") and "=" in line
             )
             print(f"remote shell pid {shell_pid}, TERMMESH_* keys: {sorted(shell_env)}")
-            if _route_listing(target, route_names):
-                raise termmeshError(f"a route file exists before adoption: {route_names!r}")
+            preexisting = set(_route_listing(target, route_names))
+            if preexisting:
+                raise termmeshError(
+                    f"route files exist before adoption and are left in place: {sorted(preexisting)!r}"
+                )
             bin_dir = fields.get("BIN", "unset")
             tm_agent = shlex.quote(
                 (bin_dir if bin_dir != "unset" else "/tmp/term-mesh-release-relay-target/release")
@@ -257,14 +279,21 @@ def main() -> int:
             _wait(lambda: _messages_with(c, marker), timeout_s=20, interval_s=0.5)
             time.sleep(3)  # a duplicate would arrive within the same window
             got = _messages_with(c, marker)
-            summary = [(m.get("from"), m.get("type"), m["_team"]) for m in got]
+            summary = [(m.get("from"), m.get("type"), m.get("to"), m["_team"]) for m in got]
             print(f"board entries for the reply: {summary!r}")
-            # A reply leaves two entries, as a local worker's does: the one
-            # team.report records and the inbox post that follows it.
-            if len(got) != 2 or any(m.get("from") != MEMBER or m["_team"] != team for m in got):
+            # A reply leaves two entries, as a local worker's does. Both carry
+            # type=report: team.report records one with no `to`, and the inbox
+            # post that follows names to=leader.
+            kinds = sorted(str(m.get("to")) for m in got)
+            if (
+                len(got) != 2
+                or kinds != ["None", "leader"]
+                or any(m.get("type") != "report" for m in got)
+                or any(m.get("from") != MEMBER or m["_team"] != team for m in got)
+            ):
                 failures.append(
-                    f"expected the reply twice (report and inbox post) in {team}, both from "
-                    f"{MEMBER}, got {summary!r}"
+                    f"expected one report record and one inbox post in {team}, both type=report "
+                    f"and from {MEMBER}, got (from, type, to, team) {summary!r}"
                 )
             else:
                 print(f"PASS: the reply reached {team} as a report and an inbox post, both from {MEMBER}")
@@ -278,14 +307,27 @@ def main() -> int:
                 rc, out = _run_in_pane(c, remote, _reply_cmd(tm_agent, forged, f"{flag} {value}"))
                 time.sleep(3)
                 leaked = _messages_with(c, forged)
-                if rc == 0 or leaked:
+                if leaked or not _refused_as_forged(rc, out, code):
                     raise termmeshError(
-                        f"reply {flag} {value} was not refused: rc={rc} out={out.strip()!r} "
-                        f"recorded={leaked!r}"
+                        f"reply {flag} {value} was not refused as forged: rc={rc} "
+                        f"out={out.strip()!r} recorded={leaked!r}"
                     )
-                if code not in out:
-                    print(f"note: reply {flag} was refused without naming {code}: {out.strip()!r}")
-                print(f"PASS: reply {flag} {value} refused (rc={rc}) and recorded nowhere")
+                # The same route still carries an honest reply, so the refusal
+                # came from the forged option and not from a broken route.
+                honest = f"honest-{uuid.uuid4().hex[:12]}"
+                hrc, hout = _run_in_pane(c, remote, _reply_cmd(tm_agent, honest))
+                if hrc not in (0, 2) or (hrc == 2 and "no_active_task" not in hout):
+                    raise termmeshError(
+                        f"an honest reply after {flag} failed (rc={hrc}): {hout.strip()!r}"
+                    )
+                if not _wait(lambda: _messages_with(c, honest), timeout_s=20, interval_s=0.5):
+                    raise termmeshError(f"an honest reply after {flag} did not reach the leader")
+                named = f"[{code}]" in out
+                print(
+                    f"PASS: reply {flag} {value} refused (rc=1, report_not_recorded, "
+                    f"{'names ' + code if named else 'code not carried to tm-agent'}), "
+                    f"recorded nowhere; an honest reply right after still arrives"
+                )
 
             # 4. Removing the member takes the route down.
             c._call("team.detach", {"agent_name": MEMBER, "team_name": team})
@@ -322,9 +364,10 @@ def main() -> int:
                     c._call("team.detach", {"agent_name": MEMBER, "team_name": name})
                 except termmeshError:
                     pass
-            if route_names:
-                _wait(lambda: not _route_listing(target, route_names), timeout_s=20, interval_s=0.5)
-                _remove_routes(target, route_names)
+            ours = [n for n in route_names if n not in preexisting]
+            if ours:
+                _wait(lambda: not _route_listing(target, ours), timeout_s=20, interval_s=0.5)
+                _remove_routes(target, ours)
     if failures:
         raise termmeshError("; ".join(failures))
     return 0
