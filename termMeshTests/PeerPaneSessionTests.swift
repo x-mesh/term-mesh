@@ -16029,3 +16029,145 @@ final class MeshHostMachineKeyCacheTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 }
+
+final class PaneOriginExportTests: XCTestCase {
+    private let key = Data(repeating: 5, count: 32)
+    private let ownerSurface = Data([0xC1, 0xC2])
+
+    private func facts(
+        key: Data? = nil,
+        surface: Data? = nil,
+        spec: PeerPaneHostSpec = .ssh(
+            target: "jinwoo@mac-sub", remoteSockPath: "/Users/jinwoo/.term-mesh/peer.sock",
+            port: nil, identityFile: nil
+        )
+    ) -> PaneOriginFacts {
+        PaneOriginFacts(machineKey: key ?? self.key, ownerSurfaceID: surface ?? ownerSurface, spec: spec)
+    }
+
+    func testAnSSHOwnerIsNamedByItsOwnSocketAndHostName() {
+        let origin = PaneOriginFacts.wire(facts(), exportEnabled: true)
+
+        XCTAssertEqual(origin.unavailable, .none)
+        XCTAssertEqual(origin.machineKey, key)
+        XCTAssertEqual(origin.surfaceID, ownerSurface)
+        XCTAssertEqual(origin.ownerSocket, "/Users/jinwoo/.term-mesh/peer.sock")
+        XCTAssertEqual(origin.displayNameHint, "mac-sub")
+    }
+
+    func testTurningExportOffDisclosesNothingButStillMarksTheLeaf() {
+        let origin = PaneOriginFacts.wire(facts(), exportEnabled: false)
+
+        XCTAssertEqual(origin.unavailable, .exportDisabled)
+        XCTAssertTrue(origin.machineKey.isEmpty)
+        XCTAssertTrue(origin.surfaceID.isEmpty)
+        XCTAssertTrue(origin.ownerSocket.isEmpty)
+        XCTAssertTrue(origin.displayNameHint.isEmpty)
+    }
+
+    func testAnOwnerThatSentNoMachineKeyIsUnknownButKeepsItsName() {
+        let origin = PaneOriginFacts.wire(facts(key: Data()), exportEnabled: true)
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+        XCTAssertTrue(origin.machineKey.isEmpty)
+        XCTAssertEqual(origin.displayNameHint, "mac-sub")
+    }
+
+    func testAMalformedMachineKeyIsNeverForwarded() {
+        let origin = PaneOriginFacts.wire(facts(key: Data(repeating: 5, count: 31)), exportEnabled: true)
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+        XCTAssertTrue(origin.machineKey.isEmpty)
+    }
+
+    func testADirectSocketNamesNothingOnTheOwner() {
+        let origin = PaneOriginFacts.wire(
+            facts(spec: .direct(sockPath: "/tmp/forwarded.sock")), exportEnabled: true
+        )
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+        XCTAssertTrue(origin.ownerSocket.isEmpty)
+    }
+
+    func testARelativeOwnerSocketIsNotForwarded() {
+        let origin = PaneOriginFacts.wire(
+            facts(spec: .ssh(target: "mac-sub", remoteSockPath: "~/.term-mesh/peer.sock", port: nil, identityFile: nil)),
+            exportEnabled: true
+        )
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+    }
+
+    func testAPaneThisMacNeverSawLiveIsUnknown() {
+        let origin = PaneOriginFacts.wire(nil, exportEnabled: true)
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+        XCTAssertTrue(origin.displayNameHint.isEmpty)
+    }
+
+    func testExportDefaultsOnAndFollowsTheSetting() throws {
+        let suite = "pane-origin-export-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(PeerFederationSettings.exportsPaneOrigins(defaults: defaults))
+        defaults.set(false, forKey: PeerFederationSettings.exportPaneOriginsKey)
+        XCTAssertFalse(PeerFederationSettings.exportsPaneOrigins(defaults: defaults))
+    }
+}
+
+final class RelayLeafPredicateTests: XCTestCase {
+    /// The invariant the whole origin design rests on: a relay pane is never
+    /// attachable here, so a viewer cannot be served relayed bytes.
+    func testARelayPaneNeverServesBytes() {
+        XCTAssertFalse(GhosttyPaneSurfaceProvider.servesBytes(isRemoteOrigin: true))
+        XCTAssertTrue(GhosttyPaneSurfaceProvider.servesBytes(isRemoteOrigin: false))
+    }
+
+    private func lists(
+        isRemoteOrigin: Bool = true,
+        hasSessionOwnerSurface: Bool = false,
+        inPeerMirror: Bool = false,
+        ownerIsThisMac: Bool = false,
+        everAttached: Bool = true
+    ) -> Bool {
+        GhosttyPaneSurfaceProvider.listsAsRelayLeaf(
+            isRemoteOrigin: isRemoteOrigin,
+            hasSessionOwnerSurface: hasSessionOwnerSurface,
+            inPeerMirror: inPeerMirror,
+            ownerIsThisMac: ownerIsThisMac,
+            everAttached: everAttached
+        )
+    }
+
+    func testOnlyAnotherMachinesPaneInAWorkspaceBuiltHereIsListedAsARelayLeaf() {
+        XCTAssertTrue(lists())
+        XCTAssertFalse(lists(isRemoteOrigin: false))
+        XCTAssertFalse(
+            lists(inPeerMirror: true),
+            "a mirror of another Mac's workspace must not be republished as this Mac's"
+        )
+        XCTAssertFalse(
+            lists(hasSessionOwnerSurface: true),
+            "a pane this Mac's own daemon owns is listed through session_owner_surface_id"
+        )
+        XCTAssertFalse(
+            lists(ownerIsThisMac: true),
+            "a pane this Mac owns but could not advertise stays out, as before"
+        )
+        XCTAssertFalse(
+            lists(everAttached: false),
+            "a pane that never attached tells the viewer nothing about its owner"
+        )
+    }
+
+    func testOwnerIsThisMacIsCarriedFromTheSession() {
+        let facts = PaneOriginFacts(
+            machineKey: Data(repeating: 1, count: 32),
+            ownerSurfaceID: Data([1]),
+            spec: .direct(sockPath: "/tmp/own.sock"),
+            ownerIsThisMac: true
+        )
+        XCTAssertTrue(facts.ownerIsThisMac)
+    }
+}

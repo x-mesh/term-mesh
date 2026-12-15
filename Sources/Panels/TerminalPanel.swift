@@ -70,6 +70,24 @@ final class TerminalPanel: Panel, ObservableObject {
         peerPaneSessionPresent || remotePaneIDPresent
     }
 
+    private var lastPaneOriginFacts: PaneOriginFacts?
+    /// The grid this pane last had while its surface existed. A relay leaf
+    /// stays in the layout while its surface is unrealized, and needs a size.
+    var lastLayoutGridSize: (cols: UInt32, rows: UInt32)?
+
+    /// Where this relay pane's terminal lives, for viewers of this Mac.
+    ///
+    /// Read from the live session and remembered, because `isRemoteOrigin`
+    /// also holds while a reconnect replaces the session. Answering nil in
+    /// that window would drop the leaf from the next layout push, and a
+    /// viewer closes a dropped leaf along with its scrollback.
+    func paneOriginFacts() -> PaneOriginFacts? {
+        if let peerPaneSession {
+            lastPaneOriginFacts = PaneOriginFacts(session: peerPaneSession)
+        }
+        return lastPaneOriginFacts
+    }
+
     /// Injected daemon service (defaults to singleton for backward compatibility).
     var daemon: any DaemonService = TermMeshDaemon.shared
 

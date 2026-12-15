@@ -107,6 +107,8 @@ message PaneOrigin {
 
 ## 6. 호스트
 
+구현 (2026-12-15): `PeerRosterLeaves`(PeerProto)가 session-owner 칸과 출처 칸 제거를 같은 규칙으로 처리한다. `PeerServerSession.rosterWorkspaces`/`rosterLayout`이 ListWorkspaces 응답, 목록 push, 레이아웃 push 세 경로에서 capability별로 적용한다. 꼬리표 생성은 `PaneOriginFacts.wire`(순수 함수)다.
+
 ### 6.1 `isRemoteOrigin` 사용처 인벤토리
 
 `GhosttyPaneSurfaceProvider.swift`의 사용처는 두 부류로 나뉜다. **레이아웃 직렬화만 바꾸고, 바이트나 제어가 오가는 경로는 모두 그대로 거부한다.**
@@ -114,7 +116,8 @@ message PaneOrigin {
 | 위치 | 용도 | 변경 |
 |------|------|------|
 | `:3733`, `:3762` | 레이아웃 active tab / tab strip | **변경**: 출처를 알 수 있으면 `origin`을 채워 포함한다. 모르면 지금처럼 뺀다. |
-| `:1423`, `:2164` | attach 대상 surface 조회 | **유지**: relay pane은 attach 대상이 아니다. 바이트 재노출 금지 불변식이 걸린 곳이다. |
+| `findSurface` (`:3939`) | attach 대상 surface 조회 | **유지**: relay pane은 attach 대상이 아니다. 바이트 재노출 금지 불변식이 걸린 곳이다. 판정은 `servesBytes(isRemoteOrigin:)`로 빼서 테스트한다. |
+| `:1423`, `:2164` | 포트 관찰·공유 대상 조회 | 유지 |
 | `:2197`, `:2224` | 팀 리더·멤버 조회 | 유지 |
 | `:3646`, `:3662`, `:3816`, `:3843`, `:3878`, `:3903` | surface 목록·포트·상태 계산 | 유지 |
 
@@ -205,7 +208,7 @@ message PaneOrigin {
 
 | 불변식 | 테스트 |
 |------|------|
-| relay pane의 바이트는 다시 내보내지 않는다 | 단위: relay pane surface id로 attach 조회(`:1423`, `:2164`)가 거부된다. 누가 중계를 넣으면 깨진다. |
+| relay pane의 바이트는 다시 내보내지 않는다 | 단위: `servesBytes(isRemoteOrigin: true)`가 거짓이고, `findSurface`가 이 판정을 쓴다. 누가 중계를 넣으면 깨진다. |
 | 꼬리표는 한 단계만 가리킨다 | 단위: 출처가 있는 칸은 `origin`만 갖고, 그 칸의 출처를 만드는 데 다른 칸의 `origin`을 쓰지 않는다. |
 | 구버전 뷰어는 출처 칸을 받지 않는다 | 단위: 제거 순수 함수. split 접기 포함. |
 | 이름은 attach 키가 아니다 | 단위: 이름이 같고 지문이 다른 프로필은 매칭하지 않는다 → `noMatchingHost`. |
@@ -230,13 +233,15 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 |------|------|
 | 뷰어 | `pane.origin.v1`을 광고하지 않으므로 출처 칸을 받지 않는다. 지금과 같다. |
 | 중간 호스트 | 출처를 만들지 않는다. 지금과 같다. |
-| 원래 주인 | 중간 호스트가 지문을 얻지 못한다 → 뷰어에 `ownerIdentityUnknown` 막힘 칸. |
+| 원래 주인 | 중간 호스트가 키를 얻지 못한다 → 뷰어에 `ownerIdentityUnknown` 막힘 칸. |
+
+원래 주인 쪽 조건은 엄밀히는 "mesh 호스트 증명(`mesh.host-proof.v1`)이 들어간 빌드"다. relay 연결(`PeerRelayConnection.connect`)은 서명자를 넘기므로 그런 원래 주인은 `host.machine-key.v1` 없이도 challenge에 키를 싣는다. 2026-12-15 기준 그 기능도 v0.315.0 이후 미출시라 실제로는 같은 릴리스가 필요하다.
 
 ## 10. 구현 순서
 
 1. 기계 식별자: `host.machine-key.v1` capability, 호스트의 키 전송 조건 확장(Swift·Rust), 호스트 키 캐시, `PeerSessionInfo.hostMachineKey`. **(완료)**
-2. proto `PaneOrigin` 추가와 코드 생성.
-3. 호스트: `TerminalPanel.paneOrigin`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정.
+2. proto `PaneOrigin` 추가와 코드 생성. **(완료)**
+3. 호스트: `TerminalPanel.paneOriginFacts()`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정. **(완료)** 노출 설정은 defaults 키(`peerFederationExportPaneOrigins`)만 있고 Settings UI는 5단계에서 붙인다. `pane.origin.v1`은 아직 `PeerCapability.supported`에 없으므로, 4단계 전까지 출처 칸은 어떤 클라이언트에게도 가지 않는다.
 4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인.
 5. 막힘 칸과 진단 (§7.2, §7.3, §7.5).
 6. 불변식 단위 테스트, E2E.
