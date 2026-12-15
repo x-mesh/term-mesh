@@ -4175,6 +4175,7 @@ final class TeamOrchestrator: ObservableObject {
         case leaderMismatch(team: String, leaderPanelId: UUID)
         case agentNameConflict(name: String, team: String)
         case panelAlreadyMember(panelId: UUID, name: String)
+        case remoteMemberUnavailable(panelId: UUID, reason: String)
 
         var description: String {
             switch self {
@@ -4204,6 +4205,8 @@ final class TeamOrchestrator: ObservableObject {
                 return "Agent '\(name)' already exists in team '\(team)'."
             case .panelAlreadyMember(let panelId, let name):
                 return "panel \(panelId.uuidString) is already team member '\(name)'"
+            case .remoteMemberUnavailable(let panelId, let reason):
+                return "relay pane \(panelId.uuidString) cannot join: \(reason)"
             }
         }
 
@@ -4222,6 +4225,7 @@ final class TeamOrchestrator: ObservableObject {
             case .leaderMismatch: return "leader_mismatch"
             case .agentNameConflict: return "agent_name_conflict"
             case .panelAlreadyMember: return "panel_already_member"
+            case .remoteMemberUnavailable: return "remote_member_unavailable"
             }
         }
     }
@@ -4397,17 +4401,18 @@ final class TeamOrchestrator: ObservableObject {
                 titles[entry.key] = (entry.value as? TerminalPanel)?.displayTitle ?? ""
             }
         }
-        let planned = Self.planAdoptPanels(
+        let planned = prepareAdoptedRemoteMembers(Self.planAdoptPanels(
             request,
             existingTeams: teams,
             workspacePanelTitles: titles,
             workspaceDirectory: workspace?.currentDirectory ?? "",
             panelWorkspace: { AppDelegate.shared?.locateSurface(surfaceId: $0)?.workspaceId }
-        )
+        ), workspace: workspace)
         guard case .success(let (team, adopted)) = planned else { return planned }
         teams[team.id] = team
         TeamDataStore.shared.registerTeam(team.id, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
         syncTeamStateToDaemon()
+        startAdoptedRemoteRoutes(team: team)
         Logger.team.info("adopted \(adopted.count, privacy: .public) panel(s) into team '\(team.id, privacy: .public)'")
         return planned
     }

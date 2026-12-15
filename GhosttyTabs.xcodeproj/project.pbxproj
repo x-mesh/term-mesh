@@ -237,6 +237,7 @@
 		RPP00002 /* RemoteProjectPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = RPP00001 /* RemoteProjectPaths.swift */; };
 		ASP00002 /* AgentStartupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = ASP00001 /* AgentStartupPrompt.swift */; };
 		TORA0002 /* TeamOrchestrator+RemoteAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = TORA0001 /* TeamOrchestrator+RemoteAgent.swift */; };
+		TOAD0002 /* TeamOrchestrator+AdoptRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = TOAD0001 /* TeamOrchestrator+AdoptRemote.swift */; };
 		APT0000000000000000003 /* AgentPipeTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = APT0000000000000000006 /* AgentPipeTransport.swift */; };
 		APC0000000000000000003 /* AgentPipeCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = APC0000000000000000006 /* AgentPipeCompletion.swift */; };
 		CIB0000000000000000003 /* ClaudeInboxDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = CIB0000000000000000006 /* ClaudeInboxDelivery.swift */; };
@@ -381,6 +382,7 @@
 		PP220000000000000003 /* ProjectPresentationScopeP2Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */; };
 		TSBP000000000000000003 /* TeamSyncPayloadBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */; };
 		TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TEWS0003 /* TeamEventWakeSignalTests.swift */; };
+		TARM0004 /* TeamAdoptRemoteMembersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TARM0003 /* TeamAdoptRemoteMembersTests.swift */; };
 		TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAPT0003 /* TeamAdoptPanelsTests.swift */; };
 		WTST0002 /* WorkspaceTeamSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTST0001 /* WorkspaceTeamSwitchTests.swift */; };
 		TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */; };
@@ -726,6 +728,7 @@
 		RPP00001 /* RemoteProjectPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteProjectPaths.swift; sourceTree = "<group>"; };
 		ASP00001 /* AgentStartupPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStartupPrompt.swift; sourceTree = "<group>"; };
 		TORA0001 /* TeamOrchestrator+RemoteAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TeamOrchestrator+RemoteAgent.swift"; sourceTree = "<group>"; };
+		TOAD0001 /* TeamOrchestrator+AdoptRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TeamOrchestrator+AdoptRemote.swift"; sourceTree = "<group>"; };
 			APT0000000000000000006 /* AgentPipeTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPipeTransport.swift; sourceTree = "<group>"; };
 			APC0000000000000000006 /* AgentPipeCompletion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPipeCompletion.swift; sourceTree = "<group>"; };
 			CIB0000000000000000006 /* ClaudeInboxDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeInboxDelivery.swift; sourceTree = "<group>"; };
@@ -873,6 +876,7 @@
 		PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectPresentationScopeP2Tests.swift; sourceTree = "<group>"; };
 		TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSyncPayloadBudgetTests.swift; sourceTree = "<group>"; };
 		TEWS0003 /* TeamEventWakeSignalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamEventWakeSignalTests.swift; sourceTree = "<group>"; };
+		TARM0003 /* TeamAdoptRemoteMembersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamAdoptRemoteMembersTests.swift; sourceTree = "<group>"; };
 		TAPT0003 /* TeamAdoptPanelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamAdoptPanelsTests.swift; sourceTree = "<group>"; };
 		WTST0001 /* WorkspaceTeamSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceTeamSwitchTests.swift; sourceTree = "<group>"; };
 		TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshSettingsObserverTests.swift; sourceTree = "<group>"; };
@@ -1248,6 +1252,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				RPP00001 /* RemoteProjectPaths.swift */,
 				ASP00001 /* AgentStartupPrompt.swift */,
 				TORA0001 /* TeamOrchestrator+RemoteAgent.swift */,
+				TOAD0001 /* TeamOrchestrator+AdoptRemote.swift */,
 				APT0000000000000000006 /* AgentPipeTransport.swift */,
 				APC0000000000000000006 /* AgentPipeCompletion.swift */,
 				CIB0000000000000000006 /* ClaudeInboxDelivery.swift */,
@@ -1416,6 +1421,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */,
 				TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */,
 				TEWS0003 /* TeamEventWakeSignalTests.swift */,
+				TARM0003 /* TeamAdoptRemoteMembersTests.swift */,
 				TAPT0003 /* TeamAdoptPanelsTests.swift */,
 				WTST0001 /* WorkspaceTeamSwitchTests.swift */,
 				TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */,
@@ -1855,6 +1861,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				RPP00002 /* RemoteProjectPaths.swift in Sources */,
 				ASP00002 /* AgentStartupPrompt.swift in Sources */,
 				TORA0002 /* TeamOrchestrator+RemoteAgent.swift in Sources */,
+				TOAD0002 /* TeamOrchestrator+AdoptRemote.swift in Sources */,
 				APT0000000000000000003 /* AgentPipeTransport.swift in Sources */,
 				APC0000000000000000003 /* AgentPipeCompletion.swift in Sources */,
 				CIB0000000000000000003 /* ClaudeInboxDelivery.swift in Sources */,
@@ -1994,6 +2001,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				PP220000000000000003 /* ProjectPresentationScopeP2Tests.swift in Sources */,
 				TSBP000000000000000003 /* TeamSyncPayloadBudgetTests.swift in Sources */,
 				TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */,
+				TARM0004 /* TeamAdoptRemoteMembersTests.swift in Sources */,
 				TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */,
 				WTST0002 /* WorkspaceTeamSwitchTests.swift in Sources */,
 				TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */,

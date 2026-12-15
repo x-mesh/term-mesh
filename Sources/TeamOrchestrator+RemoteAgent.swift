@@ -5654,7 +5654,7 @@ extension TeamOrchestrator {
     /// `teamUUID` is passed explicitly by adoption, which mints routes before
     /// the team exists in `teams` — installing a project whose workers had
     /// already been proven unreachable is the failure this ordering avoids.
-    private func bootstrapRemoteAgentRoute(
+    func bootstrapRemoteAgentRoute(
         teamName: String,
         teamUUID explicitTeamUUID: String? = nil
     ) async throws -> Termmesh_Peer_V1_TeamLeaderGrant {
@@ -5701,7 +5701,7 @@ extension TeamOrchestrator {
         )
     }
 
-    private func startRemoteAgentRouteKeepalive(
+    func startRemoteAgentRouteKeepalive(
         teamName: String,
         agentInstanceID: String,
         grantID: Data
@@ -9924,11 +9924,16 @@ extension TeamOrchestrator {
         )
     }
 
-    /// The exact bytes `tm-agent`'s `remote_leader_route_from_file` parses.
+    /// The exact bytes `tm-agent`'s `remote_leader_route_file_with_hints`
+    /// parses. `teamName` and `agentName` are hints for a session that has no
+    /// `TERMMESH_TEAM` or `TERMMESH_AGENT_NAME`; the owner still binds both
+    /// from the grant. Omitted, the bytes are what every earlier route had.
     static func remoteAgentRouteFilePayload(
-        _ grant: Termmesh_Peer_V1_TeamLeaderGrant
+        _ grant: Termmesh_Peer_V1_TeamLeaderGrant,
+        teamName: String? = nil,
+        agentName: String? = nil
     ) -> Data {
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "version": 1,
             "grant_id_hex": grant.grantID.map { String(format: "%02x", $0) }.joined(),
             "project_id": grant.projectID,
@@ -9936,6 +9941,8 @@ extension TeamOrchestrator {
             "expires_at_unix_secs": grant.expiresAtUnixSecs,
             "target_peer_id_hex": PeerIdentity.hexString(PeerIdentity.defaultPeerID()),
         ]
+        if let teamName { object["team_name"] = teamName }
+        if let agentName { object["agent_name"] = agentName }
         return (try? JSONSerialization.data(withJSONObject: object))
             ?? Data("{}".utf8)
     }

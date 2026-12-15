@@ -5064,9 +5064,11 @@ where
 /// themselves. Also records whether it was derived, which a remote leader
 /// route needs: only a derived team may become the route's team.
 fn request_team_name(cli: &Cli) -> String {
+    // `batch` builds its requests from this same team (`parse_batch_commands`),
+    // so only `raw`, whose JSON the user wrote, names a team of its own.
     record_request_team(
         cli.team.as_deref(),
-        matches!(cli.command, Commands::Raw { .. } | Commands::Batch { .. }),
+        matches!(cli.command, Commands::Raw { .. }),
     );
     resolve_team_name(cli.team.as_deref())
 }
