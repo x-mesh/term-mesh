@@ -398,7 +398,7 @@ async fn reader_loop(
         Arc::new(move |key, spec, env| {
             if spec.kind == SurfaceKind::Agent {
                 host.with_open_surface_admission(|| host.pty.ensure_with_env(&key, &spec, &env))
-                    .unwrap_or_else(|| Err(EnsureError::Internal("daemon shutdown is committed")))
+                    .unwrap_or_else(|| Err(EnsureError::Closing))
             } else if env.is_empty() {
                 host.ensure_surface(&key, &spec)
             } else if key.starts_with(super::layout::USER_SHELL_KEY_PREFIX) {
@@ -3937,6 +3937,14 @@ fn ensure_response_from_result(
             "persist",
             "surface state could not be persisted",
         ),
+        // The code stays INTERNAL so older apps read it as before; the stage
+        // and context let a newer app retry against the next daemon.
+        Err(EnsureError::Closing) => failed_ensure_response(
+            request_id,
+            EnsureSurfaceErrorCode::Internal,
+            "admission",
+            "daemon is shutting down",
+        ),
         Err(EnsureError::Internal(_)) => failed_ensure_response(
             request_id,
             EnsureSurfaceErrorCode::Internal,
@@ -4604,6 +4612,22 @@ mod ensure_tests {
         let error = response.error.expect("exec error");
         assert_eq!(error.code, EnsureSurfaceErrorCode::CommandExecError as i32);
         assert_eq!(error.os_error, 8);
+    }
+
+    #[test]
+    fn closing_maps_to_a_refusal_a_client_can_tell_from_an_internal_error() {
+        let closing = ensure_response_from_result(vec![8; 16], Err(EnsureError::Closing));
+        assert_eq!(closing.result, EnsureSurfaceResult::Failed as i32);
+        let error = closing.error.expect("closing error");
+        assert_eq!(error.code, EnsureSurfaceErrorCode::Internal as i32);
+        assert_eq!(error.stage, "admission");
+        assert_eq!(error.safe_context, "daemon is shutting down");
+
+        let internal =
+            ensure_response_from_result(vec![9; 16], Err(EnsureError::Internal("poisoned")));
+        let error = internal.error.expect("internal error");
+        assert_eq!(error.stage, "internal");
+        assert_eq!(error.safe_context, "surface ensure failed");
     }
 
     #[test]

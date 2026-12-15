@@ -709,6 +709,77 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    /// What a 0.316.0-preview.9 daemon answered an app restoring its panes
+    /// while that daemon was replacing itself: every pane showed a failure
+    /// although the next daemon still ran each shell.
+    private let legacyClosingRefusal = RelayError.ensureRejected(
+        code: "INTERNAL", stage: "internal", safeContext: "surface ensure failed"
+    )
+    private let closingRefusal = RelayError.ensureRejected(
+        code: "INTERNAL",
+        stage: DaemonOwnedPanes.closingStage,
+        safeContext: DaemonOwnedPanes.closingContext
+    )
+
+    func test_aRestoreRetriesALeavingDaemonsRefusalDuringAReplacement() async throws {
+        for refusal in [legacyClosingRefusal, closingRefusal] {
+            var calls = 0
+            let (attached, spec) = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                daemonIsBeingReplaced: { true }
+            ) { spec -> String in
+                calls += 1
+                if calls < 6 { throw refusal }
+                return spec.key
+            }
+            XCTAssertEqual(attached, "local-pane-a", "\(refusal)")
+            XCTAssertEqual(spec.key, "local-pane-a", "the same shell, not a new one")
+            XCTAssertEqual(calls, 6, "refusals during the replacement use up no attempt")
+        }
+    }
+
+    /// The app can learn of the replacement only after the refusal arrives,
+    /// so the refusal is retried even with no replacement in view.
+    func test_aRestoreRetriesALeavingDaemonsRefusalWithoutAReplacementInView() async throws {
+        var calls = 0
+        let (attached, _) = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+            spec("local-pane-a"),
+            attempts: 3,
+            retryDelay: .zero,
+            daemonIsBeingReplaced: { false }
+        ) { spec -> String in
+            calls += 1
+            if calls < 3 { throw legacyClosingRefusal }
+            return spec.key
+        }
+        XCTAssertEqual(attached, "local-pane-a")
+        XCTAssertEqual(calls, 3)
+    }
+
+    func test_aLeavingDaemonsRefusalStillEndsAfterTheAttempts() async {
+        var calls = 0
+        do {
+            _ = try await DaemonOwnedPanes.retryingUntilDaemonIsUp(
+                spec("local-pane-a"),
+                attempts: 3,
+                retryDelay: .zero,
+                daemonIsBeingReplaced: { false }
+            ) { _ -> String in
+                calls += 1
+                throw legacyClosingRefusal
+            }
+            XCTFail("an internal error that never clears is given up on")
+        } catch {
+            guard case RelayError.ensureRejected(_, let stage, _) = error else {
+                return XCTFail("unexpected \(error)")
+            }
+            XCTAssertEqual(stage, "internal")
+        }
+        XCTAssertEqual(calls, 3)
+    }
+
     // MARK: - A new terminal when the daemon cannot take it
 
     private struct NoDaemon: Error {}
