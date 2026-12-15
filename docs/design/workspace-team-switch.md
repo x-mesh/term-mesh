@@ -94,7 +94,7 @@
 - 팀 멤버십만 해제한다. pane과 그 안의 프로세스는 종료하지 않는다.
 - 끝나지 않은 작업 카드가 있으면 끄기 전에 개수를 보여 주고 확인을 받는다.
 
-## 5. 1b 설계 — relay pane (회신 경로 결정 필요)
+## 5. 1b 설계 — relay pane
 
 보내기는 1a와 같다. 원격 pane에 텍스트를 넣는 경로(`remoteReturnGap`)가 이미 있기 때문이다. 문제는 회신이다. 후보는 두 가지다.
 
@@ -105,9 +105,27 @@
 
 권장은 A다. 작업 하나에 여러 번 보고하는 사용법(진행, 막힘, 완료)에는 B의 일회용 답장이 맞지 않는다.
 
-진행 순서:
-1. A를 실험한다. 원격 세션 하나에서 route 파일을 손으로 두고, 그 세션의 `tm-agent reply`가 리더 보드에 들어오는지, `--from`과 `--team` 위조가 거부되는지 확인한다.
-2. 실험이 통과하면 1b를 구현한다. 실패하면 B로 축소한 1b를 다시 검토한다.
+### 5.1 실험 결과 (2026-12-15, 판정: 조건부)
+
+브랜치 `spike/remote-reply-route`(로컬 커밋 `c6e04cb7`)에서 A를 실험했다. route 파일 인증, 역방향 hop, 위조 거부는 지금 코드로 성립한다. 다만 route 파일만 두어서는 회신이 받아들여지지 않는다.
+
+- 리더 앱은 보낸 사람을 grant와 멤버의 연결로 정한다(`remoteAgentReportAuthor`, `TeamOrchestrator+RemoteAgent.swift:5690`). 원격 pane이 멤버로 등록되어 있고 그 멤버에 묶인 grant lease가 있어야 한다. 없으면 `report_requires_agent_route`로 거부한다. 손으로 만든 grant는 그보다 앞에서 `unknown_grant`로 거부한다.
+- env가 없는 세션의 `tm-agent reply`는 자기 Mac의 workspace로 계산한 팀(`ws-546b52d0`)과 sender `anonymous`를 보낸다. 리더 앱은 이것을 `forged_team`으로 거부한다. route의 팀을 쓰고 sender를 비우면 수락하고, sender는 grant의 멤버로 채운다(Swift 단위 테스트로 확인).
+- route 파일은 peer 연결이 아니라 SSH로 배치한다(`stageRemoteAgentRouteFile`, `:9988`). 그래서 `sshTarget`이 없는 호스트에는 둘 수 없다. 파일 소유자와 pane 셸의 계정이 같아야 한다(`remote_leader.rs:334`).
+- 위조 거부는 리더 앱이 grant로 판정하므로, surface 기준 찾기 단계를 더해도 약해지지 않는다(`validateGrant`, `forged_team`, `forged_agent`).
+- 실제 두 Mac 회신은 아직 관찰하지 못했다. 멤버와 lease를 만드는 경로가 없기 때문이다.
+
+### 5.2 1b 구현 묶음
+
+아래를 한 묶음으로 구현해야 1b가 성립한다.
+
+1. `team.adopt_panels`의 원격 멤버 처리: `agentInstanceId` 부여, `remoteSurfaceID`를 가진 `AgentMember` 생성, grant 발급(`bootstrapRemoteAgentRoute`), lease와 keepalive 등록(`startRemoteAgentRouteKeepalive`). 두 함수는 지금 `private`이다.
+2. `surface-<원격 surface id>.json` route 파일 배치. 기존 SSH 배치 스크립트를 쓰고, 바이트 surface id를 원격 `TERMMESH_SURFACE_ID` 표기로 바꾸는 규칙을 Rust 쪽 파일 이름 규칙과 맞춘다.
+3. route 파일에 `team_name`을 더하고, tm-agent는 route가 있으면 팀 이름을 이 값에서 가져온다.
+4. tm-agent의 surface 기준 찾기 단계와 sender 처리: route가 있고 `TERMMESH_AGENT_NAME`이 없으면 `agent_name`을 보내지 않는다. 두 Mac 모두 새 tm-agent가 필요하다.
+5. 생명주기: 스위치를 끌 때, 멤버를 뺄 때, pane이 닫힐 때 원격 파일을 지우고 lease를 revoke한다. 남은 파일은 그 pane의 모든 팀 명령을 리더로 보내 `unknown_grant`로 실패하게 만든다. 파일의 만료값은 keepalive 뒤에도 바뀌지 않으므로 클라이언트 만료 검사로는 막을 수 없다.
+6. 알려진 위험: Claude 백그라운드 세션(`/bg`)은 시작한 pane의 `TERMMESH_SURFACE_ID`를 물려받아 같은 멤버로 회신한다. daemon은 이름에서 surface id를 만들므로 id가 재사용될 수 있다. 5의 정리가 두 위험을 함께 줄인다.
+7. 두 Mac relay E2E: env 없는 원격 세션의 회신이 한 번만 도착하는지, `--from`·`--team` 위조가 어디에도 남지 않는지.
 
 ## 6. 2단계 — 명령 팔레트 "작업 보내기"
 
@@ -132,7 +150,7 @@
 | 항목 | 결정 | 이유 |
 |---|---|---|
 | 켜진 동안 새로 연 agent pane | 리뷰보드에서 확인 후 합류 | 스위치를 켠 의도가 "지금 화면의 세션들"인지 분명하지 않다 |
-| 원격 회신 경로 | §5의 A, 실험 후 확정 | 여러 번 보고하는 사용법에 맞다 |
+| 원격 회신 경로 | §5의 A. 실험 판정 조건부, §5.2 묶음으로 구현 | 여러 번 보고하는 사용법에 맞다 |
 | 스위치 상태 저장 | 저장 | 이런 구성은 몇 시간씩 이어진다 |
 | 기존 팀과 겹칠 때 | 합치지 않고 안내 | `attachToWorkspace`가 이미 `ws-`가 아닌 팀이 있는 workspace를 거부한다. 같은 규칙을 따른다 |
 | 리더 | 켤 때 포커스된 pane, 확인 창에서 변경 가능 | 패널 UI에는 호출한 pane이 없다 |
