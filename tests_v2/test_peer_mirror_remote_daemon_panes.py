@@ -39,6 +39,7 @@ from test_peer_mirror_reconnect_restores_viewer_grid import HostControl, _ssh
 from test_remote_leader_owner_wake import (
     GUI_SESSION_OWNER_FIXTURE_ENV, fixture_root, fixture_topology_or_skip,
 )
+from test_remote_adopted_pane_host_restarted import _start_gui_host, _stop_gui_host
 from test_remote_project_restart_reattach import _connect, _ssh_target
 
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
@@ -194,16 +195,35 @@ def main() -> int:
 
             # The viewer reaches the shell through the daemon, so the host app
             # going away must not end it.
-            gui_pid = int(remote(ssh_target, "cat", f"{root}/gui.pid"))
-            remote(ssh_target, "kill", "-TERM", str(gui_pid))
-            wait_for(lambda: _ssh(ssh_target, ["kill", "-0", str(gui_pid)]).returncode != 0,
-                     20, "the host app to exit")
-            print(f"host app {gui_pid} exited")
+            respawned_before = int((c.peer_mirror_status().get("resync") or {}).get("respawned") or 0)
+            _stop_gui_host(ssh_target, root)
+            print("host app exited")
             after = f"AFTERQUIT_{uuid.uuid4().hex[:8]}"
             c.send_surface(panel, f"echo {after}\n")
             wait_for(lambda: viewer_text(c, panel).count(after) >= 2, 30,
                      "the daemon pane to answer after the host app exited")
-            print("PASS: a viewer on another Mac mirrors the host's daemon-owned pane")
+            print("daemon pane answered while the host app was down")
+
+            # An update relaunches the app. The viewer's daemon pane must keep
+            # its panel and shell across that, not be closed and respawned.
+            _start_gui_host(ssh_target, root)
+            wait_for(lambda: c.peer_mirror_status().get("subscription_alive"), 90,
+                     "the mirror to resubscribe to the relaunched host app")
+            time.sleep(5.0)
+            status = c.peer_mirror_status()
+            rows = {r["surface_id"]: r for r in status.get("panes") or []}
+            print(f"after relaunch: resync={status.get('resync')!r} "
+                  f"panes={[(r['surface_id'], r['panel_id'], r.get('relay_liveness')) for r in rows.values()]!r}")
+            again = f"AFTERRELAUNCH_{uuid.uuid4().hex[:8]}"
+            c.send_surface(panel, f"echo {again}\n")
+            wait_for(lambda: viewer_text(c, panel).count(again) >= 2, 30,
+                     "the same daemon pane panel to answer after the host app relaunched")
+            if panel not in {r["panel_id"] for r in rows.values()}:
+                fail(f"the relaunched host's roster no longer maps the daemon pane's panel {panel}: {rows!r}")
+            respawned_after = int((status.get("resync") or {}).get("respawned") or 0)
+            if respawned_after > respawned_before:
+                fail(f"the relaunch respawned {respawned_after - respawned_before} pane(s): {status.get('resync')!r}")
+            print("PASS: a viewer on another Mac mirrors the host's daemon-owned pane across a host app relaunch")
     finally:
         cleanup = [lambda: remote(ssh_target, "defaults", "delete", domain, ENABLED_KEY)]
         if host_ws:
