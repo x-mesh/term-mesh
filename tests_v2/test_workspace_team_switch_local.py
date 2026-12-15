@@ -2,7 +2,7 @@
 """The review board switch makes a workspace team out of running panes (1a).
 
 Two panes: the switch turns on and adopts one as member `local-1`; the
-leader sends it an instruction; the member pane answers with a plain
+leader sends it a note and delegates it a task; the member pane answers with a plain
 `tm-agent reply` (no identity environment, resolved by its panel id); the
 leader's `wait` sees the answer and the review board card records it. The
 switch never moves focus, and turning it off keeps both panes.
@@ -116,10 +116,18 @@ def main() -> int:
             inbox = root / "member.inbox"
             client.send_surface(member, f"cat > {shlex.quote(str(inbox))}\n")
             _wait_text(inbox)
-            token = f"e2e-{uuid.uuid4().hex[:8]}"
-            sent = _run_in_surface(
-                client, leader, f"{tm} send local-1 {shlex.quote('switch instruction ' + token)}",
+            # `send` delivers to the adopted pane; it records no task, so the
+            # card, reply and wait below go through `delegate`.
+            note = f"e2e-note-{uuid.uuid4().hex[:8]}"
+            _run_in_surface(
+                client, leader, f"{tm} send local-1 {shlex.quote('switch note ' + note)}",
                 root / "leader.send",
+            )
+            _wait_contains(inbox, note)
+            token = f"e2e-{uuid.uuid4().hex[:8]}"
+            delegated = _run_in_surface(
+                client, leader, f"{tm} delegate local-1 {shlex.quote('switch instruction ' + token)}",
+                root / "leader.delegate",
             )
             _wait_contains(inbox, token)
             client.send_key_surface(member, "ctrl-c")
@@ -127,7 +135,7 @@ def main() -> int:
             tasks = (client._call("team.task.list", {"team_name": expected_team}) or {}).get("tasks") or []
             cards = [task for task in tasks if task.get("assignee") == "local-1"]
             if not cards:
-                raise termmeshError(f"send left no review board card: send={sent!r} tasks={json.dumps(tasks)[:800]}")
+                raise termmeshError(f"delegate left no review board card: {delegated!r} tasks={json.dumps(tasks)[:800]}")
 
             reply = _run_in_surface(
                 client, member,
