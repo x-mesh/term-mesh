@@ -186,6 +186,14 @@ struct PaneOriginCell: Equatable {
         return apply(resolution)
     }
 
+    /// The attach for `attempt` learned this Mac's key before dialing and
+    /// found the owner is this Mac. The cell resolved without that key, so it
+    /// looked like a remote host; it shows this Mac's notice instead.
+    mutating func ownerIsThisMac(attempt: UInt64, resolution: PaneOriginResolution) -> Effect? {
+        guard attempt == self.attempt, state == .connecting, case .thisMac = resolution else { return nil }
+        return apply(resolution)
+    }
+
     mutating func retry(resolution: PaneOriginResolution) -> Effect? {
         guard case .blocked = state else { return nil }
         return apply(resolution)

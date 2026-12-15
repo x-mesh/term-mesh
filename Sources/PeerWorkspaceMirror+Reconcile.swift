@@ -221,8 +221,9 @@ extension PeerWorkspaceMirrorController {
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
         var spawnedOriginCells: [Data] = []
-        if missing.contains(where: { $0.origin != nil }), thisMachineKey.isEmpty {
-            thisMachineKey = await MeshHostMachineKeyCache.shared.value() ?? Data()
+        if missing.contains(where: { $0.origin != nil }), thisMachineKey.isEmpty,
+           let key = await MeshHostMachineKeyCache.shared.cachedValue() {
+            thisMachineKey = key
         }
         for tab in missing where tab.origin == nil {
             #if DEBUG

@@ -16403,6 +16403,23 @@ final class PaneOriginCellTests: XCTestCase {
         XCTAssertEqual(cell.state, .attached)
     }
 
+    func testAnAttachThatFindsThisMacsKeyShowsThisMacAndDropsItsResult() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertNil(cell.ownerIsThisMac(attempt: 1, resolution: attach), "a remote owner keeps attaching")
+        XCTAssertEqual(cell.ownerIsThisMac(attempt: 1, resolution: .thisMac(surfaceID: surface)), .show(.thisMac))
+        XCTAssertEqual(cell.state, .thisMac)
+        XCTAssertFalse(cell.attachFinished(attempt: 1, failure: nil), "the dropped attach must not mark the cell attached")
+        XCTAssertEqual(cell.state, .thisMac)
+    }
+
+    func testOnlyTheAttemptStillConnectingCanTurnIntoThisMac() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertNil(cell.ownerIsThisMac(attempt: 0, resolution: .thisMac(surfaceID: surface)))
+        XCTAssertTrue(cell.attachFinished(attempt: 1, failure: nil))
+        XCTAssertNil(cell.ownerIsThisMac(attempt: 1, resolution: .thisMac(surfaceID: surface)))
+        XCTAssertEqual(cell.state, .attached)
+    }
+
     func testAFailedAttachBlocksWithItsReason() {
         var cell = PaneOriginCell(origin: origin(), resolution: attach)
         XCTAssertTrue(cell.attachFinished(attempt: 1, failure: .unreachable))

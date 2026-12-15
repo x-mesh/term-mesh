@@ -152,7 +152,16 @@ extension PeerWorkspaceMirrorController {
             let title = entry.tab.title
             var hostID: String?
             if case .attach(let resolvedHost, _, _) = entry.cell.resolution { hostID = resolvedHost }
+            let thisMacUnknown = thisMachineKey.isEmpty
             entry.task = Task { @MainActor [weak self] in
+                // Without this Mac's key the cell cannot tell an origin here
+                // from one elsewhere, and a saved host that is this Mac would
+                // dial itself. Wait for the key in this cell, not in the
+                // reconcile that every other pane needs.
+                if thisMacUnknown, let key = await MeshHostMachineKeyCache.shared.value() {
+                    guard let self, !Task.isCancelled, self.originCells[surfaceID]?.id == entryID else { return }
+                    if self.learnThisMachineKey(key, attachingSurface: surfaceID, attempt: attempt) { return }
+                }
                 let outcome: Result<PeerPaneSession, PaneOriginAttachFailure>
                 do {
                     let registry = PeerPaneHostRegistry.shared
@@ -190,6 +199,23 @@ extension PeerWorkspaceMirrorController {
             }
         }
         originCells[surfaceID] = entry
+    }
+
+    /// Keep a key this Mac just read (another cell may have read it first),
+    /// re-resolve the blocked cells when it is new, and say whether the cell
+    /// attaching `attempt` turned out to be this Mac.
+    private func learnThisMachineKey(_ key: Data, attachingSurface surfaceID: Data, attempt: UInt64) -> Bool {
+        let learned = thisMachineKey.isEmpty
+        if learned { thisMachineKey = key }
+        var isThisMac = false
+        if var entry = originCells[surfaceID],
+           let effect = entry.cell.ownerIsThisMac(attempt: attempt, resolution: resolveOrigin(entry.cell.origin)) {
+            originCells[surfaceID] = entry
+            run(effect, for: surfaceID)
+            isThisMac = true
+        }
+        if learned { originHostsChanged() }
+        return isThisMac
     }
 
     private func originAttachFinished(
