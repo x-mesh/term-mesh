@@ -402,6 +402,10 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
     /// Returning nil means the host has no team subsystem at all.
     func callTeamMethod(_ method: String, paramsJSON: String) async -> Result<String, PeerTeamCallFailure>?
     func meshHostPublicKey() async -> Data?
+    /// This machine's key for clients that only want to know which machine
+    /// they reached (`host.machine-key.v1`). Unlike `meshHostPublicKey`, it
+    /// may answer from a cache: it runs on every handshake.
+    func hostMachineKey() async -> Data?
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal?
@@ -577,6 +581,7 @@ public extension PeerSurfaceProvider {
     func handleWorkspaceControl(_ control: Termmesh_Peer_V1_WorkspaceControl) async {}
     func listTeams() async -> [Termmesh_Peer_V1_Team] { [] }
     func meshHostPublicKey() async -> Data? { nil }
+    func hostMachineKey() async -> Data? { nil }
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal? { nil }
@@ -3099,6 +3104,9 @@ actor PeerServerSession {
                 challenge.meshHostPublicKey = recipient
                 challenge.supportedMethods.insert(PeerMeshHostProof.method, at: 0)
                 meshHostChallenge = (recipient, challenge.nonce)
+            } else if hasClientCapability(PeerCapability.hostMachineKeyV1),
+                      let key = await provider.hostMachineKey() {
+                challenge.meshHostPublicKey = PeerMachineKey.validated(key)
             }
             let payload = challenge
             try await sendEnvelope { $0.authChallenge = payload }

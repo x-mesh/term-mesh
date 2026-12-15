@@ -2248,6 +2248,10 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         await MeshHostProofDaemon.publicKey()
     }
 
+    func hostMachineKey() async -> Data? {
+        await MeshHostMachineKeyCache.shared.value()
+    }
+
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal? {

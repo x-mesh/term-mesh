@@ -69,6 +69,22 @@ fn load_or_create_key(backend: &dyn KeychainBackend) -> anyhow::Result<SigningKe
     Ok(SigningKey::from_bytes(&seed))
 }
 
+static MACHINE_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+
+/// This machine's public key for `host.machine-key.v1` clients. Kept after the
+/// first success because every such handshake asks and the keychain read takes
+/// a cross-process lock; a failure is retried by the next caller.
+pub(crate) async fn machine_key() -> Option<[u8; 32]> {
+    if let Some(key) = MACHINE_KEY.get() {
+        return Some(*key);
+    }
+    let key = tokio::task::spawn_blocking(|| host_key().map(|k| k.verifying_key().to_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    Some(*MACHINE_KEY.get_or_init(|| key))
+}
+
 pub(crate) fn random_nonce() -> anyhow::Result<[u8; 32]> {
     let mut nonce = [0; 32];
     getrandom::getrandom(&mut nonce)

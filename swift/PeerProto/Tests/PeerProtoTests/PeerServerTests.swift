@@ -1679,6 +1679,47 @@ final class PeerServerTests: XCTestCase {
         await legacyTransport.close()
     }
 
+    func testMachineKeyReachesAClientThatCannotSignOnlyWhenAsked() async throws {
+        let socket = "/tmp/tm-peer-mkey-\(UUID().uuidString.prefix(8)).sock"
+        let provider = MachineKeyProvider(machineKey: Data(repeating: 7, count: 32))
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        func handshake(_ options: PeerSessionOptions) async throws -> PeerSessionInfo {
+            let transport = try await UnixSocketTransport.connect(socketPath: socket)
+            defer { Task { await transport.close() } }
+            return try await PeerSession(transport: transport).handshake(options: options)
+        }
+
+        let asked = try await handshake(PeerSessionOptions())
+        XCTAssertEqual(asked.hostMachineKey, Data(repeating: 7, count: 32))
+
+        let notAsked = try await handshake(PeerSessionOptions(
+            capabilities: PeerCapability.supported.filter { $0 != PeerCapability.hostMachineKeyV1 }
+        ))
+        XCTAssertEqual(notAsked.hostMachineKey, Data())
+
+        let signing = try await handshake(PeerSessionOptions(meshHostSigner: { _, _ in nil }))
+        XCTAssertEqual(
+            signing.hostMachineKey, Data(repeating: 1, count: 32),
+            "a signing client learns the machine from the mesh recipient key"
+        )
+    }
+
+    func testMalformedMachineKeyReadsAsUnknownMachine() async throws {
+        let socket = "/tmp/tm-peer-mkey-bad-\(UUID().uuidString.prefix(8)).sock"
+        let provider = MachineKeyProvider(machineKey: Data(repeating: 7, count: 31))
+        let server = PeerServer(socketPath: socket, provider: provider)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let transport = try await UnixSocketTransport.connect(socketPath: socket)
+        defer { Task { await transport.close() } }
+        let info = try await PeerSession(transport: transport).handshake()
+        XCTAssertEqual(info.hostMachineKey, Data())
+    }
+
     func testMeshProofFromWrongSenderIsRejected() async throws {
         let socket = "/tmp/tm-peer-bad-proof-\(UUID().uuidString.prefix(8)).sock"
         let provider = TeamCallProvider()
@@ -2778,6 +2819,26 @@ private actor TeamRosterProvider: PeerSurfaceProvider {
             return team
         }
     }
+}
+
+private actor MachineKeyProvider: PeerSurfaceProvider {
+    let machineKey: Data
+
+    init(machineKey: Data) {
+        self.machineKey = machineKey
+    }
+
+    func meshHostPublicKey() async -> Data? { Data(repeating: 1, count: 32) }
+    func hostMachineKey() async -> Data? { machineKey }
+
+    func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
+
+    func attach(
+        surfaceID: Data,
+        clientCols: UInt32,
+        clientRows: UInt32,
+        resumeFromSeq: UInt64
+    ) async -> PeerSurfaceAttachment? { nil }
 }
 
 private actor TeamCallProvider: PeerSurfaceProvider {

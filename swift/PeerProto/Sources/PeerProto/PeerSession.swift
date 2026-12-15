@@ -208,6 +208,11 @@ public struct PeerSessionInfo: Sendable, Equatable {
     /// `Hello.host_instance_id`: which life of the host's PTY owner answered.
     /// Empty from a host that predates the field.
     public let hostInstanceID: Data
+    /// The host's machine key (`AuthChallenge.mesh_host_public_key`), or empty
+    /// when it sent none. Claimed, not proven: the host never signs with it, so
+    /// it identifies a machine the client already trusts by other means and
+    /// grants nothing on its own.
+    public let hostMachineKey: Data
 
     /// Whether the host advertised `capability` in its Hello.
     public func hasHostCapability(_ capability: String) -> Bool {
@@ -554,6 +559,7 @@ public actor PeerSession {
             )
         }
         let challenge = try await expectAuthChallenge()
+        let hostMachineKey = PeerMachineKey.validated(challenge.meshHostPublicKey)
         var proof: PeerMeshHostProof?
         if let signer = options.meshHostSigner,
            challenge.supportedMethods.contains(PeerMeshHostProof.method) {
@@ -581,7 +587,8 @@ public actor PeerSession {
             sessionHostSocketPath: host.sessionHostSocket.hasPrefix("/")
                 ? host.sessionHostSocket
                 : "",
-            hostInstanceID: host.hostInstanceID
+            hostInstanceID: host.hostInstanceID,
+            hostMachineKey: hostMachineKey
         )
     }
 

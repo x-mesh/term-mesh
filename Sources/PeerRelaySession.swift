@@ -6285,6 +6285,39 @@ final class MeshHostPeerKey: @unchecked Sendable {
     }
 }
 
+/// This Mac's machine key, fetched from the daemon once and then kept.
+///
+/// Every handshake from a `host.machine-key.v1` client asks for it, and the
+/// daemon RPC behind it can take its full timeout when the daemon is busy.
+/// The key lives in a this-device-only keychain item, so it does not change
+/// while the app runs. Only a successful answer is kept: a daemon that was not
+/// up yet gets asked again by the next handshake. Concurrent first callers
+/// share one RPC. The mesh proof path does not read this cache, so a key the
+/// cache got wrong can mislabel a machine but cannot break authentication.
+actor MeshHostMachineKeyCache {
+    static let shared = MeshHostMachineKeyCache(fetch: { await MeshHostProofDaemon.publicKey() })
+
+    private let fetch: @Sendable () async -> Data?
+    private var cached: Data?
+    private var inFlight: Task<Data?, Never>?
+
+    init(fetch: @escaping @Sendable () async -> Data?) {
+        self.fetch = fetch
+    }
+
+    func value() async -> Data? {
+        if let cached { return cached }
+        if let inFlight { return await inFlight.value }
+        let fetch = self.fetch
+        let task = Task { await fetch() }
+        inFlight = task
+        let key = await task.value
+        inFlight = nil
+        if let key, key.count == PeerMachineKey.byteCount { cached = key }
+        return cached
+    }
+}
+
 enum MeshHostProofDaemon {
     static func publicKey() async -> Data? {
         let response = await call("mesh.host_proof.public_key", params: [:])

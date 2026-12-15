@@ -15959,3 +15959,73 @@ final class FakeRouteDaemon: @unchecked Sendable {
         }
     }
 }
+
+final class MeshHostMachineKeyCacheTests: XCTestCase {
+    private actor Daemon {
+        private var answers: [Data?]
+        private(set) var calls = 0
+
+        init(answers: [Data?]) {
+            self.answers = answers
+        }
+
+        func next() async -> Data? {
+            calls += 1
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            return answers.isEmpty ? nil : answers.removeFirst()
+        }
+    }
+
+    private let key = Data(repeating: 9, count: 32)
+
+    func testKeepsTheFirstKeyAndStopsAskingTheDaemon() async {
+        let daemon = Daemon(answers: [key, Data(repeating: 1, count: 32)])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        let first = await cache.value()
+        let second = await cache.value()
+        let calls = await daemon.calls
+
+        XCTAssertEqual(first, key)
+        XCTAssertEqual(second, key)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testAsksAgainAfterADaemonThatHadNoAnswer() async {
+        let daemon = Daemon(answers: [nil, key])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        let first = await cache.value()
+        let second = await cache.value()
+        let calls = await daemon.calls
+
+        XCTAssertNil(first)
+        XCTAssertEqual(second, key)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testAKeyOfTheWrongSizeIsNeitherReturnedNorKept() async {
+        let daemon = Daemon(answers: [Data(repeating: 9, count: 31), key])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        let first = await cache.value()
+        let second = await cache.value()
+
+        XCTAssertNil(first)
+        XCTAssertEqual(second, key)
+    }
+
+    func testConcurrentFirstCallersShareOneDaemonCall() async {
+        let daemon = Daemon(answers: [key, key, key])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        async let a = cache.value()
+        async let b = cache.value()
+        async let c = cache.value()
+        let results = await [a, b, c]
+        let calls = await daemon.calls
+
+        XCTAssertEqual(results, [key, key, key])
+        XCTAssertEqual(calls, 1)
+    }
+}

@@ -61,6 +61,15 @@ async fn send(stream: &mut UnixStream, seq: u64, payload: Payload) {
 }
 
 async fn challenge(path: &Path, advertise: bool) -> (UnixStream, AuthChallenge) {
+    let capabilities: &[&str] = if advertise {
+        &["mesh.host-proof.v1"]
+    } else {
+        &[]
+    };
+    challenge_with(path, capabilities).await
+}
+
+async fn challenge_with(path: &Path, capabilities: &[&str]) -> (UnixStream, AuthChallenge) {
     let mut stream = UnixStream::connect(path).await.unwrap();
     send(
         &mut stream,
@@ -68,11 +77,7 @@ async fn challenge(path: &Path, advertise: bool) -> (UnixStream, AuthChallenge) 
         Payload::Hello(Hello {
             peer_id: uuid::Uuid::new_v4().as_bytes().to_vec(),
             protocol_version: "1.0.0".into(),
-            capabilities: if advertise {
-                vec!["mesh.host-proof.v1".into()]
-            } else {
-                vec![]
-            },
+            capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
             ..Default::default()
         }),
     )
@@ -178,6 +183,40 @@ async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::
         sleep(Duration::from_millis(20)).await;
     }
     (_daemon, control, peer)
+}
+
+#[tokio::test]
+async fn machine_key_reaches_a_client_that_cannot_sign_only_when_asked() {
+    timeout(Duration::from_secs(25), async {
+        let root = tempfile::Builder::new()
+            .prefix("tm-mkey-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = root.path();
+        let (_daemon, control, peer) = start_fixture(root).await;
+        let published = rpc(&control, "mesh.host_proof.public_key", json!({})).await;
+
+        let (_asked, asked) = challenge_with(&peer, &["host.machine-key.v1"]).await;
+        assert_eq!(
+            published["result"],
+            json!({"public_key": hex::encode(&asked.mesh_host_public_key)})
+        );
+        assert!(
+            !asked
+                .supported_methods
+                .iter()
+                .any(|m| m == "mesh-host-ed25519-v1"),
+            "knowing the machine must not offer mesh proof to a client that cannot sign"
+        );
+
+        let (_again, again) = challenge_with(&peer, &["host.machine-key.v1"]).await;
+        assert_eq!(again.mesh_host_public_key, asked.mesh_host_public_key);
+
+        let (_legacy, legacy) = challenge(&peer, false).await;
+        assert!(legacy.mesh_host_public_key.is_empty());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
