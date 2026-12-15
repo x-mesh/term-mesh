@@ -5060,6 +5060,17 @@ where
 
 // ── Main ─────────────────────────────────────────────────────────────
 
+/// The team this invocation's commands name when they do not take one
+/// themselves. Also records whether it was derived, which a remote leader
+/// route needs: only a derived team may become the route's team.
+fn request_team_name(cli: &Cli) -> String {
+    record_request_team(
+        cli.team.as_deref(),
+        matches!(cli.command, Commands::Raw { .. } | Commands::Batch { .. }),
+    );
+    resolve_team_name(cli.team.as_deref())
+}
+
 fn main() {
     let cli = Cli::parse();
     if let Commands::ClaudeQuestion { action } = &cli.command {
@@ -5624,7 +5635,7 @@ fn main() {
         }
     };
 
-    let team = resolve_team_name(cli.team.as_deref());
+    let team = request_team_name(&cli);
     let agent = env::var("TERMMESH_AGENT_NAME").unwrap_or_else(|_| "anonymous".into());
 
     if let Some(error) =
