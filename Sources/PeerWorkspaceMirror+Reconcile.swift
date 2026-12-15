@@ -51,11 +51,10 @@ extension PeerWorkspaceMirrorController {
 
     func reconcile(target pushed: Termmesh_Peer_V1_WorkspaceLayout) async throws {
         guard let workspace, !isTornDown else { return }
-        // Nil only when every leaf is daemon-owned and unreachable here; a
-        // host without the capability skips that push the same way.
-        guard let target = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath) else {
-            return
-        }
+        // Nil when every leaf is daemon-owned and unreachable here. Apply it
+        // as an empty layout, so panes the host closed do not stay behind.
+        let target = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath)
+            ?? Termmesh_Peer_V1_WorkspaceLayout()
         reconcilePassesInFlight += 1
         reconcilePassesInFlightPeak = max(reconcilePassesInFlightPeak, reconcilePassesInFlight)
         defer { reconcilePassesInFlight -= 1 }
