@@ -167,10 +167,17 @@ def main() -> int:
             if token not in json.dumps(card):
                 raise termmeshError(f"card does not carry the reply text: {json.dumps(card)[:800]}")
 
-            state = _switch(client, workspace_id=workspace_id, action="state")
-            badges = {row.get("name"): row.get("badge") for row in state.get("members") or []}
-            if badges.get("local-1") not in ("done", "waiting"):
-                raise termmeshError(f"unexpected member badge after the reply: {state!r}")
+            # The reply's own output keeps the pane "working" until the pane
+            # has been quiet for the activity window.
+            deadline = time.time() + 20.0
+            while True:
+                state = _switch(client, workspace_id=workspace_id, action="state")
+                badges = {row.get("name"): row.get("badge") for row in state.get("members") or []}
+                if badges.get("local-1") in ("done", "waiting"):
+                    break
+                if badges.get("local-1") != "working" or time.time() > deadline:
+                    raise termmeshError(f"unexpected member badge after the reply: {state!r}")
+                time.sleep(0.5)
             if _focus(client, workspace_id) != focus_before:
                 raise termmeshError("send, reply or wait moved focus")
         finally:
