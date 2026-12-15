@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -79,9 +80,11 @@ def wait_for(pred, timeout_s: float, what: str, step_s: float = 0.4):
 
 
 def remote(ssh_target: str, *args: str) -> str:
-    result = _ssh(ssh_target, list(args))
+    # ssh joins its arguments into one remote shell line.
+    result = _ssh(ssh_target, [shlex.quote(a) for a in args])
     if result.returncode != 0:
-        fail(f"remote {args!r} failed: {result.stderr.strip()[:300]!r}")
+        fail(f"remote {args!r} failed ({result.returncode}): "
+             f"{(result.stderr or result.stdout).strip()[:300]!r}")
     return result.stdout.strip()
 
 
