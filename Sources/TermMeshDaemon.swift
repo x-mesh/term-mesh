@@ -2657,6 +2657,7 @@ final class DaemonEventSubscription: @unchecked Sendable {
     private let onEvent: EventHandler
     private let backoffSeconds: [Double]
     private let reconnectPauseSeconds: Double
+    private let connectSocket: @Sendable (_ fd: Int32, _ path: String) -> Bool
     private let state = OSAllocatedUnfairLock<(task: Task<Void, Never>?, fd: Int32?, stopped: Bool)>(
         initialState: (nil, nil, false)
     )
@@ -2668,7 +2669,9 @@ final class DaemonEventSubscription: @unchecked Sendable {
         onConnected: @escaping @Sendable () async -> Void,
         onEvent: @escaping EventHandler,
         backoffSeconds: [Double] = [1.0, 2.0, 5.0],
-        reconnectPauseSeconds: Double = 1.0
+        reconnectPauseSeconds: Double = 1.0,
+        connectSocket: @escaping @Sendable (_ fd: Int32, _ path: String) -> Bool
+            = DaemonEventSubscription.connectUnixSocket
     ) {
         self.socketPath = socketPath
         self.nextRequestID = nextRequestID
@@ -2677,6 +2680,25 @@ final class DaemonEventSubscription: @unchecked Sendable {
         self.onEvent = onEvent
         self.backoffSeconds = backoffSeconds
         self.reconnectPauseSeconds = reconnectPauseSeconds
+        self.connectSocket = connectSocket
+    }
+
+    /// A blocking `connect` to the Unix socket at `path`.
+    static func connectUnixSocket(_ fd: Int32, _ path: String) -> Bool {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = path.utf8CString
+        guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dest in
+                for (i, b) in pathBytes.enumerated() { dest[i] = b }
+            }
+        }
+        return withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
+                Darwin.connect(fd, sp, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+            }
+        }
     }
 
     func start() {
@@ -2687,14 +2709,44 @@ final class DaemonEventSubscription: @unchecked Sendable {
     /// Ends the stream and its reconnects. The loop can be blocked in `read`,
     /// which cancellation does not interrupt, so the open connection is shut
     /// down as well.
+    ///
+    /// The descriptor is shut down while the lock is held, and the loop only
+    /// closes it under the same lock after clearing `state.fd`: a number the
+    /// loop already closed, and the system may have handed to another socket,
+    /// is never shut down here.
     func stop() {
-        let (task, fd) = state.withLock { current -> (Task<Void, Never>?, Int32?) in
+        let task = state.withLock { current -> Task<Void, Never>? in
             current.stopped = true
-            return (current.task, current.fd)
+            if let fd = current.fd { Darwin.shutdown(fd, SHUT_RDWR) }
+            return current.task
         }
         task?.cancel()
-        if let fd { Darwin.shutdown(fd, SHUT_RDWR) }
     }
+
+    /// Records `fd` as the open connection, or closes it when the stream has
+    /// stopped. False means the caller must end without side effects.
+    private func adopt(_ fd: Int32) -> Bool {
+        state.withLock { current in
+            guard !current.stopped else {
+                close(fd)
+                return false
+            }
+            current.fd = fd
+            return true
+        }
+    }
+
+    /// Closes the open connection under the lock `stop()` shuts it down with.
+    private func release(_ fd: Int32) {
+        state.withLock { current in
+            if current.fd == fd { current.fd = nil }
+            close(fd)
+        }
+    }
+
+    /// True while the stream runs. Checked under the lock right before each
+    /// side effect of a new connection.
+    private var running: Bool { !state.withLock { $0.stopped } && !Task.isCancelled }
 
     private var stopped: Bool { state.withLock { $0.stopped } || Task.isCancelled }
 
@@ -2724,45 +2776,36 @@ final class DaemonEventSubscription: @unchecked Sendable {
                 attempt += 1
                 continue
             }
+            // stop() can shut the socket down right before the subscribe
+            // write; without this the write would raise SIGPIPE and end the app.
+            var noSigPipe: Int32 = 1
+            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            // Recorded before connect, so a stop during connect reaches it.
+            guard adopt(fd) else { break }
 
-            var connectOK = false
-            var addr = sockaddr_un()
-            addr.sun_family = sa_family_t(AF_UNIX)
-            let pathBytes = path.utf8CString
-            if pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) {
-                withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                    ptr.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dest in
-                        for (i, b) in pathBytes.enumerated() { dest[i] = b }
-                    }
-                }
-                connectOK = withUnsafePointer(to: &addr) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
-                        Darwin.connect(fd, sp, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
-                    }
-                }
-            }
-
-            guard connectOK else {
-                close(fd)
+            guard connectSocket(fd, path) else {
+                release(fd)
+                if !running { break }
                 let delay = backoffSeconds[min(attempt, backoffSeconds.count - 1)]
                 attempt += 1
                 onConnectFailure(attempt)
                 await sleep(delay)
                 continue
             }
-            let registered = state.withLock { current -> Bool in
-                guard !current.stopped else { return false }
-                current.fd = fd
-                return true
-            }
-            guard registered else {
-                close(fd)
+            // A stop that came while connecting ends here, before the
+            // subscribe request and before the app's route is registered.
+            guard running else {
+                release(fd)
                 break
             }
 
             // Connected — send the subscribe request.
             _ = jsonLine.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
             attempt = 0  // reset backoff on successful connect
+            guard running else {
+                release(fd)
+                break
+            }
             await onConnected()
 
             // Read NDJSON lines until the connection drops or the stream stops.
@@ -2784,8 +2827,7 @@ final class DaemonEventSubscription: @unchecked Sendable {
                     onEvent(kind, msg)
                 }
             }
-            state.withLock { $0.fd = nil }
-            close(fd)
+            release(fd)
             if stopped { break }
             // Brief pause before reconnect attempt.
             await sleep(reconnectPauseSeconds)

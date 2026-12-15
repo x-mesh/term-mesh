@@ -1,5 +1,6 @@
 import PeerProto
 import XCTest
+import os
 
 #if canImport(term_mesh_DEV)
 @testable import term_mesh_DEV
@@ -1214,6 +1215,8 @@ final class DaemonEventSubscriptionTests: XCTestCase {
         private var _kinds: [String] = []
         private var _connected = 0
         private var _failures = 0
+        private var _lastID = 0
+        func nextID() -> Int { lock.lock(); defer { lock.unlock() }; _lastID += 1; return _lastID }
         func event(_ kind: String) { lock.lock(); _kinds.append(kind); lock.unlock() }
         func connected() { lock.lock(); _connected += 1; lock.unlock() }
         func failed() { lock.lock(); _failures += 1; lock.unlock() }
@@ -1276,6 +1279,16 @@ final class DaemonEventSubscriptionTests: XCTestCase {
             return fd
         }
 
+        /// Accepts the next connection without reading or answering.
+        func acceptRaw(timeout: TimeInterval) -> Int32? {
+            var pfd = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&pfd, 1, Int32(timeout * 1000)) > 0 else { return nil }
+            let fd = accept(listener, nil, nil)
+            guard fd >= 0 else { return nil }
+            lock.lock(); accepted.append(fd); lock.unlock()
+            return fd
+        }
+
         func send(_ fd: Int32, _ line: String) {
             let bytes = Array((line + "\n").utf8)
             _ = bytes.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
@@ -1293,18 +1306,31 @@ final class DaemonEventSubscriptionTests: XCTestCase {
     }
 
     private func subscription(
-        _ daemon: FakeDaemon?, path: String? = nil, recorder: Recorder
+        _ daemon: FakeDaemon?,
+        path: String? = nil,
+        recorder: Recorder,
+        reconnectPause: Double = 0.05,
+        connect: @escaping @Sendable (Int32, String) -> Bool = DaemonEventSubscription.connectUnixSocket
     ) -> DaemonEventSubscription {
         let socketPath = path ?? daemon?.path ?? ""
         return DaemonEventSubscription(
             socketPath: { socketPath },
-            nextRequestID: { 7 },
+            nextRequestID: { recorder.nextID() },
             onConnectFailure: { _ in recorder.failed() },
             onConnected: { recorder.connected() },
             onEvent: { kind, _ in recorder.event(kind) },
             backoffSeconds: [0.05],
-            reconnectPauseSeconds: 0.05
+            reconnectPauseSeconds: reconnectPause,
+            connectSocket: connect
         )
+    }
+
+    /// The subscribe requests the daemon received, as (id, method).
+    private func requests(_ daemon: FakeDaemon) -> [(Int?, String?)] {
+        daemon.lines.map { line in
+            let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+            return (object?["id"] as? Int, object?["method"] as? String)
+        }
     }
 
     private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
@@ -1334,8 +1360,10 @@ final class DaemonEventSubscriptionTests: XCTestCase {
             waitUntil { recorder.kinds == ["agent_usage_tick", "xk_run"] }, "\(recorder.kinds)"
         )
         XCTAssertEqual(recorder.connections, 2)
-        XCTAssertEqual(daemon.lines.count, 2)
-        XCTAssertTrue(daemon.lines.allSatisfy { $0.contains(#""method":"events.subscribe""#) })
+        // Each connection subscribes again, with its own request id.
+        let sent = requests(daemon)
+        XCTAssertEqual(sent.map(\.0), [1, 2], "\(daemon.lines)")
+        XCTAssertEqual(sent.map(\.1), ["events.subscribe", "events.subscribe"], "\(daemon.lines)")
     }
 
     func testStopEndsAnIdleConnectionAndDoesNotReconnect() throws {
@@ -1369,5 +1397,84 @@ final class DaemonEventSubscriptionTests: XCTestCase {
         let settled = recorder.failures
         usleep(400_000)
         XCTAssertEqual(recorder.failures, settled, "kept retrying after stop")
+    }
+
+    /// A stop while connect is still running reaches the socket and leaves
+    /// no trace of the connection: no subscribe request, no onConnected
+    /// (#1364 L2, L3).
+    func testStopDuringConnectShutsTheSocketAndSkipsTheConnectSideEffects() throws {
+        let daemon = try FakeDaemon()
+        let recorder = Recorder()
+        let inConnect = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let stream = subscription(daemon, recorder: recorder) { fd, path in
+            let connected = DaemonEventSubscription.connectUnixSocket(fd, path)
+            inConnect.signal()
+            release.wait()  // the connect that does not return yet
+            return connected
+        }
+        stream.start()
+        XCTAssertEqual(inConnect.wait(timeout: .now() + 5), .success, "connect never started")
+        let accepted = try XCTUnwrap(daemon.acceptRaw(timeout: 5))
+
+        stream.stop()
+        XCTAssertTrue(daemon.peerClosed(accepted, timeout: 2), "stop did not reach the connecting socket")
+        release.signal()
+
+        usleep(300_000)
+        XCTAssertEqual(recorder.connections, 0, "onConnected ran after stop")
+        XCTAssertNil(daemon.acceptRaw(timeout: 0.3), "reconnected after stop")
+    }
+
+    /// After the loop closed its connection, stop must not shut down the
+    /// descriptor number, which the system may already have given to an
+    /// unrelated socket (#1364 L4).
+    func testStopAfterTheConnectionClosedLeavesAReusedDescriptorAlone() throws {
+        let daemon = try FakeDaemon()
+        let recorder = Recorder()
+        let lastFD = OSAllocatedUnfairLock<Int32>(initialState: -1)
+        let stream = subscription(daemon, recorder: recorder, reconnectPause: 30) { fd, path in
+            lastFD.withLock { $0 = fd }
+            return DaemonEventSubscription.connectUnixSocket(fd, path)
+        }
+        stream.start()
+        defer { stream.stop() }
+        let connection = try XCTUnwrap(daemon.acceptSubscriber(timeout: 5))
+        XCTAssertTrue(waitUntil { recorder.connections == 1 })
+        let number = lastFD.withLock { $0 }
+
+        close(connection)  // the daemon went away; the loop now pauses 30 s
+        XCTAssertTrue(
+            waitUntil { fcntl(number, F_GETFD) == -1 && errno == EBADF },
+            "the loop did not close its descriptor"
+        )
+
+        // Take the freed number for an unrelated socket pair.
+        var pair: [Int32] = [-1, -1]
+        var held: [Int32] = []
+        defer { (pair + held).filter { $0 >= 0 }.forEach { close($0) } }
+        for _ in 0..<8 {
+            var fds: [Int32] = [-1, -1]
+            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+            if fds.contains(number) {
+                pair = fds
+                break
+            }
+            held += fds
+        }
+        try XCTSkipUnless(pair.contains(number), "another thread took descriptor \(number)")
+
+        stream.stop()
+
+        let other = pair[0] == number ? pair[1] : pair[0]
+        var byte: UInt8 = 0x41
+        XCTAssertEqual(write(other, &byte, 1), 1)
+        var pfd = pollfd(fd: number, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&pfd, 1, 1000), 1)
+        var got: UInt8 = 0
+        XCTAssertEqual(read(number, &got, 1), 1, "stop shut down the reused descriptor")
+        XCTAssertEqual(got, 0x41)
+        byte = 0x42
+        XCTAssertEqual(write(number, &byte, 1), 1, "stop shut down the reused descriptor")
     }
 }
