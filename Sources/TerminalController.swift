@@ -2568,6 +2568,8 @@ class TerminalController {
         "team.send",
         "team.mesh.send",
         "team.mesh.reply.send",
+        "team.mesh.send_team_for",
+        "team.mesh.reply_deliver",
         "team.leader.send",
         "team.broadcast",
         "team.read",
@@ -2649,7 +2651,16 @@ class TerminalController {
               let framed = receipt["text"] as? String,
               let canonicalID = receipt["request_id"] as? String
         else { return failed("reply_sender_unavailable") }
+        return await deliverClaimedMeshReply(
+            claimID: claimID, sender: sender, framed: framed, requestID: canonicalID
+        )
+    }
 
+    /// Delivers a reply the daemon claimed for one of this app's senders and
+    /// settles the claim. Returns the receipt the replying host gets.
+    func deliverClaimedMeshReply(
+        claimID: String, sender: [String: Any], framed: String, requestID canonicalID: String
+    ) async -> String {
         let reason = await deliverMeshReply(sender: sender, text: framed, requestID: canonicalID)
         let delivered = reason == nil
         let settled = await Self.settleMeshReplyClaim(claimID: claimID, delivered: delivered) { params in
@@ -2834,7 +2845,8 @@ class TerminalController {
     func peerTeamCommandAsync(
         method: String, params: [String: Any], hostPrincipal: PeerMeshHostPrincipal? = nil
     ) async -> String {
-        if method == "team.recipients" || method == "team.mesh.send" || method == "team.mesh.reply.send" {
+        if method == "team.recipients" || method == "team.mesh.send" || method == "team.mesh.reply.send"
+            || method == MeshAppRoute.forwardMethod || method == MeshAppRoute.replyMethod {
             return v2Error(id: 1, code: "method_not_allowed", message: "Mesh routing requires a local control connection")
         }
         if GhosttyPaneSurfaceProvider.isMeshSend(method: method, params: params) {
@@ -3102,6 +3114,10 @@ class TerminalController {
             return await asyncTeamMeshRoute(params: params, id: id)
         case "team.mesh.reply.send":
             return await asyncTeamMeshReplySend(params: params, id: id)
+        case MeshAppRoute.forwardMethod:
+            return await asyncTeamMeshSendTeamFor(params: params, id: id)
+        case MeshAppRoute.replyMethod:
+            return await asyncTeamMeshReplyDeliver(params: params, id: id)
         case "team.leader.send":
             return await asyncTeamLeaderSend(params: params, id: id)
         case "team.broadcast":
@@ -4297,6 +4313,54 @@ class TerminalController {
         if let reason = receipt?["reason"] as? String, !reason.isEmpty { return reason }
         if !response.errorMessage.isEmpty { return response.errorMessage }
         return response.errorCode.isEmpty ? "invalid_reply_receipt" : response.errorCode
+    }
+
+    /// `team.mesh.reply_deliver`: a reply another host sent to this Mac's
+    /// daemon for one of this app's senders. The daemon claimed it and hands
+    /// the claim over with this launch's token; the app delivers and settles
+    /// it as for a reply that reached this app directly.
+    private func asyncTeamMeshReplyDeliver(params: [String: Any], id: Any?) async -> String {
+        guard MeshAppRoute.tokenMatches(params["route_token"] as? String),
+              let claimID = params["claim_id"] as? String,
+              let sender = params["sender"] as? [String: Any],
+              let framed = params["text"] as? String,
+              let requestID = params["request_id"] as? String
+        else { return v2Error(id: id, code: "mesh_reply_failed", message: "reply_sender_unavailable") }
+        let receipt = await deliverClaimedMeshReply(
+            claimID: claimID, sender: sender, framed: framed, requestID: requestID
+        )
+        let result = (try? JSONSerialization.jsonObject(with: Data(receipt.utf8))) as? [String: Any] ?? [:]
+        return v2Ok(id: id, result: result)
+    }
+
+    /// `team.mesh.send_team_for`: a mesh send another host made to this Mac
+    /// that reached this app's daemon (the session owner it advertises). Only
+    /// the daemon holds the token, so only it can name a verified host here;
+    /// the message then goes the way a direct peer's mesh send does.
+    private func asyncTeamMeshSendTeamFor(params: [String: Any], id: Any?) async -> String {
+        guard let request = Self.meshTeamForward(params, token: MeshAppRoute.token) else {
+            return v2Error(id: id, code: "mesh_send_failed", message: "team_not_found")
+        }
+        return await asyncTeamSend(
+            params: request.params, id: id, fromPeer: true, hostPrincipal: request.principal
+        )
+    }
+
+    /// The peer's mesh fields and the proved host from a daemon forward, or
+    /// nil unless the token is this launch's and the fingerprint is well formed.
+    nonisolated static func meshTeamForward(
+        _ params: [String: Any], token: String
+    ) -> (params: [String: Any], principal: PeerMeshHostPrincipal)? {
+        guard MeshAppRoute.tokenMatches(params["route_token"] as? String, token: token),
+              let fingerprint = params["verified_fingerprint"] as? String,
+              let principal = PeerMeshHostPrincipal(fingerprint: fingerprint),
+              params["delivery_mode"] as? String == "mesh"
+        else { return nil }
+        var forwarded: [String: Any] = ["delivery_mode": "mesh"]
+        for key in ["team_name", "agent_id", "text", "request_id", "reply_offer"] {
+            if let value = params[key] { forwarded[key] = value }
+        }
+        return (forwarded, principal)
     }
 
     private func asyncTeamSend(
@@ -9051,5 +9115,102 @@ private extension String {
     var nilIfBlankTC: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// This app as the team mesh recipient its daemon forwards to. The app
+/// advertises the daemon's peer socket as its session owner, so another
+/// host's mesh send for an app team arrives at the daemon; the daemon hands it
+/// here with `forwardMethod` and this launch's token.
+enum MeshAppRoute {
+    static let forwardMethod = "team.mesh.send_team_for"
+    static let replyMethod = "team.mesh.reply_deliver"
+    /// Random per launch; only this app and its daemon know it.
+    static let token = UUID().uuidString + UUID().uuidString
+    /// Whether `given` is this launch's token, compared in constant time.
+    static func tokenMatches(_ given: String?, token: String = MeshAppRoute.token) -> Bool {
+        guard let given, given.utf8.count == token.utf8.count else { return false }
+        return zip(given.utf8, token.utf8).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+
+    static let shared = Registrar(token: token) { method, params, timeout in
+        TermMeshDaemon.shared.rpcCallRaw(method: method, params: params, timeout: timeout)
+    }
+
+    static func setControlSocket(_ path: String) { shared.setControlSocket(path) }
+    @discardableResult
+    static func register(socketPath: String) -> Bool { shared.register(socketPath: socketPath) }
+    @discardableResult
+    static func registerBeforeAdvertising() -> Bool { shared.registerBeforeAdvertising() }
+
+    /// Puts this app's route on the daemon and waits for the answer.
+    ///
+    /// The route lives only in the daemon process, so a daemon that restarted
+    /// or was upgraded has forgotten it, and nothing in this app learns that
+    /// without asking the daemon. Asking costs the same local call as setting
+    /// it again, so every registration simply sets it (the call is
+    /// idempotent): a cached daemon identity (`daemon.status` pid and
+    /// `image_started_at_ms`) would lag a restart by its poll interval, which
+    /// is the gap this closes. Waiting for the answer is what lets a Hello go
+    /// out only once the daemon it names can reach this app.
+    ///
+    /// Synchronous with a one-second limit (the call's smallest unit), and
+    /// never on the main thread: callers are the peer server's session actor
+    /// and the daemon subscription task.
+    final class Registrar: @unchecked Sendable {
+        typealias Call = @Sendable (_ method: String, _ params: [String: Any], _ timeout: Int) -> String?
+
+        static let method = "team.mesh.app_route.set"
+        static let timeoutSeconds = 1
+
+        private let token: String
+        private let call: Call
+        private let controlSocket = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+        init(token: String, call: @escaping Call) {
+            self.token = token
+            self.call = call
+        }
+
+        /// Records where this app's control socket listens. Called when the
+        /// socket server starts.
+        func setControlSocket(_ path: String) {
+            controlSocket.withLock { $0 = path }
+        }
+
+        /// On a daemon (re)connect: a restarted or upgraded daemon has
+        /// forgotten the route.
+        @discardableResult
+        func register(socketPath: String) -> Bool {
+            setControlSocket(socketPath)
+            return send(socketPath)
+        }
+
+        /// On each Hello that names the daemon as the session owner, the one
+        /// moment another host is told to send there. Tests launch the app
+        /// without the daemon event subscription, so registration cannot rely
+        /// on `register(socketPath:)` alone.
+        @discardableResult
+        func registerBeforeAdvertising() -> Bool {
+            guard let socketPath = controlSocket.withLock({ $0 }) else { return false }
+            return send(socketPath)
+        }
+
+        private func send(_ socketPath: String) -> Bool {
+            assert(!Thread.isMainThread, "mesh app route registration blocks on the daemon")
+            let answer = call(Self.method, ["socket_path": socketPath, "token": token], Self.timeoutSeconds)
+            let registered = Self.registered(answer)
+            if !registered {
+                Logger.team.info("mesh app route not registered: \(answer ?? "no daemon answer", privacy: .public)")
+            }
+            return registered
+        }
+
+        static func registered(_ answer: String?) -> Bool {
+            answer.flatMap { raw in
+                (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+            }.map { ($0["result"] as? [String: Any])?["registered"] as? Bool == true
+                || $0["registered"] as? Bool == true } ?? false
+        }
     }
 }

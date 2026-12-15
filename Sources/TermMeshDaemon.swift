@@ -2192,6 +2192,10 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 // Connected — send the subscribe request.
                 _ = jsonLine.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
                 attempt = 0  // reset backoff on successful connect
+                // Finished before the read loop starts, so the restarted
+                // daemon holds this app's route as soon as it is reconnected.
+                let appSocket = await MainActor.run { TerminalController.shared.socketPath }
+                MeshAppRoute.register(socketPath: appSocket)
 
                 // Read NDJSON lines until the connection drops or task is cancelled.
                 var buf = Data(capacity: 65536)

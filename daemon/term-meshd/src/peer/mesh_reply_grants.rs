@@ -346,10 +346,12 @@ fn delivery_failure(reason: &'static str) -> &'static str {
 /// Accepts a reply from the host named by `principal`.
 ///
 /// A published sender is delivered here. An app-owned sender (leader pane or
-/// team agent) is handed back as a claim only when `app_delivers` is set,
-/// which only the app's own call through the private daemon socket does; a
-/// peer reaching this daemon directly has no app to deliver to, so the claim
-/// is released and the reply fails with `reply_sender_unavailable`.
+/// team agent) is handed back as a claim only when `app_delivers` is set:
+/// by the app's own call through the private daemon socket, or by a peer
+/// connection when the app registered a route (`mesh_app_route`), which then
+/// hands the claim to the app. Without either there is no app to deliver to,
+/// so the claim is released and the reply fails with
+/// `reply_sender_unavailable`.
 pub(crate) async fn reply(
     manager: &Mutex<HeadlessManager>,
     principal: Option<&HostPrincipal>,

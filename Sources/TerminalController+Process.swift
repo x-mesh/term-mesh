@@ -168,6 +168,7 @@ extension TerminalController {
         }
 
         self.socketPath = socketPath
+        MeshAppRoute.setControlSocket(socketPath)
 
         // Remove existing socket file
         unlink(socketPath)

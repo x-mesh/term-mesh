@@ -4228,6 +4228,9 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
         "team.mesh.reply_slot.record" => {
             Ok(crate::peer::mesh_reply_slots::record(req.params.clone()).await)
         }
+        "team.mesh.app_route.set" => {
+            Ok(crate::peer::mesh_app_route::set(&req.params).await)
+        }
         "team.mesh.reply_slot.get" => Ok(crate::peer::mesh_reply_slots::get(req.params.clone()).await),
         // The app's GUI peer server verified the replying host and passes its
         // fingerprint here, as `team.mesh.send_published_for` does. Only the

@@ -13056,6 +13056,87 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertEqual(saved?[host], fingerprint)
     }
 
+    /// A daemon forward is taken only with this launch's token and a well
+    /// formed fingerprint, and only the mesh fields go on to the send path.
+    func testMeshTeamForwardNeedsTheTokenAndPassesOnlyMeshFields() throws {
+        let token = MeshAppRoute.token
+        let fingerprint = String(repeating: "a", count: 64)
+        let forward: [String: Any] = [
+            "delivery_mode": "mesh", "team_name": "t", "agent_id": "a", "text": "hi",
+            "request_id": "44DCECC3-DB10-43B1-AEF4-3145D61C293D", "reply_offer": ["ttl_seconds": 60],
+            "verified_fingerprint": fingerprint, "route_token": token, "scope": "published",
+        ]
+        let taken = try XCTUnwrap(TerminalController.meshTeamForward(forward, token: token))
+        XCTAssertEqual(taken.principal.fingerprint, fingerprint)
+        XCTAssertEqual(Set(taken.params.keys), ["delivery_mode", "team_name", "agent_id", "text", "request_id", "reply_offer"])
+        XCTAssertGreaterThanOrEqual(token.count, 32)
+        XCTAssertTrue(MeshAppRoute.tokenMatches(token))
+        XCTAssertFalse(MeshAppRoute.tokenMatches(nil))
+        XCTAssertFalse(MeshAppRoute.tokenMatches(String(token.dropLast())))
+
+        var wrongToken = forward
+        wrongToken["route_token"] = String(token.dropLast()) + "x"
+        var noToken = forward
+        noToken["route_token"] = nil
+        var badFingerprint = forward
+        badFingerprint["verified_fingerprint"] = "forged"
+        var notMesh = forward
+        notMesh["delivery_mode"] = "direct"
+        for params in [wrongToken, noToken, badFingerprint, notMesh] {
+            XCTAssertNil(TerminalController.meshTeamForward(params, token: token))
+        }
+    }
+
+    /// A daemon that restarted has forgotten the app's route. The next Hello
+    /// that names it as the session owner must register again, and finish
+    /// before the Hello goes out, so a host sending right after it finds the
+    /// route (#1355 L2, L3).
+    func testAHelloAfterADaemonRestartRegistersBeforeItReturns() {
+        let daemon = FakeRouteDaemon()
+        let registrar = MeshAppRoute.Registrar(token: "tok") { method, params, _ in
+            daemon.answer(method: method, params: params)
+        }
+        XCTAssertTrue(offMain { registrar.register(socketPath: "/tmp/app.sock") })
+        XCTAssertEqual(daemon.route, "/tmp/app.sock")
+
+        daemon.restart()
+        XCTAssertTrue(offMain { registrar.registerBeforeAdvertising() })
+        XCTAssertEqual(daemon.route, "/tmp/app.sock", "the Hello went out before the route was back")
+        XCTAssertEqual(daemon.calls, 2)
+    }
+
+    /// No socket known yet: nothing to register, and the Hello is not held.
+    func testAHelloBeforeTheControlSocketStartsRegistersNothing() {
+        let daemon = FakeRouteDaemon()
+        let registrar = MeshAppRoute.Registrar(token: "tok") { method, params, _ in
+            daemon.answer(method: method, params: params)
+        }
+        XCTAssertFalse(offMain { registrar.registerBeforeAdvertising() })
+        XCTAssertEqual(daemon.calls, 0)
+    }
+
+    /// A daemon that does not answer fails the registration; the Hello still
+    /// goes out after the call's own time limit.
+    func testAnUnansweredRegistrationReportsFailure() {
+        let registrar = MeshAppRoute.Registrar(token: "tok") { _, _, _ in nil }
+        XCTAssertFalse(offMain { registrar.register(socketPath: "/tmp/app.sock") })
+        XCTAssertFalse(offMain { registrar.registerBeforeAdvertising() })
+    }
+
+    /// Registration blocks on the daemon and refuses the main thread, which
+    /// is where XCTest runs a test.
+    private func offMain<T>(_ body: @escaping @Sendable () -> T) -> T {
+        let done = DispatchSemaphore(value: 0)
+        let box = OSAllocatedUnfairLock<T?>(uncheckedState: nil)
+        Thread {
+            let value = body()
+            box.withLockUnchecked { $0 = value }
+            done.signal()
+        }.start()
+        done.wait()
+        return box.withLockUnchecked { $0! }
+    }
+
     /// A settle the daemon does not confirm is retried within the claim lease
     /// and reported as unsettled when every attempt fails (#1349 L2).
     func testMeshReplySettleRetriesWithinTheLeaseAndReportsFailure() async {
@@ -15852,5 +15933,29 @@ private actor SettleAnswers {
     func next() -> String? {
         used += 1
         return answers.isEmpty ? nil : answers.removeFirst()
+    }
+}
+
+/// The daemon's side of `team.mesh.app_route.set`: it holds one route until
+/// it restarts.
+final class FakeRouteDaemon: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: String?
+    private var count = 0
+
+    var route: String? { lock.withLock { held } }
+    var calls: Int { lock.withLock { count } }
+
+    func restart() { lock.withLock { held = nil } }
+
+    func answer(method: String, params: [String: Any]) -> String? {
+        lock.withLock {
+            count += 1
+            guard method == "team.mesh.app_route.set", let socket = params["socket_path"] as? String else {
+                return nil
+            }
+            held = socket
+            return #"{"registered":true}"#
+        }
     }
 }

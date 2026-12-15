@@ -1068,13 +1068,27 @@ async fn reader_loop(
                                 &request.params_json,
                             ) {
                                 Ok(params) => {
-                                    super::mesh_reply_grants::reply(
+                                    // A Mac app's senders are reached through the
+                                    // route the app registered; without one, an
+                                    // app sender's reply fails as before.
+                                    let route = match host_principal {
+                                        Some(_) => super::mesh_app_route::route().await,
+                                        None => None,
+                                    };
+                                    let receipt = super::mesh_reply_grants::reply(
                                         &manager,
                                         host_principal.as_ref(),
                                         &params,
-                                        false,
+                                        route.is_some(),
                                     )
-                                    .await
+                                    .await;
+                                    match route {
+                                        Some(route) if receipt["state"] == "claimed" => {
+                                            super::mesh_app_route::deliver_reply(&route, receipt)
+                                                .await
+                                        }
+                                        _ => receipt,
+                                    }
                                 }
                                 Err(_) => serde_json::json!({
                                     "state": "failed", "delivered": false,
@@ -3048,7 +3062,40 @@ async fn run_headless_team_call(
                 }
                 let mut manager = manager.lock().await;
                 if manager.get_team(team).is_none() {
-                    return err("mesh_send_failed", "team_not_found".into());
+                    drop(manager);
+                    // A Mac app's teams live in the app, which advertises this
+                    // daemon as its session owner. Only a host-proved sender is
+                    // handed on, so no unproved connection reaches the app.
+                    let route = match host_principal {
+                        Some(principal) => {
+                            super::mesh_app_route::route_within(super::mesh_app_route::ROUTE_WAIT)
+                                .await
+                                .map(|route| (principal, route))
+                        }
+                        None => None,
+                    };
+                    let Some((principal, route)) = route else {
+                        tracing::info!(
+                            proved = host_principal.is_some(),
+                            "mesh send for an unknown team not forwarded to the app"
+                        );
+                        return err("mesh_send_failed", "team_not_found".into());
+                    };
+                    tracing::info!(socket = %route.socket_path, "mesh send forwarded to the app");
+                    let answer = crate::app_socket::call(
+                        &route.socket_path,
+                        super::mesh_app_route::FORWARD_METHOD,
+                        super::mesh_app_route::forward_params(
+                            &params,
+                            &principal.fingerprint,
+                            &route.token,
+                        ),
+                    )
+                    .await;
+                    return match super::mesh_app_route::response(answer) {
+                        Ok(receipt) => ok(receipt),
+                        Err((code, message)) => err(&code, message),
+                    };
                 }
                 let info = match manager.status(target).await {
                     Ok(info) if info.team_name == team => info,
@@ -5876,6 +5923,128 @@ mod team_task_diff_tests {
             ),
         )
         .await;
+    }
+
+    /// A mesh send for a team this daemon does not know reaches the Mac app
+    /// that registered its socket, with the proved fingerprint and token and
+    /// the app's receipt coming back; an unproved sender never reaches it.
+    #[tokio::test]
+    async fn a_mesh_send_for_an_app_team_goes_to_the_registered_app_only_when_proved() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let _route = super::super::mesh_app_route::TEST_ROUTE_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorder = seen.clone();
+        let app = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let answer = if request["params"]["agent_id"] == "missing" {
+                    serde_json::json!({"jsonrpc": "2.0", "id": 1,
+                        "error": {"code": "mesh_send_failed", "message": "recipient_not_found"}})
+                } else {
+                    serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
+                        "state": "submitted", "delivered": false, "agent_id": "worker-id",
+                        "request_id": request["params"]["request_id"], "reply_slot": {"ttl_seconds": 60},
+                    }})
+                };
+                recorder.lock().await.push(request);
+                write
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let token = "t".repeat(40);
+        let token = token.as_str();
+        super::super::mesh_app_route::set(&serde_json::json!({
+            "socket_path": socket.to_str().unwrap(), "token": token,
+        }))
+        .await;
+
+        let manager = manager();
+        let principal = HostPrincipal {
+            fingerprint: [0xB6; 32],
+        };
+        let request_id = "44DCECC3-DB10-43B1-AEF4-3145D61C293D";
+        let send = |agent: &str| {
+            serde_json::json!({
+                "delivery_mode": "mesh", "team_name": "gui-team", "agent_id": agent,
+                "text": "hello", "request_id": request_id, "reply_offer": {"ttl_seconds": 60},
+            })
+            .to_string()
+        };
+
+        let unproved =
+            run_headless_team_call(&manager, None, "team.send", &send("worker-id"), None).await;
+        assert_eq!(unproved.error_message, "team_not_found");
+        assert!(
+            seen.lock().await.is_empty(),
+            "an unproved sender reached the app"
+        );
+
+        let proved = run_headless_team_call(
+            &manager,
+            None,
+            "team.send",
+            &send("worker-id"),
+            Some(&principal),
+        )
+        .await;
+        assert!(proved.ok, "{}", proved.error_message);
+        let receipt: serde_json::Value = serde_json::from_str(&proved.result_json).unwrap();
+        assert_eq!(receipt["request_id"], request_id);
+        assert_eq!(receipt["reply_slot"]["ttl_seconds"], 60);
+        {
+            let seen = seen.lock().await;
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                seen[0]["method"],
+                super::super::mesh_app_route::FORWARD_METHOD
+            );
+            assert_eq!(seen[0]["params"]["verified_fingerprint"], "b6".repeat(32));
+            assert_eq!(seen[0]["params"]["route_token"], token);
+            assert_eq!(seen[0]["params"]["team_name"], "gui-team");
+            assert_eq!(seen[0]["params"]["reply_offer"]["ttl_seconds"], 60);
+        }
+
+        let refused = run_headless_team_call(
+            &manager,
+            None,
+            "team.send",
+            &send("missing"),
+            Some(&principal),
+        )
+        .await;
+        assert_eq!(refused.error_code, "mesh_send_failed");
+        assert_eq!(refused.error_message, "recipient_not_found");
+
+        // A daemon team still wins: nothing is forwarded for a team it knows.
+        manager.lock().await.insert_team_for_tests(
+            "gui-team",
+            "team-id",
+            dir.path().to_str().unwrap(),
+            vec![],
+        );
+        let local = run_headless_team_call(
+            &manager,
+            None,
+            "team.send",
+            &send("worker-id"),
+            Some(&principal),
+        )
+        .await;
+        assert_eq!(local.error_message, "recipient_not_found");
+        assert_eq!(seen.lock().await.len(), 2);
+
+        app.abort();
+        super::super::mesh_app_route::clear_for_tests().await;
     }
 
     #[tokio::test]

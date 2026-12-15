@@ -96,6 +96,11 @@ extension TerminalController {
         if let sessionHost = host.sessionHostRemoteSockPath {
             dict["session_host_socket"] = sessionHost
         }
+        // The verified host key this app last saw for the host: a mesh reply
+        // to that key's sender can route back here only when it is known.
+        if let fingerprint = RemoteHostStore.shared.meshHostFingerprints.byHost[host.id] {
+            dict["mesh_host_fingerprint"] = fingerprint
+        }
         switch host.teamHostReadiness {
         case .unresolved:
             dict["team_host_readiness"] = "unresolved"
