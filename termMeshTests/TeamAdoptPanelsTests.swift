@@ -297,14 +297,17 @@ final class TeamAdoptPanelsTests: XCTestCase {
         )
         let teamName = Orchestrator.workspaceTeamName(for: workspace.id)
         defer {
-            if let teamUuid = orchestrator.teams[teamName]?.teamUuid {
+            let teamUuid = orchestrator.teams[teamName]?.teamUuid
+            orchestrator.teams.removeValue(forKey: teamName)
+            TeamDataStore.shared.unregisterTeam(teamName)
+            // Drain first: a roster write still queued would recreate the
+            // board directory after it was removed.
+            TeamDataStore.shared.drainBoardIOForTests()
+            if let teamUuid {
                 try? FileManager.default.removeItem(
                     at: TeamDataStore.boardFileURL(teamUuid: teamUuid).deletingLastPathComponent()
                 )
             }
-            orchestrator.teams.removeValue(forKey: teamName)
-            TeamDataStore.shared.unregisterTeam(teamName)
-            TeamDataStore.shared.drainBoardIOForTests()
             orchestrator.daemon = previousDaemon
             app.unregisterMainWindow(window)
             window.orderOut(nil)

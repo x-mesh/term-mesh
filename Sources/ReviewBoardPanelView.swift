@@ -72,6 +72,8 @@ struct ReviewBoardPanelView: View {
         return VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            WorkspaceTeamSwitchRow()
+            Divider()
             tabStrip(board: board)
             Divider()
             if tabState.tab == .background {
