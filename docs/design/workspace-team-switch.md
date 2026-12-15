@@ -82,8 +82,17 @@
 ### 4.4 회신
 
 - 등록된 pane에서 `tm-agent reply`를 실행하면, 팀 이름은 `TERMMESH_WORKSPACE_ID`에서 `ws-<hex>`로 정해진다.
-- `--from`, `TERMMESH_AGENT_NAME`, `TERMMESH_AGENT_INSTANCE_ID`, remote leader route가 모두 없으면 `TERMMESH_PANEL_ID`로 `team.status`의 멤버를 찾는다. 맞는 멤버가 정확히 하나이면 그 이름을 sender로 쓴다. 없거나 둘 이상이거나 roster를 읽지 못하면 `anonymous`로 보내지 않고 `--from`을 쓰라는 오류로 거부한다.
-- 알려진 제한: 재시작 뒤 복원된 daemon shell은 환경에 예전 `TERMMESH_PANEL_ID`를 갖고 있다. 그래서 그 pane의 이름 없는 `reply`는 panel id로 멤버를 찾지 못하고 기본 발신자로 나간다.
+- `--from`, `TERMMESH_AGENT_NAME`, `TERMMESH_AGENT_INSTANCE_ID`, remote leader route가 모두 없으면 `TERMMESH_PANEL_ID`로 `team.status`의 멤버를 찾는다(`adopted_reply_panel`, `daemon/term-mesh-cli/src/tm_agent/reply.rs:386`). 찾은 결과에 따라 sender가 다음과 같이 정해진다.
+
+| `TERMMESH_PANEL_ID`의 멤버 | sender | 근거 |
+|---|---|---|
+| 정확히 1명 | 그 멤버 이름 | `adopted_member_for_panel`, `reply.rs:422` |
+| 0명 | 기본 발신자(`TERMMESH_AGENT_NAME`, 없으면 `anonymous`) | `reply.rs:421`, `tm_agent.rs:5641`, `:7370` |
+| 2명 이상 | 거부. `--from`을 쓰라는 오류 | `reply.rs:424` |
+| `team.status` 실패, 또는 응답에 `agents`가 없음 | 경고를 출력하고 기본 발신자 | `reply.rs:456`, `:461` |
+
+- 0명일 때 거부하지 않고 기본 발신자로 보내는 것은 리더 pane 때문이다. `/team-up`이나 `team.adopt_panels`의 리더는 roster에 agent로 들어가지 않고 팀의 `leaderPanelId`로만 저장되므로, 리더 pane의 이름 없는 `reply`가 0명 경우에 해당한다(#1356 리뷰 L3, `a07cabf3`).
+- 알려진 제한: 재시작 뒤 복원된 daemon shell은 환경에 예전 `TERMMESH_PANEL_ID`를 갖고 있다. 그 panel id의 멤버는 0명이므로, 그 pane의 이름 없는 `reply`는 기본 발신자로 나간다.
 
 ### 4.5 상태 배지
 
@@ -142,7 +151,10 @@ A를 채택했다. 작업 하나에 여러 번 보고하는 사용법(진행, �
 - pane이 닫히면 route는 내리지만 팀 멤버에서는 빼지 않는다.
 - `PeerMenu`의 미러 열기는 채택한 pane이 든 원격 workspace를 새로 열지 않고 팀의 로컬 workspace로 이동한다.
 
-설계 때 적은 위험 두 가지는 아직 따로 다루지 않았다. Claude 백그라운드 세션(`/bg`)은 시작한 pane의 `TERMMESH_SURFACE_ID`를 물려받아 같은 멤버로 회신한다. daemon은 이름에서 surface id를 만들므로 id가 재사용될 수 있다.
+알려진 제한: 원격 회신의 신원은 원격 pane의 surface id에 묶여 있다.
+- tm-agent는 `HOME`과 `TERMMESH_SURFACE_ID`만으로 `surface-<id>.json`을 찾는다(`remote_leader.rs:295`, `:317`). route 파일에는 세션을 가리는 값이 없고, 리더 앱은 grant의 멤버로 sender를 정한다. 그래서 채택한 relay pane 안에서 이 환경을 물려받은 다른 프로세스의 `reply`도 같은 멤버로 기록된다. 그 pane에서 시작한 Claude 백그라운드 세션(`/bg`)이 이 환경을 물려받으면 여기에 해당한다.
+- daemon은 이름 key로 만든 surface의 id를 그 key의 UUIDv5로 정한다(`surface_id_from_name`, `daemon/term-meshd/src/peer/surface.rs:5133`, `ensure_surface_with_env`, `daemon/term-meshd/src/peer/layout.rs:3254`). 같은 key로 surface를 다시 만들면 같은 id를 받는다. 그 id의 route 파일과 grant가 아직 살아 있으면, 새 pane의 `reply`도 기존 멤버로 기록된다. split으로 만든 pane은 daemon 실행마다 바뀌는 nonce를 id에 넣으므로 재시작 뒤에도 id가 반복되지 않는다(`layout.rs:3964`).
+- pane이 닫히면 #1358의 정리가 grant를 철회하고 파일을 지운다. 그 뒤에 같은 id로 보낸 회신은 grant 검사에서 거부된다. 다만 앱이 재시작되면 파일이 남는다.
 
 ## 6. 2단계 — 명령 팔레트 "작업 보내기" (#1361, 열림)
 
@@ -214,6 +226,7 @@ A를 채택했다. 작업 하나에 여러 번 보고하는 사용법(진행, �
 - 저장소별 템플릿 기본값 저장. #1361 범위 밖이다.
 - relay pane 수신자: 팔레트(#1361)와 스위치 확인 창(#1359)은 아직 relay pane을 받지 않는다. relay pane은 지금 `team.adopt_panels` RPC로만 채택할 수 있다.
 - #1355 리뷰 L4 시험 공백: daemon 이벤트 구독이 재연결된 뒤 앱 경로를 다시 등록하는 분기(`Sources/TermMeshDaemon.swift`)에 테스트가 없다.
-- 1b 제한(§5.2): 재시작 뒤 남는 원격 route 파일, RPC가 route 설치보다 먼저 응답하는 것, `/bg` 세션과 surface id 재사용 위험.
-- 1a 제한(§4.4): 재시작 뒤 복원된 daemon shell의 이름 없는 `reply`가 기본 발신자로 나간다.
+- 1b 제한(§5.2): 재시작 뒤 남는 원격 route 파일, RPC가 route 설치보다 먼저 응답하는 것.
+- 원격 회신의 세션 구분(§5.2): route에 세션 단위 토큰을 더해, 채택한 pane의 세션만 그 멤버로 회신하게 하는 방안을 검토한다. 지금은 surface id만으로 신원이 정해져, 같은 pane의 다른 세션이나 같은 id를 다시 받은 pane의 회신도 기존 멤버로 기록된다.
+- 1a 제한(§4.4): 재시작 뒤 복원된 daemon shell의 이름 없는 `reply`는 panel id로 멤버를 찾지 못해 기본 발신자로 나간다.
 - #1362를 머지한 뒤 `scripts/e2e-relay-suite.sh`의 `gui_tests` 배열에 넣을지 정한다.
