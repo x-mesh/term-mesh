@@ -196,8 +196,20 @@ async fn machine_key_reaches_a_client_that_cannot_sign_only_when_asked() {
         let (_daemon, control, peer) = start_fixture(root).await;
         let published = rpc(&control, "mesh.host_proof.public_key", json!({})).await;
 
-        let (_asked, asked) =
-            challenge_with(&peer, &[peer_proto::capability::HOST_MACHINE_KEY_V1]).await;
+        // The host never waits on its keychain during a handshake, so a
+        // connection made before the first read lands may get no key. One
+        // made after it does.
+        let mut asked = None;
+        for _ in 0..50 {
+            let (_stream, challenge) =
+                challenge_with(&peer, &[peer_proto::capability::HOST_MACHINE_KEY_V1]).await;
+            if !challenge.mesh_host_public_key.is_empty() {
+                asked = Some(challenge);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let asked = asked.expect("the host never sent its machine key");
         assert_eq!(
             published["result"],
             json!({"public_key": hex::encode(&asked.mesh_host_public_key)})

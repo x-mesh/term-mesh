@@ -536,7 +536,7 @@ async fn reader_loop(
                 if peer_capabilities.has(mesh_host_proof::CAPABILITY) {
                     mesh_challenge = Challenge::issue().await;
                 } else if peer_capabilities.has(capability::HOST_MACHINE_KEY_V1) {
-                    machine_key = mesh_host_proof::machine_key().await;
+                    machine_key = mesh_host_proof::cached_machine_key();
                 }
                 let mut supported_methods = vec!["ssh-passthrough".into()];
                 if mesh_challenge.is_some() {

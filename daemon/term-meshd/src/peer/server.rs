@@ -86,6 +86,9 @@ pub async fn serve(
     started: watch::Sender<bool>,
     handoff: Option<super::handoff::DaemonHandoff>,
 ) -> anyhow::Result<()> {
+    // Read the machine key now, so the first `host.machine-key.v1` handshake
+    // finds it cached instead of answering without it.
+    super::mesh_host_proof::warm_machine_key();
     let socket_owner = match prepare_socket_owner(&path) {
         Ok(owner) => owner,
         Err(error) => {
