@@ -16362,3 +16362,44 @@ final class PaneOriginCellTests: XCTestCase {
         XCTAssertEqual(PaneOriginNotice.text(for: .attached, owner: "mac-sub"), "")
     }
 }
+
+@MainActor
+final class MirrorOriginLeafTests: XCTestCase {
+    private func origin(_ hint: String) -> Termmesh_Peer_V1_PaneOrigin {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        origin.machineKey = Data(repeating: 0x5B, count: 32)
+        origin.surfaceID = Data(repeating: 0x17, count: 16)
+        origin.ownerSocket = "/tmp/p.sock"
+        origin.displayNameHint = hint
+        return origin
+    }
+
+    func testOnlyMirrorsAskForOriginLeaves() {
+        XCTAssertTrue(PeerWorkspaceMirrorController.mirrorHandshakeOptions.capabilities.contains(PeerCapability.paneOriginV1))
+        XCTAssertFalse(PeerCapability.supported.contains(PeerCapability.paneOriginV1))
+    }
+
+    func testAnActiveTabWithoutItsOwnOriginTakesThePanes() {
+        var pane = Termmesh_Peer_V1_WorkspacePane()
+        pane.surfaceID = Data([1])
+        pane.origin = origin("pane")
+        var active = Termmesh_Peer_V1_PaneTab()
+        active.surfaceID = Data([1])
+        var local = Termmesh_Peer_V1_PaneTab()
+        local.surfaceID = Data([2])
+        var tagged = Termmesh_Peer_V1_PaneTab()
+        tagged.surfaceID = Data([3])
+        tagged.origin = origin("tab")
+        pane.tabs = [active, local, tagged]
+
+        let tabs = PeerWorkspaceMirrorController.mirroredTabs(of: pane)
+        XCTAssertEqual(tabs.map(\.origin?.displayNameHint), ["pane", nil, "tab"])
+    }
+
+    func testAPaneWithoutTabsCarriesItsOrigin() {
+        var pane = Termmesh_Peer_V1_WorkspacePane()
+        pane.surfaceID = Data([1])
+        pane.origin = origin("pane")
+        XCTAssertEqual(PeerWorkspaceMirrorController.mirroredTabs(of: pane).map(\.origin?.displayNameHint), ["pane"])
+    }
+}

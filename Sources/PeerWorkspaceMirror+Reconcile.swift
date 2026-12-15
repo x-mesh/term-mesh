@@ -140,6 +140,7 @@ extension PeerWorkspaceMirrorController {
         if !rekeys.isEmpty {
             RemoteWorkLog.debugOffMain("Kept \(rekeys.count) daemon-owned mirror pane(s) the host relisted under new ids")
         }
+        applyOriginChanges(targetTabs: targetLeaves.flatMap(Self.mirroredTabs(of:)), workspace: workspace)
         let allLeavesMapped = Self.allTargetLeavesMapped(targetLeaves, panelBySurfaceID: panelBySurfaceID)
         let hasGhosts = !ghostPanelIDs(in: workspace).isEmpty
 
@@ -218,7 +219,11 @@ extension PeerWorkspaceMirrorController {
         var newSessions: [Data: PeerPaneSession] = [:]
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
-        for tab in missing {
+        var spawnedOriginCells: [Data] = []
+        if missing.contains(where: { $0.origin != nil }) {
+            thisMachineKey = await MeshHostMachineKeyCache.shared.value() ?? Data()
+        }
+        for tab in missing where tab.origin == nil {
             #if DEBUG
             if Self.debugReconcileAttachDelaySeconds > 0 {
                 try? await Task.sleep(
@@ -275,6 +280,16 @@ extension PeerWorkspaceMirrorController {
 
             // B2 — spawn missing tabs as remote-pane tabs in the anchor.
             for tab in missing {
+                if let origin = tab.origin {
+                    guard panelBySurfaceID[tab.surfaceID] == nil,
+                          let panelID = spawnOriginCell(tab, origin: origin, inPane: anchor, workspace: workspace2)
+                    else { continue }
+                    panelBySurfaceID[tab.surfaceID] = panelID
+                    spawnedCount += 1
+                    spawnedPanels.append((tab.surfaceID, panelID))
+                    spawnedOriginCells.append(tab.surfaceID)
+                    continue
+                }
                 guard let session = newSessions[tab.surfaceID] else { continue }
                 // Passes are serialized (`reconcileExclusively`), so this
                 // should not fire; if a mapping appeared anyway, overwriting it
@@ -306,6 +321,7 @@ extension PeerWorkspaceMirrorController {
                 _ = workspace2.closePanel(panelId, force: true)
                 panelBySurfaceID.removeValue(forKey: sid)
             }
+            dropOriginCells(notIn: activeIDs)
             // Defensive: drop any tab with no panel mapping (bonsplit
             // "Empty" placeholders can only appear through future code
             // paths — sweep them so the rebuild math stays exact).
@@ -390,6 +406,7 @@ extension PeerWorkspaceMirrorController {
             }
         }
 
+        startOriginCells(spawnedOriginCells)
         recordApplied(target)
         #if DEBUG
         dlog("peer.mirror.reconcile leaves=\(targetLeaves.count) spawned=\(spawnedCount) shape=\(Self.shapeHash(target))")
@@ -669,6 +686,9 @@ extension PeerWorkspaceMirrorController {
         /// `surfaceID` stays the host app's id, which the mirror keys and
         /// forwards by.
         var sessionOwnerSurfaceID = Data()
+        /// Where the terminal runs when the host only relays it; nil for the
+        /// host's own terminals.
+        var origin: Termmesh_Peer_V1_PaneOrigin?
     }
 
     /// Mappings to move to a new host app id: a relaunched host app lists its
@@ -704,23 +724,28 @@ extension PeerWorkspaceMirrorController {
     ) -> [MirroredTab] {
         var seen = Set<Data>()
         var out: [MirroredTab] = []
-        func add(_ surfaceID: Data, _ title: String, _ sessionOwnerSurfaceID: Data) {
+        func add(
+            _ surfaceID: Data, _ title: String, _ sessionOwnerSurfaceID: Data,
+            _ origin: Termmesh_Peer_V1_PaneOrigin?
+        ) {
             guard !surfaceID.isEmpty, seen.insert(surfaceID).inserted else { return }
             out.append(MirroredTab(
                 surfaceID: surfaceID, title: title, cols: pane.cols, rows: pane.rows,
-                sessionOwnerSurfaceID: sessionOwnerSurfaceID
+                sessionOwnerSurfaceID: sessionOwnerSurfaceID, origin: origin
             ))
         }
+        let paneOrigin = pane.hasOrigin ? pane.origin : nil
         for tab in pane.tabs {
             let isActive = tab.surfaceID == pane.surfaceID
             add(
                 tab.surfaceID,
                 isActive ? pane.title : tab.title,
                 tab.sessionOwnerSurfaceID.isEmpty && isActive
-                    ? pane.sessionOwnerSurfaceID : tab.sessionOwnerSurfaceID
+                    ? pane.sessionOwnerSurfaceID : tab.sessionOwnerSurfaceID,
+                tab.hasOrigin ? tab.origin : (isActive ? paneOrigin : nil)
             )
         }
-        add(pane.surfaceID, pane.title, pane.sessionOwnerSurfaceID)
+        add(pane.surfaceID, pane.title, pane.sessionOwnerSurfaceID, paneOrigin)
         return out
     }
 

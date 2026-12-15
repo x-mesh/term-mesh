@@ -57,11 +57,15 @@ final class TerminalPanel: Panel, ObservableObject {
     /// identity.  `remotePaneID` covers the brief lifecycle window after a
     /// binding is registered while a reconnect is replacing its session.
     var isRemoteOrigin: Bool {
-        Self.isRemoteOrigin(
+        isPaneOriginCell || Self.isRemoteOrigin(
             peerPaneSessionPresent: peerPaneSession != nil,
             remotePaneIDPresent: remotePaneID != nil
         )
     }
+
+    /// A mirror cell for a terminal on another machine. It has no session
+    /// while it waits or is blocked, and is still never this Mac's own.
+    var isPaneOriginCell = false
 
     nonisolated static func isRemoteOrigin(
         peerPaneSessionPresent: Bool,

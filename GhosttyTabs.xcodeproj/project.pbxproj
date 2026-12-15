@@ -159,6 +159,7 @@
 			CVB00098 /* PeerTitlebarAccent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00098 /* PeerTitlebarAccent.swift */; };
 			CVB00099 /* PeerWorkspaceMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00099 /* PeerWorkspaceMirror.swift */; };
 			CVB0009A /* PeerWorkspaceMirror+Reconcile.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */; };
+			CVB0P0R2 /* PeerWorkspaceMirror+Origins.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */; };
 			CVB00088 /* PeerBonjour.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00088 /* PeerBonjour.swift */; };
 			CVB00089 /* PeerFederationSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00089 /* PeerFederationSettings.swift */; };
 			CVB00950 /* PeerKeepAwake.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00950 /* PeerKeepAwake.swift */; };
@@ -648,6 +649,7 @@
 			CVS00098 /* PeerTitlebarAccent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTitlebarAccent.swift; sourceTree = "<group>"; };
 			CVS00099 /* PeerWorkspaceMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceMirror.swift; sourceTree = "<group>"; };
 			CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeerWorkspaceMirror+Reconcile.swift"; sourceTree = "<group>"; };
+			CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeerWorkspaceMirror+Origins.swift"; sourceTree = "<group>"; };
 			CVS00088 /* PeerBonjour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerBonjour.swift; sourceTree = "<group>"; };
 			CVS00089 /* PeerFederationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerFederationSettings.swift; sourceTree = "<group>"; };
 			CVS00950 /* PeerKeepAwake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerKeepAwake.swift; sourceTree = "<group>"; };
@@ -1161,6 +1163,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CVS00098 /* PeerTitlebarAccent.swift */,
 				CVS00099 /* PeerWorkspaceMirror.swift */,
 				CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */,
+				CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */,
 				CVS00088 /* PeerBonjour.swift */,
 				CVS00089 /* PeerFederationSettings.swift */,
 				CVS00950 /* PeerKeepAwake.swift */,
@@ -1765,6 +1768,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CVB00098 /* PeerTitlebarAccent.swift in Sources */,
 				CVB00099 /* PeerWorkspaceMirror.swift in Sources */,
 				CVB0009A /* PeerWorkspaceMirror+Reconcile.swift in Sources */,
+				CVB0P0R2 /* PeerWorkspaceMirror+Origins.swift in Sources */,
 				CVB00088 /* PeerBonjour.swift in Sources */,
 				CVB00089 /* PeerFederationSettings.swift in Sources */,
 				CVB00950 /* PeerKeepAwake.swift in Sources */,
