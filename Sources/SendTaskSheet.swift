@@ -302,6 +302,24 @@ struct SendTaskDispatch: Equatable {
             ? .confirm(sentCount: sent, inFlightCount: inFlight)
             : .close
     }
+
+    enum ClosePrompt: Equatable {
+        case hidden
+        case ask(sent: Int, inFlight: Int)
+        /// Cancel was asked and nothing is left to lose: close.
+        case close
+    }
+
+    /// What Cancel's confirmation shows now, from the current counts: an
+    /// answer that lands while it is up changes it, and one that leaves
+    /// nothing to lose turns it into a close.
+    func closePrompt(asked: Bool) -> ClosePrompt {
+        guard asked else { return .hidden }
+        switch closeStep() {
+        case .close: return .close
+        case .confirm(let sent, let inFlight): return .ask(sent: sent, inFlight: inFlight)
+        }
+    }
 }
 
 /// Sends one task to one recipient through the socket's `team.delegate`,
@@ -374,11 +392,16 @@ struct SendTaskSheet: View {
     @State private var dispatch = SendTaskDispatch()
     @State private var sendTask: Task<Void, Never>?
     @State private var acknowledgedConflicts = false
-    @State private var closeConfirmation: CloseConfirmation?
+    @State private var confirmingClose = false
+    @State private var closing = false
+    #if DEBUG
+    @State private var debugSendDelay: TimeInterval?
+    #endif
 
     struct CloseConfirmation: Equatable {
         let sent: Int
         let inFlight: Int
+        var isShown = true
     }
 
     static let windowIdentifier = "term-mesh.sendTaskSheet"
@@ -478,23 +501,25 @@ struct SendTaskSheet: View {
         .background(WindowAccessor { $0.identifier = NSUserInterfaceItemIdentifier(Self.windowIdentifier) })
         .onChange(of: draft.template.ownedFiles) { _, _ in acknowledgedConflicts = false }
         .alert(
-            (closeConfirmation?.inFlight ?? 0) > 0 ? Text("Still sending") : Text("Already sent"),
-            isPresented: Binding(get: { closeConfirmation != nil }, set: { if !$0 { closeConfirmation = nil } })
+            closeConfirmation.inFlight > 0 ? Text("Still sending") : Text("Already sent"),
+            isPresented: Binding(get: { closeConfirmation.isShown }, set: { if !$0 { confirmingClose = false } })
         ) {
-            if (closeConfirmation?.inFlight ?? 0) > 0 {
-                Button("Close Anyway", role: .destructive, action: onClose)
+            if closeConfirmation.inFlight > 0 {
+                Button("Close Anyway", role: .destructive, action: close)
                 Button("Wait for Result", role: .cancel) {}
             } else {
-                Button("Close", role: .destructive, action: onClose)
+                Button("Close", role: .destructive, action: close)
                 Button("Keep Open", role: .cancel) {}
             }
         } message: {
-            if let confirmation = closeConfirmation, confirmation.inFlight > 0 {
-                Text("Still sending to \(confirmation.inFlight) member(s); the task may already have arrived. Closing does not take it back.")
+            if closeConfirmation.inFlight > 0 {
+                Text("Still sending to \(closeConfirmation.inFlight) member(s); the task may already have arrived. Closing does not take it back.")
             } else {
-                Text("Already sent to \(closeConfirmation?.sent ?? 0) member(s). Closing does not take it back.")
+                Text("Already sent to \(closeConfirmation.sent) member(s). Closing does not take it back.")
             }
         }
+        .onChange(of: dispatch) { _, _ in followClosePrompt() }
+        .onChange(of: confirmingClose) { _, _ in followClosePrompt() }
         #if DEBUG
         .onAppear {
             SendTaskSheetDebugState.presentedWorkspaceId = draft.workspaceId
@@ -506,6 +531,37 @@ struct SendTaskSheet: View {
             handleDebug(note.userInfo ?? [:])
         }
         #endif
+    }
+
+    /// The counts Cancel's confirmation shows, read from the dispatch on
+    /// every render rather than kept from the moment Cancel was pressed.
+    private var closeConfirmation: CloseConfirmation {
+        if case .ask(let sent, let inFlight) = dispatch.closePrompt(asked: confirmingClose) {
+            return CloseConfirmation(sent: sent, inFlight: inFlight)
+        }
+        return CloseConfirmation(sent: 0, inFlight: 0, isShown: false)
+    }
+
+    private func followClosePrompt() {
+        let prompt = dispatch.closePrompt(asked: confirmingClose)
+        #if DEBUG
+        if case .ask(let sent, let inFlight) = prompt {
+            SendTaskSheetDebugState.closeConfirmation = CloseConfirmation(sent: sent, inFlight: inFlight)
+        } else {
+            SendTaskSheetDebugState.closeConfirmation = nil
+        }
+        #endif
+        guard prompt == .close else { return }
+        // The alert goes first; a sheet dismissed under an attached alert
+        // stayed up in E2E.
+        confirmingClose = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { close() }
+    }
+
+    private func close() {
+        guard !closing else { return }
+        closing = true
+        onClose()
     }
 
     private var sendButtonTitle: LocalizedStringKey {
@@ -615,6 +671,15 @@ struct SendTaskSheet: View {
                     teamName: teamName, recipient: recipient, template: template,
                     waveId: dispatch.waveId, requestId: requestId
                 )
+                #if DEBUG
+                // E2E only: holds the request in flight; not cancellable, as
+                // a request already on the wire is not.
+                if let delay = debugSendDelay {
+                    await withCheckedContinuation { done in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { done.resume() }
+                    }
+                }
+                #endif
                 let outcome = await SendTaskSender.send(params, name: recipient.name)
                 dispatch.record(id, outcome)
                 if outcome.error == nil { draft.selected.remove(id) }
@@ -632,7 +697,7 @@ struct SendTaskSheet: View {
             #endif
             // After "Wait for Result" this is where the answer lands: the
             // sheet closes if every recipient has the task, else shows it.
-            if dispatch.isComplete { onClose() }
+            if dispatch.isComplete { close() }
         }
     }
 
@@ -643,12 +708,10 @@ struct SendTaskSheet: View {
         }
         switch dispatch.closeStep() {
         case .close:
-            onClose()
-        case .confirm(let sentCount, let inFlightCount):
-            closeConfirmation = CloseConfirmation(sent: sentCount, inFlight: inFlightCount)
-            #if DEBUG
-            SendTaskSheetDebugState.closeConfirmation = closeConfirmation
-            #endif
+            close()
+        case .confirm:
+            confirmingClose = true
+            followClosePrompt()
         }
     }
 
@@ -661,6 +724,7 @@ struct SendTaskSheet: View {
             if let task = info["task"] as? String { template.task = task }
             if let owned = info["owned_files"] as? String { template.ownedFiles = owned }
             draft.template = template
+            debugSendDelay = (info["send_delay_ms"] as? Double).map { $0 / 1000 }
             if let names = info["recipients"] as? [String] {
                 draft.selected = Set(draft.recipients.filter { names.contains($0.name) }.map(\.panelId))
             }
@@ -680,8 +744,8 @@ struct SendTaskSheet: View {
             // The alert's Close button: the alert goes first, as a click
             // dismisses it before the action runs; a sheet dismissed under
             // an attached alert stayed up in E2E.
-            closeConfirmation = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
+            confirmingClose = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { close() }
         default:
             break
         }
