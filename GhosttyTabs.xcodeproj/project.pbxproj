@@ -163,6 +163,7 @@
 			CVB00089 /* PeerFederationSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00089 /* PeerFederationSettings.swift */; };
 			CVB00950 /* PeerKeepAwake.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00950 /* PeerKeepAwake.swift */; };
 			CVB00090 /* PeerRelayBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00090 /* PeerRelayBanner.swift */; };
+			CVB0P0R1 /* PaneOriginResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0P0R1 /* PaneOriginResolver.swift */; };
 			CVB00091 /* PeerConnectionsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00091 /* PeerConnectionsController.swift */; };
 			CVB00092 /* PeerRelayBannerPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00092 /* PeerRelayBannerPresenter.swift */; };
 			CVB00093 /* RemoteHostStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00093 /* RemoteHostStore.swift */; };
@@ -651,6 +652,7 @@
 			CVS00089 /* PeerFederationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerFederationSettings.swift; sourceTree = "<group>"; };
 			CVS00950 /* PeerKeepAwake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerKeepAwake.swift; sourceTree = "<group>"; };
 			CVS00090 /* PeerRelayBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayBanner.swift; sourceTree = "<group>"; };
+			CVS0P0R1 /* PaneOriginResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneOriginResolver.swift; sourceTree = "<group>"; };
 			CVS00091 /* PeerConnectionsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionsController.swift; sourceTree = "<group>"; };
 			CVS00092 /* PeerRelayBannerPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerRelayBannerPresenter.swift; sourceTree = "<group>"; };
 			CVS00093 /* RemoteHostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHostStore.swift; sourceTree = "<group>"; };
@@ -1163,6 +1165,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CVS00089 /* PeerFederationSettings.swift */,
 				CVS00950 /* PeerKeepAwake.swift */,
 				CVS00090 /* PeerRelayBanner.swift */,
+				CVS0P0R1 /* PaneOriginResolver.swift */,
 				CVS00091 /* PeerConnectionsController.swift */,
 				CVS00092 /* PeerRelayBannerPresenter.swift */,
 				CVS00093 /* RemoteHostStore.swift */,
@@ -1766,6 +1769,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CVB00089 /* PeerFederationSettings.swift in Sources */,
 				CVB00950 /* PeerKeepAwake.swift in Sources */,
 				CVB00090 /* PeerRelayBanner.swift in Sources */,
+				CVB0P0R1 /* PaneOriginResolver.swift in Sources */,
 				CVB00091 /* PeerConnectionsController.swift in Sources */,
 				CVB00092 /* PeerRelayBannerPresenter.swift in Sources */,
 				CVB00093 /* RemoteHostStore.swift in Sources */,

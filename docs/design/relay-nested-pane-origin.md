@@ -151,7 +151,7 @@ message PaneOrigin {
 
 0. `unavailable`이 `NONE`이 아니면 그 이유로 바로 막힘 칸을 그린다.
 1. 지문이 **자기 자신**과 같으면(A → B → A) 원격으로 붙지 않는다. 자기 로컬 pane 중 surface id가 같은 것을 찾아 "이 Mac의 pane" 안내 칸으로 표시하고, 클릭하면 로컬 pane으로 이동한다. 같은 터미널을 두 번 렌더링하지 않는다.
-2. 지문이 같은 `PeerHostProfile`을 찾는다. 이름이 아니라 지문으로만 매칭한다. 같은 지문의 프로필이 여럿이면(같은 기계의 앱·daemon 프로필) 기계 연결 수단(SSH 대상·포트)만 빌리고, 소켓은 꼬리표의 `owner_socket`을 쓴다.
+2. 기계 키가 같은 등록 호스트를 찾는다. 이름이 아니라 키로만 매칭한다. 키는 `RemoteHostStore`가 호스트에 연결할 때마다 기록하고 defaults `peerHostMachineKeys`에 남긴다 (mesh 라우팅용 `meshHostKeyFingerprints`와는 별도 맵). 연결 수단(SSH 대상·포트·키 파일)은 그 호스트 것을 빌리고, 소켓은 꼬리표의 `owner_socket`을 쓴다. 단 그 소켓은 **원래 주인이 이 Mac에 직접 알려준 소켓**(프로필 소켓 또는 `Hello.session_host_socket`)과 같을 때만 쓴다. 중간 호스트가 적은 글자만으로 이 Mac의 SSH 계정이 어디에 접속할지 정하게 두지 않기 위해서다. 다르면 `ownerSocketUnknown`.
 3. 찾으면 그 프로필의 연결 수단과 `owner_socket`으로 spec을 만들어 `PeerPaneHostRegistry.acquire` → `attach`. 구조는 `attachRosterLeaf`와 같다 (§3). 연결 직후 받은 `hostMachineKey`의 지문이 꼬리표와 다르면 즉시 끊고 `machineMismatch`로 처리한다 (§4.2의 한계 참고).
 4. 실패하면 §7.2의 막힘 칸을 표시한다.
 
@@ -163,6 +163,7 @@ message PaneOrigin {
 |------|------|------|------|
 | `noMatchingHost` | 같은 지문의 프로필이 없고, 지문이 없는 프로필도 없음 | "mac-sub의 pane · 이 Mac에 등록되지 않은 호스트라 볼 수 없어요" | [호스트 추가] |
 | `unverifiedHost` | 지문이 기록되지 않은 프로필이 있음 (업그레이드 뒤 아직 연결 안 함) | "mac-sub일 수 있는 호스트가 있지만 아직 확인 전이에요" | [연결해서 확인]: 연결해 지문을 기록한 뒤 다시 매칭 |
+| `ownerSocketUnknown` | 같은 기계의 호스트는 있지만 꼬리표의 소켓을 그 호스트가 이 Mac에 알려준 적 없음 (다른 daemon·태그 빌드) | "mac-sub의 다른 소켓에 있는 pane이라 연결 경로를 몰라요" | [진단] |
 | `unreachable` | 프로필은 있으나 연결 실패 (SSH, 네트워크, 소켓) | "mac-sub에 연결할 수 없어요 · <원인 한 줄>" | [다시 시도] [진단] |
 | `authRejected` | 인증 거부 | "mac-sub가 이 Mac의 접속을 거부했어요" | [진단] |
 | `machineMismatch` | 프로필 이름은 같지만 연결해 보니 다른 기계 | "등록된 mac-sub가 꼬리표의 기계와 달라요" | [진단] |

@@ -16171,3 +16171,100 @@ final class RelayLeafPredicateTests: XCTestCase {
         XCTAssertTrue(facts.ownerIsThisMac)
     }
 }
+
+final class PaneOriginResolverTests: XCTestCase {
+    private let subKey = Data(repeating: 0x5B, count: 32)
+    private let otherKey = Data(repeating: 0x0F, count: 32)
+    private let thisKey = Data(repeating: 0xAA, count: 32)
+    private let surface = Data(repeating: 0x17, count: 16)
+    private let appSocket = "/tmp/term-mesh-peer.sock"
+    private let daemonSocket = "/Users/u/.term-mesh/daemon-peer.sock"
+
+    private func origin(
+        key: Data? = nil, socket: String? = nil, hint: String = "mac-sub",
+        unavailable: Termmesh_Peer_V1_PaneOrigin.Unavailable = .none
+    ) -> Termmesh_Peer_V1_PaneOrigin {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        origin.machineKey = key ?? subKey
+        origin.surfaceID = surface
+        origin.ownerSocket = socket ?? appSocket
+        origin.displayNameHint = hint
+        origin.unavailable = unavailable
+        return origin
+    }
+
+    private func host(
+        _ id: String, label: String = "", key: Data?, target: String? = nil, sockets: [String]? = nil
+    ) -> PaneOriginCandidate {
+        PaneOriginCandidate(
+            hostID: id, label: label.isEmpty ? id : label, machineKey: key,
+            sshTarget: target ?? id, sshPort: 2222, identityFile: "/k",
+            ownSockets: sockets ?? [appSocket]
+        )
+    }
+
+    private func resolve(_ origin: Termmesh_Peer_V1_PaneOrigin, _ candidates: [PaneOriginCandidate]) -> PaneOriginResolution {
+        PaneOriginResolver.resolve(origin, thisMachineKey: thisKey, candidates: candidates)
+    }
+
+    func testAttachesThroughTheViewersOwnRouteToTheMatchingMachine() {
+        let result = resolve(origin(), [host("ssh:mac-sub2", key: otherKey), host("ssh:jw@mac-sub", key: subKey, target: "jw@mac-sub")])
+        XCTAssertEqual(result, .attach(
+            hostID: "ssh:jw@mac-sub",
+            spec: .ssh(target: "jw@mac-sub", remoteSockPath: appSocket, port: 2222, identityFile: "/k"),
+            surfaceID: surface
+        ))
+    }
+
+    func testUsesASocketTheOwnerAdvertisedEvenWhenItIsNotTheProfileSocket() {
+        let result = resolve(origin(socket: daemonSocket), [host("ssh:mac-sub", key: subKey, sockets: [appSocket, daemonSocket])])
+        guard case .attach(_, .ssh(_, let socket, _, _), _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(socket, daemonSocket)
+    }
+
+    func testRefusesASocketOnlyTheIntermediaryNamed() {
+        XCTAssertEqual(
+            resolve(origin(socket: "/tmp/elsewhere.sock"), [host("ssh:mac-sub", key: subKey)]),
+            .blocked(.ownerSocketUnknown)
+        )
+    }
+
+    func testAPaneOwnedByThisMacIsNeverAttachedRemotely() {
+        XCTAssertEqual(resolve(origin(key: thisKey), [host("ssh:me", key: thisKey)]), .thisMac(surfaceID: surface))
+    }
+
+    func testUnavailableOriginsKeepTheirReason() {
+        XCTAssertEqual(resolve(origin(unavailable: .exportDisabled), [host("ssh:mac-sub", key: subKey)]), .blocked(.exportDisabled))
+        XCTAssertEqual(resolve(origin(unavailable: .ownerIdentityUnknown), [host("ssh:mac-sub", key: subKey)]), .blocked(.ownerIdentityUnknown))
+    }
+
+    func testMalformedOriginsReadAsUnknownOwner() {
+        XCTAssertEqual(resolve(origin(key: Data(repeating: 1, count: 31)), [host("ssh:mac-sub", key: subKey)]), .blocked(.ownerIdentityUnknown))
+        XCTAssertEqual(resolve(origin(socket: "relative.sock"), [host("ssh:mac-sub", key: subKey)]), .blocked(.ownerIdentityUnknown))
+        var noSurface = origin()
+        noSurface.surfaceID = Data()
+        XCTAssertEqual(resolve(noSurface, [host("ssh:mac-sub", key: subKey)]), .blocked(.ownerIdentityUnknown))
+    }
+
+    func testANameMatchNeverStandsInForTheKey() {
+        XCTAssertEqual(resolve(origin(), [host("ssh:jw@mac-sub", label: "mac-sub", key: otherKey)]), .blocked(.machineMismatch))
+    }
+
+    func testAHostWithoutARecordedKeyMayStillBeTheOwner() {
+        XCTAssertEqual(resolve(origin(), [host("ssh:mac-sub2", key: otherKey), host("ssh:new", key: nil)]), .blocked(.unverifiedHost))
+    }
+
+    func testNoRegisteredHostMeansNotRegistered() {
+        XCTAssertEqual(resolve(origin(), [host("ssh:mac-sub2", key: otherKey)]), .blocked(.noMatchingHost))
+        XCTAssertEqual(resolve(origin(), []), .blocked(.noMatchingHost))
+    }
+
+    func testStoredKeysSurviveARoundTripAndDropGarbage() {
+        var keys = PeerHostMachineKeys(stored: ["ssh:bad": "zz", "ssh:short": "abcd"])
+        XCTAssertTrue(keys.byHost.isEmpty)
+        XCTAssertTrue(keys.record(subKey, forHost: "ssh:mac-sub"))
+        XCTAssertFalse(keys.record(subKey, forHost: "ssh:mac-sub"))
+        XCTAssertFalse(keys.record(Data([1, 2]), forHost: "ssh:mac-sub2"))
+        XCTAssertEqual(PeerHostMachineKeys(stored: keys.stored).byHost, ["ssh:mac-sub": subKey])
+    }
+}
