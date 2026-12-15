@@ -4260,6 +4260,30 @@ final class PeerRelaySession {
         }
     }
 
+    /// The size adoption and heartbeat of a session an owned reconnect has
+    /// already installed. Both suspend, and `stillEligible()` tests
+    /// `session === failedSession`, which the install itself made false, so
+    /// it cannot guard them. A teardown or Disconnect Host landing in these
+    /// awaits must not leave a heartbeat running on a session no one owns.
+    /// False when one did.
+    private func adoptCommittedSession(_ connection: PeerRelayConnection) async -> Bool {
+        func stillOwned() -> Bool {
+            !isTorndown && session === connection.session
+                && (ownedTransportMayReconnect?() ?? true)
+        }
+        await resizeCoalescer?.adopt(
+            session: connection.session,
+            hostKeepsSizeRecord: connection.hostCapabilities.has(PeerCapability.ptySizeRecordV1)
+        )
+        guard stillOwned() else { return false }
+        await startHeartbeatMonitoring(session: connection.session, transport: connection.transport)
+        guard stillOwned() else {
+            await connection.session.stopHeartbeat()
+            return false
+        }
+        return true
+    }
+
     /// App-level heartbeat: detect a remote daemon that has stopped
     /// responding while its TCP socket is still considered alive (laptop
     /// sleep on the remote, deadlocked daemon, etc.). When the heartbeat
@@ -4271,6 +4295,9 @@ final class PeerRelaySession {
     /// `performResumeHeal`'s resumed re-attach, both of which need the
     /// exact same monitoring wired onto whichever session is current.
     private func startHeartbeatMonitoring(session: PeerSession, transport: UnixSocketTransport) async {
+        #if DEBUG
+        heartbeatMonitoringStartsForTesting += 1
+        #endif
         let weakTransport = transport
         await session.startHeartbeat(
             intervalSeconds: 10,
@@ -5843,7 +5870,9 @@ final class PeerRelaySession {
         transportRevision: UInt64
     ) async -> OwnedReconnectAttemptResult {
         // The outer loop's predicate, re-checked at every await boundary
-        // INSIDE the attempt. `connect` and `attachSurface` are exactly
+        // INSIDE the attempt up to the commit; `adoptCommittedSession` takes
+        // over after it, since the commit makes `isCurrentSession` false.
+        // `connect` and `attachSurface` are exactly
         // where a Disconnect Host lands mid-flight; the original guards
         // rechecked only teardown and session identity, so an attempt that
         // straddled the disconnect could still commit a session against a
@@ -5961,18 +5990,22 @@ final class PeerRelaySession {
         hostSupportsReplayRing = connection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = connection.hostInstanceID
         onPortsControlNonceChanged?(portsControlNonce)
-        await resizeCoalescer?.adopt(
-            session: connection.session,
-            hostKeepsSizeRecord: connection.hostCapabilities.has(PeerCapability.ptySizeRecordV1)
-        )
-        await startHeartbeatMonitoring(session: connection.session, transport: connection.transport)
         // Same restart contract as `performResumeHeal`: the pump adopts the
         // replacement session only after `reconnectOwnedSession` returns,
         // so this hook always fires before the first restarted byte. A new
         // host process can start its seqs where the request did (both 0), so
         // the position match alone does not prove the stream continued.
+        // It fires before the check below: the anchor and host instance were
+        // already replaced above, so a later attempt could not see the restart.
         if hostRestarted || outcome.initialByteSeq != resumeFromSeq {
             onPtyDeliveryRestart?()
+        }
+        guard await adoptCommittedSession(connection) else {
+            // Teardown already closed this session. A retired lease did not,
+            // so close it here: the pump's receive then fails and its next
+            // reconnect parks or stops on the lease like any other.
+            if !isTorndown { await connection.cancel() }
+            return .failed
         }
         #if DEBUG
         dlog("peer.relay.reconnect.committed generation=\(newGeneration) session=\(Self.sessionTag(connection.session))")
@@ -6042,6 +6075,9 @@ final class PeerRelaySession {
     /// both guards end in "cancel, install nothing", so the outcome alone
     /// cannot say which one ran — this can.
     var resumeGenerationForTesting: UInt64 { resumeTransitionGate.currentGeneration() }
+
+    /// How many times this pane started heartbeat monitoring on a session.
+    private(set) var heartbeatMonitoringStartsForTesting = 0
 
     /// Reproduce an unexpected owned transport EOF without tearing down the
     /// pane, relay helper, or host surface. The ordinary pump must reconnect

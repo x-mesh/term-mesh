@@ -11528,6 +11528,68 @@ final class PeerOwnedAgentSurfaceTests: XCTestCase {
         _ = hostTask
     }
 
+    /// A lease retired after the reconnect has already committed.
+    ///
+    /// `stillEligible()` guards the attempt up to `replaceSession`, but
+    /// `adopt` and the heartbeat start both suspend after it. A Disconnect
+    /// Host landing there used to start a heartbeat on the new session and
+    /// report the pane reconnected. The lease here reads as retired from the
+    /// moment the generation advances, which is exactly the commit.
+    @MainActor
+    func test_ownedReconnectLeaseRetiredAfterCommitStartsNoHeartbeat() async throws {
+        let socketPath = "/tmp/peer-reconnect-retired-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
+        let host = AgentSurfaceMockHost(socketPath: socketPath, capabilities: [])
+        let hostTask = try host.start()
+        defer { host.stop() }
+
+        let connection = try await PeerRelaySession.connect(hostSockPath: socketPath)
+        var surface = Termmesh_Peer_V1_SurfaceInfo()
+        surface.surfaceID = host.surfaceID
+        surface.cols = 80
+        surface.rows = 24
+        let relay = try await PeerRelaySession.attach(
+            connection, surface: surface, ptyDelivery: .callback
+        )
+        var generationBeforeDrop: UInt64 = 0
+        relay.configureOwnedTransportRecovery(
+            generation: 0,
+            mayReconnect: { [unowned relay] in
+                relay.resumeGenerationForTesting == generationBeforeDrop
+            },
+            handler: { $0 }
+        )
+
+        let settled = expectation(description: "the reconnect either reported success or ended the pane")
+        settled.assertForOverFulfill = false
+        var reconnectedCount = 0
+        relay.onReconnected = {
+            reconnectedCount += 1
+            settled.fulfill()
+        }
+        relay.onDisconnect = { settled.fulfill() }
+        try await relay.start()
+        generationBeforeDrop = relay.resumeGenerationForTesting
+        let heartbeatsBeforeDrop = relay.heartbeatMonitoringStartsForTesting
+
+        XCTAssertTrue(relay.debugDropOwnedTransport())
+        await fulfillment(of: [settled], timeout: 15)
+
+        XCTAssertGreaterThan(
+            relay.resumeGenerationForTesting, generationBeforeDrop,
+            "the attempt must reach the commit, or this does not test the post-commit window"
+        )
+        XCTAssertEqual(
+            reconnectedCount, 0,
+            "a reconnect that committed onto a retired lease was reported as a success"
+        )
+        XCTAssertEqual(
+            relay.heartbeatMonitoringStartsForTesting, heartbeatsBeforeDrop,
+            "a heartbeat started on a session whose lease was retired after the commit"
+        )
+        await relay.stop()
+        _ = hostTask
+    }
+
     @MainActor
     func test_ownedReconnectKeepsSharedTransportAfterSingleSessionEOF() async throws {
         let socketPath = "/tmp/peer-reconnect-session-eof-\(getpid())-\(UUID().uuidString.prefix(8)).sock"
