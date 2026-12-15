@@ -179,9 +179,11 @@ message PaneOrigin {
 
 뷰어 미러는 지금 모든 칸이 `PeerPaneSession`을 가진 터미널이라고 가정한다. 막힘 칸은 세션이 없으므로 따로 다뤄야 한다.
 
-- **[미확인]** 막힘 칸을 새 panel 종류로 둘지, 세션 없는 `TerminalPanel` 위의 overlay로 둘지 정해야 한다. 기준은 bonsplit 레이아웃에 자리를 차지하면서 PTY를 만들지 않는 것이다.
+- 막힘 칸은 PTY 없는 수동 IO `TerminalPanel`이다 (`DaemonOwnedPanes`의 기다리는 pane과 같은 형태). 레이아웃 반영과 함께 동기적으로 자리를 잡고, 원래 주인 연결은 칸마다 따로 돈다. 그래서 느리거나 거부하는 원래 주인이 mac-studio 레이아웃 전체를 붙잡지 않는다. 안내 문구는 터미널에 직접 쓰고, Return을 누르면 다시 해석한다. 닫기는 다른 미러 칸과 같이 중간 호스트로 간다 (Return으로 닫지 않는다).
+- 막힘 칸은 `TerminalPanel.isPaneOriginCell`로 원격 칸 표시를 단다. 세션이 없어도 `isRemoteOrigin`이 참이라 뷰어가 자기 로컬 터미널로 다시 내보내지 않는다.
+- 칸 상태(`PaneOriginCell`: 연결 중 / 연결됨 / 이 Mac / 막힘)는 시도 번호를 가진다. 새 꼬리표·재시도·호스트 변화가 이전 시도를 대체하면 그 결과는 버린다. 막힘 칸은 `RemoteHostStore`가 바뀔 때(0.5초 debounce) 다시 해석하되, 답이 달라질 때만 다시 연결한다. 실패한 호스트를 무관한 갱신마다 다시 두드리지 않기 위해서다.
 - `panelBySurfaceID`는 막힘 칸도 레이아웃 surface id로 등록한다. 그래야 다음 push에서 "없는 칸"으로 보고 다시 attach를 시도하지 않는다.
-- `isRelayLive`를 보는 건강 검사(`PeerWorkspaceMirror.swift:839`, `:887`, `:1097`)는 막힘 칸을 건너뛴다. 세션이 없다는 이유로 죽은 칸으로 판정해 닫거나 재연결하면 안 된다.
+- `isRelayLive`를 보는 건강 검사 중 재연결 분류 두 곳(`markPanesStaleKeepingRecovered`, `retargetPanes`)은 꼬리표 칸을 `.keep`으로 둔다. 꼬리표 칸의 터미널은 중간 호스트 연결과 무관하다. 나머지 둘은 세션 없는 칸을 원래 건너뛴다. 세션이 없다는 이유로 죽은 칸으로 판정해 닫거나 재연결하면 안 된다.
 - 막힘 칸이 나중에 해석되면(예: 사용자가 호스트를 추가) 같은 자리에서 터미널 칸으로 교체한다.
 
 ### 7.4 동작별 대상
@@ -243,8 +245,8 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 1. 기계 식별자: `host.machine-key.v1` capability, 호스트의 키 전송 조건 확장(Swift·Rust), 호스트 키 캐시, `PeerSessionInfo.hostMachineKey`. **(완료)**
 2. proto `PaneOrigin` 추가와 코드 생성. **(완료)**
 3. 호스트: `TerminalPanel.paneOriginFacts()`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정. **(완료)** 노출 설정은 defaults 키(`peerFederationExportPaneOrigins`)만 있고 Settings UI는 5단계에서 붙인다. `pane.origin.v1`은 아직 `PeerCapability.supported`에 없으므로, 4단계 전까지 출처 칸은 어떤 클라이언트에게도 가지 않는다.
-4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인.
-5. 막힘 칸과 진단 (§7.2, §7.3, §7.5).
+4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(완료)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
+5. 진단 (§7.5): 배너, 진단 센터 항목, `peer.mirror.origins` 소켓 명령, 노출 설정 UI, 막힘 칸의 [호스트 추가]·[진단] 버튼.
 6. 불변식 단위 테스트, E2E.
 7. `docs/peer-federation-protocol.md`: `Hello.peer_id` 설명을 호스트 쪽 실제 동작에 맞게 고치고, `PaneOrigin`과 재노출 규칙을 추가한다.
 
