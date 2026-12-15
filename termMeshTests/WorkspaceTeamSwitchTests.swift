@@ -315,4 +315,205 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         XCTAssertEqual(orchestrator.releaseWorkspaceTeam(workspaceId: workspace.id, store: store), .failure(.noSwitchTeam))
         XCTAssertNotNil(orchestrator.teams[teamName], "the switch must not release a team it did not make")
     }
+
+    // MARK: - Badge from the task alone
+
+    func testABlockedOrFailedTaskShowsBlockedWhateverTheAgentReports() {
+        typealias Badge = WorkspaceTeamPaneBadge
+        XCTAssertEqual(Badge.derive(agentState: "idle", waitingInput: false, latestTaskStatus: "failed"), .blocked)
+        XCTAssertEqual(Badge.derive(agentState: "idle", waitingInput: false, latestTaskStatus: "blocked"), .blocked)
+        XCTAssertEqual(Badge.derive(agentState: "idle", waitingInput: true, latestTaskStatus: "failed"), .blocked)
+        XCTAssertEqual(Badge.derive(agentState: "parked", waitingInput: false, latestTaskStatus: "blocked"), .blocked)
+    }
+
+    // MARK: - Restore and automatic cleanup
+
+    private struct LiveWorkspace {
+        let app: AppDelegate
+        let window: NSWindow
+        let manager: TabManager
+        let workspace: Workspace
+        let leader: UUID
+        let members: [UUID]
+    }
+
+    /// A registered main window whose first workspace has a leader pane and
+    /// `memberCount` more terminal panes. `cleanUp` removes the window, any
+    /// team the test made for `teamWorkspaces`, and the store.
+    private func liveWorkspace(memberCount: Int) throws -> LiveWorkspace {
+        _ = NSApplication.shared
+        let app = try XCTUnwrap(AppDelegate.shared)
+        let windowId = UUID()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 320),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier("term-mesh.main.\(windowId.uuidString)")
+        let manager = TabManager()
+        app.registerMainWindow(
+            window, windowId: windowId, tabManager: manager,
+            sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState()
+        )
+        let workspace = try XCTUnwrap(manager.tabs.first)
+        let leader = try XCTUnwrap(workspace.focusedPanelId)
+        var members: [UUID] = []
+        for _ in 0..<memberCount {
+            let pane = try XCTUnwrap(workspace.newTerminalSplit(from: leader, orientation: .horizontal, focus: false))
+            members.append(pane.id)
+        }
+        return LiveWorkspace(app: app, window: window, manager: manager, workspace: workspace, leader: leader, members: members)
+    }
+
+    private func cleanUp(_ live: LiveWorkspace, teamWorkspaces: [UUID], store: WorkspaceTeamSwitchStore, cleanStore: () -> Void) {
+        let orchestrator = TeamOrchestrator.shared
+        for workspaceId in teamWorkspaces {
+            let teamName = Orchestrator.workspaceTeamName(for: workspaceId)
+            let teamUuid = orchestrator.teams[teamName]?.teamUuid
+            orchestrator.teams.removeValue(forKey: teamName)
+            TeamDataStore.shared.unregisterTeam(teamName)
+            TeamDataStore.shared.drainBoardIOForTests()
+            if let teamUuid {
+                try? FileManager.default.removeItem(
+                    at: TeamDataStore.boardFileURL(teamUuid: teamUuid).deletingLastPathComponent()
+                )
+            }
+            store.remove(for: workspaceId)
+        }
+        orchestrator.refreshWorkspaceTeamSwitches(store: store)
+        cleanStore()
+        live.app.unregisterMainWindow(live.window)
+        live.window.orderOut(nil)
+    }
+
+    private func withScriptedDaemon(_ body: () throws -> Void) rethrows {
+        let orchestrator = TeamOrchestrator.shared
+        let previous = orchestrator.daemon
+        orchestrator.daemon = ScriptedDaemon()
+        defer { orchestrator.daemon = previous }
+        try body()
+    }
+
+    private func record(leader: UUID, members: [UUID]) -> WorkspaceTeamSwitchRecord {
+        WorkspaceTeamSwitchRecord(
+            leaderPanelId: leader, leaderRunnerKey: nil,
+            members: members.enumerated().map { .init(name: "local-\($0.offset + 1)", panelId: $0.element, runnerKey: nil) }
+        )
+    }
+
+    /// Each window wires its board once its workspaces are restored, and each
+    /// time is a new chance for a saved switch to find its workspace.
+    func testRestoreSchedulesItsRetriesEachTimeAWindowIsWired() {
+        let (store, cleanStore) = isolatedStore()
+        defer { cleanStore() }
+        var delays: [TimeInterval] = []
+        let schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, _ in delays.append(delay) }
+
+        TeamOrchestrator.shared.restoreWorkspaceTeamSwitches(store: store, schedule: schedule)
+        TeamOrchestrator.shared.restoreWorkspaceTeamSwitches(store: store, schedule: schedule)
+
+        XCTAssertEqual(delays, [1, 3, 8, 1, 3, 8])
+    }
+
+    /// A saved switch comes back with its panes. The last retry drops a
+    /// workspace that came back without them, and keeps one whose window is
+    /// not there yet: a later window can still restore it.
+    func testRestoreBringsASwitchBackAndTheLastRetryDropsOnlyWorkspacesThatCameBack() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 1)
+        let empty = live.manager.addWorkspace(select: false)
+        let notYetOpen = UUID()
+        defer { cleanUp(live, teamWorkspaces: [live.workspace.id, empty.id], store: store, cleanStore: cleanStore) }
+        try withScriptedDaemon {
+            store.save(record(leader: live.leader, members: live.members), for: live.workspace.id)
+            store.save(record(leader: UUID(), members: [UUID()]), for: empty.id)
+            store.save(record(leader: UUID(), members: [UUID()]), for: notYetOpen)
+            let orchestrator = TeamOrchestrator.shared
+
+            orchestrator.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: false)
+            let teamName = Orchestrator.workspaceTeamName(for: live.workspace.id)
+            XCTAssertEqual(orchestrator.teams[teamName]?.leaderPanelId, live.leader)
+            XCTAssertEqual(orchestrator.teams[teamName]?.agents.compactMap(\.panelId), live.members)
+            XCTAssertNotNil(store.record(for: empty.id), "an early retry keeps everything")
+            XCTAssertNotNil(store.record(for: notYetOpen))
+
+            orchestrator.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: true)
+            XCTAssertNil(store.record(for: empty.id), "its workspace came back without its panes")
+            XCTAssertNotNil(store.record(for: notYetOpen), "its window is not there yet")
+            XCTAssertNotNil(store.record(for: live.workspace.id))
+            store.remove(for: notYetOpen)
+        }
+    }
+
+    private func assertReleasedAfterRefresh(
+        _ live: LiveWorkspace, store: WorkspaceTeamSwitchStore,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = Orchestrator.workspaceTeamName(for: live.workspace.id)
+        orchestrator.refreshWorkspaceTeamSwitches(store: store)
+        XCTAssertNil(orchestrator.teams[teamName], file: file, line: line)
+        XCTAssertNil(store.record(for: live.workspace.id), file: file, line: line)
+        XCTAssertFalse(orchestrator.isWorkspaceTeamRefreshTimerRunning, "no switch team is left to watch", file: file, line: line)
+    }
+
+    private func enableSwitch(_ live: LiveWorkspace, store: WorkspaceTeamSwitchStore) throws {
+        let request = Orchestrator.AdoptPanelsRequest(
+            workspaceId: live.workspace.id, leaderPanelId: live.leader,
+            members: live.members.enumerated().map { .init(panelId: $0.element, name: "local-\($0.offset + 1)") }
+        )
+        guard case .success = TeamOrchestrator.shared.enableWorkspaceTeam(request, tabManager: live.manager, store: store) else {
+            XCTFail("enable failed")
+            throw CancellationError()
+        }
+        XCTAssertTrue(TeamOrchestrator.shared.isWorkspaceTeamRefreshTimerRunning)
+    }
+
+    func testClosingTheLastMemberReleasesTheTeam() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 1)
+        defer { cleanUp(live, teamWorkspaces: [live.workspace.id], store: store, cleanStore: cleanStore) }
+        try withScriptedDaemon {
+            try enableSwitch(live, store: store)
+            XCTAssertTrue(live.workspace.closePanel(live.members[0], force: true))
+            assertReleasedAfterRefresh(live, store: store)
+        }
+    }
+
+    func testClosingTheLeaderReleasesTheTeam() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 2)
+        defer { cleanUp(live, teamWorkspaces: [live.workspace.id], store: store, cleanStore: cleanStore) }
+        try withScriptedDaemon {
+            try enableSwitch(live, store: store)
+            XCTAssertTrue(live.workspace.closePanel(live.leader, force: true))
+            assertReleasedAfterRefresh(live, store: store)
+        }
+    }
+
+    /// The window closed: no tracked pane can be found anywhere, so nothing
+    /// is left for the team to stand for.
+    func testLosingEveryTrackedPaneReleasesTheTeam() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 1)
+        defer { cleanUp(live, teamWorkspaces: [live.workspace.id], store: store, cleanStore: cleanStore) }
+        try withScriptedDaemon {
+            try enableSwitch(live, store: store)
+            live.app.unregisterMainWindow(live.window)
+            assertReleasedAfterRefresh(live, store: store)
+        }
+    }
+
+    /// A saved switch that is not restored yet has no team, so it neither
+    /// keeps the timer running nor gets released by it.
+    func testTheTimerRunsOnlyWhileASwitchTeamExists() {
+        let (store, cleanStore) = isolatedStore()
+        defer { cleanStore() }
+        let workspaceId = UUID()
+        store.save(record(leader: UUID(), members: [UUID()]), for: workspaceId)
+
+        TeamOrchestrator.shared.refreshWorkspaceTeamSwitches(store: store)
+
+        XCTAssertFalse(TeamOrchestrator.shared.isWorkspaceTeamRefreshTimerRunning)
+        XCTAssertNotNil(store.record(for: workspaceId), "a switch waiting for restore is not released")
+    }
 }

@@ -1678,7 +1678,6 @@ final class TeamOrchestrator: ObservableObject {
 
     private var periodicRenderTimer: DispatchSourceTimer?
     private var workspaceTeamRefreshTimer: DispatchSourceTimer?
-    private var workspaceTeamRestoreScheduled = false
     private var workspaceTeamBadges: [UUID: WorkspaceTeamPaneBadge] = [:]
 
 #if DEBUG
@@ -4542,18 +4541,28 @@ final class TeamOrchestrator: ObservableObject {
     /// before their panes exist.
     private static let workspaceTeamRestoreDelays: [TimeInterval] = [1, 3, 8]
 
-    /// Brings saved switches back after launch.
-    func restoreWorkspaceTeamSwitches(store: WorkspaceTeamSwitchStore = .shared) {
-        guard !workspaceTeamRestoreScheduled else { return }
-        workspaceTeamRestoreScheduled = true
+    /// Brings saved switches back after launch. Each window calls this once
+    /// its workspaces are restored, and each call schedules its own retries:
+    /// a window that is ready late gets the same chances as the first one.
+    /// `schedule` runs a retry after a delay; tests replace it.
+    func restoreWorkspaceTeamSwitches(
+        store: WorkspaceTeamSwitchStore = .shared,
+        schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
+        }
+    ) {
         for (index, delay) in Self.workspaceTeamRestoreDelays.enumerated() {
             let isLast = index == Self.workspaceTeamRestoreDelays.count - 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            schedule(delay) { [weak self] in
                 self?.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: isLast)
             }
         }
     }
 
+    /// One restore pass. With `dropUnresolved`, a record whose workspace is
+    /// open but whose panes did not come back is dropped. A record whose
+    /// workspace is in no window is kept: its window may not be restored yet,
+    /// and that window's own retries will find it.
     func restoreWorkspaceTeamSwitchesNow(store: WorkspaceTeamSwitchStore, dropUnresolved: Bool) {
         let managers = AppDelegate.shared.map {
             $0.mainWindowContexts.values.map(\.tabManager)
@@ -4562,7 +4571,6 @@ final class TeamOrchestrator: ObservableObject {
             guard teams[Self.workspaceTeamName(for: workspaceId)] == nil else { continue }
             guard let manager = managers.first(where: { $0.tabs.contains { $0.id == workspaceId } }),
                   let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
-                if dropUnresolved { store.remove(for: workspaceId) }
                 continue
             }
             let livePanels = workspace.panels.reduce(into: [UUID: String?]()) { result, entry in
@@ -4590,7 +4598,8 @@ final class TeamOrchestrator: ObservableObject {
     /// Seconds between checks of switch teams. Pane close has no callback this
     /// type receives, and the badge inputs (task board, unread notifications,
     /// pane activity) change in several places, so both are read on one
-    /// timer that runs only while a switch team exists.
+    /// timer that runs only while a switch team exists. A saved switch that
+    /// is not restored yet has no team and does not keep it running.
     private static let workspaceTeamRefreshInterval: TimeInterval = 2
 
     /// Drops members whose pane closed and recomputes the pane badges.
@@ -4599,12 +4608,18 @@ final class TeamOrchestrator: ObservableObject {
         var touchedWorkspaces: [UUID: Workspace] = [:]
         for (workspaceId, _) in store.records {
             let teamName = Self.workspaceTeamName(for: workspaceId)
-            guard var team = teams[teamName],
-                  let located = AppDelegate.shared?.locateSurface(surfaceId: team.leaderPanelId)
+            // No team yet means the switch is still waiting for its restore.
+            guard var team = teams[teamName] else { continue }
+            guard let located = AppDelegate.shared?.locateSurface(surfaceId: team.leaderPanelId)
                     ?? team.agents.lazy.compactMap({ $0.panelId }).compactMap({
                         AppDelegate.shared?.locateSurface(surfaceId: $0)
-                    }).first,
-                  let workspace = located.tabManager.tabs.first(where: { $0.id == workspaceId }) else {
+                    }).first else {
+                // The team was made from these panes, and none of them is
+                // open anywhere now (its window closed).
+                releaseWorkspaceTeam(workspaceId: workspaceId, store: store)
+                continue
+            }
+            guard let workspace = located.tabManager.tabs.first(where: { $0.id == workspaceId }) else {
                 continue
             }
             touchedWorkspaces[workspaceId] = workspace
@@ -4651,7 +4666,10 @@ final class TeamOrchestrator: ObservableObject {
             guard let workspace, let tabId = workspace.surfaceIdFromPanelId(panelId) else { continue }
             workspace.bonsplitController.invalidatePaneHeaderActions(forTab: tabId)
         }
-        updateWorkspaceTeamRefreshTimer(active: !store.records.isEmpty, store: store)
+        updateWorkspaceTeamRefreshTimer(
+            active: store.records.keys.contains { teams[Self.workspaceTeamName(for: $0)] != nil },
+            store: store
+        )
     }
 
     /// The badge a pane header shows, read from the last refresh. Cheap: the
@@ -4659,6 +4677,8 @@ final class TeamOrchestrator: ObservableObject {
     func workspaceTeamBadge(forPanelId panelId: UUID) -> WorkspaceTeamPaneBadge? {
         workspaceTeamBadges[panelId]
     }
+
+    var isWorkspaceTeamRefreshTimerRunning: Bool { workspaceTeamRefreshTimer != nil }
 
     private func updateWorkspaceTeamRefreshTimer(active: Bool, store: WorkspaceTeamSwitchStore) {
         if !active {
@@ -13231,6 +13251,7 @@ enum WorkspaceTeamPaneBadge: String, Equatable {
     /// Control reads (`docs/design/mission-control-approval-queue.md` §3).
     static func derive(agentState: String, waitingInput: Bool, latestTaskStatus: String?) -> Self {
         if agentState == "blocked" || agentState == "error" { return .blocked }
+        if latestTaskStatus == "blocked" || latestTaskStatus == "failed" { return .blocked }
         if waitingInput { return .waiting }
         if agentState == "running" { return .working }
         if agentState == "review_ready" || latestTaskStatus == "completed" { return .done }
