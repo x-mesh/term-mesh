@@ -136,3 +136,140 @@ extension Data {
 
     fileprivate var hexEncoded: String { map { String(format: "%02x", $0) }.joined() }
 }
+
+/// One relay leaf that points at another machine, as a mirror tracks it
+/// between layout pushes. Every attempt carries a number, so the result of
+/// an attempt that a newer origin, retry or host change replaced is dropped.
+struct PaneOriginCell: Equatable {
+    enum State: Equatable {
+        case connecting
+        case attached
+        case thisMac
+        case blocked(PaneOriginBlockReason)
+    }
+
+    enum Effect: Equatable {
+        case attach(spec: PeerPaneHostSpec, surfaceID: Data, attempt: UInt64)
+        case show(State)
+    }
+
+    private(set) var origin: Termmesh_Peer_V1_PaneOrigin
+    private(set) var resolution: PaneOriginResolution
+    private(set) var state: State
+    private(set) var attempt: UInt64
+
+    init(origin: Termmesh_Peer_V1_PaneOrigin, resolution: PaneOriginResolution) {
+        self.origin = origin
+        self.resolution = resolution
+        state = .connecting
+        attempt = 0
+        _ = apply(resolution)
+    }
+
+    var initialEffect: Effect { effect(for: resolution) }
+
+    /// A layout push. Only a different origin starts over; the caller ends
+    /// any session the cell had before acting on the effect.
+    mutating func layoutChanged(
+        _ origin: Termmesh_Peer_V1_PaneOrigin, resolution: PaneOriginResolution
+    ) -> Effect? {
+        guard origin != self.origin else { return nil }
+        self.origin = origin
+        return apply(resolution)
+    }
+
+    /// This Mac learned a host key or socket. A blocked cell tries again only
+    /// when that changes the answer, so a host that keeps failing is not
+    /// redialed on every unrelated host update.
+    mutating func hostsChanged(resolution: PaneOriginResolution) -> Effect? {
+        guard case .blocked = state, resolution != self.resolution else { return nil }
+        return apply(resolution)
+    }
+
+    mutating func retry(resolution: PaneOriginResolution) -> Effect? {
+        guard case .blocked = state else { return nil }
+        return apply(resolution)
+    }
+
+    /// True when `attempt` is still the one the cell waits on; a caller that
+    /// gets false ends the session it opened.
+    mutating func attachFinished(attempt: UInt64, failure: PaneOriginBlockReason?) -> Bool {
+        guard attempt == self.attempt, state == .connecting else { return false }
+        state = failure.map(State.blocked) ?? .attached
+        return true
+    }
+
+    private mutating func apply(_ resolution: PaneOriginResolution) -> Effect {
+        self.resolution = resolution
+        attempt &+= 1
+        switch resolution {
+        case .attach: state = .connecting
+        case .thisMac: state = .thisMac
+        case .blocked(let reason): state = .blocked(reason)
+        }
+        return effect(for: resolution)
+    }
+
+    private func effect(for resolution: PaneOriginResolution) -> Effect {
+        if case .attach(_, let spec, let surfaceID) = resolution {
+            return .attach(spec: spec, surfaceID: surfaceID, attempt: attempt)
+        }
+        return .show(state)
+    }
+}
+
+extension PaneOriginBlockReason {
+    /// The reason an attach to the owner failed with `error`.
+    static func attachFailure(_ error: Error) -> PaneOriginBlockReason {
+        switch error {
+        case PeerSessionError.authRejected:
+            return .authRejected
+        case PeerSessionError.attachRejected(let reason) where reason.contains("surface not found"):
+            return .surfaceGone
+        case PeerSSHTunnelError.socketNeverAppeared(let detail) where detail.contains("Permission denied"):
+            return .authRejected
+        default:
+            return .unreachable
+        }
+    }
+}
+
+enum PaneOriginNotice {
+    static func text(for state: PaneOriginCell.State, owner hint: String) -> String {
+        let owner = hint.isEmpty ? LanguageSettings.localized("another machine") : hint
+        func format(_ key: String) -> String { String(format: LanguageSettings.localized(key), owner) }
+        let body: String
+        switch state {
+        case .connecting: body = format("Connecting to %@ for this pane…")
+        case .attached: return ""
+        case .thisMac: body = LanguageSettings.localized("This pane runs on this Mac. Find it in this Mac's own workspaces.")
+        case .blocked(let reason):
+            body = Self.body(for: reason, format: format)
+                + "\r\n\r\n" + LanguageSettings.localized("Press Return to try again.")
+        }
+        return "\u{1B}[2J\u{1B}[H\r\n  " + body.replacingOccurrences(of: "\n", with: "\n  ") + "\r\n"
+    }
+
+    private static func body(for reason: PaneOriginBlockReason, format: (String) -> String) -> String {
+        switch reason {
+        case .noMatchingHost:
+            return format("This pane runs on %@, which is not a host on this Mac. Add it as a host to see this pane.")
+        case .unverifiedHost:
+            return format("This pane runs on %@. A host on this Mac may be that machine, but it has not been checked yet. Connect to it from this Mac.")
+        case .ownerSocketUnknown:
+            return format("This pane runs on %@, at a socket that machine has not told this Mac about. Connect to that host from this Mac.")
+        case .unreachable:
+            return format("Cannot reach %@.")
+        case .authRejected:
+            return format("%@ refused this Mac's connection. Check this Mac's SSH access to it.")
+        case .machineMismatch:
+            return format("The host named %@ on this Mac is a different machine from the one running this pane.")
+        case .surfaceGone:
+            return format("This pane was closed on %@.")
+        case .ownerIdentityUnknown:
+            return LanguageSettings.localized("Cannot tell which machine runs this pane. Update term-mesh on that machine.")
+        case .exportDisabled:
+            return LanguageSettings.localized("The host does not share where this pane runs.")
+        }
+    }
+}

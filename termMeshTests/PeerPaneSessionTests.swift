@@ -16268,3 +16268,97 @@ final class PaneOriginResolverTests: XCTestCase {
         XCTAssertEqual(PeerHostMachineKeys(stored: keys.stored).byHost, ["ssh:mac-sub": subKey])
     }
 }
+
+final class PaneOriginCellTests: XCTestCase {
+    private let spec = PeerPaneHostSpec.ssh(target: "mac-sub", remoteSockPath: "/tmp/p.sock", port: nil, identityFile: nil)
+    private let surface = Data(repeating: 0x17, count: 16)
+    private var attach: PaneOriginResolution { .attach(hostID: "ssh:mac-sub", spec: spec, surfaceID: surface) }
+
+    private func origin(_ hint: String = "mac-sub", unavailable: Termmesh_Peer_V1_PaneOrigin.Unavailable = .none) -> Termmesh_Peer_V1_PaneOrigin {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        origin.machineKey = Data(repeating: 0x5B, count: 32)
+        origin.surfaceID = surface
+        origin.ownerSocket = "/tmp/p.sock"
+        origin.displayNameHint = hint
+        origin.unavailable = unavailable
+        return origin
+    }
+
+    func testAResolvedOriginStartsAnAttachAndWaitsForIt() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertEqual(cell.state, .connecting)
+        XCTAssertEqual(cell.initialEffect, .attach(spec: spec, surfaceID: surface, attempt: 1))
+        XCTAssertTrue(cell.attachFinished(attempt: 1, failure: nil))
+        XCTAssertEqual(cell.state, .attached)
+    }
+
+    func testAFailedAttachBlocksWithItsReason() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertTrue(cell.attachFinished(attempt: 1, failure: .unreachable))
+        XCTAssertEqual(cell.state, .blocked(.unreachable))
+    }
+
+    func testAReplacedAttemptsResultIsDropped() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertEqual(cell.layoutChanged(origin("renamed"), resolution: attach), .attach(spec: spec, surfaceID: surface, attempt: 2))
+        XCTAssertFalse(cell.attachFinished(attempt: 1, failure: nil))
+        XCTAssertEqual(cell.state, .connecting)
+        XCTAssertTrue(cell.attachFinished(attempt: 2, failure: nil))
+    }
+
+    func testTheSameOriginOnTheNextPushChangesNothing() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        _ = cell.attachFinished(attempt: 1, failure: nil)
+        XCTAssertNil(cell.layoutChanged(origin(), resolution: attach))
+        XCTAssertEqual(cell.state, .attached)
+    }
+
+    func testAnOriginThatBecomesAvailableIsResolvedAgain() {
+        var cell = PaneOriginCell(origin: origin(unavailable: .ownerIdentityUnknown), resolution: .blocked(.ownerIdentityUnknown))
+        XCTAssertEqual(cell.initialEffect, .show(.blocked(.ownerIdentityUnknown)))
+        XCTAssertEqual(cell.layoutChanged(origin(), resolution: attach), .attach(spec: spec, surfaceID: surface, attempt: 2))
+    }
+
+    func testHostChangesOnlyRetryWhenTheAnswerChanges() {
+        var cell = PaneOriginCell(origin: origin(), resolution: .blocked(.unverifiedHost))
+        XCTAssertNil(cell.hostsChanged(resolution: .blocked(.unverifiedHost)))
+        XCTAssertEqual(cell.hostsChanged(resolution: attach), .attach(spec: spec, surfaceID: surface, attempt: 2))
+    }
+
+    func testAFailingHostIsNotRedialedOnUnrelatedHostUpdates() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        _ = cell.attachFinished(attempt: 1, failure: .unreachable)
+        XCTAssertNil(cell.hostsChanged(resolution: attach))
+        XCTAssertEqual(cell.retry(resolution: attach), .attach(spec: spec, surfaceID: surface, attempt: 2))
+    }
+
+    func testRetryAndHostChangesLeaveAWorkingCellAlone() {
+        var cell = PaneOriginCell(origin: origin(), resolution: attach)
+        XCTAssertNil(cell.retry(resolution: attach))
+        _ = cell.attachFinished(attempt: 1, failure: nil)
+        XCTAssertNil(cell.retry(resolution: .blocked(.noMatchingHost)))
+        XCTAssertNil(cell.hostsChanged(resolution: .blocked(.noMatchingHost)))
+        XCTAssertEqual(cell.state, .attached)
+    }
+
+    func testAttachFailuresAreClassified() {
+        XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSessionError.authRejected(reason: "x")), .authRejected)
+        XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSessionError.attachRejected(reason: "surface not found")), .surfaceGone)
+        XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSessionError.attachRejected(reason: "already attached")), .unreachable)
+        XCTAssertEqual(
+            PaneOriginBlockReason.attachFailure(PeerSSHTunnelError.socketNeverAppeared("ssh stderr: jw@mac-sub: Permission denied (publickey).")),
+            .authRejected
+        )
+        XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSSHTunnelError.socketNeverAppeared("Timeout")), .unreachable)
+    }
+
+    func testEveryBlockedNoticeNamesTheOwnerAndOffersARetry() {
+        for reason in PaneOriginBlockReason.allCases {
+            let text = PaneOriginNotice.text(for: .blocked(reason), owner: "mac-sub")
+            XCTAssertTrue(text.hasPrefix("\u{1B}[2J"), "\(reason)")
+            XCTAssertFalse(text.contains("%@"), "\(reason)")
+        }
+        XCTAssertTrue(PaneOriginNotice.text(for: .blocked(.unreachable), owner: "mac-sub").contains("mac-sub"))
+        XCTAssertEqual(PaneOriginNotice.text(for: .attached, owner: "mac-sub"), "")
+    }
+}
