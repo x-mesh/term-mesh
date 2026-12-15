@@ -149,7 +149,7 @@ message PaneOrigin {
 `PeerWorkspaceMirror` 재조정(reconcile)에서 출처가 있는 칸을 만나면:
 
 0. `unavailable`이 `UNAVAILABLE_NONE`이 아니면 그 이유로 바로 막힘 칸을 그린다.
-1. 지문이 **자기 자신**과 같으면(A → B → A) 원격으로 붙지 않는다. 자기 로컬 pane 중 surface id가 같은 것을 찾아 "이 Mac의 pane" 안내 칸으로 표시하고, 클릭하면 로컬 pane으로 이동한다. 같은 터미널을 두 번 렌더링하지 않는다.
+1. 지문이 **자기 자신**과 같으면(A → B → A) 원격으로 붙지 않는다. "이 Mac의 pane" 안내 칸("This pane runs on this Mac. Find it in this Mac's own workspaces.")으로 표시한다. 같은 터미널을 두 번 렌더링하지 않는다. 그 칸을 눌러 로컬 pane으로 이동하는 기능은 넣지 않았다. surface가 이 앱 workspace에 없고 daemon에만 있을 수도 있어서, 이동할 대상을 늘 찾을 수 있는 것이 아니기 때문이다.
 2. 기계 키가 같은 등록 호스트를 찾는다. 이름이 아니라 키로만 매칭한다. 키는 `RemoteHostStore`가 호스트에 연결할 때마다 기록하고 defaults `peerHostMachineKeys`에 남긴다 (mesh 라우팅용 `meshHostKeyFingerprints`와는 별도 맵). 연결 수단(SSH 대상·포트·키 파일)은 그 호스트 것을 빌리고, 소켓은 꼬리표의 `owner_socket`을 쓴다. 단 그 소켓은 **원래 주인이 이 Mac에 직접 알려준 소켓**(프로필 소켓 또는 `Hello.session_host_socket`)과 같을 때만 쓴다. 중간 호스트가 적은 글자만으로 이 Mac의 SSH 계정이 어디에 접속할지 정하게 두지 않기 위해서다. 다르면 `ownerSocketUnknown`.
 3. 찾으면 그 프로필의 연결 수단과 `owner_socket`으로 spec을 만들어 `PeerPaneHostRegistry.acquire` → `attach`. 구조는 `attachRosterLeaf`와 같다 (§3). 연결 직후 받은 `hostMachineKey`의 지문이 꼬리표와 다르면 즉시 끊고 `machineMismatch`로 처리한다 (§4.2의 한계 참고).
 4. 실패하면 §7.2의 막힘 칸을 표시한다.
@@ -229,7 +229,11 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 2. 같은 구성에서 뷰어의 원래 주인 프로필을 지우면 `noMatchingHost` 막힘 칸이 보이고 attach 시도는 0회다.
 3. A → B → A: 뷰어 자신의 pane이 중간 호스트에 relay pane으로 있을 때 원격 attach 0회.
 
-**[미확인]** 현재 E2E 러너는 두 대(`mac-sub`, `mac-sub2`) 기준이다. 3대 구성에 어느 기계를 쓸지 정해야 한다.
+결과 (2026-12-15):
+
+- `tests_v2/test_peer_mirror_origin_pane.py`: 한 앱이 중간 호스트와 뷰어를 겸하고 원래 주인은 픽스처다. 원래 주인이 같은 Mac일 때와 다른 Mac(`mac-sub-t`)일 때 모두 첫 시도에 통과했다.
+- 실제 3대 수동 확인: 뷰어 Mac mini, 중간 호스트 `mac-sub2-t`, 원래 주인 `mac-sub-t`의 브랜치 daemon. 1·2·3 모두 확인했다. 2는 원래 주인 프로필을 처음부터 넣지 않는 방식으로 봤다(`noMatchingHost`, 배너 [Retry] [Add Host…]). 3은 원래 주인 daemon을 같이 쓰는 두 번째 뷰어를 원래 주인 기계에 띄워 봤다(`this_mac`, pane 세션 0개). 원래 주인이 바뀌지 않아도 두 뷰어가 본 PTY 크기는 흔들리지 않았다.
+- 확인하지 못한 것: 실제 3대 구성의 접근 거부 경로, mac-studio 자체.
 
 ## 9. 배포 조건
 
@@ -248,9 +252,9 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 1. 기계 식별자: `host.machine-key.v1` capability, 호스트의 키 전송 조건 확장(Swift·Rust), 호스트 키 캐시, `PeerSessionInfo.hostMachineKey`. **(완료)**
 2. proto `PaneOrigin` 추가와 코드 생성. **(완료)**
 3. 호스트: `TerminalPanel.paneOriginFacts()`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정. **(완료)** 노출 설정은 defaults 키(`peerFederationExportPaneOrigins`)만 있고 Settings UI는 5단계에서 붙인다. `pane.origin.v1`은 아직 `PeerCapability.supported`에 없으므로, 4단계 전까지 출처 칸은 어떤 클라이언트에게도 가지 않는다.
-4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(구현·단위 테스트 완료, 실제 3대 실행은 6단계)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
+4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(완료, 실제 3대 확인은 §8)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
 5. 진단 (§7.5). **(구현·단위 테스트 완료)** 진단 센터 항목은 보류.
-6. 불변식 단위 테스트, E2E.
+6. 불변식 단위 테스트, E2E. **(완료, §8 결과)**
 7. `docs/peer-federation-protocol.md`: `Hello.peer_id` 설명을 호스트 쪽 실제 동작에 맞게 고치고, `PaneOrigin`과 재노출 규칙을 추가한다.
 
 ## 11. 열린 질문
