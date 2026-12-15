@@ -204,25 +204,40 @@ def main() -> int:
                      "the daemon pane to answer after the host app exited")
             print("daemon pane answered while the host app was down")
 
-            # An update relaunches the app. The viewer's daemon pane must keep
-            # its panel and shell across that, not be closed and respawned.
+            # An update relaunches the app. The relaunched app gives its panes
+            # new app surface ids, so the daemon pane is found by the daemon's
+            # id, which does not change. Its viewer panel and shell must stay.
+            owner_id = daemon_row["attached_surface_id"]
+            before = c.peer_mirror_status()
+            print(f"before relaunch: workspace={before.get('workspace_id')!r} panel={panel!r} owner_id={owner_id!r}")
             _start_gui_host(ssh_target, root)
-            wait_for(lambda: c.peer_mirror_status().get("subscription_alive"), 90,
-                     "the mirror to resubscribe to the relaunched host app")
-            time.sleep(5.0)
+
+            def owner_row():
+                st = c.peer_mirror_status()
+                if not st.get("subscription_alive"):
+                    return None
+                row = next((r for r in st.get("panes") or []
+                            if r.get("attached_surface_id") == owner_id
+                            and r.get("relay_liveness") == "live"), None)
+                return (st, row) if row else None
+            status, row = wait_for(owner_row, 90, "the relaunched host's roster to list the daemon pane again")
+            time.sleep(3.0)
             status = c.peer_mirror_status()
-            rows = {r["surface_id"]: r for r in status.get("panes") or []}
-            print(f"after relaunch: resync={status.get('resync')!r} "
-                  f"panes={[(r['surface_id'], r['panel_id'], r.get('relay_liveness')) for r in rows.values()]!r}")
+            print(f"after relaunch: workspace={status.get('workspace_id')!r} resync={status.get('resync')!r} panes="
+                  f"{[(r['surface_id'], r['panel_id'], r.get('attached_surface_id'), r.get('relay_liveness')) for r in status.get('panes') or []]!r}")
+            print(f"viewer workspaces: {[(w.get('id'), w.get('title')) for w in c._call('workspace.list').get('workspaces') or []]!r}")
+            row = next((r for r in status.get("panes") or [] if r.get("attached_surface_id") == owner_id), None)
+            if row is None:
+                fail(f"the daemon pane left the mirror after the relaunch settled: {status!r}")
+            if row["panel_id"] != panel:
+                fail(f"the relaunch replaced the daemon pane's viewer panel {panel} with {row['panel_id']}")
+            respawned_after = int((status.get("resync") or {}).get("respawned") or 0)
+            if respawned_after > respawned_before:
+                fail(f"the relaunch respawned {respawned_after - respawned_before} pane(s): {status.get('resync')!r}")
             again = f"AFTERRELAUNCH_{uuid.uuid4().hex[:8]}"
             c.send_surface(panel, f"echo {again}\n")
             wait_for(lambda: viewer_text(c, panel).count(again) >= 2, 30,
                      "the same daemon pane panel to answer after the host app relaunched")
-            if panel not in {r["panel_id"] for r in rows.values()}:
-                fail(f"the relaunched host's roster no longer maps the daemon pane's panel {panel}: {rows!r}")
-            respawned_after = int((status.get("resync") or {}).get("respawned") or 0)
-            if respawned_after > respawned_before:
-                fail(f"the relaunch respawned {respawned_after - respawned_before} pane(s): {status.get('resync')!r}")
             print("PASS: a viewer on another Mac mirrors the host's daemon-owned pane across a host app relaunch")
     finally:
         cleanup = [lambda: remote(ssh_target, "defaults", "delete", domain, ENABLED_KEY)]
