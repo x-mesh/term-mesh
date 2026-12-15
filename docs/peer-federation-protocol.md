@@ -99,6 +99,8 @@ A connection may send one `Ping` every 15 s by default; if no `Pong` arrives wit
 11. `workspace.durable.v1` is bilateral. A daemon applies it only to workspace operations received from a client that advertised it, and a client uses empty-session UX only when the host advertised it. Panes created by negotiated split/new-tab operations survive the last viewer detach while the daemon remains alive, and closing the final pane leaves the workspace present with an empty layout. Without bilateral support, panes keep the legacy abandoned grace period and the final pane close is refused.
 12. `ports.observe.v1`, `ports.forward.v1`, and `ports.serve.v1` gate the port inventory and actions. A GUI host binds each opaque endpoint to an authenticated connection, exact attachment owner, workspace/surface generation, and current inventory revision. Docker endpoints use a separate host scope and are never attributed to a pane. Viewers send endpoint IDs only; destination addresses, ports, shell fragments, and executable names are not accepted as routing inputs. The capabilities remain unadvertised until the receiving host implements the corresponding authorization and cleanup paths.
 13. `workspace.session-owner-panes.v1` is client-opt-in. A GUI host can run a pane's shell in its own term-meshd. The host lists that pane in the workspace roster only to a client that advertised the capability. The host sets `session_owner_surface_id` on the `WorkspacePane` and the `PaneTab` to the daemon's surface ID. The `surface_id` field keeps the host app's ID, so workspace controls address the pane the usual way. The client attaches the pane on the `session_host_socket` from the host's `Hello`, with the daemon's surface ID, and it reaches that socket the same way it reaches the host. For a client without the capability, the host removes these panes from the roster. If all panes of a workspace are removed, the host does not list the workspace. A host sets the field only while its daemon advertises `session_host_socket`. The daemon itself never sets the field, because it owns its panes directly. If the client cannot reach the session owner, the client removes these panes from the roster the same way. A restarted host app lists its panes under new `surface_id` values. The client matches a pane by `session_owner_surface_id` and keeps its panel.
+14. `host.machine-key.v1` is client-opt-in. A host sends its machine key in `AuthChallenge.mesh_host_public_key` to a client that advertised it, even when the client cannot sign a mesh proof (the host then does not offer the mesh auth method). The machine key is the host's mesh host ed25519 public key, 32 bytes, kept in the keychain of the host's Mac, so every daemon and app on one Mac sends the same key. The key is self-asserted: the host does not prove it owns the key here. A client may use it to tell which machine it reached, never as authorization. A value that is not 32 bytes means an unknown machine.
+15. `pane.origin.v1` is client-opt-in, and only a client that mirrors a workspace advertises it. A host can show a relay pane: a terminal that runs on a third machine. To a client that advertised the capability, the host lists that pane with `origin` (a `PaneOrigin`) on the `WorkspacePane` and the `PaneTab`. `origin` names the owner: its machine key, its surface ID, the owner's socket path on the owner's filesystem, and a display name. The layout `surface_id` stays the host's own ID, so workspace controls (close, split, focus, tab changes) address the host as usual. The client attaches the pane on the owner directly, with a route of its own: it matches the machine key to a host it has a saved route to, and uses `owner_socket` only when that owner itself advertised the same socket to the client. The host never relays the pane's bytes, and it refuses an attach to the layout `surface_id` of such a pane. When the host cannot name the owner (the owner sent no machine key, or the host reached it through a socket path of its own), or the host's user turned off sharing, the host still lists the pane with `origin.unavailable` set, so the client shows the pane as blocked instead of losing it. For a client without the capability, the host removes these panes from the roster, the same way as `workspace.session-owner-panes.v1`. A host does not tag a relay pane that is itself a mirrored pane or that ends at its own Mac.
 
 ## Live GUI Project presentation
 
@@ -152,7 +154,9 @@ unattachable and is refused at attach. Read-only attachments cannot send input.
 Co-write input is limited to the existing user-message, interrupt and
 model/effort operations; it is handled by the owner's AgentSession. Detach only
 releases the view, while host process termination is reflected in session state.
-Peer-backed panes are not re-exported. Both apps need live-presentation support;
+Peer-backed panes are not re-exported: a host never serves another machine's
+bytes. A mirroring client can still reach them through `pane.origin.v1`, which
+names the owner so the client attaches there itself. Both apps need live-presentation support;
 these sessions remain dependent on the owning GUI app staying open.
 
 ## Message Reference
@@ -162,7 +166,7 @@ these sessions remain dependent on the owning GUI app staying open.
 ```proto
 message Hello {
   string protocol_version = 1;       // semver
-  bytes  peer_id          = 2;       // stable 128-bit UUID of this install
+  bytes  peer_id          = 2;       // client: stable 128-bit UUID of this install; Swift GUI host: random per connection
   string display_name     = 3;       // "MacBook Pro" or user-set alias
   repeated string capabilities = 4;  // feature flags
   string app_version      = 5;       // term-mesh marketing version, for diagnostics
@@ -172,6 +176,8 @@ message Hello {
   bytes  host_instance_id = 9;       // random, one value per life of the PTY owner
 }
 ```
+
+`peer_id` is a client's install identity: hosts key project ownership and reconnects by it. A Swift GUI host fills its own `Hello.peer_id` with random bytes for each connection, so a client must not use a host's `peer_id` to recognize the host's machine. Use the machine key (`host.machine-key.v1`) for that.
 
 `host_instance_id` identifies one life of the process that owns the host PTYs. The daemon sends 16 random bytes and makes a new value each time it starts. The Swift GUI host sends one value for each app process. The value carries no identity or authority.
 

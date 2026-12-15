@@ -1054,6 +1054,38 @@ final class RemoteHostStore: ObservableObject {
         }
     }
 
+    private(set) var machineKeys = PeerHostMachineKeys(
+        stored: UserDefaults.standard.dictionary(forKey: PeerHostMachineKeys.defaultsKey) as? [String: String] ?? [:]
+    )
+
+    func recordMachineKey(_ key: Data, forHost host: String, defaults: UserDefaults = .standard) {
+        guard machineKeys.record(key, forHost: host) else { return }
+        objectWillChange.send()
+        defaults.set(machineKeys.stored, forKey: PeerHostMachineKeys.defaultsKey)
+    }
+
+    /// The hosts a relay pane's origin may resolve to: only those this Mac
+    /// reaches over SSH with its own route.
+    var paneOriginCandidates: [PaneOriginCandidate] {
+        hosts.compactMap { key, host in
+            guard let target = host.sshTarget, !target.isEmpty else { return nil }
+            var sockets: [String] = []
+            for socket in [host.remoteSockPath, host.sessionHostRemoteSockPath] {
+                guard let socket, socket.hasPrefix("/"), !sockets.contains(socket) else { continue }
+                sockets.append(socket)
+            }
+            return PaneOriginCandidate(
+                hostID: key,
+                label: host.displayName,
+                machineKey: machineKeys.byHost[key],
+                sshTarget: target,
+                sshPort: host.sshPort,
+                identityFile: host.identityFile,
+                ownSockets: sockets
+            )
+        }
+    }
+
     /// The registered host this app can open a team route to whose key has
     /// `fingerprint`, or nil.
     func meshRouteHostKey(forFingerprint fingerprint: String) -> String? {
@@ -2580,6 +2612,7 @@ final class RemoteHostStore: ObservableObject {
                         conn.hostCapabilities.has(PeerCapability.workspaceLifecycleV1)
                     self.hosts[key]?.servingAppVersion = conn.hostAppVersion
                     self.hosts[key]?.servingHostInstanceID = conn.hostInstanceID
+                    self.recordMachineKey(conn.hostMachineKey, forHost: key)
                     if let peerKey = conn.meshHostPeerKey {
                         self.recordMeshHostKey(peerKey, sequence: conn.meshHostKeySequence, forHost: key)
                     }

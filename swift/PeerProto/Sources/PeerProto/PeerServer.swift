@@ -402,6 +402,11 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
     /// Returning nil means the host has no team subsystem at all.
     func callTeamMethod(_ method: String, paramsJSON: String) async -> Result<String, PeerTeamCallFailure>?
     func meshHostPublicKey() async -> Data?
+    /// This machine's key for clients that only want to know which machine
+    /// they reached (`host.machine-key.v1`). It runs on every handshake, so it
+    /// must answer without waiting on slow I/O: return nil rather than block
+    /// while the key is not known yet.
+    func hostMachineKey() async -> Data?
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal?
@@ -577,6 +582,7 @@ public extension PeerSurfaceProvider {
     func handleWorkspaceControl(_ control: Termmesh_Peer_V1_WorkspaceControl) async {}
     func listTeams() async -> [Termmesh_Peer_V1_Team] { [] }
     func meshHostPublicKey() async -> Data? { nil }
+    func hostMachineKey() async -> Data? { nil }
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal? { nil }
@@ -2917,19 +2923,32 @@ actor PeerServerSession {
     }
 
     /// The roster as this client may see it: without daemon-owned leaves
-    /// unless it can attach them (`PeerSessionOwnerPanes`).
+    /// unless it can attach them (`PeerSessionOwnerPanes`), and without relay
+    /// leaves unless it can resolve them on their owner (`PeerPaneOrigins`).
     private func rosterWorkspaces(
         _ workspaces: [Termmesh_Peer_V1_Workspace]
     ) -> [Termmesh_Peer_V1_Workspace] {
-        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
-            ? workspaces : PeerSessionOwnerPanes.stripped(workspaces)
+        var visible = workspaces
+        if !hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1) {
+            visible = PeerSessionOwnerPanes.stripped(visible)
+        }
+        if !hasClientCapability(PeerCapability.paneOriginV1) {
+            visible = PeerPaneOrigins.stripped(visible)
+        }
+        return visible
     }
 
     private func rosterLayout(
         _ layout: Termmesh_Peer_V1_WorkspaceLayout
     ) -> Termmesh_Peer_V1_WorkspaceLayout? {
-        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
-            ? layout : PeerSessionOwnerPanes.stripped(layout)
+        var visible: Termmesh_Peer_V1_WorkspaceLayout? = layout
+        if !hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1) {
+            visible = visible.flatMap(PeerSessionOwnerPanes.stripped)
+        }
+        if !hasClientCapability(PeerCapability.paneOriginV1) {
+            visible = visible.flatMap(PeerPaneOrigins.stripped)
+        }
+        return visible
     }
 
     private func teardownAttachments() async {
@@ -3099,6 +3118,9 @@ actor PeerServerSession {
                 challenge.meshHostPublicKey = recipient
                 challenge.supportedMethods.insert(PeerMeshHostProof.method, at: 0)
                 meshHostChallenge = (recipient, challenge.nonce)
+            } else if hasClientCapability(PeerCapability.hostMachineKeyV1),
+                      let key = await provider.hostMachineKey() {
+                challenge.meshHostPublicKey = PeerMachineKey.validated(key)
             }
             let payload = challenge
             try await sendEnvelope { $0.authChallenge = payload }

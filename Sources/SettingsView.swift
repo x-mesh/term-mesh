@@ -361,6 +361,7 @@ struct SettingsView: View {
     @AppStorage(PeerFederationSettings.socketPathKey) private var peerFederationSocketPath = PeerFederationSettings.defaultSocketPath
     @AppStorage(PeerFederationSettings.displayNameKey) private var peerFederationDisplayName = ""
     @AppStorage(PeerFederationSettings.forceRedrawKey) private var peerFederationForceRedraw = false
+    @AppStorage(PeerFederationSettings.exportPaneOriginsKey) private var peerFederationExportPaneOrigins = true
     @AppStorage(PeerFederationSettings.sharedSizeRuleKey)
     private var peerFederationSharedSizeRule = PeerFederationSettings.defaultSharedSizeRule.rawValue
     @AppStorage(PeerFederationSettings.keepAwakeKey) private var peerFederationKeepAwake = PeerFederationSettings.defaultKeepAwakeMode.rawValue
@@ -3269,6 +3270,19 @@ struct SettingsView: View {
                     : "The attach snapshot keeps text and colors; full-screen TUIs may show a stale cursor until they redraw on their own."
             ) {
                 Toggle("", isOn: $peerFederationForceRedraw)
+                    .labelsHidden()
+                    .controlSize(.small)
+            }
+
+            SettingsCardDivider()
+
+            SettingsCardRow(
+                "Share where relayed panes run",
+                subtitle: peerFederationExportPaneOrigins
+                    ? "Someone viewing this Mac's workspaces also sees the panes this Mac shows from other machines, by connecting to those machines with their own access. This Mac shares only which machine and pane, never the terminal's contents."
+                    : "Someone viewing this Mac's workspaces sees a blocked pane where this Mac shows a pane from another machine."
+            ) {
+                Toggle("", isOn: $peerFederationExportPaneOrigins)
                     .labelsHidden()
                     .controlSize(.small)
             }

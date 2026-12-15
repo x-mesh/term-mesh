@@ -608,6 +608,14 @@ message WorkspacePane {
   // "workspace.session-owner-panes.v1"; to any other client they are left
   // out, as before, because it would attach `surface_id` here and fail.
   bytes session_owner_surface_id = 10;
+  // Set when the active tab is a relay pane: a terminal this host only
+  // renders while another machine owns it. The client attaches it on that
+  // machine, never through this host, which does not re-export relayed
+  // bytes. `surface_id` stays this host's id, which WorkspaceControl and
+  // layout pushes keep naming. A host lists such panes only to a client that
+  // advertised "pane.origin.v1"; to any other client they are left out, as
+  // before. See docs/design/relay-nested-pane-origin.md.
+  PaneOrigin origin = 11;
 }
 
 message PaneTab {
@@ -615,6 +623,33 @@ message PaneTab {
   string title = 2;
   // Same meaning as WorkspacePane.session_owner_surface_id, for this tab.
   bytes session_owner_surface_id = 3;
+  // Same meaning as WorkspacePane.origin, for this tab.
+  PaneOrigin origin = 4;
+}
+
+// Where a relay pane's terminal really lives. Every field describes the
+// owner as this host knows it; none of them is an attach credential.
+message PaneOrigin {
+  // Why a leaf carries no usable origin, when it does not. The leaf is still
+  // listed so the client can show it as blocked instead of losing it.
+  enum Unavailable {
+    UNAVAILABLE_NONE = 0;
+    // The owner sent no machine key (an older build, or no daemon).
+    UNAVAILABLE_OWNER_IDENTITY_UNKNOWN = 1;
+    // This host's user chose not to disclose where its relay panes live.
+    UNAVAILABLE_EXPORT_DISABLED = 2;
+  }
+  // The owner's machine key (AuthChallenge.mesh_host_public_key, 32 bytes),
+  // as the owner claimed it to this host. Empty when unavailable.
+  bytes machine_key = 1;
+  // The surface id on `owner_socket`. Empty when unavailable.
+  bytes surface_id = 2;
+  // Absolute socket path on the owner's filesystem. Portable across clients,
+  // unlike the SSH target and port this host used to reach it.
+  string owner_socket = 3;
+  // The name this host knows the owner by. For display only, never matched.
+  string display_name_hint = 4;
+  Unavailable unavailable = 5;
 }
 
 // ============================================================

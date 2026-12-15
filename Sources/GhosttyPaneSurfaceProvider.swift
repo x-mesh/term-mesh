@@ -2248,6 +2248,10 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         await MeshHostProofDaemon.publicKey()
     }
 
+    func hostMachineKey() async -> Data? {
+        await MeshHostMachineKeyCache.shared.cachedValue()
+    }
+
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data
     ) async -> PeerMeshHostPrincipal? {
@@ -3773,6 +3777,65 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         return surfaceID.isEmpty ? nil : surfaceID
     }
 
+    /// Whether `terminal` is listed as a relay leaf: a pane another machine
+    /// owns, in a workspace the user built here. A mirror of another Mac's
+    /// workspace stays out entirely, as before: listing it would publish that
+    /// Mac's whole workspace as one of this Mac's.
+    static func listsAsRelayLeaf(
+        _ terminal: TerminalPanel,
+        in workspace: Workspace,
+        sessionOwnerSurfaceID: Data?
+    ) -> Bool {
+        guard terminal.isRemoteOrigin else { return false }
+        let facts = terminal.paneOriginFacts()
+        return listsAsRelayLeaf(
+            isRemoteOrigin: true,
+            hasSessionOwnerSurface: sessionOwnerSurfaceID != nil,
+            inPeerMirror: workspace.isPeerMirror,
+            ownerIsThisMac: facts?.ownerIsThisMac ?? false
+                || terminal.daemonOwnedSurfaceSpec != nil,
+            everAttached: facts != nil
+        )
+    }
+
+    /// A pane this Mac owns itself (its daemon, its own peer server) is not
+    /// another machine's and stays out, as it did before relay leaves
+    /// existed. So does a pane that never had a live session: this Mac knows
+    /// nothing about its owner yet.
+    nonisolated static func listsAsRelayLeaf(
+        isRemoteOrigin: Bool,
+        hasSessionOwnerSurface: Bool,
+        inPeerMirror: Bool,
+        ownerIsThisMac: Bool,
+        everAttached: Bool
+    ) -> Bool {
+        isRemoteOrigin && !hasSessionOwnerSurface && !inPeerMirror && !ownerIsThisMac && everAttached
+    }
+
+    /// A relay leaf is listed whether or not its surface is realized here:
+    /// the viewer attaches it on its owner, and a leaf that came and went with
+    /// this Mac's rendering would be closed on the viewer. Every other leaf
+    /// still needs a realized surface, which is what makes it attachable.
+    @MainActor
+    static func layoutGridSize(of terminal: TerminalPanel, isRelayLeaf: Bool) -> (cols: UInt32, rows: UInt32)? {
+        if let pointer = terminal.surface.surface {
+            let size = ghostty_surface_size(pointer)
+            let grid = (cols: UInt32(size.columns), rows: UInt32(size.rows))
+            terminal.lastLayoutGridSize = grid
+            return grid
+        }
+        guard isRelayLeaf else { return nil }
+        return terminal.lastLayoutGridSize ?? (cols: 0, rows: 0)
+    }
+
+    /// Whether a viewer may attach this pane's bytes here. Never for a relay
+    /// pane, even one listed with an origin: re-exporting relayed bytes is
+    /// what would let A attach B's view of A, and the origin exists so a
+    /// viewer goes to the owner instead.
+    nonisolated static func servesBytes(isRemoteOrigin: Bool) -> Bool {
+        !isRemoteOrigin
+    }
+
     /// Walk a bonsplit `ExternalTreeNode` and produce the corresponding
     /// `WorkspaceLayout` proto. Pane leaves are dereferenced via
     /// `workspace.surfaceIdToPanelId` to find the underlying
@@ -3788,14 +3851,27 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         func sessionOwnerSurfaceID(_ terminal: TerminalPanel) -> Data? {
             Self.sessionOwnerSurfaceID(of: terminal, advertised: sessionOwnerAdvertised)
         }
+        func listable(_ terminal: TerminalPanel) -> Bool {
+            !terminal.isRemoteOrigin
+                || sessionOwnerSurfaceID(terminal) != nil
+                || Self.listsAsRelayLeaf(terminal, in: workspace, sessionOwnerSurfaceID: nil)
+        }
+        func origin(_ terminal: TerminalPanel) -> Termmesh_Peer_V1_PaneOrigin? {
+            guard Self.listsAsRelayLeaf(
+                terminal, in: workspace, sessionOwnerSurfaceID: sessionOwnerSurfaceID(terminal)
+            ) else { return nil }
+            return PaneOriginFacts.wire(
+                terminal.paneOriginFacts(), exportEnabled: PeerFederationSettings.exportsPaneOrigins()
+            )
+        }
         switch node {
         case .pane(let pane):
             guard let selectedTabIDStr = pane.selectedTabId ?? pane.tabs.first?.id,
                   let tabUUID = UUID(uuidString: selectedTabIDStr),
                   let panelUUID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
                   let terminal = workspace.panels[panelUUID] as? TerminalPanel,
-                  !terminal.isRemoteOrigin || sessionOwnerSurfaceID(terminal) != nil,
-                  let sfcPtr = terminal.surface.surface
+                  listable(terminal),
+                  let grid = Self.layoutGridSize(of: terminal, isRelayLeaf: origin(terminal) != nil)
             else {
                 // An unrealized pane is dropped here, which is why a workspace
                 // nobody has mounted reads as empty from the other end. That is
@@ -3810,10 +3886,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             if let daemonSurfaceID = sessionOwnerSurfaceID(terminal) {
                 paneMsg.sessionOwnerSurfaceID = daemonSurfaceID
             }
-            let sz = ghostty_surface_size(sfcPtr)
-            paneMsg.cols = UInt32(sz.columns)
-            paneMsg.rows = UInt32(sz.rows)
-            if let cwd = workspace.panelDirectories[terminal.id] {
+            paneMsg.cols = grid.cols
+            paneMsg.rows = grid.rows
+            if let paneOrigin = origin(terminal) {
+                // Facts about another machine's shell are that machine's to
+                // report; a cwd this Mac heard over the relay is not one.
+                paneMsg.origin = paneOrigin
+            } else if let cwd = workspace.panelDirectories[terminal.id] {
                 paneMsg.cwd = cwd
             }
             // Phase E-4: include every tab in this bonsplit pane so
@@ -3823,14 +3902,17 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 guard let tUUID = UUID(uuidString: tab.id),
                       let pUUID = workspace.surfaceIdToPanelId[TabID(uuid: tUUID)],
                       let term = workspace.panels[pUUID] as? TerminalPanel,
-                      !term.isRemoteOrigin || sessionOwnerSurfaceID(term) != nil,
-                      term.surface.surface != nil
+                      listable(term),
+                      term.surface.surface != nil || origin(term) != nil
                 else { return nil }
                 var t = Termmesh_Peer_V1_PaneTab()
                 t.surfaceID = surfaceIDBytes(term.surface.id)
                 t.title = workspace.panelTitles[term.id] ?? "Terminal"
                 if let daemonSurfaceID = sessionOwnerSurfaceID(term) {
                     t.sessionOwnerSurfaceID = daemonSurfaceID
+                }
+                if let paneOrigin = origin(term) {
+                    t.origin = paneOrigin
                 }
                 return t
             }
@@ -3965,7 +4047,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             for workspace in ctx.tabManager.tabs {
                 for (_, panel) in workspace.panels {
                     guard let terminal = panel as? TerminalPanel,
-                          !terminal.isRemoteOrigin else { continue }
+                          Self.servesBytes(isRemoteOrigin: terminal.isRemoteOrigin) else { continue }
                     let ts = terminal.surface
                     guard surfaceIDBytes(ts.id) == id else { continue }
                     guard let ptr = ts.surface else { continue }
@@ -5618,4 +5700,70 @@ private extension PeerPortScope {
 final class WeakRef<T: AnyObject>: @unchecked Sendable {
     weak var value: T?
     init(_ value: T? = nil) { self.value = value }
+}
+
+/// What this Mac knows about the machine that owns one of its relay panes.
+struct PaneOriginFacts: Equatable {
+    /// The owner's machine key from the relay's handshake; empty if it sent none.
+    let machineKey: Data
+    let ownerSurfaceID: Data
+    /// The socket on the owner's filesystem, or nil when this Mac reached the
+    /// owner through a socket path of its own (a direct spec), which names
+    /// nothing on the owner.
+    let ownerSocket: String?
+    let displayNameHint: String
+    /// The relay ends at this Mac (its daemon or its own peer server).
+    let ownerIsThisMac: Bool
+
+    @MainActor
+    init(session: PeerPaneSession) {
+        self.init(
+            machineKey: session.relaySession.hostMachineKey,
+            ownerSurfaceID: session.originSurface.surfaceID,
+            spec: session.originSpec,
+            ownerIsThisMac: session.originSpec.targetsThisMac
+        )
+    }
+
+    init(machineKey: Data, ownerSurfaceID: Data, spec: PeerPaneHostSpec, ownerIsThisMac: Bool = false) {
+        self.machineKey = machineKey
+        self.ownerSurfaceID = ownerSurfaceID
+        self.ownerIsThisMac = ownerIsThisMac
+        switch spec {
+        case .ssh(_, let remoteSockPath, _, _):
+            ownerSocket = remoteSockPath
+            displayNameHint = spec.hostKey.shortLabel
+        case .direct:
+            ownerSocket = nil
+            displayNameHint = ""
+        }
+    }
+
+    /// The wire form for a viewer. A leaf whose owner cannot be located is
+    /// still sent, marked unavailable, so the viewer shows it as blocked
+    /// instead of losing it.
+    static func wire(_ facts: PaneOriginFacts?, exportEnabled: Bool) -> Termmesh_Peer_V1_PaneOrigin {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        guard exportEnabled else {
+            origin.unavailable = .exportDisabled
+            return origin
+        }
+        guard let facts else {
+            origin.unavailable = .ownerIdentityUnknown
+            return origin
+        }
+        origin.displayNameHint = facts.displayNameHint
+        let key = PeerMachineKey.validated(facts.machineKey)
+        guard !key.isEmpty,
+              !facts.ownerSurfaceID.isEmpty,
+              let socket = facts.ownerSocket, socket.hasPrefix("/")
+        else {
+            origin.unavailable = .ownerIdentityUnknown
+            return origin
+        }
+        origin.machineKey = key
+        origin.surfaceID = facts.ownerSurfaceID
+        origin.ownerSocket = socket
+        return origin
+    }
 }

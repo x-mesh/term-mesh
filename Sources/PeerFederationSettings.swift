@@ -111,6 +111,7 @@ enum PeerFederationSettings {
     static let forwardDashboardKey = "peerFederationForwardDashboard"
     static let remoteDashboardPortKey = "peerFederationRemoteDashboardPort"
     static let keepAwakeKey = "peerFederationKeepAwakeWhileConnected"
+    static let exportPaneOriginsKey = "peerFederationExportPaneOrigins"
     static let defaultKeepAwakeMode = PeerKeepAwakeMode.onPowerAdapter
     static let sharedSizeRuleKey = "peerFederationSharedSizeRule"
     static let defaultSharedSizeRule = PeerSharedSizeRule.latestViewer
@@ -256,6 +257,14 @@ enum PeerFederationSettings {
     /// and the program behind it is not redrawn.
     static var forceRedrawOnAttach: Bool {
         UserDefaults.standard.bool(forKey: forceRedrawKey)
+    }
+
+    /// Whether a viewer of this Mac learns where its relay panes live (which
+    /// machine, surface and socket). On by default: the same panes are already
+    /// on this Mac's screen, and only authenticated viewers see the roster.
+    /// Off, those panes still reach the viewer, as blocked panes that say why.
+    static func exportsPaneOrigins(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: exportPaneOriginsKey) as? Bool ?? true
     }
 
     /// When on, the host measures the peer input path (receive → inject →

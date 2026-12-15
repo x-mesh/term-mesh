@@ -69,6 +69,48 @@ fn load_or_create_key(backend: &dyn KeychainBackend) -> anyhow::Result<SigningKe
     Ok(SigningKey::from_bytes(&seed))
 }
 
+static MACHINE_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+static MACHINE_KEY_FETCHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// This machine's public key for a `host.machine-key.v1` handshake, without
+/// waiting. The keychain read takes a cross-process lock, so a handshake must
+/// not sit on it: before the first read finishes this answers `None` (the
+/// client records no key for that connection) and starts the read.
+pub(crate) fn cached_machine_key() -> Option<[u8; 32]> {
+    if let Some(key) = MACHINE_KEY.get() {
+        return Some(*key);
+    }
+    warm_machine_key();
+    None
+}
+
+/// Start one background keychain read unless the key is known or a read is
+/// already running. A failed read is retried by the next caller.
+pub(crate) fn warm_machine_key() {
+    use std::sync::atomic::Ordering;
+    if MACHINE_KEY.get().is_some() || MACHINE_KEY_FETCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async {
+        let _ = machine_key().await;
+        MACHINE_KEY_FETCHING.store(false, Ordering::Release);
+    });
+}
+
+/// This machine's public key, read from the keychain on the first success and
+/// kept after it.
+async fn machine_key() -> Option<[u8; 32]> {
+    if let Some(key) = MACHINE_KEY.get() {
+        return Some(*key);
+    }
+    let key = tokio::task::spawn_blocking(|| host_key().map(|k| k.verifying_key().to_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    Some(*MACHINE_KEY.get_or_init(|| key))
+}
+
 pub(crate) fn random_nonce() -> anyhow::Result<[u8; 32]> {
     let mut nonce = [0; 32];
     getrandom::getrandom(&mut nonce)

@@ -523,6 +523,9 @@ final class PeerHostCoordinator: NSObject {
             return
         }
         let provider = GhosttyPaneSurfaceProvider()
+        // Fetch now so the first handshake that wants the machine key does not
+        // wait on a daemon RPC.
+        Task.detached { _ = await MeshHostMachineKeyCache.shared.value() }
         var config = PeerServerConfig()
         config.hostDisplayName = PeerFederationSettings.displayName
         config.hostAppVersion = Self.advertisedAppVersion()

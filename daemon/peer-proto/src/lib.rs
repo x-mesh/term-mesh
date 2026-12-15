@@ -175,6 +175,10 @@ pub mod capability {
     /// `Resize`: while an attacher that set it stays attached, the PTY takes
     /// the smallest size among all attachers.
     pub const PTY_SIZE_POLICY_V1: &str = "pty.size_policy.v1";
+    /// The client wants the host's machine key (`AuthChallenge.mesh_host_public_key`)
+    /// whether or not it can sign a mesh proof. Mirrors Swift's
+    /// `PeerCapability.hostMachineKeyV1`.
+    pub const HOST_MACHINE_KEY_V1: &str = "host.machine-key.v1";
 
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — callers should use
@@ -206,6 +210,7 @@ pub mod capability {
         SURFACE_BACKGROUND_V1,
         SURFACE_AGENT_BACKGROUND_V1,
         PTY_SIZE_POLICY_V1,
+        HOST_MACHINE_KEY_V1,
     ];
 
     /// `Hello.capabilities` value for an outgoing handshake message.

@@ -24,6 +24,7 @@
 
 import AppKit
 import Bonsplit
+import Combine
 import PeerProto
 
 enum PeerMirrorLayoutRecoveryState: Equatable {
@@ -153,6 +154,12 @@ final class PeerWorkspaceMirrorController {
     /// focus, so without this the reconcile puts focus back on `source`
     /// instead of the pane the user just opened. Read by `reconcile`.
     var pendingSplitFocus: [PendingSplitFocus] = []
+    /// Layout surface id → a leaf whose terminal runs on another machine.
+    var originCells: [Data: PaneOriginEntry] = [:]
+    /// This Mac's own machine key, read before origins are first resolved.
+    var thisMachineKey = Data()
+    var thisMachineKeyRefresh: Task<Void, Never>?
+    var originHostObserver: AnyCancellable?
 
     private var subscriptionTransport: UnixSocketTransport?
     private var subscriptionSession: PeerSession?
@@ -231,11 +238,11 @@ final class PeerWorkspaceMirrorController {
     /// advertising keeps the host's demotion (attachable=false + attach
     /// refusal) as the protocol-level guard, independent of the daemon's
     /// layout-side agent exclusion. Lift together with mirror agent panes.
-    private static var mirrorHandshakeOptions: PeerSessionOptions {
+    static var mirrorHandshakeOptions: PeerSessionOptions {
         PeerSessionOptions(
             capabilities: PeerCapability.supported.filter {
                 $0 != PeerCapability.gridSnapshotV1 && $0 != PeerCapability.surfaceAgentV1
-            }
+            } + [PeerCapability.paneOriginV1]
         )
     }
 
@@ -619,8 +626,18 @@ final class PeerWorkspaceMirrorController {
     }
 
     func forwardClose(panelId: UUID) {
-        guard let sid = wireSurfaceID(forPanelId: panelId),
-              let session = subscriptionSession else { return }
+        guard let sid = wireSurfaceID(forPanelId: panelId) else {
+            RemoteWorkLog.warningOffMain(
+                "Mirror close of panel \(panelId.uuidString.prefix(8)) not sent: no host surface maps to it"
+            )
+            return
+        }
+        guard let session = subscriptionSession else {
+            RemoteWorkLog.warningOffMain(
+                "Mirror close of surface \(Self.surfaceMarker(sid)) not sent: the host subscription is reconnecting"
+            )
+            return
+        }
         #if DEBUG
         dlog("peer.mirror.forward close panel=\(panelId.uuidString.prefix(5))")
         #endif
@@ -823,6 +840,7 @@ final class PeerWorkspaceMirrorController {
         lastResyncRespawned = panelBySurfaceID.count
         pendingStalePanelIds.append(contentsOf: panelBySurfaceID.values)
         panelBySurfaceID.removeAll()
+        dropOriginCells(notIn: [])
         hostSplitToLocal.removeAll()
     }
 
@@ -884,6 +902,9 @@ final class PeerWorkspaceMirrorController {
         let split = Self.partitionForReconnect(
             panelBySurfaceID: panelBySurfaceID,
             classify: { panelId in
+                // An origin leaf's terminal is on another machine; this
+                // host's reconnect says nothing about it.
+                if self.isOriginCell(panelID: panelId) { return .keep }
                 guard let session = workspace.terminalPanel(for: panelId)?.peerPaneSession
                 else { return .respawn }
                 if session.isRelayLive { return .keep }
@@ -907,6 +928,7 @@ final class PeerWorkspaceMirrorController {
         let split = Self.partitionForReconnect(
             panelBySurfaceID: panelBySurfaceID,
             classify: { panelId in
+                if self.isOriginCell(panelID: panelId) { return .keep }
                 guard let session = workspace.terminalPanel(for: panelId)?.peerPaneSession
                 else { return .respawn }
                 // A daemon-owned leaf rides the session-owner tunnel, which
@@ -1711,6 +1733,10 @@ final class PeerWorkspaceMirrorController {
         recoveringPaneWatchdog = nil
         for (_, task) in dividerDebounce { task.cancel() }
         dividerDebounce.removeAll()
+        dropOriginCells(notIn: [])
+        originHostObserver = nil
+        thisMachineKeyRefresh?.cancel()
+        thisMachineKeyRefresh = nil
         let session = subscriptionSession
         let transport = subscriptionTransport
         subscriptionSession = nil

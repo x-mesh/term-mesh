@@ -102,6 +102,8 @@ struct PeerRelayConnection: Sendable {
     let sessionHostSockPath: String
     /// `PeerSessionInfo.hostInstanceID`; empty from a host that predates it.
     let hostInstanceID: Data
+    /// `PeerSessionInfo.hostMachineKey`; empty when the host sent none.
+    var hostMachineKey = Data()
     let session: PeerSession
     let transport: UnixSocketTransport
     let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
@@ -3206,6 +3208,9 @@ final class PeerRelaySession {
     /// Which life of the host's PTY owner this pane's shell belongs to
     /// (`Hello.host_instance_id`). Empty when the host did not say.
     private(set) var hostInstanceID: Data
+    /// The owning machine's key from this pane's latest handshake, or empty
+    /// when the host sent none. Feeds `TerminalPanel.paneOriginFacts`.
+    private(set) var hostMachineKey: Data
     private(set) var portsControlNonce: Data?
     var onPortsControlNonceChanged: (@MainActor (Data?) -> Void)?
     /// The owned reconnect found a restarted host with no surface under this
@@ -3628,6 +3633,7 @@ final class PeerRelaySession {
             hostCLIBinDirs: connection.hostCLIBinDirs,
             sessionHostSockPath: connection.sessionHostSockPath,
             hostInstanceID: connection.hostInstanceID,
+            hostMachineKey: connection.hostMachineKey,
             session: connection.session,
             transport: connection.transport,
             surfaces: surfaces,
@@ -3675,6 +3681,7 @@ final class PeerRelaySession {
             hostCLIBinDirs: info.hostCLIBinDirs,
             sessionHostSockPath: info.sessionHostSocketPath,
             hostInstanceID: info.hostInstanceID,
+            hostMachineKey: info.hostMachineKey,
             session: session,
             transport: transport,
             surfaces: [],
@@ -3744,6 +3751,7 @@ final class PeerRelaySession {
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
+            hostMachineKey: connection.hostMachineKey,
             portsControlNonce: outcome.portsControlNonce,
             ptyDelivery: ptyDelivery
         )
@@ -3968,6 +3976,7 @@ final class PeerRelaySession {
         hostSupportsReplayRing: Bool,
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
+        hostMachineKey: Data = Data(),
         portsControlNonce: Data? = nil,
         ptyDelivery: PtyDelivery = .relaySocket
     ) {
@@ -3989,6 +3998,7 @@ final class PeerRelaySession {
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
+        self.hostMachineKey = hostMachineKey
         self.portsControlNonce = portsControlNonce
         self.ptyDelivery = ptyDelivery
         switch ptyDelivery {
@@ -5496,6 +5506,7 @@ final class PeerRelaySession {
         portsControlNonce = outcome.portsControlNonce
         hostSupportsReplayRing = newConnection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = newConnection.hostInstanceID
+        hostMachineKey = newConnection.hostMachineKey
         onPortsControlNonceChanged?(portsControlNonce)
         await resizeCoalescer?.adopt(
             session: newConnection.session,
@@ -5989,6 +6000,7 @@ final class PeerRelaySession {
         portsControlNonce = outcome.portsControlNonce
         hostSupportsReplayRing = connection.hostCapabilities.has(PeerCapability.replayRingV1)
         hostInstanceID = connection.hostInstanceID
+        hostMachineKey = connection.hostMachineKey
         onPortsControlNonceChanged?(portsControlNonce)
         // Same restart contract as `performResumeHeal`: the pump adopts the
         // replacement session only after `reconnectOwnedSession` returns,
@@ -6281,6 +6293,58 @@ final class MeshHostPeerKey: @unchecked Sendable {
     var value: Data? {
         lock.lock()
         defer { lock.unlock() }
+        return key
+    }
+}
+
+/// This Mac's machine key, fetched from the daemon once and then kept.
+///
+/// The daemon RPC behind it can take its full timeout when the daemon is busy
+/// or down, so a handshake reads `cachedValue()`, which never waits for it.
+/// The key lives in a this-device-only keychain item, so it does not change
+/// while the app runs. Only a successful answer is kept: a daemon that was not
+/// up yet gets asked again later. Concurrent first callers share one RPC. The mesh proof path does not read this cache, so a key the
+/// cache got wrong can mislabel a machine but cannot break authentication.
+actor MeshHostMachineKeyCache {
+    static let shared = MeshHostMachineKeyCache(fetch: { await MeshHostProofDaemon.publicKey() })
+
+    private let fetch: @Sendable () async -> Data?
+    private var cached: Data?
+    private var inFlight: Task<Data?, Never>?
+
+    init(fetch: @escaping @Sendable () async -> Data?) {
+        self.fetch = fetch
+    }
+
+    func value() async -> Data? {
+        if let cached { return cached }
+        return await finish(startFetch())
+    }
+
+    /// The key if one is already known. Otherwise it starts the daemon RPC
+    /// for a later caller and answers nil at once.
+    func cachedValue() -> Data? {
+        if let cached { return cached }
+        let task = startFetch()
+        Task { _ = await self.finish(task) }
+        return nil
+    }
+
+    private func startFetch() -> Task<Data?, Never> {
+        if let inFlight { return inFlight }
+        let fetch = self.fetch
+        let task = Task { () -> Data? in
+            guard let key = await fetch(), key.count == PeerMachineKey.byteCount else { return nil }
+            return key
+        }
+        inFlight = task
+        return task
+    }
+
+    private func finish(_ task: Task<Data?, Never>) async -> Data? {
+        let key = await task.value
+        if let key { cached = key }
+        if inFlight == task { inFlight = nil }
         return key
     }
 }

@@ -13,6 +13,8 @@
 //  and later wire changes have a real, already-round-tripped negotiation
 //  channel to gate on instead of inventing one from scratch.
 
+import Foundation
+
 /// Namespace for the capability string constants this build advertises.
 /// Not instantiable — use the static members directly (`PeerCapability.supported`).
 public enum PeerCapability {
@@ -171,11 +173,30 @@ public enum PeerCapability {
     /// still refuse every removal from a peer that is not their owner.
     public static let projectPresentationRepairV1 = "project.presentation.repair.v1"
     public static let teamRouteFileV1 = "team.route-file.v1"
+    /// The client wants the host's machine key (`AuthChallenge.mesh_host_public_key`)
+    /// whether or not it can sign a mesh proof. The key names a machine, not a
+    /// socket: every endpoint on one Mac sends the same value. A host that has
+    /// no key sends none, and the client must treat the machine as unknown.
+    public static let hostMachineKeyV1 = "host.machine-key.v1"
+    /// The client resolves `WorkspacePane.origin` / `PaneTab.origin` leaves on
+    /// their owner. A host lists relay panes only to a client that advertised
+    /// this. Joins `supported` once the viewer can resolve and render them.
+    public static let paneOriginV1 = "pane.origin.v1"
 
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list
     /// at each call site.
-    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, workspaceSessionOwnerPanesV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, ptySizeRecordV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1]
+    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, workspaceSessionOwnerPanesV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, ptySizeRecordV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1, hostMachineKeyV1]
+}
+
+/// A machine key as it arrives on the wire: exactly an Ed25519 public key, or
+/// nothing. Anything else is a host that cannot name its machine.
+public enum PeerMachineKey {
+    public static let byteCount = 32
+
+    public static func validated(_ raw: Data) -> Data {
+        raw.count == byteCount ? raw : Data()
+    }
 }
 
 /// Strict validation for host-controlled Hello.cli_bin_dirs. Invalid input

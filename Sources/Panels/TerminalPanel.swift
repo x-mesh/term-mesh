@@ -57,17 +57,39 @@ final class TerminalPanel: Panel, ObservableObject {
     /// identity.  `remotePaneID` covers the brief lifecycle window after a
     /// binding is registered while a reconnect is replacing its session.
     var isRemoteOrigin: Bool {
-        Self.isRemoteOrigin(
+        isPaneOriginCell || Self.isRemoteOrigin(
             peerPaneSessionPresent: peerPaneSession != nil,
             remotePaneIDPresent: remotePaneID != nil
         )
     }
+
+    /// A mirror cell for a terminal on another machine. It has no session
+    /// while it waits or is blocked, and is still never this Mac's own.
+    var isPaneOriginCell = false
 
     nonisolated static func isRemoteOrigin(
         peerPaneSessionPresent: Bool,
         remotePaneIDPresent: Bool
     ) -> Bool {
         peerPaneSessionPresent || remotePaneIDPresent
+    }
+
+    private var lastPaneOriginFacts: PaneOriginFacts?
+    /// The grid this pane last had while its surface existed. A relay leaf
+    /// stays in the layout while its surface is unrealized, and needs a size.
+    var lastLayoutGridSize: (cols: UInt32, rows: UInt32)?
+
+    /// Where this relay pane's terminal lives, for viewers of this Mac.
+    ///
+    /// Read from the live session and remembered, because `isRemoteOrigin`
+    /// also holds while a reconnect replaces the session. Answering nil in
+    /// that window would drop the leaf from the next layout push, and a
+    /// viewer closes a dropped leaf along with its scrollback.
+    func paneOriginFacts() -> PaneOriginFacts? {
+        if let peerPaneSession {
+            lastPaneOriginFacts = PaneOriginFacts(session: peerPaneSession)
+        }
+        return lastPaneOriginFacts
     }
 
     /// Injected daemon service (defaults to singleton for backward compatibility).

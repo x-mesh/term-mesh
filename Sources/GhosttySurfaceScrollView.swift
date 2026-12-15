@@ -199,6 +199,56 @@ private final class PeerPaneDisconnectBanner: NSVisualEffectView {
     @objc private func closePressed() { onClosePane?() }
 }
 
+/// Shown across the top of a mirrored pane whose terminal runs on a machine
+/// this Mac could not attach to. Portal-layer hosted like
+/// `PeerPaneDisconnectBanner`. It has no Close button: closing a mirrored pane
+/// asks the host to close its own pane.
+private final class PaneOriginBanner: NSVisualEffectView {
+    private let handlers: [() -> Void]
+
+    init(text: String, actions: [(title: String, run: () -> Void)]) {
+        handlers = actions.map(\.run)
+        super.init(frame: .zero)
+        blendingMode = .withinWindow
+        material = .hudWindow
+        state = .active
+
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        var views: [NSView] = [label, NSView()]
+        for (index, action) in actions.enumerated() {
+            let button = NSButton(title: action.title, target: self, action: #selector(pressed(_:)))
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.tag = index
+            views.append(button)
+        }
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func pressed(_ sender: NSButton) {
+        guard handlers.indices.contains(sender.tag) else { return }
+        handlers[sender.tag]()
+    }
+}
+
 /// Offer shown across the top of a local pane while an ssh login to a
 /// registered host runs in it: open a relay pane with a new shell on that
 /// host, which keeps running on the host when the connection drops. The
@@ -848,7 +898,7 @@ final class GhosttySurfaceScrollView: NSView {
         inactiveOverlayView.frame = terminalBounds
         // Banners stack down from the top edge, so two at once both show.
         var bannerTop = terminalBounds.maxY
-        for banner in [peerDisconnectBannerView, daemonFallbackBannerView, sshRelaySuggestionView] {
+        for banner in [peerDisconnectBannerView, paneOriginBannerView, daemonFallbackBannerView, sshRelaySuggestionView] {
             guard let banner else { continue }
             let height: CGFloat = 32
             bannerTop -= height
@@ -1039,6 +1089,28 @@ final class GhosttySurfaceScrollView: NSView {
         peerDisconnectBannerView?.removeFromSuperview()
         peerDisconnectBannerView = nil
         peerDisconnectBannerState = nil
+    }
+
+    // MARK: - Origin cell banner (a mirrored pane whose terminal is elsewhere)
+
+    private var paneOriginBannerView: NSView?
+
+    /// The banner's text and buttons while it shows; for socket tests.
+    private(set) var paneOriginBannerState: (text: String, buttons: [String])?
+
+    func showPaneOriginBanner(text: String, actions: [(title: String, run: () -> Void)]) {
+        hidePaneOriginBanner()
+        let banner = PaneOriginBanner(text: text, actions: actions)
+        addSubview(banner, positioned: .above, relativeTo: nil)
+        paneOriginBannerView = banner
+        paneOriginBannerState = (text, actions.map(\.title))
+        needsLayout = true
+    }
+
+    func hidePaneOriginBanner() {
+        paneOriginBannerView?.removeFromSuperview()
+        paneOriginBannerView = nil
+        paneOriginBannerState = nil
     }
 
     // MARK: - Relay pane offer for an ssh login (local panes)
