@@ -1,6 +1,236 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Team this workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace를 팀으로"
+          }
+        }
+      }
+    },
+    "Team %@ · %lld member(s)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 %1$@ · 멤버 %2$lld명"
+          }
+        }
+      }
+    },
+    "This workspace already belongs to team %@.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace는 이미 %@ 팀에 속해 있습니다."
+          }
+        }
+      }
+    },
+    "Turn off the workspace team?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "workspace 팀을 끌까요?"
+          }
+        }
+      }
+    },
+    "%lld task(s) are not finished. The panes and their sessions keep running; only the team membership ends.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끝나지 않은 작업이 %lld개 있습니다. pane과 그 안의 세션은 계속 실행되고, 팀 멤버십만 해제됩니다."
+          }
+        }
+      }
+    },
+    "Turn Off": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끄기"
+          }
+        }
+      }
+    },
+    "Team This Workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace를 팀으로"
+          }
+        }
+      }
+    },
+    "Panes stay as they are: nothing is started in them and nothing is typed into them.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane은 그대로 둡니다. 아무것도 실행하지 않고, 아무것도 입력하지 않습니다."
+          }
+        }
+      }
+    },
+    "Leader": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더"
+          }
+        }
+      }
+    },
+    "Members": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멤버"
+          }
+        }
+      }
+    },
+    "Name": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름"
+          }
+        }
+      }
+    },
+    "No other pane in this workspace is running an agent CLI.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace에서 agent CLI가 실행 중인 다른 pane이 없습니다."
+          }
+        }
+      }
+    },
+    "Panes on other Macs are not supported yet.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 Mac pane은 아직 지원하지 않습니다."
+          }
+        }
+      }
+    },
+    "Create Team": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 만들기"
+          }
+        }
+      }
+    },
+    "Choose a leader pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더 pane을 고르세요."
+          }
+        }
+      }
+    },
+    "Choose at least one member.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멤버를 한 명 이상 고르세요."
+          }
+        }
+      }
+    },
+    "“%@” is not a valid name. Use 1 to 32 letters, digits, hyphens or underscores.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”은(는) 쓸 수 없는 이름입니다. 영문자, 숫자, 하이픈, 밑줄로 1~32자를 쓰세요."
+          }
+        }
+      }
+    },
+    "Two members are named “%@”.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” 이름을 쓰는 멤버가 둘입니다."
+          }
+        }
+      }
+    },
+    "Blocked": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "막힘"
+          }
+        }
+      }
+    },
+    "This team member is working on a task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 작업 중입니다."
+          }
+        }
+      }
+    },
+    "This team member is waiting for a task or for input.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 작업이나 입력을 기다리고 있습니다."
+          }
+        }
+      }
+    },
+    "This team member's task is blocked or failed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버의 작업이 막혔거나 실패했습니다."
+          }
+        }
+      }
+    },
+    "This team member finished its last task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 마지막 작업을 마쳤습니다."
+          }
+        }
+      }
+    },
     "This Mac · keeps running after quit": {
       "localizations": {
         "ko": {
