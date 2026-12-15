@@ -194,8 +194,109 @@ extension TeamOrchestrator {
     }
 }
 
-/// Sends one task to each recipient through the socket's `team.delegate`,
-/// in-process, so each gets a card, a reply and a wait like a CLI delegate.
+/// One Send Task dispatch across tries, as a pure state machine the sheet
+/// drives. Each recipient gets its `request_id` on its first try and keeps it,
+/// so a retry replays the same `team.delegate` request instead of creating a
+/// second task: `TeamOrchestrator.delegate` looks the request id up before it
+/// picks a target, answers an already delivered task without pasting again,
+/// and pastes an undelivered one only into the instance that owns it. A sent
+/// recipient also leaves the selection, so a retry never reaches it at all.
+struct SendTaskDispatch: Equatable {
+    enum State: Equatable {
+        case pending
+        case sending
+        case sent(taskId: String)
+        case failed(String)
+        case cancelled
+    }
+
+    enum SubmitStep: Equatable {
+        /// The first press over an owned-file overlap only arms the warning.
+        case acknowledgeOverlap
+        case send
+        case none
+    }
+
+    enum CloseStep: Equatable {
+        case close
+        /// Some recipients already have the task; closing does not take it back.
+        case confirm(sentCount: Int)
+    }
+
+    private(set) var order: [UUID] = []
+    private(set) var requestIds: [UUID: String] = [:]
+    private(set) var states: [UUID: State] = [:]
+    private(set) var waveId: String?
+    private(set) var isRunning = false
+
+    var hasStarted: Bool { !states.isEmpty }
+    var sentIds: [UUID] { order.filter { if case .sent = states[$0] { return true }; return false } }
+    var failures: [(id: UUID, reason: String)] {
+        order.compactMap { id in
+            if case .failed(let reason) = states[id] { return (id, reason) }
+            return nil
+        }
+    }
+    /// Every recipient tried so far has its task.
+    var isComplete: Bool { hasStarted && !isRunning && sentIds.count == order.count }
+
+    func submitStep(canSend: Bool, hasOverlap: Bool, overlapAcknowledged: Bool) -> SubmitStep {
+        guard canSend, !isRunning else { return .none }
+        return hasOverlap && !overlapAcknowledged ? .acknowledgeOverlap : .send
+    }
+
+    /// Starts a try for the selected recipients that do not have the task yet.
+    /// Returns them; empty when nothing is left to send or a try is running.
+    mutating func start(_ selected: [UUID], newId: () -> String) -> [UUID] {
+        guard !isRunning else { return [] }
+        let targets = selected.filter { if case .sent = states[$0] { return false }; return true }
+        guard !targets.isEmpty else { return [] }
+        if waveId == nil, Set(order + targets).count > 1 {
+            waveId = "send-\(newId().prefix(8).lowercased())"
+        }
+        for id in targets {
+            if !order.contains(id) { order.append(id) }
+            if requestIds[id] == nil { requestIds[id] = "send-task-\(newId())" }
+            states[id] = .pending
+        }
+        isRunning = true
+        return targets
+    }
+
+    /// The next recipient to send to, marked in flight.
+    mutating func next() -> UUID? {
+        guard isRunning, let id = order.first(where: { states[$0] == .pending }) else {
+            isRunning = false
+            return nil
+        }
+        states[id] = .sending
+        return id
+    }
+
+    /// Records what `team.delegate` answered. Applied even after a cancel:
+    /// a request already on the wire happened.
+    mutating func record(_ id: UUID, _ outcome: SendTaskSender.Outcome) {
+        if let taskId = outcome.taskId, outcome.error == nil {
+            states[id] = .sent(taskId: taskId)
+        } else {
+            states[id] = .failed(outcome.error ?? String(localized: "No task was created."))
+        }
+    }
+
+    /// Stops the try: recipients not yet sent to are not sent to.
+    mutating func cancel() {
+        for id in order where states[id] == .pending { states[id] = .cancelled }
+        isRunning = false
+    }
+
+    func closeStep() -> CloseStep {
+        let sent = sentIds.count
+        return sent > 0 && !isComplete ? .confirm(sentCount: sent) : .close
+    }
+}
+
+/// Sends one task to one recipient through the socket's `team.delegate`,
+/// in-process, so it gets a card, a reply and a wait like a CLI delegate.
 enum SendTaskSender {
     struct Outcome: Equatable {
         let name: String
@@ -225,25 +326,19 @@ enum SendTaskSender {
         return params
     }
 
-    static func send(teamName: String, recipients: [SendTaskRecipient], template: SendTaskTemplate) async -> [Outcome] {
-        let waveId = recipients.count > 1 ? "send-\(UUID().uuidString.prefix(8).lowercased())" : nil
-        var outcomes: [Outcome] = []
-        for recipient in recipients {
-            let params = delegateParams(
-                teamName: teamName, recipient: recipient, template: template,
-                waveId: waveId, requestId: "send-task-\(UUID().uuidString)"
-            )
-            let response = await TerminalController.shared.peerTeamCall(method: "team.delegate", params: params)
-            outcomes.append(outcome(name: recipient.name, response: response))
-        }
-        return outcomes
+    static func send(_ params: [String: Any], name: String) async -> Outcome {
+        outcome(name: name, response: await TerminalController.shared.peerTeamCall(method: "team.delegate", params: params))
     }
 
+    /// A reply without a task id is a failure: the card is what was asked for.
     static func outcome(name: String, response: String) -> Outcome {
         let object = (try? JSONSerialization.jsonObject(with: Data(response.utf8))) as? [String: Any]
         if let result = object?["result"] as? [String: Any], object?["ok"] as? Bool != false {
             let task = result["task"] as? [String: Any]
-            return Outcome(name: name, taskId: task?["id"] as? String, error: nil)
+            if let taskId = task?["id"] as? String, !taskId.isEmpty {
+                return Outcome(name: name, taskId: taskId, error: nil)
+            }
+            return Outcome(name: name, taskId: nil, error: String(localized: "No task was created."))
         }
         let error = object?["error"] as? [String: Any]
         return Outcome(name: name, taskId: nil, error: error?["message"] as? String ?? "send failed")
@@ -257,6 +352,7 @@ enum SendTaskSheetDebugState {
     static var presentedWorkspaceId: UUID?
     static var conflicts: [SendTaskOwnership.Conflict] = []
     static var outcomes: [SendTaskSender.Outcome]?
+    static var closeConfirmation: Int?
 }
 #endif
 
@@ -264,22 +360,34 @@ struct SendTaskSheet: View {
     @State var draft: SendTaskDraft
     let onClose: () -> Void
     @ObservedObject private var orchestrator = TeamOrchestrator.shared
-    @State private var sending = false
-    @State private var failures: [SendTaskSender.Outcome] = []
+    @State private var dispatch = SendTaskDispatch()
+    @State private var sendTask: Task<Void, Never>?
     @State private var acknowledgedConflicts = false
+    @State private var closeConfirmation: Int?
 
     static let windowIdentifier = "term-mesh.sendTaskSheet"
     static let workspaceIDUserInfoKey = "workspace_id"
 
-    /// Opens the sheet in the main window that holds the workspace. Main
-    /// window sheets share one slot (`MainWindowSheetCoordinator`), so the
-    /// request goes there rather than to a sheet of its own.
+    /// Opens the sheet in one main window: the one given, else the one that
+    /// holds the workspace. Main window sheets share one slot per window
+    /// (`MainWindowSheetCoordinator`), and the router addresses exactly one.
     @MainActor
-    static func request(workspaceId: UUID) {
-        NotificationCenter.default.post(
-            name: .sendTaskSheetRequested, object: nil,
+    static func request(workspaceId: UUID, windowID: UUID? = nil) {
+        MainWindowPresentationRouter.post(
+            name: .sendTaskSheetRequested,
+            windowID: windowID ?? AppDelegate.shared?.contextContainingTabId(workspaceId)?.windowId,
             userInfo: [workspaceIDUserInfoKey: workspaceId]
         )
+    }
+
+    /// The palette command: opens the sheet when the workspace's switch is
+    /// on. False, and nothing posted, when it is not.
+    @MainActor
+    @discardableResult
+    static func paletteRequest(workspaceId: UUID, windowID: UUID?, store: WorkspaceTeamSwitchStore = .shared) -> Bool {
+        guard TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId, store: store) != nil else { return false }
+        request(workspaceId: workspaceId, windowID: windowID)
+        return true
     }
 
     private var conflicts: [SendTaskOwnership.Conflict] {
@@ -287,6 +395,10 @@ struct SendTaskSheet: View {
             owned: draft.template.ownedPaths,
             claims: orchestrator.sendTaskClaims(teamName: draft.teamName)
         )
+    }
+
+    private func name(_ id: UUID) -> String {
+        draft.recipients.first { $0.panelId == id }?.name ?? id.uuidString
     }
 
     var body: some View {
@@ -302,40 +414,46 @@ struct SendTaskSheet: View {
                 recipientRow(recipient)
             }
 
-            Text("Task").font(.system(size: 12, weight: .semibold))
-            TextEditor(text: $draft.template.task)
-                .font(.system(size: 12))
-                .frame(height: 72)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
-                .accessibilityIdentifier("sendTaskSheet.task")
-            field("Branch", text: $draft.template.branch)
-            field("Owned files", text: $draft.template.ownedFiles)
-            field("Forbidden paths", text: $draft.template.forbiddenPaths)
-            field("Verify", text: $draft.template.verify)
-            field("Report format", text: $draft.template.reportFormat)
-            Toggle("Do not merge", isOn: $draft.template.noMerge)
-                .toggleStyle(.checkbox)
-                .font(.system(size: 12))
+            Group {
+                Text("Task").font(.system(size: 12, weight: .semibold))
+                TextEditor(text: $draft.template.task)
+                    .font(.system(size: 12))
+                    .frame(height: 72)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+                    .accessibilityIdentifier("sendTaskSheet.task")
+                field("Branch", text: $draft.template.branch)
+                field("Owned files", text: $draft.template.ownedFiles)
+                field("Forbidden paths", text: $draft.template.forbiddenPaths)
+                field("Verify", text: $draft.template.verify)
+                field("Report format", text: $draft.template.reportFormat)
+                Toggle("Do not merge", isOn: $draft.template.noMerge)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+            }
+            // Once a recipient has been tried, the text is fixed: a retry
+            // replays the same request and must carry the same task.
+            .disabled(dispatch.hasStarted)
 
             if !conflicts.isEmpty {
                 conflictWarning(conflicts)
             }
 
-            if let message = failures.isEmpty ? draft.validationError : failureText {
+            dispatchStatus
+
+            if let message = draft.validationError, !dispatch.hasStarted {
                 Text(message)
                     .font(.system(size: 12))
-                    .foregroundColor(failures.isEmpty ? .secondary : .red)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundColor(.secondary)
                     .accessibilityIdentifier("sendTaskSheet.message")
             }
 
             HStack {
                 Spacer()
-                Button("Cancel", action: onClose)
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
-                Button(conflicts.isEmpty || acknowledgedConflicts ? "Send" : "Send Anyway", action: submit)
+                Button(sendButtonTitle, action: submit)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.validationError != nil || sending)
+                    .disabled(draft.validationError != nil || dispatch.isRunning)
                     .accessibilityIdentifier("sendTaskSheet.send")
             }
         }
@@ -343,6 +461,15 @@ struct SendTaskSheet: View {
         .frame(width: 420)
         .background(WindowAccessor { $0.identifier = NSUserInterfaceItemIdentifier(Self.windowIdentifier) })
         .onChange(of: draft.template.ownedFiles) { _, _ in acknowledgedConflicts = false }
+        .alert(
+            Text("Already sent"),
+            isPresented: Binding(get: { closeConfirmation != nil }, set: { if !$0 { closeConfirmation = nil } })
+        ) {
+            Button("Close", role: .destructive, action: onClose)
+            Button("Keep Open", role: .cancel) {}
+        } message: {
+            Text("Already sent to \(closeConfirmation ?? 0) member(s). Closing does not take it back.")
+        }
         #if DEBUG
         .onAppear { SendTaskSheetDebugState.presentedWorkspaceId = draft.workspaceId }
         .onDisappear { SendTaskSheetDebugState.presentedWorkspaceId = nil }
@@ -352,15 +479,39 @@ struct SendTaskSheet: View {
         #endif
     }
 
-    private var failureText: String? {
-        guard !failures.isEmpty else { return nil }
-        return failures.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
+    private var sendButtonTitle: LocalizedStringKey {
+        if !dispatch.failures.isEmpty { return "Retry Failed" }
+        return conflicts.isEmpty || acknowledgedConflicts ? "Send" : "Send Anyway"
+    }
+
+    @ViewBuilder
+    private var dispatchStatus: some View {
+        let sent = dispatch.sentIds.map(name)
+        let failures = dispatch.failures
+        if dispatch.isRunning || !sent.isEmpty || !failures.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                if dispatch.isRunning {
+                    Text("Sending…").font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                if !sent.isEmpty {
+                    Text("Sent: \(sent.joined(separator: ", "))")
+                        .font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                ForEach(failures, id: \.id) { failure in
+                    Text("\(name(failure.id)): \(failure.reason)")
+                        .font(.system(size: 12)).foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityIdentifier("sendTaskSheet.status")
+        }
     }
 
     private func recipientRow(_ recipient: SendTaskRecipient) -> some View {
-        HStack(spacing: 8) {
+        let isSent = dispatch.sentIds.contains(recipient.panelId)
+        return HStack(spacing: 8) {
             Toggle(isOn: Binding(
-                get: { draft.selected.contains(recipient.panelId) },
+                get: { isSent || draft.selected.contains(recipient.panelId) },
                 set: { isOn in
                     if isOn { draft.selected.insert(recipient.panelId) } else { draft.selected.remove(recipient.panelId) }
                 }
@@ -368,6 +519,7 @@ struct SendTaskSheet: View {
                 Text(recipient.name).font(.system(size: 12))
             }
             .toggleStyle(.checkbox)
+            .disabled(isSent || dispatch.isRunning)
             if let badge = recipient.badge {
                 Text(badge.label)
                     .font(.system(size: 10))
@@ -375,7 +527,9 @@ struct SendTaskSheet: View {
                     .padding(.vertical, 1)
                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
             }
-            if recipient.isBusy && draft.selected.contains(recipient.panelId) {
+            if isSent {
+                Text("Sent").font(.system(size: 11)).foregroundColor(.secondary)
+            } else if recipient.isBusy && draft.selected.contains(recipient.panelId) {
                 Text("Queued")
                     .font(.system(size: 11))
                     .foregroundColor(.orange)
@@ -407,24 +561,62 @@ struct SendTaskSheet: View {
     }
 
     private func submit() {
-        guard draft.validationError == nil, !sending else { return }
-        if !conflicts.isEmpty && !acknowledgedConflicts {
+        switch dispatch.submitStep(
+            canSend: draft.validationError == nil,
+            hasOverlap: !conflicts.isEmpty,
+            overlapAcknowledged: acknowledgedConflicts
+        ) {
+        case .none:
+            return
+        case .acknowledgeOverlap:
             acknowledgedConflicts = true
             return
+        case .send:
+            break
         }
-        sending = true
-        failures = []
+        let selected = draft.recipients.map(\.panelId).filter { draft.selected.contains($0) }
+        guard !dispatch.start(selected, newId: { UUID().uuidString }).isEmpty else { return }
         let teamName = draft.teamName
-        let recipients = draft.selectedRecipients
         let template = draft.template
-        Task {
-            let outcomes = await SendTaskSender.send(teamName: teamName, recipients: recipients, template: template)
-            sending = false
+        sendTask = Task { @MainActor in
+            while !Task.isCancelled, let id = dispatch.next() {
+                guard let recipient = draft.recipients.first(where: { $0.panelId == id }),
+                      let requestId = dispatch.requestIds[id] else { continue }
+                let params = SendTaskSender.delegateParams(
+                    teamName: teamName, recipient: recipient, template: template,
+                    waveId: dispatch.waveId, requestId: requestId
+                )
+                let outcome = await SendTaskSender.send(params, name: recipient.name)
+                dispatch.record(id, outcome)
+                if outcome.error == nil { draft.selected.remove(id) }
+            }
+            sendTask = nil
             #if DEBUG
-            SendTaskSheetDebugState.outcomes = outcomes
+            SendTaskSheetDebugState.outcomes = dispatch.order.compactMap { id in
+                switch dispatch.states[id] {
+                case .sent(let taskId): return .init(name: name(id), taskId: taskId, error: nil)
+                case .failed(let reason): return .init(name: name(id), taskId: nil, error: reason)
+                default: return nil
+                }
+            }
             #endif
-            failures = outcomes.filter { $0.error != nil }
-            if failures.isEmpty { onClose() }
+            if dispatch.isComplete { onClose() }
+        }
+    }
+
+    private func cancel() {
+        if dispatch.isRunning {
+            dispatch.cancel()
+            sendTask?.cancel()
+        }
+        switch dispatch.closeStep() {
+        case .close:
+            onClose()
+        case .confirm(let sentCount):
+            closeConfirmation = sentCount
+            #if DEBUG
+            SendTaskSheetDebugState.closeConfirmation = sentCount
+            #endif
         }
     }
 
@@ -448,6 +640,9 @@ struct SendTaskSheet: View {
             SendTaskSheetDebugState.outcomes = nil
             acknowledgedConflicts = true
             submit()
+        case "cancel":
+            SendTaskSheetDebugState.closeConfirmation = nil
+            cancel()
         default:
             break
         }

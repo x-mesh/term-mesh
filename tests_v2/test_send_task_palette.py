@@ -2,12 +2,14 @@
 """The command palette's Send Task sheet delegates one task to workspace members.
 
 A workspace team of two member panes (the review board switch, through its
-debug command). With the switch on the palette offers Send Task; the sheet,
-driven over the debug socket, sends one task to both members. Each member
+debug command). With the switch on the palette offers Send Task, and running
+it opens the sheet; the sheet, driven over the debug socket, sends one task
+to both members. Each member
 pane receives it, each gets a card, and the two cards share one `wave_id`,
 which is what groups them into one dispatch card on the review board. A
 second task claiming a file inside the first task's owned folder is warned
-about before it is sent. Nothing moves focus.
+about before it is sent, and Cancel closes that sheet without sending. Nothing
+moves focus.
 """
 
 from __future__ import annotations
@@ -81,11 +83,28 @@ def _palette_offers_send_task(client: termmesh, window_id: str) -> bool:
         client._call("debug.command_palette.toggle", {"window_id": window_id})
 
 
-def _send(client: termmesh, workspace_id: str, window_id: str, **fields) -> list[dict]:
+def _open_from_palette(client: termmesh, window_id: str) -> None:
+    """Runs the palette's Send Task command the way a person does: query, Return."""
+    client._call("debug.command_palette.toggle", {"window_id": window_id})
+    client._call("debug.command_palette.set_query", {"window_id": window_id, "query": ">send task"})
+
+    def selected():
+        payload = client._call("debug.command_palette.results", {"window_id": window_id, "limit": 10}) or {}
+        rows = payload.get("results") or []
+        return rows and rows[0].get("command_id") == "palette.sendTask"
+
+    _wait(selected, "Send Task at the top of the palette", timeout=5.0)
+    client.simulate_shortcut("enter")
+
+
+def _send(client: termmesh, workspace_id: str, window_id: str, from_palette: bool = False, **fields) -> list[dict]:
     state = client.sheet_state(window_id)
     if state.get("attached_sheet") and state.get("active_sheet") is None:
         raise termmeshError(f"another sheet is already attached to the window: {state!r}")
-    _sheet(client, workspace_id, "present")
+    if from_palette:
+        _open_from_palette(client, window_id)
+    else:
+        _sheet(client, workspace_id, "present")
     _wait(lambda: _sheet(client, workspace_id, "state").get("presented"), "the Send Task sheet")
     _sheet(client, workspace_id, "fill", **fields)
     time.sleep(0.5)
@@ -136,7 +155,7 @@ def main() -> int:
 
             token = f"e2e-{uuid.uuid4().hex[:8]}"
             _send(
-                client, workspace_id, window_id,
+                client, workspace_id, window_id, from_palette=True,
                 task=f"Palette task {token}", owned_files="Sources/E2E/",
                 recipients=["local-1", "local-2"],
             )
@@ -173,7 +192,11 @@ def main() -> int:
             conflicts = _sheet(client, workspace_id, "state").get("conflicts") or []
             if not set(cards) & {row.get("task_id") for row in conflicts}:
                 raise termmeshError(f"overlapping owned files were not warned about: {conflicts!r}")
-            client.dismiss_sheet(window_id)
+            # Nothing was sent from this sheet, so Cancel closes it without asking.
+            _sheet(client, workspace_id, "cancel")
+            _wait(lambda: not _sheet(client, workspace_id, "state").get("presented"), "the sheet to close")
+            if _sheet(client, workspace_id, "state").get("close_confirmation") is not None:
+                raise termmeshError("Cancel asked to confirm although nothing was sent")
             for pane in (first, second):
                 client.send_key_surface(pane, "ctrl-c")
             if _focus(client, workspace_id) != focus_before:

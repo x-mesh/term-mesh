@@ -291,6 +291,86 @@
         }
       }
     },
+    "No task was created.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업이 만들어지지 않았습니다."
+          }
+        }
+      }
+    },
+    "Retry Failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실패한 멤버에게 다시 보내기"
+          }
+        }
+      }
+    },
+    "Sending…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내는 중…"
+          }
+        }
+      }
+    },
+    "Sent: %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄: %@"
+          }
+        }
+      }
+    },
+    "Sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄"
+          }
+        }
+      }
+    },
+    "Already sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 보냄"
+          }
+        }
+      }
+    },
+    "Already sent to %lld member(s). Closing does not take it back.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 %lld명에게 보냈습니다. 닫아도 보낸 작업은 취소되지 않습니다."
+          }
+        }
+      }
+    },
+    "Keep Open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계속 열어 두기"
+          }
+        }
+      }
+    },
     "Create Team": {
       "localizations": {
         "ko": {

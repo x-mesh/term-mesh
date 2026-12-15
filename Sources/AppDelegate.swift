@@ -187,7 +187,8 @@ struct TermMeshWindowRoot<Content: View>: View {
                 ))
             }
             .onReceive(NotificationCenter.default.publisher(for: .sendTaskSheetRequested)) { note in
-                guard let workspaceId = note.userInfo?[SendTaskSheet.workspaceIDUserInfoKey] as? UUID,
+                guard MainWindowPresentationRouter.targets(note, windowID: windowID),
+                      let workspaceId = note.userInfo?[SendTaskSheet.workspaceIDUserInfoKey] as? UUID,
                       tabManager.tabs.contains(where: { $0.id == workspaceId }),
                       let draft = TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) else { return }
                 sheetCoordinator.present(.sendTask(draft))

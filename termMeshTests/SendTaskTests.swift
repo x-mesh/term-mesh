@@ -141,6 +141,143 @@ final class SendTaskTests: XCTestCase {
         )
     }
 
+    func testAReplyWithoutATaskIdIsAFailure() {
+        let outcome = SendTaskSender.outcome(name: "a", response: #"{"id":1,"ok":true,"result":{}}"#)
+        XCTAssertNil(outcome.taskId)
+        XCTAssertNotNil(outcome.error)
+    }
+
+    // MARK: - Dispatch state machine
+
+    private final class IdSource {
+        var count = 0
+        func next() -> String { count += 1; return "id\(count)" }
+    }
+
+    /// Runs one try the way the sheet does, answering from `answers`, and
+    /// returns the request ids it put on the wire.
+    private func run(_ dispatch: inout SendTaskDispatch, answers: [UUID: SendTaskSender.Outcome]) -> [(UUID, String)] {
+        var wire: [(UUID, String)] = []
+        while let id = dispatch.next() {
+            wire.append((id, dispatch.requestIds[id]!))
+            dispatch.record(id, answers[id]!)
+        }
+        return wire
+    }
+
+    func testARetryAfterAPartialFailureSendsOnlyToTheFailedRecipientWithItsFirstRequestId() {
+        let a = UUID(), b = UUID()
+        let ids = IdSource()
+        var dispatch = SendTaskDispatch()
+        XCTAssertEqual(dispatch.start([a, b], newId: ids.next), [a, b])
+        let wave = dispatch.waveId
+        XCTAssertNotNil(wave)
+        let first = run(&dispatch, answers: [
+            a: .init(name: "a", taskId: "t1", error: nil),
+            b: .init(name: "b", taskId: nil, error: "socket closed"),
+        ])
+        XCTAssertFalse(dispatch.isRunning)
+        XCTAssertFalse(dispatch.isComplete)
+        XCTAssertEqual(dispatch.sentIds, [a])
+        XCTAssertEqual(dispatch.failures.map(\.id), [b])
+        XCTAssertEqual(dispatch.failures.first?.reason, "socket closed")
+
+        // Even if the sent recipient is still selected, it is not sent again.
+        XCTAssertEqual(dispatch.start([a, b], newId: ids.next), [b])
+        let retry = run(&dispatch, answers: [b: .init(name: "b", taskId: "t2", error: nil)])
+        XCTAssertEqual(retry.map(\.0), [b])
+        XCTAssertEqual(retry.first?.1, first.first { $0.0 == b }?.1, "a retry reuses the recipient's request id")
+        XCTAssertEqual(dispatch.waveId, wave, "a retry stays in the same dispatch")
+        XCTAssertTrue(dispatch.isComplete)
+
+        let wire = first + retry
+        XCTAssertEqual(wire.filter { $0.0 == a }.count, 1, "the recipient that got the task is never sent to again")
+        XCTAssertEqual(Set(wire.filter { $0.0 == b }.map(\.1)).count, 1)
+        XCTAssertEqual(dispatch.start([a, b], newId: ids.next), [], "nothing is left to send")
+    }
+
+    func testCancelStopsTheRecipientsNotYetSentTo() {
+        let a = UUID(), b = UUID(), c = UUID()
+        var dispatch = SendTaskDispatch()
+        _ = dispatch.start([a, b, c], newId: IdSource().next)
+        XCTAssertEqual(dispatch.next(), a)
+        dispatch.cancel()
+        XCTAssertNil(dispatch.next(), "no recipient is sent to after a cancel")
+        // The request already on the wire still lands.
+        dispatch.record(a, .init(name: "a", taskId: "t1", error: nil))
+        XCTAssertEqual(dispatch.states[b], .cancelled)
+        XCTAssertEqual(dispatch.states[c], .cancelled)
+        XCTAssertEqual(dispatch.sentIds, [a])
+        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 1))
+    }
+
+    func testClosingAsksOnlyWhenSomeoneAlreadyHasTheTask() {
+        let a = UUID()
+        var dispatch = SendTaskDispatch()
+        XCTAssertEqual(dispatch.closeStep(), .close)
+        _ = dispatch.start([a], newId: IdSource().next)
+        XCTAssertNil(dispatch.waveId, "one recipient is not a dispatch group")
+        _ = run(&dispatch, answers: [a: .init(name: "a", taskId: nil, error: "busy")])
+        XCTAssertEqual(dispatch.closeStep(), .close, "nothing was sent, so closing loses nothing")
+    }
+
+    func testAFailedSendKeepsTheSheetOpenWithTheReason() {
+        let a = UUID(), b = UUID()
+        var dispatch = SendTaskDispatch()
+        _ = dispatch.start([a, b], newId: IdSource().next)
+        _ = run(&dispatch, answers: [
+            a: .init(name: "a", taskId: nil, error: "agent_busy"),
+            b: .init(name: "b", taskId: nil, error: "not_found"),
+        ])
+        XCTAssertFalse(dispatch.isComplete, "the sheet closes only when every recipient has the task")
+        XCTAssertEqual(dispatch.failures.map(\.reason), ["agent_busy", "not_found"])
+    }
+
+    func testTheFirstSendOverAnOverlapOnlyArmsTheWarning() {
+        var dispatch = SendTaskDispatch()
+        XCTAssertEqual(dispatch.submitStep(canSend: true, hasOverlap: true, overlapAcknowledged: false), .acknowledgeOverlap)
+        XCTAssertEqual(dispatch.submitStep(canSend: true, hasOverlap: true, overlapAcknowledged: true), .send)
+        XCTAssertEqual(dispatch.submitStep(canSend: true, hasOverlap: false, overlapAcknowledged: false), .send)
+        XCTAssertEqual(dispatch.submitStep(canSend: false, hasOverlap: false, overlapAcknowledged: false), .none)
+        _ = dispatch.start([UUID()], newId: IdSource().next)
+        XCTAssertEqual(dispatch.submitStep(canSend: true, hasOverlap: false, overlapAcknowledged: false), .none,
+                       "Send does nothing while a try is running")
+    }
+
+    // MARK: - Palette entry
+
+    @MainActor
+    func testThePaletteCommandPostsNothingWhenTheSwitchIsOff() {
+        let suite = "send-task-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var posted = 0
+        let token = NotificationCenter.default.addObserver(forName: .sendTaskSheetRequested, object: nil, queue: nil) { _ in
+            posted += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        XCTAssertFalse(SendTaskSheet.paletteRequest(
+            workspaceId: UUID(), windowID: UUID(), store: WorkspaceTeamSwitchStore(defaults: defaults)
+        ))
+        XCTAssertEqual(posted, 0)
+    }
+
+    @MainActor
+    func testASheetRequestNamesOneWindow() {
+        let workspaceId = UUID(), windowID = UUID()
+        var received: Notification?
+        let token = NotificationCenter.default.addObserver(forName: .sendTaskSheetRequested, object: nil, queue: nil) {
+            received = $0
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        SendTaskSheet.request(workspaceId: workspaceId, windowID: windowID)
+        let note = try? XCTUnwrap(received)
+        XCTAssertEqual(note?.userInfo?[SendTaskSheet.workspaceIDUserInfoKey] as? UUID, workspaceId)
+        XCTAssertEqual(note.flatMap { MainWindowPresentationRouter.targetWindowID(from: $0) }, windowID)
+        XCTAssertFalse(note.map { MainWindowPresentationRouter.targets($0, windowID: UUID()) } ?? true,
+                       "another window does not open the sheet")
+    }
+
     @MainActor
     func testDraftIsOfferedOnlyWhenTheSwitchIsOn() {
         let suite = "send-task-tests-\(UUID().uuidString)"

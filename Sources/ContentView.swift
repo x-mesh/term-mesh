@@ -5895,11 +5895,10 @@ struct ContentView: View {
         // R4: immediately trigger one check cycle for the first active team
         registry.register(commandId: "palette.sendTask") {
             guard let workspaceId = tabManager.selectedWorkspace?.id,
-                  TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) != nil else {
+                  SendTaskSheet.paletteRequest(workspaceId: workspaceId, windowID: windowId) else {
                 NSSound.beep()
                 return
             }
-            SendTaskSheet.request(workspaceId: workspaceId)
         }
         registry.register(commandId: "palette.runWatchNow") {
             let teams = TeamOrchestrator.shared.teams
