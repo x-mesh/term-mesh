@@ -2179,8 +2179,17 @@ struct SizeArbiter {
     prefer_smallest: BTreeSet<u64>,
 }
 
+/// Which rule picked the arbitrated size, and for `LatestTypist` whose
+/// request it was. Logged with every winsize change the arbiter makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeRule {
+    SmallestGrid,
+    LatestTypist(u64),
+    Minimum,
+}
+
 impl SizeArbiter {
-    fn effective(&self) -> Option<(u16, u16)> {
+    fn decide(&self) -> Option<((u16, u16), SizeRule)> {
         let smallest_rule = self
             .prefer_smallest
             .iter()
@@ -2192,11 +2201,55 @@ impl SizeArbiter {
             .max_by_key(|&(_, stamp)| *stamp)
             .map(|(id, _)| *id);
         if let Some(id) = latest_typist.filter(|_| !smallest_rule) {
-            return self.requests.get(&id).copied();
+            return self
+                .requests
+                .get(&id)
+                .map(|&size| (size, SizeRule::LatestTypist(id)));
         }
         let cols = self.requests.values().map(|&(c, _)| c).min()?;
         let rows = self.requests.values().map(|&(_, r)| r).min()?;
-        Some((cols, rows))
+        let rule = if smallest_rule {
+            SizeRule::SmallestGrid
+        } else {
+            SizeRule::Minimum
+        };
+        Some(((cols, rows), rule))
+    }
+
+    fn effective(&self) -> Option<(u16, u16)> {
+        self.decide().map(|(size, _)| size)
+    }
+
+    /// The arbitration as one log field: the rule, then every live request
+    /// in requester order, `*` marking the requests with an activity stamp
+    /// and `s` the ones that asked for the smallest grid.
+    fn describe(&self) -> String {
+        let rule = match self.decide() {
+            Some((_, SizeRule::SmallestGrid)) => "smallest_grid".to_string(),
+            Some((_, SizeRule::LatestTypist(id))) => format!("latest_typist:{id}"),
+            Some((_, SizeRule::Minimum)) => "minimum".to_string(),
+            None => "none".to_string(),
+        };
+        let mut ids: Vec<u64> = self.requests.keys().copied().collect();
+        ids.sort_unstable();
+        let requests: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let (cols, rows) = self.requests[id];
+                let typed = if self.activity_stamps.contains_key(id) {
+                    "*"
+                } else {
+                    ""
+                };
+                let smallest = if self.prefer_smallest.contains(id) {
+                    "s"
+                } else {
+                    ""
+                };
+                format!("{id}:{cols}x{rows}{typed}{smallest}")
+            })
+            .collect();
+        format!("{rule} [{}]", requests.join(" "))
     }
 }
 
@@ -3632,9 +3685,14 @@ impl PtySurface {
                 let stamp = arbiter.next_stamp;
                 arbiter.activity_stamps.insert(requester, stamp);
             }
-            arbiter.effective()
+            (arbiter.effective(), arbiter.describe())
         };
-        self.apply_arbitrated(effective)
+        let cause = if claim_authority {
+            "resize_claim"
+        } else {
+            "resize"
+        };
+        self.apply_arbitrated(effective, cause, requester)
     }
 
     /// Mark `requester` as the attacher most recently typing into this PTY,
@@ -3652,9 +3710,9 @@ impl PtySurface {
             arbiter.next_stamp += 1;
             let stamp = arbiter.next_stamp;
             arbiter.activity_stamps.insert(requester, stamp);
-            arbiter.effective()
+            (arbiter.effective(), arbiter.describe())
         };
-        if let Err(e) = self.apply_arbitrated(effective) {
+        if let Err(e) = self.apply_arbitrated(effective, "input", requester) {
             tracing::warn!("post-input resize failed: {e}");
         }
     }
@@ -3704,9 +3762,9 @@ impl PtySurface {
             if arbiter.requests.remove(&requester).is_none() {
                 return;
             }
-            arbiter.effective()
+            (arbiter.effective(), arbiter.describe())
         };
-        if let Err(e) = self.apply_arbitrated(effective) {
+        if let Err(e) = self.apply_arbitrated(effective, "detach", requester) {
             tracing::warn!("post-detach resize failed: {e}");
         }
     }
@@ -3715,7 +3773,16 @@ impl PtySurface {
     /// one. The guard is what makes `note_input`'s per-keystroke call
     /// affordable; TIOCSWINSZ with an unchanged size would not SIGWINCH
     /// anyway, so nothing is lost by skipping it.
-    fn apply_arbitrated(&self, effective: Option<(u16, u16)>) -> std::io::Result<()> {
+    ///
+    /// Every change is logged with the request that caused it and the whole
+    /// arbitration, so a pane drawn at the wrong size can be traced to the
+    /// attacher whose request won (`size_requester` in the attach log).
+    fn apply_arbitrated(
+        &self,
+        (effective, arbitration): (Option<(u16, u16)>, String),
+        cause: &'static str,
+        requester: u64,
+    ) -> std::io::Result<()> {
         let Some((c, r)) = effective else {
             return Ok(());
         };
@@ -3726,6 +3793,15 @@ impl PtySurface {
         if current == (c, r) {
             return Ok(());
         }
+        tracing::info!(
+            surface = %hex_short(&self.surface_id),
+            from = %format!("{}x{}", current.0, current.1),
+            to = %format!("{c}x{r}"),
+            cause,
+            requester,
+            arbitration = %arbitration,
+            "pty winsize changed"
+        );
         self.resize(c, r)
     }
 
@@ -6166,6 +6242,32 @@ pub(super) fn hex_short(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn size_arbiter_names_the_rule_and_every_request() {
+        let mut arbiter = SizeArbiter::default();
+        assert_eq!(arbiter.describe(), "none []");
+
+        arbiter.requests.insert(2, (80, 24));
+        arbiter.requests.insert(1, (120, 40));
+        assert_eq!(arbiter.decide(), Some(((80, 24), SizeRule::Minimum)));
+        assert_eq!(arbiter.describe(), "minimum [1:120x40 2:80x24]");
+
+        // The pane someone typed into wins over the smaller watcher.
+        arbiter.next_stamp += 1;
+        arbiter.activity_stamps.insert(1, arbiter.next_stamp);
+        assert_eq!(
+            arbiter.decide(),
+            Some(((120, 40), SizeRule::LatestTypist(1)))
+        );
+        assert_eq!(arbiter.describe(), "latest_typist:1 [1:120x40* 2:80x24]");
+
+        // An attacher that asked for the smallest grid overrides the typist.
+        arbiter.prefer_smallest.insert(2);
+        assert_eq!(arbiter.decide(), Some(((80, 24), SizeRule::SmallestGrid)));
+        assert_eq!(arbiter.describe(), "smallest_grid [1:120x40* 2:80x24s]");
+        assert_eq!(arbiter.effective(), Some((80, 24)));
+    }
     #[test]
     fn screen_model_survives_resize_clipping_a_wide_character() {
         let mut model = super::ScreenModel::new(70, 3).unwrap();

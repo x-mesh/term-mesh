@@ -1458,6 +1458,17 @@ async fn reader_loop(
                         AttachMode::CoWrite | AttachMode::TakeOver => AttachMode::CoWrite,
                         _ => AttachMode::ReadOnly,
                     };
+                // Ties this connection's winsize requester number to its
+                // peer, so a "pty winsize changed" line names who resized.
+                tracing::info!(
+                    connection_id,
+                    size_requester,
+                    peer_id = %hex::encode(&peer_id),
+                    surface = %super::surface::hex_short(&req.surface_id),
+                    client_size = %format!("{}x{}", req.client_cols, req.client_rows),
+                    mode = ?granted,
+                    "peer attached surface"
+                );
 
                 // R1 (peer-relay-bulk-loss): resolve the resume request and
                 // capture the exact snapshot the relay task below will
