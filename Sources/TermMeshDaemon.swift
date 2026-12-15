@@ -8,7 +8,7 @@ import Security
 /// Uses JSON-RPC 2.0 (line-delimited) protocol.
 // @unchecked: callers already use this from background queues. Request ids,
 // runtime ownership and run intent each have their own lock. `daemonProcess`,
-// `eventSubscriptionTask` and `worktreeEnabled` have none: start writes
+// `eventSubscription` and `worktreeEnabled` have none: start writes
 // `daemonProcess` on `queue`, stop and quit on the caller's thread.
 final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     static let shared = TermMeshDaemon()
@@ -137,8 +137,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         }
     }
 
-    // Cancellation token for the events.subscribe streaming Task.
-    private var eventSubscriptionTask: Task<Void, Never>?
+    // The events.subscribe stream and its reconnect loop.
+    private var eventSubscription: DaemonEventSubscription?
 
     /// Whether worktree sandboxing is enabled for new tabs.
     @Published var worktreeEnabled: Bool = false
@@ -2116,123 +2116,62 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// Call once from AppDelegate after `startDaemon()`.  Safe to call multiple
     /// times — a running subscription is cancelled before the new one starts.
     func startEventSubscription() {
-        eventSubscriptionTask?.cancel()
-        eventSubscriptionTask = Task.detached(priority: .utility) { [weak self] in
-            let backoffSequence = [1.0, 2.0, 5.0]
-            var attempt = 0
-            var lastWatchdogRespawn: UInt64?
-            while !Task.isCancelled {
+        eventSubscription?.stop()
+        let lastWatchdogRespawn = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
+        let subscription = DaemonEventSubscription(
+            socketPath: { [weak self] in self?.socketPath },
+            nextRequestID: { [weak self] in self?.nextRpcId() ?? 0 },
+            onConnectFailure: { [weak self] attempt in
                 guard let self else { return }
-                let path = self.socketPath
-                let id = self.nextRpcId()
-                let request: [String: Any] = [
-                    "id": id,
-                    "method": "events.subscribe",
-                    // xk_run is strictly opt-in on the daemon side — it is only
-                    // delivered because we name it here (docs/xk-panel-phase2.md).
-                    "params": ["kinds": ["agent_usage_tick", "xk_run"]],
-                ]
-                guard var jsonLine = try? JSONSerialization.data(withJSONObject: request),
-                      !Task.isCancelled else { break }
-                jsonLine.append(UInt8(ascii: "\n"))
-
-                let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-                guard fd >= 0 else {
-                    let delay = backoffSequence[min(attempt, backoffSequence.count - 1)]
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    attempt += 1
-                    continue
-                }
-
-                var connectOK = false
-                var addr = sockaddr_un()
-                addr.sun_family = sa_family_t(AF_UNIX)
-                let pathBytes = path.utf8CString
-                if pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) {
-                    withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                        ptr.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dest in
-                            for (i, b) in pathBytes.enumerated() { dest[i] = b }
-                        }
-                    }
-                    connectOK = withUnsafePointer(to: &addr) { ptr in
-                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
-                            Darwin.connect(fd, sp, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
-                        }
-                    }
-                }
-
-                guard connectOK else {
-                    close(fd)
-                    let delay = backoffSequence[min(attempt, backoffSequence.count - 1)]
-                    attempt += 1
-                    // This reconnect loop is the one place that reliably
-                    // observes a dead daemon (adopted daemons have no Process
-                    // handle; spawned ones have no termination handler), so
-                    // it is also where recovery must start — see
-                    // `watchdogShouldRespawn` for the thresholds.
-                    if Self.watchdogShouldRespawn(
+                // This reconnect loop is the one place that reliably
+                // observes a dead daemon (adopted daemons have no Process
+                // handle; spawned ones have no termination handler), so
+                // it is also where recovery must start — see
+                // `watchdogShouldRespawn` for the thresholds.
+                let now = DispatchTime.now().uptimeNanoseconds
+                let respawn = lastWatchdogRespawn.withLock { last -> Bool in
+                    guard Self.watchdogShouldRespawn(
                         consecutiveFailures: attempt,
                         runIntended: self.daemonRunIntended,
-                        nowNanos: DispatchTime.now().uptimeNanoseconds,
-                        lastRespawnNanos: lastWatchdogRespawn
-                    ) {
-                        lastWatchdogRespawn = DispatchTime.now().uptimeNanoseconds
-                        Logger.daemon.error(
-                            "daemon socket unanswered after \(attempt, privacy: .public) subscribe attempts — re-running startDaemon"
-                        )
-                        RemoteWorkLog.warningOffMain(
-                            "This machine's daemon stopped answering — restarting it"
-                        )
-                        self.startDaemon(assertIntent: false)
-                    }
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
+                        nowNanos: now,
+                        lastRespawnNanos: last
+                    ) else { return false }
+                    last = now
+                    return true
                 }
-
-                // Connected — send the subscribe request.
-                _ = jsonLine.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
-                attempt = 0  // reset backoff on successful connect
+                if respawn {
+                    Logger.daemon.error(
+                        "daemon socket unanswered after \(attempt, privacy: .public) subscribe attempts — re-running startDaemon"
+                    )
+                    RemoteWorkLog.warningOffMain(
+                        "This machine's daemon stopped answering — restarting it"
+                    )
+                    self.startDaemon(assertIntent: false)
+                }
+            },
+            onConnected: {
                 // Finished before the read loop starts, so the restarted
                 // daemon holds this app's route as soon as it is reconnected.
                 let appSocket = await MainActor.run { TerminalController.shared.socketPath }
                 MeshAppRoute.register(socketPath: appSocket)
-
-                // Read NDJSON lines until the connection drops or task is cancelled.
-                var buf = Data(capacity: 65536)
-                var readBuf = [UInt8](repeating: 0, count: 4096)
-                var firstLine = true  // skip the ack line
-                readLoop: while !Task.isCancelled {
-                    let n = Darwin.read(fd, &readBuf, readBuf.count)
-                    if n <= 0 { break }
-                    buf.append(contentsOf: readBuf[0..<n])
-                    // Process all complete lines (\n-terminated) from buf.
-                    while let nlIdx = buf.firstIndex(of: UInt8(ascii: "\n")) {
-                        let lineData = buf[buf.startIndex..<nlIdx]
-                        buf = buf[(nlIdx + 1)...]
-                        if firstLine { firstLine = false; continue }  // skip ack
-                        guard !lineData.isEmpty,
-                              let msg = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                              let kind = msg["kind"] as? String else { continue }
-                        switch kind {
-                        case "agent_usage_tick":
-                            self.handleAgentUsageTick(payload: msg)
-                        case "xk_run":
-                            // XK-EVENTS-v1 panel-run telemetry → dashboard store.
-                            // Thread-safe ingest; no main-thread hop needed here.
-                            TeamDataStore.shared.ingestXkPanelRun(payload: msg)
-                        case "keepalive":
-                            break  // heartbeat — no action needed
-                        default:
-                            Logger.daemon.debug("events.subscribe unhandled kind: \(kind, privacy: .public)")
-                        }
-                    }
+            },
+            onEvent: { [weak self] kind, msg in
+                switch kind {
+                case "agent_usage_tick":
+                    self?.handleAgentUsageTick(payload: msg)
+                case "xk_run":
+                    // XK-EVENTS-v1 panel-run telemetry → dashboard store.
+                    // Thread-safe ingest; no main-thread hop needed here.
+                    TeamDataStore.shared.ingestXkPanelRun(payload: msg)
+                case "keepalive":
+                    break  // heartbeat — no action needed
+                default:
+                    Logger.daemon.debug("events.subscribe unhandled kind: \(kind, privacy: .public)")
                 }
-                close(fd)
-                if Task.isCancelled { break }
-                // Brief pause before reconnect attempt.
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-        }
+        )
+        eventSubscription = subscription
+        subscription.start()
     }
 
     /// Thread-safe RPC ID increment (called from multiple threads).
@@ -2700,6 +2639,156 @@ extension TermMeshDaemon {
                 return schedule()
             }
             attempt(now)
+        }
+    }
+}
+
+/// The daemon's `events.subscribe` stream: connects, subscribes, hands each
+/// event line on, and reconnects when the connection drops or the daemon is
+/// down. Split from `TermMeshDaemon` so the reconnect loop can be stopped and
+/// driven against a test socket; the daemon supplies every side effect.
+final class DaemonEventSubscription: @unchecked Sendable {
+    typealias EventHandler = @Sendable (_ kind: String, _ message: [String: Any]) -> Void
+
+    private let socketPath: @Sendable () -> String?
+    private let nextRequestID: @Sendable () -> Int
+    private let onConnectFailure: @Sendable (_ consecutiveFailures: Int) -> Void
+    private let onConnected: @Sendable () async -> Void
+    private let onEvent: EventHandler
+    private let backoffSeconds: [Double]
+    private let reconnectPauseSeconds: Double
+    private let state = OSAllocatedUnfairLock<(task: Task<Void, Never>?, fd: Int32?, stopped: Bool)>(
+        initialState: (nil, nil, false)
+    )
+
+    init(
+        socketPath: @escaping @Sendable () -> String?,
+        nextRequestID: @escaping @Sendable () -> Int,
+        onConnectFailure: @escaping @Sendable (_ consecutiveFailures: Int) -> Void,
+        onConnected: @escaping @Sendable () async -> Void,
+        onEvent: @escaping EventHandler,
+        backoffSeconds: [Double] = [1.0, 2.0, 5.0],
+        reconnectPauseSeconds: Double = 1.0
+    ) {
+        self.socketPath = socketPath
+        self.nextRequestID = nextRequestID
+        self.onConnectFailure = onConnectFailure
+        self.onConnected = onConnected
+        self.onEvent = onEvent
+        self.backoffSeconds = backoffSeconds
+        self.reconnectPauseSeconds = reconnectPauseSeconds
+    }
+
+    func start() {
+        let task = Task.detached(priority: .utility) { [self] in await run() }
+        state.withLock { $0.task = task }
+    }
+
+    /// Ends the stream and its reconnects. The loop can be blocked in `read`,
+    /// which cancellation does not interrupt, so the open connection is shut
+    /// down as well.
+    func stop() {
+        let (task, fd) = state.withLock { current -> (Task<Void, Never>?, Int32?) in
+            current.stopped = true
+            return (current.task, current.fd)
+        }
+        task?.cancel()
+        if let fd { Darwin.shutdown(fd, SHUT_RDWR) }
+    }
+
+    private var stopped: Bool { state.withLock { $0.stopped } || Task.isCancelled }
+
+    private func sleep(_ seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private func run() async {
+        var attempt = 0
+        while !stopped {
+            guard let path = socketPath() else { return }
+            let request: [String: Any] = [
+                "id": nextRequestID(),
+                "method": "events.subscribe",
+                // xk_run is strictly opt-in on the daemon side — it is only
+                // delivered because we name it here (docs/xk-panel-phase2.md).
+                "params": ["kinds": ["agent_usage_tick", "xk_run"]],
+            ]
+            guard var jsonLine = try? JSONSerialization.data(withJSONObject: request),
+                  !stopped else { break }
+            jsonLine.append(UInt8(ascii: "\n"))
+
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else {
+                let delay = backoffSeconds[min(attempt, backoffSeconds.count - 1)]
+                await sleep(delay)
+                attempt += 1
+                continue
+            }
+
+            var connectOK = false
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            let pathBytes = path.utf8CString
+            if pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) {
+                withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                    ptr.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dest in
+                        for (i, b) in pathBytes.enumerated() { dest[i] = b }
+                    }
+                }
+                connectOK = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
+                        Darwin.connect(fd, sp, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                    }
+                }
+            }
+
+            guard connectOK else {
+                close(fd)
+                let delay = backoffSeconds[min(attempt, backoffSeconds.count - 1)]
+                attempt += 1
+                onConnectFailure(attempt)
+                await sleep(delay)
+                continue
+            }
+            let registered = state.withLock { current -> Bool in
+                guard !current.stopped else { return false }
+                current.fd = fd
+                return true
+            }
+            guard registered else {
+                close(fd)
+                break
+            }
+
+            // Connected — send the subscribe request.
+            _ = jsonLine.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+            attempt = 0  // reset backoff on successful connect
+            await onConnected()
+
+            // Read NDJSON lines until the connection drops or the stream stops.
+            var buf = Data(capacity: 65536)
+            var readBuf = [UInt8](repeating: 0, count: 4096)
+            var firstLine = true  // skip the ack line
+            while !stopped {
+                let n = Darwin.read(fd, &readBuf, readBuf.count)
+                if n <= 0 { break }
+                buf.append(contentsOf: readBuf[0..<n])
+                // Process all complete lines (\n-terminated) from buf.
+                while let nlIdx = buf.firstIndex(of: UInt8(ascii: "\n")) {
+                    let lineData = buf[buf.startIndex..<nlIdx]
+                    buf = buf[(nlIdx + 1)...]
+                    if firstLine { firstLine = false; continue }  // skip ack
+                    guard !lineData.isEmpty,
+                          let msg = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                          let kind = msg["kind"] as? String else { continue }
+                    onEvent(kind, msg)
+                }
+            }
+            state.withLock { $0.fd = nil }
+            close(fd)
+            if stopped { break }
+            // Brief pause before reconnect attempt.
+            await sleep(reconnectPauseSeconds)
         }
     }
 }

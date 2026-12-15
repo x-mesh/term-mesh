@@ -1206,3 +1206,168 @@ final class DaemonImageWatchTests: XCTestCase {
         XCTAssertEqual(daemon.calls.count, 6, "an unread status is not a new image")
     }
 }
+
+/// The daemon `events.subscribe` stream's reconnect loop (#1355 L4).
+final class DaemonEventSubscriptionTests: XCTestCase {
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _kinds: [String] = []
+        private var _connected = 0
+        private var _failures = 0
+        func event(_ kind: String) { lock.lock(); _kinds.append(kind); lock.unlock() }
+        func connected() { lock.lock(); _connected += 1; lock.unlock() }
+        func failed() { lock.lock(); _failures += 1; lock.unlock() }
+        var kinds: [String] { lock.lock(); defer { lock.unlock() }; return _kinds }
+        var connections: Int { lock.lock(); defer { lock.unlock() }; return _connected }
+        var failures: Int { lock.lock(); defer { lock.unlock() }; return _failures }
+    }
+
+    /// A daemon socket that accepts subscribers, reads each subscribe line,
+    /// answers with an ack, and then does what the test asks.
+    private final class FakeDaemon: @unchecked Sendable {
+        let path: String
+        private let listener: Int32
+        private let lock = NSLock()
+        private var accepted: [Int32] = []
+        private var subscribeLines: [String] = []
+
+        init() throws {
+            path = "/tmp/tm-sub-\(UUID().uuidString.prefix(8)).sock"
+            unlink(path)
+            listener = socket(AF_UNIX, SOCK_STREAM, 0)
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: path.utf8CString.count) { dest in
+                    for (i, b) in path.utf8CString.enumerated() { dest[i] = b }
+                }
+            }
+            let bound = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard bound == 0, listen(listener, 8) == 0 else {
+                throw NSError(domain: "FakeDaemon", code: Int(errno))
+            }
+        }
+
+        deinit {
+            close(listener)
+            lock.lock(); accepted.forEach { close($0) }; lock.unlock()
+            unlink(path)
+        }
+
+        /// Waits for the next subscriber, reads its subscribe line, sends the
+        /// ack, and returns the connection; nil when none comes in `timeout`.
+        func acceptSubscriber(timeout: TimeInterval) -> Int32? {
+            var pfd = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&pfd, 1, Int32(timeout * 1000)) > 0 else { return nil }
+            let fd = accept(listener, nil, nil)
+            guard fd >= 0 else { return nil }
+            var line = Data()
+            var byte: UInt8 = 0
+            while read(fd, &byte, 1) == 1, byte != UInt8(ascii: "\n") { line.append(byte) }
+            lock.lock()
+            accepted.append(fd)
+            subscribeLines.append(String(decoding: line, as: UTF8.self))
+            lock.unlock()
+            send(fd, #"{"id":1,"result":{"subscribed":true}}"#)
+            return fd
+        }
+
+        func send(_ fd: Int32, _ line: String) {
+            let bytes = Array((line + "\n").utf8)
+            _ = bytes.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
+        }
+
+        var lines: [String] { lock.lock(); defer { lock.unlock() }; return subscribeLines }
+
+        /// True when the peer closed `fd` within `timeout`.
+        func peerClosed(_ fd: Int32, timeout: TimeInterval) -> Bool {
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&pfd, 1, Int32(timeout * 1000)) > 0 else { return false }
+            var byte: UInt8 = 0
+            return read(fd, &byte, 1) == 0
+        }
+    }
+
+    private func subscription(
+        _ daemon: FakeDaemon?, path: String? = nil, recorder: Recorder
+    ) -> DaemonEventSubscription {
+        let socketPath = path ?? daemon?.path ?? ""
+        return DaemonEventSubscription(
+            socketPath: { socketPath },
+            nextRequestID: { 7 },
+            onConnectFailure: { _ in recorder.failed() },
+            onConnected: { recorder.connected() },
+            onEvent: { kind, _ in recorder.event(kind) },
+            backoffSeconds: [0.05],
+            reconnectPauseSeconds: 0.05
+        )
+    }
+
+    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            usleep(10_000)
+        }
+        return condition()
+    }
+
+    func testADroppedSubscriptionReconnectsAndReceivesEventsAgain() throws {
+        let daemon = try FakeDaemon()
+        let recorder = Recorder()
+        let stream = subscription(daemon, recorder: recorder)
+        stream.start()
+        defer { stream.stop() }
+
+        let first = try XCTUnwrap(daemon.acceptSubscriber(timeout: 5), "no first subscriber")
+        daemon.send(first, #"{"kind":"agent_usage_tick","n":1}"#)
+        XCTAssertTrue(waitUntil { recorder.kinds == ["agent_usage_tick"] }, "\(recorder.kinds)")
+        close(first)  // the daemon went away
+
+        let second = try XCTUnwrap(daemon.acceptSubscriber(timeout: 5), "no reconnect")
+        daemon.send(second, #"{"kind":"xk_run","n":2}"#)
+        XCTAssertTrue(
+            waitUntil { recorder.kinds == ["agent_usage_tick", "xk_run"] }, "\(recorder.kinds)"
+        )
+        XCTAssertEqual(recorder.connections, 2)
+        XCTAssertEqual(daemon.lines.count, 2)
+        XCTAssertTrue(daemon.lines.allSatisfy { $0.contains(#""method":"events.subscribe""#) })
+    }
+
+    func testStopEndsAnIdleConnectionAndDoesNotReconnect() throws {
+        let daemon = try FakeDaemon()
+        let recorder = Recorder()
+        let stream = subscription(daemon, recorder: recorder)
+        stream.start()
+        let connection = try XCTUnwrap(daemon.acceptSubscriber(timeout: 5))
+        // An event read and handled puts the loop back in a blocking read;
+        // the pause lets it get there, so stop meets a read that cancellation
+        // alone cannot end (a stop before the read exits on its own).
+        daemon.send(connection, #"{"kind":"keepalive"}"#)
+        XCTAssertTrue(waitUntil { recorder.kinds == ["keepalive"] })
+        usleep(300_000)
+        XCTAssertFalse(daemon.peerClosed(connection, timeout: 0), "closed before stop")
+
+        stream.stop()
+        XCTAssertTrue(daemon.peerClosed(connection, timeout: 2), "stop left the connection open")
+        XCTAssertNil(daemon.acceptSubscriber(timeout: 0.5), "reconnected after stop")
+        XCTAssertEqual(recorder.connections, 1)
+    }
+
+    func testStopEndsTheRetriesWhileTheDaemonIsDown() throws {
+        let recorder = Recorder()
+        let missing = "/tmp/tm-sub-missing-\(UUID().uuidString.prefix(8)).sock"
+        let stream = subscription(nil, path: missing, recorder: recorder)
+        stream.start()
+        XCTAssertTrue(waitUntil { recorder.failures >= 2 }, "no retries: \(recorder.failures)")
+        stream.stop()
+        usleep(150_000)  // a retry already sleeping may report once more
+        let settled = recorder.failures
+        usleep(400_000)
+        XCTAssertEqual(recorder.failures, settled, "kept retrying after stop")
+    }
+}
