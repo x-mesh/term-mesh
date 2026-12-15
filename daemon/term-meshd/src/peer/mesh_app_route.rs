@@ -83,14 +83,31 @@ pub(crate) const ROUTE_WAIT: std::time::Duration = std::time::Duration::from_sec
 
 /// The app route, waiting up to `wait` for a registration when none is held.
 pub(crate) async fn route_within(wait: std::time::Duration) -> Option<Route> {
+    route_within_after_check(wait, || async {}).await
+}
+
+/// `route_within` with a step between the check and the wait, where a test
+/// lands a registration in the window a lost wakeup would need.
+async fn route_within_after_check<F, Fut>(
+    wait: std::time::Duration,
+    mut after_check: F,
+) -> Option<Route>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        // Registered as a waiter before the check, so a registration that
-        // lands between the two still wakes it.
+        // Created before the check: `notified()` records how many times
+        // `notify_waiters` has run, and its first poll completes at once if
+        // that count moved (tokio's documented guarantee for
+        // `notify_waiters`, unlike `notify_one`, which needs `enable`). So a
+        // registration between the check and the wait is not missed.
         let registered = ROUTE_SET.notified();
         if let Some(route) = route().await {
             return Some(route);
         }
+        after_check().await;
         if tokio::time::timeout_at(deadline, registered).await.is_err() {
             return route().await;
         }
@@ -368,6 +385,34 @@ mod tests {
             .unwrap()
             .expect("the registered route");
         assert_eq!(route.socket_path, "/tmp/app.sock");
+        clear_for_tests().await;
+    }
+
+    /// A registration that lands after the check finds no route and before
+    /// the wait starts must still end the wait at once (#1355 L5).
+    #[tokio::test]
+    async fn a_registration_between_the_check_and_the_wait_is_not_missed() {
+        let _route = TEST_ROUTE_LOCK.lock().await;
+        clear_for_tests().await;
+        let mut registered = false;
+        let start = tokio::time::Instant::now();
+        let route = route_within_after_check(std::time::Duration::from_secs(5), || {
+            let first = !registered;
+            registered = true;
+            async move {
+                if first {
+                    set(&json!({"socket_path": "/tmp/app.sock", "token": token()})).await;
+                }
+            }
+        })
+        .await
+        .expect("the route registered in the window");
+        assert_eq!(route.socket_path, "/tmp/app.sock");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "waited {:?} for a route already registered",
+            start.elapsed()
+        );
         clear_for_tests().await;
     }
 
