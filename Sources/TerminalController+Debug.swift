@@ -2780,11 +2780,19 @@ extension TerminalController {
         let delete = (params["delete"] as? Bool) ?? false
         let displayName = v2String(params, "display_name") ?? ""
         let port = (params["ssh_port"] as? NSNumber)?.intValue
+        // A fixed socket on the target, for a host the test knows exactly
+        // (another app's peer socket on the same Mac).
+        let remoteSocket = v2String(params, "remote_socket") ?? ""
+        guard remoteSocket.isEmpty || remoteSocket.hasPrefix("/") else {
+            return .err(code: "invalid_params", message: "remote_socket must be absolute", data: nil)
+        }
         let id: UUID? = v2MainSync {
             let store = PeerHostProfileStore.shared
             store.deleteAll(forSSHTarget: target)
             guard !delete else { return nil }
-            let profile = PeerHostProfile(displayName: displayName, sshTarget: target, sshPort: port)
+            let profile = PeerHostProfile(
+                displayName: displayName, sshTarget: target, remoteSocket: remoteSocket, sshPort: port
+            )
             store.upsert(profile)
             return profile.id
         }
