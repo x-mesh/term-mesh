@@ -200,4 +200,26 @@ final class PanePaddingSettingsTests: XCTestCase {
         XCTAssertEqual(PanePaddingSettings.clamped(-5), 0)
         XCTAssertEqual(PanePaddingSettings.clamped(100), CGFloat(PanePaddingSettings.range.upperBound))
     }
+
+    /// `min(max(.nan, lo), hi)` is NaN, so a NaN setting used to reach layout.
+    func testClampedTurnsNaNIntoANumberInRange() {
+        XCTAssertEqual(PanePaddingSettings.clamped(.nan), CGFloat(PanePaddingSettings.range.lowerBound))
+        XCTAssertEqual(
+            PanePaddingSettings.clamped(.nan, default: PanePaddingSettings.defaultBottom),
+            CGFloat(PanePaddingSettings.defaultBottom)
+        )
+    }
+}
+
+final class PaneSettingsNaNTests: XCTestCase {
+    func testGapClampedFallsBackToTheDefaultForNaN() {
+        XCTAssertEqual(PaneGapSettings.clamped(.nan), CGFloat(PaneGapSettings.defaultValue))
+    }
+
+    func testDurationClampedFallsBackToTheDefaultForNaN() {
+        XCTAssertEqual(
+            PaneTransitionAnimationSettings.clampedDuration(.nan),
+            PaneTransitionAnimationSettings.defaultDuration
+        )
+    }
 }
