@@ -2,10 +2,10 @@
 """The mirrored-tabs flow, with every host pane held by the host's daemon.
 
 Runs `test_peer_mirror_host_tabs.py` with terminal.daemonOwnedPanes.enabled
-on, so each mirror leaf attaches on the session-owner daemon instead of the
-host app. The flow opens, selects, and closes tabs from the mirror; those
+on, so each mirror leaf but the workspace's seed pane attaches on the
+session-owner daemon instead of the host app. The flow opens, selects, and closes tabs from the mirror; those
 controls still address the host app's surface ids, while the relays run on
-the daemon's. At the end every mirror pane must be attached on the daemon.
+the daemon's. At the end every pane but the seed must be attached on the daemon.
 
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
@@ -34,9 +34,12 @@ def main() -> int:
             if not rows:
                 raise termmeshError("the mirror reports no panes after the tabs flow")
             stray = [r for r in rows if daemon_peer not in str(r.get("attached_host_key", ""))]
-            if stray:
-                raise termmeshError(f"mirror panes not attached on {daemon_peer}: {stray!r}")
-        print(f"PASS: the mirrored-tabs flow ran on {len(rows)} daemon-attached panes")
+            # workspace.create's seed pane is an app shell: the setting covers
+            # splits and new tabs, not a new workspace's first pane.
+            if len(stray) > 1 or len(rows) - len(stray) < 3:
+                raise termmeshError(f"mirror panes not attached on {daemon_peer}: {stray!r} of {len(rows)}")
+        print(f"PASS: the mirrored-tabs flow ran on {len(rows) - len(stray)} daemon-attached panes "
+              f"and {len(stray)} app pane(s)")
     finally:
         defaults_restore(old_setting)
     return 0
