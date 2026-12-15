@@ -150,17 +150,14 @@ def _reply_cmd(tm_agent: str, marker: str, flags: str = "") -> str:
     return f"{tm_agent} reply {flags} \"{body}\"".replace("  ", " ")
 
 
-# How tm-agent reports a reply the leader app refused. The app refuses with
-# forged_agent or forged_team; the reverse route does not carry that code to
-# tm-agent today, which then prints the codeless form. Either is a refusal.
+# How tm-agent reports a reply the leader app refused: exit 1,
+# report_not_recorded, and the app's refusal code carried through the
+# reverse route.
 def _refused_as_forged(rc: int, out: str, code: str) -> bool:
     return (
         rc == 1
         and '"code": "report_not_recorded"' in out
-        and (
-            f"remote leader proxy [{code}]" in out
-            or "remote leader proxy returned non-ok" in out
-        )
+        and f"remote leader proxy [{code}]" in out
     )
 
 
@@ -322,10 +319,8 @@ def main() -> int:
                     )
                 if not _wait(lambda: _messages_with(c, honest), timeout_s=20, interval_s=0.5):
                     raise termmeshError(f"an honest reply after {flag} did not reach the leader")
-                named = f"[{code}]" in out
                 print(
-                    f"PASS: reply {flag} {value} refused (rc=1, report_not_recorded, "
-                    f"{'names ' + code if named else 'code not carried to tm-agent'}), "
+                    f"PASS: reply {flag} {value} refused with {code} (rc=1, report_not_recorded), "
                     f"recorded nowhere; an honest reply right after still arrives"
                 )
 
