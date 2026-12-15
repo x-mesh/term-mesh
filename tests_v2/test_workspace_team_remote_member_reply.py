@@ -247,7 +247,7 @@ def main() -> int:
                 raise termmeshError(f"route files are not owner-only: {routes!r}")
             print(f"PASS: adoption staged {sorted(routes)} on {target} as 0600")
 
-            # 2. A reply with no team environment reaches the leader once.
+            # 2. A reply with no team environment reaches the leader as one report and one inbox post.
             # With no task assigned, tm-agent records the reply and exits 2
             # (no_active_task); that is its normal outcome for this reply.
             marker = f"reply-{uuid.uuid4().hex[:12]}"
