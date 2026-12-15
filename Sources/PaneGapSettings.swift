@@ -7,8 +7,10 @@ enum PaneGapSettings {
     static let defaultValue = Double(BonsplitCardMetrics.gap)
     static let range = Double(BonsplitCardMetrics.gapRange.lowerBound)...Double(BonsplitCardMetrics.gapRange.upperBound)
 
+    /// NaN falls back to the default: `min(max(.nan, lo), hi)` is NaN.
     static func clamped(_ value: Double) -> CGFloat {
-        CGFloat(min(max(value, range.lowerBound), range.upperBound))
+        guard !value.isNaN else { return CGFloat(defaultValue) }
+        return CGFloat(min(max(value, range.lowerBound), range.upperBound))
     }
 
     static var current: CGFloat {
@@ -53,8 +55,10 @@ enum PaneTransitionAnimationSettings {
         UserDefaults.standard.object(forKey: key) as? Bool ?? defaultValue
     }
 
+    /// NaN falls back to the default: `min(max(.nan, lo), hi)` is NaN.
     static func clampedDuration(_ value: Double) -> Double {
-        min(max(value, durationRange.lowerBound), durationRange.upperBound)
+        guard !value.isNaN else { return defaultDuration }
+        return min(max(value, durationRange.lowerBound), durationRange.upperBound)
     }
 
     static var duration: Double {
@@ -104,8 +108,10 @@ enum PanePaddingSettings {
     static let defaultBottom: Double = 6
     static let range: ClosedRange<Double> = 0...24
 
-    static func clamped(_ value: Double) -> CGFloat {
-        CGFloat(min(max(value, range.lowerBound), range.upperBound))
+    /// NaN falls back to `fallback`: `min(max(.nan, lo), hi)` is NaN.
+    static func clamped(_ value: Double, default fallback: Double = range.lowerBound) -> CGFloat {
+        guard !value.isNaN else { return CGFloat(min(max(fallback, range.lowerBound), range.upperBound)) }
+        return CGFloat(min(max(value, range.lowerBound), range.upperBound))
     }
 
     static var currentHorizontal: CGFloat { stored(horizontalKey, default: defaultHorizontal) }
@@ -113,7 +119,7 @@ enum PanePaddingSettings {
     static var currentBottom: CGFloat { stored(bottomKey, default: defaultBottom) }
 
     private static func stored(_ key: String, default fallback: Double) -> CGFloat {
-        clamped(UserDefaults.standard.object(forKey: key) as? Double ?? fallback)
+        clamped(UserDefaults.standard.object(forKey: key) as? Double ?? fallback, default: fallback)
     }
 
     /// The rect the terminal grid may use inside `bounds` (not flipped: y grows
