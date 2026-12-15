@@ -1190,6 +1190,22 @@ enum DaemonOwnedPanes {
     /// What the daemon says about a key whose shell ended.
     static let goneShellContext = "surface is not running"
 
+    /// How a daemon that is shutting down or being replaced in place refuses
+    /// a shell. The next daemon still runs that shell, so a restore asks again.
+    static let closingStage = "admission"
+    static let closingContext = "daemon is shutting down"
+
+    /// Whether `error` is a refusal from a daemon that is going away rather
+    /// than its answer about the shell. During an update the app talks to the
+    /// daemon it is replacing, and a daemon from before `closingStage` existed
+    /// sends that refusal as a plain internal error, so that shape counts too.
+    /// A real internal error then fails only after the restore's attempts.
+    static func isClosingRefusal(_ error: Error) -> Bool {
+        guard case RelayError.ensureRejected(let code, let stage, let context) = error else { return false }
+        if stage == closingStage && context == closingContext { return true }
+        return code == "INTERNAL" && stage == "internal" && context == "surface ensure failed"
+    }
+
     /// Keys a restore is still attaching: their panes do not hold them yet,
     /// and a shell among them is not one no pane shows.
     private(set) static var restoringKeys = Set<String>()
@@ -1197,8 +1213,10 @@ enum DaemonOwnedPanes {
     /// Attach to the shell `saved` names, waiting for a daemon that is still
     /// starting. When the daemon says that shell is gone — it ended, or the
     /// daemon that ran it did — a new one starts in the same directory under
-    /// a new key: the old key names a shell that cannot come back. Any other
-    /// refusal is the daemon's answer and is thrown at once.
+    /// a new key: the old key names a shell that cannot come back. A refusal
+    /// from a daemon that is going away (`isClosingRefusal`) is retried like
+    /// a daemon that does not answer. Any other refusal is the daemon's
+    /// answer and is thrown at once.
     static func attachWhenDaemonIsUp(
         _ saved: PeerRunnerSurfaceSpec,
         workspaceID: UUID,
@@ -1239,7 +1257,7 @@ enum DaemonOwnedPanes {
                 spec = newSurfaceSpec(startingIn: saved.cwd)
                 failures += 1
             } catch {
-                if case RelayError.ensureRejected = error { throw error }
+                if case RelayError.ensureRejected = error, !isClosingRefusal(error) { throw error }
                 lastError = error
                 if daemonIsBeingReplaced() {
                     let started = replacementWaitStarted ?? clock.now

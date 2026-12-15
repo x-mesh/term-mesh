@@ -52,6 +52,15 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// before its process group is killed.
 const ORPHAN_AGENT_GRACE: Duration = Duration::from_secs(2);
 
+/// The E2E runner's state directory. Only a socket E2E run sets it, so the
+/// hold below never applies outside one.
+const E2E_STATE_DIR_ENV: &str = "TERMMESH_E2E_STATE_DIR";
+/// A file in that directory holding a number of milliseconds to wait with
+/// surface admission closed before the new image starts. It lets a test
+/// overlap an app's restore with the replacement deterministically.
+const E2E_HOLD_FILE: &str = "handoff-hold-ms";
+const E2E_HOLD_LIMIT: Duration = Duration::from_secs(10);
+
 struct Inherited {
     path: PathBuf,
     fds: Vec<i32>,
@@ -463,6 +472,14 @@ fn path_for_image(
     std::env::join_paths(dirs).ok()
 }
 
+/// The hold an E2E run asked for in `<state_dir>/handoff-hold-ms`, capped at
+/// [`E2E_HOLD_LIMIT`]. None without a state directory, a file, or a number.
+fn e2e_handoff_hold(state_dir: Option<&std::ffi::OsStr>) -> Option<Duration> {
+    let path = Path::new(state_dir?).join(E2E_HOLD_FILE);
+    let millis: u64 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    Some(Duration::from_millis(millis).min(E2E_HOLD_LIMIT))
+}
+
 /// `execve(binary)` with this process's arguments and environment plus
 /// `extra`. Returns only on failure.
 fn exec(binary: &Path, extra: &[(&str, OsString)]) -> std::io::Error {
@@ -568,6 +585,10 @@ pub async fn replace_image(
             return refusal.to_string();
         }
     };
+    if let Some(hold) = e2e_handoff_hold(std::env::var_os(E2E_STATE_DIR_ENV).as_deref()) {
+        tracing::warn!("E2E handoff hold: waiting {hold:?} with surface admission closed");
+        tokio::time::sleep(hold).await;
+    }
     let fds = handoff.manager.fds();
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
@@ -632,6 +653,25 @@ pub async fn replace_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_e2e_hold_needs_a_state_dir_and_a_number_and_is_capped() {
+        assert_eq!(e2e_handoff_hold(None), None);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(e2e_handoff_hold(Some(dir.path().as_os_str())), None);
+        std::fs::write(dir.path().join(E2E_HOLD_FILE), "1500\n").unwrap();
+        assert_eq!(
+            e2e_handoff_hold(Some(dir.path().as_os_str())),
+            Some(Duration::from_millis(1500))
+        );
+        std::fs::write(dir.path().join(E2E_HOLD_FILE), "999999").unwrap();
+        assert_eq!(
+            e2e_handoff_hold(Some(dir.path().as_os_str())),
+            Some(E2E_HOLD_LIMIT)
+        );
+        std::fs::write(dir.path().join(E2E_HOLD_FILE), "soon").unwrap();
+        assert_eq!(e2e_handoff_hold(Some(dir.path().as_os_str())), None);
+    }
 
     #[test]
     fn a_binary_put_over_the_checked_one_is_noticed() {

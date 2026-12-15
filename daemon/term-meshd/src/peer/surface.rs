@@ -5038,6 +5038,10 @@ pub enum EnsureError {
     NotRunning(Vec<u8>),
     Spawn(std::io::Error),
     Persistence(std::io::Error),
+    /// The daemon stopped admitting surfaces: it is shutting down or being
+    /// replaced in place. Reported apart from `Internal` so a client retries
+    /// against the daemon that comes up next.
+    Closing,
     Internal(&'static str),
 }
 
@@ -5049,6 +5053,7 @@ impl std::fmt::Display for EnsureError {
             Self::NotRunning(_) => f.write_str("SURFACE_NOT_RUNNING"),
             Self::Spawn(error) => write!(f, "{error}"),
             Self::Persistence(error) => write!(f, "PERSISTENCE_ERROR: {error}"),
+            Self::Closing => f.write_str("INTERNAL: daemon shutdown is committed"),
             Self::Internal(message) => write!(f, "INTERNAL: {message}"),
         }
     }

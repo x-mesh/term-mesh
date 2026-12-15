@@ -3252,7 +3252,7 @@ impl PeerHost {
     ) -> Result<EnsureOutcome, EnsureError> {
         let admission_guard = self.surface_admission.lock().unwrap();
         if admission_guard.closed {
-            return Err(EnsureError::Internal("daemon shutdown is committed"));
+            return Err(EnsureError::Closing);
         }
         let surface_id = surface_id_from_name(key);
         let lifecycle = self.surface_lifecycle_lock(&surface_id);
@@ -6279,6 +6279,31 @@ mod tests {
             other => panic!("expected WorkspaceUpdate.workspace_removed, got {other:?}"),
         }
         drop(guard);
+    }
+
+    #[tokio::test]
+    async fn an_ensure_after_admission_closes_reports_closing() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        host.evaluate_surface_admission(|| true);
+        let key = format!("{USER_SHELL_KEY_PREFIX}closing");
+        assert!(matches!(
+            host.ensure_surface(&key, &spec),
+            Err(EnsureError::Closing)
+        ));
+        assert!(matches!(
+            host.ensure_surface_with_env(&key, &spec, &[("A".into(), "B".into())]),
+            Err(EnsureError::Closing)
+        ));
+        assert_eq!(host.live_user_shell_count(), 0);
     }
 
     #[tokio::test]
