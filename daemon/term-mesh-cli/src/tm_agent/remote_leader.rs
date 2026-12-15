@@ -488,8 +488,8 @@ pub(crate) fn route_scoped_params(
 static DERIVED_REQUEST_TEAM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Record where this invocation's team came from. `explicit` is `--team`;
-/// `user_payload` marks commands whose requests the user wrote (`raw`,
-/// `batch`), whose team names are named rather than derived.
+/// `user_payload` marks a command whose request the user wrote (`raw`),
+/// whose team name is named rather than derived.
 pub(crate) fn record_request_team(explicit: Option<&str>, user_payload: bool) {
     let resolution = resolve_team_name_with_source(explicit);
     let derived = (!user_payload
@@ -1053,6 +1053,92 @@ mod remote_leader_route_file_tests {
         );
 
         assert_eq!(sent["team_name"], "ws-546b52d0", "{sent}");
+    }
+
+    /// `tm-agent [--team T] batch "status"` through a surface route carrying
+    /// `team_name: lane`: the `team.status` params the owner receives.
+    fn batch_status_params_sent_for(args: &[&str]) -> Value {
+        let dir = tempfile::tempdir().expect("tempdir");
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        env::set_var(
+            "TERMMESH_WORKSPACE_ID",
+            "546B52D0-0000-4000-8000-000000000000",
+        );
+        stage_surface_route(
+            dir.path(),
+            SURFACE_ID,
+            &route_json_with(&"5a".repeat(32), json!({"team_name": "lane"})),
+            0o600,
+        );
+        let socket_path = dir.path().join("app.sock");
+        let server = serve_once(
+            &socket_path,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true, "result": {}}}),
+        );
+
+        let cli = Cli::try_parse_from(args).expect("cli parses");
+        let team = request_team_name(&cli);
+        let Commands::Batch { commands } = &cli.command else {
+            panic!("expected a batch command");
+        };
+        let payloads = parse_batch_commands(commands, &team).expect("batch parses");
+        let _ = rpc_batch_per_call(&payloads, |method, params| {
+            rpc_call_timeout(&socket_path, method, params, 2)
+        });
+        let request = server.join().expect("server");
+
+        assert_eq!(request["method"], "peer.leader.call");
+        let params = &request["params"];
+        assert_eq!(params["method"], "team.status");
+        serde_json::from_str(params["params_json"].as_str().expect("params_json"))
+            .expect("inner params")
+    }
+
+    #[test]
+    fn a_batch_built_from_the_derived_team_goes_out_as_the_route_team() {
+        let _guard = RouteEnv::new();
+        let sent = batch_status_params_sent_for(&["tm-agent", "batch", "status"]);
+
+        assert_eq!(sent["team_name"], "lane", "{sent}");
+    }
+
+    #[test]
+    fn a_batch_under_a_team_flag_keeps_that_team() {
+        let _guard = RouteEnv::new();
+        let sent =
+            batch_status_params_sent_for(&["tm-agent", "--team", "ws-546b52d0", "batch", "status"]);
+
+        assert_eq!(sent["team_name"], "ws-546b52d0", "{sent}");
+    }
+
+    /// The vectors the app's `remoteSurfaceRouteFileName` is tested against
+    /// too, so the file the app stages is the one this lookup opens.
+    #[test]
+    fn surface_route_file_names_match_the_shared_vectors() {
+        let vectors: Vec<Value> =
+            serde_json::from_str(include_str!("testdata/surface_route_file_names.json"))
+                .expect("vectors parse");
+        assert!(vectors.len() >= 8);
+        for vector in vectors {
+            let surface_id = vector["surface_id"].as_str().expect("surface_id");
+            let name =
+                surface_remote_leader_route_file(Path::new("/home/user"), surface_id).map(|path| {
+                    assert_eq!(
+                        path.parent(),
+                        Some(Path::new("/home/user/.term-mesh/agent-routes"))
+                    );
+                    path.file_name()
+                        .expect("file name")
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            assert_eq!(
+                name.as_deref(),
+                vector["file_name"].as_str(),
+                "{surface_id}"
+            );
+        }
     }
 
     #[test]
