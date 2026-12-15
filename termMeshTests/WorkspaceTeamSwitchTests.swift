@@ -429,14 +429,24 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
             store.save(record(leader: UUID(), members: [UUID()]), for: notYetOpen)
             let orchestrator = TeamOrchestrator.shared
 
-            orchestrator.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: false)
+            let start = Date()
+            orchestrator.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: false, now: start)
             let teamName = Orchestrator.workspaceTeamName(for: live.workspace.id)
             XCTAssertEqual(orchestrator.teams[teamName]?.leaderPanelId, live.leader)
             XCTAssertEqual(orchestrator.teams[teamName]?.agents.compactMap(\.panelId), live.members)
             XCTAssertNotNil(store.record(for: empty.id), "an early retry keeps everything")
             XCTAssertNotNil(store.record(for: notYetOpen))
 
-            orchestrator.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: true)
+            // An earlier window's last retry, one second after this workspace
+            // was first seen: its shells may still be reattaching.
+            orchestrator.restoreWorkspaceTeamSwitchesNow(
+                store: store, dropUnresolved: true, now: start.addingTimeInterval(1)
+            )
+            XCTAssertNotNil(store.record(for: empty.id), "it has not had its own retries yet")
+
+            orchestrator.restoreWorkspaceTeamSwitchesNow(
+                store: store, dropUnresolved: true, now: start.addingTimeInterval(8)
+            )
             XCTAssertNil(store.record(for: empty.id), "its workspace came back without its panes")
             XCTAssertNotNil(store.record(for: notYetOpen), "its window is not there yet")
             XCTAssertNotNil(store.record(for: live.workspace.id))
@@ -515,5 +525,50 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
 
         XCTAssertFalse(TeamOrchestrator.shared.isWorkspaceTeamRefreshTimerRunning)
         XCTAssertNotNil(store.record(for: workspaceId), "a switch waiting for restore is not released")
+    }
+
+    /// Quitting closes panes and windows while the run loop still turns. The
+    /// saved switch must survive that, so the next launch can restore it.
+    func testQuittingDoesNotReleaseTheSwitch() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 1)
+        let wasQuitting = DaemonOwnedPanes.appIsQuitting
+        defer {
+            DaemonOwnedPanes.appIsQuitting = wasQuitting
+            cleanUp(live, teamWorkspaces: [live.workspace.id], store: store, cleanStore: cleanStore)
+        }
+        try withScriptedDaemon {
+            try enableSwitch(live, store: store)
+            DaemonOwnedPanes.appIsQuitting = true
+            live.app.unregisterMainWindow(live.window)
+
+            TeamOrchestrator.shared.refreshWorkspaceTeamSwitches(store: store)
+
+            XCTAssertNotNil(TeamOrchestrator.shared.teams[Orchestrator.workspaceTeamName(for: live.workspace.id)])
+            XCTAssertNotNil(store.record(for: live.workspace.id))
+        }
+    }
+
+    /// Tasks made over the socket (`tm-agent delegate`, `team.task.create`)
+    /// live in `TeamDataStore`; the switch's off guard and badges read them.
+    func testUnfinishedCountAndBadgeReadTheTeamsTaskBoard() throws {
+        let (store, cleanStore) = isolatedStore()
+        let live = try liveWorkspace(memberCount: 1)
+        defer { cleanUp(live, teamWorkspaces: [live.workspace.id], store: store, cleanStore: cleanStore) }
+        try withScriptedDaemon {
+            try enableSwitch(live, store: store)
+            let orchestrator = TeamOrchestrator.shared
+            let teamName = Orchestrator.workspaceTeamName(for: live.workspace.id)
+            let task = try XCTUnwrap(TeamDataStore.shared.createTask(
+                teamName: teamName, title: "open work", assignee: "local-1"
+            ))
+            XCTAssertEqual(orchestrator.unfinishedTaskCount(teamName: teamName), 1)
+
+            _ = TeamDataStore.shared.updateTask(teamName: teamName, taskId: task.id, status: "failed")
+            orchestrator.refreshWorkspaceTeamSwitches(store: store)
+
+            XCTAssertEqual(orchestrator.unfinishedTaskCount(teamName: teamName), 0)
+            XCTAssertEqual(orchestrator.workspaceTeamBadge(forPanelId: live.members[0]), .blocked)
+        }
     }
 }

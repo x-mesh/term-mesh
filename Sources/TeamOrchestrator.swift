@@ -1678,6 +1678,8 @@ final class TeamOrchestrator: ObservableObject {
 
     private var periodicRenderTimer: DispatchSourceTimer?
     private var workspaceTeamRefreshTimer: DispatchSourceTimer?
+    /// When a restore pass first found each saved switch's workspace open.
+    private var workspaceTeamRestoreFirstSeen: [UUID: Date] = [:]
     private var workspaceTeamBadges: [UUID: WorkspaceTeamPaneBadge] = [:]
 
 #if DEBUG
@@ -4488,8 +4490,11 @@ final class TeamOrchestrator: ObservableObject {
         return .off
     }
 
+    /// Socket task calls (`tm-agent delegate`, `team.task.*`) keep their
+    /// tasks in `TeamDataStore`, not in `taskBoards`.
     func unfinishedTaskCount(teamName: String) -> Int {
-        taskBoards[teamName, default: []].filter { Self.isUnfinishedTaskStatus($0.status) }.count
+        TeamDataStore.shared.listTasks(teamName: teamName)
+            .filter { Self.isUnfinishedTaskStatus($0.status) }.count
     }
 
     nonisolated static func isUnfinishedTaskStatus(_ status: String) -> Bool {
@@ -4541,6 +4546,13 @@ final class TeamOrchestrator: ObservableObject {
     /// before their panes exist.
     private static let workspaceTeamRestoreDelays: [TimeInterval] = [1, 3, 8]
 
+    /// How long a workspace must have been open, unresolved, before a last
+    /// retry may drop its record: one window's whole retry span, so another
+    /// window's earlier schedule cannot cut it short.
+    private static var workspaceTeamRestoreSpan: TimeInterval {
+        (workspaceTeamRestoreDelays.last ?? 0) - (workspaceTeamRestoreDelays.first ?? 0)
+    }
+
     /// Brings saved switches back after launch. Each window calls this once
     /// its workspaces are restored, and each call schedules its own retries:
     /// a window that is ready late gets the same chances as the first one.
@@ -4559,20 +4571,26 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
-    /// One restore pass. With `dropUnresolved`, a record whose workspace is
-    /// open but whose panes did not come back is dropped. A record whose
-    /// workspace is in no window is kept: its window may not be restored yet,
-    /// and that window's own retries will find it.
-    func restoreWorkspaceTeamSwitchesNow(store: WorkspaceTeamSwitchStore, dropUnresolved: Bool) {
+    /// One restore pass. With `dropUnresolved`, a record whose workspace has
+    /// been open for a whole retry span without its panes coming back is
+    /// dropped. A record whose workspace is in no window is kept: its window
+    /// may not be restored yet, and that window's own retries will find it.
+    func restoreWorkspaceTeamSwitchesNow(store: WorkspaceTeamSwitchStore, dropUnresolved: Bool, now: Date = Date()) {
         let managers = AppDelegate.shared.map {
             $0.mainWindowContexts.values.map(\.tabManager)
         } ?? []
         for (workspaceId, record) in store.records {
-            guard teams[Self.workspaceTeamName(for: workspaceId)] == nil else { continue }
+            guard teams[Self.workspaceTeamName(for: workspaceId)] == nil else {
+                workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+                continue
+            }
             guard let manager = managers.first(where: { $0.tabs.contains { $0.id == workspaceId } }),
                   let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
                 continue
             }
+            let firstSeen = workspaceTeamRestoreFirstSeen[workspaceId] ?? now
+            workspaceTeamRestoreFirstSeen[workspaceId] = firstSeen
+            let mayDrop = dropUnresolved && now.timeIntervalSince(firstSeen) >= Self.workspaceTeamRestoreSpan
             let livePanels = workspace.panels.reduce(into: [UUID: String?]()) { result, entry in
                 guard let terminal = entry.value as? TerminalPanel, terminal.remoteHostKey == nil else { return }
                 result[entry.key] = .some(terminal.daemonOwnedSurfaceSpec?.key)
@@ -4580,15 +4598,21 @@ final class TeamOrchestrator: ObservableObject {
             guard let request = Self.resolveWorkspaceTeamSwitch(
                 record, workspaceId: workspaceId, livePanels: livePanels
             ) else {
-                if dropUnresolved {
+                if mayDrop {
                     store.remove(for: workspaceId)
+                    workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
                     Logger.team.info("dropped saved workspace team for \(workspaceId.uuidString, privacy: .public): its panes did not come back")
                 }
                 continue
             }
             if case .failure(let error) = enableWorkspaceTeam(request, tabManager: manager, store: store) {
                 Logger.team.warning("could not restore workspace team for \(workspaceId.uuidString, privacy: .public): \(error.description, privacy: .public)")
-                if dropUnresolved { store.remove(for: workspaceId) }
+                if mayDrop {
+                    store.remove(for: workspaceId)
+                    workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+                }
+            } else {
+                workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
             }
         }
     }
@@ -4604,6 +4628,12 @@ final class TeamOrchestrator: ObservableObject {
 
     /// Drops members whose pane closed and recomputes the pane badges.
     func refreshWorkspaceTeamSwitches(store: WorkspaceTeamSwitchStore = .shared) {
+        // Quitting closes panes and windows while the run loop still turns.
+        // Releasing then would delete the saved switch the next launch needs.
+        guard !DaemonOwnedPanes.appIsQuitting else {
+            updateWorkspaceTeamRefreshTimer(active: false, store: store)
+            return
+        }
         var badges: [UUID: WorkspaceTeamPaneBadge] = [:]
         var touchedWorkspaces: [UUID: Workspace] = [:]
         for (workspaceId, _) in store.records {
@@ -4643,7 +4673,7 @@ final class TeamOrchestrator: ObservableObject {
                 }), for: workspaceId)
                 Logger.team.info("removed closed pane(s) from workspace team '\(teamName, privacy: .public)'")
             }
-            let tasks = taskBoards[teamName, default: []]
+            let tasks = TeamDataStore.shared.listTasks(teamName: teamName)
             for agent in remaining {
                 guard let panelId = agent.panelId else { continue }
                 let latest = tasks.filter { $0.assignee == agent.name }.max(by: { $0.updatedAt < $1.updatedAt })
