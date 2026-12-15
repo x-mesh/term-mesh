@@ -117,10 +117,12 @@ pub(crate) fn reply_params(claim: &Value, token: &str) -> Value {
 }
 
 /// Hands a reply the daemon claimed for an app sender to the app, which
-/// delivers it and settles the claim itself. An app that cannot be reached
-/// releases the claim so the sender's host may try again; a broken exchange
-/// leaves it in flight until its lease ends, since the app may already have
-/// delivered it.
+/// delivers it and settles the claim itself. An app that cannot be reached,
+/// or that refuses the hand-over, has not delivered it: the claim is
+/// released so the sender's host may try again. The app answers an error
+/// only before it starts delivering (a stale token or bad fields); once it
+/// delivers it returns a receipt. A broken exchange leaves the claim in
+/// flight until its lease ends, since the app may already have delivered it.
 pub(crate) async fn deliver_reply(route: &Route, claim: Value) -> Value {
     let request_id = claim["request_id"].clone();
     let failed = |reason: &str| json!({"state": "failed", "delivered": false, "request_id": request_id, "reason": reason});
@@ -135,13 +137,14 @@ pub(crate) async fn deliver_reply(route: &Route, claim: Value) -> Value {
             tracing::info!(state = %receipt["state"], "mesh reply handed to the app");
             receipt
         }
-        Err(RpcFailure::Rpc { message, .. }) => failed(&message),
+        Err(RpcFailure::Rpc { message, .. }) => {
+            let released = release(&claim).await;
+            tracing::info!(released, %message, "mesh reply refused by the app");
+            failed(&message)
+        }
         Err(RpcFailure::Unavailable(_)) => {
-            let released = super::mesh_reply_grants::settle(
-                &json!({"claim_id": claim["claim_id"], "delivered": false}),
-            )
-            .await;
-            tracing::info!(released = released.is_ok(), "mesh reply app unavailable");
+            let released = release(&claim).await;
+            tracing::info!(released, "mesh reply app unavailable");
             failed("reply_sender_unavailable")
         }
         Err(RpcFailure::Transport(error)) => {
@@ -149,6 +152,12 @@ pub(crate) async fn deliver_reply(route: &Route, claim: Value) -> Value {
             failed("mesh_transport_unavailable")
         }
     }
+}
+
+async fn release(claim: &Value) -> bool {
+    super::mesh_reply_grants::settle(&json!({"claim_id": claim["claim_id"], "delivered": false}))
+        .await
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -251,6 +260,61 @@ mod tests {
                 "mesh_transport_unavailable".into()
             ))
         );
+    }
+
+    /// An app that refuses the hand-over (a stale token after it restarted,
+    /// say) has not delivered the reply, so the claim must not wait out its
+    /// lease: the sender's host can send the same reply again at once.
+    #[tokio::test]
+    async fn a_reply_the_app_refuses_frees_its_grant_for_a_retry() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let manager = Mutex::new(crate::headless::HeadlessManager::new());
+        let key = [43u8; 32];
+        let principal = super::super::mesh_host_proof::HostPrincipal {
+            fingerprint: *blake3::hash(&key).as_bytes(),
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let issued = super::super::mesh_reply_grants::issue(
+            &manager,
+            json!({
+                "request_id": id, "peer_public_key": hex::encode(key),
+                "sender": {"kind": "leader", "team_name": "mesh"},
+            }),
+        )
+        .await;
+        assert!(issued["fingerprint"].is_string(), "{issued}");
+        let params = json!({"request_id": id, "text": "answer"});
+        let claim =
+            super::super::mesh_reply_grants::reply(&manager, Some(&principal), &params, true).await;
+        assert_eq!(claim["state"], "claimed", "{claim}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let app = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            let refusal = json!({"jsonrpc": "2.0", "id": 1,
+                "error": {"code": "mesh_reply_failed", "message": "reply_sender_unavailable"}});
+            write
+                .write_all(format!("{refusal}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+        let route = Route {
+            socket_path: socket.to_str().unwrap().to_string(),
+            token: token(),
+        };
+        let answer = deliver_reply(&route, claim).await;
+        app.await.unwrap();
+        assert_eq!(answer["reason"], "reply_sender_unavailable", "{answer}");
+
+        let retry =
+            super::super::mesh_reply_grants::reply(&manager, Some(&principal), &params, true).await;
+        assert_eq!(retry["state"], "claimed", "{retry}");
     }
 
     #[tokio::test]
