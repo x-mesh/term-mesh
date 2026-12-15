@@ -1677,6 +1677,10 @@ final class TeamOrchestrator: ObservableObject {
     @Published private(set) var agentRenderingPaused = false
 
     private var periodicRenderTimer: DispatchSourceTimer?
+    private var workspaceTeamRefreshTimer: DispatchSourceTimer?
+    /// When a restore pass first found each saved switch's workspace open.
+    private var workspaceTeamRestoreFirstSeen: [UUID: Date] = [:]
+    private var workspaceTeamBadges: [UUID: WorkspaceTeamPaneBadge] = [:]
 
 #if DEBUG
     /// Debug-only one-shot flag: log periodicRenderAgents on first fire only to avoid noise.
@@ -4171,6 +4175,7 @@ final class TeamOrchestrator: ObservableObject {
         case leaderMismatch(team: String, leaderPanelId: UUID)
         case agentNameConflict(name: String, team: String)
         case panelAlreadyMember(panelId: UUID, name: String)
+        case remoteMemberUnavailable(panelId: UUID, reason: String)
 
         var description: String {
             switch self {
@@ -4200,6 +4205,8 @@ final class TeamOrchestrator: ObservableObject {
                 return "Agent '\(name)' already exists in team '\(team)'."
             case .panelAlreadyMember(let panelId, let name):
                 return "panel \(panelId.uuidString) is already team member '\(name)'"
+            case .remoteMemberUnavailable(let panelId, let reason):
+                return "relay pane \(panelId.uuidString) cannot join: \(reason)"
             }
         }
 
@@ -4218,6 +4225,7 @@ final class TeamOrchestrator: ObservableObject {
             case .leaderMismatch: return "leader_mismatch"
             case .agentNameConflict: return "agent_name_conflict"
             case .panelAlreadyMember: return "panel_already_member"
+            case .remoteMemberUnavailable: return "remote_member_unavailable"
             }
         }
     }
@@ -4393,19 +4401,337 @@ final class TeamOrchestrator: ObservableObject {
                 titles[entry.key] = (entry.value as? TerminalPanel)?.displayTitle ?? ""
             }
         }
-        let planned = Self.planAdoptPanels(
+        let planned = prepareAdoptedRemoteMembers(Self.planAdoptPanels(
             request,
             existingTeams: teams,
             workspacePanelTitles: titles,
             workspaceDirectory: workspace?.currentDirectory ?? "",
             panelWorkspace: { AppDelegate.shared?.locateSurface(surfaceId: $0)?.workspaceId }
-        )
+        ), workspace: workspace)
         guard case .success(let (team, adopted)) = planned else { return planned }
         teams[team.id] = team
         TeamDataStore.shared.registerTeam(team.id, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
         syncTeamStateToDaemon()
+        startAdoptedRemoteRoutes(team: team)
         Logger.team.info("adopted \(adopted.count, privacy: .public) panel(s) into team '\(team.id, privacy: .public)'")
         return planned
+    }
+
+    // MARK: - Workspace team switch (review board)
+
+    /// Turns the switch on: adopts the panes and saves what the switch needs
+    /// to bring the team back after a restart.
+    func enableWorkspaceTeam(
+        _ request: AdoptPanelsRequest,
+        tabManager: TabManager?,
+        store: WorkspaceTeamSwitchStore = .shared
+    ) -> Result<(team: Team, adopted: [AgentMember]), AdoptPanelsError> {
+        let result = adoptPanels(request, tabManager: tabManager)
+        guard case .success(let (team, _)) = result else { return result }
+        let workspace = tabManager?.tabs.first(where: { $0.id == request.workspaceId })
+        store.save(
+            Self.workspaceTeamSwitchRecord(team: team, runnerKey: { panelId in
+                (workspace?.panels[panelId] as? TerminalPanel)?.daemonOwnedSurfaceSpec?.key
+            }),
+            for: request.workspaceId
+        )
+        refreshWorkspaceTeamSwitches(store: store)
+        return result
+    }
+
+    enum WorkspaceTeamReleaseError: Error, Equatable {
+        case noSwitchTeam
+    }
+
+    /// Turns the switch off. Only the membership goes: no pane is closed and
+    /// no process is signalled, because the person started those sessions.
+    @discardableResult
+    func releaseWorkspaceTeam(
+        workspaceId: UUID,
+        store: WorkspaceTeamSwitchStore = .shared
+    ) -> Result<String, WorkspaceTeamReleaseError> {
+        let teamName = Self.workspaceTeamName(for: workspaceId)
+        guard store.record(for: workspaceId) != nil, let team = teams[teamName] else {
+            store.remove(for: workspaceId)
+            return .failure(.noSwitchTeam)
+        }
+        for agent in team.agents {
+            Self.releaseTransport(agentId: agent.transportId)
+        }
+        stopRemoteLeaderGrantKeepalive(teamName: teamName, revoke: true)
+        forgetAutomaticCollaborationRepair(teamName: teamName)
+        teams.removeValue(forKey: teamName)
+        TeamDataStore.shared.unregisterTeam(teamName)
+        syncTeamStateToDaemon()
+        store.remove(for: workspaceId)
+        refreshWorkspaceTeamSwitches(store: store)
+        Logger.team.info("released workspace team '\(teamName, privacy: .public)'; panes kept")
+        return .success(teamName)
+    }
+
+    /// The switch's view of one workspace.
+    enum WorkspaceTeamSwitchState: Equatable {
+        case off
+        case on(teamName: String, memberCount: Int)
+        /// Another team already uses the workspace, so the switch cannot
+        /// make one (the same rule `attachToWorkspace` applies).
+        case otherTeam(String)
+    }
+
+    func workspaceTeamSwitchState(
+        workspaceId: UUID,
+        store: WorkspaceTeamSwitchStore = .shared
+    ) -> WorkspaceTeamSwitchState {
+        let teamName = Self.workspaceTeamName(for: workspaceId)
+        if store.record(for: workspaceId) != nil, let team = teams[teamName] {
+            return .on(teamName: teamName, memberCount: team.agents.count)
+        }
+        let existing = teams.values.filter {
+            $0.workspaceId == workspaceId || $0.leaderWorkspaceId == workspaceId
+        }
+        if let other = existing.map(\.id).sorted().first {
+            return .otherTeam(other)
+        }
+        return .off
+    }
+
+    /// Socket task calls (`tm-agent delegate`, `team.task.*`) keep their
+    /// tasks in `TeamDataStore`, not in `taskBoards`.
+    func unfinishedTaskCount(teamName: String) -> Int {
+        TeamDataStore.shared.listTasks(teamName: teamName)
+            .filter { Self.isUnfinishedTaskStatus($0.status) }.count
+    }
+
+    nonisolated static func isUnfinishedTaskStatus(_ status: String) -> Bool {
+        !["completed", "failed", "abandoned", "cancelled"].contains(status)
+    }
+
+    static func workspaceTeamSwitchRecord(
+        team: Team,
+        runnerKey: (UUID) -> String?
+    ) -> WorkspaceTeamSwitchRecord {
+        WorkspaceTeamSwitchRecord(
+            leaderPanelId: team.leaderPanelId,
+            leaderRunnerKey: runnerKey(team.leaderPanelId),
+            members: team.agents.compactMap { agent in
+                agent.panelId.map {
+                    .init(name: agent.name, panelId: $0, runnerKey: runnerKey($0))
+                }
+            }
+        )
+    }
+
+    /// Finds the panes a saved switch named. A restart gives every pane a new
+    /// id, and only a daemon-owned shell survives it, so a pane is matched by
+    /// its id first and then by the daemon runner key it kept. A pane matched
+    /// by neither is gone, and so is the session that ran in it.
+    nonisolated static func resolveWorkspaceTeamSwitch(
+        _ record: WorkspaceTeamSwitchRecord,
+        workspaceId: UUID,
+        livePanels: [UUID: String?]
+    ) -> AdoptPanelsRequest? {
+        func resolve(_ panelId: UUID, _ runnerKey: String?) -> UUID? {
+            if livePanels[panelId] != nil { return panelId }
+            guard let runnerKey else { return nil }
+            return livePanels.first(where: { $0.value == runnerKey })?.key
+        }
+        guard let leader = resolve(record.leaderPanelId, record.leaderRunnerKey) else { return nil }
+        var seen: Set<UUID> = [leader]
+        let members = record.members.compactMap { member -> AdoptPanelsRequest.Member? in
+            guard let panelId = resolve(member.panelId, member.runnerKey),
+                  seen.insert(panelId).inserted else { return nil }
+            return .init(panelId: panelId, name: member.name)
+        }
+        guard !members.isEmpty else { return nil }
+        return AdoptPanelsRequest(workspaceId: workspaceId, leaderPanelId: leader, members: members)
+    }
+
+    /// How many more times a saved switch is retried after launch. Restored
+    /// daemon shells reattach asynchronously, so the first attempt can run
+    /// before their panes exist.
+    private static let workspaceTeamRestoreDelays: [TimeInterval] = [1, 3, 8]
+
+    /// How long a workspace must have been open, unresolved, before a last
+    /// retry may drop its record: one window's whole retry span, so another
+    /// window's earlier schedule cannot cut it short.
+    private static var workspaceTeamRestoreSpan: TimeInterval {
+        (workspaceTeamRestoreDelays.last ?? 0) - (workspaceTeamRestoreDelays.first ?? 0)
+    }
+
+    /// Brings saved switches back after launch. Each window calls this once
+    /// its workspaces are restored, and each call schedules its own retries:
+    /// a window that is ready late gets the same chances as the first one.
+    /// `schedule` runs a retry after a delay; tests replace it.
+    func restoreWorkspaceTeamSwitches(
+        store: WorkspaceTeamSwitchStore = .shared,
+        schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
+        }
+    ) {
+        for (index, delay) in Self.workspaceTeamRestoreDelays.enumerated() {
+            let isLast = index == Self.workspaceTeamRestoreDelays.count - 1
+            schedule(delay) { [weak self] in
+                self?.restoreWorkspaceTeamSwitchesNow(store: store, dropUnresolved: isLast)
+            }
+        }
+    }
+
+    /// One restore pass. With `dropUnresolved`, a record whose workspace has
+    /// been open for a whole retry span without its panes coming back is
+    /// dropped. A record whose workspace is in no window is kept: its window
+    /// may not be restored yet, and that window's own retries will find it.
+    func restoreWorkspaceTeamSwitchesNow(store: WorkspaceTeamSwitchStore, dropUnresolved: Bool, now: Date = Date()) {
+        let managers = AppDelegate.shared.map {
+            $0.mainWindowContexts.values.map(\.tabManager)
+        } ?? []
+        for (workspaceId, record) in store.records {
+            guard teams[Self.workspaceTeamName(for: workspaceId)] == nil else {
+                workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+                continue
+            }
+            guard let manager = managers.first(where: { $0.tabs.contains { $0.id == workspaceId } }),
+                  let workspace = manager.tabs.first(where: { $0.id == workspaceId }) else {
+                continue
+            }
+            let firstSeen = workspaceTeamRestoreFirstSeen[workspaceId] ?? now
+            workspaceTeamRestoreFirstSeen[workspaceId] = firstSeen
+            let mayDrop = dropUnresolved && now.timeIntervalSince(firstSeen) >= Self.workspaceTeamRestoreSpan
+            let livePanels = workspace.panels.reduce(into: [UUID: String?]()) { result, entry in
+                guard let terminal = entry.value as? TerminalPanel, terminal.remoteHostKey == nil else { return }
+                result[entry.key] = .some(terminal.daemonOwnedSurfaceSpec?.key)
+            }
+            guard let request = Self.resolveWorkspaceTeamSwitch(
+                record, workspaceId: workspaceId, livePanels: livePanels
+            ) else {
+                if mayDrop {
+                    store.remove(for: workspaceId)
+                    workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+                    Logger.team.info("dropped saved workspace team for \(workspaceId.uuidString, privacy: .public): its panes did not come back")
+                }
+                continue
+            }
+            if case .failure(let error) = enableWorkspaceTeam(request, tabManager: manager, store: store) {
+                Logger.team.warning("could not restore workspace team for \(workspaceId.uuidString, privacy: .public): \(error.description, privacy: .public)")
+                if mayDrop {
+                    store.remove(for: workspaceId)
+                    workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+                }
+            } else {
+                workspaceTeamRestoreFirstSeen.removeValue(forKey: workspaceId)
+            }
+        }
+    }
+
+    // MARK: Member cleanup and pane badges
+
+    /// Seconds between checks of switch teams. Pane close has no callback this
+    /// type receives, and the badge inputs (task board, unread notifications,
+    /// pane activity) change in several places, so both are read on one
+    /// timer that runs only while a switch team exists. A saved switch that
+    /// is not restored yet has no team and does not keep it running.
+    private static let workspaceTeamRefreshInterval: TimeInterval = 2
+
+    /// Drops members whose pane closed and recomputes the pane badges.
+    func refreshWorkspaceTeamSwitches(store: WorkspaceTeamSwitchStore = .shared) {
+        // Quitting closes panes and windows while the run loop still turns.
+        // Releasing then would delete the saved switch the next launch needs.
+        guard !DaemonOwnedPanes.appIsQuitting else {
+            updateWorkspaceTeamRefreshTimer(active: false, store: store)
+            return
+        }
+        var badges: [UUID: WorkspaceTeamPaneBadge] = [:]
+        var touchedWorkspaces: [UUID: Workspace] = [:]
+        for (workspaceId, _) in store.records {
+            let teamName = Self.workspaceTeamName(for: workspaceId)
+            // No team yet means the switch is still waiting for its restore.
+            guard var team = teams[teamName] else { continue }
+            guard let located = AppDelegate.shared?.locateSurface(surfaceId: team.leaderPanelId)
+                    ?? team.agents.lazy.compactMap({ $0.panelId }).compactMap({
+                        AppDelegate.shared?.locateSurface(surfaceId: $0)
+                    }).first else {
+                // The team was made from these panes, and none of them is
+                // open anywhere now (its window closed).
+                releaseWorkspaceTeam(workspaceId: workspaceId, store: store)
+                continue
+            }
+            guard let workspace = located.tabManager.tabs.first(where: { $0.id == workspaceId }) else {
+                continue
+            }
+            touchedWorkspaces[workspaceId] = workspace
+            let remaining = team.agents.filter { agent in
+                agent.panelId.map { workspace.panels[$0] != nil } ?? false
+            }
+            if workspace.panels[team.leaderPanelId] == nil || remaining.isEmpty {
+                releaseWorkspaceTeam(workspaceId: workspaceId, store: store)
+                continue
+            }
+            if remaining.count != team.agents.count {
+                for agent in team.agents where !remaining.contains(where: { $0.agentInstanceId == agent.agentInstanceId }) {
+                    Self.releaseTransport(agentId: agent.transportId)
+                }
+                team.agents = remaining
+                teams[teamName] = team
+                TeamDataStore.shared.registerTeam(teamName, agents: remaining.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
+                syncTeamStateToDaemon()
+                store.save(Self.workspaceTeamSwitchRecord(team: team, runnerKey: { panelId in
+                    (workspace.panels[panelId] as? TerminalPanel)?.daemonOwnedSurfaceSpec?.key
+                }), for: workspaceId)
+                Logger.team.info("removed closed pane(s) from workspace team '\(teamName, privacy: .public)'")
+            }
+            let tasks = TeamDataStore.shared.listTasks(teamName: teamName)
+            for agent in remaining {
+                guard let panelId = agent.panelId else { continue }
+                let latest = tasks.filter { $0.assignee == agent.name }.max(by: { $0.updatedAt < $1.updatedAt })
+                badges[panelId] = WorkspaceTeamPaneBadge.derive(
+                    agentState: agentRuntimeState(teamName: teamName, agentName: agent.name),
+                    waitingInput: agentIsWaitingInput(agent),
+                    latestTaskStatus: latest?.status
+                )
+            }
+        }
+        let changed = Set(badges.keys).union(workspaceTeamBadges.keys).filter {
+            badges[$0] != workspaceTeamBadges[$0]
+        }
+        workspaceTeamBadges = badges
+        for panelId in changed {
+            let workspace = touchedWorkspaces.values.first(where: { $0.panels[panelId] != nil })
+                ?? AppDelegate.shared?.locateSurface(surfaceId: panelId).flatMap { located in
+                    located.tabManager.tabs.first(where: { $0.id == located.workspaceId })
+                }
+            guard let workspace, let tabId = workspace.surfaceIdFromPanelId(panelId) else { continue }
+            workspace.bonsplitController.invalidatePaneHeaderActions(forTab: tabId)
+        }
+        updateWorkspaceTeamRefreshTimer(
+            active: store.records.keys.contains { teams[Self.workspaceTeamName(for: $0)] != nil },
+            store: store
+        )
+    }
+
+    /// The badge a pane header shows, read from the last refresh. Cheap: the
+    /// header calls this while it draws.
+    func workspaceTeamBadge(forPanelId panelId: UUID) -> WorkspaceTeamPaneBadge? {
+        workspaceTeamBadges[panelId]
+    }
+
+    var isWorkspaceTeamRefreshTimerRunning: Bool { workspaceTeamRefreshTimer != nil }
+
+    private func updateWorkspaceTeamRefreshTimer(active: Bool, store: WorkspaceTeamSwitchStore) {
+        if !active {
+            workspaceTeamRefreshTimer?.cancel()
+            workspaceTeamRefreshTimer = nil
+            return
+        }
+        guard workspaceTeamRefreshTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(
+            deadline: .now() + Self.workspaceTeamRefreshInterval,
+            repeating: Self.workspaceTeamRefreshInterval
+        )
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.refreshWorkspaceTeamSwitches(store: store) }
+        }
+        timer.resume()
+        workspaceTeamRefreshTimer = timer
     }
 
     /// Errors returned by `detachAgent`.
@@ -12877,5 +13203,111 @@ extension Sequence where Element == TeamOrchestrator.Team.RemoteProjectLocation 
     /// answers "no" for every unowned location.
     func containsLocation(hostKey: String, path: String) -> Bool {
         contains { $0.hostKey == hostKey && $0.path == path }
+    }
+}
+
+// MARK: - Workspace team switch storage
+
+/// What the review board switch saves for one workspace.
+struct WorkspaceTeamSwitchRecord: Codable, Equatable {
+    struct Member: Codable, Equatable {
+        var name: String
+        var panelId: UUID
+        /// The daemon runner key of a daemon-owned shell, the one pane
+        /// identity that outlives an app restart.
+        var runnerKey: String?
+    }
+
+    var leaderPanelId: UUID
+    var leaderRunnerKey: String?
+    var members: [Member]
+}
+
+/// The saved switches, kept in user defaults beside the other per-workspace
+/// declarations (`WorkspaceProjectNames`) and keyed the same way.
+@MainActor
+final class WorkspaceTeamSwitchStore {
+    static let shared = WorkspaceTeamSwitchStore()
+
+    private static let storageKey = "termmesh.workspaceTeamSwitches"
+    /// The suite an e2e run writes to, as `WorkspaceProjectNames` does, so a
+    /// test never edits the domain of the DEV app a developer keeps open.
+    private static let testSuiteName = "com.termmesh.e2e"
+
+    private let defaults: UserDefaults
+    private(set) var records: [UUID: WorkspaceTeamSwitchRecord]
+
+    init(defaults: UserDefaults? = nil) {
+        let isolated = SessionRestoreSettings.stateDirectoryOverride() != nil
+        self.defaults = defaults
+            ?? (isolated ? UserDefaults(suiteName: Self.testSuiteName) : nil)
+            ?? .standard
+        let data = self.defaults.data(forKey: Self.storageKey)
+        let decoded = data.flatMap {
+            try? JSONDecoder().decode([String: WorkspaceTeamSwitchRecord].self, from: $0)
+        } ?? [:]
+        records = decoded.reduce(into: [:]) { result, entry in
+            if let id = UUID(uuidString: entry.key) { result[id] = entry.value }
+        }
+    }
+
+    func record(for workspaceId: UUID) -> WorkspaceTeamSwitchRecord? {
+        records[workspaceId]
+    }
+
+    func save(_ record: WorkspaceTeamSwitchRecord, for workspaceId: UUID) {
+        guard records[workspaceId] != record else { return }
+        records[workspaceId] = record
+        persist()
+    }
+
+    func remove(for workspaceId: UUID) {
+        guard records.removeValue(forKey: workspaceId) != nil else { return }
+        persist()
+    }
+
+    private func persist() {
+        let keyed = records.reduce(into: [String: WorkspaceTeamSwitchRecord]()) {
+            $0[$1.key.uuidString] = $1.value
+        }
+        guard let data = try? JSONEncoder().encode(keyed) else { return }
+        defaults.set(data, forKey: Self.storageKey)
+    }
+}
+
+/// The state a switch team member's pane header shows.
+enum WorkspaceTeamPaneBadge: String, Equatable {
+    case working
+    case waiting
+    case blocked
+    case done
+
+    /// Derived from `agent_state` and `waiting_input`, the same inputs Mission
+    /// Control reads (`docs/design/mission-control-approval-queue.md` §3).
+    static func derive(agentState: String, waitingInput: Bool, latestTaskStatus: String?) -> Self {
+        if agentState == "blocked" || agentState == "error" { return .blocked }
+        if latestTaskStatus == "blocked" || latestTaskStatus == "failed" { return .blocked }
+        if waitingInput { return .waiting }
+        if agentState == "running" { return .working }
+        if agentState == "review_ready" || latestTaskStatus == "completed" { return .done }
+        return .waiting
+    }
+
+    var label: String {
+        switch self {
+        case .working: return String(localized: "Working")
+        case .waiting: return String(localized: "Waiting")
+        case .blocked: return String(localized: "Blocked")
+        case .done: return String(localized: "Done")
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .working: return String(localized: "This team member is working on a task.")
+        case .waiting: return String(localized: "This team member is waiting for a task or for input.")
+        case .blocked: return String(localized: "This team member's task is blocked or failed.")
+        case .done: return String(localized: "This team member finished its last task.")
+        }
     }
 }

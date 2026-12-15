@@ -1003,6 +1003,9 @@ final class ReviewBoardViewModel: ObservableObject {
     func setActiveTeamProvider(_ provider: @escaping @MainActor () -> String?) {
         activeTeamProvider = provider
         refreshDelegationPanel()
+        // Each window wires its board here once its workspaces are restored,
+        // which makes it the first point where a saved switch can find them.
+        TeamOrchestrator.shared.restoreWorkspaceTeamSwitches()
     }
 
     func setRemoteContextProvider(

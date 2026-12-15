@@ -5122,5 +5122,158 @@ extension TerminalController {
             return .err(code: "invalid_params", message: "action must be open, status, click, open_http, or close", data: nil)
         }
     }
+    /// Drives the review board's workspace team switch for E2E tests. It runs
+    /// the same model calls as the switch and its confirmation sheet; with no
+    /// `members` it adopts the sheet's default selection.
+    /// Drives the Send Task sheet: `present` opens it as the palette command
+    /// does, `fill` sets its fields, `submit` presses Send (past an overlap
+    /// warning; `fill`'s `send_delay_ms` holds each request in flight that
+    /// long), `cancel` presses Cancel, `close` presses the Cancel alert's
+    /// Close, and `state` reports what it shows and
+    /// what the last send did.
+    func v2DebugSendTaskSheet(params: [String: Any]) -> V2CallResult {
+        guard let workspaceId = v2UUID(params, "workspace_id"),
+              let action = v2String(params, "action"),
+              ["present", "fill", "submit", "cancel", "close", "state"].contains(action) else {
+            return .err(code: "invalid_params", message: "workspace_id and action (present, fill, submit, cancel, close, state) are required", data: nil)
+        }
+        var result: V2CallResult = .err(code: "not_found", message: "Workspace not found", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            switch action {
+            case "present":
+                guard TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) != nil else {
+                    result = .err(code: "switch_off", message: "The workspace's team switch is off", data: nil)
+                    return
+                }
+                SendTaskSheet.request(workspaceId: workspaceId)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": "present"])
+            case "fill", "submit", "cancel", "close":
+                var info: [AnyHashable: Any] = ["action": action, "workspace_id": workspaceId]
+                for key in ["task", "owned_files"] { if let value = params[key] as? String { info[key] = value } }
+                if let delay = params["send_delay_ms"] as? NSNumber { info["send_delay_ms"] = delay.doubleValue }
+                if let names = params["recipients"] as? [String] { info["recipients"] = names }
+                NotificationCenter.default.post(name: .debugSendTaskSheet, object: nil, userInfo: info)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": action])
+            default:
+                let outcomes = SendTaskSheetDebugState.outcomes?.map { outcome -> [String: Any] in
+                    ["name": outcome.name, "task_id": outcome.taskId ?? NSNull(), "error": outcome.error ?? NSNull()]
+                }
+                let sheetWindow = NSApp.windows.first { $0.identifier?.rawValue == SendTaskSheet.windowIdentifier }
+                result = .ok([
+                    "workspace_id": workspaceId.uuidString,
+                    "presented": SendTaskSheetDebugState.presentedWorkspaceId == workspaceId,
+                    "sheet_window_visible": sheetWindow?.isVisible ?? false,
+                    "conflicts": SendTaskSheetDebugState.conflicts.map {
+                        ["task_id": $0.taskId, "assignee": $0.assignee, "paths": $0.paths] as [String: Any]
+                    },
+                    "outcomes": outcomes ?? NSNull(),
+                    "close_confirmation": SendTaskSheetDebugState.closeConfirmation.map {
+                        ["sent": $0.sent, "in_flight": $0.inFlight] as [String: Any]
+                    } ?? NSNull(),
+                    "failures_shown": SendTaskSheetDebugState.failuresShown,
+                ])
+            }
+        }
+        return result
+    }
+
+    func v2DebugWorkspaceTeamSwitch(params: [String: Any]) -> V2CallResult {
+        guard let workspaceId = v2UUID(params, "workspace_id"),
+              let action = v2String(params, "action"),
+              ["on", "off", "state", "present_sheet"].contains(action) else {
+            return .err(code: "invalid_params", message: "workspace_id and action (on, off, state, present_sheet) are required", data: nil)
+        }
+        let explicitMembers = params["members"] != nil
+            ? TeamOrchestrator.parseAdoptPanelsRequest([
+                "workspace_id": workspaceId.uuidString,
+                "leader_panel_id": (params["leader_panel_id"] as? String) ?? UUID().uuidString,
+                "members": params["members"] ?? [],
+            ])
+            : nil
+        if case .failure(let error)? = explicitMembers {
+            return .err(code: error.code, message: error.description, data: nil)
+        }
+        let leaderOverride = v2UUID(params, "leader_panel_id")
+        let force = (params["force"] as? Bool) ?? false
+
+        var result: V2CallResult = .err(code: "not_found", message: "Workspace not found", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            let orchestrator = TeamOrchestrator.shared
+            guard let tabManager = AppDelegate.shared?.tabManagerFor(tabId: workspaceId),
+                  let workspace = tabManager.tabs.first(where: { $0.id == workspaceId }) else { return }
+            switch action {
+            case "present_sheet":
+                NotificationCenter.default.post(name: .debugWorkspaceTeamSwitchPresentSheet, object: workspaceId)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": "present_sheet"])
+            case "on":
+                var request: TeamOrchestrator.AdoptPanelsRequest?
+                if case .success(let parsed)? = explicitMembers {
+                    request = parsed
+                } else {
+                    var draft = WorkspaceTeamAdoptDraft(workspace: workspace)
+                    if let leaderOverride { draft.leaderPanelId = leaderOverride }
+                    request = draft.request
+                    if request == nil {
+                        result = .err(code: "invalid_params", message: draft.validationError ?? "no request", data: nil)
+                        return
+                    }
+                }
+                guard let request else { return }
+                switch orchestrator.enableWorkspaceTeam(request, tabManager: tabManager) {
+                case .success:
+                    result = .ok(Self.workspaceTeamSwitchPayload(workspaceId: workspaceId))
+                case .failure(let error):
+                    result = .err(code: error.code, message: error.description, data: nil)
+                }
+            case "off":
+                let teamName = TeamOrchestrator.workspaceTeamName(for: workspaceId)
+                let unfinished = orchestrator.unfinishedTaskCount(teamName: teamName)
+                if unfinished > 0, !force {
+                    result = .err(code: "unfinished_tasks", message: "\(unfinished) task(s) are not finished", data: ["unfinished": unfinished])
+                    return
+                }
+                switch orchestrator.releaseWorkspaceTeam(workspaceId: workspaceId) {
+                case .success:
+                    result = .ok(Self.workspaceTeamSwitchPayload(workspaceId: workspaceId))
+                case .failure:
+                    result = .err(code: "not_found", message: "No switch team in this workspace", data: nil)
+                }
+            default:
+                orchestrator.refreshWorkspaceTeamSwitches()
+                result = .ok(Self.workspaceTeamSwitchPayload(workspaceId: workspaceId))
+            }
+        }
+        return result
+    }
+
+    @MainActor
+    private static func workspaceTeamSwitchPayload(workspaceId: UUID) -> [String: Any] {
+        let orchestrator = TeamOrchestrator.shared
+        let teamName = TeamOrchestrator.workspaceTeamName(for: workspaceId)
+        var payload: [String: Any] = ["workspace_id": workspaceId.uuidString, "team_name": teamName]
+        switch orchestrator.workspaceTeamSwitchState(workspaceId: workspaceId) {
+        case .off:
+            payload["state"] = "off"
+        case .on:
+            payload["state"] = "on"
+        case .otherTeam(let name):
+            payload["state"] = "other_team"
+            payload["other_team"] = name
+        }
+        if let team = orchestrator.teams[teamName] {
+            payload["leader_panel_id"] = team.leaderPanelId.uuidString
+            payload["members"] = team.agents.map { agent -> [String: Any] in
+                var member: [String: Any] = ["name": agent.name, "agent_instance_id": agent.agentInstanceId]
+                if let panelId = agent.panelId {
+                    member["panel_id"] = panelId.uuidString
+                    member["badge"] = orchestrator.workspaceTeamBadge(forPanelId: panelId)?.rawValue ?? NSNull()
+                }
+                return member
+            }
+            payload["unfinished"] = orchestrator.unfinishedTaskCount(teamName: teamName)
+        }
+        payload["saved"] = WorkspaceTeamSwitchStore.shared.record(for: workspaceId) != nil
+        return payload
+    }
 #endif
 }

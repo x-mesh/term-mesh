@@ -197,6 +197,7 @@ enum CommandPaletteContextKeys {
     static let panelHasUnread = "panel.hasUnread"
 
     static let updateHasAvailable = "update.hasAvailable"
+    static let workspaceTeamSwitchOn = "workspace.teamSwitchOn"
 
     static func terminalOpenTargetAvailable(_ target: TerminalDirectoryOpenTarget) -> String {
         "terminal.openTarget.\(target.rawValue).available"

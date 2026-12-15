@@ -1427,6 +1427,10 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugActivateApp())
         case "debug.app.build":
             return v2Result(id: id, self.v2DebugAppBuild())
+        case "debug.send_task_sheet":
+            return v2Result(id: id, self.v2DebugSendTaskSheet(params: params))
+        case "debug.workspace_team_switch":
+            return v2Result(id: id, self.v2DebugWorkspaceTeamSwitch(params: params))
         case "debug.sheet.request":
             return v2Result(id: id, self.v2DebugSheetRequest(params: params))
         case "debug.sheet.state":
@@ -1864,6 +1868,8 @@ class TerminalController {
             "debug.type",
             "debug.app.activate",
             "debug.app.build",
+            "debug.workspace_team_switch",
+            "debug.send_task_sheet",
             "debug.sheet.request",
             "debug.sheet.state",
             "debug.sheet.dismiss",
@@ -2253,21 +2259,37 @@ class TerminalController {
                 message: String(describing: error)
             )
         case .success(let response):
-            let result: Any
-            if let data = response.resultJson.data(using: .utf8),
-               let decoded = try? JSONSerialization.jsonObject(with: data) {
-                result = decoded
-            } else {
-                result = [:]
-            }
-            return v2Ok(id: id, result: [
-                "ok": response.ok,
-                "cached": response.cached,
-                "result": result,
+            return v2Ok(id: id, result: Self.peerLeaderCallEnvelope(response))
+        }
+    }
+
+    /// What `peer.leader.call` hands back to the worker's `tm-agent`.
+    ///
+    /// A refusal carries its code and message inside `result`, the shape the
+    /// daemon's `peer.leader.call` uses and `tm-agent` reads; they also stay
+    /// at the top level for readers of the earlier shape.
+    nonisolated static func peerLeaderCallEnvelope(
+        _ response: Termmesh_Peer_V1_TeamLeaderCommandResponse
+    ) -> [String: Any] {
+        let result: Any
+        if !response.ok {
+            result = [
                 "error_code": response.errorCode,
                 "error_message": response.errorMessage,
-            ])
+            ]
+        } else if let data = response.resultJson.data(using: .utf8),
+                  let decoded = try? JSONSerialization.jsonObject(with: data) {
+            result = decoded
+        } else {
+            result = [:]
         }
+        return [
+            "ok": response.ok,
+            "cached": response.cached,
+            "result": result,
+            "error_code": response.errorCode,
+            "error_message": response.errorMessage,
+        ]
     }
 
     /// Read a fixed-width hex string off the wire, refusing anything else.

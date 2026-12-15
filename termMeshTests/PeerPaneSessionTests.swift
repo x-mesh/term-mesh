@@ -15795,6 +15795,78 @@ final class RemoteAgentReportBindingTests: XCTestCase {
         )), "report_requires_agent_route")
     }
 
+    private func bindPost(
+        _ params: [String: Any],
+        author: TeamOrchestrator.RemoteAgentReportAuthor?
+    ) -> Result<[String: Any], PeerTeamCallFailure> {
+        var scoped = params
+        scoped["team_name"] = "lane"
+        return GhosttyPaneSurfaceProvider.bindRemoteAgentRequest(
+            method: "team.message.post",
+            scoped,
+            requestedTeamNames: ["team_name", "team"].compactMap { params[$0] as? String },
+            author: author
+        )
+    }
+
+    func testAMessagePostWithTheDefaultOrNoSenderIsAuthoredByTheRouteAgent() {
+        for from in ["anonymous", "", nil] as [String?] {
+            var params: [String: Any] = [
+                "team_name": "lane", "content": "STATUS: DONE", "to": "leader",
+                "type": "report", "result_path": "/Users/worker/reply.md",
+            ]
+            if let from { params["from"] = from }
+            guard case .success(let bound) = bindPost(params, author: author) else {
+                return XCTFail("message.post with from=\(from ?? "nil") refused")
+            }
+            XCTAssertEqual(bound["from"] as? String, "executor", "from=\(from ?? "nil")")
+            XCTAssertEqual(bound["content"] as? String, "STATUS: DONE")
+            XCTAssertNil(bound["result_path"], "a worker-side path must not reach this Mac")
+        }
+        guard case .success(let own) = bindPost(
+            ["team_name": "lane", "from": "executor", "content": "x"], author: author
+        ) else { return XCTFail("own message.post refused") }
+        XCTAssertEqual(own["from"] as? String, "executor")
+    }
+
+    func testAMessagePostFromAnotherSenderOrTeamIsRefused() {
+        XCTAssertEqual(failureCode(bindPost(
+            ["team_name": "lane", "from": "reviewer", "content": "x"], author: author
+        )), "forged_agent")
+        XCTAssertEqual(failureCode(bindPost(
+            ["team_name": "other", "from": "executor", "content": "x"], author: author
+        )), "forged_team")
+        XCTAssertEqual(failureCode(bindPost(
+            ["team_name": "lane", "team": "other", "from": "executor", "content": "x"],
+            author: author
+        )), "forged_team")
+    }
+
+    func testALeaderGrantsMessagePostIsPassedOnAsItIs() {
+        guard case .success(let bound) = bindPost(
+            ["team_name": "lane", "from": "leader", "content": "x", "to": "executor"],
+            author: nil
+        ) else { return XCTFail("leader message.post refused") }
+        XCTAssertEqual(bound["from"] as? String, "leader")
+        XCTAssertEqual(bound["to"] as? String, "executor")
+    }
+
+    func testOnlyReportAndMessagePostAreBound() {
+        XCTAssertEqual(
+            GhosttyPaneSurfaceProvider.remoteAgentBoundMethods,
+            ["team.report", "team.message.post"]
+        )
+        guard case .success(let status) = GhosttyPaneSurfaceProvider.bindRemoteAgentRequest(
+            method: "team.status", ["team_name": "lane", "from": "reviewer"],
+            requestedTeamNames: ["lane"], author: author
+        ) else { return XCTFail("team.status refused") }
+        XCTAssertEqual(status["from"] as? String, "reviewer")
+        XCTAssertEqual(failureCode(GhosttyPaneSurfaceProvider.bindRemoteAgentRequest(
+            method: "team.report", ["team_name": "lane", "content": "x"],
+            requestedTeamNames: ["lane"], author: nil
+        )), "report_requires_agent_route")
+    }
+
     func testRequestedTeamNamesReadTheRequestsOwnJSON() {
         XCTAssertEqual(
             GhosttyPaneSurfaceProvider.requestedTeamNames(#"{"team_name":"a","team":"b"}"#),

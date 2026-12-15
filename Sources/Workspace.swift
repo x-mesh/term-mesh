@@ -784,6 +784,28 @@ final class Workspace: Identifiable {
             actions.append(contentsOf: self.agentRestartActions(panelId: panelId, panel: panel))
             return actions
         }
+        // A cached lookup: the badge is computed off the draw by
+        // `TeamOrchestrator.refreshWorkspaceTeamSwitches`.
+        bonsplitController.paneHeaderBadge = { [weak self] _, selectedTabId in
+            guard let self,
+                  let selectedTabId,
+                  let panelId = self.panelIdFromSurfaceId(selectedTabId),
+                  let badge = TeamOrchestrator.shared.workspaceTeamBadge(forPanelId: panelId) else {
+                return nil
+            }
+            return Self.paneHeaderBadge(for: badge)
+        }
+    }
+
+    static func paneHeaderBadge(for badge: WorkspaceTeamPaneBadge) -> BonsplitController.PaneHeaderBadge {
+        let tone: BonsplitController.PaneHeaderBadge.Tone
+        switch badge {
+        case .working: tone = .active
+        case .waiting: tone = .neutral
+        case .blocked: tone = .attention
+        case .done: tone = .success
+        }
+        return .init(text: badge.label, help: badge.help, tone: tone)
     }
 
     /// The restart button, unchanged; it stays specific to team agents.

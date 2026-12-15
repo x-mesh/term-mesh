@@ -197,6 +197,10 @@ struct TabBarView: View {
             .frame(height: TabBarMetrics.barHeight)
             .overlay(fadeOverlays)
 
+            // The badge stays when the tools hide: it reports state, and
+            // state matters most for a pane nobody is looking at.
+            paneBadge
+
             // Hidden tools give their width back: a narrow pane cannot spare the
             // row of buttons, and keeping their space truncated and scrolled
             // its own tab.
@@ -481,6 +485,43 @@ struct TabBarView: View {
             .fill(TabBarColors.dropIndicator(for: appearance))
             .frame(width: TabBarMetrics.dropIndicatorWidth, height: TabBarMetrics.dropIndicatorHeight)
             .offset(x: -1)
+    }
+
+    // MARK: - Pane Badge
+
+    @ViewBuilder
+    private var paneBadge: some View {
+        let _ = pane.headerActionsRevision
+        if let badge = controller.paneHeaderBadge?(
+            pane.id,
+            pane.selectedTabId.map { TabID(id: $0) }
+        ) {
+            Text(badge.text)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .foregroundStyle(Self.badgeColor(badge.tone))
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Self.badgeColor(badge.tone).opacity(0.15))
+                )
+                .fixedSize()
+                .padding(.trailing, 6)
+                .safeHelp(badge.help)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(badge.text)
+                .accessibilityIdentifier("paneHeaderBadge")
+        }
+    }
+
+    private static func badgeColor(_ tone: BonsplitController.PaneHeaderBadge.Tone) -> Color {
+        switch tone {
+        case .neutral: return .secondary
+        case .active: return .accentColor
+        case .attention: return .orange
+        case .success: return .green
+        }
     }
 
     // MARK: - Split Buttons

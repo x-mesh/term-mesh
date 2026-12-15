@@ -3,147 +3,802 @@
   "strings": {
     "Share where relayed panes run": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "relay pane의 실행 위치 공유" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "relay pane의 실행 위치 공유"
+          }
+        }
       }
     },
     "Someone viewing this Mac's workspaces also sees the panes this Mac shows from other machines, by connecting to those machines with their own access. This Mac shares only which machine and pane, never the terminal's contents.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac의 workspace를 보는 사람이, 이 Mac이 다른 기계에서 가져와 보여주는 pane도 볼 수 있어요. 그 사람은 자기 접근 권한으로 그 기계에 직접 연결해요. 이 Mac은 어느 기계의 어느 pane인지만 알려주고, 터미널 내용은 넘기지 않아요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac의 workspace를 보는 사람이, 이 Mac이 다른 기계에서 가져와 보여주는 pane도 볼 수 있어요. 그 사람은 자기 접근 권한으로 그 기계에 직접 연결해요. 이 Mac은 어느 기계의 어느 pane인지만 알려주고, 터미널 내용은 넘기지 않아요."
+          }
+        }
       }
     },
     "Someone viewing this Mac's workspaces sees a blocked pane where this Mac shows a pane from another machine.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac의 workspace를 보는 사람에게는, 이 Mac이 다른 기계에서 가져와 보여주는 pane 자리에 막힘 칸이 보여요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac의 workspace를 보는 사람에게는, 이 Mac이 다른 기계에서 가져와 보여주는 pane 자리에 막힘 칸이 보여요."
+          }
+        }
       }
     },
     "Not a host on this Mac": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac에 등록되지 않은 호스트" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac에 등록되지 않은 호스트"
+          }
+        }
       }
     },
     "Host not checked yet": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "아직 확인 전인 호스트" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 확인 전인 호스트"
+          }
+        }
       }
     },
     "Socket unknown to this Mac": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac이 모르는 소켓" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac이 모르는 소켓"
+          }
+        }
       }
     },
     "Cannot connect": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "연결할 수 없음" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결할 수 없음"
+          }
+        }
       }
     },
     "Access denied": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "접근 거부됨" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "접근 거부됨"
+          }
+        }
       }
     },
     "Different machine": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "다른 기계" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 기계"
+          }
+        }
       }
     },
     "Pane closed": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "pane 닫힘" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 닫힘"
+          }
+        }
       }
     },
     "Owner unknown": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "원래 기계를 알 수 없음" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원래 기계를 알 수 없음"
+          }
+        }
       }
     },
     "Not shared by the host": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "호스트가 공유하지 않음" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트가 공유하지 않음"
+          }
+        }
       }
     },
     "Add Host…": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "호스트 추가…" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트 추가…"
+          }
+        }
       }
     },
     "Connect Host": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "호스트 연결" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트 연결"
+          }
+        }
       }
     },
     "%@ · %@": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "%@ · %@" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@"
+          }
+        }
       }
     },
     "Cause: %@": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "원인: %@" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원인: %@"
+          }
+        }
       }
     },
     "another machine": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "다른 기계" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 기계"
+          }
+        }
       }
     },
     "Connecting to %@ for this pane…": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane을 보려고 %@에 연결하는 중…" } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane을 보려고 %@에 연결하는 중…"
+          }
+        }
       }
     },
     "This pane runs on this Mac. Find it in this Mac's own workspaces.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane은 이 Mac에서 실행 중이에요. 이 Mac의 workspace에서 찾을 수 있어요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane은 이 Mac에서 실행 중이에요. 이 Mac의 workspace에서 찾을 수 있어요."
+          }
+        }
       }
     },
     "Press Return to try again.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "Return을 누르면 다시 시도해요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return을 누르면 다시 시도해요."
+          }
+        }
       }
     },
     "This pane runs on %@, which is not a host on this Mac. Add it as a host to see this pane.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane은 %@에서 실행 중인데, 이 Mac에 등록된 호스트가 아니라 볼 수 없어요. 호스트로 추가하면 보여요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane은 %@에서 실행 중인데, 이 Mac에 등록된 호스트가 아니라 볼 수 없어요. 호스트로 추가하면 보여요."
+          }
+        }
       }
     },
     "This pane runs on %@. A host on this Mac may be that machine, but it has not been checked yet. Connect to it from this Mac.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane은 %@에서 실행 중이에요. 그 기계일 수 있는 호스트가 있지만 아직 확인 전이에요. 이 Mac에서 그 호스트에 연결해 보세요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane은 %@에서 실행 중이에요. 그 기계일 수 있는 호스트가 있지만 아직 확인 전이에요. 이 Mac에서 그 호스트에 연결해 보세요."
+          }
+        }
       }
     },
     "This pane runs on %@, at a socket that machine has not told this Mac about. Connect to that host from this Mac.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane은 %@에서, 그 기계가 이 Mac에 알려준 적 없는 소켓으로 실행 중이에요. 이 Mac에서 그 호스트에 연결해 보세요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane은 %@에서, 그 기계가 이 Mac에 알려준 적 없는 소켓으로 실행 중이에요. 이 Mac에서 그 호스트에 연결해 보세요."
+          }
+        }
       }
     },
     "Cannot reach %@.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "%@에 연결할 수 없어요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에 연결할 수 없어요."
+          }
+        }
       }
     },
     "%@ refused this Mac's connection. Check this Mac's SSH access to it.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "%@가 이 Mac의 접속을 거부했어요. 이 Mac의 SSH 접근 권한을 확인하세요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@가 이 Mac의 접속을 거부했어요. 이 Mac의 SSH 접근 권한을 확인하세요."
+          }
+        }
       }
     },
     "The host named %@ on this Mac is a different machine from the one running this pane.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac에 등록된 %@는 이 pane을 실행 중인 기계와 다른 기계예요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac에 등록된 %@는 이 pane을 실행 중인 기계와 다른 기계예요."
+          }
+        }
       }
     },
     "This pane was closed on %@.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "%@에서 이 pane이 닫혔어요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에서 이 pane이 닫혔어요."
+          }
+        }
       }
     },
     "Cannot tell which machine runs this pane. Update term-mesh on that machine.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "이 pane을 실행 중인 기계를 알 수 없어요. 그 기계의 term-mesh를 업데이트하세요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 pane을 실행 중인 기계를 알 수 없어요. 그 기계의 term-mesh를 업데이트하세요."
+          }
+        }
       }
     },
     "The host does not share where this pane runs.": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "호스트가 이 pane의 실행 위치를 공유하지 않아요." } }
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트가 이 pane의 실행 위치를 공유하지 않아요."
+          }
+        }
+      }
+    },
+    "Team this workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace를 팀으로"
+          }
+        }
+      }
+    },
+    "Team %@ · %lld member(s)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 %1$@ · 멤버 %2$lld명"
+          }
+        }
+      }
+    },
+    "This workspace already belongs to team %@.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace는 이미 %@ 팀에 속해 있습니다."
+          }
+        }
+      }
+    },
+    "Turn off the workspace team?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "workspace 팀을 끌까요?"
+          }
+        }
+      }
+    },
+    "%lld task(s) are not finished. The panes and their sessions keep running; only the team membership ends.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끝나지 않은 작업이 %lld개 있습니다. pane과 그 안의 세션은 계속 실행되고, 팀 멤버십만 해제됩니다."
+          }
+        }
+      }
+    },
+    "Turn Off": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끄기"
+          }
+        }
+      }
+    },
+    "Team This Workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace를 팀으로"
+          }
+        }
+      }
+    },
+    "Panes stay as they are: nothing is started in them and nothing is typed into them.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane은 그대로 둡니다. 아무것도 실행하지 않고, 아무것도 입력하지 않습니다."
+          }
+        }
+      }
+    },
+    "Leader": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더"
+          }
+        }
+      }
+    },
+    "Members": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멤버"
+          }
+        }
+      }
+    },
+    "Name": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름"
+          }
+        }
+      }
+    },
+    "No other pane in this workspace is running an agent CLI.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace에서 agent CLI가 실행 중인 다른 pane이 없습니다."
+          }
+        }
+      }
+    },
+    "Panes on other Macs are not supported yet.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 Mac pane은 아직 지원하지 않습니다."
+          }
+        }
+      }
+    },
+    "Send Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 보내기"
+          }
+        }
+      }
+    },
+    "Describe the task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용을 입력하세요."
+          }
+        }
+      }
+    },
+    "Recipients": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받는 멤버"
+          }
+        }
+      }
+    },
+    "This workspace's team has no members.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace 팀에 멤버가 없습니다."
+          }
+        }
+      }
+    },
+    "Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용"
+          }
+        }
+      }
+    },
+    "Branch": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브랜치"
+          }
+        }
+      }
+    },
+    "Owned files": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소유 파일"
+          }
+        }
+      }
+    },
+    "Forbidden paths": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "금지 경로"
+          }
+        }
+      }
+    },
+    "Verify": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검증 방법"
+          }
+        }
+      }
+    },
+    "Report format": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고 형식"
+          }
+        }
+      }
+    },
+    "Do not merge": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "머지 금지"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        }
+      }
+    },
+    "Send Anyway": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 보내기"
+          }
+        }
+      }
+    },
+    "Queued": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기열에 들어감"
+          }
+        }
+      }
+    },
+    "This member is working; the task waits until the current one ends.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 멤버는 작업 중입니다. 지금 작업이 끝나면 이 작업을 받습니다."
+          }
+        }
+      }
+    },
+    "Owned files overlap unfinished work:": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끝나지 않은 작업과 소유 파일이 겹칩니다:"
+          }
+        }
+      }
+    },
+    "No task was created.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업이 만들어지지 않았습니다."
+          }
+        }
+      }
+    },
+    "Retry Failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실패한 멤버에게 다시 보내기"
+          }
+        }
+      }
+    },
+    "Sending…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내는 중…"
+          }
+        }
+      }
+    },
+    "Sent: %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄: %@"
+          }
+        }
+      }
+    },
+    "Sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄"
+          }
+        }
+      }
+    },
+    "Already sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 보냄"
+          }
+        }
+      }
+    },
+    "Already sent to %lld member(s). Closing does not take it back.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 %lld명에게 보냈습니다. 닫아도 보낸 작업은 취소되지 않습니다."
+          }
+        }
+      }
+    },
+    "Still sending": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송 중"
+          }
+        }
+      }
+    },
+    "Close Anyway": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 닫기"
+          }
+        }
+      }
+    },
+    "Wait for Result": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "결과 기다리기"
+          }
+        }
+      }
+    },
+    "Still sending to %lld member(s); the task may already have arrived. Closing does not take it back.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld명에게 보내는 중이며 작업이 이미 도착했을 수 있습니다. 닫아도 보낸 작업은 취소되지 않습니다."
+          }
+        }
+      }
+    },
+    "Keep Open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계속 열어 두기"
+          }
+        }
+      }
+    },
+    "Create Team": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 만들기"
+          }
+        }
+      }
+    },
+    "Choose a leader pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리더 pane을 고르세요."
+          }
+        }
+      }
+    },
+    "Choose at least one member.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멤버를 한 명 이상 고르세요."
+          }
+        }
+      }
+    },
+    "“%@” is not a valid name. Use 1 to 32 letters, digits, hyphens or underscores.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”은(는) 쓸 수 없는 이름입니다. 영문자, 숫자, 하이픈, 밑줄로 1~32자를 쓰세요."
+          }
+        }
+      }
+    },
+    "Two members are named “%@”.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” 이름을 쓰는 멤버가 둘입니다."
+          }
+        }
+      }
+    },
+    "Blocked": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "막힘"
+          }
+        }
+      }
+    },
+    "This team member is working on a task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 작업 중입니다."
+          }
+        }
+      }
+    },
+    "This team member is waiting for a task or for input.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 작업이나 입력을 기다리고 있습니다."
+          }
+        }
+      }
+    },
+    "This team member's task is blocked or failed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버의 작업이 막혔거나 실패했습니다."
+          }
+        }
+      }
+    },
+    "This team member finished its last task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 멤버가 마지막 작업을 마쳤습니다."
+          }
+        }
       }
     },
     "This Mac · keeps running after quit": {

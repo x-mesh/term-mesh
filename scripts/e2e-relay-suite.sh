@@ -75,6 +75,7 @@ gui_tests=(
   tests_v2/test_peer_mirror_reconnect_restores_viewer_grid.py
   tests_v2/test_remote_adopted_pane_host_restarted.py
   tests_v2/test_remote_adopted_pane_restart_reattach.py
+  tests_v2/test_workspace_team_remote_member_reply.py
   # Last: it stops and restarts the staged GUI host.
   tests_v2/test_peer_mirror_remote_daemon_panes.py
 )
