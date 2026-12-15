@@ -178,6 +178,10 @@ public enum PeerCapability {
     /// socket: every endpoint on one Mac sends the same value. A host that has
     /// no key sends none, and the client must treat the machine as unknown.
     public static let hostMachineKeyV1 = "host.machine-key.v1"
+    /// The client resolves `WorkspacePane.origin` / `PaneTab.origin` leaves on
+    /// their owner. A host lists relay panes only to a client that advertised
+    /// this. Joins `supported` once the viewer can resolve and render them.
+    public static let paneOriginV1 = "pane.origin.v1"
 
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list

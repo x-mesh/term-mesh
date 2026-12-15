@@ -2922,19 +2922,32 @@ actor PeerServerSession {
     }
 
     /// The roster as this client may see it: without daemon-owned leaves
-    /// unless it can attach them (`PeerSessionOwnerPanes`).
+    /// unless it can attach them (`PeerSessionOwnerPanes`), and without relay
+    /// leaves unless it can resolve them on their owner (`PeerPaneOrigins`).
     private func rosterWorkspaces(
         _ workspaces: [Termmesh_Peer_V1_Workspace]
     ) -> [Termmesh_Peer_V1_Workspace] {
-        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
-            ? workspaces : PeerSessionOwnerPanes.stripped(workspaces)
+        var visible = workspaces
+        if !hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1) {
+            visible = PeerSessionOwnerPanes.stripped(visible)
+        }
+        if !hasClientCapability(PeerCapability.paneOriginV1) {
+            visible = PeerPaneOrigins.stripped(visible)
+        }
+        return visible
     }
 
     private func rosterLayout(
         _ layout: Termmesh_Peer_V1_WorkspaceLayout
     ) -> Termmesh_Peer_V1_WorkspaceLayout? {
-        hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1)
-            ? layout : PeerSessionOwnerPanes.stripped(layout)
+        var visible: Termmesh_Peer_V1_WorkspaceLayout? = layout
+        if !hasClientCapability(PeerCapability.workspaceSessionOwnerPanesV1) {
+            visible = visible.flatMap(PeerSessionOwnerPanes.stripped)
+        }
+        if !hasClientCapability(PeerCapability.paneOriginV1) {
+            visible = visible.flatMap(PeerPaneOrigins.stripped)
+        }
+        return visible
     }
 
     private func teardownAttachments() async {

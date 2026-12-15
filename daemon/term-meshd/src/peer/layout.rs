@@ -566,11 +566,14 @@ impl LayoutStore {
                                 title: meta(sid).0,
                                 // This daemon is the session owner itself.
                                 session_owner_surface_id: Vec::new(),
+                                // A daemon renders no other machine's pane.
+                                origin: None,
                             })
                             .collect(),
                         busy,
                         project_root,
                         session_owner_surface_id: Vec::new(),
+                        origin: None,
                     })),
                 }
             }
