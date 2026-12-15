@@ -1527,6 +1527,35 @@ mod auto_watch_tests {
         );
     }
 
+    /// A Mac app's `peer.leader.call` answered a refusal with the code beside
+    /// an empty `result` (TerminalController.dispatchPeerLeaderCall), and the
+    /// refusal reached the worker as a codeless "returned non-ok" (1b E2E).
+    #[test]
+    fn remote_leader_proxy_reads_a_mac_apps_top_level_refusal_code() {
+        let error = remote_leader_proxy_result(json!({
+            "ok": false,
+            "cached": false,
+            "result": {},
+            "error_code": "forged_agent",
+            "error_message": "the report names an agent its route does not belong to",
+        }))
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "remote leader proxy [forged_agent]: the report names an agent its route does not belong to"
+        );
+
+        // The nested value wins when both are present.
+        let error = remote_leader_proxy_result(json!({
+            "ok": false,
+            "result": { "error_code": "forged_team", "error_message": "nested" },
+            "error_code": "forged_agent",
+            "error_message": "top",
+        }))
+        .unwrap_err();
+        assert_eq!(error, "remote leader proxy [forged_team]: nested");
+    }
+
     #[test]
     fn unknown_remote_leader_grant_has_an_actionable_recovery_hint() {
         let error = remote_leader_proxy_result(json!({
