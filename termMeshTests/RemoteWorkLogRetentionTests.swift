@@ -127,4 +127,57 @@ final class RemoteWorkLogRetentionTests: XCTestCase {
         let kept = RemoteWorkLog.tailAfterFirstPartialLine(Data("first\nsecond\n".utf8))
         XCTAssertEqual(String(decoding: kept, as: UTF8.self), "second\n")
     }
+
+    // MARK: - What the file keeps of paths and ssh errors
+
+    /// The file sits in `/tmp`. Measured on a live log (7.4 MB): no `.ssh/`
+    /// path at all, but 27 lines naming the account through `/Users/<name>`,
+    /// and ssh stderr reaches it through the tunnel's exit reason, where a
+    /// `Load key` or `Identity file` line names the key under the home.
+    func test_theHomeDirectoryIsWrittenAsATilde() {
+        let home = "/Users/someone"
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile(
+                "Tunnel failed → mac-sub: ssh exited with code 255: Load key \"\(home)/.ssh/id_ed25519\": bad permissions | Permission denied (publickey).",
+                homeDirectory: home
+            ),
+            "Tunnel failed → mac-sub: ssh exited with code 255: Load key \"~/.ssh/id_ed25519\": bad permissions | Permission denied (publickey).",
+            "the key's name and the ssh verdict are what diagnose the failure; the account is not"
+        )
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile("cwd=\(home) next=\(home)/work", homeDirectory: home),
+            "cwd=~ next=~/work"
+        )
+    }
+
+    func test_aPathThatOnlySharesTheHomePrefixIsKept() {
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile("/Users/someone2/work", homeDirectory: "/Users/someone"),
+            "/Users/someone2/work",
+            "another account's directory is not this home"
+        )
+    }
+
+    func test_anEmptyOrRootHomeChangesNothing() {
+        XCTAssertEqual(RemoteWorkLog.sanitizedForFile("/tmp/x", homeDirectory: ""), "/tmp/x")
+        XCTAssertEqual(RemoteWorkLog.sanitizedForFile("/tmp/x", homeDirectory: "/"), "/tmp/x")
+    }
+
+    func test_theFileIsReadableOnlyByItsOwner() throws {
+        // `/tmp` is shared by every account on the Mac.
+        FileManager.default.createFile(
+            atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o644]
+        )
+        RemoteWorkLog.info("permission probe")
+        _ = logContents()
+        let mode = try FileManager.default.attributesOfItem(atPath: logPath)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.int16Value, 0o600)
+    }
+
+    func test_aNewFileIsCreatedReadableOnlyByItsOwner() throws {
+        RemoteWorkLog.info("creation probe")
+        _ = logContents()
+        let mode = try FileManager.default.attributesOfItem(atPath: logPath)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.int16Value, 0o600)
+    }
 }

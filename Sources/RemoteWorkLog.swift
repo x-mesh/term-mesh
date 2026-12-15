@@ -238,8 +238,9 @@ enum RemoteWorkLog {
     /// rather than only when it finally stops.
     static let maxSuppressedRepeats = 200
 
-    private static func append(_ message: String) {
+    private static func append(_ rawMessage: String) {
         let stamp = stampFormatter.string(from: Date())
+        let message = sanitizedForFile(rawMessage, homeDirectory: homeDirectory)
         queue.async {
             if message == lastMessage {
                 repeatCount += 1
@@ -261,15 +262,54 @@ enum RemoteWorkLog {
     private static func writeLine(_ line: String) {
         guard let data = "\(line)\n".data(using: .utf8) else { return }
         if !FileManager.default.fileExists(atPath: path) {
-            FileManager.default.createFile(atPath: path, contents: nil)
+            FileManager.default.createFile(
+                atPath: path, contents: nil, attributes: [.posixPermissions: ownerOnlyMode]
+            )
         }
         guard let handle = FileHandle(forWritingAtPath: path) else { return }
         defer { try? handle.close() }
+        restrictToOwner(handle.fileDescriptor)
         if let size = try? handle.seekToEnd(), size > maxFileBytes {
             dropOldestHalf(handle, size: size)
         }
         _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
+    }
+
+    /// `/tmp` is shared by every account on the Mac, and earlier builds
+    /// created this file world-readable. Checked on every write, not once:
+    /// a file left by an earlier build, or recreated by another process of
+    /// the same tag, would otherwise keep its old mode.
+    private static let ownerOnlyMode: mode_t = 0o600
+
+    private static func restrictToOwner(_ fd: Int32) {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & 0o777 != ownerOnlyMode else { return }
+        _ = fchmod(fd, ownerOnlyMode)
+    }
+
+    private static let homeDirectory = NSHomeDirectory()
+
+    /// What the file keeps of a line.
+    ///
+    /// Only the account name goes: the home directory is written as `~`.
+    /// Measured on a live log (7.4 MB), 27 lines named the account through
+    /// `/Users/<name>` and none held a `.ssh/` path, but ssh stderr reaches
+    /// this file through the tunnel's exit reason, and its `Load key` and
+    /// `Identity file` lines name a key under the home. The rest of such a
+    /// line stays: which key and what ssh said about it (bad permissions,
+    /// `Permission denied (publickey)`, a refused forward) are what a reader
+    /// diagnoses from, and the in-memory lines the UI shows are unchanged.
+    nonisolated static func sanitizedForFile(_ message: String, homeDirectory: String) -> String {
+        var home = homeDirectory
+        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        guard home.count > 1, message.contains(home) else { return message }
+        // A longer name that merely starts with the home (`/Users/ab2` for
+        // `/Users/ab`) is another account's directory.
+        let pattern = NSRegularExpression.escapedPattern(for: home) + "(?![A-Za-z0-9._-])"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return message }
+        let range = NSRange(message.startIndex..., in: message)
+        return regex.stringByReplacingMatches(in: message, range: range, withTemplate: "~")
     }
 
     /// Keep the newer half, cut at a line boundary.
