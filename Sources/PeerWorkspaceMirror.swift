@@ -1195,7 +1195,7 @@ final class PeerWorkspaceMirrorController {
         isTornDown: Bool,
         hasWorkspace: Bool,
         isCancelled: Bool,
-        hostLeaseIsActive: Bool = true
+        hostLeaseIsActive: Bool
     ) -> ReconnectStep {
         (!isTornDown && hasWorkspace && !isCancelled && hostLeaseIsActive)
             ? .proceed : .abandon

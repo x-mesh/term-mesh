@@ -2431,7 +2431,8 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
     func test_reconnectStep_proceedsWhenLiveWorkspaceUncancelled() {
         XCTAssertEqual(
             PeerWorkspaceMirrorController.reconnectStep(
-                isTornDown: false, hasWorkspace: true, isCancelled: false
+                isTornDown: false, hasWorkspace: true, isCancelled: false,
+                hostLeaseIsActive: true
             ),
             .proceed
         )
@@ -2440,7 +2441,8 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
     func test_reconnectStep_abandonsWhenTornDown() {
         XCTAssertEqual(
             PeerWorkspaceMirrorController.reconnectStep(
-                isTornDown: true, hasWorkspace: true, isCancelled: false
+                isTornDown: true, hasWorkspace: true, isCancelled: false,
+                hostLeaseIsActive: true
             ),
             .abandon
         )
@@ -2449,7 +2451,8 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
     func test_reconnectStep_abandonsWhenWorkspaceIsGone() {
         XCTAssertEqual(
             PeerWorkspaceMirrorController.reconnectStep(
-                isTornDown: false, hasWorkspace: false, isCancelled: false
+                isTornDown: false, hasWorkspace: false, isCancelled: false,
+                hostLeaseIsActive: true
             ),
             .abandon
         )
@@ -2468,7 +2471,8 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
     func test_reconnectStep_abandonsWhenSupersedingReconnectCancelledThisTask() {
         XCTAssertEqual(
             PeerWorkspaceMirrorController.reconnectStep(
-                isTornDown: false, hasWorkspace: true, isCancelled: true
+                isTornDown: false, hasWorkspace: true, isCancelled: true,
+                hostLeaseIsActive: true
             ),
             .abandon
         )
@@ -2477,7 +2481,8 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
     func test_reconnectStep_abandonsWhenEveryConditionFails() {
         XCTAssertEqual(
             PeerWorkspaceMirrorController.reconnectStep(
-                isTornDown: true, hasWorkspace: false, isCancelled: true
+                isTornDown: true, hasWorkspace: false, isCancelled: true,
+                hostLeaseIsActive: true
             ),
             .abandon
         )
