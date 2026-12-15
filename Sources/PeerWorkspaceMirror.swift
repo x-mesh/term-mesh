@@ -829,6 +829,7 @@ final class PeerWorkspaceMirrorController {
         lastResyncRespawned = panelBySurfaceID.count
         pendingStalePanelIds.append(contentsOf: panelBySurfaceID.values)
         panelBySurfaceID.removeAll()
+        dropOriginCells(notIn: [])
         hostSplitToLocal.removeAll()
     }
 

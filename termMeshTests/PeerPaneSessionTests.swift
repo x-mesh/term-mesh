@@ -16350,6 +16350,13 @@ final class PaneOriginCellTests: XCTestCase {
             .authRejected
         )
         XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSSHTunnelError.socketNeverAppeared("Timeout")), .unreachable)
+        XCTAssertEqual(
+            PaneOriginBlockReason.attachFailure(PeerSSHTunnelError.spawnFailed(
+                "ssh exited with code 255: nosuchuser@mac-sub-t: Permission denied (publickey,password,keyboard-interactive)."
+            )),
+            .authRejected
+        )
+        XCTAssertEqual(PaneOriginBlockReason.attachFailure(PeerSSHTunnelError.spawnFailed("ssh exited with code 255: Connection refused")), .unreachable)
     }
 
     func testEveryBlockedNoticeNamesTheOwnerAndOffersARetry() {

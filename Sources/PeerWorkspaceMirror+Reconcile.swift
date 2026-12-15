@@ -174,6 +174,7 @@ extension PeerWorkspaceMirrorController {
                 }
             }
             panelBySurfaceID.removeAll()
+            dropOriginCells(notIn: [])
             hostSplitToLocal.removeAll()
             recordApplied(target)
             return

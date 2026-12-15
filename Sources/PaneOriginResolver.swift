@@ -226,11 +226,16 @@ extension PaneOriginBlockReason {
             return .authRejected
         case PeerSessionError.attachRejected(let reason) where reason.contains("surface not found"):
             return .surfaceGone
-        case PeerSSHTunnelError.socketNeverAppeared(let detail) where detail.contains("Permission denied"):
+        case PeerSSHTunnelError.spawnFailed(let detail) where sshRefused(detail),
+             PeerSSHTunnelError.socketNeverAppeared(let detail) where sshRefused(detail):
             return .authRejected
         default:
             return .unreachable
         }
+    }
+
+    private static func sshRefused(_ stderr: String) -> Bool {
+        stderr.contains("Permission denied") || stderr.contains("Host key verification failed")
     }
 }
 

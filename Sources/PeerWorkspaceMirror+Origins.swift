@@ -20,9 +20,17 @@ struct PaneOriginEntry {
     let panelID: UUID
     let tab: PeerWorkspaceMirrorController.MirroredTab
     var task: Task<Void, Never>?
+    /// Automatic retries left after an attach that could not reach the
+    /// owner; reset whenever the cell gets a session or a new origin.
+    var unreachableRetries = PeerWorkspaceMirrorController.originUnreachableRetryDelays.count
 }
 
 extension PeerWorkspaceMirrorController {
+    /// An owner that was just woken, or whose tunnel is still coming up, can
+    /// fail the first attach; a couple of spaced retries cover that before
+    /// the cell asks the user.
+    static let originUnreachableRetryDelays: [UInt64] = [3, 10]
+
     func resolveOrigin(_ origin: Termmesh_Peer_V1_PaneOrigin) -> PaneOriginResolution {
         PaneOriginResolver.resolve(
             origin,
@@ -55,6 +63,7 @@ extension PeerWorkspaceMirrorController {
                     respawn = true
                 } else {
                     let effect = entry.cell.layoutChanged(origin, resolution: resolveOrigin(origin))
+                    entry.unreachableRetries = Self.originUnreachableRetryDelays.count
                     originCells[tab.surfaceID] = entry
                     if let effect { run(effect, for: tab.surfaceID) }
                     continue
@@ -121,8 +130,10 @@ extension PeerWorkspaceMirrorController {
             }
             logOrigin(surfaceID, entry.cell, state)
         case .attach(let spec, let ownerSurfaceID, let attempt):
-            entry.io.resumeSessionInput()
-            entry.io.showNotice(PaneOriginNotice.text(for: .connecting, owner: owner))
+            // Keys typed while connecting are dropped, not queued: they would
+            // reach the owner's shell on attach, and an impatient Return would
+            // run whatever sits at its prompt.
+            entry.io.showFailureNotice(PaneOriginNotice.text(for: .connecting, owner: owner)) { _ in }
             let expectedKey = PeerMachineKey.validated(entry.cell.origin.machineKey)
             var surface = Self.surfaceInfo(fromTab: entry.tab)
             surface.surfaceID = ownerSurfaceID
@@ -179,8 +190,18 @@ extension PeerWorkspaceMirrorController {
             return
         }
         entry.task = nil
+        if session != nil { entry.unreachableRetries = Self.originUnreachableRetryDelays.count }
+        let retryDelay: UInt64?
+        if failure?.reason == .unreachable, entry.unreachableRetries > 0 {
+            let delays = Self.originUnreachableRetryDelays
+            retryDelay = delays[delays.count - entry.unreachableRetries]
+            entry.unreachableRetries -= 1
+        } else {
+            retryDelay = nil
+        }
         originCells[surfaceID] = entry
         if let session {
+            entry.io.resumeSessionInput()
             entry.io.showNotice("\u{1B}[2J\u{1B}[H")
             session.connectManualIO(entry.io)
             workspace.bindRemotePane(session: session, to: panel)
@@ -190,11 +211,27 @@ extension PeerWorkspaceMirrorController {
                 "Origin pane surface \(Self.surfaceMarker(surfaceID)) could not attach: \(failure.detail)"
             )
             run(.show(entry.cell.state), for: surfaceID)
+            if let retryDelay { scheduleOriginRetry(surfaceID, afterSeconds: retryDelay) }
         }
+    }
+
+    private func scheduleOriginRetry(_ surfaceID: Data, afterSeconds delay: UInt64) {
+        guard var entry = originCells[surfaceID] else { return }
+        let attempt = entry.cell.attempt
+        entry.task = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self,
+                  self.originCells[surfaceID]?.cell.attempt == attempt
+            else { return }
+            self.retryOrigin(surfaceID)
+        }
+        originCells[surfaceID] = entry
     }
 
     func retryOrigin(_ surfaceID: Data) {
         guard var entry = originCells[surfaceID] else { return }
+        entry.task?.cancel()
+        entry.task = nil
         let effect = entry.cell.retry(resolution: resolveOrigin(entry.cell.origin))
         originCells[surfaceID] = entry
         if let effect { run(effect, for: surfaceID) }

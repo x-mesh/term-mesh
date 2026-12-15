@@ -172,7 +172,10 @@ message PaneOrigin {
 | `exportDisabled` | `unavailable = EXPORT_DISABLED` | "mac-studio가 이 pane의 출처를 공개하지 않아요" | 없음 |
 
 - `display_name_hint`는 문구에만 쓴다.
-- 재시도는 기존 leaf attach의 제한된 자동 재시도 규칙을 따른다. 막힘 칸은 그 재시도가 포기한 뒤에 보인다.
+- `unreachable`은 3초, 10초 뒤 두 번 자동 재시도하고, 그동안 막힘 문구를 보여준다. 나머지 이유는 자동 재시도하지 않는다. Return 또는 호스트 변화(키·소켓 기록)로 다시 해석한다.
+- 연결 중에 친 키는 버린다. 쌓아두면 attach 순간 원래 주인 셸로 들어가고, 기다리다 친 Return이 그 프롬프트에 남은 명령을 실행한다.
+- SSH 권한 거부는 ssh가 바로 끝나며(`BatchMode=no`이지만 askpass가 없음) `PeerSSHTunnelError.spawnFailed`의 stderr에 `Permission denied`가 남는다 (mac-sub-t에서 없는 사용자로 실측). 이 문구와 `Host key verification failed`를 `authRejected`로 분류한다.
+- 원래 주인은 같은 surface에 연결별로 하나씩 attach를 허용한다 (Swift `PeerServer.handleAttach`, daemon `connection.rs`의 `attached`가 연결 단위). 그래서 mac-studio가 이미 붙어 있어도 뷰어가 두 번째로 붙을 수 있다.
 - 원래 주인 접속은 뷰어가 이미 가진 프로필로만 한다. mac-studio를 경유하는 대체 경로는 없다 (§2).
 
 ### 7.3 막힘 칸의 구현 형태
@@ -245,7 +248,7 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 1. 기계 식별자: `host.machine-key.v1` capability, 호스트의 키 전송 조건 확장(Swift·Rust), 호스트 키 캐시, `PeerSessionInfo.hostMachineKey`. **(완료)**
 2. proto `PaneOrigin` 추가와 코드 생성. **(완료)**
 3. 호스트: `TerminalPanel.paneOriginFacts()`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정. **(완료)** 노출 설정은 defaults 키(`peerFederationExportPaneOrigins`)만 있고 Settings UI는 5단계에서 붙인다. `pane.origin.v1`은 아직 `PeerCapability.supported`에 없으므로, 4단계 전까지 출처 칸은 어떤 클라이언트에게도 가지 않는다.
-4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(완료)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
+4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(구현·단위 테스트 완료, 실제 3대 실행은 6단계)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
 5. 진단 (§7.5): 배너, 진단 센터 항목, `peer.mirror.origins` 소켓 명령, 노출 설정 UI, 막힘 칸의 [호스트 추가]·[진단] 버튼.
 6. 불변식 단위 테스트, E2E.
 7. `docs/peer-federation-protocol.md`: `Hello.peer_id` 설명을 호스트 쪽 실제 동작에 맞게 고치고, `PaneOrigin`과 재노출 규칙을 추가한다.
