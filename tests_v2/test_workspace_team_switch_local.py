@@ -155,7 +155,7 @@ def main() -> int:
                 raise termmeshError(f"member reply failed: {reply!r}")
 
             waited = _run_in_surface(
-                client, leader, f"{tm} wait --timeout 30 --mode any", root / "leader.wait", timeout=45.0
+                client, leader, f"{tm} wait --timeout 30 --mode any --tasks {shlex.quote(str(cards[-1].get('id')))}", root / "leader.wait", timeout=45.0
             )
             if "local-1" not in waited:
                 raise termmeshError(f"leader wait did not see local-1: {waited!r}")
