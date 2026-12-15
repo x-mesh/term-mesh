@@ -348,6 +348,7 @@ extension PeerWorkspaceMirrorController {
                     "attempt": entry.cell.attempt,
                     "has_session": panel?.peerPaneSession != nil,
                     "remote_origin": panel?.isRemoteOrigin ?? false,
+                    "forwards_close": forwardsClose(panelId: entry.panelID),
                 ]
                 if case .blocked(let reason) = entry.cell.state { item["reason"] = reason.rawValue }
                 if let cause = entry.lastFailureDetail { item["cause"] = cause }

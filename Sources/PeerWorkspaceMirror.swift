@@ -625,8 +625,18 @@ final class PeerWorkspaceMirrorController {
     }
 
     func forwardClose(panelId: UUID) {
-        guard let sid = wireSurfaceID(forPanelId: panelId),
-              let session = subscriptionSession else { return }
+        guard let sid = wireSurfaceID(forPanelId: panelId) else {
+            RemoteWorkLog.warningOffMain(
+                "Mirror close of panel \(panelId.uuidString.prefix(8)) not sent: no host surface maps to it"
+            )
+            return
+        }
+        guard let session = subscriptionSession else {
+            RemoteWorkLog.warningOffMain(
+                "Mirror close of surface \(Self.surfaceMarker(sid)) not sent: the host subscription is reconnecting"
+            )
+            return
+        }
         #if DEBUG
         dlog("peer.mirror.forward close panel=\(panelId.uuidString.prefix(5))")
         #endif
