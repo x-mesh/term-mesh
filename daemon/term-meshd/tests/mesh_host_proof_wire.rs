@@ -196,7 +196,8 @@ async fn machine_key_reaches_a_client_that_cannot_sign_only_when_asked() {
         let (_daemon, control, peer) = start_fixture(root).await;
         let published = rpc(&control, "mesh.host_proof.public_key", json!({})).await;
 
-        let (_asked, asked) = challenge_with(&peer, &["host.machine-key.v1"]).await;
+        let (_asked, asked) =
+            challenge_with(&peer, &[peer_proto::capability::HOST_MACHINE_KEY_V1]).await;
         assert_eq!(
             published["result"],
             json!({"public_key": hex::encode(&asked.mesh_host_public_key)})
@@ -209,7 +210,8 @@ async fn machine_key_reaches_a_client_that_cannot_sign_only_when_asked() {
             "knowing the machine must not offer mesh proof to a client that cannot sign"
         );
 
-        let (_again, again) = challenge_with(&peer, &["host.machine-key.v1"]).await;
+        let (_again, again) =
+            challenge_with(&peer, &[peer_proto::capability::HOST_MACHINE_KEY_V1]).await;
         assert_eq!(again.mesh_host_public_key, asked.mesh_host_public_key);
 
         let (_legacy, legacy) = challenge(&peer, false).await;

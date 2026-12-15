@@ -1,7 +1,7 @@
 # 상세설계 — relay 안의 원격 pane을 출처로 직접 연결하기
 
 작성일: 2026-12-15
-상태: Proposal (Draft) — 구현 없음
+상태: 구현됨 (1~7단계, 브랜치 `feat/relay-pane-origin`). 아래 본문의 [확인]/[미확인] 표기는 설계 당시 기준이다.
 관련 코드: `Sources/GhosttyPaneSurfaceProvider.swift`, `Sources/Panels/TerminalPanel.swift`, `Sources/PeerPaneSession.swift`, `Sources/PeerWorkspaceMirror+Reconcile.swift`, `Sources/PeerServerHost.swift`, `swift/PeerProto/Sources/PeerProto/PeerServer.swift`, `swift/PeerProto/Sources/PeerProto/PeerSession.swift`, `daemon/term-meshd/src/peer/connection.rs`, `daemon/term-meshd/src/peer/mesh_host_proof.rs`, `proto/peer/v1/peer.proto`
 
 표기: **[확인]** 은 코드로 확인한 사실, **[미확인]** 은 구현 전에 확인할 항목이다.
@@ -56,7 +56,7 @@ mac-studio 입장에서 mac-sub pane은 자기 PTY가 아니라 다른 기계의
 
 ### 4.2 채택 후보의 제약
 
-- **[확인]** 클라이언트가 Hello에 `mesh.host-proof.v1`을 광고할 때만 보낸다. 광고는 `meshHostSigner`가 있을 때만 붙는다 (`PeerSession.swift:2148`). 현재 signer를 넘기는 곳은 `PeerRelaySession.swift:3650` 한 곳이고, 미러 handshake 옵션(`PeerWorkspaceMirror.swift:234`)에는 없다.
+- **[확인, 설계 당시]** 클라이언트가 Hello에 `mesh.host-proof.v1`을 광고할 때만 보낸다. 이 브랜치가 `host.machine-key.v1`을 추가해서, 지금은 그 capability를 광고한 클라이언트에게도 보낸다(§4.3). 광고는 `meshHostSigner`가 있을 때만 붙는다 (`PeerSession.swift:2148`). 현재 signer를 넘기는 곳은 `PeerRelaySession.swift:3650` 한 곳이고, 미러 handshake 옵션(`PeerWorkspaceMirror.swift:234`)에는 없다.
 - **[확인]** 키는 handshake에서 쓰고 버린다. `PeerSessionInfo`에 저장하는 필드가 없다.
 - **[확인]** 키는 기기 키체인 항목이라서 같은 Mac의 태그·Debug 빌드와 공유된다. 기계 단위 식별자로는 원하는 성질이다.
 - **[확인] 지문은 자기 주장이다.** handshake에서 서명하는 쪽은 클라이언트뿐이다 (`PeerSession.swift:558`). 호스트는 `mesh_host_public_key`의 개인키를 가졌다는 증명을 하지 않는다. 따라서 §7.1의 지문 재확인은 두 주장을 비교할 뿐이다. 실제 신뢰의 근거는 뷰어가 직접 등록한 SSH 프로필(그 기계에 SSH로 들어갈 수 있다는 사실)이다. 결과적으로 중간 호스트는 뷰어가 이미 신뢰하는 호스트 안의 **아무 surface로나** 뷰어를 유도할 수 있다. 뷰어는 그 호스트에 원래 접속 권한이 있으므로 새 권한이 생기지는 않는다. 다만 사용자가 의도하지 않은 터미널을 보게 될 수 있으므로, 출처 칸에는 항상 "mac-studio가 알려준 mac-sub pane" 출처 표시를 붙인다.
@@ -81,21 +81,20 @@ mac-studio 입장에서 mac-sub pane은 자기 PTY가 아니라 다른 기계의
 
 ```proto
 message PaneOrigin {
-  // The owner's 32-byte mesh host public key (its machine key).
+  enum Unavailable {
+    UNAVAILABLE_NONE = 0;
+    UNAVAILABLE_OWNER_IDENTITY_UNKNOWN = 1;
+    UNAVAILABLE_EXPORT_DISABLED = 2;
+  }
+  // The owner's 32-byte mesh host public key (its machine key). Empty when unavailable.
   bytes machine_key = 1;
-  // Empty when the intermediate host could not identify the owner; the
-  // viewer then renders the leaf as blocked (ownerIdentityUnknown).
-  bytes machine_key = 1;
-  // Surface id on the owner socket below.
+  // Surface id on the owner socket below. Empty when unavailable.
   bytes surface_id = 2;
   // Absolute socket path on the owner's filesystem. Portable across viewers,
   // like Hello.session_host_socket; the SSH target and port are not.
   string owner_socket = 3;
-  // Display name the intermediate host knows the owner by. A hint for the
-  // blocked state only; never an attach key.
+  // Display name the intermediate host knows the owner by. For display only.
   string display_name_hint = 4;
-  // Why the leaf carries no usable origin, when it does not.
-  enum Unavailable { NONE = 0; OWNER_IDENTITY_UNKNOWN = 1; EXPORT_DISABLED = 2; }
   Unavailable unavailable = 5;
 }
 ```
@@ -126,7 +125,7 @@ message PaneOrigin {
 ### 6.2 꼬리표 생성
 
 - 출처는 **panel에 고정해 둔다**(`TerminalPanel.paneOrigin`). relay pane을 처음 bind할 때 handshake의 `hostMachineKey`, surface id, 원래 주인 소켓으로 만들고, 재연결 중에도 유지한다. `isRemoteOrigin`은 세션이 교체되는 동안 `remotePaneID`만으로도 참이므로, 살아 있는 세션에서 매번 계산하면 그 사이 레이아웃 push에서 칸이 빠진다. 칸이 빠지면 뷰어는 그 pane과 scrollback을 닫는다. 재연결이 다른 `hostMachineKey`를 가져오면 그때만 출처를 갱신한다.
-- 키가 없으면(구버전 원래 주인, daemon 없는 호스트) **칸을 빼지 않는다.** `machine_key`를 비우고 `unavailable = OWNER_IDENTITY_UNKNOWN`, `display_name_hint`만 채워 보낸다. 뷰어는 막힘 칸으로 그린다. 출시 직후에는 원래 주인이 구버전인 경우가 흔하므로 이게 기본 경로다.
+- 키가 없으면(구버전 원래 주인, daemon 없는 호스트) **칸을 빼지 않는다.** `machine_key`를 비우고 `unavailable = UNAVAILABLE_OWNER_IDENTITY_UNKNOWN`, `display_name_hint`만 채워 보낸다. 뷰어는 막힘 칸으로 그린다. 출시 직후에는 원래 주인이 구버전인 경우가 흔하므로 이게 기본 경로다.
 - `owner_socket`은 relay pane의 lease spec에서 원래 주인 쪽 경로를 쓴다.
 - `display_name_hint`는 `PeerPaneHostKey.shortLabel`을 쓴다.
 - **미러 workspace는 출처를 만들지 않는다.** `Workspace.isPeerMirror`인 workspace의 relay pane은 지금처럼 뺀다. 그렇지 않으면 mac-studio가 mac-sub를 미러링하는 workspace 전체가 mac-studio의 relay 목록에 새로 나타난다. 이번 범위는 사용자가 로컬 workspace에 붙인 원격 pane(`Astar` 같은 경우)만이다.
@@ -141,7 +140,7 @@ message PaneOrigin {
 
 ### 6.4 노출 범위
 
-꼬리표는 mac-sub가 직접 허락한 적 없는 MacBook에게 mac-sub의 지문, 표시 이름, surface id, pane 제목을 알려준다. 이 정보는 mac-studio 화면에 이미 보이는 것과 같고, mac-studio에 인증한 클라이언트에게만 간다. 그래도 호스트 설정 `peerFederationExportPaneOrigins`(기본 켜짐)로 끌 수 있게 한다. 끄면 칸은 남기고 지문·surface id·소켓을 비워 `unavailable = EXPORT_DISABLED`로 보낸다. 뷰어는 "mac-studio가 이 pane의 출처를 공개하지 않아요" 막힘 칸을 그린다. 이렇게 하면 설정을 꺼도 칸이 조용히 사라지지 않는다.
+꼬리표는 mac-sub가 직접 허락한 적 없는 MacBook에게 mac-sub의 지문, 표시 이름, surface id, pane 제목을 알려준다. 이 정보는 mac-studio 화면에 이미 보이는 것과 같고, mac-studio에 인증한 클라이언트에게만 간다. 그래도 호스트 설정 `peerFederationExportPaneOrigins`(기본 켜짐)로 끌 수 있게 한다. 끄면 칸은 남기고 지문·surface id·소켓을 비워 `unavailable = UNAVAILABLE_EXPORT_DISABLED`로 보낸다. 뷰어는 "mac-studio가 이 pane의 출처를 공개하지 않아요" 막힘 칸을 그린다. 이렇게 하면 설정을 꺼도 칸이 조용히 사라지지 않는다.
 
 ## 7. 뷰어
 
@@ -149,7 +148,7 @@ message PaneOrigin {
 
 `PeerWorkspaceMirror` 재조정(reconcile)에서 출처가 있는 칸을 만나면:
 
-0. `unavailable`이 `NONE`이 아니면 그 이유로 바로 막힘 칸을 그린다.
+0. `unavailable`이 `UNAVAILABLE_NONE`이 아니면 그 이유로 바로 막힘 칸을 그린다.
 1. 지문이 **자기 자신**과 같으면(A → B → A) 원격으로 붙지 않는다. 자기 로컬 pane 중 surface id가 같은 것을 찾아 "이 Mac의 pane" 안내 칸으로 표시하고, 클릭하면 로컬 pane으로 이동한다. 같은 터미널을 두 번 렌더링하지 않는다.
 2. 기계 키가 같은 등록 호스트를 찾는다. 이름이 아니라 키로만 매칭한다. 키는 `RemoteHostStore`가 호스트에 연결할 때마다 기록하고 defaults `peerHostMachineKeys`에 남긴다 (mesh 라우팅용 `meshHostKeyFingerprints`와는 별도 맵). 연결 수단(SSH 대상·포트·키 파일)은 그 호스트 것을 빌리고, 소켓은 꼬리표의 `owner_socket`을 쓴다. 단 그 소켓은 **원래 주인이 이 Mac에 직접 알려준 소켓**(프로필 소켓 또는 `Hello.session_host_socket`)과 같을 때만 쓴다. 중간 호스트가 적은 글자만으로 이 Mac의 SSH 계정이 어디에 접속할지 정하게 두지 않기 위해서다. 다르면 `ownerSocketUnknown`.
 3. 찾으면 그 프로필의 연결 수단과 `owner_socket`으로 spec을 만들어 `PeerPaneHostRegistry.acquire` → `attach`. 구조는 `attachRosterLeaf`와 같다 (§3). 연결 직후 받은 `hostMachineKey`의 지문이 꼬리표와 다르면 즉시 끊고 `machineMismatch`로 처리한다 (§4.2의 한계 참고).
@@ -168,8 +167,8 @@ message PaneOrigin {
 | `authRejected` | 인증 거부 | "mac-sub가 이 Mac의 접속을 거부했어요" | [진단] |
 | `machineMismatch` | 프로필 이름은 같지만 연결해 보니 다른 기계 | "등록된 mac-sub가 꼬리표의 기계와 달라요" | [진단] |
 | `surfaceGone` | 원래 주인에서 그 surface가 사라짐 | "mac-sub에서 이 pane이 닫혔어요" | 다음 레이아웃 push에서 정리 |
-| `ownerIdentityUnknown` | `unavailable = OWNER_IDENTITY_UNKNOWN` (원래 주인이 구버전이거나 daemon 없음) | "mac-sub를 식별할 수 없어 볼 수 없어요 · mac-sub를 최신 버전으로 업데이트하세요" | [진단] |
-| `exportDisabled` | `unavailable = EXPORT_DISABLED` | "mac-studio가 이 pane의 출처를 공개하지 않아요" | 없음 |
+| `ownerIdentityUnknown` | `unavailable = UNAVAILABLE_OWNER_IDENTITY_UNKNOWN` (원래 주인이 구버전이거나 daemon 없음) | "mac-sub를 식별할 수 없어 볼 수 없어요 · mac-sub를 최신 버전으로 업데이트하세요" | [진단] |
+| `exportDisabled` | `unavailable = UNAVAILABLE_EXPORT_DISABLED` | "mac-studio가 이 pane의 출처를 공개하지 않아요" | 없음 |
 
 - `display_name_hint`는 문구에만 쓴다.
 - `unreachable`은 3초, 10초 뒤 두 번 자동 재시도하고, 그동안 막힘 문구를 보여준다. 나머지 이유는 자동 재시도하지 않는다. Return 또는 호스트 변화(키·소켓 기록)로 다시 해석한다.
