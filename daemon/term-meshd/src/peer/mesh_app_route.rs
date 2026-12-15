@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
 pub(crate) const FORWARD_METHOD: &str = "team.mesh.send_team_for";
+pub(crate) const REPLY_METHOD: &str = "team.mesh.reply_deliver";
 const MAX_SOCKET_PATH: usize = 103;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +104,53 @@ pub(crate) fn response(answer: Result<Value, RpcFailure>) -> Result<Value, (Stri
 }
 
 /// Serializes tests that touch the one process-wide route.
+/// What the app receives to deliver a reply this daemon claimed for one of
+/// the app's senders: the claim and its framed text, and the token.
+pub(crate) fn reply_params(claim: &Value, token: &str) -> Value {
+    let mut forwarded = json!({ "route_token": token });
+    for key in ["claim_id", "request_id", "sender", "text"] {
+        if let Some(value) = claim.get(key).filter(|value| !value.is_null()) {
+            forwarded[key] = value.clone();
+        }
+    }
+    forwarded
+}
+
+/// Hands a reply the daemon claimed for an app sender to the app, which
+/// delivers it and settles the claim itself. An app that cannot be reached
+/// releases the claim so the sender's host may try again; a broken exchange
+/// leaves it in flight until its lease ends, since the app may already have
+/// delivered it.
+pub(crate) async fn deliver_reply(route: &Route, claim: Value) -> Value {
+    let request_id = claim["request_id"].clone();
+    let failed = |reason: &str| json!({"state": "failed", "delivered": false, "request_id": request_id, "reason": reason});
+    match crate::app_socket::call(
+        &route.socket_path,
+        REPLY_METHOD,
+        reply_params(&claim, &route.token),
+    )
+    .await
+    {
+        Ok(receipt) => {
+            tracing::info!(state = %receipt["state"], "mesh reply handed to the app");
+            receipt
+        }
+        Err(RpcFailure::Rpc { message, .. }) => failed(&message),
+        Err(RpcFailure::Unavailable(_)) => {
+            let released = super::mesh_reply_grants::settle(
+                &json!({"claim_id": claim["claim_id"], "delivered": false}),
+            )
+            .await;
+            tracing::info!(released = released.is_ok(), "mesh reply app unavailable");
+            failed("reply_sender_unavailable")
+        }
+        Err(RpcFailure::Transport(error)) => {
+            tracing::warn!(%error, "mesh reply app exchange broke; claim left to its lease");
+            failed("mesh_transport_unavailable")
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) static TEST_ROUTE_LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -165,6 +213,20 @@ mod tests {
         assert!(forwarded.get("sender").is_none());
         let keys: Vec<&String> = forwarded.as_object().unwrap().keys().collect();
         assert_eq!(keys.len(), 8, "{keys:?}");
+    }
+
+    #[test]
+    fn the_app_gets_only_the_claim_fields_for_a_reply() {
+        let claim = json!({
+            "state": "claimed", "claim_id": "c", "request_id": "r",
+            "sender": {"kind": "leader", "team_name": "t"}, "text": "framed", "extra": 1,
+        });
+        let forwarded = reply_params(&claim, "tok");
+        assert_eq!(
+            forwarded,
+            json!({"route_token": "tok", "claim_id": "c", "request_id": "r",
+                   "sender": {"kind": "leader", "team_name": "t"}, "text": "framed"})
+        );
     }
 
     #[test]

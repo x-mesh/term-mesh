@@ -1068,13 +1068,27 @@ async fn reader_loop(
                                 &request.params_json,
                             ) {
                                 Ok(params) => {
-                                    super::mesh_reply_grants::reply(
+                                    // A Mac app's senders are reached through the
+                                    // route the app registered; without one, an
+                                    // app sender's reply fails as before.
+                                    let route = match host_principal {
+                                        Some(_) => super::mesh_app_route::route().await,
+                                        None => None,
+                                    };
+                                    let receipt = super::mesh_reply_grants::reply(
                                         &manager,
                                         host_principal.as_ref(),
                                         &params,
-                                        false,
+                                        route.is_some(),
                                     )
-                                    .await
+                                    .await;
+                                    match route {
+                                        Some(route) if receipt["state"] == "claimed" => {
+                                            super::mesh_app_route::deliver_reply(&route, receipt)
+                                                .await
+                                        }
+                                        _ => receipt,
+                                    }
                                 }
                                 Err(_) => serde_json::json!({
                                     "state": "failed", "delivered": false,

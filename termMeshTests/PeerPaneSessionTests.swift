@@ -13008,6 +13008,9 @@ final class PeerOwnedAgentLifecycleTests: XCTestCase {
         XCTAssertEqual(taken.principal.fingerprint, fingerprint)
         XCTAssertEqual(Set(taken.params.keys), ["delivery_mode", "team_name", "agent_id", "text", "request_id", "reply_offer"])
         XCTAssertGreaterThanOrEqual(token.count, 32)
+        XCTAssertTrue(MeshAppRoute.tokenMatches(token))
+        XCTAssertFalse(MeshAppRoute.tokenMatches(nil))
+        XCTAssertFalse(MeshAppRoute.tokenMatches(String(token.dropLast())))
 
         var wrongToken = forward
         wrongToken["route_token"] = String(token.dropLast()) + "x"
