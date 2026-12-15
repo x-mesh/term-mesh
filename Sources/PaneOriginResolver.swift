@@ -87,7 +87,7 @@ enum PaneOriginResolver {
         return .blocked(.noMatchingHost)
     }
 
-    private static func normalizedHostName(_ name: String) -> String {
+    static func normalizedHostName(_ name: String) -> String {
         let host = name.split(separator: "@").last.map(String.init) ?? name
         return host.trimmingCharacters(in: .whitespaces).lowercased()
     }
@@ -218,6 +218,17 @@ struct PaneOriginCell: Equatable {
     }
 }
 
+extension PaneOriginCell.State {
+    var label: String {
+        switch self {
+        case .connecting: return "connecting"
+        case .attached: return "attached"
+        case .thisMac: return "this_mac"
+        case .blocked: return "blocked"
+        }
+    }
+}
+
 extension PaneOriginBlockReason {
     /// The reason an attach to the owner failed with `error`.
     static func attachFailure(_ error: Error) -> PaneOriginBlockReason {
@@ -240,7 +251,7 @@ extension PaneOriginBlockReason {
 }
 
 enum PaneOriginNotice {
-    static func text(for state: PaneOriginCell.State, owner hint: String) -> String {
+    static func text(for state: PaneOriginCell.State, owner hint: String, cause: String? = nil) -> String {
         let owner = hint.isEmpty ? LanguageSettings.localized("another machine") : hint
         func format(_ key: String) -> String { String(format: LanguageSettings.localized(key), owner) }
         let body: String
@@ -250,6 +261,7 @@ enum PaneOriginNotice {
         case .thisMac: body = LanguageSettings.localized("This pane runs on this Mac. Find it in this Mac's own workspaces.")
         case .blocked(let reason):
             body = Self.body(for: reason, format: format)
+                + (cause.map { "\r\n\r\n" + String(format: LanguageSettings.localized("Cause: %@"), $0) } ?? "")
                 + "\r\n\r\n" + LanguageSettings.localized("Press Return to try again.")
         }
         return "\u{1B}[2J\u{1B}[H\r\n  " + body.replacingOccurrences(of: "\n", with: "\n  ") + "\r\n"
@@ -275,6 +287,65 @@ enum PaneOriginNotice {
             return LanguageSettings.localized("Cannot tell which machine runs this pane. Update term-mesh on that machine.")
         case .exportDisabled:
             return LanguageSettings.localized("The host does not share where this pane runs.")
+        }
+    }
+}
+
+/// What a blocked cell's banner offers besides Retry.
+enum PaneOriginAction: Equatable {
+    case addHost
+    /// Connect these saved hosts, so this Mac learns their key and sockets.
+    case connectHosts([String])
+}
+
+extension PaneOriginResolver {
+    static func action(
+        for reason: PaneOriginBlockReason,
+        origin: Termmesh_Peer_V1_PaneOrigin,
+        candidates: [PaneOriginCandidate]
+    ) -> PaneOriginAction? {
+        let key = PeerMachineKey.validated(origin.machineKey)
+        let hint = normalizedHostName(origin.displayNameHint)
+        let hosts: [PaneOriginCandidate]
+        switch reason {
+        case .noMatchingHost:
+            return .addHost
+        case .unverifiedHost:
+            hosts = candidates.filter { $0.machineKey == nil }
+        case .ownerSocketUnknown:
+            hosts = candidates.filter { !key.isEmpty && $0.machineKey == key }
+        case .machineMismatch:
+            hosts = candidates.filter {
+                !hint.isEmpty && (normalizedHostName($0.label) == hint || normalizedHostName($0.sshTarget) == hint)
+            }
+        case .unreachable, .authRejected, .surfaceGone, .ownerIdentityUnknown, .exportDisabled:
+            return nil
+        }
+        let ids = hosts.map(\.hostID).sorted()
+        return ids.isEmpty ? nil : .connectHosts(ids)
+    }
+}
+
+extension PaneOriginBlockReason {
+    /// Raised by an attach attempt, so the attempt's error explains it.
+    var comesFromAttach: Bool {
+        switch self {
+        case .unreachable, .authRejected, .surfaceGone, .machineMismatch: return true
+        case .noMatchingHost, .unverifiedHost, .ownerSocketUnknown, .ownerIdentityUnknown, .exportDisabled: return false
+        }
+    }
+
+    var shortText: String {
+        switch self {
+        case .noMatchingHost: return LanguageSettings.localized("Not a host on this Mac")
+        case .unverifiedHost: return LanguageSettings.localized("Host not checked yet")
+        case .ownerSocketUnknown: return LanguageSettings.localized("Socket unknown to this Mac")
+        case .unreachable: return LanguageSettings.localized("Cannot connect")
+        case .authRejected: return LanguageSettings.localized("Connection refused")
+        case .machineMismatch: return LanguageSettings.localized("Different machine")
+        case .surfaceGone: return LanguageSettings.localized("Pane closed")
+        case .ownerIdentityUnknown: return LanguageSettings.localized("Owner unknown")
+        case .exportDisabled: return LanguageSettings.localized("Not shared by the host")
         }
     }
 }

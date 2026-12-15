@@ -1,6 +1,86 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Share where relayed panes run": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "relay pane의 실행 위치 공유" } }
+      }
+    },
+    "Someone viewing this Mac's workspaces also sees the panes this Mac shows from other machines, by connecting to those machines with their own access. This Mac shares only which machine and pane, never the terminal's contents.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac의 workspace를 보는 사람이, 이 Mac이 다른 기계에서 가져와 보여주는 pane도 볼 수 있어요. 그 사람은 자기 접근 권한으로 그 기계에 직접 연결해요. 이 Mac은 어느 기계의 어느 pane인지만 알려주고, 터미널 내용은 넘기지 않아요." } }
+      }
+    },
+    "Someone viewing this Mac's workspaces sees a blocked pane where this Mac shows a pane from another machine.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac의 workspace를 보는 사람에게는, 이 Mac이 다른 기계에서 가져와 보여주는 pane 자리에 막힘 칸이 보여요." } }
+      }
+    },
+    "Not a host on this Mac": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac에 등록되지 않은 호스트" } }
+      }
+    },
+    "Host not checked yet": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "아직 확인 전인 호스트" } }
+      }
+    },
+    "Socket unknown to this Mac": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac이 모르는 소켓" } }
+      }
+    },
+    "Cannot connect": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "연결할 수 없음" } }
+      }
+    },
+    "Connection refused": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "접속 거부됨" } }
+      }
+    },
+    "Different machine": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "다른 기계" } }
+      }
+    },
+    "Pane closed": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "pane 닫힘" } }
+      }
+    },
+    "Owner unknown": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "원래 기계를 알 수 없음" } }
+      }
+    },
+    "Not shared by the host": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "호스트가 공유하지 않음" } }
+      }
+    },
+    "Add Host…": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "호스트 추가…" } }
+      }
+    },
+    "Connect Host": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "호스트 연결" } }
+      }
+    },
+    "%@ · %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "%@ · %@" } }
+      }
+    },
+    "Cause: %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "원인: %@" } }
+      }
+    },
     "another machine": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "다른 기계" } }

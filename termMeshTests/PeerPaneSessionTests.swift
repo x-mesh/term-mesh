@@ -16410,3 +16410,52 @@ final class MirrorOriginLeafTests: XCTestCase {
         XCTAssertEqual(PeerWorkspaceMirrorController.mirroredTabs(of: pane).map(\.origin?.displayNameHint), ["pane"])
     }
 }
+
+final class PaneOriginActionTests: XCTestCase {
+    private let key = Data(repeating: 0x5B, count: 32)
+
+    private func origin(hint: String = "mac-sub") -> Termmesh_Peer_V1_PaneOrigin {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        origin.machineKey = key
+        origin.surfaceID = Data(repeating: 0x17, count: 16)
+        origin.ownerSocket = "/tmp/p.sock"
+        origin.displayNameHint = hint
+        return origin
+    }
+
+    private func host(_ id: String, key: Data?, label: String? = nil) -> PaneOriginCandidate {
+        PaneOriginCandidate(hostID: id, label: label ?? id, machineKey: key, sshTarget: id, sshPort: nil, identityFile: nil, ownSockets: [])
+    }
+
+    func testAnUnregisteredOwnerOffersToAddAHost() {
+        XCTAssertEqual(PaneOriginResolver.action(for: .noMatchingHost, origin: origin(), candidates: []), .addHost)
+    }
+
+    func testUncheckedHostsAreTheOnesToConnect() {
+        let hosts = [host("ssh:b", key: nil), host("ssh:a", key: nil), host("ssh:c", key: Data(repeating: 1, count: 32))]
+        XCTAssertEqual(PaneOriginResolver.action(for: .unverifiedHost, origin: origin(), candidates: hosts), .connectHosts(["ssh:a", "ssh:b"]))
+    }
+
+    func testAnUnknownSocketPointsAtTheSameMachine() {
+        let hosts = [host("ssh:mac-sub", key: key), host("ssh:other", key: nil)]
+        XCTAssertEqual(PaneOriginResolver.action(for: .ownerSocketUnknown, origin: origin(), candidates: hosts), .connectHosts(["ssh:mac-sub"]))
+    }
+
+    func testAMismatchRefreshesTheSameNamedHost() {
+        let hosts = [host("ssh:jw@mac-sub", key: Data(repeating: 9, count: 32), label: "mac-sub")]
+        XCTAssertEqual(PaneOriginResolver.action(for: .machineMismatch, origin: origin(), candidates: hosts), .connectHosts(["ssh:jw@mac-sub"]))
+    }
+
+    func testFailuresOnlyRetry() {
+        for reason in [PaneOriginBlockReason.unreachable, .authRejected, .surfaceGone, .ownerIdentityUnknown, .exportDisabled] {
+            XCTAssertNil(PaneOriginResolver.action(for: reason, origin: origin(), candidates: [host("ssh:x", key: nil)]), "\(reason)")
+        }
+    }
+
+    func testTheCauseIsShownOnlyWhenGiven() {
+        let withCause = PaneOriginNotice.text(for: .blocked(.authRejected), owner: "mac-sub", cause: "Permission denied (publickey)")
+        XCTAssertTrue(withCause.contains("Permission denied (publickey)"))
+        XCTAssertFalse(PaneOriginNotice.text(for: .blocked(.noMatchingHost), owner: "mac-sub").contains("Permission"))
+        for reason in PaneOriginBlockReason.allCases { XCTAssertFalse(reason.shortText.isEmpty) }
+    }
+}

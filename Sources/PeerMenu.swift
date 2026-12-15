@@ -2371,6 +2371,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "leaf_count": mirror.panelBySurfaceID.count,
                     "split_map_count": mirror.hostSplitToLocal.count,
                     "torn_down": mirror.isTornDown,
+                    "origins": mirror.debugOrigins(),
                 ]
                 if let layout = mirror.lastAppliedLayout {
                     entry["shape"] = PeerWorkspaceMirrorController.shapeHash(layout)

@@ -202,13 +202,14 @@ message PaneOrigin {
 
 ### 7.5 진단
 
-새 UI를 만들지 않고 기존 진단 표면을 넓힌다.
+새 창을 만들지 않고 기존 표면을 넓혔다.
 
-- **`RelayConnectionDiagnostics`** (`Sources/RelayConnectionDiagnosticProvider.swift`): 미러 workspace마다 출처 칸 목록과 해석 결과(`resolved` / `OriginBlockReason`), 지문 앞 8자, 매칭된 프로필 이름을 기록한다.
-- **`PeerRelayBanner`**: 미러 workspace에 막힌 칸이 있으면 "pane 2개를 볼 수 없어요 · 자세히" 배너를 한 번 띄운다.
-- **`PeerHostDoctor`**: `noMatchingHost`의 [호스트 추가]와 `unreachable`의 [진단]은 해당 호스트의 Doctor 화면으로 연결한다.
-- **소켓 디버그 명령** `peer.mirror.origins` (DEBUG): 미러 workspace의 출처 칸과 상태를 JSON으로 반환한다. E2E가 이 값으로 판정한다.
-- **로그**: 해석 결과가 바뀔 때마다 `RemoteWorkLog`에 한 줄 (`origin <fp8> surface <id8> → unreachable: <원인>`).
+- **칸 안 문구**: 막힘 이유, 연결 단계 실패면 그 시도의 실제 오류 한 줄(`원인: ssh exited with code 255: … Permission denied …`), "Return을 누르면 다시 시도해요". 원인은 연결 단계 이유(`unreachable`, `authRejected`, `surfaceGone`, `machineMismatch`)에만 붙여, 이전 시도의 원인이 다른 이유 옆에 남지 않게 한다.
+- **칸 배너** (`GhosttySurfaceScrollView.showPaneOriginBanner`): `mac-sub · 접속 거부됨` 같은 한 줄과 [다시 시도], 이유별 버튼 하나. `noMatchingHost` → [호스트 추가…] (사이드바 호스트 편집기), `unverifiedHost`·`ownerSocketUnknown`·`machineMismatch` → [호스트 연결] (해당 저장 호스트에 연결해 키·소켓을 새로 받음). Close 버튼은 없다. 미러 칸을 닫으면 중간 호스트의 pane이 닫히기 때문이다. 처음 계획한 workspace 단위 배너(`PeerRelayBanner`)는 예전 relay 창 전용이라 쓰지 않았다.
+- **소켓 명령**: 새 명령 대신 `peer.mirror.status`의 미러 항목에 `origins` 배열을 넣었다 (surface, owner, 키 앞 8자, state, reason, cause, resolved_host, has_session, remote_origin, banner). E2E는 이미 이 명령으로 미러를 기다린다.
+- **로그**: 상태가 바뀔 때마다 `RemoteWorkLog`에 한 줄 (`Origin pane surface <id8> on mac-sub (key 5b5b5b5b) → blocked: authRejected`), 연결 실패는 오류 원문 한 줄.
+- **노출 설정 UI**: 설정 > peer의 "relay pane의 실행 위치 공유" 토글 (기본 켜짐). 바꾼 값은 다음 레이아웃 push부터 반영된다.
+- **[미구현]** `RelayConnectionDiagnostics` 진단 센터 항목과 `PeerHostDoctor` 연결. 칸 안 원인 한 줄과 상태 JSON이 같은 정보를 이미 주므로 E2E 뒤 필요하면 붙인다.
 
 ## 8. 불변식과 테스트
 
@@ -249,7 +250,7 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 2. proto `PaneOrigin` 추가와 코드 생성. **(완료)**
 3. 호스트: `TerminalPanel.paneOriginFacts()`, 레이아웃 두 곳에 출처 채우기, `pane.origin.v1` 세션별 제거 함수, 노출 설정. **(완료)** 노출 설정은 defaults 키(`peerFederationExportPaneOrigins`)만 있고 Settings UI는 5단계에서 붙인다. `pane.origin.v1`은 아직 `PeerCapability.supported`에 없으므로, 4단계 전까지 출처 칸은 어떤 클라이언트에게도 가지 않는다.
 4. 뷰어: 프로필 키 기록, 출처 해석, 자기 자신 판정, 직접 attach, 키 재확인. **(구현·단위 테스트 완료, 실제 3대 실행은 6단계)** `pane.origin.v1`은 미러 handshake(`mirrorHandshakeOptions`, 재연결 포함)에서만 광고한다. 공용 `PeerCapability.supported`에 넣으면 피어 메뉴의 roster 읽기 코드가 꼬리표 칸의 호스트 surface id로 attach한다. 막힘 칸은 터미널 안 안내 문구 + Return 재시도까지 들어갔다.
-5. 진단 (§7.5): 배너, 진단 센터 항목, `peer.mirror.origins` 소켓 명령, 노출 설정 UI, 막힘 칸의 [호스트 추가]·[진단] 버튼.
+5. 진단 (§7.5). **(구현·단위 테스트 완료)** 진단 센터 항목은 보류.
 6. 불변식 단위 테스트, E2E.
 7. `docs/peer-federation-protocol.md`: `Hello.peer_id` 설명을 호스트 쪽 실제 동작에 맞게 고치고, `PaneOrigin`과 재노출 규칙을 추가한다.
 

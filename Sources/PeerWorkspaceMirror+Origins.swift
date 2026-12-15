@@ -23,6 +23,8 @@ struct PaneOriginEntry {
     /// Automatic retries left after an attach that could not reach the
     /// owner; reset whenever the cell gets a session or a new origin.
     var unreachableRetries = PeerWorkspaceMirrorController.originUnreachableRetryDelays.count
+    /// What the last failed attach reported, shown in the cell as the cause.
+    var lastFailureDetail: String?
 }
 
 extension PeerWorkspaceMirrorController {
@@ -124,16 +126,21 @@ extension PeerWorkspaceMirrorController {
         let owner = entry.cell.origin.displayNameHint
         switch effect {
         case .show(let state):
-            entry.io.showFailureNotice(PaneOriginNotice.text(for: state, owner: owner)) { [weak self] typed in
+            if case .blocked(let reason) = state, reason.comesFromAttach {} else { entry.lastFailureDetail = nil }
+            let text = PaneOriginNotice.text(for: state, owner: owner, cause: entry.lastFailureDetail)
+            entry.io.showFailureNotice(text) { [weak self] typed in
                 guard DaemonOwnedPanes.isReturn(typed) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.retryOrigin(surfaceID) } }
             }
+            showOriginBanner(for: entry, state: state)
             logOrigin(surfaceID, entry.cell, state)
         case .attach(let spec, let ownerSurfaceID, let attempt):
             // Keys typed while connecting are dropped, not queued: they would
             // reach the owner's shell on attach, and an impatient Return would
             // run whatever sits at its prompt.
             entry.io.showFailureNotice(PaneOriginNotice.text(for: .connecting, owner: owner)) { _ in }
+            entry.lastFailureDetail = nil
+            showOriginBanner(for: entry, state: .connecting)
             let expectedKey = PeerMachineKey.validated(entry.cell.origin.machineKey)
             var surface = Self.surfaceInfo(fromTab: entry.tab)
             surface.surfaceID = ownerSurfaceID
@@ -190,6 +197,7 @@ extension PeerWorkspaceMirrorController {
             return
         }
         entry.task = nil
+        entry.lastFailureDetail = failure?.detail
         if session != nil { entry.unreachableRetries = Self.originUnreachableRetryDelays.count }
         let retryDelay: UInt64?
         if failure?.reason == .unreachable, entry.unreachableRetries > 0 {
@@ -201,6 +209,7 @@ extension PeerWorkspaceMirrorController {
         }
         originCells[surfaceID] = entry
         if let session {
+            showOriginBanner(for: entry, state: .attached)
             entry.io.resumeSessionInput()
             entry.io.showNotice("\u{1B}[2J\u{1B}[H")
             session.connectManualIO(entry.io)
@@ -213,6 +222,44 @@ extension PeerWorkspaceMirrorController {
             run(.show(entry.cell.state), for: surfaceID)
             if let retryDelay { scheduleOriginRetry(surfaceID, afterSeconds: retryDelay) }
         }
+    }
+
+    private func showOriginBanner(for entry: PaneOriginEntry, state: PaneOriginCell.State) {
+        guard let view = workspace?.terminalPanel(for: entry.panelID)?.hostedView else { return }
+        guard case .blocked(let reason) = state else {
+            view.hidePaneOriginBanner()
+            return
+        }
+        let owner = entry.cell.origin.displayNameHint.isEmpty
+            ? LanguageSettings.localized("another machine") : entry.cell.origin.displayNameHint
+        let surfaceID = entry.tab.surfaceID
+        var actions: [(title: String, run: () -> Void)] = [
+            (LanguageSettings.localized("Retry"), { [weak self] in self?.retryOrigin(surfaceID) }),
+        ]
+        switch PaneOriginResolver.action(
+            for: reason, origin: entry.cell.origin, candidates: RemoteHostStore.shared.paneOriginCandidates
+        ) {
+        case .addHost:
+            actions.append((LanguageSettings.localized("Add Host…"), {
+                NotificationCenter.default.post(
+                    name: PeerClientCoordinator.addRemoteHostRequestedNotification, object: nil
+                )
+            }))
+        case .connectHosts(let hostIDs):
+            actions.append((LanguageSettings.localized("Connect Host"), {
+                let store = RemoteHostStore.shared
+                for hostID in hostIDs {
+                    guard let host = store.hosts[hostID] else { continue }
+                    store.connectSavedHost(host)
+                }
+            }))
+        case nil:
+            break
+        }
+        view.showPaneOriginBanner(
+            text: String(format: LanguageSettings.localized("%@ · %@"), owner, reason.shortText),
+            actions: actions
+        )
     }
 
     private func scheduleOriginRetry(_ surfaceID: Data, afterSeconds delay: UInt64) {
@@ -258,19 +305,43 @@ extension PeerWorkspaceMirrorController {
     }
 
     private func logOrigin(_ surfaceID: Data, _ cell: PaneOriginCell, _ state: PaneOriginCell.State) {
-        let key = PeerMachineKey.validated(cell.origin.machineKey).prefix(4)
-            .map { String(format: "%02x", $0) }.joined()
-        let outcome: String
-        switch state {
-        case .connecting: outcome = "connecting"
-        case .attached: outcome = "attached"
-        case .thisMac: outcome = "this Mac"
-        case .blocked(let reason): outcome = reason.rawValue
-        }
+        let key = Self.keyPrefix(cell.origin.machineKey)
+        var reason = ""
+        if case .blocked(let blocked) = state { reason = ": \(blocked.rawValue)" }
         RemoteWorkLog.infoOffMain(
             "Origin pane surface \(Self.surfaceMarker(surfaceID)) on \(cell.origin.displayNameHint)"
-                + " (key \(key.isEmpty ? "-" : key)) → \(outcome)"
+                + " (key \(key.isEmpty ? "-" : key)) → \(state.label)\(reason)"
         )
+    }
+
+    private static func keyPrefix(_ key: Data) -> String {
+        PeerMachineKey.validated(key).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// One entry per origin cell, for `peer.mirror.status`.
+    func debugOrigins() -> [[String: Any]] {
+        originCells
+            .sorted { $0.key.lexicographicallyPrecedes($1.key) }
+            .map { surfaceID, entry in
+                let panel = workspace?.terminalPanel(for: entry.panelID)
+                var item: [String: Any] = [
+                    "surface_id": surfaceID.map { String(format: "%02x", $0) }.joined(),
+                    "panel_id": entry.panelID.uuidString,
+                    "owner": entry.cell.origin.displayNameHint,
+                    "machine_key_prefix": Self.keyPrefix(entry.cell.origin.machineKey),
+                    "state": entry.cell.state.label,
+                    "attempt": entry.cell.attempt,
+                    "has_session": panel?.peerPaneSession != nil,
+                    "remote_origin": panel?.isRemoteOrigin ?? false,
+                ]
+                if case .blocked(let reason) = entry.cell.state { item["reason"] = reason.rawValue }
+                if let cause = entry.lastFailureDetail { item["cause"] = cause }
+                if let banner = panel?.hostedView.paneOriginBannerState {
+                    item["banner"] = ["text": banner.text, "buttons": banner.buttons]
+                }
+                if case .attach(let hostID, _, _) = entry.cell.resolution { item["resolved_host"] = hostID }
+                return item
+            }
     }
 }
 
