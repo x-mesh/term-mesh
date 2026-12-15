@@ -4,8 +4,9 @@
 Two panes: the switch turns on and adopts one as member `local-1`; the
 leader sends it a note and delegates it a task; the member pane answers with a plain
 `tm-agent reply` (no identity environment, resolved by its panel id); the
-leader's `wait` sees the answer and the review board card records it. The
-switch never moves focus, and turning it off keeps both panes.
+leader's `wait` sees the answer and the review board card records it. Off
+without force is refused while a task is unfinished. The switch never moves
+focus, and turning it off keeps both panes.
 """
 
 from __future__ import annotations
@@ -180,6 +181,20 @@ def main() -> int:
                 time.sleep(0.5)
             if _focus(client, workspace_id) != focus_before:
                 raise termmeshError("send, reply or wait moved focus")
+
+            # Off without force keeps the team while a task is unfinished. An
+            # unassigned task stays queued, whatever the card above became.
+            client._call("team.task.create", {"team_name": expected_team, "title": f"e2e-open-{token}"})
+            try:
+                refused = _switch(client, workspace_id=workspace_id, action="off")
+            except termmeshError as error:
+                if error.code != "unfinished_tasks" or not (error.data or {}).get("unfinished"):
+                    raise
+            else:
+                raise termmeshError(f"switch turned off over an unfinished task: {refused!r}")
+            kept = _switch(client, workspace_id=workspace_id, action="state")
+            if kept.get("state") != "on" or kept.get("saved") is not True or not kept.get("unfinished"):
+                raise termmeshError(f"a refused off changed the switch: {kept!r}")
         finally:
             off = _switch(client, workspace_id=workspace_id, action="off", force=True)
 
