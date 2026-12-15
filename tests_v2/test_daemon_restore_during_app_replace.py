@@ -23,6 +23,7 @@ checks:
 import base64
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -178,7 +179,15 @@ def shells(c, ws: str, timeout_s: float) -> list:
         fail(f"{exc}; state={state!r}")
 
 
+def end_on_signal(signum, _frame) -> None:
+    # The runner's timeout sends SIGTERM, which skips `finally` by default and
+    # would leave the spoofed version in the shared app bundle.
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, end_on_signal)
     old_setting = defaults_read()
     plist = info_plist()
     real_version = read_version(plist)
