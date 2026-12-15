@@ -17,7 +17,8 @@ Asserted, on a host workspace with one app pane and one daemon pane:
   daemon's surface id, not the host app's;
 - text typed in the mirror's daemon pane reaches the host shell;
 - a full-screen program in that pane draws at the viewer's grid;
-- after the host app is killed, the daemon pane still answers typed input.
+- while the host app is stopped, the daemon pane still answers typed input;
+- after the host app starts again, the same viewer panel holds the pane.
 
 Runner-only: run through `scripts/run-tests-v2.sh` on mac-sub, never on a
 development host.
@@ -119,6 +120,7 @@ def main() -> int:
     tui_path = f"{root}/{TUI_FILE}"
     title = f"owner-panes-{uuid.uuid4().hex[:6]}"
     host_ws = None
+    host_down = False
     try:
         # The host's seed pane is an app shell; the split's shell lives in
         # the host daemon.
@@ -197,6 +199,7 @@ def main() -> int:
             # going away must not end it.
             respawned_before = int((c.peer_mirror_status().get("resync") or {}).get("respawned") or 0)
             _stop_gui_host(ssh_target, root)
+            host_down = True
             print("host app exited")
             after = f"AFTERQUIT_{uuid.uuid4().hex[:8]}"
             c.send_surface(panel, f"echo {after}\n")
@@ -211,6 +214,7 @@ def main() -> int:
             before = c.peer_mirror_status()
             print(f"before relaunch: workspace={before.get('workspace_id')!r} panel={panel!r} owner_id={owner_id!r}")
             _start_gui_host(ssh_target, root)
+            host_down = False
 
             def owner_row():
                 st = c.peer_mirror_status()
@@ -240,6 +244,13 @@ def main() -> int:
                      "the same daemon pane panel to answer after the host app relaunched")
             print("PASS: a viewer on another Mac mirrors the host's daemon-owned pane across a host app relaunch")
     finally:
+        # A failure while the host is down would leave the retries and later
+        # tests without a staged host.
+        if host_down:
+            try:
+                _start_gui_host(ssh_target, root)
+            except (termmeshError, subprocess.TimeoutExpired) as exc:
+                print(f"WARN: restarting the staged GUI host failed: {exc}")
         cleanup = [lambda: remote(ssh_target, "defaults", "delete", domain, ENABLED_KEY)]
         if host_ws:
             cleanup.append(lambda: host_ctl.call("workspace.close", {"workspace_id": host_ws}))
