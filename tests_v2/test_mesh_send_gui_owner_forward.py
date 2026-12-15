@@ -209,27 +209,51 @@ def restart_fixture_daemon(target: str, fixture_root: Path) -> None:
 
 
 def check_send_after_daemon_restart(viewer, host, target, fixture_root, team, agent, transcript) -> None:
-    """A restarted daemon has forgotten the GUI app's route. The fixture app
-    runs without the daemon event subscription, so only the Hello that names
-    the daemon can put the route back, and it must do so before the viewer
-    sends (#1355 L2, L3)."""
+    """A restarted daemon has forgotten the GUI app's route, and the viewer
+    goes straight back to the daemon socket it was given. The send waits on
+    the daemon until the app registers again; here a Hello on the app's peer
+    socket does that, as the app's daemon reconnect does on a real Mac (the
+    fixture app runs without that subscription). Before #1355 L2/L3 the app
+    skipped a renewal within 30 s and the daemon failed the send at once."""
+    import threading
+    from peer_client import PeerClient
+
     restart_fixture_daemon(target, fixture_root)
     baseline = transcript.read_bytes()
     message = f"after daemon restart {uuid.uuid4().hex}"
     request_id = str(uuid.uuid4())
+    outcome: dict = {}
+
+    def send() -> None:
+        try:
+            outcome["receipt"] = viewer._call("team.mesh.send", {
+                "team_name": team, "agent_id": agent["agent_id"], "host_key": host,
+                "request_id": request_id, "text": message,
+            }, timeout_s=30)
+        except termmeshError as error:
+            outcome["error"] = error
+
+    sender = threading.Thread(target=send)
+    sender.start()
+    time.sleep(0.5)
+    hello = PeerClient(str(fixture_root / "gui-peer.sock"), display_name="route-hello")
     try:
-        receipt = viewer._call("team.mesh.send", {
-            "team_name": team, "agent_id": agent["agent_id"], "host_key": host,
-            "request_id": request_id, "text": message,
-        }, timeout_s=30)
-    except termmeshError as error:
+        hello.connect()
+        hello.handshake()
+        assert hello.host_session_host_socket, "the GUI host did not name its daemon"
+    finally:
+        hello.close()
+    sender.join(timeout=40)
+    if "error" in outcome or "receipt" not in outcome:
         dump_fixture_logs(target, fixture_root)
-        raise AssertionError(f"mesh send right after the GUI host's daemon restarted failed: {error}") from error
+        raise AssertionError(f"mesh send right after the GUI host's daemon restarted failed: {outcome}")
+    receipt = outcome["receipt"]
     assert receipt["state"] in {"submitted", "delivered"}, receipt
     turn = wait_for(lambda: (lambda data: data if len(data) > len(baseline) else None)(transcript.read_bytes()),
                     "turn after the daemon restart", timeout=10)
     assert message in turn[len(baseline):].decode(), turn[len(baseline):]
-    print(f"PASS: a mesh send right after the GUI host's daemon restarted reached the team agent ({request_id})")
+    print(f"PASS: a mesh send right after the GUI host's daemon restarted waited for the app's route "
+          f"and reached the team agent ({request_id})")
 
 
 def check_reply_round_trip(cleanup, viewer, gui, host, target, fixture_root, team, agent, transcript, cli, env,
