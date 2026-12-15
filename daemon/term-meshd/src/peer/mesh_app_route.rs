@@ -56,6 +56,7 @@ pub(crate) async fn set(params: &Value) -> Value {
         Ok(route) => {
             tracing::info!(socket = %route.socket_path, "mesh app route registered");
             *ROUTE.lock().await = Some(route);
+            ROUTE_SET.notify_waiters();
             json!({ "registered": true })
         }
         Err(reason) => {
@@ -67,6 +68,33 @@ pub(crate) async fn set(params: &Value) -> Value {
 
 pub(crate) async fn route() -> Option<Route> {
     ROUTE.lock().await.clone()
+}
+
+static ROUTE_SET: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+
+/// How long a proved send waits for an app route that is not there yet.
+///
+/// The route lives only in this process, so a restarted daemon starts
+/// without it, and the app puts it back only when it reconnects (its retry
+/// waits 1 s, then 2 s, then 5 s) or when a Hello names this daemon. A host
+/// that kept this daemon's socket reaches it first, so failing at once would
+/// lose a send the app was about to be able to take.
+pub(crate) const ROUTE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The app route, waiting up to `wait` for a registration when none is held.
+pub(crate) async fn route_within(wait: std::time::Duration) -> Option<Route> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        // Registered as a waiter before the check, so a registration that
+        // lands between the two still wakes it.
+        let registered = ROUTE_SET.notified();
+        if let Some(route) = route().await {
+            return Some(route);
+        }
+        if tokio::time::timeout_at(deadline, registered).await.is_err() {
+            return route().await;
+        }
+    }
 }
 
 /// What the app receives: the mesh fields of the peer's `team.send`, the
@@ -315,6 +343,32 @@ mod tests {
         let retry =
             super::super::mesh_reply_grants::reply(&manager, Some(&principal), &params, true).await;
         assert_eq!(retry["state"], "claimed", "{retry}");
+    }
+
+    /// A send that arrives before the app has registered (right after this
+    /// daemon restarted) takes the route the app registers next, and gives up
+    /// only after the wait.
+    #[tokio::test]
+    async fn a_send_waits_for_a_route_the_app_registers_next() {
+        let _route = TEST_ROUTE_LOCK.lock().await;
+        clear_for_tests().await;
+        let start = tokio::time::Instant::now();
+        assert!(route_within(std::time::Duration::from_millis(150))
+            .await
+            .is_none());
+        assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+
+        let waiting = tokio::spawn(route_within(std::time::Duration::from_secs(5)));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished());
+        set(&json!({"socket_path": "/tmp/app.sock", "token": token()})).await;
+        let route = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("woken by the registration")
+            .unwrap()
+            .expect("the registered route");
+        assert_eq!(route.socket_path, "/tmp/app.sock");
+        clear_for_tests().await;
     }
 
     #[tokio::test]

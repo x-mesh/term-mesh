@@ -3067,9 +3067,11 @@ async fn run_headless_team_call(
                     // daemon as its session owner. Only a host-proved sender is
                     // handed on, so no unproved connection reaches the app.
                     let route = match host_principal {
-                        Some(principal) => super::mesh_app_route::route()
-                            .await
-                            .map(|route| (principal, route)),
+                        Some(principal) => {
+                            super::mesh_app_route::route_within(super::mesh_app_route::ROUTE_WAIT)
+                                .await
+                                .map(|route| (principal, route))
+                        }
                         None => None,
                     };
                     let Some((principal, route)) = route else {
