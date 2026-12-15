@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -264,6 +265,91 @@ final class TeamAdoptPanelsTests: XCTestCase {
             planError(existing: [teamName: team(agents: [member(name: "mac-sub", panelId: UUID(), teamName: teamName)])]),
             .agentNameConflict(name: "mac-sub", team: teamName)
         )
+    }
+
+    // MARK: - RPC entry point
+
+    /// The whole `team.adopt_panels` path a socket request takes: the team
+    /// dispatcher, the handler, and the roster write. The daemon is replaced
+    /// by `ScriptedDaemon`, so the roster sync reaches no real daemon.
+    func testAdoptPanelsRPCRegistersRunningPanesWithoutSpawningOrFocusing() async throws {
+        _ = NSApplication.shared
+        let app = try XCTUnwrap(AppDelegate.shared)
+        let orchestrator = TeamOrchestrator.shared
+        let previousDaemon = orchestrator.daemon
+        orchestrator.daemon = ScriptedDaemon()
+
+        let windowId = UUID()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 320),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier("term-mesh.main.\(windowId.uuidString)")
+        let manager = TabManager()
+        app.registerMainWindow(
+            window, windowId: windowId, tabManager: manager,
+            sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState()
+        )
+        let workspace = try XCTUnwrap(manager.tabs.first)
+        let leaderPanel = try XCTUnwrap(workspace.focusedPanelId)
+        let memberPanel = try XCTUnwrap(
+            workspace.newTerminalSplit(from: leaderPanel, orientation: .horizontal, focus: false)
+        )
+        let teamName = Orchestrator.workspaceTeamName(for: workspace.id)
+        defer {
+            if let teamUuid = orchestrator.teams[teamName]?.teamUuid {
+                try? FileManager.default.removeItem(
+                    at: TeamDataStore.boardFileURL(teamUuid: teamUuid).deletingLastPathComponent()
+                )
+            }
+            orchestrator.teams.removeValue(forKey: teamName)
+            TeamDataStore.shared.unregisterTeam(teamName)
+            TeamDataStore.shared.drainBoardIOForTests()
+            orchestrator.daemon = previousDaemon
+            app.unregisterMainWindow(window)
+            window.orderOut(nil)
+        }
+        let panelsBefore = Set(workspace.panels.keys)
+        let focusedBefore = workspace.focusedPanelId
+
+        let response = await TerminalController.shared.peerTeamCall(
+            method: "team.adopt_panels",
+            params: [
+                "workspace_id": workspace.id.uuidString,
+                "leader_panel_id": leaderPanel.uuidString,
+                "members": [["panel_id": memberPanel.id.uuidString, "name": "local-1"]],
+            ]
+        )
+
+        let json = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any], response
+        )
+        XCTAssertEqual(json["ok"] as? Bool, true, response)
+        let result = try XCTUnwrap(json["result"] as? [String: Any], response)
+        XCTAssertEqual(result["team_name"] as? String, teamName)
+        XCTAssertEqual(result["leader_panel_id"] as? String, leaderPanel.uuidString)
+        let adopted = try XCTUnwrap(result["adopted"] as? [[String: Any]])
+        XCTAssertEqual(adopted.map { $0["agent_name"] as? String }, ["local-1"])
+        XCTAssertEqual(adopted.map { $0["panel_id"] as? String }, [memberPanel.id.uuidString])
+
+        let team = try XCTUnwrap(orchestrator.teams[teamName])
+        XCTAssertEqual(team.leaderMode, "adopted")
+        XCTAssertEqual(team.leaderPanelId, leaderPanel)
+        XCTAssertEqual(team.agents.map(\.panelId), [memberPanel.id])
+        XCTAssertEqual(Set(workspace.panels.keys), panelsBefore, "adopting must not open a pane")
+        XCTAssertEqual(workspace.focusedPanelId, focusedBefore, "adopting must not move focus")
+
+        // The same request again names a panel that is already a member.
+        let repeated = await TerminalController.shared.peerTeamCall(
+            method: "team.adopt_panels",
+            params: [
+                "workspace_id": workspace.id.uuidString,
+                "leader_panel_id": leaderPanel.uuidString,
+                "members": [["panel_id": memberPanel.id.uuidString, "name": "local-2"]],
+            ]
+        )
+        XCTAssertTrue(repeated.contains("panel_already_member"), repeated)
+        XCTAssertEqual(orchestrator.teams[teamName]?.agents.count, 1)
     }
 
     func testRefusesAWorkspaceTeamNameHeldByAnotherWorkspace() {

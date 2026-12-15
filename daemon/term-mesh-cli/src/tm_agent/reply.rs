@@ -400,22 +400,27 @@ pub(crate) fn adopted_reply_panel(
         .map(str::to_owned)
 }
 
-/// The one team member on `panel_id`, or why there is not exactly one.
+/// The team member on `panel_id`, when exactly one is.
+///
+/// `Ok(None)` when none is: the reply keeps the sender it had before adopted
+/// panes existed. That covers a team's leader pane, which the roster never
+/// lists as an agent (a `/team-up` or `team.adopt_panels` leader is stored
+/// only as the team's `leaderPanelId`). Two members on one panel cannot be
+/// told apart, so that reply is refused.
 pub(crate) fn adopted_member_for_panel(
     agents: &[Value],
     team: &str,
     panel_id: &str,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let names = agents
         .iter()
         .filter(|agent| agent["panel_id"].as_str() == Some(panel_id))
         .map(|agent| agent["name"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
     match names.as_slice() {
-        [name] if !name.is_empty() => Ok((*name).to_string()),
-        [] => Err(format!(
-            "this pane (panel {panel_id}) is not a member of team {team}; pass --from <agent>"
-        )),
+        [] => Ok(None),
+        [name] if !name.is_empty() => Ok(Some((*name).to_string())),
+        [_] => Ok(None),
         _ => Err(format!(
             "panel {panel_id} matches {} members of team {team}; pass --from <agent>",
             names.len()
@@ -424,10 +429,10 @@ pub(crate) fn adopted_member_for_panel(
 }
 
 /// The sender of a bare `tm-agent reply` from an adopted pane, read from the
-/// team roster by this pane's panel id. `Ok(None)` when the pane is not one
-/// that looks itself up. An adopted pane whose member cannot be resolved is
-/// refused rather than sent as `anonymous`: no team member has that name, so
-/// the reply would be filed under nobody.
+/// team roster by this pane's panel id. `Ok(None)` keeps the default sender:
+/// the pane is not one that looks itself up, no member is on its panel, or
+/// the roster could not be read (the reply then goes out as it did before
+/// adopted panes, rather than being lost).
 pub(crate) fn adopted_reply_sender(
     sock: &PathBuf,
     team: &str,
@@ -442,15 +447,21 @@ pub(crate) fn adopted_reply_sender(
     ) else {
         return Ok(None);
     };
-    let status =
-        successful_rpc_envelope(rpc_call(sock, "team.status", json!({ "team_name": team })))
-            .map_err(|error| {
-                format!("could not read team {team} to find this pane's member: {error}")
-            })?;
-    let agents = status["result"]["agents"]
-        .as_array()
-        .ok_or_else(|| format!("team {team} status has no agents array"))?;
-    adopted_member_for_panel(agents, team, &panel_id).map(Some)
+    let status = match successful_rpc_envelope(rpc_call(
+        sock,
+        "team.status",
+        json!({ "team_name": team }),
+    )) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("  Warning: could not read team {team} to find this pane's member ({error})");
+            return Ok(None);
+        }
+    };
+    let Some(agents) = status["result"]["agents"].as_array() else {
+        return Ok(None);
+    };
+    adopted_member_for_panel(agents, team, &panel_id)
 }
 
 /// The agent a worker pane runs as, from its `TERMMESH_AGENT_NAME` and
@@ -1850,16 +1861,25 @@ mod adopted_panel_reply_tests {
     fn one_member_on_the_panel_is_the_sender() {
         let agents = [member("mac-sub", "P1", "I1"), member("local-1", "P2", "I2")];
         assert_eq!(
-            adopted_member_for_panel(&agents, "ws-1", "P2").as_deref(),
-            Ok("local-1")
+            adopted_member_for_panel(&agents, "ws-1", "P2"),
+            Ok(Some("local-1".to_string()))
         );
     }
 
+    /// A team's leader pane is stored as `leaderPanelId`, never as an agent,
+    /// so no member is on its panel. Its bare reply keeps the default sender
+    /// it had before adopted panes, for a `/team-up` team as for any other.
     #[test]
-    fn no_member_on_the_panel_is_refused_not_sent_as_anonymous() {
-        let agents = [member("mac-sub", "P1", "I1")];
-        let error = adopted_member_for_panel(&agents, "ws-1", "P9").unwrap_err();
-        assert!(error.contains("not a member of team ws-1"), "{error}");
+    fn a_leader_pane_the_roster_does_not_list_keeps_the_default_sender() {
+        let agents = [
+            member("executor", "P1", "I1"),
+            member("reviewer", "P2", "I2"),
+        ];
+        assert_eq!(
+            adopted_member_for_panel(&agents, "ws-1", "LEADER"),
+            Ok(None)
+        );
+        assert_eq!(adopted_member_for_panel(&[], "ws-1", "LEADER"), Ok(None));
     }
 
     #[test]
@@ -1872,7 +1892,7 @@ mod adopted_panel_reply_tests {
     #[test]
     fn a_member_without_a_name_is_not_a_sender() {
         let agents = [member("", "P1", "I1")];
-        assert!(adopted_member_for_panel(&agents, "ws-1", "P1").is_err());
+        assert_eq!(adopted_member_for_panel(&agents, "ws-1", "P1"), Ok(None));
     }
 
     #[test]
@@ -1928,7 +1948,9 @@ mod adopted_panel_reply_tests {
     #[test]
     fn the_resolved_sender_finds_its_own_instance() {
         let agents = [member("mac-sub", "P1", "I1"), member("local-1", "P2", "I2")];
-        let sender = adopted_member_for_panel(&agents, "ws-1", "P2").unwrap();
+        let sender = adopted_member_for_panel(&agents, "ws-1", "P2")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             instance_id_from_current_pane(&agents, &sender, Some("P2"), None).as_deref(),
             Some("I2")
