@@ -331,6 +331,43 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         )
     }
 
+    func test_sessionOwnerRekeys_movesADaemonPaneTheHostRelistedUnderANewID() {
+        typealias Tab = PeerWorkspaceMirrorController.MirroredTab
+        let daemonPanel = UUID(), appPanel = UUID()
+        let attached: [UUID: Data] = [daemonPanel: Data([0xD1]), appPanel: Data([0x0A])]
+        // The relaunched host app: new ids for both panes; the daemon id is unchanged.
+        let target = [
+            Tab(surfaceID: Data([0x1B]), title: "", cols: 80, rows: 24),
+            Tab(surfaceID: Data([0x1D]), title: "", cols: 80, rows: 24, sessionOwnerSurfaceID: Data([0xD1])),
+        ]
+        let moves = PeerWorkspaceMirrorController.sessionOwnerRekeys(
+            targetTabs: target,
+            panelBySurfaceID: [Data([0x0D]): daemonPanel, Data([0x0A]): appPanel],
+            attachedSurfaceID: { attached[$0] }
+        )
+        XCTAssertEqual(moves.map(\.old), [Data([0x0D])])
+        XCTAssertEqual(moves.map(\.new), [Data([0x1D])])
+    }
+
+    func test_sessionOwnerRekeys_leavesMappingsTheHostStillLists() {
+        typealias Tab = PeerWorkspaceMirrorController.MirroredTab
+        let panel = UUID(), other = UUID()
+        let owned = Tab(surfaceID: Data([0x1D]), title: "", cols: 80, rows: 24, sessionOwnerSurfaceID: Data([0xD1]))
+        // Already mapped under its current id: nothing to move.
+        XCTAssertTrue(PeerWorkspaceMirrorController.sessionOwnerRekeys(
+            targetTabs: [owned],
+            panelBySurfaceID: [Data([0x1D]): panel, Data([0x0D]): other],
+            attachedSurfaceID: { _ in Data([0xD1]) }
+        ).isEmpty)
+        // The old id is still listed: it is not the same pane relisted.
+        let stillListed = Tab(surfaceID: Data([0x0D]), title: "", cols: 80, rows: 24)
+        XCTAssertTrue(PeerWorkspaceMirrorController.sessionOwnerRekeys(
+            targetTabs: [owned, stillListed],
+            panelBySurfaceID: [Data([0x0D]): panel],
+            attachedSurfaceID: { _ in Data([0xD1]) }
+        ).isEmpty)
+    }
+
     func test_sessionOwnerSpec_isNilForADirectSocketToAnotherMac() {
         // A forwarded socket reaches the host app only; the host's daemon
         // path names nothing on this Mac.
