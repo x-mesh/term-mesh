@@ -299,7 +299,7 @@ extension PeerWorkspaceMirrorController {
         if let effect { run(effect, for: surfaceID) }
     }
 
-    private func originHostsChanged() {
+    func originHostsChanged() {
         for surfaceID in Array(originCells.keys) {
             guard var entry = originCells[surfaceID] else { continue }
             let effect = entry.cell.hostsChanged(resolution: resolveOrigin(entry.cell.origin))
