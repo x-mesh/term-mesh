@@ -1568,7 +1568,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         let conn = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
         let workspaces: [Termmesh_Peer_V1_Workspace]
         do {
-            workspaces = try await conn.session.listWorkspaces()
+            workspaces = lease.spec.attachableWorkspaces(
+                try await conn.session.listWorkspaces(),
+                sessionHostSockPath: conn.sessionHostSockPath
+            )
         } catch {
             await conn.cancel()
             throw error
@@ -1787,7 +1790,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 return
             }
             do {
-                workspaces = try await conn.session.listWorkspaces()
+                workspaces = spec.attachableWorkspaces(
+                    try await conn.session.listWorkspaces(),
+                    sessionHostSockPath: conn.sessionHostSockPath
+                )
             } catch {
                 await conn.cancel()
                 throw error

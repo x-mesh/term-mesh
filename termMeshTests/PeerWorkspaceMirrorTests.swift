@@ -323,10 +323,22 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
             .ssh(target: "mac-sub2", remoteSockPath: "/var/folders/x/T/term-meshd-peer.sock",
                  port: 2222, identityFile: "/k")
         )
+        // A loopback mirror: the host is this Mac, so its daemon is local.
         XCTAssertEqual(
-            PeerPaneHostSpec.direct(sockPath: "/tmp/a.sock").sessionOwner(sockPath: "/tmp/d.sock"),
+            PeerPaneHostSpec.direct(sockPath: "/tmp/a.sock")
+                .sessionOwner(sockPath: "/tmp/d.sock", localDaemonSockPath: "/tmp/d.sock"),
             .direct(sockPath: "/tmp/d.sock")
         )
+    }
+
+    func test_sessionOwnerSpec_isNilForADirectSocketToAnotherMac() {
+        // A forwarded socket reaches the host app only; the host's daemon
+        // path names nothing on this Mac.
+        let forwarded = PeerPaneHostSpec.direct(sockPath: "/tmp/fwd/peer.sock")
+        XCTAssertNil(forwarded.sessionOwner(
+            sockPath: "/var/folders/r/T/term-meshd-peer.sock", localDaemonSockPath: "/tmp/d.sock"
+        ))
+        XCTAssertNil(forwarded.sessionOwner(sockPath: "/tmp/d.sock", localDaemonSockPath: ""))
     }
 
     func test_sessionOwnerSpec_isNilWithoutAUsableSocket() {

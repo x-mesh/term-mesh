@@ -1522,18 +1522,48 @@ struct PeerSessionOwnerUnavailable: Error, CustomStringConvertible {
 extension PeerPaneHostSpec {
     /// The endpoint for the host's session-owner daemon, reached the way this
     /// spec reaches the host app: over the same SSH target, or directly when
-    /// the host is this machine. Nil when the host advertised none, or when it
-    /// names this same endpoint (the daemon is the host).
-    func sessionOwner(sockPath: String) -> PeerPaneHostSpec? {
+    /// the host is this machine. Nil when the host advertised none, when it
+    /// names this same endpoint (the daemon is the host), or when this spec
+    /// has no way to reach it.
+    func sessionOwner(sockPath: String, localDaemonSockPath: String) -> PeerPaneHostSpec? {
         guard sockPath.hasPrefix("/") else { return nil }
         let owner: PeerPaneHostSpec
         switch self {
         case .direct:
+            // A direct spec has no second path to tunnel to. The advertised
+            // path is the host's own, so it names a socket here only when
+            // the host is this Mac; on a forwarded socket it does not.
+            guard !localDaemonSockPath.isEmpty,
+                  (sockPath as NSString).standardizingPath
+                      == (localDaemonSockPath as NSString).standardizingPath
+            else { return nil }
             owner = .direct(sockPath: sockPath)
         case let .ssh(target, _, port, identityFile):
             owner = .ssh(target: target, remoteSockPath: sockPath, port: port, identityFile: identityFile)
         }
         return owner.hostKey == hostKey ? nil : owner
+    }
+
+    func sessionOwner(sockPath: String) -> PeerPaneHostSpec? {
+        sessionOwner(sockPath: sockPath, localDaemonSockPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+    }
+
+    /// The roster this connection can attach: all of it when the host's
+    /// session owner is reachable, otherwise what a host shows a client that
+    /// cannot attach there. Without this, each daemon-owned leaf would retry
+    /// an attach that can never succeed.
+    func attachableWorkspaces(
+        _ workspaces: [Termmesh_Peer_V1_Workspace], sessionHostSockPath: String
+    ) -> [Termmesh_Peer_V1_Workspace] {
+        sessionOwner(sockPath: sessionHostSockPath) == nil
+            ? PeerSessionOwnerPanes.stripped(workspaces) : workspaces
+    }
+
+    func attachableLayout(
+        _ layout: Termmesh_Peer_V1_WorkspaceLayout, sessionHostSockPath: String
+    ) -> Termmesh_Peer_V1_WorkspaceLayout? {
+        sessionOwner(sockPath: sessionHostSockPath) == nil
+            ? PeerSessionOwnerPanes.stripped(layout) : layout
     }
 }
 
