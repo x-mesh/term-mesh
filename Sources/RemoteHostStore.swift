@@ -1060,6 +1060,7 @@ final class RemoteHostStore: ObservableObject {
 
     func recordMachineKey(_ key: Data, forHost host: String, defaults: UserDefaults = .standard) {
         guard machineKeys.record(key, forHost: host) else { return }
+        objectWillChange.send()
         defaults.set(machineKeys.stored, forKey: PeerHostMachineKeys.defaultsKey)
     }
 

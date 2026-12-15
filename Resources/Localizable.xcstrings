@@ -36,9 +36,9 @@
         "ko": { "stringUnit": { "state": "translated", "value": "연결할 수 없음" } }
       }
     },
-    "Connection refused": {
+    "Access denied": {
       "localizations": {
-        "ko": { "stringUnit": { "state": "translated", "value": "접속 거부됨" } }
+        "ko": { "stringUnit": { "state": "translated", "value": "접근 거부됨" } }
       }
     },
     "Different machine": {

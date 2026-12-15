@@ -251,8 +251,24 @@ extension PaneOriginBlockReason {
 }
 
 enum PaneOriginNotice {
+    /// Text another machine supplied, or an error's description, made safe to
+    /// write into a terminal and a one-line label: no control sequences, one
+    /// line, bounded.
+    static func oneLine(_ text: String, limit: Int = 160) -> String {
+        let cleaned = String(String.UnicodeScalarView(text.unicodeScalars.map {
+            CharacterSet.controlCharacters.contains($0) ? " " : $0
+        }))
+        let words = cleaned.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return words.count > limit ? String(words.prefix(limit - 1)) + "…" : words
+    }
+
+    static func owner(_ hint: String) -> String {
+        let name = oneLine(hint, limit: 64)
+        return name.isEmpty ? LanguageSettings.localized("another machine") : name
+    }
+
     static func text(for state: PaneOriginCell.State, owner hint: String, cause: String? = nil) -> String {
-        let owner = hint.isEmpty ? LanguageSettings.localized("another machine") : hint
+        let owner = Self.owner(hint)
         func format(_ key: String) -> String { String(format: LanguageSettings.localized(key), owner) }
         let body: String
         switch state {
@@ -261,7 +277,7 @@ enum PaneOriginNotice {
         case .thisMac: body = LanguageSettings.localized("This pane runs on this Mac. Find it in this Mac's own workspaces.")
         case .blocked(let reason):
             body = Self.body(for: reason, format: format)
-                + (cause.map { "\r\n\r\n" + String(format: LanguageSettings.localized("Cause: %@"), $0) } ?? "")
+                + (cause.map { "\r\n\r\n" + String(format: LanguageSettings.localized("Cause: %@"), oneLine($0)) } ?? "")
                 + "\r\n\r\n" + LanguageSettings.localized("Press Return to try again.")
         }
         return "\u{1B}[2J\u{1B}[H\r\n  " + body.replacingOccurrences(of: "\n", with: "\n  ") + "\r\n"
@@ -311,7 +327,11 @@ extension PaneOriginResolver {
         case .noMatchingHost:
             return .addHost
         case .unverifiedHost:
-            hosts = candidates.filter { $0.machineKey == nil }
+            let unchecked = candidates.filter { $0.machineKey == nil }
+            let named = unchecked.filter {
+                !hint.isEmpty && (normalizedHostName($0.label) == hint || normalizedHostName($0.sshTarget) == hint)
+            }
+            hosts = named.isEmpty ? unchecked : named
         case .ownerSocketUnknown:
             hosts = candidates.filter { !key.isEmpty && $0.machineKey == key }
         case .machineMismatch:
@@ -341,7 +361,7 @@ extension PaneOriginBlockReason {
         case .unverifiedHost: return LanguageSettings.localized("Host not checked yet")
         case .ownerSocketUnknown: return LanguageSettings.localized("Socket unknown to this Mac")
         case .unreachable: return LanguageSettings.localized("Cannot connect")
-        case .authRejected: return LanguageSettings.localized("Connection refused")
+        case .authRejected: return LanguageSettings.localized("Access denied")
         case .machineMismatch: return LanguageSettings.localized("Different machine")
         case .surfaceGone: return LanguageSettings.localized("Pane closed")
         case .ownerIdentityUnknown: return LanguageSettings.localized("Owner unknown")

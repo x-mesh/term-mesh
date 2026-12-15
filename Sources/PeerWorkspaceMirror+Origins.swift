@@ -15,6 +15,9 @@ import Combine
 import PeerProto
 
 struct PaneOriginEntry {
+    /// Tells a recreated cell for the same surface from the one an attach
+    /// task was started for; attempt numbers restart with each cell.
+    let id = UUID()
     var cell: PaneOriginCell
     let io: RelayManualIO
     let panelID: UUID
@@ -124,6 +127,7 @@ extension PeerWorkspaceMirrorController {
         entry.task?.cancel()
         entry.task = nil
         let owner = entry.cell.origin.displayNameHint
+        let entryID = entry.id
         switch effect {
         case .show(let state):
             if case .blocked(let reason) = state, reason.comesFromAttach {} else { entry.lastFailureDetail = nil }
@@ -145,6 +149,8 @@ extension PeerWorkspaceMirrorController {
             var surface = Self.surfaceInfo(fromTab: entry.tab)
             surface.surfaceID = ownerSurfaceID
             let title = entry.tab.title
+            var hostID: String?
+            if case .attach(let resolvedHost, _, _) = entry.cell.resolution { hostID = resolvedHost }
             entry.task = Task { @MainActor [weak self] in
                 let outcome: Result<PeerPaneSession, PaneOriginAttachFailure>
                 do {
@@ -157,15 +163,25 @@ extension PeerWorkspaceMirrorController {
                     if session.relaySession.hostMachineKey == expectedKey {
                         outcome = .success(session)
                     } else {
+                        // The stored key was stale. Keep what the host showed,
+                        // so the next resolve stops sending this cell there.
+                        if let hostID {
+                            RemoteHostStore.shared.recordMachineKey(
+                                session.relaySession.hostMachineKey, forHost: hostID
+                            )
+                        }
                         session.teardown()
                         outcome = .failure(PaneOriginAttachFailure(reason: .machineMismatch, detail: "different machine key"))
                     }
+                } catch is CancellationError {
+                    return
                 } catch {
+                    if Task.isCancelled { return }
                     outcome = .failure(PaneOriginAttachFailure(
                         reason: .attachFailure(error), detail: String(describing: error)
                     ))
                 }
-                guard let self else {
+                guard let self, !Task.isCancelled, self.originCells[surfaceID]?.id == entryID else {
                     if case .success(let session) = outcome { session.teardown() }
                     return
                 }
@@ -230,8 +246,7 @@ extension PeerWorkspaceMirrorController {
             view.hidePaneOriginBanner()
             return
         }
-        let owner = entry.cell.origin.displayNameHint.isEmpty
-            ? LanguageSettings.localized("another machine") : entry.cell.origin.displayNameHint
+        let owner = PaneOriginNotice.owner(entry.cell.origin.displayNameHint)
         let surfaceID = entry.tab.surfaceID
         var actions: [(title: String, run: () -> Void)] = [
             (LanguageSettings.localized("Retry"), { [weak self] in self?.retryOrigin(surfaceID) }),
@@ -309,7 +324,7 @@ extension PeerWorkspaceMirrorController {
         var reason = ""
         if case .blocked(let blocked) = state { reason = ": \(blocked.rawValue)" }
         RemoteWorkLog.infoOffMain(
-            "Origin pane surface \(Self.surfaceMarker(surfaceID)) on \(cell.origin.displayNameHint)"
+            "Origin pane surface \(Self.surfaceMarker(surfaceID)) on \(PaneOriginNotice.owner(cell.origin.displayNameHint))"
                 + " (key \(key.isEmpty ? "-" : key)) → \(state.label)\(reason)"
         )
     }
@@ -327,7 +342,7 @@ extension PeerWorkspaceMirrorController {
                 var item: [String: Any] = [
                     "surface_id": surfaceID.map { String(format: "%02x", $0) }.joined(),
                     "panel_id": entry.panelID.uuidString,
-                    "owner": entry.cell.origin.displayNameHint,
+                    "owner": PaneOriginNotice.oneLine(entry.cell.origin.displayNameHint, limit: 64),
                     "machine_key_prefix": Self.keyPrefix(entry.cell.origin.machineKey),
                     "state": entry.cell.state.label,
                     "attempt": entry.cell.attempt,

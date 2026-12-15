@@ -16459,3 +16459,29 @@ final class PaneOriginActionTests: XCTestCase {
         for reason in PaneOriginBlockReason.allCases { XCTAssertFalse(reason.shortText.isEmpty) }
     }
 }
+
+final class PaneOriginTextSafetyTests: XCTestCase {
+    func testTextFromAnotherMachineCannotDriveTheTerminal() {
+        let hostile = "mac-sub\u{1B}]52;c;ZXZpbA==\u{07}\r\nrm -rf ~"
+        let text = PaneOriginNotice.text(for: .blocked(.unreachable), owner: hostile, cause: "line one\nline two\u{1B}[2J")
+        XCTAssertFalse(text.dropFirst(7).contains("\u{1B}"), "only the notice's own clear-screen may use ESC")
+        XCTAssertFalse(text.contains("\u{07}"))
+        XCTAssertTrue(text.contains("line one line two"))
+    }
+
+    func testLongCausesAreCut() {
+        let cause = PaneOriginNotice.oneLine(String(repeating: "x", count: 500))
+        XCTAssertEqual(cause.count, 160)
+        XCTAssertTrue(cause.hasSuffix("…"))
+    }
+
+    func testUncheckedHostsNamedLikeTheOwnerAreConnectedFirst() {
+        var origin = Termmesh_Peer_V1_PaneOrigin()
+        origin.machineKey = Data(repeating: 0x5B, count: 32)
+        origin.displayNameHint = "mac-sub"
+        let hosts = ["ssh:jw@mac-sub", "ssh:mac-sub2", "ssh:linux"].map {
+            PaneOriginCandidate(hostID: $0, label: $0, machineKey: nil, sshTarget: String($0.dropFirst(4)), sshPort: nil, identityFile: nil, ownSockets: [])
+        }
+        XCTAssertEqual(PaneOriginResolver.action(for: .unverifiedHost, origin: origin, candidates: hosts), .connectHosts(["ssh:jw@mac-sub"]))
+    }
+}
