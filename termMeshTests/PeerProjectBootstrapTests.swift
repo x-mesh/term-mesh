@@ -2188,6 +2188,10 @@ final class PeerProjectBootstrapTests: XCTestCase {
         )
         // Kept for readers of the earlier shape (`delegate.rs`).
         XCTAssertEqual(envelope["error_code"] as? String, "forged_agent")
+        XCTAssertEqual(
+            envelope["error_message"] as? String,
+            "the report names an agent its route does not belong to"
+        )
 
         var accepted = Termmesh_Peer_V1_TeamLeaderCommandResponse()
         accepted.ok = true
