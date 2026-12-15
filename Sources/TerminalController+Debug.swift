@@ -5127,13 +5127,14 @@ extension TerminalController {
     /// `members` it adopts the sheet's default selection.
     /// Drives the Send Task sheet: `present` opens it as the palette command
     /// does, `fill` sets its fields, `submit` presses Send (past an overlap
-    /// warning), `cancel` presses Cancel, and `state` reports what it shows and
+    /// warning), `cancel` presses Cancel, `close` presses the Cancel alert's
+    /// Close, and `state` reports what it shows and
     /// what the last send did.
     func v2DebugSendTaskSheet(params: [String: Any]) -> V2CallResult {
         guard let workspaceId = v2UUID(params, "workspace_id"),
               let action = v2String(params, "action"),
-              ["present", "fill", "submit", "cancel", "state"].contains(action) else {
-            return .err(code: "invalid_params", message: "workspace_id and action (present, fill, submit, cancel, state) are required", data: nil)
+              ["present", "fill", "submit", "cancel", "close", "state"].contains(action) else {
+            return .err(code: "invalid_params", message: "workspace_id and action (present, fill, submit, cancel, close, state) are required", data: nil)
         }
         var result: V2CallResult = .err(code: "not_found", message: "Workspace not found", data: nil)
         _ = v2MainExec(timeout: 5) {
@@ -5145,7 +5146,7 @@ extension TerminalController {
                 }
                 SendTaskSheet.request(workspaceId: workspaceId)
                 result = .ok(["workspace_id": workspaceId.uuidString, "requested": "present"])
-            case "fill", "submit", "cancel":
+            case "fill", "submit", "cancel", "close":
                 var info: [AnyHashable: Any] = ["action": action, "workspace_id": workspaceId]
                 for key in ["task", "owned_files"] { if let value = params[key] as? String { info[key] = value } }
                 if let names = params["recipients"] as? [String] { info["recipients"] = names }
@@ -5164,7 +5165,10 @@ extension TerminalController {
                         ["task_id": $0.taskId, "assignee": $0.assignee, "paths": $0.paths] as [String: Any]
                     },
                     "outcomes": outcomes ?? NSNull(),
-                    "close_confirmation": SendTaskSheetDebugState.closeConfirmation ?? NSNull(),
+                    "close_confirmation": SendTaskSheetDebugState.closeConfirmation.map {
+                        ["sent": $0.sent, "in_flight": $0.inFlight] as [String: Any]
+                    } ?? NSNull(),
+                    "failures_shown": SendTaskSheetDebugState.failuresShown,
                 ])
             }
         }

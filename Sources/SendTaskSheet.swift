@@ -219,8 +219,9 @@ struct SendTaskDispatch: Equatable {
 
     enum CloseStep: Equatable {
         case close
-        /// Some recipients already have the task; closing does not take it back.
-        case confirm(sentCount: Int)
+        /// Some recipients already have the task, or a request is on the wire
+        /// and may already have delivered it; closing takes neither back.
+        case confirm(sentCount: Int, inFlightCount: Int)
     }
 
     private(set) var order: [UUID] = []
@@ -231,6 +232,11 @@ struct SendTaskDispatch: Equatable {
 
     var hasStarted: Bool { !states.isEmpty }
     var sentIds: [UUID] { order.filter { if case .sent = states[$0] { return true }; return false } }
+    /// Requests sent whose answer has not come back. A cancel does not end
+    /// them: the recipient may already have the task.
+    var inFlightCount: Int { order.filter { states[$0] == .sending }.count }
+    /// A try is running, or a cancelled try still waits for an answer.
+    var isBusy: Bool { isRunning || inFlightCount > 0 }
     var failures: [(id: UUID, reason: String)] {
         order.compactMap { id in
             if case .failed(let reason) = states[id] { return (id, reason) }
@@ -241,14 +247,14 @@ struct SendTaskDispatch: Equatable {
     var isComplete: Bool { hasStarted && !isRunning && sentIds.count == order.count }
 
     func submitStep(canSend: Bool, hasOverlap: Bool, overlapAcknowledged: Bool) -> SubmitStep {
-        guard canSend, !isRunning else { return .none }
+        guard canSend, !isBusy else { return .none }
         return hasOverlap && !overlapAcknowledged ? .acknowledgeOverlap : .send
     }
 
     /// Starts a try for the selected recipients that do not have the task yet.
-    /// Returns them; empty when nothing is left to send or a try is running.
+    /// Returns them; empty when nothing is left to send or a request is out.
     mutating func start(_ selected: [UUID], newId: () -> String) -> [UUID] {
-        guard !isRunning else { return [] }
+        guard !isBusy else { return [] }
         let targets = selected.filter { if case .sent = states[$0] { return false }; return true }
         guard !targets.isEmpty else { return [] }
         if waveId == nil, Set(order + targets).count > 1 {
@@ -291,7 +297,10 @@ struct SendTaskDispatch: Equatable {
 
     func closeStep() -> CloseStep {
         let sent = sentIds.count
-        return sent > 0 && !isComplete ? .confirm(sentCount: sent) : .close
+        let inFlight = inFlightCount
+        return inFlight > 0 || (sent > 0 && !isComplete)
+            ? .confirm(sentCount: sent, inFlightCount: inFlight)
+            : .close
     }
 }
 
@@ -352,7 +361,9 @@ enum SendTaskSheetDebugState {
     static var presentedWorkspaceId: UUID?
     static var conflicts: [SendTaskOwnership.Conflict] = []
     static var outcomes: [SendTaskSender.Outcome]?
-    static var closeConfirmation: Int?
+    static var closeConfirmation: SendTaskSheet.CloseConfirmation?
+    /// The failure lines the sheet shows after a send.
+    static var failuresShown: [String] = []
 }
 #endif
 
@@ -363,7 +374,12 @@ struct SendTaskSheet: View {
     @State private var dispatch = SendTaskDispatch()
     @State private var sendTask: Task<Void, Never>?
     @State private var acknowledgedConflicts = false
-    @State private var closeConfirmation: Int?
+    @State private var closeConfirmation: CloseConfirmation?
+
+    struct CloseConfirmation: Equatable {
+        let sent: Int
+        let inFlight: Int
+    }
 
     static let windowIdentifier = "term-mesh.sendTaskSheet"
     static let workspaceIDUserInfoKey = "workspace_id"
@@ -453,7 +469,7 @@ struct SendTaskSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(sendButtonTitle, action: submit)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.validationError != nil || dispatch.isRunning)
+                    .disabled(draft.validationError != nil || dispatch.isBusy)
                     .accessibilityIdentifier("sendTaskSheet.send")
             }
         }
@@ -462,16 +478,29 @@ struct SendTaskSheet: View {
         .background(WindowAccessor { $0.identifier = NSUserInterfaceItemIdentifier(Self.windowIdentifier) })
         .onChange(of: draft.template.ownedFiles) { _, _ in acknowledgedConflicts = false }
         .alert(
-            Text("Already sent"),
+            (closeConfirmation?.inFlight ?? 0) > 0 ? Text("Still sending") : Text("Already sent"),
             isPresented: Binding(get: { closeConfirmation != nil }, set: { if !$0 { closeConfirmation = nil } })
         ) {
-            Button("Close", role: .destructive, action: onClose)
-            Button("Keep Open", role: .cancel) {}
+            if (closeConfirmation?.inFlight ?? 0) > 0 {
+                Button("Close Anyway", role: .destructive, action: onClose)
+                Button("Wait for Result", role: .cancel) {}
+            } else {
+                Button("Close", role: .destructive, action: onClose)
+                Button("Keep Open", role: .cancel) {}
+            }
         } message: {
-            Text("Already sent to \(closeConfirmation ?? 0) member(s). Closing does not take it back.")
+            if let confirmation = closeConfirmation, confirmation.inFlight > 0 {
+                Text("Still sending to \(confirmation.inFlight) member(s); the task may already have arrived. Closing does not take it back.")
+            } else {
+                Text("Already sent to \(closeConfirmation?.sent ?? 0) member(s). Closing does not take it back.")
+            }
         }
         #if DEBUG
-        .onAppear { SendTaskSheetDebugState.presentedWorkspaceId = draft.workspaceId }
+        .onAppear {
+            SendTaskSheetDebugState.presentedWorkspaceId = draft.workspaceId
+            SendTaskSheetDebugState.closeConfirmation = nil
+            SendTaskSheetDebugState.failuresShown = []
+        }
         .onDisappear { SendTaskSheetDebugState.presentedWorkspaceId = nil }
         .onReceive(NotificationCenter.default.publisher(for: .debugSendTaskSheet)) { note in
             handleDebug(note.userInfo ?? [:])
@@ -488,9 +517,9 @@ struct SendTaskSheet: View {
     private var dispatchStatus: some View {
         let sent = dispatch.sentIds.map(name)
         let failures = dispatch.failures
-        if dispatch.isRunning || !sent.isEmpty || !failures.isEmpty {
+        if dispatch.isBusy || !sent.isEmpty || !failures.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                if dispatch.isRunning {
+                if dispatch.isBusy {
                     Text("Sending…").font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 if !sent.isEmpty {
@@ -519,7 +548,7 @@ struct SendTaskSheet: View {
                 Text(recipient.name).font(.system(size: 12))
             }
             .toggleStyle(.checkbox)
-            .disabled(isSent || dispatch.isRunning)
+            .disabled(isSent || dispatch.isBusy)
             if let badge = recipient.badge {
                 Text(badge.label)
                     .font(.system(size: 10))
@@ -599,7 +628,10 @@ struct SendTaskSheet: View {
                 default: return nil
                 }
             }
+            SendTaskSheetDebugState.failuresShown = dispatch.failures.map { "\(name($0.id)): \($0.reason)" }
             #endif
+            // After "Wait for Result" this is where the answer lands: the
+            // sheet closes if every recipient has the task, else shows it.
             if dispatch.isComplete { onClose() }
         }
     }
@@ -612,10 +644,10 @@ struct SendTaskSheet: View {
         switch dispatch.closeStep() {
         case .close:
             onClose()
-        case .confirm(let sentCount):
-            closeConfirmation = sentCount
+        case .confirm(let sentCount, let inFlightCount):
+            closeConfirmation = CloseConfirmation(sent: sentCount, inFlight: inFlightCount)
             #if DEBUG
-            SendTaskSheetDebugState.closeConfirmation = sentCount
+            SendTaskSheetDebugState.closeConfirmation = closeConfirmation
             #endif
         }
     }
@@ -638,11 +670,15 @@ struct SendTaskSheet: View {
             )
         case "submit":
             SendTaskSheetDebugState.outcomes = nil
+            SendTaskSheetDebugState.failuresShown = []
             acknowledgedConflicts = true
             submit()
         case "cancel":
             SendTaskSheetDebugState.closeConfirmation = nil
             cancel()
+        case "close":
+            // The alert's Close button.
+            onClose()
         default:
             break
         }

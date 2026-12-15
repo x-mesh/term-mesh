@@ -208,7 +208,41 @@ final class SendTaskTests: XCTestCase {
         XCTAssertEqual(dispatch.states[b], .cancelled)
         XCTAssertEqual(dispatch.states[c], .cancelled)
         XCTAssertEqual(dispatch.sentIds, [a])
-        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 1))
+        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 1, inFlightCount: 0))
+    }
+
+    func testCancellingWhileARequestIsOnTheWireAsksAndCountsItOnceItLands() {
+        let a = UUID(), b = UUID()
+        var dispatch = SendTaskDispatch()
+        _ = dispatch.start([a, b], newId: IdSource().next)
+        XCTAssertEqual(dispatch.next(), a)
+        dispatch.cancel()
+        XCTAssertEqual(dispatch.inFlightCount, 1)
+        XCTAssertTrue(dispatch.isBusy)
+        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 0, inFlightCount: 1),
+                       "nothing is known sent yet, but the request may already have delivered the task")
+        XCTAssertEqual(dispatch.submitStep(canSend: true, hasOverlap: false, overlapAcknowledged: false), .none,
+                       "Send waits for the answer")
+        XCTAssertEqual(dispatch.start([a, b], newId: IdSource().next), [], "no retry while a request is out")
+
+        dispatch.record(a, .init(name: "a", taskId: "t1", error: nil))
+        XCTAssertEqual(dispatch.inFlightCount, 0)
+        XCTAssertFalse(dispatch.isBusy)
+        XCTAssertEqual(dispatch.sentIds, [a])
+        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 1, inFlightCount: 0))
+        XCTAssertEqual(dispatch.start([a, b], newId: IdSource().next), [b], "afterwards only the unsent recipient is left")
+    }
+
+    func testWaitingOutTheOnlyRequestThatLandsCompletesTheSend() {
+        let a = UUID()
+        var dispatch = SendTaskDispatch()
+        _ = dispatch.start([a], newId: IdSource().next)
+        XCTAssertEqual(dispatch.next(), a)
+        dispatch.cancel()
+        XCTAssertEqual(dispatch.closeStep(), .confirm(sentCount: 0, inFlightCount: 1))
+        dispatch.record(a, .init(name: "a", taskId: "t1", error: nil))
+        XCTAssertTrue(dispatch.isComplete, "the sheet closes once the answer lands")
+        XCTAssertEqual(dispatch.closeStep(), .close)
     }
 
     func testClosingAsksOnlyWhenSomeoneAlreadyHasTheTask() {

@@ -8,8 +8,10 @@ to both members. Each member
 pane receives it, each gets a card, and the two cards share one `wave_id`,
 which is what groups them into one dispatch card on the review board. A
 second task claiming a file inside the first task's owned folder is warned
-about before it is sent, and Cancel closes that sheet without sending. Nothing
-moves focus.
+about before it is sent, and Cancel closes that sheet without sending. A
+third task goes to both members after one member's pane has closed: the sheet
+stays open naming the failed member, and Cancel then asks before closing
+because the other member already has the task. Nothing moves focus.
 """
 
 from __future__ import annotations
@@ -197,14 +199,61 @@ def main() -> int:
             _wait(lambda: not _sheet(client, workspace_id, "state").get("presented"), "the sheet to close")
             if _sheet(client, workspace_id, "state").get("close_confirmation") is not None:
                 raise termmeshError("Cancel asked to confirm although nothing was sent")
-            for pane in (first, second):
-                client.send_key_surface(pane, "ctrl-c")
             if _focus(client, workspace_id) != focus_before:
                 raise termmeshError("the overlap warning moved focus")
+
+            # One recipient fails: its pane closes after the sheet was filled,
+            # which takes the member out of the team before Send is pressed.
+            partial = f"e2e-{uuid.uuid4().hex[:8]}"
+            _send(
+                client, workspace_id, window_id,
+                task=f"Partial task {partial}", recipients=["local-1", "local-2"],
+            )
+            client.send_key_surface(second, "ctrl-c")
+            client.close_surface(second)
+
+            def members():
+                state = client._call("debug.workspace_team_switch", {"workspace_id": workspace_id, "action": "state"}) or {}
+                names = [row.get("name") for row in state.get("members") or []]
+                return names if "local-2" not in names else None
+
+            _wait(members, "local-2 to leave the team after its pane closed", timeout=20.0)
+            # Closing the pane may itself move focus; the sheet must not move it further.
+            focus_before = _focus(client, workspace_id)
+            _sheet(client, workspace_id, "submit")
+            outcomes = _wait(
+                lambda: _sheet(client, workspace_id, "state").get("outcomes"), "the partial send outcomes", timeout=40.0
+            )
+            by_name = {row.get("name"): row for row in outcomes}
+            if not (by_name.get("local-1") or {}).get("task_id") or not (by_name.get("local-2") or {}).get("error"):
+                raise termmeshError(f"expected local-1 sent and local-2 failed: {outcomes!r}")
+            state = _sheet(client, workspace_id, "state")
+            if not state.get("presented"):
+                raise termmeshError(f"the sheet closed although a recipient failed: {state!r}")
+            shown = state.get("failures_shown") or []
+            if not any(line.startswith("local-2:") for line in shown):
+                raise termmeshError(f"the sheet does not show which member failed: {shown!r}")
+            _wait(lambda: partial in _read(inboxes["local-1"]), "the partial task in local-1's pane", timeout=20.0)
+
+            # local-1 has the task, so Cancel asks before closing.
+            _sheet(client, workspace_id, "cancel")
+            confirmation = _wait(
+                lambda: _sheet(client, workspace_id, "state").get("close_confirmation"), "the close confirmation"
+            )
+            if confirmation != {"sent": 1, "in_flight": 0}:
+                raise termmeshError(f"Cancel did not ask about the one member already sent to: {confirmation!r}")
+            if not _sheet(client, workspace_id, "state").get("presented"):
+                raise termmeshError("Cancel closed the sheet without asking")
+            _sheet(client, workspace_id, "close")
+            _wait(lambda: not _sheet(client, workspace_id, "state").get("presented"), "the sheet to close after Close")
+            client.send_key_surface(first, "ctrl-c")
+            if _focus(client, workspace_id) != focus_before:
+                raise termmeshError("the partial send moved focus")
         finally:
             client._call("debug.workspace_team_switch", {"workspace_id": workspace_id, "action": "off", "force": True})
 
-    print("PASS: Send Task delegates one dispatch to workspace members, warns on owned-file overlap, keeps focus")
+    print("PASS: Send Task delegates one dispatch to workspace members, warns on owned-file overlap, "
+          "keeps the sheet open on a failed member, asks before closing after a partial send, keeps focus")
     return 0
 
 
