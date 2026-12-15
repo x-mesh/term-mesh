@@ -18,12 +18,14 @@ enum MainWindowSheet: Identifiable, Equatable {
     case projectCreation
     case teamCreation(mode: String)
     case watchConfig(teamName: String, workingDirectory: String)
+    case sendTask(SendTaskDraft)
 
     var id: String {
         switch self {
         case .projectCreation: "project-creation"
         case .teamCreation: "team-creation"
         case .watchConfig: "watch-config"
+        case .sendTask: "send-task"
         }
     }
 }
@@ -184,6 +186,12 @@ struct TermMeshWindowRoot<Content: View>: View {
                     workingDirectory: note.userInfo?["workingDirectory"] as? String ?? ""
                 ))
             }
+            .onReceive(NotificationCenter.default.publisher(for: .sendTaskSheetRequested)) { note in
+                guard let workspaceId = note.userInfo?[SendTaskSheet.workspaceIDUserInfoKey] as? UUID,
+                      tabManager.tabs.contains(where: { $0.id == workspaceId }),
+                      let draft = TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) else { return }
+                sheetCoordinator.present(.sendTask(draft))
+            }
             .onReceive(NotificationCenter.default.publisher(for: .restoreFleetRequested)) { note in
                 guard MainWindowPresentationRouter.targets(note, windowID: windowID),
                       let uuid = note.userInfo?["team_uuid"] as? String else { return }
@@ -211,6 +219,8 @@ struct TermMeshWindowRoot<Content: View>: View {
                         workingDirectory: workingDirectory
                     )
                     .frame(width: 480)
+                case .sendTask(let draft):
+                    SendTaskSheet(draft: draft, onClose: { sheetCoordinator.dismiss() })
                 }
             }
     }

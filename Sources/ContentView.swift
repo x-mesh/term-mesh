@@ -4827,6 +4827,9 @@ struct ContentView: View {
             snapshot.setString(CommandPaletteContextKeys.workspaceName, workspaceDisplayName(workspace))
             snapshot.setBool(CommandPaletteContextKeys.workspaceHasCustomName, workspace.hasAssignedName)
             snapshot.setBool(CommandPaletteContextKeys.workspaceShouldPin, !workspace.isPinned)
+            if case .on = TeamOrchestrator.shared.workspaceTeamSwitchState(workspaceId: workspace.id) {
+                snapshot.setBool(CommandPaletteContextKeys.workspaceTeamSwitchOn, true)
+            }
         }
 
         if let panelContext = focusedPanelContext {
@@ -5522,6 +5525,16 @@ struct ContentView: View {
             )
         )
 
+        contributions.append(
+            CommandPaletteCommandContribution(
+                commandId: "palette.sendTask",
+                title: constant(String(localized: "Send Task")),
+                subtitle: workspaceSubtitle,
+                keywords: ["send", "task", "delegate", "team", "assign", "dispatch"],
+                when: { $0.bool(CommandPaletteContextKeys.workspaceTeamSwitchOn) }
+            )
+        )
+
         return contributions
     }
 
@@ -5880,6 +5893,14 @@ struct ContentView: View {
             _ = TermMeshDaemon.shared.rpcCallRaw(method: "watch.off", params: params)
         }
         // R4: immediately trigger one check cycle for the first active team
+        registry.register(commandId: "palette.sendTask") {
+            guard let workspaceId = tabManager.selectedWorkspace?.id,
+                  TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) != nil else {
+                NSSound.beep()
+                return
+            }
+            SendTaskSheet.request(workspaceId: workspaceId)
+        }
         registry.register(commandId: "palette.runWatchNow") {
             let teams = TeamOrchestrator.shared.teams
             guard let teamName = teams.keys.sorted().first else { return }

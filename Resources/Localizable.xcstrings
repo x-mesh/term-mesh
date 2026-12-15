@@ -131,6 +131,166 @@
         }
       }
     },
+    "Send Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 보내기"
+          }
+        }
+      }
+    },
+    "Describe the task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용을 입력하세요."
+          }
+        }
+      }
+    },
+    "Recipients": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받는 멤버"
+          }
+        }
+      }
+    },
+    "This workspace's team has no members.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace 팀에 멤버가 없습니다."
+          }
+        }
+      }
+    },
+    "Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용"
+          }
+        }
+      }
+    },
+    "Branch": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브랜치"
+          }
+        }
+      }
+    },
+    "Owned files": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소유 파일"
+          }
+        }
+      }
+    },
+    "Forbidden paths": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "금지 경로"
+          }
+        }
+      }
+    },
+    "Verify": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검증 방법"
+          }
+        }
+      }
+    },
+    "Report format": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고 형식"
+          }
+        }
+      }
+    },
+    "Do not merge": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "머지 금지"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        }
+      }
+    },
+    "Send Anyway": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 보내기"
+          }
+        }
+      }
+    },
+    "Queued": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기열에 들어감"
+          }
+        }
+      }
+    },
+    "This member is working; the task waits until the current one ends.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 멤버는 작업 중입니다. 지금 작업이 끝나면 이 작업을 받습니다."
+          }
+        }
+      }
+    },
+    "Owned files overlap unfinished work:": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끝나지 않은 작업과 소유 파일이 겹칩니다:"
+          }
+        }
+      }
+    },
     "Create Team": {
       "localizations": {
         "ko": {

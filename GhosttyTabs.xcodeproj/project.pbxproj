@@ -73,6 +73,7 @@
 		BD1C0000000000000000000E /* CursorAgyPaneBackgroundTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1C0000000000000000000B /* CursorAgyPaneBackgroundTasksTests.swift */; };
 		A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000007 /* ReviewBoardPanelView.swift */; };
 		WTSW0002 /* ReviewBoardWorkspaceTeamSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTSW0001 /* ReviewBoardWorkspaceTeamSwitch.swift */; };
+		STSK0002 /* SendTaskSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = STSK0001 /* SendTaskSheet.swift */; };
 		A17000000000000000000004 /* ReviewBoardViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000008 /* ReviewBoardViewModelTests.swift */; };
 		U1A1000000000001 /* ReviewBoardPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = U1A1000000000002 /* ReviewBoardPresentationTests.swift */; };
 		A17000000000000000000104 /* RemoteExposureStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000108 /* RemoteExposureStoreTests.swift */; };
@@ -383,6 +384,7 @@
 		TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TEWS0003 /* TeamEventWakeSignalTests.swift */; };
 		TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAPT0003 /* TeamAdoptPanelsTests.swift */; };
 		WTST0002 /* WorkspaceTeamSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTST0001 /* WorkspaceTeamSwitchTests.swift */; };
+		STST0002 /* SendTaskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = STST0001 /* SendTaskTests.swift */; };
 		TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */; };
 		DG210000000000000003 /* DelegateDiagnosisP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */; };
 		DD210000000000000003 /* DelegateDedupP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD210000000000000006 /* DelegateDedupP1Tests.swift */; };
@@ -566,6 +568,7 @@
 			BD1B00000000000000000011 /* BackgroundTabState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTabState.swift; sourceTree = "<group>"; };
 			A17000000000000000000007 /* ReviewBoardPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardPanelView.swift; sourceTree = "<group>"; };
 			WTSW0001 /* ReviewBoardWorkspaceTeamSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardWorkspaceTeamSwitch.swift; sourceTree = "<group>"; };
+			STSK0001 /* SendTaskSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendTaskSheet.swift; sourceTree = "<group>"; };
 			A17000000000000000000008 /* ReviewBoardViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardViewModelTests.swift; sourceTree = "<group>"; };
 		U1A1000000000002 /* ReviewBoardPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBoardPresentationTests.swift; sourceTree = "<group>"; };
 			A17000000000000000000108 /* RemoteExposureStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteExposureStoreTests.swift; sourceTree = "<group>"; };
@@ -875,6 +878,7 @@
 		TEWS0003 /* TeamEventWakeSignalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamEventWakeSignalTests.swift; sourceTree = "<group>"; };
 		TAPT0003 /* TeamAdoptPanelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamAdoptPanelsTests.swift; sourceTree = "<group>"; };
 		WTST0001 /* WorkspaceTeamSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceTeamSwitchTests.swift; sourceTree = "<group>"; };
+		STST0001 /* SendTaskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendTaskTests.swift; sourceTree = "<group>"; };
 		TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshSettingsObserverTests.swift; sourceTree = "<group>"; };
 		DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDiagnosisP1Tests.swift; sourceTree = "<group>"; };
 		DD210000000000000006 /* DelegateDedupP1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDedupP1Tests.swift; sourceTree = "<group>"; };
@@ -1101,6 +1105,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					BD1B00000000000000000011 /* BackgroundTabState.swift */,
 					A17000000000000000000007 /* ReviewBoardPanelView.swift */,
 					WTSW0001 /* ReviewBoardWorkspaceTeamSwitch.swift */,
+					STSK0001 /* SendTaskSheet.swift */,
 					A17100000000000000000003 /* ReviewBoardCoordinatorService.swift */,
 					A15000000000000000000003 /* WorkspaceRemoteRetrievalModels.swift */,
 					A1510000000000000000003A /* RemoteWorkLog.swift */,
@@ -1418,6 +1423,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				TEWS0003 /* TeamEventWakeSignalTests.swift */,
 				TAPT0003 /* TeamAdoptPanelsTests.swift */,
 				WTST0001 /* WorkspaceTeamSwitchTests.swift */,
+				STST0001 /* SendTaskTests.swift */,
 				TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */,
 				DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */,
 				DD210000000000000006 /* DelegateDedupP1Tests.swift */,
@@ -1706,6 +1712,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					BD1B00000000000000000012 /* BackgroundTabState.swift in Sources */,
 					A17000000000000000000003 /* ReviewBoardPanelView.swift in Sources */,
 					WTSW0002 /* ReviewBoardWorkspaceTeamSwitch.swift in Sources */,
+					STSK0002 /* SendTaskSheet.swift in Sources */,
 					A17100000000000000000001 /* ReviewBoardCoordinatorService.swift in Sources */,
 					A15000000000000000000001 /* WorkspaceRemoteRetrievalModels.swift in Sources */,
 					A15100000000000000000039 /* RemoteWorkLog.swift in Sources */,
@@ -1996,6 +2003,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */,
 				TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */,
 				WTST0002 /* WorkspaceTeamSwitchTests.swift in Sources */,
+				STST0002 /* SendTaskTests.swift in Sources */,
 				TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */,
 				DG210000000000000003 /* DelegateDiagnosisP1Tests.swift in Sources */,
 				DD210000000000000003 /* DelegateDedupP1Tests.swift in Sources */,

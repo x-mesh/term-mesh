@@ -5125,6 +5125,50 @@ extension TerminalController {
     /// Drives the review board's workspace team switch for E2E tests. It runs
     /// the same model calls as the switch and its confirmation sheet; with no
     /// `members` it adopts the sheet's default selection.
+    /// Drives the Send Task sheet: `present` opens it as the palette command
+    /// does, `fill` sets its fields, `submit` presses Send (past an overlap
+    /// warning), and `state` reports what it shows and what the last send did.
+    func v2DebugSendTaskSheet(params: [String: Any]) -> V2CallResult {
+        guard let workspaceId = v2UUID(params, "workspace_id"),
+              let action = v2String(params, "action"),
+              ["present", "fill", "submit", "state"].contains(action) else {
+            return .err(code: "invalid_params", message: "workspace_id and action (present, fill, submit, state) are required", data: nil)
+        }
+        var result: V2CallResult = .err(code: "not_found", message: "Workspace not found", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            switch action {
+            case "present":
+                guard TeamOrchestrator.shared.sendTaskDraft(workspaceId: workspaceId) != nil else {
+                    result = .err(code: "switch_off", message: "The workspace's team switch is off", data: nil)
+                    return
+                }
+                SendTaskSheet.request(workspaceId: workspaceId)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": "present"])
+            case "fill", "submit":
+                var info: [AnyHashable: Any] = ["action": action, "workspace_id": workspaceId]
+                for key in ["task", "owned_files"] { if let value = params[key] as? String { info[key] = value } }
+                if let names = params["recipients"] as? [String] { info["recipients"] = names }
+                NotificationCenter.default.post(name: .debugSendTaskSheet, object: nil, userInfo: info)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": action])
+            default:
+                let outcomes = SendTaskSheetDebugState.outcomes?.map { outcome -> [String: Any] in
+                    ["name": outcome.name, "task_id": outcome.taskId ?? NSNull(), "error": outcome.error ?? NSNull()]
+                }
+                let sheetWindow = NSApp.windows.first { $0.identifier?.rawValue == SendTaskSheet.windowIdentifier }
+                result = .ok([
+                    "workspace_id": workspaceId.uuidString,
+                    "presented": SendTaskSheetDebugState.presentedWorkspaceId == workspaceId,
+                    "sheet_window_visible": sheetWindow?.isVisible ?? false,
+                    "conflicts": SendTaskSheetDebugState.conflicts.map {
+                        ["task_id": $0.taskId, "assignee": $0.assignee, "paths": $0.paths] as [String: Any]
+                    },
+                    "outcomes": outcomes ?? NSNull(),
+                ])
+            }
+        }
+        return result
+    }
+
     func v2DebugWorkspaceTeamSwitch(params: [String: Any]) -> V2CallResult {
         guard let workspaceId = v2UUID(params, "workspace_id"),
               let action = v2String(params, "action"),
