@@ -25,6 +25,13 @@ Asserted:
 - a dropped mirror subscription keeps the cell, attached;
 - closing the cell asks the host to close its pane.
 
+When the fixture runs on this Mac, a second relay pane reaches the same
+fixture through its socket path directly. A direct path names nothing on the
+owner, so the host cannot say where that terminal lives. Asserted:
+- the mirror still shows that pane, blocked with `ownerIdentityUnknown`, with
+  no session, marked remote, and a banner that offers Retry and no Close;
+- the blocked cell survives a mirror reconnect.
+
 Run it with the staged remote fixture and its GUI host:
 
   TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 TERMMESH_E2E_GUI_SESSION_OWNER_FIXTURE=1 \\
@@ -81,6 +88,46 @@ def _settled(c) -> dict | None:
     if origin and origin.get("state") in ("attached", "blocked", "this_mac"):
         return origin
     return None
+
+
+def _blocked_phase(c, host_ws: str, remote_sock: str) -> None:
+    before = _surfaces(c, host_ws)
+    c._call("debug.peer.open_remote_pane", {"sock_path": remote_sock})
+    added = _wait(lambda: _surfaces(c, host_ws) - before, timeout_s=60)
+    if not added or len(added) != 1:
+        raise termmeshError(f"expected one direct relay pane in the host workspace, got {added!r}")
+    relay_sid = next(iter(added))
+
+    origin = _wait(
+        lambda: (o := _one_origin(c)) and o.get("state") == "blocked" and o, timeout_s=60
+    )
+    if not origin:
+        raise termmeshError(f"the direct relay pane never showed as a blocked cell: {_origins(c)!r}")
+    print(f"blocked cell: {origin!r}")
+    if origin.get("reason") != "ownerIdentityUnknown":
+        raise termmeshError(f"a direct relay pane must be blocked as ownerIdentityUnknown: {origin!r}")
+    if origin.get("has_session") or not origin.get("remote_origin"):
+        raise termmeshError(f"a blocked cell holds no session and is still remote: {origin!r}")
+    buttons = (origin.get("banner") or {}).get("buttons") or []
+    if len(buttons) != 1 or any("Close" in b or "닫기" in b for b in buttons):
+        raise termmeshError(f"a blocked cell offers exactly Retry, never Close: {origin!r}")
+    cell = origin["panel_id"]
+    if "term-mesh" not in _text(c, cell) and "terminal" not in _text(c, cell).lower():
+        raise termmeshError(f"the blocked cell does not explain itself: {_text(c, cell)!r}")
+
+    dropped = c.peer_mirror_drop_subscription()
+    if not dropped.get("dropped"):
+        raise termmeshError(f"subscription drop refused: {dropped!r}")
+    if not _wait(lambda: c.peer_mirror_status().get("subscription_alive"), timeout_s=90):
+        raise termmeshError(f"the mirror never resubscribed: {c.peer_mirror_status()!r}")
+    time.sleep(2.0)
+    after = _one_origin(c)
+    if not after or after.get("panel_id") != cell or after.get("reason") != "ownerIdentityUnknown":
+        raise termmeshError(f"the reconnect replaced the blocked cell: {after!r}")
+
+    c.close_surface(cell)
+    if not _wait(lambda: relay_sid not in _surfaces(c, host_ws), timeout_s=30):
+        raise termmeshError("closing the blocked cell did not close the host's relay pane")
 
 
 def main() -> int:
@@ -172,6 +219,11 @@ def main() -> int:
             raise termmeshError("closing the origin cell did not close the host's relay pane")
         if not _wait(lambda: not _origins(c), timeout_s=30):
             raise termmeshError(f"the closed cell stayed in the mirror: {_origins(c)!r}")
+
+        if target == "localhost" and Path(remote_sock).is_socket():
+            _blocked_phase(c, host_ws, remote_sock)
+        else:
+            print("blocked phase skipped: the fixture socket is not on this Mac")
 
     print("PASS: a mirrored relay pane attached to its owner and behaved like any mirrored pane")
     return 0
