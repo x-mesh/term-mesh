@@ -221,13 +221,8 @@ extension PeerWorkspaceMirrorController {
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
         var spawnedOriginCells: [Data] = []
-        var learnedThisMachineKey = false
-        if missing.contains(where: { $0.origin != nil }) {
+        if missing.contains(where: { $0.origin != nil }), thisMachineKey.isEmpty {
             thisMachineKey = await MeshHostMachineKeyCache.shared.value() ?? Data()
-        } else if thisMachineKey.isEmpty, !originCells.isEmpty,
-                  let key = await MeshHostMachineKeyCache.shared.cachedValue() {
-            thisMachineKey = key
-            learnedThisMachineKey = true
         }
         for tab in missing where tab.origin == nil {
             #if DEBUG
@@ -413,7 +408,6 @@ extension PeerWorkspaceMirrorController {
         }
 
         startOriginCells(spawnedOriginCells)
-        if learnedThisMachineKey { originHostsChanged() }
         recordApplied(target)
         #if DEBUG
         dlog("peer.mirror.reconcile leaves=\(targetLeaves.count) spawned=\(spawnedCount) shape=\(Self.shapeHash(target))")

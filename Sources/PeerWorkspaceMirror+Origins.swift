@@ -138,6 +138,7 @@ extension PeerWorkspaceMirrorController {
             }
             showOriginBanner(for: entry, state: state)
             logOrigin(surfaceID, entry.cell, state)
+            if case .blocked = state { refreshThisMachineKeyIfMissing() }
         case .attach(let spec, let ownerSurfaceID, let attempt):
             // Keys typed while connecting are dropped, not queued: they would
             // reach the owner's shell on attach, and an impatient Return would
@@ -299,7 +300,22 @@ extension PeerWorkspaceMirrorController {
         if let effect { run(effect, for: surfaceID) }
     }
 
-    func originHostsChanged() {
+    /// A cell resolved without this Mac's key cannot tell an origin on this
+    /// Mac from one elsewhere. Ask again in the background, with no layout
+    /// change needed, and re-resolve the blocked cells once the key is known.
+    private func refreshThisMachineKeyIfMissing() {
+        guard thisMachineKey.isEmpty, thisMachineKeyRefresh == nil else { return }
+        thisMachineKeyRefresh = Task { [weak self] in
+            let key = await MeshHostMachineKeyCache.shared.value()
+            guard let self, !Task.isCancelled else { return }
+            self.thisMachineKeyRefresh = nil
+            guard let key, self.thisMachineKey.isEmpty else { return }
+            self.thisMachineKey = key
+            self.originHostsChanged()
+        }
+    }
+
+    private func originHostsChanged() {
         for surfaceID in Array(originCells.keys) {
             guard var entry = originCells[surfaceID] else { continue }
             let effect = entry.cell.hostsChanged(resolution: resolveOrigin(entry.cell.origin))

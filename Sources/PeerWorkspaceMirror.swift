@@ -158,6 +158,7 @@ final class PeerWorkspaceMirrorController {
     var originCells: [Data: PaneOriginEntry] = [:]
     /// This Mac's own machine key, read before origins are first resolved.
     var thisMachineKey = Data()
+    var thisMachineKeyRefresh: Task<Void, Never>?
     var originHostObserver: AnyCancellable?
 
     private var subscriptionTransport: UnixSocketTransport?
@@ -1734,6 +1735,8 @@ final class PeerWorkspaceMirrorController {
         dividerDebounce.removeAll()
         dropOriginCells(notIn: [])
         originHostObserver = nil
+        thisMachineKeyRefresh?.cancel()
+        thisMachineKeyRefresh = nil
         let session = subscriptionSession
         let transport = subscriptionTransport
         subscriptionSession = nil
