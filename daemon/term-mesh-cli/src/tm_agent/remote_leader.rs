@@ -135,6 +135,15 @@ pub(crate) struct RemoteLeaderRoute {
     pub(crate) target_peer_id_hex: String,
 }
 
+/// Optional names a route file carries for the request. Hints only: the
+/// owning app scopes every call to the grant's team and binds a report's
+/// author to the grant's member, refusing a request that names others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemoteLeaderRouteHints {
+    pub(crate) team_name: Option<String>,
+    pub(crate) agent_name: Option<String>,
+}
+
 /// Serializes every test that mutates process-global environment, or reads a
 /// variable another test mutates (`HOME` above all). Separate per-test locks
 /// did not exclude one another: a test resolved `~/.term-mesh/logs` under a
@@ -188,6 +197,7 @@ impl RouteDerivationEnv {
             "TERMMESH_LEADER_PARTICIPATION_CONTROL_FILE",
             "TERMMESH_SOCKET",
             "TERMMESH_SOCKET_PATH",
+            "TERMMESH_SURFACE_ID",
         ];
         let saved = keys
             .into_iter()
@@ -234,6 +244,12 @@ pub(crate) const REMOTE_LEADER_ROUTE_FILE_ENV: &str = "TERMMESH_LEADER_ROUTE_FIL
 /// older app — and any host where staging a file was not possible — working
 /// exactly as before.
 pub(crate) fn remote_leader_route() -> Option<RemoteLeaderRoute> {
+    remote_leader_route_with_hints().map(|(route, _)| route)
+}
+
+/// `remote_leader_route`, plus the names its route file carried, if any.
+pub(crate) fn remote_leader_route_with_hints() -> Option<(RemoteLeaderRoute, RemoteLeaderRouteHints)>
+{
     // Tests that temporarily isolate the process-global leader route hold this
     // lock for their duration. Other test threads must not observe the cleared
     // environment; the owning thread is allowed to call this function while
@@ -250,8 +266,8 @@ pub(crate) fn remote_leader_route() -> Option<RemoteLeaderRoute> {
         .ok()
         .filter(|value| !value.trim().is_empty())
     {
-        if let Some(route) = remote_leader_route_from_file(Path::new(path.trim())) {
-            return Some(route);
+        if let Some(found) = remote_leader_route_file_with_hints(Path::new(path.trim())) {
+            return Some(found);
         }
     }
     // Leaders launched before the route-file contract cannot gain a new
@@ -267,11 +283,47 @@ pub(crate) fn remote_leader_route() -> Option<RemoteLeaderRoute> {
             .filter(|value| !value.is_empty()),
     ) {
         let path = default_remote_leader_route_file(Path::new(&home), &team_uuid);
-        if let Some(route) = remote_leader_route_from_file(&path) {
-            return Some(route);
+        if let Some(found) = remote_leader_route_file_with_hints(&path) {
+            return Some(found);
         }
     }
-    remote_leader_route_from_env()
+    // A session that was already running when its pane joined a team has
+    // none of the variables above, and cannot gain one. Its pane's surface id
+    // is the value both Macs know, so the owning app stages the route under
+    // it. Checked after the two paths above so a process launched with a
+    // route keeps following that route.
+    if let (Some(home), Some(surface_id)) = (
+        env::var("HOME").ok().filter(|value| !value.is_empty()),
+        env::var("TERMMESH_SURFACE_ID")
+            .ok()
+            .filter(|value| !value.is_empty()),
+    ) {
+        if let Some(found) = surface_remote_leader_route_file(Path::new(&home), &surface_id)
+            .and_then(|path| remote_leader_route_file_with_hints(&path))
+        {
+            return Some(found);
+        }
+    }
+    remote_leader_route_from_env().map(|route| (route, RemoteLeaderRouteHints::default()))
+}
+
+/// The route file staged for one pane, keyed by its surface id.
+///
+/// Unlike the team-UUID name, an id that loses characters to the file-name
+/// rule has no file: two ids that differ only in a dropped or truncated
+/// character would otherwise share one, and one pane would act under
+/// another pane's grant.
+pub(crate) fn surface_remote_leader_route_file(home: &Path, surface_id: &str) -> Option<PathBuf> {
+    let name = format!("surface-{}", surface_id.to_ascii_lowercase());
+    let representable = name.len() <= 48
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    representable.then(|| {
+        home.join(".term-mesh")
+            .join("agent-routes")
+            .join(format!("{name}.json"))
+    })
 }
 
 pub(crate) fn default_remote_leader_route_file(home: &Path, team_uuid: &str) -> PathBuf {
@@ -297,13 +349,24 @@ pub(crate) fn remote_leader_route_from_env() -> Option<RemoteLeaderRoute> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn remote_leader_route_from_file(path: &Path) -> Option<RemoteLeaderRoute> {
+    remote_leader_route_file_with_hints(path).map(|(route, _)| route)
+}
+
 /// Read a staged route, refusing anything another account could have written.
 ///
 /// The file carries a bearer, so a mode that grants group or other any bit —
 /// or an owner that is not this user — is treated as absent rather than
 /// trusted. Falling back to the environment is the safe answer: it is the
 /// route this process was born with.
-pub(crate) fn remote_leader_route_from_file(path: &Path) -> Option<RemoteLeaderRoute> {
+///
+/// The optional `team_name` and `agent_name` come back as hints. An empty,
+/// oversized, or control-character name is dropped; the route itself still
+/// holds.
+pub(crate) fn remote_leader_route_file_with_hints(
+    path: &Path,
+) -> Option<(RemoteLeaderRoute, RemoteLeaderRouteHints)> {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
 
@@ -332,13 +395,100 @@ pub(crate) fn remote_leader_route_from_file(path: &Path) -> Option<RemoteLeaderR
     let value: Value = serde_json::from_str(&text).ok()?;
     let string_field =
         |key: &str| -> Option<String> { value.get(key)?.as_str().map(|text| text.to_string()) };
-    validated_remote_leader_route(RemoteLeaderRoute {
+    let route = validated_remote_leader_route(RemoteLeaderRoute {
         grant_id_hex: string_field("grant_id_hex")?,
         project_id: string_field("project_id")?,
         team_uuid: string_field("team_uuid")?,
         expires_at_unix_secs: value.get("expires_at_unix_secs")?.as_u64()?,
         target_peer_id_hex: string_field("target_peer_id_hex")?,
-    })
+    })?;
+    let hint = |key: &str| string_field(key).filter(|name| valid_route_hint_name(name));
+    Some((
+        route,
+        RemoteLeaderRouteHints {
+            team_name: hint("team_name"),
+            agent_name: hint("agent_name"),
+        },
+    ))
+}
+
+// The app does not restrict team or agent names to a character set, and the
+// owner checks every name against the grant, so only sizes and control
+// characters are refused here.
+fn valid_route_hint_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
+/// What this process would name itself and its team when nobody named them,
+/// captured so a route replaces only defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LocalRequestDefaults {
+    /// `ws-<hex>` derived from this host's workspace (or the live-team
+    /// fallback), when `TERMMESH_TEAM` did not name the team.
+    pub(crate) derived_team: Option<String>,
+    /// True when `TERMMESH_AGENT_NAME` is unset, so a sender of `anonymous`
+    /// is the default rather than a name.
+    pub(crate) agent_name_unset: bool,
+}
+
+const DEFAULT_SENDER_NAME: &str = "anonymous";
+
+/// Fit a proxied request to the route it travels on.
+///
+/// A session that joined a team on another Mac derives `ws-<hex>` from its
+/// own host's workspace and calls itself `anonymous`; the owning app refuses
+/// both as another team and another agent. Only those defaults change. A
+/// team the caller named (`--team`, `TERMMESH_TEAM`) and a sender the caller
+/// named are sent as written, so a request for someone else is still refused
+/// rather than redirected. For `team.report` without a route-supplied agent
+/// name, the default sender is dropped: the owning app fills the author from
+/// the grant.
+pub(crate) fn route_scoped_params(
+    method: &str,
+    mut params: Value,
+    hints: &RemoteLeaderRouteHints,
+    defaults: &LocalRequestDefaults,
+) -> Value {
+    let Some(object) = params.as_object_mut() else {
+        return params;
+    };
+    if let (Some(route_team), Some(derived_team)) =
+        (hints.team_name.as_deref(), defaults.derived_team.as_deref())
+    {
+        for key in ["team_name", "team"] {
+            if object.get(key).and_then(Value::as_str) == Some(derived_team) {
+                object.insert(key.to_string(), json!(route_team));
+            }
+        }
+    }
+    // Only `team.report` is known to take its author from the grant when
+    // the request names none; other methods keep the sender they were given.
+    if method == "team.report"
+        && defaults.agent_name_unset
+        && object.get("agent_name").and_then(Value::as_str) == Some(DEFAULT_SENDER_NAME)
+    {
+        match hints.agent_name.as_deref() {
+            Some(agent) => {
+                object.insert("agent_name".to_string(), json!(agent));
+            }
+            None => {
+                object.remove("agent_name");
+            }
+        }
+    }
+    params
+}
+
+fn local_request_defaults() -> LocalRequestDefaults {
+    let resolution = resolve_team_name_with_source(None);
+    LocalRequestDefaults {
+        derived_team: matches!(
+            resolution.source,
+            TeamNameSource::Workspace | TeamNameSource::LiveTeamFallback
+        )
+        .then_some(resolution.name),
+        agent_name_unset: env::var("TERMMESH_AGENT_NAME").map_or(true, |name| name.is_empty()),
+    }
 }
 
 pub(crate) fn validated_remote_leader_route(route: RemoteLeaderRoute) -> Option<RemoteLeaderRoute> {
@@ -389,9 +539,21 @@ mod remote_leader_route_file_tests {
                 REMOTE_LEADER_ROUTE_FILE_ENV,
                 env::var_os(REMOTE_LEADER_ROUTE_FILE_ENV),
             ));
+            // The surface step and the request defaults read these; a test
+            // run inside a team pane must not see that pane's values.
+            for key in [
+                "TERMMESH_SURFACE_ID",
+                "TERMMESH_TEAM",
+                "TERMMESH_WORKSPACE_ID",
+                "TERMMESH_AGENT_NAME",
+            ] {
+                saved.push((key, env::var_os(key)));
+            }
             for (key, _) in &saved {
                 env::remove_var(key);
             }
+            // Restored, not cleared: tests that read a route file set it.
+            saved.push(("HOME", env::var_os("HOME")));
             Self { saved, _lock: lock }
         }
 
@@ -433,6 +595,411 @@ mod remote_leader_route_file_tests {
         fs::write(&path, body).expect("write staged route");
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("chmod staged route");
         path
+    }
+
+    const SURFACE_ID: &str = "F2023E62-1111-2222-3333-444455556666";
+
+    fn route_json_with(grant: &str, extra: Value) -> String {
+        let mut route: Value = serde_json::from_str(&route_json(grant)).expect("route json");
+        for (key, value) in extra.as_object().expect("extra fields") {
+            route[key] = value.clone();
+        }
+        route.to_string()
+    }
+
+    fn stage_surface_route(home: &Path, surface_id: &str, body: &str, mode: u32) -> PathBuf {
+        let path = surface_remote_leader_route_file(home, surface_id).expect("representable id");
+        fs::create_dir_all(path.parent().expect("route parent")).expect("mkdir route parent");
+        fs::write(&path, body).expect("write surface route");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("chmod route");
+        path
+    }
+
+    /// One connection: record the request line, answer with `response`.
+    fn serve_once(socket_path: &Path, response: Value) -> std::thread::JoinHandle<Value> {
+        let listener = std::os::unix::net::UnixListener::bind(socket_path).expect("bind");
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().expect("clone"))
+                .read_line(&mut line)
+                .expect("read request");
+            let mut writer = stream;
+            writeln!(writer, "{response}").expect("write response");
+            serde_json::from_str(&line).expect("request json")
+        })
+    }
+
+    fn env_less_defaults() -> LocalRequestDefaults {
+        LocalRequestDefaults {
+            derived_team: Some("ws-546b52d0".to_string()),
+            agent_name_unset: true,
+        }
+    }
+
+    fn lane_hints() -> RemoteLeaderRouteHints {
+        RemoteLeaderRouteHints {
+            team_name: Some("lane".to_string()),
+            agent_name: None,
+        }
+    }
+
+    #[test]
+    fn running_session_without_route_env_finds_its_surface_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        let path =
+            stage_surface_route(dir.path(), SURFACE_ID, &route_json(&"5a".repeat(32)), 0o600);
+
+        assert_eq!(
+            path.file_name().and_then(|value| value.to_str()),
+            Some("surface-f2023e62-1111-2222-3333-444455556666.json")
+        );
+        assert_eq!(
+            remote_leader_route().expect("surface route").grant_id_hex,
+            "5a".repeat(32)
+        );
+    }
+
+    #[test]
+    fn surface_route_keeps_the_owner_only_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        stage_surface_route(dir.path(), SURFACE_ID, &route_json(&"5a".repeat(32)), 0o644);
+
+        assert!(
+            remote_leader_route().is_none(),
+            "a group- or world-readable surface route must not be trusted"
+        );
+    }
+
+    #[test]
+    fn surface_id_without_a_file_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+
+        assert!(remote_leader_route().is_none());
+        guard.set_env_route(&"11".repeat(32));
+        let (route, hints) = remote_leader_route_with_hints().expect("env route");
+        assert_eq!(route.grant_id_hex, "11".repeat(32));
+        assert_eq!(hints, RemoteLeaderRouteHints::default());
+    }
+
+    #[test]
+    fn surface_id_the_file_name_cannot_hold_has_no_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        let routes = dir.path().join(".term-mesh").join("agent-routes");
+        fs::create_dir_all(&routes).expect("mkdir routes");
+        // What a lossy rule would have mapped `pane_1` and a 60-char id to.
+        for (surface_id, lossy_name) in [
+            ("pane_1", "surface-pane1.json"),
+            (
+                &*"a".repeat(60),
+                &*format!("surface-{}.json", "a".repeat(40)),
+            ),
+        ] {
+            assert!(surface_remote_leader_route_file(dir.path(), surface_id).is_none());
+            let lossy = routes.join(lossy_name);
+            fs::write(&lossy, route_json(&"5a".repeat(32))).expect("write lossy route");
+            fs::set_permissions(&lossy, fs::Permissions::from_mode(0o600)).expect("chmod");
+            env::set_var("TERMMESH_SURFACE_ID", surface_id);
+            assert!(
+                remote_leader_route().is_none(),
+                "{surface_id} must not borrow {lossy_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_file_and_team_uuid_file_win_over_the_surface_route_which_wins_over_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        stage_surface_route(dir.path(), SURFACE_ID, &route_json(&"5a".repeat(32)), 0o600);
+        guard.set_env_route(&"11".repeat(32));
+        assert_eq!(
+            remote_leader_route().expect("route").grant_id_hex,
+            "5a".repeat(32)
+        );
+
+        let team_file = default_remote_leader_route_file(dir.path(), "env-team");
+        fs::write(&team_file, route_json(&"99".repeat(32))).expect("write team route");
+        fs::set_permissions(&team_file, fs::Permissions::from_mode(0o600)).expect("chmod");
+        assert_eq!(
+            remote_leader_route().expect("route").grant_id_hex,
+            "99".repeat(32)
+        );
+
+        let explicit = stage(&dir, "route.json", &route_json(&"cd".repeat(32)), 0o600);
+        env::set_var(REMOTE_LEADER_ROUTE_FILE_ENV, &explicit);
+        assert_eq!(
+            remote_leader_route().expect("route").grant_id_hex,
+            "cd".repeat(32)
+        );
+    }
+
+    #[test]
+    fn route_file_names_come_back_as_hints_and_bad_names_are_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let named = stage(
+            &dir,
+            "named.json",
+            &route_json_with(
+                &"cd".repeat(32),
+                json!({"team_name": "리뷰 팀", "agent_name": "executor"}),
+            ),
+            0o600,
+        );
+        let (_, hints) = remote_leader_route_file_with_hints(&named).expect("named route");
+        assert_eq!(hints.team_name.as_deref(), Some("리뷰 팀"));
+        assert_eq!(hints.agent_name.as_deref(), Some("executor"));
+
+        let bad = stage(
+            &dir,
+            "bad.json",
+            &route_json_with(
+                &"cd".repeat(32),
+                json!({"team_name": "lane\u{0007}", "agent_name": " "}),
+            ),
+            0o600,
+        );
+        let (route, hints) = remote_leader_route_file_with_hints(&bad).expect("route still holds");
+        assert_eq!(route.grant_id_hex, "cd".repeat(32));
+        assert_eq!(hints, RemoteLeaderRouteHints::default());
+
+        let plain = stage(&dir, "plain.json", &route_json(&"cd".repeat(32)), 0o600);
+        let (_, hints) = remote_leader_route_file_with_hints(&plain).expect("plain route");
+        assert_eq!(hints, RemoteLeaderRouteHints::default());
+    }
+
+    #[test]
+    fn a_route_without_names_keeps_the_team_and_drops_only_a_reports_default_sender() {
+        let report = json!({
+            "team_name": "ws-546b52d0", "agent_name": "anonymous",
+            "content": "STATUS: DONE", "task_id": null, "agent_instance_id": null,
+        });
+        for method in ["team.report", "team.message.post", "team.task.list"] {
+            let scoped = route_scoped_params(
+                method,
+                report.clone(),
+                &RemoteLeaderRouteHints::default(),
+                &env_less_defaults(),
+            );
+            assert_eq!(scoped["team_name"], report["team_name"], "{method}");
+        }
+        // Other methods go out byte for byte. A report still loses its
+        // default sender without a team name: the grant names the author.
+        let scoped = route_scoped_params(
+            "team.message.post",
+            report.clone(),
+            &RemoteLeaderRouteHints::default(),
+            &env_less_defaults(),
+        );
+        assert_eq!(scoped, report);
+        let scoped = route_scoped_params(
+            "team.report",
+            report.clone(),
+            &RemoteLeaderRouteHints::default(),
+            &env_less_defaults(),
+        );
+        assert!(scoped.get("agent_name").is_none());
+    }
+
+    #[test]
+    fn the_route_team_replaces_only_the_team_this_host_derived() {
+        let params = json!({"team_name": "ws-546b52d0", "team": "ws-546b52d0", "task_id": "t1"});
+        let scoped = route_scoped_params(
+            "team.task.list",
+            params.clone(),
+            &lane_hints(),
+            &env_less_defaults(),
+        );
+        assert_eq!(
+            scoped,
+            json!({"team_name": "lane", "team": "lane", "task_id": "t1"})
+        );
+
+        // `--team` or `TERMMESH_TEAM` named it: sent as written, so the owner
+        // refuses another team instead of the client redirecting it.
+        let named = LocalRequestDefaults {
+            derived_team: None,
+            agent_name_unset: true,
+        };
+        assert_eq!(
+            route_scoped_params("team.task.list", params.clone(), &lane_hints(), &named),
+            params
+        );
+        let other = json!({"team_name": "ops"});
+        assert_eq!(
+            route_scoped_params(
+                "team.task.list",
+                other.clone(),
+                &lane_hints(),
+                &env_less_defaults()
+            ),
+            other
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_name_drops_the_default_sender_only() {
+        let report = json!({"team_name": "ws-546b52d0", "agent_name": "anonymous", "content": "x"});
+        let scoped = route_scoped_params(
+            "team.report",
+            report.clone(),
+            &lane_hints(),
+            &env_less_defaults(),
+        );
+        assert_eq!(scoped, json!({"team_name": "lane", "content": "x"}));
+
+        let with_agent = RemoteLeaderRouteHints {
+            agent_name: Some("executor".to_string()),
+            ..lane_hints()
+        };
+        let scoped = route_scoped_params(
+            "team.report",
+            report.clone(),
+            &with_agent,
+            &env_less_defaults(),
+        );
+        assert_eq!(scoped["agent_name"], "executor");
+
+        let named_sender = json!({"team_name": "lane", "agent_name": "executor"});
+        assert_eq!(
+            route_scoped_params(
+                "team.report",
+                named_sender.clone(),
+                &lane_hints(),
+                &env_less_defaults()
+            ),
+            named_sender
+        );
+        let agent_named_by_env = LocalRequestDefaults {
+            agent_name_unset: false,
+            ..env_less_defaults()
+        };
+        assert_eq!(
+            route_scoped_params(
+                "team.report",
+                report.clone(),
+                &lane_hints(),
+                &agent_named_by_env
+            )["agent_name"],
+            "anonymous"
+        );
+        assert_eq!(
+            route_scoped_params(
+                "team.message.post",
+                report,
+                &lane_hints(),
+                &env_less_defaults()
+            )["agent_name"],
+            "anonymous"
+        );
+    }
+
+    #[test]
+    fn request_defaults_follow_the_environment() {
+        let _guard = RouteEnv::new();
+        env::set_var(
+            "TERMMESH_WORKSPACE_ID",
+            "546B52D0-0000-4000-8000-000000000000",
+        );
+        assert_eq!(
+            local_request_defaults(),
+            LocalRequestDefaults {
+                derived_team: Some("ws-546b52d0".to_string()),
+                agent_name_unset: true,
+            }
+        );
+        env::set_var("TERMMESH_AGENT_NAME", "");
+        assert!(local_request_defaults().agent_name_unset);
+        env::set_var("TERMMESH_AGENT_NAME", "executor");
+        env::set_var("TERMMESH_TEAM", "lane");
+        assert_eq!(
+            local_request_defaults(),
+            LocalRequestDefaults {
+                derived_team: None,
+                agent_name_unset: false,
+            }
+        );
+    }
+
+    #[test]
+    fn env_less_report_through_a_surface_route_reaches_the_owner_as_the_route_team() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        env::set_var(
+            "TERMMESH_WORKSPACE_ID",
+            "546B52D0-0000-4000-8000-000000000000",
+        );
+        stage_surface_route(
+            dir.path(),
+            SURFACE_ID,
+            &route_json_with(&"5a".repeat(32), json!({"team_name": "lane"})),
+            0o600,
+        );
+        let socket_path = dir.path().join("app.sock");
+        let server = serve_once(
+            &socket_path,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true, "result": {}}}),
+        );
+
+        let report = json!({
+            "team_name": resolve_team_name(None), "agent_name": "anonymous",
+            "content": "STATUS: DONE", "task_id": null, "agent_instance_id": null,
+        });
+        let _ = rpc_call_timeout(&socket_path, "team.report", report, 2);
+        let request = server.join().expect("server");
+
+        assert_eq!(request["method"], "peer.leader.call");
+        assert_eq!(request["params"]["grant_id_hex"], "5a".repeat(32));
+        let sent: Value = serde_json::from_str(
+            request["params"]["params_json"]
+                .as_str()
+                .expect("params_json"),
+        )
+        .expect("inner params");
+        assert_eq!(sent["team_name"], "lane");
+        assert!(sent.get("agent_name").is_none(), "{sent}");
+        assert_eq!(sent["content"], "STATUS: DONE");
+    }
+
+    #[test]
+    fn without_a_route_file_a_report_still_goes_to_the_local_socket_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RouteEnv::new();
+        env::set_var("HOME", dir.path());
+        env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
+        env::set_var(
+            "TERMMESH_WORKSPACE_ID",
+            "546B52D0-0000-4000-8000-000000000000",
+        );
+        let socket_path = dir.path().join("app.sock");
+        let server = serve_once(
+            &socket_path,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
+        );
+
+        let report = json!({
+            "team_name": "ws-546b52d0", "agent_name": "anonymous", "content": "STATUS: DONE",
+        });
+        let _ = rpc_call_timeout(&socket_path, "team.report", report.clone(), 2);
+        let request = server.join().expect("server");
+
+        assert_eq!(request["method"], "team.report");
+        assert_eq!(request["params"], report);
     }
 
     #[test]
@@ -951,8 +1518,9 @@ pub(crate) fn remote_leader_rpc_call(
 ) -> Result<Value, String> {
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let request_id_hex = remote_leader_request_id_hex();
-    let mut route =
-        remote_leader_route().ok_or_else(|| "invalid remote leader route".to_string())?;
+    let (mut route, hints) = remote_leader_route_with_hints()
+        .ok_or_else(|| "invalid remote leader route".to_string())?;
+    let params = route_scoped_params(method, params, &hints, &local_request_defaults());
     let proxy_params = remote_leader_proxy_params(&route, method, params.clone(), &request_id_hex)?;
 
     // A dropped local daemon response may be retried, but the opaque request
@@ -1015,8 +1583,9 @@ pub(crate) fn remote_leader_call_typed(
 ) -> Result<Value, RemoteLeaderCallError> {
     use RemoteLeaderCallError::Hop;
     let request_id_hex = remote_leader_request_id_hex();
-    let mut route =
-        remote_leader_route().ok_or_else(|| Hop("invalid remote leader route".to_string()))?;
+    let (mut route, hints) = remote_leader_route_with_hints()
+        .ok_or_else(|| Hop("invalid remote leader route".to_string()))?;
+    let params = route_scoped_params(method, params, &hints, &local_request_defaults());
     let proxy_params =
         remote_leader_proxy_params(&route, method, params.clone(), &request_id_hex).map_err(Hop)?;
     let deadline = Instant::now() + timeout;
