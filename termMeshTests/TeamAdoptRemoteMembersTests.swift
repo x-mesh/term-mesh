@@ -204,12 +204,12 @@ final class TeamAdoptRemoteMembersTests: XCTestCase {
         return (planned.team, agent)
     }
 
-    private func tracked(_ agent: Orchestrator.AgentMember) -> [String: AdoptedRemoteRouteRegistry.Tracked] {
+    private func target(_ agent: Orchestrator.AgentMember) -> Orchestrator.AdoptedRemoteTarget {
         let host = HostEntry(
             id: "ssh:me@host", displayName: "host",
             connectionState: .connected, workspaces: [], activeSockPath: "/tmp/host.sock"
         )
-        let target = Orchestrator.AdoptedRemoteTarget(
+        return Orchestrator.AdoptedRemoteTarget(
             teamName: agent.teamName,
             agentName: agent.name,
             agentInstanceID: agent.agentInstanceId,
@@ -217,9 +217,12 @@ final class TeamAdoptRemoteMembersTests: XCTestCase {
             panelID: member,
             surfaceID: Data(repeating: 1, count: 16),
             host: host,
-            routeFileNames: ["surface-aa.json"]
+            routeFileNames: ["surface-aa.json", "surface-bb.json"]
         )
-        return [agent.agentInstanceId: .init(target: target, grantID: Data([1]))]
+    }
+
+    private func tracked(_ agent: Orchestrator.AgentMember) -> [String: AdoptedRemoteRouteRegistry.Tracked] {
+        [agent.agentInstanceId: .init(target: target(agent), grantID: Data([1]))]
     }
 
     func testARouteStaysWhileItsMemberAndPaneDo() throws {
@@ -249,5 +252,200 @@ final class TeamAdoptRemoteMembersTests: XCTestCase {
         XCTAssertEqual(AdoptedRemoteRouteRegistry.releasable(
             tracked: entries, teams: [team.id: team], livePanelIDs: { _ in nil }
         ), [agent.agentInstanceId], "workspace closed")
+    }
+
+    // MARK: Placing and releasing, with the host and the control plane faked
+
+    private struct MintFailed: Error {}
+
+    /// Records every effect the route paths ask for, in place of SSH, the
+    /// grant control plane, the roster save, and the log.
+    @MainActor
+    private final class FakeEffects {
+        let grantID = Data(repeating: 0x5a, count: 32)
+        var mintFails = false
+        var stageSucceeds = true
+        var livePanels: Set<UUID>?
+        var minted: [(teamName: String, teamUUID: String?)] = []
+        var revoked: [Data] = []
+        var staged: [(fileNames: [String], payload: Data)] = []
+        var removed: [(fileNames: [String], grantID: Data)] = []
+        var saved: [Orchestrator.Team] = []
+        var logs: [String] = []
+        var leaseWhileStaging: Data?
+        var stagingInstanceID: String?
+
+        init(livePanels: Set<UUID>) { self.livePanels = livePanels }
+
+        var effects: AdoptedRemoteRouteEffects {
+            AdoptedRemoteRouteEffects(
+                mintGrant: { [self] teamName, teamUUID in
+                    minted.append((teamName, teamUUID))
+                    if mintFails { throw MintFailed() }
+                    var grant = Termmesh_Peer_V1_TeamLeaderGrant()
+                    grant.grantID = grantID
+                    grant.teamUuid = teamUUID ?? ""
+                    return grant
+                },
+                revokeGrant: { [self] in revoked.append($0) },
+                stage: { [self] _, fileNames, payload in
+                    staged.append((fileNames, payload))
+                    if let id = stagingInstanceID {
+                        leaseWhileStaging = TeamOrchestrator.shared.remoteAgentRouteLeases[id]?.grantID
+                    }
+                    return stageSucceeds
+                },
+                remove: { [self] _, fileNames, grantID in
+                    removed.append((fileNames, grantID))
+                    return true
+                },
+                saveTeam: { [self] in saved.append($0) },
+                log: { [self] in logs.append($0) }
+            )
+        }
+    }
+
+    private var liveTeamName: String?
+    private var liveInstanceID: String?
+
+    override func tearDown() async throws {
+        if let liveTeamName { TeamOrchestrator.shared.teams[liveTeamName] = nil }
+        if let liveInstanceID {
+            TeamOrchestrator.shared.stopRemoteAgentRouteKeepalive(
+                agentInstanceID: liveInstanceID, revoke: false
+            )
+        }
+        try await super.tearDown()
+    }
+
+    /// The adopted team installed in the app's orchestrator, as
+    /// `adoptPanels` leaves it, with a registry that uses `fake`.
+    private func installed(
+        _ fake: FakeEffects
+    ) throws -> (Orchestrator.Team, Orchestrator.AgentMember, AdoptedRemoteRouteRegistry) {
+        let (team, agent) = try adoptedTeam()
+        TeamOrchestrator.shared.teams[team.id] = team
+        liveTeamName = team.id
+        liveInstanceID = agent.agentInstanceId
+        fake.stagingInstanceID = agent.agentInstanceId
+        let registry = AdoptedRemoteRouteRegistry(effects: fake.effects) { [fake] _ in fake.livePanels }
+        return (team, agent, registry)
+    }
+
+    private func isMember(_ agent: Orchestrator.AgentMember, of team: Orchestrator.Team) -> Bool {
+        TeamOrchestrator.shared.teams[team.id]?.agents
+            .contains(where: { $0.agentInstanceId == agent.agentInstanceId }) == true
+    }
+
+    func testAGrantThatCannotBeIssuedTakesTheMemberBackOutAndSaysWhy() async throws {
+        let fake = FakeEffects(livePanels: [leader, member])
+        fake.mintFails = true
+        let (team, agent, registry) = try installed(fake)
+
+        await TeamOrchestrator.shared.placeAdoptedRemoteRoute(
+            target(agent), teamUUID: team.teamUuid, registry: registry
+        )
+
+        XCTAssertEqual(fake.minted.map(\.teamName), [team.id])
+        XCTAssertEqual(fake.minted.map(\.teamUUID), [team.teamUuid])
+        XCTAssertFalse(isMember(agent, of: team))
+        XCTAssertEqual(fake.saved.count, 1)
+        XCTAssertFalse(fake.saved[0].agents.contains(where: { $0.agentInstanceId == agent.agentInstanceId }))
+        XCTAssertTrue(fake.logs.contains(where: { $0.contains("no route grant could be issued") }), "\(fake.logs)")
+        XCTAssertTrue(fake.staged.isEmpty, "nothing is written without a grant")
+        XCTAssertNil(TeamOrchestrator.shared.remoteAgentRouteLeases[agent.agentInstanceId])
+        XCTAssertTrue(registry.tracked.isEmpty)
+        XCTAssertTrue(fake.revoked.isEmpty)
+        XCTAssertTrue(fake.removed.isEmpty)
+    }
+
+    func testARouteFileThatCannotBeWrittenTakesTheMemberBackOutAndRevokesItsGrant() async throws {
+        let fake = FakeEffects(livePanels: [leader, member])
+        fake.stageSucceeds = false
+        let (team, agent, registry) = try installed(fake)
+        let route = target(agent)
+
+        await TeamOrchestrator.shared.placeAdoptedRemoteRoute(
+            route, teamUUID: team.teamUuid, registry: registry
+        )
+
+        XCTAssertEqual(fake.leaseWhileStaging, fake.grantID, "the lease is registered before the file is written")
+        XCTAssertEqual(fake.staged.map(\.fileNames), [route.routeFileNames])
+        XCTAssertFalse(isMember(agent, of: team))
+        XCTAssertTrue(fake.logs.contains(where: { $0.contains("could not be written") }), "\(fake.logs)")
+        XCTAssertNil(TeamOrchestrator.shared.remoteAgentRouteLeases[agent.agentInstanceId])
+        XCTAssertTrue(registry.tracked.isEmpty)
+        XCTAssertEqual(fake.revoked, [fake.grantID])
+        XCTAssertEqual(fake.removed.map(\.fileNames), [route.routeFileNames])
+        XCTAssertEqual(fake.removed.map(\.grantID), [fake.grantID])
+    }
+
+    /// A placed route: the member stays, the lease and the tracked entry hold
+    /// the grant, and the file carries the team and member names.
+    private func placed(
+        _ fake: FakeEffects
+    ) async throws -> (Orchestrator.Team, Orchestrator.AgentMember, AdoptedRemoteRouteRegistry) {
+        let (team, agent, registry) = try installed(fake)
+        await TeamOrchestrator.shared.placeAdoptedRemoteRoute(
+            target(agent), teamUUID: team.teamUuid, registry: registry
+        )
+        XCTAssertTrue(isMember(agent, of: team))
+        XCTAssertEqual(TeamOrchestrator.shared.remoteAgentRouteLeases[agent.agentInstanceId]?.grantID, fake.grantID)
+        XCTAssertEqual(registry.tracked[agent.agentInstanceId]?.grantID, fake.grantID)
+        let payload = try object(try XCTUnwrap(fake.staged.first?.payload))
+        XCTAssertEqual(payload["team_name"] as? String, team.id)
+        XCTAssertEqual(payload["agent_name"] as? String, agent.name)
+        XCTAssertTrue(fake.revoked.isEmpty)
+        XCTAssertTrue(fake.removed.isEmpty)
+        XCTAssertTrue(fake.saved.isEmpty)
+        return (team, agent, registry)
+    }
+
+    private func assertReleased(
+        _ agent: Orchestrator.AgentMember,
+        _ registry: AdoptedRemoteRouteRegistry,
+        _ fake: FakeEffects,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let inFlight = registry.reconcile()
+        XCTAssertEqual(inFlight.count, 1, file: file, line: line)
+        for task in inFlight { await task.value }
+        XCTAssertNil(TeamOrchestrator.shared.remoteAgentRouteLeases[agent.agentInstanceId], file: file, line: line)
+        XCTAssertTrue(registry.tracked.isEmpty, file: file, line: line)
+        XCTAssertEqual(fake.revoked, [fake.grantID], file: file, line: line)
+        XCTAssertEqual(fake.removed.map(\.fileNames), [target(agent).routeFileNames], file: file, line: line)
+        XCTAssertEqual(fake.removed.map(\.grantID), [fake.grantID], file: file, line: line)
+        XCTAssertTrue(registry.reconcile().isEmpty, "a second pass finds nothing", file: file, line: line)
+    }
+
+    func testRemovingTheMemberRevokesAndDeletesItsRoute() async throws {
+        let fake = FakeEffects(livePanels: [leader, member])
+        let (team, agent, registry) = try await placed(fake)
+
+        TeamOrchestrator.shared.teams[team.id]?.agents.removeAll {
+            $0.agentInstanceId == agent.agentInstanceId
+        }
+
+        await assertReleased(agent, registry, fake)
+    }
+
+    func testDeletingTheTeamRevokesAndDeletesItsRoute() async throws {
+        let fake = FakeEffects(livePanels: [leader, member])
+        let (team, agent, registry) = try await placed(fake)
+
+        TeamOrchestrator.shared.teams[team.id] = nil
+
+        await assertReleased(agent, registry, fake)
+    }
+
+    func testClosingThePaneRevokesAndDeletesItsRouteButKeepsTheMember() async throws {
+        let fake = FakeEffects(livePanels: [leader, member])
+        let (team, agent, registry) = try await placed(fake)
+
+        fake.livePanels = [leader]
+
+        await assertReleased(agent, registry, fake)
+        XCTAssertTrue(isMember(agent, of: team))
     }
 }

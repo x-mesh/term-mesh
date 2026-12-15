@@ -147,22 +147,29 @@ extension TeamOrchestrator {
         let teamUUID = team.teamUuid
         Task { @MainActor [weak self] in
             for target in targets {
-                await self?.placeAdoptedRemoteRoute(target, teamUUID: teamUUID)
+                await self?.placeAdoptedRemoteRoute(target, teamUUID: teamUUID, registry: .shared)
             }
         }
     }
 
-    private func placeAdoptedRemoteRoute(_ target: AdoptedRemoteTarget, teamUUID: String?) async {
+    func placeAdoptedRemoteRoute(
+        _ target: AdoptedRemoteTarget,
+        teamUUID: String?,
+        registry: AdoptedRemoteRouteRegistry
+    ) async {
+        let effects = registry.effects
         let grant: Termmesh_Peer_V1_TeamLeaderGrant
         do {
-            grant = try await bootstrapRemoteAgentRoute(teamName: target.teamName, teamUUID: teamUUID)
+            grant = try await effects.mintGrant(target.teamName, teamUUID)
         } catch {
-            withdrawAdoptedRemoteMember(target, reason: "no route grant could be issued")
+            await withdrawAdoptedRemoteMember(
+                target, reason: "no route grant could be issued", registry: registry
+            )
             return
         }
         // The member can leave while the grant is minted.
         guard isAdoptedRemoteMemberCurrent(target) else {
-            await Self.revokeGrants([grant.grantID])
+            await effects.revokeGrant(grant.grantID)
             return
         }
         // Member, then lease, then file: `remoteAgentReportAuthor` needs the
@@ -172,34 +179,33 @@ extension TeamOrchestrator {
             agentInstanceID: target.agentInstanceID,
             grantID: grant.grantID
         )
-        AdoptedRemoteRouteRegistry.shared.track(target, grantID: grant.grantID)
-        let placed = await Self.stageAdoptedRemoteRouteFiles(
-            host: target.host,
-            fileNames: target.routeFileNames,
-            payload: Self.remoteAgentRouteFilePayload(
+        registry.track(target, grantID: grant.grantID)
+        let placed = await effects.stage(
+            target.host,
+            target.routeFileNames,
+            Self.remoteAgentRouteFilePayload(
                 grant, teamName: target.teamName, agentName: target.agentName
             )
         )
         guard placed else {
-            withdrawAdoptedRemoteMember(target, reason: "the route file could not be written on its host")
+            await withdrawAdoptedRemoteMember(
+                target, reason: "the route file could not be written on its host", registry: registry
+            )
             return
         }
         // The member can leave, or its pane close, while the file is written.
         // Its release may then have run before the file existed, so the file
         // that just landed holds a revoked grant: take it down again.
-        let registry = AdoptedRemoteRouteRegistry.shared
         guard registry.tracked[target.agentInstanceID]?.grantID == grant.grantID,
               isAdoptedRemoteMemberCurrent(target) else {
             if registry.tracked[target.agentInstanceID]?.grantID == grant.grantID {
-                registry.release(agentInstanceID: target.agentInstanceID)
+                await registry.release(agentInstanceID: target.agentInstanceID)?.value
             } else {
-                _ = await Self.removeAdoptedRemoteRouteFiles(
-                    host: target.host, fileNames: target.routeFileNames, grantID: grant.grantID
-                )
+                _ = await effects.remove(target.host, target.routeFileNames, grant.grantID)
             }
             return
         }
-        RemoteWorkLog.info(
+        effects.log(
             "Relay pane member \(target.teamName)/\(target.agentName) can reply: route placed on \(target.host.displayName)"
         )
     }
@@ -212,27 +218,26 @@ extension TeamOrchestrator {
 
     /// Take a relay pane member back out after its route failed. The pane is
     /// left open: it is the person's session, and only the membership failed.
-    private func withdrawAdoptedRemoteMember(_ target: AdoptedRemoteTarget, reason: String) {
-        RemoteWorkLog.info(
+    private func withdrawAdoptedRemoteMember(
+        _ target: AdoptedRemoteTarget,
+        reason: String,
+        registry: AdoptedRemoteRouteRegistry
+    ) async {
+        registry.effects.log(
             "Relay pane \(target.panelID.uuidString) left team \(target.teamName) as '\(target.agentName)': \(reason)"
         )
         Logger.team.error(
             "adopted relay pane left team '\(target.teamName, privacy: .public)': \(reason, privacy: .public)"
         )
-        // Removing the member is what releases the route: the registry sees
-        // it leave `teams` and revokes and deletes whatever was placed.
-        guard var team = teams[target.teamName],
-              let index = team.agents.firstIndex(where: { $0.agentInstanceId == target.agentInstanceID })
-        else {
-            AdoptedRemoteRouteRegistry.shared.release(agentInstanceID: target.agentInstanceID)
-            return
+        if var team = teams[target.teamName],
+           let index = team.agents.firstIndex(where: { $0.agentInstanceId == target.agentInstanceID }) {
+            team.agents.remove(at: index)
+            teams[target.teamName] = team
+            registry.effects.saveTeam(team)
         }
-        team.agents.remove(at: index)
-        teams[target.teamName] = team
-        TeamDataStore.shared.registerTeam(
-            team.id, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) }
-        )
-        syncTeamStateToDaemon()
+        // The release the watch on `teams` would run anyway, awaited here so
+        // the route is down by the time this returns. Idempotent.
+        await registry.release(agentInstanceID: target.agentInstanceID)?.value
     }
 
     // MARK: Remote scripts
@@ -325,9 +330,62 @@ extension TeamOrchestrator {
 /// orchestrator to hook (detach, team delete, a pane closed by hand), so this
 /// watches the state they all change instead: `teams`, and each tracked
 /// workspace's panel set.
+/// What placing and removing an adopted relay pane's route does outside
+/// this process: mint and revoke grants, run scripts over SSH, save the
+/// roster, write the remote-work log. `live` is the app's; tests swap in
+/// fakes so the paths that call these run without a host or a daemon.
+struct AdoptedRemoteRouteEffects {
+    var mintGrant: @MainActor (_ teamName: String, _ teamUUID: String?) async throws
+        -> Termmesh_Peer_V1_TeamLeaderGrant
+    var revokeGrant: @MainActor (_ grantID: Data) async -> Void
+    var stage: @MainActor (_ host: HostEntry, _ fileNames: [String], _ payload: Data) async -> Bool
+    var remove: @MainActor (_ host: HostEntry, _ fileNames: [String], _ grantID: Data) async -> Bool
+    var saveTeam: @MainActor (_ team: TeamOrchestrator.Team) -> Void
+    var log: @MainActor (_ message: String) -> Void
+
+    @MainActor static let live = AdoptedRemoteRouteEffects(
+        mintGrant: { teamName, teamUUID in
+            try await TeamOrchestrator.shared.bootstrapRemoteAgentRoute(
+                teamName: teamName, teamUUID: teamUUID
+            )
+        },
+        revokeGrant: { grantID in await TeamOrchestrator.revokeGrants([grantID]) },
+        stage: { host, fileNames, payload in
+            await TeamOrchestrator.stageAdoptedRemoteRouteFiles(
+                host: host, fileNames: fileNames, payload: payload
+            )
+        },
+        remove: { host, fileNames, grantID in
+            await TeamOrchestrator.removeAdoptedRemoteRouteFiles(
+                host: host, fileNames: fileNames, grantID: grantID
+            )
+        },
+        saveTeam: { team in
+            TeamDataStore.shared.registerTeam(
+                team.id, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) }
+            )
+            TeamOrchestrator.shared.syncTeamStateToDaemon()
+        },
+        log: { RemoteWorkLog.info($0) }
+    )
+}
+
 @MainActor
 final class AdoptedRemoteRouteRegistry {
-    static let shared = AdoptedRemoteRouteRegistry()
+    static let shared = AdoptedRemoteRouteRegistry(effects: .live, livePanelIDs: { workspaceID in
+        AppDelegate.shared?.tabManagerFor(tabId: workspaceID)?
+            .tabs.first(where: { $0.id == workspaceID })
+            .map { Set($0.panels.keys) }
+    })
+
+    let effects: AdoptedRemoteRouteEffects
+    /// The panels of a workspace, or nil when the workspace is gone.
+    private let livePanelIDs: (UUID) -> Set<UUID>?
+
+    init(effects: AdoptedRemoteRouteEffects, livePanelIDs: @escaping (UUID) -> Set<UUID>?) {
+        self.effects = effects
+        self.livePanelIDs = livePanelIDs
+    }
 
     struct Tracked: Equatable {
         let target: TeamOrchestrator.AdoptedRemoteTarget
@@ -375,39 +433,42 @@ final class AdoptedRemoteRouteRegistry {
         }.sorted()
     }
 
-    func reconcile() {
-        let teams = TeamOrchestrator.shared.teams
-        let gone = Self.releasable(tracked: tracked, teams: teams) { workspaceID in
-            AppDelegate.shared?.tabManagerFor(tabId: workspaceID)?
-                .tabs.first(where: { $0.id == workspaceID })
-                .map { Set($0.panels.keys) }
-        }
-        for instanceID in gone {
-            release(agentInstanceID: instanceID)
-        }
+    /// Release every tracked route that must come down. Returns the work
+    /// still in flight, for a caller that needs it finished.
+    @discardableResult
+    func reconcile() -> [Task<Void, Never>] {
+        let gone = Self.releasable(
+            tracked: tracked, teams: TeamOrchestrator.shared.teams, livePanelIDs: livePanelIDs
+        )
+        return gone.compactMap { release(agentInstanceID: $0) }
     }
 
     /// Revoke the grant and delete the route files. Idempotent: an entry is
-    /// released once, and a second call finds nothing to do.
-    func release(agentInstanceID: String) {
-        guard let entry = tracked.removeValue(forKey: agentInstanceID) else { return }
-        TeamOrchestrator.shared.stopRemoteAgentRouteKeepalive(
-            agentInstanceID: agentInstanceID, revoke: true
-        )
+    /// released once, and a second call finds nothing to do and returns nil.
+    @discardableResult
+    func release(agentInstanceID: String) -> Task<Void, Never>? {
+        guard let entry = tracked.removeValue(forKey: agentInstanceID) else { return nil }
+        // `stopRemoteAgentRouteKeepalive(revoke: true)`, with the revoke
+        // itself going through `effects`: the lease's grant, if one is left.
+        let orchestrator = TeamOrchestrator.shared
+        let lease = orchestrator.remoteAgentRouteLeases[agentInstanceID]
+        orchestrator.stopRemoteAgentRouteKeepalive(agentInstanceID: agentInstanceID, revoke: false)
         let target = entry.target
         let workspaceID = target.workspaceID
         if !tracked.values.contains(where: { $0.target.workspaceID == workspaceID }) {
             panelWatches.removeValue(forKey: workspaceID)
         }
-        Task { @MainActor in
-            let removed = await TeamOrchestrator.removeAdoptedRemoteRouteFiles(
-                host: target.host, fileNames: target.routeFileNames, grantID: entry.grantID
-            )
+        let effects = self.effects
+        return Task { @MainActor in
+            if let lease {
+                await effects.revokeGrant(lease.grantID)
+            }
+            let removed = await effects.remove(target.host, target.routeFileNames, entry.grantID)
             if !removed {
                 // Not fatal: the grant is already revoked, so the stale file
                 // can only make that pane's team commands fail, not reach the
                 // team. Said here so the failure is not invisible.
-                RemoteWorkLog.info(
+                effects.log(
                     "Could not remove the route file of relay pane member "
                         + "\(target.teamName)/\(target.agentName) on \(target.host.displayName); "
                         + "its team commands will fail until it is removed"
