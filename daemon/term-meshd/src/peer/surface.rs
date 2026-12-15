@@ -3685,7 +3685,7 @@ impl PtySurface {
                 let stamp = arbiter.next_stamp;
                 arbiter.activity_stamps.insert(requester, stamp);
             }
-            (arbiter.effective(), arbiter.describe())
+            self.arbitrated(&arbiter)
         };
         let cause = if claim_authority {
             "resize_claim"
@@ -3710,7 +3710,7 @@ impl PtySurface {
             arbiter.next_stamp += 1;
             let stamp = arbiter.next_stamp;
             arbiter.activity_stamps.insert(requester, stamp);
-            (arbiter.effective(), arbiter.describe())
+            self.arbitrated(&arbiter)
         };
         if let Err(e) = self.apply_arbitrated(effective, "input", requester) {
             tracing::warn!("post-input resize failed: {e}");
@@ -3762,7 +3762,7 @@ impl PtySurface {
             if arbiter.requests.remove(&requester).is_none() {
                 return;
             }
-            (arbiter.effective(), arbiter.describe())
+            self.arbitrated(&arbiter)
         };
         if let Err(e) = self.apply_arbitrated(effective, "detach", requester) {
             tracing::warn!("post-detach resize failed: {e}");
@@ -3779,30 +3779,67 @@ impl PtySurface {
     /// attacher whose request won (`size_requester` in the attach log).
     fn apply_arbitrated(
         &self,
-        (effective, arbitration): (Option<(u16, u16)>, String),
+        (effective, arbitration): (Option<(u16, u16)>, Option<String>),
         cause: &'static str,
         requester: u64,
     ) -> std::io::Result<()> {
         let Some((c, r)) = effective else {
             return Ok(());
         };
-        let current = (
-            self.cols.load(Ordering::Relaxed) as u16,
-            self.rows.load(Ordering::Relaxed) as u16,
-        );
+        let current = self.current_size();
         if current == (c, r) {
             return Ok(());
         }
-        tracing::info!(
-            surface = %hex_short(&self.surface_id),
-            from = %format!("{}x{}", current.0, current.1),
-            to = %format!("{c}x{r}"),
-            cause,
-            requester,
-            arbitration = %arbitration,
-            "pty winsize changed"
-        );
-        self.resize(c, r)
+        let from = format!("{}x{}", current.0, current.1);
+        let to = format!("{c}x{r}");
+        // Absent only when another resize landed between the arbitration and
+        // this call, so the size differs now but did not then.
+        let arbitration = arbitration.as_deref().unwrap_or("not recorded");
+        // After the resize: a failed ioctl must not read as a change.
+        match self.resize(c, r) {
+            Ok(()) => {
+                tracing::info!(
+                    surface = %hex_short(&self.surface_id),
+                    from = %from,
+                    to = %to,
+                    cause,
+                    requester,
+                    arbitration = %arbitration,
+                    "pty winsize changed"
+                );
+                Ok(())
+            }
+            Err(e) => {
+                tracing::warn!(
+                    surface = %hex_short(&self.surface_id),
+                    from = %from,
+                    to = %to,
+                    cause,
+                    requester,
+                    arbitration = %arbitration,
+                    "pty winsize change failed: {e}"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn current_size(&self) -> (u16, u16) {
+        (
+            self.cols.load(Ordering::Relaxed) as u16,
+            self.rows.load(Ordering::Relaxed) as u16,
+        )
+    }
+
+    /// The arbitrated size, with the arbitration described only when that
+    /// size differs from the PTY's. `note_input` runs per input frame, and
+    /// describing sorts and formats every request.
+    fn arbitrated(&self, arbiter: &SizeArbiter) -> (Option<(u16, u16)>, Option<String>) {
+        let effective = arbiter.effective();
+        let description = effective
+            .filter(|size| *size != self.current_size())
+            .map(|_| arbiter.describe());
+        (effective, description)
     }
 
     /// True when the shell has handed the terminal's foreground process
@@ -7778,6 +7815,33 @@ mod tests {
         // Every typist gone → min across the survivors again.
         surface.drop_size_request(1);
         assert_eq!(size(&surface), (60, 20), "no typist left → back to min");
+    }
+
+    #[tokio::test]
+    async fn the_arbitration_is_described_only_when_the_size_would_change() {
+        let surface = cat_surface();
+        surface
+            .request_size(1, 120, 30, false, false)
+            .expect("first request");
+        let pty = surface.pty_io().expect("a PTY surface");
+
+        let arbiter = pty.size_requests.lock().unwrap();
+        assert_eq!(
+            surface.arbitrated(&arbiter),
+            (Some((120, 30)), None),
+            "the PTY already has the arbitrated size"
+        );
+        drop(arbiter);
+
+        let mut arbiter = pty.size_requests.lock().unwrap();
+        arbiter.requests.insert(2, (80, 24));
+        assert_eq!(
+            surface.arbitrated(&arbiter),
+            (
+                Some((80, 24)),
+                Some("minimum [1:120x30 2:80x24]".to_string())
+            )
+        );
     }
 
     #[tokio::test]
