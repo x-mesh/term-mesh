@@ -108,4 +108,64 @@ final class PeerSessionOwnerPanesTests: XCTestCase {
         XCTAssertEqual(legacy, PeerSessionOwnerPanes.stripped(roster))
         XCTAssertEqual(legacy.map(\.workspaceID), [Data([2])])
     }
+
+    func test_pushedRosterAndLayoutsAreFilteredForAClientWithoutTheCapability() async throws {
+        let sockPath = "/tmp/tm-peer-owner-push-\(UUID().uuidString.prefix(8)).sock"
+        defer { try? FileManager.default.removeItem(atPath: sockPath) }
+        let server = PeerServer(socketPath: sockPath, provider: StaticSurfaceProvider(surfaces: []))
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        func connect(advertising: Bool) async throws -> (PeerSession, UnixSocketTransport) {
+            let transport = try await UnixSocketTransport.connect(socketPath: sockPath)
+            let session = PeerSession(transport: transport)
+            let capabilities = PeerCapability.supported.filter {
+                advertising || $0 != PeerCapability.workspaceSessionOwnerPanesV1
+            }
+            _ = try await session.handshake(options: PeerSessionOptions(capabilities: capabilities))
+            try await session.subscribeWorkspaceList()
+            guard case .workspaceListChanged = try await session.receiveNextMessage() else {
+                XCTFail("expected the initial roster snapshot")
+                return (session, transport)
+            }
+            return (session, transport)
+        }
+        let (capable, capableTransport) = try await connect(advertising: true)
+        let (legacy, legacyTransport) = try await connect(advertising: false)
+
+        let roster = [
+            workspace(1, pane(1, owner: 0xA1)),
+            workspace(2, split(pane(2), pane(3, owner: 0xA3))),
+        ]
+        await server.broadcastWorkspaceListChanged(roster)
+        guard case .workspaceListChanged(let full) = try await capable.receiveNextMessage(),
+              case .workspaceListChanged(let stripped) = try await legacy.receiveNextMessage()
+        else { return XCTFail("expected a roster push on both connections") }
+        XCTAssertEqual(full, roster)
+        XCTAssertEqual(stripped, PeerSessionOwnerPanes.stripped(roster))
+
+        let mixed = split(pane(2), pane(3, owner: 0xA3))
+        await server.broadcastWorkspaceLayoutChanged(workspaceID: Data([2]), layout: mixed)
+        guard case .workspaceLayoutChanged(_, let fullLayout) = try await capable.receiveNextMessage(),
+              case .workspaceLayoutChanged(_, let strippedLayout) = try await legacy.receiveNextMessage()
+        else { return XCTFail("expected a layout push on both connections") }
+        XCTAssertEqual(fullLayout, mixed)
+        XCTAssertEqual(strippedLayout, pane(2))
+
+        // A layout with only daemon-owned leaves reaches the capable client
+        // only; the next layout is the legacy client's next message.
+        await server.broadcastWorkspaceLayoutChanged(workspaceID: Data([1]), layout: pane(1, owner: 0xA1))
+        await server.broadcastWorkspaceLayoutChanged(workspaceID: Data([2]), layout: pane(4))
+        guard case .workspaceLayoutChanged(let ownedID, _) = try await capable.receiveNextMessage(),
+              case .workspaceLayoutChanged(let nextID, let nextLayout) = try await legacy.receiveNextMessage()
+        else { return XCTFail("expected layout pushes") }
+        XCTAssertEqual(ownedID, Data([1]))
+        XCTAssertEqual(nextID, Data([2]))
+        XCTAssertEqual(nextLayout, pane(4))
+
+        try await capable.sendGoodbye(reason: "owner push test done")
+        try await legacy.sendGoodbye(reason: "owner push test done")
+        await capableTransport.close()
+        await legacyTransport.close()
+    }
 }
