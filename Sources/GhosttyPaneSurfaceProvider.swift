@@ -2571,11 +2571,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             case .success(let resolved): params = resolved
             case .failure(let failure): return .failure(failure)
             }
-            if method == remoteAgentReportMethod {
+            if remoteAgentBoundMethods.contains(method) {
                 let author = await MainActor.run {
                     TeamOrchestrator.shared.remoteAgentReportAuthor(grantID: grantID)
                 }
-                switch bindRemoteAgentReport(
+                switch bindRemoteAgentRequest(
+                    method: method,
                     params,
                     requestedTeamNames: requestedTeamNames(paramsJSON),
                     author: author
@@ -2596,6 +2597,69 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     }
 
     nonisolated static let remoteAgentReportMethod = "team.report"
+    nonisolated static let remoteAgentMessagePostMethod = "team.message.post"
+    /// Methods whose author is taken from the remote agent a grant belongs to.
+    nonisolated static let remoteAgentBoundMethods: Set<String> = [
+        remoteAgentReportMethod, remoteAgentMessagePostMethod,
+    ]
+
+    /// The binding a reverse request gets before it reaches the dispatcher.
+    ///
+    /// `team.message.post` from a leader grant (no remote agent behind it) is
+    /// passed on as it is: a remote leader posts for its team, as the local
+    /// leader does, and nothing in its grant names one sender to hold it to.
+    nonisolated static func bindRemoteAgentRequest(
+        method: String,
+        _ params: [String: Any],
+        requestedTeamNames: [String],
+        author: TeamOrchestrator.RemoteAgentReportAuthor?
+    ) -> Result<[String: Any], PeerTeamCallFailure> {
+        switch method {
+        case remoteAgentReportMethod:
+            return bindRemoteAgentReport(
+                params, requestedTeamNames: requestedTeamNames, author: author
+            )
+        case remoteAgentMessagePostMethod:
+            guard let author else { return .success(params) }
+            return bindRemoteAgentMessagePost(
+                params, requestedTeamNames: requestedTeamNames, author: author
+            )
+        default:
+            return .success(params)
+        }
+    }
+
+    /// The sender name `tm-agent` uses when its environment names no agent.
+    nonisolated static let defaultAgentSenderName = "anonymous"
+
+    /// A remote agent's `team.message.post`, held to the same rules as its
+    /// report: another team is refused, another sender is refused, and a
+    /// missing or default sender becomes the agent the grant belongs to.
+    /// `result_path` is dropped for the reason `bindRemoteAgentReport` gives.
+    nonisolated static func bindRemoteAgentMessagePost(
+        _ params: [String: Any],
+        requestedTeamNames: [String],
+        author: TeamOrchestrator.RemoteAgentReportAuthor
+    ) -> Result<[String: Any], PeerTeamCallFailure> {
+        guard params["team_name"] as? String == author.teamName,
+              requestedTeamNames.allSatisfy({ $0 == author.teamName }) else {
+            return .failure(PeerTeamCallFailure(
+                code: "forged_team",
+                message: "the message names a team its route does not belong to"
+            ))
+        }
+        if let named = params["from"] as? String, !named.isEmpty,
+           named != defaultAgentSenderName, named != author.agentName {
+            return .failure(PeerTeamCallFailure(
+                code: "forged_agent",
+                message: "the message names a sender its route does not belong to"
+            ))
+        }
+        var bound = params
+        bound["from"] = author.agentName
+        bound.removeValue(forKey: "result_path")
+        return .success(bound)
+    }
 
     /// A remote worker's `tm-agent reply` files its report through the grant
     /// this app minted for that one agent. The grant names a team, not an

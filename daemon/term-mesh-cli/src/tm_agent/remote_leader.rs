@@ -462,18 +462,25 @@ pub(crate) fn route_scoped_params(
             }
         }
     }
-    // Only `team.report` is known to take its author from the grant when
-    // the request names none; other methods keep the sender they were given.
-    if method == "team.report"
-        && defaults.agent_name_unset
-        && object.get("agent_name").and_then(Value::as_str) == Some(DEFAULT_SENDER_NAME)
-    {
-        match hints.agent_name.as_deref() {
-            Some(agent) => {
-                object.insert("agent_name".to_string(), json!(agent));
-            }
-            None => {
-                object.remove("agent_name");
+    // `team.report` and `team.message.post` take their author from the grant
+    // when the request names none (the owning app binds both to the grant's
+    // member); other methods keep the sender they were given.
+    let sender_key = match method {
+        "team.report" => Some("agent_name"),
+        "team.message.post" => Some("from"),
+        _ => None,
+    };
+    if let Some(key) = sender_key {
+        if defaults.agent_name_unset
+            && object.get(key).and_then(Value::as_str) == Some(DEFAULT_SENDER_NAME)
+        {
+            match hints.agent_name.as_deref() {
+                Some(agent) => {
+                    object.insert(key.to_string(), json!(agent));
+                }
+                None => {
+                    object.remove(key);
+                }
             }
         }
     }
@@ -871,6 +878,66 @@ mod remote_leader_route_file_tests {
                 &env_less_defaults()
             ),
             other
+        );
+    }
+
+    /// `tm-agent reply` posts its inbox message with `from` = the sender it
+    /// derived; with no `TERMMESH_AGENT_NAME` that is `anonymous`, and the
+    /// leader recorded it under that name (1b E2E).
+    #[test]
+    fn a_message_posts_default_sender_follows_the_route_like_a_report() {
+        let post = json!({
+            "team_name": "ws-546b52d0", "from": "anonymous", "content": "STATUS: DONE",
+            "to": "leader", "type": "report",
+        });
+        let with_agent = RemoteLeaderRouteHints {
+            agent_name: Some("executor".to_string()),
+            ..lane_hints()
+        };
+        let scoped = route_scoped_params(
+            "team.message.post",
+            post.clone(),
+            &with_agent,
+            &env_less_defaults(),
+        );
+        assert_eq!(scoped["from"], "executor");
+        assert_eq!(scoped["team_name"], "lane");
+        assert_eq!(scoped["to"], "leader");
+
+        let scoped = route_scoped_params(
+            "team.message.post",
+            post.clone(),
+            &lane_hints(),
+            &env_less_defaults(),
+        );
+        assert!(
+            scoped.get("from").is_none(),
+            "no route name: the owner fills it"
+        );
+
+        // A sender the environment named, or one written out, goes as is.
+        let agent_named_by_env = LocalRequestDefaults {
+            agent_name_unset: false,
+            ..env_less_defaults()
+        };
+        assert_eq!(
+            route_scoped_params(
+                "team.message.post",
+                post.clone(),
+                &with_agent,
+                &agent_named_by_env
+            )["from"],
+            "anonymous"
+        );
+        let named = json!({"team_name": "lane", "from": "reviewer", "content": "x"});
+        assert_eq!(
+            route_scoped_params(
+                "team.message.post",
+                named.clone(),
+                &with_agent,
+                &env_less_defaults()
+            ),
+            named
         );
     }
 
