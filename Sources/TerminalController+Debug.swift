@@ -5127,7 +5127,8 @@ extension TerminalController {
     /// `members` it adopts the sheet's default selection.
     /// Drives the Send Task sheet: `present` opens it as the palette command
     /// does, `fill` sets its fields, `submit` presses Send (past an overlap
-    /// warning), `cancel` presses Cancel, `close` presses the Cancel alert's
+    /// warning; `fill`'s `send_delay_ms` holds each request in flight that
+    /// long), `cancel` presses Cancel, `close` presses the Cancel alert's
     /// Close, and `state` reports what it shows and
     /// what the last send did.
     func v2DebugSendTaskSheet(params: [String: Any]) -> V2CallResult {
@@ -5149,6 +5150,7 @@ extension TerminalController {
             case "fill", "submit", "cancel", "close":
                 var info: [AnyHashable: Any] = ["action": action, "workspace_id": workspaceId]
                 for key in ["task", "owned_files"] { if let value = params[key] as? String { info[key] = value } }
+                if let delay = params["send_delay_ms"] as? NSNumber { info["send_delay_ms"] = delay.doubleValue }
                 if let names = params["recipients"] as? [String] { info["recipients"] = names }
                 NotificationCenter.default.post(name: .debugSendTaskSheet, object: nil, userInfo: info)
                 result = .ok(["workspace_id": workspaceId.uuidString, "requested": action])

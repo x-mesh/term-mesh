@@ -233,6 +233,37 @@ final class SendTaskTests: XCTestCase {
         XCTAssertEqual(dispatch.start([a, b], newId: IdSource().next), [b], "afterwards only the unsent recipient is left")
     }
 
+    func testTheCloseConfirmationFollowsAnswersThatLandWhileItIsUp() {
+        let a = UUID(), b = UUID()
+        var dispatch = SendTaskDispatch()
+        _ = dispatch.start([a, b], newId: IdSource().next)
+        XCTAssertEqual(dispatch.next(), a)
+        dispatch.cancel()
+        XCTAssertEqual(dispatch.closePrompt(asked: false), .hidden)
+        XCTAssertEqual(dispatch.closePrompt(asked: true), .ask(sent: 0, inFlight: 1))
+        dispatch.record(a, .init(name: "a", taskId: "t1", error: nil))
+        XCTAssertEqual(dispatch.closePrompt(asked: true), .ask(sent: 1, inFlight: 0),
+                       "the landed request now counts as sent, not as still sending")
+    }
+
+    func testTheCloseConfirmationTurnsIntoACloseWhenTheAnswerLeavesNothingToLose() {
+        let a = UUID(), b = UUID()
+        var failed = SendTaskDispatch()
+        _ = failed.start([a, b], newId: IdSource().next)
+        _ = failed.next()
+        failed.cancel()
+        failed.record(a, .init(name: "a", taskId: nil, error: "not_found"))
+        XCTAssertEqual(failed.closePrompt(asked: true), .close, "nobody has the task")
+
+        var only = SendTaskDispatch()
+        _ = only.start([a], newId: IdSource().next)
+        _ = only.next()
+        only.cancel()
+        XCTAssertEqual(only.closePrompt(asked: true), .ask(sent: 0, inFlight: 1))
+        only.record(a, .init(name: "a", taskId: "t1", error: nil))
+        XCTAssertEqual(only.closePrompt(asked: true), .close, "every recipient has the task")
+    }
+
     func testWaitingOutTheOnlyRequestThatLandsCompletesTheSend() {
         let a = UUID()
         var dispatch = SendTaskDispatch()

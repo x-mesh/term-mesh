@@ -9,7 +9,10 @@ pane receives it, each gets a card, and the two cards share one `wave_id`,
 which is what groups them into one dispatch card on the review board. A
 second task claiming a file inside the first task's owned folder is warned
 about before it is sent, and Cancel closes that sheet without sending. A
-third task goes to both members after one member's pane has closed: the sheet
+task cancelled while its first request is still out asks before closing,
+counting that request as still sending and then, once its answer lands, as
+sent, and the member not yet sent to never gets it. A
+further task goes to both members after one member's pane has closed: the sheet
 stays open naming the failed member, and Cancel then asks before closing
 because the other member already has the task. Nothing moves focus.
 """
@@ -201,6 +204,36 @@ def main() -> int:
                 raise termmeshError("Cancel asked to confirm although nothing was sent")
             if _focus(client, workspace_id) != focus_before:
                 raise termmeshError("the overlap warning moved focus")
+
+            # Cancel while the first request is out (held 3 s by the debug delay).
+            held = f"e2e-{uuid.uuid4().hex[:8]}"
+            _send(
+                client, workspace_id, window_id,
+                task=f"Held task {held}", recipients=["local-1", "local-2"], send_delay_ms=3000,
+            )
+            _sheet(client, workspace_id, "submit")
+            time.sleep(0.5)
+            _sheet(client, workspace_id, "cancel")
+            still = _wait(
+                lambda: _sheet(client, workspace_id, "state").get("close_confirmation"), "the in-flight confirmation"
+            )
+            if still != {"sent": 0, "in_flight": 1}:
+                raise termmeshError(f"Cancel did not warn about the request still out: {still!r}")
+            if not _sheet(client, workspace_id, "state").get("presented"):
+                raise termmeshError("Cancel closed the sheet while a request was out")
+            landed = _wait(
+                lambda: (lambda c: c if c and c.get("in_flight") == 0 else None)(
+                    _sheet(client, workspace_id, "state").get("close_confirmation")
+                ),
+                "the confirmation to follow the landed answer", timeout=20.0,
+            )
+            if landed != {"sent": 1, "in_flight": 0}:
+                raise termmeshError(f"the confirmation did not count the landed request as sent: {landed!r}")
+            _wait(lambda: held in _read(inboxes["local-1"]), "the held task in local-1's pane", timeout=20.0)
+            if held in _read(inboxes["local-2"]):
+                raise termmeshError("the member not yet sent to got the task after Cancel")
+            _sheet(client, workspace_id, "close")
+            _wait(lambda: not _sheet(client, workspace_id, "state").get("presented"), "the sheet to close after Close")
 
             # One recipient fails: its pane closes after the sheet was filled,
             # which takes the member out of the team before Send is pressed.
