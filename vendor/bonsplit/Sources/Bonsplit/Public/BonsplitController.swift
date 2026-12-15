@@ -29,6 +29,27 @@ public final class BonsplitController {
         }
     }
 
+    /// A short status label drawn in a pane's header before its actions.
+    /// Display only: it has no action.
+    public struct PaneHeaderBadge: Equatable {
+        public enum Tone: Equatable {
+            case neutral
+            case active
+            case attention
+            case success
+        }
+
+        public let text: String
+        public let help: String
+        public let tone: Tone
+
+        public init(text: String, help: String, tone: Tone) {
+            self.text = text
+            self.help = help
+            self.tone = tone
+        }
+    }
+
     public struct ExternalTabDropRequest {
         public enum Destination {
             case insert(targetPane: PaneID, targetIndex: Int?)
@@ -136,6 +157,9 @@ public final class BonsplitController {
 
     /// Host-provided action buttons rendered in a pane's header action row.
     @ObservationIgnored public var paneHeaderActions: ((_ paneId: PaneID, _ selectedTabId: TabID?) -> [PaneHeaderAction])?
+    /// The badge for the pane's selected tab, read with `paneHeaderActions`
+    /// and invalidated by the same `invalidatePaneHeaderActions` calls.
+    @ObservationIgnored public var paneHeaderBadge: ((_ paneId: PaneID, _ selectedTabId: TabID?) -> PaneHeaderBadge?)?
 
     // MARK: - Internal State
 
