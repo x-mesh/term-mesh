@@ -2170,6 +2170,35 @@ final class PeerProjectBootstrapTests: XCTestCase {
         XCTAssertNil(TerminalController.decodeFixedHex("0011zzff", byteCount: 4))
     }
 
+    /// A refusal from the leader app must reach the worker's `tm-agent` with
+    /// its code. The daemon nests it in `result`; this app put it beside an
+    /// empty `result`, which `tm-agent` read as a codeless refusal (1b E2E).
+    func test_remote_leader_proxy_envelope_nests_a_refusal_like_the_daemon() throws {
+        var refused = Termmesh_Peer_V1_TeamLeaderCommandResponse()
+        refused.ok = false
+        refused.errorCode = "forged_agent"
+        refused.errorMessage = "the report names an agent its route does not belong to"
+        let envelope = TerminalController.peerLeaderCallEnvelope(refused)
+        XCTAssertEqual(envelope["ok"] as? Bool, false)
+        let result = try XCTUnwrap(envelope["result"] as? [String: Any])
+        XCTAssertEqual(result["error_code"] as? String, "forged_agent")
+        XCTAssertEqual(
+            result["error_message"] as? String,
+            "the report names an agent its route does not belong to"
+        )
+        // Kept for readers of the earlier shape (`delegate.rs`).
+        XCTAssertEqual(envelope["error_code"] as? String, "forged_agent")
+
+        var accepted = Termmesh_Peer_V1_TeamLeaderCommandResponse()
+        accepted.ok = true
+        accepted.cached = true
+        accepted.resultJson = #"{"reported":true}"#
+        let ok = TerminalController.peerLeaderCallEnvelope(accepted)
+        XCTAssertEqual(ok["ok"] as? Bool, true)
+        XCTAssertEqual(ok["cached"] as? Bool, true)
+        XCTAssertEqual((ok["result"] as? [String: Any])?["reported"] as? Bool, true)
+    }
+
     // MARK: - Who the creation sheet waits for
     //
     // `createTeam` returns as soon as the team record exists while the peer

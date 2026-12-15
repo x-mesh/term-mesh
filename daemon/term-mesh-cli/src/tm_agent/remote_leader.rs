@@ -2010,13 +2010,16 @@ pub(crate) fn remote_leader_proxy_result(proxied: Value) -> Result<Value, String
 
 pub(crate) fn remote_leader_proxy_outcome(proxied: Value) -> Result<Value, RemoteLeaderProxyError> {
     if !proxied["ok"].as_bool().unwrap_or(false) {
-        let result = &proxied["result"];
-        let error_code = result["error_code"]
-            .as_str()
-            .filter(|value| !value.is_empty());
-        let error_message = result["error_message"]
-            .as_str()
-            .filter(|value| !value.is_empty());
+        // A daemon nests the owner's refusal in `result`; a Mac app's
+        // `peer.leader.call` before this fix put it beside an empty `result`.
+        // Read both, nested first, as `delegate.rs` does.
+        let field = |key: &str| {
+            [&proxied["result"][key], &proxied[key]]
+                .into_iter()
+                .find_map(|value| value.as_str().filter(|value| !value.is_empty()))
+        };
+        let error_code = field("error_code");
+        let error_message = field("error_message");
         let mut message = match (error_code, error_message) {
             (Some(code), Some(message)) => {
                 format!("remote leader proxy [{code}]: {message}")
