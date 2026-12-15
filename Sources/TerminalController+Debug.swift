@@ -5120,8 +5120,8 @@ extension TerminalController {
     func v2DebugWorkspaceTeamSwitch(params: [String: Any]) -> V2CallResult {
         guard let workspaceId = v2UUID(params, "workspace_id"),
               let action = v2String(params, "action"),
-              ["on", "off", "state"].contains(action) else {
-            return .err(code: "invalid_params", message: "workspace_id and action (on, off, state) are required", data: nil)
+              ["on", "off", "state", "present_sheet"].contains(action) else {
+            return .err(code: "invalid_params", message: "workspace_id and action (on, off, state, present_sheet) are required", data: nil)
         }
         let explicitMembers = params["members"] != nil
             ? TeamOrchestrator.parseAdoptPanelsRequest([
@@ -5142,6 +5142,9 @@ extension TerminalController {
             guard let tabManager = AppDelegate.shared?.tabManagerFor(tabId: workspaceId),
                   let workspace = tabManager.tabs.first(where: { $0.id == workspaceId }) else { return }
             switch action {
+            case "present_sheet":
+                NotificationCenter.default.post(name: .debugWorkspaceTeamSwitchPresentSheet, object: workspaceId)
+                result = .ok(["workspace_id": workspaceId.uuidString, "requested": "present_sheet"])
             case "on":
                 var request: TeamOrchestrator.AdoptPanelsRequest?
                 if case .success(let parsed)? = explicitMembers {

@@ -1,5 +1,13 @@
 import SwiftUI
 
+#if DEBUG
+extension Notification.Name {
+    /// Opens the switch's confirmation sheet, as turning the switch on does.
+    /// The object is the workspace id.
+    static let debugWorkspaceTeamSwitchPresentSheet = Notification.Name("term-mesh.debug.workspaceTeamSwitch.presentSheet")
+}
+#endif
+
 /// One pane as the switch's confirmation sheet sees it.
 struct WorkspaceTeamPaneSnapshot: Equatable {
     let panelId: UUID
@@ -42,9 +50,15 @@ struct WorkspaceTeamAdoptDraft: Equatable {
         remotePanes = ordered.filter(\.isRemote)
         leaderPanelId = local.first(where: { $0.panelId == focusedPanelId })?.panelId ?? local.first?.panelId
         let agents = local.filter { $0.agentCLI.map(Self.agentCLIs.contains) ?? false }
-        rows = agents.enumerated().map { index, pane in
+        // Members are numbered first, so they read local-1, local-2, … The
+        // leader's row is numbered last; it only needs a name if the leader
+        // is changed and that pane becomes a member.
+        let leaderPanelId = leaderPanelId
+        let numbered = agents.filter { $0.panelId != leaderPanelId } + agents.filter { $0.panelId == leaderPanelId }
+        let names = Dictionary(uniqueKeysWithValues: numbered.enumerated().map { ($1.panelId, "local-\($0 + 1)") })
+        rows = agents.map { pane in
             Row(panelId: pane.panelId, title: pane.title, cli: pane.agentCLI ?? "",
-                isChecked: true, name: "local-\(index + 1)")
+                isChecked: true, name: names[pane.panelId] ?? "")
         }
     }
 
@@ -158,6 +172,13 @@ struct WorkspaceTeamSwitchRow: View {
                 onConfirm: { confirm() }
             )
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .debugWorkspaceTeamSwitchPresentSheet)) { note in
+            guard (note.object as? UUID) == workspace.id else { return }
+            adoptError = nil
+            draft = WorkspaceTeamAdoptDraft(workspace: workspace)
+        }
+        #endif
         .alert(item: $pendingRelease) { pending in
             Alert(
                 title: Text("Turn off the workspace team?"),
@@ -301,7 +322,11 @@ struct WorkspaceTeamAdoptSheet: View {
         }
         .padding(16)
         .frame(width: 380)
+        // Names the sheet's window so a window capture can address it.
+        .background(WindowAccessor { $0.identifier = NSUserInterfaceItemIdentifier(Self.windowIdentifier) })
     }
+
+    static let windowIdentifier = "term-mesh.workspaceTeamSheet"
 
     private func memberRow(_ row: WorkspaceTeamAdoptDraft.Row) -> some View {
         let index = draft.rows.firstIndex(where: { $0.panelId == row.panelId })

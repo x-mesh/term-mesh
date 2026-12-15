@@ -48,6 +48,18 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         )
     }
 
+    func testMembersAreNumberedFromOneWhenTheFocusedLeaderRunsAnAgent() {
+        let leader = pane("a-claude", cli: "claude")
+        let member = pane("b-codex", cli: "codex")
+        var draft = WorkspaceTeamAdoptDraft(workspaceId: UUID(), panes: [leader, member], focusedPanelId: leader.panelId)
+        XCTAssertEqual(draft.memberRows.map(\.name), ["local-1"])
+        let shell = pane("c-shell")
+        draft = WorkspaceTeamAdoptDraft(workspaceId: UUID(), panes: [leader, member, shell], focusedPanelId: leader.panelId)
+        draft.leaderPanelId = shell.panelId
+        XCTAssertEqual(draft.memberRows.map(\.name), ["local-2", "local-1"])
+        XCTAssertNil(draft.validationError)
+    }
+
     func testARemoteFocusedPaneCannotLeadSoTheFirstLocalPaneIsOffered() {
         let remote = pane("a-remote", cli: "claude", remote: true)
         let local = pane("b-local")
