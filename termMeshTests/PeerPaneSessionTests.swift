@@ -16055,6 +16055,19 @@ final class PaneOriginExportTests: XCTestCase {
         XCTAssertEqual(origin.displayNameHint, "mac-sub")
     }
 
+    func testADirectSocketSendsNoNameSoTheViewerSaysAnotherMachine() {
+        let facts = PaneOriginFacts(
+            machineKey: Data(repeating: 7, count: 32),
+            ownerSurfaceID: Data(repeating: 1, count: 16),
+            spec: .direct(sockPath: "/tmp/fixture/gui-peer.sock")
+        )
+        let origin = PaneOriginFacts.wire(facts, exportEnabled: true)
+
+        XCTAssertEqual(origin.unavailable, .ownerIdentityUnknown)
+        XCTAssertTrue(origin.displayNameHint.isEmpty)
+        XCTAssertEqual(PaneOriginNotice.owner(origin.displayNameHint), LanguageSettings.localized("another machine"))
+    }
+
     func testTurningExportOffDisclosesNothingButStillMarksTheLeaf() {
         let origin = PaneOriginFacts.wire(facts(), exportEnabled: false)
 

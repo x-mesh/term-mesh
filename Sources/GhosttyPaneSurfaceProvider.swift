@@ -5668,10 +5668,11 @@ struct PaneOriginFacts: Equatable {
         switch spec {
         case .ssh(_, let remoteSockPath, _, _):
             ownerSocket = remoteSockPath
+            displayNameHint = spec.hostKey.shortLabel
         case .direct:
             ownerSocket = nil
+            displayNameHint = ""
         }
-        displayNameHint = spec.hostKey.shortLabel
     }
 
     /// The wire form for a viewer. A leaf whose owner cannot be located is
