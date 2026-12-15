@@ -129,7 +129,14 @@ def main() -> int:
                 client, leader, f"{tm} delegate local-1 {shlex.quote('switch instruction ' + token)}",
                 root / "leader.delegate",
             )
-            _wait_contains(inbox, token)
+            try:
+                _wait_contains(inbox, token)
+            except termmeshError as error:
+                tasks = (client._call("team.task.list", {"team_name": expected_team}) or {}).get("tasks") or []
+                raise termmeshError(
+                    f"delegated text never reached the member: delegate={delegated!r} "
+                    f"tasks={json.dumps(tasks)[:1200]}"
+                ) from error
             client.send_key_surface(member, "ctrl-c")
 
             tasks = (client._call("team.task.list", {"team_name": expected_team}) or {}).get("tasks") or []
