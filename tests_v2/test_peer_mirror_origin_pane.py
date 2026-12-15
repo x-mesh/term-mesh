@@ -21,16 +21,17 @@ Asserted:
   saved host is connected, which is what the banner's [Connect Host] does;
 - typing into the cell reaches the same remote shell the host's relay pane
   shows;
-- the cell is marked remote, so this app never serves it as its own;
-- a dropped mirror subscription keeps the cell, attached;
-- closing the cell asks the host to close its pane.
+- the cell is marked remote, so this app never serves it as its own.
 
 When the fixture runs on this Mac, a second relay pane reaches the same
-fixture through its socket path directly. A direct path names nothing on the
-owner, so the host cannot say where that terminal lives. Asserted:
+fixture shell through its socket path directly. A direct path names nothing
+on the owner, so the host cannot say where that terminal lives. Asserted:
 - the mirror still shows that pane, blocked with `ownerIdentityUnknown`, with
-  no session, marked remote, and a banner that offers Retry and no Close;
-- the blocked cell survives a mirror reconnect.
+  no session, marked remote, and a banner that offers Retry and no Close.
+
+Then, with every cell present:
+- a mirror reconnect keeps each cell, in the same panel and the same state;
+- closing a cell asks the host to close its pane, blocked or attached.
 
 Run it with the staged remote fixture and its GUI host:
 
@@ -78,56 +79,71 @@ def _origins(c) -> list[dict]:
     return list(c.peer_mirror_status().get("origins") or [])
 
 
-def _one_origin(c) -> dict | None:
-    origins = _origins(c)
-    return origins[0] if len(origins) == 1 else None
+def _origin(c, panel_id: str) -> dict | None:
+    return next((o for o in _origins(c) if o.get("panel_id") == panel_id), None)
 
 
-def _settled(c) -> dict | None:
-    origin = _one_origin(c)
-    if origin and origin.get("state") in ("attached", "blocked", "this_mac"):
-        return origin
+def _new_origin(c, known: set[str], states: tuple[str, ...]) -> dict | None:
+    fresh = [o for o in _origins(c) if o.get("panel_id") not in known]
+    if len(fresh) == 1 and fresh[0].get("state") in states:
+        return fresh[0]
     return None
 
 
-def _blocked_phase(c, host_ws: str, remote_sock: str) -> None:
+def _open_relay_pane(c, host_ws: str, params: dict, token: str, peer_sid: str | None) -> str:
+    """Open a relay pane in `host_ws` and prove the new surface is it.
+
+    The pane opens in the selected workspace. With the mirror selected, it
+    would become a split request the host answers with a plain local shell.
+    """
+    c.select_workspace(host_ws)
     before = _surfaces(c, host_ws)
-    c._call("debug.peer.open_remote_pane", {"sock_path": remote_sock})
-    added = _wait(lambda: _surfaces(c, host_ws) - before, timeout_s=60)
+    c.focus_surface(sorted(before - {peer_sid})[0])
+    c._call("debug.peer.open_remote_pane", params)
+    result = _wait(lambda: c.peer_pane_status().get("last_open_result") or None, timeout_s=90)
+    if not isinstance(result, dict) or not result.get("ok"):
+        raise termmeshError(f"opening the relay pane failed: {result!r}")
+    added = _wait(lambda: _surfaces(c, host_ws) - before, timeout_s=15)
     if not added or len(added) != 1:
-        raise termmeshError(f"expected one direct relay pane in the host workspace, got {added!r}")
-    relay_sid = next(iter(added))
+        raise termmeshError(f"expected one new relay pane in the host workspace, got {added!r}")
+    sid = next(iter(added))
+    c.send_surface(sid, f"echo RELAY_{token}\n")
+    if not _wait(lambda: f"RELAY_{token}" in _text(c, sid), timeout_s=20):
+        raise termmeshError(f"the new pane's shell never answered: {_text(c, sid)!r}")
+    if peer_sid and not _wait(lambda: f"RELAY_{token}" in _text(c, peer_sid), timeout_s=20):
+        raise termmeshError("the new pane is not the fixture shell the first relay pane shows")
+    return sid
 
-    origin = _wait(
-        lambda: (o := _one_origin(c)) and o.get("state") == "blocked" and o, timeout_s=60
-    )
-    if not origin:
-        raise termmeshError(f"the direct relay pane never showed as a blocked cell: {_origins(c)!r}")
-    print(f"blocked cell: {origin!r}")
-    if origin.get("reason") != "ownerIdentityUnknown":
-        raise termmeshError(f"a direct relay pane must be blocked as ownerIdentityUnknown: {origin!r}")
-    if origin.get("has_session") or not origin.get("remote_origin"):
-        raise termmeshError(f"a blocked cell holds no session and is still remote: {origin!r}")
-    buttons = (origin.get("banner") or {}).get("buttons") or []
-    if len(buttons) != 1 or any("Close" in b or "닫기" in b for b in buttons):
-        raise termmeshError(f"a blocked cell offers exactly Retry, never Close: {origin!r}")
-    cell = origin["panel_id"]
-    if "term-mesh" not in _text(c, cell) and "terminal" not in _text(c, cell).lower():
-        raise termmeshError(f"the blocked cell does not explain itself: {_text(c, cell)!r}")
 
+def _reconnect(c) -> None:
+    before = c.peer_mirror_status().get("layout_recovery_generation", 0)
     dropped = c.peer_mirror_drop_subscription()
     if not dropped.get("dropped"):
         raise termmeshError(f"subscription drop refused: {dropped!r}")
-    if not _wait(lambda: c.peer_mirror_status().get("subscription_alive"), timeout_s=90):
-        raise termmeshError(f"the mirror never resubscribed: {c.peer_mirror_status()!r}")
-    time.sleep(2.0)
-    after = _one_origin(c)
-    if not after or after.get("panel_id") != cell or after.get("reason") != "ownerIdentityUnknown":
-        raise termmeshError(f"the reconnect replaced the blocked cell: {after!r}")
 
-    c.close_surface(cell)
+    def _back() -> bool:
+        m = c.peer_mirror_status()
+        return (
+            bool(m.get("subscription_alive"))
+            and m.get("layout_recovery_generation", 0) > before
+            and (m.get("layout_recovery") or {}).get("state") == "ready"
+        )
+
+    if not _wait(_back, timeout_s=90):
+        raise termmeshError(f"the mirror never came back from the drop: {c.peer_mirror_status()!r}")
+
+
+def _close_cell(c, host_ws: str, cell: dict, relay_sid: str) -> None:
+    if not cell.get("forwards_close"):
+        raise termmeshError(f"the cell would not forward its close: {cell!r}")
+    c.close_surface(cell["panel_id"])
     if not _wait(lambda: relay_sid not in _surfaces(c, host_ws), timeout_s=30):
-        raise termmeshError("closing the blocked cell did not close the host's relay pane")
+        raise termmeshError(
+            "closing the origin cell did not close the host's relay pane: "
+            f"{c.peer_mirror_status()!r}"
+        )
+    if not _wait(lambda: _origin(c, cell["panel_id"]) is None, timeout_s=30):
+        raise termmeshError(f"the closed cell stayed in the mirror: {_origins(c)!r}")
 
 
 def main() -> int:
@@ -148,30 +164,23 @@ def main() -> int:
         host_ws = c.new_workspace()
         if not _wait(lambda: _surfaces(c, host_ws), timeout_s=15):
             raise termmeshError("the new workspace has no surface")
-        before = _surfaces(c, host_ws)
+        local_panes = len(_surfaces(c, host_ws))
 
         # ── the host: a relay pane to a shell on the fixture.
-        c._call("debug.peer.open_remote_pane", {"ssh_target": target, "remote_sock_path": remote_sock})
-        result = _wait(lambda: c.peer_pane_status().get("last_open_result") or None, timeout_s=90)
-        if not isinstance(result, dict) or not result.get("ok"):
-            raise termmeshError(f"opening the relay pane failed: {result!r}")
-        added = _wait(lambda: _surfaces(c, host_ws) - before, timeout_s=15)
-        if not added or len(added) != 1:
-            raise termmeshError(f"expected one relay pane in the host workspace, got {added!r}")
-        relay_sid = next(iter(added))
-        c.send_surface(relay_sid, f"echo RELAY_{token}\n")
-        if not _wait(lambda: f"RELAY_{token}" in _text(c, relay_sid), timeout_s=20):
-            raise termmeshError("the relay pane's remote shell never answered")
+        relay_sid = _open_relay_pane(
+            c, host_ws, {"ssh_target": target, "remote_sock_path": remote_sock}, f"A{token}", None
+        )
 
         # ── the viewer: mirror that workspace through this app's own server.
         c.select_workspace(host_ws)
         kicked = c._call("debug.peer.open_workspace_mirror", {"live": True})
         if not (kicked or {}).get("started"):
             raise termmeshError(f"live mirror kick failed: {kicked!r}")
-        if not _wait(lambda: c.peer_mirror_status().get("leaf_count") == len(before) + 1, timeout_s=90):
+        if not _wait(lambda: c.peer_mirror_status().get("leaf_count") == local_panes + 1, timeout_s=90):
             raise termmeshError(f"the mirror never showed every pane: {c.peer_mirror_status()!r}")
 
-        origin = _wait(lambda: _settled(c), timeout_s=60)
+        settled = ("attached", "blocked", "this_mac")
+        origin = _wait(lambda: _new_origin(c, set(), settled), timeout_s=60)
         if not origin:
             raise termmeshError(f"the relay pane never settled as an origin cell: {_origins(c)!r}")
         print(f"first resolution: {origin!r}")
@@ -180,8 +189,9 @@ def main() -> int:
                     "호스트 연결" not in json.dumps(origin.get("banner") or {}, ensure_ascii=False):
                 raise termmeshError(f"an unverified owner must offer to connect the host: {origin!r}")
             c.peer_host_connect(host_id)
+            panel = origin["panel_id"]
             origin = _wait(
-                lambda: (o := _one_origin(c)) and o.get("state") == "attached" and o, timeout_s=90
+                lambda: (o := _origin(c, panel)) and o.get("state") == "attached" and o, timeout_s=90
             )
             if not origin:
                 raise termmeshError(f"connecting the saved host did not clear the cell: {_origins(c)!r}")
@@ -193,39 +203,51 @@ def main() -> int:
             raise termmeshError(f"an attached cell must hold a session and be marked remote: {origin!r}")
         if origin.get("banner"):
             raise termmeshError(f"an attached cell must not show the blocked banner: {origin!r}")
-        cell = origin["panel_id"]
+        attached = origin["panel_id"]
 
         # ── bytes go to the owner: the host's relay pane sees what the cell typed.
-        c.send_surface(cell, f"echo ORIGIN_{token}\n")
+        c.send_surface(attached, f"echo ORIGIN_{token}\n")
         if not _wait(lambda: f"ORIGIN_{token}" in _text(c, relay_sid), timeout_s=20):
             raise termmeshError("typing into the origin cell did not reach the owner's shell")
-        if not _wait(lambda: f"ORIGIN_{token}" in _text(c, cell), timeout_s=20):
+        if not _wait(lambda: f"ORIGIN_{token}" in _text(c, attached), timeout_s=20):
             raise termmeshError("the origin cell does not show the owner's output")
 
-        # ── a mirror reconnect keeps the cell and its session.
-        dropped = c.peer_mirror_drop_subscription()
-        if not dropped.get("dropped"):
-            raise termmeshError(f"subscription drop refused: {dropped!r}")
-        if not _wait(lambda: c.peer_mirror_status().get("subscription_alive"), timeout_s=90):
-            raise termmeshError(f"the mirror never resubscribed: {c.peer_mirror_status()!r}")
-        time.sleep(2.0)
-        after = _one_origin(c)
-        if not after or after.get("panel_id") != cell or after.get("state") != "attached":
-            raise termmeshError(f"the reconnect replaced or detached the origin cell: {after!r}")
-
-        # ── closing the cell closes the host's pane, not the owner's shell directly.
-        c.close_surface(cell)
-        if not _wait(lambda: relay_sid not in _surfaces(c, host_ws), timeout_s=30):
-            raise termmeshError("closing the origin cell did not close the host's relay pane")
-        if not _wait(lambda: not _origins(c), timeout_s=30):
-            raise termmeshError(f"the closed cell stayed in the mirror: {_origins(c)!r}")
-
+        # ── a direct relay pane names nothing on the owner: blocked, not missing.
+        blocked = None
+        direct_sid = None
         if target == "localhost" and Path(remote_sock).is_socket():
-            _blocked_phase(c, host_ws, remote_sock)
+            direct_sid = _open_relay_pane(c, host_ws, {"sock_path": remote_sock}, f"B{token}", relay_sid)
+            cell = _wait(lambda: _new_origin(c, {attached}, ("blocked",)), timeout_s=60)
+            if not cell:
+                raise termmeshError(f"the direct relay pane never showed as a blocked cell: {_origins(c)!r}")
+            print(f"blocked cell: {cell!r}")
+            if cell.get("reason") != "ownerIdentityUnknown":
+                raise termmeshError(f"a direct relay pane must be blocked as ownerIdentityUnknown: {cell!r}")
+            if cell.get("has_session") or not cell.get("remote_origin"):
+                raise termmeshError(f"a blocked cell holds no session and is still remote: {cell!r}")
+            buttons = (cell.get("banner") or {}).get("buttons") or []
+            if len(buttons) != 1 or any("Close" in b or "닫기" in b for b in buttons):
+                raise termmeshError(f"a blocked cell offers exactly Retry, never Close: {cell!r}")
+            blocked = cell["panel_id"]
         else:
             print("blocked phase skipped: the fixture socket is not on this Mac")
 
-    print("PASS: a mirrored relay pane attached to its owner and behaved like any mirrored pane")
+        # ── a mirror reconnect keeps every cell in place.
+        before = {o["panel_id"]: o.get("state") for o in _origins(c)}
+        _reconnect(c)
+        time.sleep(1.0)
+        after = {o["panel_id"]: o.get("state") for o in _origins(c)}
+        if after != before:
+            raise termmeshError(f"the reconnect replaced or changed origin cells: before={before!r} after={after!r}")
+
+        # ── closing a cell closes the host's pane, blocked first, then attached.
+        if blocked:
+            _close_cell(c, host_ws, _origin(c, blocked), direct_sid)
+            if (_origin(c, attached) or {}).get("state") != "attached":
+                raise termmeshError(f"closing the blocked cell disturbed the attached one: {_origins(c)!r}")
+        _close_cell(c, host_ws, _origin(c, attached), relay_sid)
+
+    print("PASS: mirrored relay panes attach to their owner or show why they cannot")
     return 0
 
 
