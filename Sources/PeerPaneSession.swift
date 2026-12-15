@@ -1509,3 +1509,92 @@ final class PeerPaneSession {
         RemoteWorkLog.infoOffMain("Remote pane closed: \(surfaceTitle) on \(lease.key)")
     }
 }
+
+/// A roster leaf is daemon-owned, but the host gave no session-owner socket
+/// to reach that daemon on.
+struct PeerSessionOwnerUnavailable: Error, CustomStringConvertible {
+    let hostKey: PeerPaneHostKey
+    var description: String {
+        "the host's pane is held by its daemon, and it advertised no session-owner socket (\(hostKey))"
+    }
+}
+
+extension PeerPaneHostSpec {
+    /// The endpoint for the host's session-owner daemon, reached the way this
+    /// spec reaches the host app: over the same SSH target, or directly when
+    /// the host is this machine. Nil when the host advertised none, when it
+    /// names this same endpoint (the daemon is the host), or when this spec
+    /// has no way to reach it.
+    func sessionOwner(sockPath: String, localDaemonSockPath: String) -> PeerPaneHostSpec? {
+        guard sockPath.hasPrefix("/") else { return nil }
+        let owner: PeerPaneHostSpec
+        switch self {
+        case .direct:
+            // A direct spec has no second path to tunnel to. The advertised
+            // path is the host's own, so it names a socket here only when
+            // the host is this Mac; on a forwarded socket it does not.
+            guard !localDaemonSockPath.isEmpty,
+                  (sockPath as NSString).standardizingPath
+                      == (localDaemonSockPath as NSString).standardizingPath
+            else { return nil }
+            owner = .direct(sockPath: sockPath)
+        case let .ssh(target, _, port, identityFile):
+            owner = .ssh(target: target, remoteSockPath: sockPath, port: port, identityFile: identityFile)
+        }
+        return owner.hostKey == hostKey ? nil : owner
+    }
+
+    func sessionOwner(sockPath: String) -> PeerPaneHostSpec? {
+        sessionOwner(sockPath: sockPath, localDaemonSockPath: TermMeshDaemon.shared.daemonPeerSocketPath)
+    }
+
+    /// The roster this connection can attach: all of it when the host's
+    /// session owner is reachable, otherwise what a host shows a client that
+    /// cannot attach there. Without this, each daemon-owned leaf would retry
+    /// an attach that can never succeed.
+    func attachableWorkspaces(
+        _ workspaces: [Termmesh_Peer_V1_Workspace], sessionHostSockPath: String
+    ) -> [Termmesh_Peer_V1_Workspace] {
+        sessionOwner(sockPath: sessionHostSockPath) == nil
+            ? PeerSessionOwnerPanes.stripped(workspaces) : workspaces
+    }
+
+    func attachableLayout(
+        _ layout: Termmesh_Peer_V1_WorkspaceLayout, sessionHostSockPath: String
+    ) -> Termmesh_Peer_V1_WorkspaceLayout? {
+        sessionOwner(sockPath: sessionHostSockPath) == nil
+            ? PeerSessionOwnerPanes.stripped(layout) : layout
+    }
+}
+
+extension PeerPaneSession {
+    /// Attach one roster leaf. A daemon-owned leaf (`sessionOwnerSurfaceID`
+    /// set) is attached on the host's session-owner daemon, so the viewer
+    /// does not depend on the host app and the daemon PTY has one owner of
+    /// its size. Any other leaf is attached on `lease`, as before.
+    static func attachRosterLeaf(
+        lease: PeerPaneHostLease,
+        surface: Termmesh_Peer_V1_SurfaceInfo,
+        sessionOwnerSurfaceID: Data,
+        sessionHostSockPath: String,
+        title: String,
+        spec: PeerPaneHostSpec,
+        manualIO: Bool = false
+    ) async throws -> PeerPaneSession {
+        guard !sessionOwnerSurfaceID.isEmpty else {
+            return try await attach(lease: lease, surface: surface, title: title, spec: spec, manualIO: manualIO)
+        }
+        guard let ownerSpec = spec.sessionOwner(sockPath: sessionHostSockPath) else {
+            throw PeerSessionOwnerUnavailable(hostKey: spec.hostKey)
+        }
+        let registry = PeerPaneHostRegistry.shared
+        let ownerLease = try await registry.acquire(ownerSpec)
+        // The attached session retains the lease itself.
+        defer { registry.release(ownerLease) }
+        var ownerSurface = surface
+        ownerSurface.surfaceID = sessionOwnerSurfaceID
+        return try await attach(
+            lease: ownerLease, surface: ownerSurface, title: title, spec: ownerSpec, manualIO: manualIO
+        )
+    }
+}

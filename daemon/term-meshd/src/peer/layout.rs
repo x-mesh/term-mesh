@@ -564,10 +564,13 @@ impl LayoutStore {
                             .map(|sid| PaneTab {
                                 surface_id: sid.clone(),
                                 title: meta(sid).0,
+                                // This daemon is the session owner itself.
+                                session_owner_surface_id: Vec::new(),
                             })
                             .collect(),
                         busy,
                         project_root,
+                        session_owner_surface_id: Vec::new(),
                     })),
                 }
             }

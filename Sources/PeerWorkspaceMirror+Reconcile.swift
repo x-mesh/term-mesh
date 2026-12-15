@@ -49,8 +49,12 @@ extension PeerWorkspaceMirrorController {
 
     // MARK: - Entry point
 
-    func reconcile(target: Termmesh_Peer_V1_WorkspaceLayout) async throws {
+    func reconcile(target pushed: Termmesh_Peer_V1_WorkspaceLayout) async throws {
         guard let workspace, !isTornDown else { return }
+        // Nil when every leaf is daemon-owned and unreachable here. Apply it
+        // as an empty layout, so panes the host closed do not stay behind.
+        let target = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath)
+            ?? Termmesh_Peer_V1_WorkspaceLayout()
         reconcilePassesInFlight += 1
         reconcilePassesInFlightPeak = max(reconcilePassesInFlightPeak, reconcilePassesInFlight)
         defer { reconcilePassesInFlight -= 1 }
@@ -125,6 +129,17 @@ extension PeerWorkspaceMirrorController {
         // actually mirrored — see `allTargetLeavesMapped` — and no ghost is
         // waiting for B3c, which only the full path runs.
         let targetLeaves = Self.preorderLeaves(target)
+        let rekeys = Self.sessionOwnerRekeys(
+            targetTabs: targetLeaves.flatMap(Self.mirroredTabs(of:)),
+            panelBySurfaceID: panelBySurfaceID,
+            attachedSurfaceID: { workspace.terminalPanel(for: $0)?.peerPaneSession?.originSurface.surfaceID }
+        )
+        for move in rekeys {
+            panelBySurfaceID[move.new] = panelBySurfaceID.removeValue(forKey: move.old)
+        }
+        if !rekeys.isEmpty {
+            RemoteWorkLog.debugOffMain("Kept \(rekeys.count) daemon-owned mirror pane(s) the host relisted under new ids")
+        }
         let allLeavesMapped = Self.allTargetLeavesMapped(targetLeaves, panelBySurfaceID: panelBySurfaceID)
         let hasGhosts = !ghostPanelIDs(in: workspace).isEmpty
 
@@ -212,9 +227,11 @@ extension PeerWorkspaceMirrorController {
             }
             #endif
             do {
-                let session = try await PeerPaneSession.attach(
+                let session = try await PeerPaneSession.attachRosterLeaf(
                     lease: lease,
                     surface: Self.surfaceInfo(fromTab: tab),
+                    sessionOwnerSurfaceID: tab.sessionOwnerSurfaceID,
+                    sessionHostSockPath: sessionHostSockPath,
                     title: tab.title,
                     spec: spec,
                     manualIO: RelayManualIO.isEnabled
@@ -648,6 +665,35 @@ extension PeerWorkspaceMirrorController {
         let title: String
         let cols: UInt32
         let rows: UInt32
+        /// The host daemon's id for a daemon-owned pane; empty otherwise.
+        /// `surfaceID` stays the host app's id, which the mirror keys and
+        /// forwards by.
+        var sessionOwnerSurfaceID = Data()
+    }
+
+    /// Mappings to move to a new host app id: a relaunched host app lists its
+    /// daemon-owned panes under new app ids, while the daemon's id, which the
+    /// panel is attached on, stays the same. Moving the mapping keeps the
+    /// panel and its relay; otherwise the old id is closed as dropped and the
+    /// same shell is attached again in a new panel.
+    nonisolated static func sessionOwnerRekeys(
+        targetTabs: [MirroredTab],
+        panelBySurfaceID: [Data: UUID],
+        attachedSurfaceID: (UUID) -> Data?
+    ) -> [(old: Data, new: Data)] {
+        let targetIDs = Set(targetTabs.map(\.surfaceID))
+        var candidates: [Data: Data] = [:]
+        for (surfaceID, panelId) in panelBySurfaceID where !targetIDs.contains(surfaceID) {
+            if let attached = attachedSurfaceID(panelId) { candidates[attached] = surfaceID }
+        }
+        var moves: [(old: Data, new: Data)] = []
+        for tab in targetTabs where !tab.sessionOwnerSurfaceID.isEmpty
+            && panelBySurfaceID[tab.surfaceID] == nil {
+            if let old = candidates.removeValue(forKey: tab.sessionOwnerSurfaceID) {
+                moves.append((old: old, new: tab.surfaceID))
+            }
+        }
+        return moves
     }
 
     /// Every tab of a host pane, in host order. A host that predates
@@ -658,14 +704,23 @@ extension PeerWorkspaceMirrorController {
     ) -> [MirroredTab] {
         var seen = Set<Data>()
         var out: [MirroredTab] = []
-        func add(_ surfaceID: Data, _ title: String) {
+        func add(_ surfaceID: Data, _ title: String, _ sessionOwnerSurfaceID: Data) {
             guard !surfaceID.isEmpty, seen.insert(surfaceID).inserted else { return }
-            out.append(MirroredTab(surfaceID: surfaceID, title: title, cols: pane.cols, rows: pane.rows))
+            out.append(MirroredTab(
+                surfaceID: surfaceID, title: title, cols: pane.cols, rows: pane.rows,
+                sessionOwnerSurfaceID: sessionOwnerSurfaceID
+            ))
         }
         for tab in pane.tabs {
-            add(tab.surfaceID, tab.surfaceID == pane.surfaceID ? pane.title : tab.title)
+            let isActive = tab.surfaceID == pane.surfaceID
+            add(
+                tab.surfaceID,
+                isActive ? pane.title : tab.title,
+                tab.sessionOwnerSurfaceID.isEmpty && isActive
+                    ? pane.sessionOwnerSurfaceID : tab.sessionOwnerSurfaceID
+            )
         }
-        add(pane.surfaceID, pane.title)
+        add(pane.surfaceID, pane.title, pane.sessionOwnerSurfaceID)
         return out
     }
 

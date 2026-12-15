@@ -108,6 +108,9 @@ final class PeerWorkspaceMirrorController {
     let hostWorkspaceTitle: String
     var remoteLayoutIsEmpty = false
     private(set) var supportsDurableWorkspace = false
+    /// The host's session-owner daemon socket from the latest handshake;
+    /// daemon-owned leaves attach there (`attachRosterLeaf`).
+    private(set) var sessionHostSockPath = ""
     let connectedAt = Date()
     /// Pooled SSH generation used by the current subscription. A dead mirror
     /// must refresh this generation before dialing again; otherwise the local
@@ -265,6 +268,7 @@ final class PeerWorkspaceMirrorController {
             throw CancellationError()
         }
         supportsDurableWorkspace = info.hasHostCapability(PeerCapability.workspaceDurableV1)
+        sessionHostSockPath = info.sessionHostSocketPath
         subscriptionTransport = transport
         subscriptionSession = session
         subscriptionAlive = true
@@ -586,8 +590,13 @@ final class PeerWorkspaceMirrorController {
 
     // MARK: - Local → host forwarding (fire-and-forget writes)
 
-    /// Wire surface id for a local panel, from its Phase-1 session.
+    /// The host app's surface id for a local panel. A daemon-owned leaf's
+    /// session names the host daemon's id instead, which the host app's
+    /// WorkspaceControl does not know, so the mirror's own map answers first.
     func wireSurfaceID(forPanelId panelId: UUID) -> Data? {
+        if let mapped = panelBySurfaceID.first(where: { $0.value == panelId })?.key {
+            return mapped
+        }
         guard let workspace,
               let panel = workspace.terminalPanel(for: panelId),
               let session = panel.peerPaneSession
@@ -898,10 +907,13 @@ final class PeerWorkspaceMirrorController {
         let split = Self.partitionForReconnect(
             panelBySurfaceID: panelBySurfaceID,
             classify: { panelId in
-                guard let session = workspace.terminalPanel(for: panelId)?.peerPaneSession,
-                      session.retarget(to: replacement)
+                guard let session = workspace.terminalPanel(for: panelId)?.peerPaneSession
                 else { return .respawn }
-                return .watch
+                // A daemon-owned leaf rides the session-owner tunnel, which
+                // this replacement does not serve; its relay recovers on
+                // that tunnel, and the grace deadline respawns it if not.
+                if session.lease.key != replacement.key { return .watch }
+                return session.retarget(to: replacement) ? .watch : .respawn
             }
         )
         applyReconnectPartition(split, context: "host reconnect")
@@ -1317,10 +1329,12 @@ final class PeerWorkspaceMirrorController {
                 )
                 let workspaces: [Termmesh_Peer_V1_Workspace]
                 let supportsDurableWorkspace: Bool
+                let sessionHostSockPath: String
                 do {
                     let info = try await session.handshake(options: Self.mirrorHandshakeOptions)
                     supportsDurableWorkspace = info.hasHostCapability(
                         PeerCapability.workspaceDurableV1)
+                    sessionHostSockPath = info.sessionHostSocketPath
                     workspaces = try await session.listWorkspaces()
                 } catch {
                     // Now that a failed attempt can actually fail instead of
@@ -1345,6 +1359,7 @@ final class PeerWorkspaceMirrorController {
                     return
                 }
                 self.supportsDurableWorkspace = supportsDurableWorkspace
+                self.sessionHostSockPath = sessionHostSockPath
                 guard let target = matchAndAdoptWorkspace(workspaces) else {
                     await transport.close()
                     markHostWorkspaceGone()

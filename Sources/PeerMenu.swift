@@ -1371,11 +1371,15 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         let registry = PeerPaneHostRegistry.shared
 
         let surfaces: [Termmesh_Peer_V1_SurfaceInfo]
+        // Daemon-owned leaves of a workspace roster: app surface id → the
+        // host daemon's id, attached on its session-owner socket.
+        var sessionOwnerSurfaceIDs: [Data: Data] = [:]
+        var sessionHostSockPath = ""
         do {
             if let paletteShell {
                 surfaces = try await Self.verifyPaletteShell(paletteShell, on: lease).map { [$0] } ?? []
             } else if let workspaceID {
-                guard let leaves = try await Self.leafSurfaces(forWorkspace: workspaceID, lease: lease) else {
+                guard let roster = try await Self.leafSurfaces(forWorkspace: workspaceID, lease: lease) else {
                     // Stale sidebar row: the workspace was deleted (or
                     // never existed on this host) between the click and
                     // this round-trip. No-op with an error rather than
@@ -1387,7 +1391,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     )
                     return false
                 }
-                surfaces = leaves
+                surfaces = roster.surfaces
+                sessionOwnerSurfaceIDs = roster.sessionOwnerSurfaceIDs
+                sessionHostSockPath = roster.sessionHostSockPath
             } else {
                 surfaces = try await PeerPaneSession.listSurfaces(on: lease)
             }
@@ -1489,14 +1495,26 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         let session: PeerPaneSession
         do {
-            session = try await PeerPaneSession.attach(
-                lease: lease,
-                surface: chosen,
-                title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
-                spec: spec,
-                manualIO: RelayManualIO.isEnabled,
-                expectedHostInstanceID: paletteShell?.hostInstanceID
-            )
+            if let ownerSurfaceID = sessionOwnerSurfaceIDs[chosen.surfaceID] {
+                session = try await PeerPaneSession.attachRosterLeaf(
+                    lease: lease,
+                    surface: chosen,
+                    sessionOwnerSurfaceID: ownerSurfaceID,
+                    sessionHostSockPath: sessionHostSockPath,
+                    title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
+                    spec: spec,
+                    manualIO: RelayManualIO.isEnabled
+                )
+            } else {
+                session = try await PeerPaneSession.attach(
+                    lease: lease,
+                    surface: chosen,
+                    title: chosen.title.isEmpty ? chosen.workspaceName : chosen.title,
+                    spec: spec,
+                    manualIO: RelayManualIO.isEnabled,
+                    expectedHostInstanceID: paletteShell?.hostInstanceID
+                )
+            }
         } catch {
             registry.release(lease)
             self.showAlert(title: LanguageSettings.localized("Attach Failed"), body: String(describing: error))
@@ -1542,11 +1560,18 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     private static func leafSurfaces(
         forWorkspace workspaceID: Data,
         lease: PeerPaneHostLease
-    ) async throws -> [Termmesh_Peer_V1_SurfaceInfo]? {
+    ) async throws -> (
+        surfaces: [Termmesh_Peer_V1_SurfaceInfo],
+        sessionOwnerSurfaceIDs: [Data: Data],
+        sessionHostSockPath: String
+    )? {
         let conn = try await PeerRelaySession.connect(hostSockPath: lease.hostSockPath)
         let workspaces: [Termmesh_Peer_V1_Workspace]
         do {
-            workspaces = try await conn.session.listWorkspaces()
+            workspaces = lease.spec.attachableWorkspaces(
+                try await conn.session.listWorkspaces(),
+                sessionHostSockPath: conn.sessionHostSockPath
+            )
         } catch {
             await conn.cancel()
             throw error
@@ -1559,11 +1584,17 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // SurfaceInfo so the picker can show it and the attach-title
         // fallback (chosen.workspaceName when a leaf's own title is
         // empty) still resolves to something useful.
-        return collectLeafPanes(match.layout).map { leaf in
+        let leaves = collectLeafPanes(match.layout)
+        var sessionOwnerSurfaceIDs: [Data: Data] = [:]
+        for leaf in leaves where !leaf.sessionOwnerSurfaceID.isEmpty {
+            sessionOwnerSurfaceIDs[leaf.surfaceID] = leaf.sessionOwnerSurfaceID
+        }
+        let surfaces = leaves.map { leaf in
             var info = surfaceInfo(fromLeaf: leaf)
             info.workspaceName = match.title
             return info
         }
+        return (surfaces, sessionOwnerSurfaceIDs, conn.sessionHostSockPath)
     }
 
     /// Best-effort surface_id → owning-workspace-title map, built from a
@@ -1759,7 +1790,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 return
             }
             do {
-                workspaces = try await conn.session.listWorkspaces()
+                workspaces = spec.attachableWorkspaces(
+                    try await conn.session.listWorkspaces(),
+                    sessionHostSockPath: conn.sessionHostSockPath
+                )
             } catch {
                 await conn.cancel()
                 throw error
@@ -1844,9 +1878,11 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         let firstSession: PeerPaneSession
         do {
-            firstSession = try await PeerPaneSession.attach(
+            firstSession = try await PeerPaneSession.attachRosterLeaf(
                 lease: lease,
                 surface: Self.surfaceInfo(fromLeaf: firstLeaf),
+                sessionOwnerSurfaceID: firstLeaf.sessionOwnerSurfaceID,
+                sessionHostSockPath: conn.sessionHostSockPath,
                 title: firstLeaf.title,
                 spec: spec,
                 manualIO: RelayManualIO.isEnabled
@@ -1935,7 +1971,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
 
         await materializeLayout(
             resolved.layout, seed: firstPanel,
-            workspace: workspace, lease: lease, spec: spec
+            workspace: workspace, lease: lease, spec: spec,
+            sessionHostSockPath: conn.sessionHostSockPath
         )
 
         // Copy the host's divider ratios onto the (shape-identical by
@@ -1963,25 +2000,30 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         seed: TerminalPanel,
         workspace: Workspace,
         lease: PeerPaneHostLease,
-        spec: PeerPaneHostSpec
+        spec: PeerPaneHostSpec,
+        sessionHostSockPath: String
     ) async {
         guard case .split(let split) = node.node else { return }
         guard let secondLeaf = Self.firstLeafPane(split.second) else {
-            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec)
+            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec,
+                                    sessionHostSockPath: sessionHostSockPath)
             return
         }
         let session: PeerPaneSession
         do {
-            session = try await PeerPaneSession.attach(
+            session = try await PeerPaneSession.attachRosterLeaf(
                 lease: lease,
                 surface: Self.surfaceInfo(fromLeaf: secondLeaf),
+                sessionOwnerSurfaceID: secondLeaf.sessionOwnerSurfaceID,
+                sessionHostSockPath: sessionHostSockPath,
                 title: secondLeaf.title,
                 spec: spec,
                 manualIO: RelayManualIO.isEnabled
             )
         } catch {
             NSLog("[peer-mirror] leaf attach failed, skipping subtree: %@", String(describing: error))
-            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec)
+            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec,
+                                    sessionHostSockPath: sessionHostSockPath)
             return
         }
         let orientation = SplitOrientation(rawValue: split.orientation) ?? .horizontal
@@ -1990,11 +2032,14 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         ) else {
             session.teardown()
             NSLog("[peer-mirror] split failed, skipping subtree")
-            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec)
+            await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec,
+                                    sessionHostSockPath: sessionHostSockPath)
             return
         }
-        await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec)
-        await materializeLayout(split.second, seed: newPanel, workspace: workspace, lease: lease, spec: spec)
+        await materializeLayout(split.first, seed: seed, workspace: workspace, lease: lease, spec: spec,
+                                    sessionHostSockPath: sessionHostSockPath)
+        await materializeLayout(split.second, seed: newPanel, workspace: workspace, lease: lease, spec: spec,
+                                    sessionHostSockPath: sessionHostSockPath)
     }
 
     private static func applyDividerRatios(
@@ -2389,6 +2434,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                             "healthy": session?.paneHealth == .live,
                             "pane_torn_down": session?.isTorndown ?? true,
                         ]
+                        // A daemon-owned leaf attaches on the host daemon:
+                        // a different surface id on a different endpoint.
+                        row["attached_surface_id"] = session?.originSurface.surfaceID.base64EncodedString() ?? ""
+                        row["attached_host_key"] = session.map { String(describing: $0.lease.key) } ?? ""
                         row["io"] = session?.relaySession.ioSnapshot ?? [:]
                         if includeInputLatency {
                             row["input_latency"] = session?.relaySession.inputLatencySnapshot ?? [:]

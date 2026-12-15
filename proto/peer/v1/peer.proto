@@ -599,11 +599,22 @@ message WorkspacePane {
   // Field 9 is set aside for a future `surface_type` (Phase 4 mirror
   // support: a layout leaf alone cannot tell the client which renderer to
   // build for an "agent" surface); do not assign field 9 to anything else.
+  //
+  // Set when the host's own term-meshd owns the active tab's shell (a
+  // daemon-owned pane): the surface id to attach on the host's session-owner
+  // daemon socket instead of this connection. `surface_id` stays the host
+  // app's id, which WorkspaceControl and layout pushes keep naming. A host
+  // lists such panes only to a client that advertised
+  // "workspace.session-owner-panes.v1"; to any other client they are left
+  // out, as before, because it would attach `surface_id` here and fail.
+  bytes session_owner_surface_id = 10;
 }
 
 message PaneTab {
   bytes surface_id = 1;
   string title = 2;
+  // Same meaning as WorkspacePane.session_owner_surface_id, for this tab.
+  bytes session_owner_surface_id = 3;
 }
 
 // ============================================================

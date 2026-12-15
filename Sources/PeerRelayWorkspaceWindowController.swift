@@ -583,7 +583,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
         self.hostSockPath = hostSockPath
         self.hostDisplayName = hostDisplayName
         self.workspaceID = workspace.workspaceID
-        self.currentLayout = workspace.layout
+        self.currentLayout = Self.attachableLayout(workspace.layout)
         let title = workspace.title.isEmpty ? "<workspace>" : workspace.title
         self.workspaceTitle = title
         self.baseTitle = "Peer Workspace · \(title)"
@@ -699,7 +699,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                     let latest = try await self.fetchLatestWorkspace()
                     await MainActor.run {
                         self.workspaceID = latest.workspaceID
-                        self.currentLayout = latest.layout
+                        self.currentLayout = Self.attachableLayout(latest.layout)
                     }
                     try await self.applyLayout(latest.layout)
                     await self.startSubscription()
@@ -1097,7 +1097,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                         guard wid == self.workspaceID else { continue }
                         do {
                             try await self.applyLayout(layout)
-                            await MainActor.run { self.currentLayout = layout }
+                            await MainActor.run { self.currentLayout = Self.attachableLayout(layout) }
                         } catch {
                             NSLog("[peer-ws] applyLayout error: %@", String(describing: error))
                         }
@@ -1446,8 +1446,16 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
     @MainActor
     private func applyLayout(_ layout: Termmesh_Peer_V1_WorkspaceLayout) async throws {
         try await applyLayout(
-            layout, retryGeneration: nil, completedAttempts: 0
+            Self.attachableLayout(layout), retryGeneration: nil, completedAttempts: 0
         )
+    }
+
+    /// This window attaches every leaf on its own app connection, which
+    /// cannot serve a daemon-owned leaf (`session_owner_surface_id`).
+    nonisolated static func attachableLayout(
+        _ layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> Termmesh_Peer_V1_WorkspaceLayout {
+        PeerSessionOwnerPanes.stripped(layout) ?? Termmesh_Peer_V1_WorkspaceLayout()
     }
 
     @MainActor
@@ -1981,7 +1989,7 @@ final class PeerRelayWorkspaceWindowController: NSWindowController, NSWindowDele
                 let latest = try await self.fetchLatestWorkspace()
                 await MainActor.run {
                     self.workspaceID = latest.workspaceID
-                    self.currentLayout = latest.layout
+                    self.currentLayout = Self.attachableLayout(latest.layout)
                 }
                 try await self.applyLayout(latest.layout)
                 await self.startSubscription()

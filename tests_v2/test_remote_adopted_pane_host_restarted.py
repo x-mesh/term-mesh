@@ -45,6 +45,11 @@ def _restart_gui_host(target: str, root: str) -> None:
     keep the two in step. Only this run's own app, named by its pid file under
     the run's private root, is stopped.
     """
+    _stop_gui_host(target, root)
+    _start_gui_host(target, root)
+
+
+def _stop_gui_host(target: str, root: str) -> None:
     q = shlex.quote
     stop = (
         f"pid=$(cat {q(root + '/gui.pid')}) && kill \"$pid\" && "
@@ -55,6 +60,10 @@ def _restart_gui_host(target: str, root: str) -> None:
     result = _remote(target, stop)
     if result.returncode != 0:
         raise termmeshError(f"stopping the GUI host failed: {result.stderr.strip()!r}")
+
+
+def _start_gui_host(target: str, root: str) -> None:
+    q = shlex.quote
     delay = os.environ.get("TERMMESH_E2E_PEER_RELAY_READ_DELAY_MS", "0")
     env = {
         "PROJECT_DIR": f"{root}/src",

@@ -1901,6 +1901,19 @@ public nonisolated struct Termmesh_Peer_V1_WorkspacePane: Sendable {
   /// fall back to guessing from `cwd`.
   public var projectRoot: String = String()
 
+  /// Field 9 is set aside for a future `surface_type` (Phase 4 mirror
+  /// support: a layout leaf alone cannot tell the client which renderer to
+  /// build for an "agent" surface); do not assign field 9 to anything else.
+  ///
+  /// Set when the host's own term-meshd owns the active tab's shell (a
+  /// daemon-owned pane): the surface id to attach on the host's session-owner
+  /// daemon socket instead of this connection. `surface_id` stays the host
+  /// app's id, which WorkspaceControl and layout pushes keep naming. A host
+  /// lists such panes only to a client that advertised
+  /// "workspace.session-owner-panes.v1"; to any other client they are left
+  /// out, as before, because it would attach `surface_id` here and fail.
+  public var sessionOwnerSurfaceID: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1914,6 +1927,9 @@ public nonisolated struct Termmesh_Peer_V1_PaneTab: Sendable {
   public var surfaceID: Data = Data()
 
   public var title: String = String()
+
+  /// Same meaning as WorkspacePane.session_owner_surface_id, for this tab.
+  public var sessionOwnerSurfaceID: Data = Data()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -6040,7 +6056,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceSplit: SwiftProtobuf.Message, Sw
 
 nonisolated extension Termmesh_Peer_V1_WorkspacePane: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".WorkspacePane"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}title\0\u{1}cols\0\u{1}rows\0\u{1}cwd\0\u{1}tabs\0\u{1}busy\0\u{3}project_root\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}title\0\u{1}cols\0\u{1}rows\0\u{1}cwd\0\u{1}tabs\0\u{1}busy\0\u{3}project_root\0\u{4}\u{2}session_owner_surface_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6056,6 +6072,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspacePane: SwiftProtobuf.Message, Swi
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.tabs) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.busy) }()
       case 8: try { try decoder.decodeSingularStringField(value: &self.projectRoot) }()
+      case 10: try { try decoder.decodeSingularBytesField(value: &self.sessionOwnerSurfaceID) }()
       default: break
       }
     }
@@ -6086,6 +6103,9 @@ nonisolated extension Termmesh_Peer_V1_WorkspacePane: SwiftProtobuf.Message, Swi
     if !self.projectRoot.isEmpty {
       try visitor.visitSingularStringField(value: self.projectRoot, fieldNumber: 8)
     }
+    if !self.sessionOwnerSurfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sessionOwnerSurfaceID, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6098,6 +6118,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspacePane: SwiftProtobuf.Message, Swi
     if lhs.tabs != rhs.tabs {return false}
     if lhs.busy != rhs.busy {return false}
     if lhs.projectRoot != rhs.projectRoot {return false}
+    if lhs.sessionOwnerSurfaceID != rhs.sessionOwnerSurfaceID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6105,7 +6126,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspacePane: SwiftProtobuf.Message, Swi
 
 nonisolated extension Termmesh_Peer_V1_PaneTab: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PaneTab"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}title\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{1}title\0\u{3}session_owner_surface_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6115,6 +6136,7 @@ nonisolated extension Termmesh_Peer_V1_PaneTab: SwiftProtobuf.Message, SwiftProt
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.sessionOwnerSurfaceID) }()
       default: break
       }
     }
@@ -6127,12 +6149,16 @@ nonisolated extension Termmesh_Peer_V1_PaneTab: SwiftProtobuf.Message, SwiftProt
     if !self.title.isEmpty {
       try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
     }
+    if !self.sessionOwnerSurfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sessionOwnerSurfaceID, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Termmesh_Peer_V1_PaneTab, rhs: Termmesh_Peer_V1_PaneTab) -> Bool {
     if lhs.surfaceID != rhs.surfaceID {return false}
     if lhs.title != rhs.title {return false}
+    if lhs.sessionOwnerSurfaceID != rhs.sessionOwnerSurfaceID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
