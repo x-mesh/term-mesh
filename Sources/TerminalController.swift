@@ -9089,76 +9089,84 @@ enum MeshAppRoute {
         return zip(given.utf8, token.utf8).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
-    /// How long a successful registration is trusted before a Hello renews it.
-    static let refreshInterval: TimeInterval = 30
-
-    private struct State {
-        var controlSocket: String?
-        var registeredAt: Date?
-        var inFlight = false
+    static let shared = Registrar(token: token) { method, params, timeout in
+        TermMeshDaemon.shared.rpcCallRaw(method: method, params: params, timeout: timeout)
     }
 
-    private static let state = OSAllocatedUnfairLock(initialState: State())
+    static func setControlSocket(_ path: String) { shared.setControlSocket(path) }
+    @discardableResult
+    static func register(socketPath: String) -> Bool { shared.register(socketPath: socketPath) }
+    @discardableResult
+    static func registerBeforeAdvertising() -> Bool { shared.registerBeforeAdvertising() }
 
-    /// Records where this app's control socket listens. Called when the
-    /// socket server starts.
-    static func setControlSocket(_ path: String) {
-        state.withLock {
-            if $0.controlSocket != path { $0.registeredAt = nil }
-            $0.controlSocket = path
+    /// Puts this app's route on the daemon and waits for the answer.
+    ///
+    /// The route lives only in the daemon process, so a daemon that restarted
+    /// or was upgraded has forgotten it, and nothing in this app learns that
+    /// without asking the daemon. Asking costs the same local call as setting
+    /// it again, so every registration simply sets it (the call is
+    /// idempotent): a cached daemon identity (`daemon.status` pid and
+    /// `image_started_at_ms`) would lag a restart by its poll interval, which
+    /// is the gap this closes. Waiting for the answer is what lets a Hello go
+    /// out only once the daemon it names can reach this app.
+    ///
+    /// Synchronous with a one-second limit (the call's smallest unit), and
+    /// never on the main thread: callers are the peer server's session actor
+    /// and the daemon subscription task.
+    final class Registrar: @unchecked Sendable {
+        typealias Call = @Sendable (_ method: String, _ params: [String: Any], _ timeout: Int) -> String?
+
+        static let method = "team.mesh.app_route.set"
+        static let timeoutSeconds = 1
+
+        private let token: String
+        private let call: Call
+        private let controlSocket = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+        init(token: String, call: @escaping Call) {
+            self.token = token
+            self.call = call
         }
-    }
 
-    /// Registers the route now, as on a daemon (re)connect: a restarted or
-    /// upgraded daemon has forgotten it.
-    static func register(socketPath: String) {
-        setControlSocket(socketPath)
-        send(force: true)
-    }
-
-    /// Renews the route when it is older than `refreshInterval`. The peer
-    /// server calls this on each Hello that names the daemon as the session
-    /// owner, the one moment another host is told to send there. Tests launch
-    /// the app without the daemon event subscription, so registration cannot
-    /// depend on it.
-    static func refreshIfStale(now: Date = Date()) {
-        send(force: false, now: now)
-    }
-
-    /// Whether a renewal is due: a socket is known, nothing is in flight, and
-    /// the last success is missing or older than the interval.
-    static func renewalDue(registeredAt: Date?, inFlight: Bool, hasSocket: Bool, now: Date) -> Bool {
-        guard hasSocket, !inFlight else { return false }
-        guard let registeredAt else { return true }
-        return now.timeIntervalSince(registeredAt) >= refreshInterval
-    }
-
-    private static func send(force: Bool, now: Date = Date()) {
-        let socketPath: String? = state.withLock {
-            guard let socket = $0.controlSocket,
-                  force || renewalDue(registeredAt: $0.registeredAt, inFlight: $0.inFlight,
-                                      hasSocket: true, now: now)
-            else { return nil }
-            $0.inFlight = true
-            return socket
+        /// Records where this app's control socket listens. Called when the
+        /// socket server starts.
+        func setControlSocket(_ path: String) {
+            controlSocket.withLock { $0 = path }
         }
-        guard let socketPath else { return }
-        Task.detached {
-            let answer = TermMeshDaemon.shared.rpcCallRaw(
-                method: "team.mesh.app_route.set",
-                params: ["socket_path": socketPath, "token": token], timeout: 2
-            )
-            let registered = answer.flatMap { raw in
-                (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
-            }.map { ($0["result"] as? [String: Any])?["registered"] as? Bool == true
-                || $0["registered"] as? Bool == true } ?? false
-            state.withLock {
-                $0.inFlight = false
-                if registered, $0.controlSocket == socketPath { $0.registeredAt = Date() }
-            }
+
+        /// On a daemon (re)connect: a restarted or upgraded daemon has
+        /// forgotten the route.
+        @discardableResult
+        func register(socketPath: String) -> Bool {
+            setControlSocket(socketPath)
+            return send(socketPath)
+        }
+
+        /// On each Hello that names the daemon as the session owner, the one
+        /// moment another host is told to send there. Tests launch the app
+        /// without the daemon event subscription, so registration cannot rely
+        /// on `register(socketPath:)` alone.
+        @discardableResult
+        func registerBeforeAdvertising() -> Bool {
+            guard let socketPath = controlSocket.withLock({ $0 }) else { return false }
+            return send(socketPath)
+        }
+
+        private func send(_ socketPath: String) -> Bool {
+            assert(!Thread.isMainThread, "mesh app route registration blocks on the daemon")
+            let answer = call(Self.method, ["socket_path": socketPath, "token": token], Self.timeoutSeconds)
+            let registered = Self.registered(answer)
             if !registered {
                 Logger.team.info("mesh app route not registered: \(answer ?? "no daemon answer", privacy: .public)")
             }
+            return registered
+        }
+
+        static func registered(_ answer: String?) -> Bool {
+            answer.flatMap { raw in
+                (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+            }.map { ($0["result"] as? [String: Any])?["registered"] as? Bool == true
+                || $0["registered"] as? Bool == true } ?? false
         }
     }
 }

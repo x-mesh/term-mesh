@@ -542,8 +542,10 @@ final class PeerHostCoordinator: NSObject {
         config.resolveSessionHostSocket = {
             let owner = TermMeshDaemon.shared.advertisedSessionHostSocket
             // A host told to send to the daemon reaches this app's teams only
-            // through the route the daemon holds for this app.
-            if !owner.isEmpty { MeshAppRoute.refreshIfStale() }
+            // through the route the daemon holds for this app, so the route
+            // is put there before the Hello names the daemon. Runs on the
+            // session actor, off the main thread; bounded by the call's limit.
+            if !owner.isEmpty { MeshAppRoute.registerBeforeAdvertising() }
             return owner
         }
         // How loaded this Mac is, for a viewer's titlebar and its low-disk
