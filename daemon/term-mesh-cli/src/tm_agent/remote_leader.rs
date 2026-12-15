@@ -424,7 +424,8 @@ fn valid_route_hint_name(name: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LocalRequestDefaults {
     /// `ws-<hex>` derived from this host's workspace (or the live-team
-    /// fallback), when `TERMMESH_TEAM` did not name the team.
+    /// fallback), when neither `--team`, `TERMMESH_TEAM`, nor a user-written
+    /// payload named the team.
     pub(crate) derived_team: Option<String>,
     /// True when `TERMMESH_AGENT_NAME` is unset, so a sender of `anonymous`
     /// is the default rather than a name.
@@ -479,14 +480,35 @@ pub(crate) fn route_scoped_params(
     params
 }
 
-fn local_request_defaults() -> LocalRequestDefaults {
-    let resolution = resolve_team_name_with_source(None);
-    LocalRequestDefaults {
-        derived_team: matches!(
+/// The team this invocation derived for itself, recorded where the CLI
+/// resolves its team. A request carries only the resulting string, so a
+/// value equal to the derived name cannot tell whether `--team`,
+/// `TERMMESH_TEAM`, or a hand-written payload named it; only this record
+/// can. Nothing recorded means nothing is rewritten.
+static DERIVED_REQUEST_TEAM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Record where this invocation's team came from. `explicit` is `--team`;
+/// `user_payload` marks commands whose requests the user wrote (`raw`,
+/// `batch`), whose team names are named rather than derived.
+pub(crate) fn record_request_team(explicit: Option<&str>, user_payload: bool) {
+    let resolution = resolve_team_name_with_source(explicit);
+    let derived = (!user_payload
+        && matches!(
             resolution.source,
             TeamNameSource::Workspace | TeamNameSource::LiveTeamFallback
-        )
-        .then_some(resolution.name),
+        ))
+    .then_some(resolution.name);
+    *DERIVED_REQUEST_TEAM
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = derived;
+}
+
+fn local_request_defaults() -> LocalRequestDefaults {
+    LocalRequestDefaults {
+        derived_team: DERIVED_REQUEST_TEAM
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(),
         agent_name_unset: env::var("TERMMESH_AGENT_NAME").map_or(true, |name| name.is_empty()),
     }
 }
@@ -554,6 +576,7 @@ mod remote_leader_route_file_tests {
             }
             // Restored, not cleared: tests that read a route file set it.
             saved.push(("HOME", env::var_os("HOME")));
+            *DERIVED_REQUEST_TEAM.lock().unwrap() = None;
             Self { saved, _lock: lock }
         }
 
@@ -574,6 +597,7 @@ mod remote_leader_route_file_tests {
                     None => env::remove_var(key),
                 }
             }
+            *DERIVED_REQUEST_TEAM.lock().unwrap() = None;
             REMOTE_LEADER_ENV_LOCK_HELD.with(|held| held.set(false));
         }
     }
@@ -908,12 +932,16 @@ mod remote_leader_route_file_tests {
     }
 
     #[test]
-    fn request_defaults_follow_the_environment() {
+    fn request_defaults_follow_the_recorded_team_source() {
         let _guard = RouteEnv::new();
         env::set_var(
             "TERMMESH_WORKSPACE_ID",
             "546B52D0-0000-4000-8000-000000000000",
         );
+        // Nothing recorded: no derived team, so nothing is rewritten.
+        assert_eq!(local_request_defaults().derived_team, None);
+
+        record_request_team(None, false);
         assert_eq!(
             local_request_defaults(),
             LocalRequestDefaults {
@@ -921,10 +949,16 @@ mod remote_leader_route_file_tests {
                 agent_name_unset: true,
             }
         );
+        record_request_team(Some("ws-546b52d0"), false);
+        assert_eq!(local_request_defaults().derived_team, None);
+        record_request_team(None, true);
+        assert_eq!(local_request_defaults().derived_team, None);
+
         env::set_var("TERMMESH_AGENT_NAME", "");
         assert!(local_request_defaults().agent_name_unset);
         env::set_var("TERMMESH_AGENT_NAME", "executor");
         env::set_var("TERMMESH_TEAM", "lane");
+        record_request_team(None, false);
         assert_eq!(
             local_request_defaults(),
             LocalRequestDefaults {
@@ -934,10 +968,11 @@ mod remote_leader_route_file_tests {
         );
     }
 
-    #[test]
-    fn env_less_report_through_a_surface_route_reaches_the_owner_as_the_route_team() {
+    /// Parse `args` as the CLI does, resolve the team the way `main` does,
+    /// and return the `team.report` params a surface route carrying
+    /// `team_name: lane` sends to the owner.
+    fn report_params_sent_for(args: &[&str], payload_team: Option<&str>) -> Value {
         let dir = tempfile::tempdir().expect("tempdir");
-        let _guard = RouteEnv::new();
         env::set_var("HOME", dir.path());
         env::set_var("TERMMESH_SURFACE_ID", SURFACE_ID);
         env::set_var(
@@ -956,8 +991,10 @@ mod remote_leader_route_file_tests {
             json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true, "result": {}}}),
         );
 
+        let cli = Cli::try_parse_from(args).expect("cli parses");
+        let team = request_team_name(&cli);
         let report = json!({
-            "team_name": resolve_team_name(None), "agent_name": "anonymous",
+            "team_name": payload_team.unwrap_or(&team), "agent_name": "anonymous",
             "content": "STATUS: DONE", "task_id": null, "agent_instance_id": null,
         });
         let _ = rpc_call_timeout(&socket_path, "team.report", report, 2);
@@ -965,15 +1002,57 @@ mod remote_leader_route_file_tests {
 
         assert_eq!(request["method"], "peer.leader.call");
         assert_eq!(request["params"]["grant_id_hex"], "5a".repeat(32));
-        let sent: Value = serde_json::from_str(
+        serde_json::from_str(
             request["params"]["params_json"]
                 .as_str()
                 .expect("params_json"),
         )
-        .expect("inner params");
+        .expect("inner params")
+    }
+
+    #[test]
+    fn env_less_report_through_a_surface_route_reaches_the_owner_as_the_route_team() {
+        let _guard = RouteEnv::new();
+        let sent = report_params_sent_for(&["tm-agent", "reply", "STATUS: DONE"], None);
+
         assert_eq!(sent["team_name"], "lane");
         assert!(sent.get("agent_name").is_none(), "{sent}");
         assert_eq!(sent["content"], "STATUS: DONE");
+    }
+
+    #[test]
+    fn a_team_flag_that_equals_the_local_default_is_sent_as_written() {
+        let _guard = RouteEnv::new();
+        let sent = report_params_sent_for(
+            &["tm-agent", "--team", "ws-546b52d0", "reply", "STATUS: DONE"],
+            None,
+        );
+
+        assert_eq!(sent["team_name"], "ws-546b52d0", "{sent}");
+    }
+
+    #[test]
+    fn a_team_from_termmesh_team_that_equals_the_local_default_is_sent_as_written() {
+        let _guard = RouteEnv::new();
+        env::set_var("TERMMESH_TEAM", "ws-546b52d0");
+        let sent = report_params_sent_for(&["tm-agent", "reply", "STATUS: DONE"], None);
+
+        assert_eq!(sent["team_name"], "ws-546b52d0", "{sent}");
+    }
+
+    #[test]
+    fn a_raw_payload_that_names_the_local_default_is_sent_as_written() {
+        let _guard = RouteEnv::new();
+        let sent = report_params_sent_for(
+            &[
+                "tm-agent",
+                "raw",
+                r#"{"method":"team.report","params":{"team_name":"ws-546b52d0"}}"#,
+            ],
+            Some("ws-546b52d0"),
+        );
+
+        assert_eq!(sent["team_name"], "ws-546b52d0", "{sent}");
     }
 
     #[test]
