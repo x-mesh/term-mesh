@@ -127,4 +127,158 @@ final class RemoteWorkLogRetentionTests: XCTestCase {
         let kept = RemoteWorkLog.tailAfterFirstPartialLine(Data("first\nsecond\n".utf8))
         XCTAssertEqual(String(decoding: kept, as: UTF8.self), "second\n")
     }
+
+    // MARK: - What the file keeps of paths and ssh errors
+
+    /// The file sits in `/tmp`. Measured on a live log (7.4 MB): no `.ssh/`
+    /// path at all, but 27 lines naming the account through `/Users/<name>`,
+    /// and ssh stderr reaches it through the tunnel's exit reason, where a
+    /// `Load key` or `Identity file` line names the key under the home.
+    func test_theHomeDirectoryIsWrittenAsATilde() {
+        let home = "/Users/someone"
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile(
+                "Tunnel failed → mac-sub: ssh exited with code 255: Load key \"\(home)/.ssh/id_ed25519\": bad permissions | Permission denied (publickey).",
+                homeDirectory: home
+            ),
+            "Tunnel failed → mac-sub: ssh exited with code 255: Load key \"~/.ssh/id_ed25519\": bad permissions | Permission denied (publickey).",
+            "the key's name and the ssh verdict are what diagnose the failure; the account is not"
+        )
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile("cwd=\(home) next=\(home)/work", homeDirectory: home),
+            "cwd=~ next=~/work"
+        )
+    }
+
+    func test_aPathThatOnlySharesTheHomePrefixIsKept() {
+        XCTAssertEqual(
+            RemoteWorkLog.sanitizedForFile("/Users/someone2/work", homeDirectory: "/Users/someone"),
+            "/Users/someone2/work",
+            "another account's directory is not this home"
+        )
+    }
+
+    func test_anEmptyOrRootHomeChangesNothing() {
+        XCTAssertEqual(RemoteWorkLog.sanitizedForFile("/tmp/x", homeDirectory: ""), "/tmp/x")
+        XCTAssertEqual(RemoteWorkLog.sanitizedForFile("/tmp/x", homeDirectory: "/"), "/tmp/x")
+    }
+
+    func test_theFileIsReadableOnlyByItsOwner() throws {
+        // `/tmp` is shared by every account on the Mac.
+        FileManager.default.createFile(
+            atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o644]
+        )
+        RemoteWorkLog.info("permission probe")
+        _ = logContents()
+        let mode = try FileManager.default.attributesOfItem(atPath: logPath)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.int16Value, 0o600)
+    }
+
+    func test_aNewFileIsCreatedReadableOnlyByItsOwner() throws {
+        RemoteWorkLog.info("creation probe")
+        _ = logContents()
+        let mode = try FileManager.default.attributesOfItem(atPath: logPath)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.int16Value, 0o600)
+    }
+
+    // MARK: - Only a file this account alone owns and can write gets a line
+
+    private var ownFile: RemoteWorkLog.LogFileState {
+        RemoteWorkLog.LogFileState(
+            ownerUID: getuid(), mode: 0o600, linkCount: 1, isRegular: true, hasExtendedACL: false
+        )
+    }
+
+    func test_aFileThisAccountAloneOwnsIsWritten() {
+        XCTAssertNil(RemoteWorkLog.fileRefusal(ownFile, currentUID: getuid()))
+    }
+
+    func test_anotherAccountsFileIsNotWritten() {
+        // A world-writable file another account left at the predictable
+        // `/tmp` path would otherwise collect this account's hosts and ssh
+        // errors.
+        var state = ownFile
+        state.ownerUID = getuid() &+ 1
+        XCTAssertNotNil(RemoteWorkLog.fileRefusal(state, currentUID: getuid()))
+    }
+
+    func test_aFileStillOpenToOthersIsNotWritten() {
+        var state = ownFile
+        state.mode = 0o644
+        XCTAssertNotNil(RemoteWorkLog.fileRefusal(state, currentUID: getuid()))
+        state = ownFile
+        state.hasExtendedACL = true
+        XCTAssertNotNil(RemoteWorkLog.fileRefusal(state, currentUID: getuid()))
+    }
+
+    func test_aFileWithAnotherNameIsNotWritten() {
+        // A second link is another path to the same bytes, made by whoever
+        // can write `/tmp`: a link to a file of this account's elsewhere.
+        var state = ownFile
+        state.linkCount = 2
+        XCTAssertNotNil(RemoteWorkLog.fileRefusal(state, currentUID: getuid()))
+    }
+
+    func test_somethingOtherThanAFileIsNotWritten() {
+        var state = ownFile
+        state.isRegular = false
+        XCTAssertNotNil(RemoteWorkLog.fileRefusal(state, currentUID: getuid()))
+    }
+
+    private func scratchFile() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("remote-work-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("target")
+        XCTAssertTrue(FileManager.default.createFile(
+            atPath: target.path, contents: nil, attributes: [.posixPermissions: 0o644]
+        ))
+        return target
+    }
+
+    func test_aSymbolicLinkIsNotFollowed() throws {
+        let target = try scratchFile()
+        try FileManager.default.createSymbolicLink(atPath: logPath, withDestinationPath: target.path)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: self.logPath) }
+        RemoteWorkLog.info("symlink probe")
+        RemoteWorkLog.drainForTesting()
+        XCTAssertEqual(try Data(contentsOf: target), Data())
+        let mode = try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.int16Value, 0o644, "the link's target must not be touched")
+    }
+
+    func test_aHardLinkIsNotWritten() throws {
+        let target = try scratchFile()
+        try FileManager.default.linkItem(atPath: target.path, toPath: logPath)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: self.logPath) }
+        RemoteWorkLog.info("hard link probe")
+        RemoteWorkLog.drainForTesting()
+        XCTAssertEqual(try Data(contentsOf: target), Data())
+    }
+
+    func test_anAccessListIsRemovedBeforeWriting() throws {
+        // Only the owner can add an entry, so the file stays ours; dropping
+        // the entry is the same narrowing the mode gets.
+        FileManager.default.createFile(
+            atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600]
+        )
+        let chmod = Process()
+        chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        chmod.arguments = ["+a", "everyone allow write", logPath]
+        try chmod.run()
+        chmod.waitUntilExit()
+        XCTAssertEqual(chmod.terminationStatus, 0)
+        XCTAssertTrue(hasAccessList(logPath), "the probe file must start with an entry")
+
+        RemoteWorkLog.info("access list probe")
+        XCTAssertTrue(logContents().contains("access list probe"))
+        XCTAssertFalse(hasAccessList(logPath))
+    }
+
+    private func hasAccessList(_ path: String) -> Bool {
+        guard let acl = acl_get_file(path, ACL_TYPE_EXTENDED) else { return false }
+        acl_free(UnsafeMutableRawPointer(acl))
+        return true
+    }
 }
