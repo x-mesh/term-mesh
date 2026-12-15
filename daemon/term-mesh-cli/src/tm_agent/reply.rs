@@ -374,6 +374,85 @@ pub(crate) fn instance_id_from_current_pane(
     }
 }
 
+/// The panel a reply should look its sender up by, when nothing else names it.
+///
+/// A pane registered with `team.adopt_panels` was started by the user, not by
+/// the team, so it has no `TERMMESH_AGENT_NAME` or
+/// `TERMMESH_AGENT_INSTANCE_ID`; its panel id is the only thing that names it.
+/// An explicit `--from`, either identity variable, or a remote leader route
+/// keeps the sender the reply had before: under a route the owning app binds
+/// the author from the route grant, and a panel id from this Mac names nothing
+/// in that team.
+pub(crate) fn adopted_reply_panel(
+    has_from_flag: bool,
+    agent_name: Option<&str>,
+    agent_instance_id: Option<&str>,
+    panel_id: Option<&str>,
+    routed: bool,
+) -> Option<String> {
+    let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+    if has_from_flag || routed || present(agent_name) || present(agent_instance_id) {
+        return None;
+    }
+    panel_id
+        .map(str::trim)
+        .filter(|panel| !panel.is_empty())
+        .map(str::to_owned)
+}
+
+/// The one team member on `panel_id`, or why there is not exactly one.
+pub(crate) fn adopted_member_for_panel(
+    agents: &[Value],
+    team: &str,
+    panel_id: &str,
+) -> Result<String, String> {
+    let names = agents
+        .iter()
+        .filter(|agent| agent["panel_id"].as_str() == Some(panel_id))
+        .map(|agent| agent["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    match names.as_slice() {
+        [name] if !name.is_empty() => Ok((*name).to_string()),
+        [] => Err(format!(
+            "this pane (panel {panel_id}) is not a member of team {team}; pass --from <agent>"
+        )),
+        _ => Err(format!(
+            "panel {panel_id} matches {} members of team {team}; pass --from <agent>",
+            names.len()
+        )),
+    }
+}
+
+/// The sender of a bare `tm-agent reply` from an adopted pane, read from the
+/// team roster by this pane's panel id. `Ok(None)` when the pane is not one
+/// that looks itself up. An adopted pane whose member cannot be resolved is
+/// refused rather than sent as `anonymous`: no team member has that name, so
+/// the reply would be filed under nobody.
+pub(crate) fn adopted_reply_sender(
+    sock: &PathBuf,
+    team: &str,
+    has_from_flag: bool,
+) -> Result<Option<String>, String> {
+    let Some(panel_id) = adopted_reply_panel(
+        has_from_flag,
+        env::var("TERMMESH_AGENT_NAME").ok().as_deref(),
+        env::var("TERMMESH_AGENT_INSTANCE_ID").ok().as_deref(),
+        env::var("TERMMESH_PANEL_ID").ok().as_deref(),
+        remote_leader_route().is_some(),
+    ) else {
+        return Ok(None);
+    };
+    let status =
+        successful_rpc_envelope(rpc_call(sock, "team.status", json!({ "team_name": team })))
+            .map_err(|error| {
+                format!("could not read team {team} to find this pane's member: {error}")
+            })?;
+    let agents = status["result"]["agents"]
+        .as_array()
+        .ok_or_else(|| format!("team {team} status has no agents array"))?;
+    adopted_member_for_panel(agents, team, &panel_id).map(Some)
+}
+
 /// The agent a worker pane runs as, from its `TERMMESH_AGENT_NAME` and
 /// `TERMMESH_AGENT_INSTANCE_ID`. None for the leader (or an unnamed shell),
 /// which may close any task; a worker may close only its own.
@@ -1756,5 +1835,103 @@ mod reply_completion_regression_169_tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["task-a.md", "executor-reply.md"]);
+    }
+}
+
+#[cfg(test)]
+mod adopted_panel_reply_tests {
+    use super::*;
+
+    fn member(name: &str, panel: &str, instance: &str) -> Value {
+        json!({ "name": name, "panel_id": panel, "agent_instance_id": instance })
+    }
+
+    #[test]
+    fn one_member_on_the_panel_is_the_sender() {
+        let agents = [member("mac-sub", "P1", "I1"), member("local-1", "P2", "I2")];
+        assert_eq!(
+            adopted_member_for_panel(&agents, "ws-1", "P2").as_deref(),
+            Ok("local-1")
+        );
+    }
+
+    #[test]
+    fn no_member_on_the_panel_is_refused_not_sent_as_anonymous() {
+        let agents = [member("mac-sub", "P1", "I1")];
+        let error = adopted_member_for_panel(&agents, "ws-1", "P9").unwrap_err();
+        assert!(error.contains("not a member of team ws-1"), "{error}");
+    }
+
+    #[test]
+    fn two_members_on_one_panel_are_refused() {
+        let agents = [member("a", "P1", "I1"), member("b", "P1", "I2")];
+        let error = adopted_member_for_panel(&agents, "ws-1", "P1").unwrap_err();
+        assert!(error.contains("matches 2 members"), "{error}");
+    }
+
+    #[test]
+    fn a_member_without_a_name_is_not_a_sender() {
+        let agents = [member("", "P1", "I1")];
+        assert!(adopted_member_for_panel(&agents, "ws-1", "P1").is_err());
+    }
+
+    #[test]
+    fn only_a_pane_with_a_panel_id_and_no_agent_identity_looks_itself_up() {
+        assert_eq!(
+            adopted_reply_panel(false, None, None, Some("P1"), false).as_deref(),
+            Some("P1")
+        );
+        // Blank identity variables count as absent, as everywhere else in reply.
+        assert_eq!(
+            adopted_reply_panel(false, Some(" "), Some(""), Some("P1"), false).as_deref(),
+            Some("P1")
+        );
+        assert_eq!(adopted_reply_panel(false, None, None, None, false), None);
+        assert_eq!(
+            adopted_reply_panel(false, None, None, Some(" "), false),
+            None
+        );
+    }
+
+    /// An explicit `--from` and a pane the team started keep the sender they
+    /// had: the panel lookup must never override a name the pane already has.
+    #[test]
+    fn a_named_pane_or_an_explicit_from_keeps_its_sender() {
+        assert_eq!(
+            adopted_reply_panel(true, None, None, Some("P1"), false),
+            None
+        );
+        assert_eq!(
+            adopted_reply_panel(false, Some("executor"), None, Some("P1"), false),
+            None
+        );
+        assert_eq!(
+            adopted_reply_panel(false, None, Some("I1"), Some("P1"), false),
+            None
+        );
+    }
+
+    /// Under a remote leader route the owning app binds the author from the
+    /// route grant and refuses a named team or agent that differs
+    /// (`bindRemoteAgentReport`). A panel id from this Mac names nothing in
+    /// that team, so the routed path is left exactly as it was.
+    #[test]
+    fn a_routed_pane_does_not_look_itself_up() {
+        assert_eq!(
+            adopted_reply_panel(false, None, None, Some("P1"), true),
+            None
+        );
+    }
+
+    /// The instance follows from the resolved name and the same panel, so an
+    /// adopted member's reply carries its own durable instance.
+    #[test]
+    fn the_resolved_sender_finds_its_own_instance() {
+        let agents = [member("mac-sub", "P1", "I1"), member("local-1", "P2", "I2")];
+        let sender = adopted_member_for_panel(&agents, "ws-1", "P2").unwrap();
+        assert_eq!(
+            instance_id_from_current_pane(&agents, &sender, Some("P2"), None).as_deref(),
+            Some("I2")
+        );
     }
 }
