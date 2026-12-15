@@ -57,6 +57,9 @@ def _sheet(client: termmesh, workspace_id: str, action: str, **params) -> dict:
     return client._call("debug.send_task_sheet", {"workspace_id": workspace_id, "action": action, **params}) or {}
 
 
+_LAST_PALETTE: dict = {}
+
+
 def _palette_offers_send_task(client: termmesh, window_id: str) -> bool:
     client._call("debug.command_palette.toggle", {"window_id": window_id})
     try:
@@ -64,10 +67,13 @@ def _palette_offers_send_task(client: termmesh, window_id: str) -> bool:
 
         def ids():
             payload = client._call("debug.command_palette.results", {"window_id": window_id, "limit": 10}) or {}
-            return [row.get("command_id") for row in payload.get("results") or []] or None
+            _LAST_PALETTE.clear()
+            _LAST_PALETTE.update(payload)
+            found = [row.get("command_id") for row in payload.get("results") or []]
+            return found if "palette.sendTask" in found else None
 
         try:
-            found = _wait(ids, "palette results", timeout=3.0)
+            found = _wait(ids, "palette results", timeout=5.0)
         except termmeshError:
             found = []
         return "palette.sendTask" in found
@@ -125,7 +131,8 @@ def main() -> int:
             focus_before = _focus(client, workspace_id)
 
             if not _palette_offers_send_task(client, window_id):
-                raise termmeshError("the palette does not offer Send Task while the switch is on")
+                palette = {k: _LAST_PALETTE.get(k) for k in ("visible", "mode", "query", "results")}
+                raise termmeshError(f"the palette does not offer Send Task while the switch is on: {palette!r}")
 
             token = f"e2e-{uuid.uuid4().hex[:8]}"
             _send(
