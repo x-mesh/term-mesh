@@ -131,6 +131,286 @@
         }
       }
     },
+    "Send Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 보내기"
+          }
+        }
+      }
+    },
+    "Describe the task.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용을 입력하세요."
+          }
+        }
+      }
+    },
+    "Recipients": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받는 멤버"
+          }
+        }
+      }
+    },
+    "This workspace's team has no members.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 workspace 팀에 멤버가 없습니다."
+          }
+        }
+      }
+    },
+    "Task": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 내용"
+          }
+        }
+      }
+    },
+    "Branch": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브랜치"
+          }
+        }
+      }
+    },
+    "Owned files": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소유 파일"
+          }
+        }
+      }
+    },
+    "Forbidden paths": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "금지 경로"
+          }
+        }
+      }
+    },
+    "Verify": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검증 방법"
+          }
+        }
+      }
+    },
+    "Report format": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고 형식"
+          }
+        }
+      }
+    },
+    "Do not merge": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "머지 금지"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        }
+      }
+    },
+    "Send Anyway": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 보내기"
+          }
+        }
+      }
+    },
+    "Queued": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기열에 들어감"
+          }
+        }
+      }
+    },
+    "This member is working; the task waits until the current one ends.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 멤버는 작업 중입니다. 지금 작업이 끝나면 이 작업을 받습니다."
+          }
+        }
+      }
+    },
+    "Owned files overlap unfinished work:": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끝나지 않은 작업과 소유 파일이 겹칩니다:"
+          }
+        }
+      }
+    },
+    "No task was created.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업이 만들어지지 않았습니다."
+          }
+        }
+      }
+    },
+    "Retry Failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실패한 멤버에게 다시 보내기"
+          }
+        }
+      }
+    },
+    "Sending…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내는 중…"
+          }
+        }
+      }
+    },
+    "Sent: %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄: %@"
+          }
+        }
+      }
+    },
+    "Sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보냄"
+          }
+        }
+      }
+    },
+    "Already sent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 보냄"
+          }
+        }
+      }
+    },
+    "Already sent to %lld member(s). Closing does not take it back.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 %lld명에게 보냈습니다. 닫아도 보낸 작업은 취소되지 않습니다."
+          }
+        }
+      }
+    },
+    "Still sending": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송 중"
+          }
+        }
+      }
+    },
+    "Close Anyway": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 닫기"
+          }
+        }
+      }
+    },
+    "Wait for Result": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "결과 기다리기"
+          }
+        }
+      }
+    },
+    "Still sending to %lld member(s); the task may already have arrived. Closing does not take it back.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld명에게 보내는 중이며 작업이 이미 도착했을 수 있습니다. 닫아도 보낸 작업은 취소되지 않습니다."
+          }
+        }
+      }
+    },
+    "Keep Open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계속 열어 두기"
+          }
+        }
+      }
+    },
     "Create Team": {
       "localizations": {
         "ko": {

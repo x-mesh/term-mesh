@@ -1427,6 +1427,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugActivateApp())
         case "debug.app.build":
             return v2Result(id: id, self.v2DebugAppBuild())
+        case "debug.send_task_sheet":
+            return v2Result(id: id, self.v2DebugSendTaskSheet(params: params))
         case "debug.workspace_team_switch":
             return v2Result(id: id, self.v2DebugWorkspaceTeamSwitch(params: params))
         case "debug.sheet.request":
@@ -1867,6 +1869,7 @@ class TerminalController {
             "debug.app.activate",
             "debug.app.build",
             "debug.workspace_team_switch",
+            "debug.send_task_sheet",
             "debug.sheet.request",
             "debug.sheet.state",
             "debug.sheet.dismiss",
