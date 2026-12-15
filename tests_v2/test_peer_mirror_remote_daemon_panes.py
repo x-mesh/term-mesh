@@ -121,6 +121,7 @@ def main() -> int:
     title = f"owner-panes-{uuid.uuid4().hex[:6]}"
     host_ws = None
     host_down = False
+    prior_setting = False  # not read yet: nothing to restore
     try:
         # The host's seed pane is an app shell; the split's shell lives in
         # the host daemon.
@@ -134,6 +135,8 @@ def main() -> int:
             15, "the host workspace's seed pane",
         )
         app_surface = str(seed["id"])
+        prior = _ssh(ssh_target, ["defaults", "read", shlex.quote(domain), ENABLED_KEY])
+        prior_setting = prior.stdout.strip() if prior.returncode == 0 else None
         remote(ssh_target, "defaults", "write", domain, ENABLED_KEY, "-bool", "true")
         host_ctl.call("surface.focus", {"surface_id": app_surface})
         daemon_surface = str(host_ctl.call("surface.split", {"direction": "right"}).get("surface_id") or "")
@@ -251,7 +254,13 @@ def main() -> int:
                 _start_gui_host(ssh_target, root)
             except (termmeshError, subprocess.TimeoutExpired) as exc:
                 print(f"WARN: restarting the staged GUI host failed: {exc}")
-        cleanup = [lambda: remote(ssh_target, "defaults", "delete", domain, ENABLED_KEY)]
+        def restore_setting():
+            if prior_setting is None:
+                remote(ssh_target, "defaults", "delete", domain, ENABLED_KEY)
+            else:
+                remote(ssh_target, "defaults", "write", domain, ENABLED_KEY, "-bool",
+                       "true" if prior_setting == "1" else "false")
+        cleanup = [restore_setting] if prior_setting is not False else []
         if host_ws:
             cleanup.append(lambda: host_ctl.call("workspace.close", {"workspace_id": host_ws}))
         for step in cleanup:
