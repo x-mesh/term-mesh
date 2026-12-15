@@ -114,7 +114,9 @@ def main() -> int:
                 raise termmeshError(f"member pane did not resolve team {expected_team}: {status!r}")
 
             inbox = root / "member.inbox"
-            client.send_surface(member, f"cat > {shlex.quote(str(inbox))}\n")
+            # Canonical mode caps a line at 1024 bytes; a delegated task is
+            # longer, so the capture reads without line editing.
+            client.send_surface(member, f"stty -icanon -echo; cat > {shlex.quote(str(inbox))}\n")
             _wait_text(inbox)
             # `send` delivers to the adopted pane; it records no task, so the
             # card, reply and wait below go through `delegate`.
