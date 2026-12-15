@@ -7347,7 +7347,14 @@ fn main() {
             agent_instance_id: explicit_agent_instance_id,
         } => {
             let has_sender_override = from.is_some();
-            let sender = from.unwrap_or_else(|| agent.clone());
+            let adopted_sender = match adopted_reply_sender(&sock, &team, has_sender_override) {
+                Ok(sender) => sender,
+                Err(error) => {
+                    print_result(Err(error));
+                    return;
+                }
+            };
+            let sender = from.or(adopted_sender).unwrap_or_else(|| agent.clone());
             let mut content = text.join(" ");
             // stdin fallback: agents frequently submit the body via a heredoc
             // (`tm-agent reply <<'EOF' ... EOF`) or pipe. The body is a positional

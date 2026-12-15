@@ -4143,6 +4143,271 @@ final class TeamOrchestrator: ObservableObject {
         return .success((team: team, newAgent: member))
     }
 
+    // MARK: - Adopt running panels (team.adopt_panels)
+
+    /// A `team.adopt_panels` request after the checks that need no app state.
+    struct AdoptPanelsRequest: Equatable {
+        struct Member: Equatable {
+            let panelId: UUID
+            let name: String
+        }
+
+        let workspaceId: UUID
+        let leaderPanelId: UUID
+        let members: [Member]
+    }
+
+    enum AdoptPanelsError: Error, Equatable, CustomStringConvertible {
+        case invalidParams(String)
+        case invalidName(String)
+        case duplicateName(String)
+        case duplicatePanel(UUID)
+        case memberIsLeader(UUID)
+        case workspaceNotFound
+        case panelNotFound(UUID)
+        case panelInOtherWorkspace(UUID)
+        case existingGuiTeam(name: String)
+        case teamInOtherWorkspace(name: String)
+        case leaderMismatch(team: String, leaderPanelId: UUID)
+        case agentNameConflict(name: String, team: String)
+        case panelAlreadyMember(panelId: UUID, name: String)
+
+        var description: String {
+            switch self {
+            case .invalidParams(let message):
+                return message
+            case .invalidName(let name):
+                return "agent name '\(name)' must match ^[a-zA-Z0-9_-]{1,32}$"
+            case .duplicateName(let name):
+                return "agent name '\(name)' is given to more than one member"
+            case .duplicatePanel(let panelId):
+                return "panel \(panelId.uuidString) is given more than once"
+            case .memberIsLeader(let panelId):
+                return "panel \(panelId.uuidString) is the leader and cannot also be a member"
+            case .workspaceNotFound:
+                return "workspace not found for the given workspace_id"
+            case .panelNotFound(let panelId):
+                return "panel \(panelId.uuidString) does not exist"
+            case .panelInOtherWorkspace(let panelId):
+                return "panel \(panelId.uuidString) is in a different workspace"
+            case .existingGuiTeam(let name):
+                return AttachError.existingGuiTeam(name: name).description
+            case .teamInOtherWorkspace(let name):
+                return AttachError.teamInOtherWorkspace(name: name).description
+            case .leaderMismatch(let team, let leaderPanelId):
+                return "team '\(team)' already has leader panel \(leaderPanelId.uuidString)"
+            case .agentNameConflict(let name, let team):
+                return "Agent '\(name)' already exists in team '\(team)'."
+            case .panelAlreadyMember(let panelId, let name):
+                return "panel \(panelId.uuidString) is already team member '\(name)'"
+            }
+        }
+
+        var code: String {
+            switch self {
+            case .invalidParams: return "invalid_params"
+            case .invalidName: return "invalid_agent_name"
+            case .duplicateName: return "duplicate_agent_name"
+            case .duplicatePanel: return "duplicate_panel"
+            case .memberIsLeader: return "member_is_leader"
+            case .workspaceNotFound: return "workspace_not_found"
+            case .panelNotFound: return "panel_not_found"
+            case .panelInOtherWorkspace: return "panel_in_other_workspace"
+            case .existingGuiTeam: return "existing_gui_team"
+            case .teamInOtherWorkspace: return "team_in_other_workspace"
+            case .leaderMismatch: return "leader_mismatch"
+            case .agentNameConflict: return "agent_name_conflict"
+            case .panelAlreadyMember: return "panel_already_member"
+            }
+        }
+    }
+
+    /// The agent-name rule `tm-agent` enforces (`validate_agent_name`).
+    nonisolated static func isValidAgentName(_ name: String) -> Bool {
+        (1...32).contains(name.count) && name.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
+        }
+    }
+
+    /// Parse and check a `team.adopt_panels` request without app state, so the
+    /// socket thread can refuse a malformed one before touching the main actor.
+    nonisolated static func parseAdoptPanelsRequest(
+        _ params: [String: Any]
+    ) -> Result<AdoptPanelsRequest, AdoptPanelsError> {
+        guard let workspaceId = (params["workspace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+            return .failure(.invalidParams("Missing or invalid workspace_id"))
+        }
+        guard let leaderPanelId = (params["leader_panel_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+            return .failure(.invalidParams("Missing or invalid leader_panel_id"))
+        }
+        guard let rawMembers = params["members"] as? [[String: Any]], !rawMembers.isEmpty else {
+            return .failure(.invalidParams("members must be a non-empty array"))
+        }
+        var members: [AdoptPanelsRequest.Member] = []
+        var names = Set<String>()
+        var panels = Set<UUID>()
+        for raw in rawMembers {
+            guard let panelId = (raw["panel_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return .failure(.invalidParams("Missing or invalid members[].panel_id"))
+            }
+            guard let name = raw["name"] as? String else {
+                return .failure(.invalidParams("Missing members[].name"))
+            }
+            guard isValidAgentName(name) else { return .failure(.invalidName(name)) }
+            guard panelId != leaderPanelId else { return .failure(.memberIsLeader(panelId)) }
+            guard names.insert(name).inserted else { return .failure(.duplicateName(name)) }
+            guard panels.insert(panelId).inserted else { return .failure(.duplicatePanel(panelId)) }
+            members.append(.init(panelId: panelId, name: name))
+        }
+        return .success(AdoptPanelsRequest(
+            workspaceId: workspaceId, leaderPanelId: leaderPanelId, members: members
+        ))
+    }
+
+    /// The CLI a pane title names, read the way an attach reads its leader's.
+    nonisolated static func cliHint(fromPaneTitle title: String) -> String? {
+        let lower = title.lowercased()
+        if lower.contains("codex") || lower.contains("gpt-") { return "codex" }
+        if lower.contains("kiro") { return "kiro" }
+        if lower.contains("claude") { return "claude" }
+        if lower.contains("gemini") { return "gemini" }
+        return nil
+    }
+
+    /// The team `team.adopt_panels` would leave behind, or why it is refused.
+    ///
+    /// Pure: it reads only what it is given and starts nothing, so the
+    /// members it returns name panes that already run and carry no spawn
+    /// command, and a test can check the result without a daemon.
+    ///
+    /// - Parameters:
+    ///   - workspacePanelTitles: every panel in the request's workspace, by id;
+    ///     nil when the workspace does not exist.
+    ///   - panelWorkspace: the workspace that holds a panel anywhere in the app.
+    static func planAdoptPanels(
+        _ request: AdoptPanelsRequest,
+        existingTeams: [String: Team],
+        workspacePanelTitles: [UUID: String]?,
+        workspaceDirectory: String,
+        panelWorkspace: (UUID) -> UUID?
+    ) -> Result<(team: Team, adopted: [AgentMember]), AdoptPanelsError> {
+        guard let panelTitles = workspacePanelTitles else { return .failure(.workspaceNotFound) }
+        // R7, as in `attachToWorkspace`: workspace-local and create-based teams do not mix.
+        if let existingGui = existingTeams.values.first(where: {
+            $0.workspaceId == request.workspaceId && !$0.id.hasPrefix("ws-")
+        }) {
+            return .failure(.existingGuiTeam(name: existingGui.id))
+        }
+        for panelId in [request.leaderPanelId] + request.members.map(\.panelId)
+        where panelTitles[panelId] == nil {
+            if let other = panelWorkspace(panelId), other != request.workspaceId {
+                return .failure(.panelInOtherWorkspace(panelId))
+            }
+            return .failure(.panelNotFound(panelId))
+        }
+
+        let teamName = workspaceTeamName(for: request.workspaceId)
+        var team: Team
+        if let existing = existingTeams[teamName] {
+            guard existing.workspaceId == request.workspaceId else {
+                return .failure(.teamInOtherWorkspace(name: teamName))
+            }
+            guard existing.leaderPanelId == request.leaderPanelId else {
+                return .failure(.leaderMismatch(team: teamName, leaderPanelId: existing.leaderPanelId))
+            }
+            team = existing
+        } else {
+            team = Team(
+                id: teamName,
+                leaderSessionId: "leader-attach-\(UUID().uuidString.prefix(8))",
+                leaderMode: "adopted",
+                leaderModel: "sonnet",
+                leaderCli: cliHint(fromPaneTitle: panelTitles[request.leaderPanelId] ?? ""),
+                leaderPanelId: request.leaderPanelId,
+                leaderWorkspaceId: request.workspaceId,
+                workingDirectory: workspaceDirectory,
+                workspaceId: request.workspaceId,
+                agents: [],
+                createdAt: Date(),
+                gitRepoRoot: nil,
+                worktreeMode: "off",
+                sharedWorktreeName: nil,
+                sharedWorktreePath: nil,
+                sharedWorktreeBranch: nil,
+                teamUuid: UUID().uuidString
+            )
+        }
+
+        for member in request.members {
+            if let current = team.agents.first(where: { $0.panelId == member.panelId }) {
+                return .failure(.panelAlreadyMember(panelId: member.panelId, name: current.name))
+            }
+            if team.agents.contains(where: { $0.name == member.name }) {
+                return .failure(.agentNameConflict(name: member.name, team: teamName))
+            }
+        }
+
+        var takenColors = Set(team.agents.map(\.color))
+        var adopted: [AgentMember] = []
+        for member in request.members {
+            let color = agentColor(forRole: member.name, taken: takenColors)
+            takenColors.insert(color)
+            let adoptedMember = AgentMember(
+                id: "\(member.name)@\(teamName)",
+                name: member.name,
+                teamName: teamName,
+                cli: cliHint(fromPaneTitle: panelTitles[member.panelId] ?? "") ?? "",
+                launchCommand: "",
+                model: "",
+                agentType: member.name,
+                color: color,
+                instructions: "",
+                workspaceId: request.workspaceId,
+                panelId: member.panelId,
+                parentSessionId: team.leaderSessionId,
+                claudeSessionId: nil,
+                createdAt: Date(),
+                worktreeName: nil,
+                worktreePath: nil,
+                worktreeBranch: nil,
+                originalSpawnCommand: nil,
+                originalAgentWorkDir: nil
+            )
+            adopted.append(adoptedMember)
+            team.agents.append(adoptedMember)
+        }
+        return .success((team: team, adopted: adopted))
+    }
+
+    /// Register panes that already run as members of their workspace's
+    /// `ws-<hex>` team, creating the team with `leaderPanelId` as its adopted
+    /// leader when there is none. Starts no process, sends no prompt, and
+    /// changes no focus or selection.
+    func adoptPanels(
+        _ request: AdoptPanelsRequest,
+        tabManager: TabManager?
+    ) -> Result<(team: Team, adopted: [AgentMember]), AdoptPanelsError> {
+        let workspace = tabManager?.tabs.first(where: { $0.id == request.workspaceId })
+        let titles = workspace.map { workspace in
+            workspace.panels.reduce(into: [UUID: String]()) { titles, entry in
+                titles[entry.key] = (entry.value as? TerminalPanel)?.displayTitle ?? ""
+            }
+        }
+        let planned = Self.planAdoptPanels(
+            request,
+            existingTeams: teams,
+            workspacePanelTitles: titles,
+            workspaceDirectory: workspace?.currentDirectory ?? "",
+            panelWorkspace: { AppDelegate.shared?.locateSurface(surfaceId: $0)?.workspaceId }
+        )
+        guard case .success(let (team, adopted)) = planned else { return planned }
+        teams[team.id] = team
+        TeamDataStore.shared.registerTeam(team.id, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
+        syncTeamStateToDaemon()
+        Logger.team.info("adopted \(adopted.count, privacy: .public) panel(s) into team '\(team.id, privacy: .public)'")
+        return planned
+    }
+
     /// Errors returned by `detachAgent`.
     enum DetachError: Error, CustomStringConvertible {
         case teamNotFound(name: String)
