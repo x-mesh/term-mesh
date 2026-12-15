@@ -2595,6 +2595,8 @@ class TerminalController {
         // Workspace-local attach/detach (no new workspace spawned)
         "team.attach",
         "team.detach",
+        // Register panes that already run, starting nothing
+        "team.adopt_panels",
     ]
 
     /// Dispatch ALL team commands via async path.
@@ -3176,6 +3178,8 @@ class TerminalController {
             return await asyncTeamAttach(params: params, id: id)
         case "team.detach":
             return await asyncTeamDetach(params: params, id: id)
+        case "team.adopt_panels":
+            return await asyncTeamAdoptPanels(params: params, id: id)
         case "team.add_agent":
             return await asyncTeamAddAgent(params: params, id: id)
         default:
@@ -3482,6 +3486,46 @@ class TerminalController {
             }
         }
         return v2Result(id: id, result)
+    }
+
+    /// Register running panes as members of their workspace's `ws-<hex>` team.
+    ///
+    /// Params: `workspace_id`, `leader_panel_id`, `members: [{panel_id, name}]`.
+    /// The request is parsed and checked here, off-main; only the app-state
+    /// checks and the roster write run on the main actor. Starts no process,
+    /// sends no prompt, and leaves focus and selection where they were.
+    private func asyncTeamAdoptPanels(params: [String: Any], id: Any?) async -> String {
+        let request: TeamOrchestrator.AdoptPanelsRequest
+        switch TeamOrchestrator.parseAdoptPanelsRequest(params) {
+        case .success(let parsed): request = parsed
+        case .failure(let error):
+            return v2Error(id: id, code: error.code, message: error.description)
+        }
+        let outcome = await MainActor.run {
+            TeamOrchestrator.shared.adoptPanels(
+                request,
+                tabManager: AppDelegate.shared?.tabManagerFor(tabId: request.workspaceId)
+            )
+        }
+        switch outcome {
+        case .success(let (team, adopted)):
+            return v2Result(id: id, .ok([
+                "team_name": team.id,
+                "workspace_id": team.workspaceId.uuidString,
+                "leader_panel_id": team.leaderPanelId.uuidString,
+                "agent_count": team.agents.count,
+                "adopted": adopted.map { member in
+                    [
+                        "agent_name": member.name,
+                        "agent_id": member.id,
+                        "agent_instance_id": member.agentInstanceId,
+                        "panel_id": member.panelId?.uuidString ?? "",
+                    ]
+                },
+            ]))
+        case .failure(let error):
+            return v2Error(id: id, code: error.code, message: error.description)
+        }
     }
 
     /// Detach a single agent from the caller's workspace-local team.

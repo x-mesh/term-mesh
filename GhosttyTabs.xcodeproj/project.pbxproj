@@ -380,6 +380,7 @@
 		PP220000000000000003 /* ProjectPresentationScopeP2Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */; };
 		TSBP000000000000000003 /* TeamSyncPayloadBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */; };
 		TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TEWS0003 /* TeamEventWakeSignalTests.swift */; };
+		TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TAPT0003 /* TeamAdoptPanelsTests.swift */; };
 		TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */; };
 		DG210000000000000003 /* DelegateDiagnosisP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */; };
 		DD210000000000000003 /* DelegateDedupP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD210000000000000006 /* DelegateDedupP1Tests.swift */; };
@@ -869,6 +870,7 @@
 		PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectPresentationScopeP2Tests.swift; sourceTree = "<group>"; };
 		TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSyncPayloadBudgetTests.swift; sourceTree = "<group>"; };
 		TEWS0003 /* TeamEventWakeSignalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamEventWakeSignalTests.swift; sourceTree = "<group>"; };
+		TAPT0003 /* TeamAdoptPanelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamAdoptPanelsTests.swift; sourceTree = "<group>"; };
 		TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshSettingsObserverTests.swift; sourceTree = "<group>"; };
 		DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDiagnosisP1Tests.swift; sourceTree = "<group>"; };
 		DD210000000000000006 /* DelegateDedupP1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelegateDedupP1Tests.swift; sourceTree = "<group>"; };
@@ -1409,6 +1411,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				PP220000000000000006 /* ProjectPresentationScopeP2Tests.swift */,
 				TSBP000000000000000006 /* TeamSyncPayloadBudgetTests.swift */,
 				TEWS0003 /* TeamEventWakeSignalTests.swift */,
+				TAPT0003 /* TeamAdoptPanelsTests.swift */,
 				TMSO00000000000000000006 /* TermMeshSettingsObserverTests.swift */,
 				DG210000000000000006 /* DelegateDiagnosisP1Tests.swift */,
 				DD210000000000000006 /* DelegateDedupP1Tests.swift */,
@@ -1984,6 +1987,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				PP220000000000000003 /* ProjectPresentationScopeP2Tests.swift in Sources */,
 				TSBP000000000000000003 /* TeamSyncPayloadBudgetTests.swift in Sources */,
 				TEWS0004 /* TeamEventWakeSignalTests.swift in Sources */,
+				TAPT0004 /* TeamAdoptPanelsTests.swift in Sources */,
 				TMSO00000000000000000003 /* TermMeshSettingsObserverTests.swift in Sources */,
 				DG210000000000000003 /* DelegateDiagnosisP1Tests.swift in Sources */,
 				DD210000000000000003 /* DelegateDedupP1Tests.swift in Sources */,
