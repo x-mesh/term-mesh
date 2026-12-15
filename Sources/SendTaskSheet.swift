@@ -677,8 +677,11 @@ struct SendTaskSheet: View {
             SendTaskSheetDebugState.closeConfirmation = nil
             cancel()
         case "close":
-            // The alert's Close button.
-            onClose()
+            // The alert's Close button: the alert goes first, as a click
+            // dismisses it before the action runs; a sheet dismissed under
+            // an attached alert stayed up in E2E.
+            closeConfirmation = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
         default:
             break
         }
