@@ -261,14 +261,8 @@ enum RemoteWorkLog {
     /// Serialized by `queue`; never call directly.
     private static func writeLine(_ line: String) {
         guard let data = "\(line)\n".data(using: .utf8) else { return }
-        if !FileManager.default.fileExists(atPath: path) {
-            FileManager.default.createFile(
-                atPath: path, contents: nil, attributes: [.posixPermissions: ownerOnlyMode]
-            )
-        }
-        guard let handle = FileHandle(forWritingAtPath: path) else { return }
+        guard let handle = openOwnFile() else { return }
         defer { try? handle.close() }
-        restrictToOwner(handle.fileDescriptor)
         if let size = try? handle.seekToEnd(), size > maxFileBytes {
             dropOldestHalf(handle, size: size)
         }
@@ -280,12 +274,112 @@ enum RemoteWorkLog {
     /// created this file world-readable. Checked on every write, not once:
     /// a file left by an earlier build, or recreated by another process of
     /// the same tag, would otherwise keep its old mode.
-    private static let ownerOnlyMode: mode_t = 0o600
+    private nonisolated static let ownerOnlyMode: mode_t = 0o600
 
-    private static func restrictToOwner(_ fd: Int32) {
+    /// The open log, or nil when the file at `path` is not one this account
+    /// alone owns and can write.
+    ///
+    /// The path is predictable and `/tmp` is writable by every account, so
+    /// what sits there may be another account's file, a link to one of this
+    /// account's own files elsewhere, or a file whose mode or access list
+    /// still lets others in. Writing would put remote host names, the account
+    /// name and ssh errors into it. So the file is opened without following a
+    /// link, checked through that descriptor (not the path, which can change
+    /// between a check and the write), narrowed only once it is known to be
+    /// ours and nowhere else, and checked again after narrowing.
+    private static func openOwnFile() -> FileHandle? {
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, ownerOnlyMode)
+        guard fd >= 0 else {
+            reportRefusal(errno == ELOOP ? "the path is a symbolic link" : "open failed (errno \(errno))")
+            return nil
+        }
+        guard let before = fileState(fd) else {
+            close(fd)
+            reportRefusal("fstat failed (errno \(errno))")
+            return nil
+        }
+        // Narrowing another account's file fails anyway, and narrowing a
+        // second name for one of ours would change that other file: only a
+        // file that is ours and has one name gets its mode and entries cut.
+        if before.ownerUID == getuid(), before.isRegular, before.linkCount == 1 {
+            if before.mode != ownerOnlyMode { _ = fchmod(fd, ownerOnlyMode) }
+            if before.hasExtendedACL { removeAccessList(fd) }
+        }
+        guard let after = fileState(fd) else {
+            close(fd)
+            reportRefusal("fstat failed (errno \(errno))")
+            return nil
+        }
+        if let reason = fileRefusal(after, currentUID: getuid()) {
+            close(fd)
+            reportRefusal(reason)
+            return nil
+        }
+        lastRefusal = nil
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    struct LogFileState: Equatable {
+        var ownerUID: uid_t
+        var mode: mode_t
+        var linkCount: nlink_t
+        var isRegular: Bool
+        var hasExtendedACL: Bool
+    }
+
+    /// Why the log must not be written to a file in this state, or nil.
+    ///
+    /// An access-list entry refuses the file even though only its owner can
+    /// add one: `openOwnFile` already removed what it could, so an entry left
+    /// here is one the owner could not remove, and it can grant others what
+    /// the mode does not.
+    nonisolated static func fileRefusal(_ state: LogFileState, currentUID: uid_t) -> String? {
+        if !state.isRegular { return "not a regular file" }
+        if state.ownerUID != currentUID { return "owned by uid \(state.ownerUID)" }
+        if state.linkCount != 1 { return "the file has \(state.linkCount) names" }
+        if state.mode != ownerOnlyMode { return "mode \(String(state.mode, radix: 8)) could not be narrowed" }
+        if state.hasExtendedACL { return "an access list could not be removed" }
+        return nil
+    }
+
+    private static func fileState(_ fd: Int32) -> LogFileState? {
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & 0o777 != ownerOnlyMode else { return }
-        _ = fchmod(fd, ownerOnlyMode)
+        guard fstat(fd, &info) == 0 else { return nil }
+        return LogFileState(
+            ownerUID: info.st_uid,
+            mode: info.st_mode & 0o7777,
+            linkCount: info.st_nlink,
+            isRegular: info.st_mode & S_IFMT == S_IFREG,
+            hasExtendedACL: hasAccessList(fd)
+        )
+    }
+
+    private static func hasAccessList(_ fd: Int32) -> Bool {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else { return false }
+        acl_free(UnsafeMutableRawPointer(acl))
+        return true
+    }
+
+    private static func removeAccessList(_ fd: Int32) {
+        guard let empty = acl_init(0) else { return }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        _ = acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED)
+    }
+
+    /// Serialized by `queue`.
+    private static var lastRefusal: String?
+
+    /// Say once, outside the refused file, why lines stop reaching it.
+    ///
+    /// Silence would leave a reader of an empty log guessing, and a line per
+    /// write would repeat what the first one said. No other path is tried: a
+    /// second fixed `/tmp` name is open to the same planting, and a file
+    /// elsewhere would not be where readers look. The in-memory lines the UI
+    /// shows are unaffected.
+    private static func reportRefusal(_ reason: String) {
+        guard reason != lastRefusal else { return }
+        lastRefusal = reason
+        NSLog("[remote-work] not writing %@: %@", path, reason)
     }
 
     private static let homeDirectory = NSHomeDirectory()
