@@ -75,6 +75,8 @@ gui_tests=(
   tests_v2/test_peer_mirror_reconnect_restores_viewer_grid.py
   tests_v2/test_remote_adopted_pane_host_restarted.py
   tests_v2/test_remote_adopted_pane_restart_reattach.py
+  # Last: it kills the staged GUI host to prove the viewer outlives it.
+  tests_v2/test_peer_mirror_remote_daemon_panes.py
 )
 localhost_tests=(
   tests_v2/test_peer_ports_project_owner.py
