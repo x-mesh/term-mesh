@@ -175,10 +175,61 @@ def main() -> int:
         viewer_daemon_log = Path("/tmp") / (Path(viewer_app_peer).name[:-len("-app-peer.sock")] + ".log")
         check_reply_round_trip(cleanup, viewer, gui, host, target, fixture_root, team, agent, transcript,
                                cli, env, viewer_fingerprint, viewer_app_peer, viewer_daemon_log)
+        check_send_after_daemon_restart(viewer, host, target, fixture_root, team, agent, transcript)
         print(f"PASS: viewer mesh send via daemon owner {daemon_socket} reached the GUI team agent "
               f"as one verified turn ({receipt['state']}, reply_slot={receipt.get('reply_slot')}); "
               "zero pane bytes")
     return 0
+
+
+def restart_fixture_daemon(target: str, fixture_root: Path) -> None:
+    """Restart the GUI host's daemon the way the runner's repair phase does."""
+    root = str(fixture_root)
+    engine = os.environ.get("TERMMESH_PEER_SCREEN_ENGINE", "")
+    script = (
+        f"root={root!r}; old=$(cat \"$root/pid\"); kill \"$old\" 2>/dev/null || true; "
+        "for _ in $(seq 1 80); do kill -0 \"$old\" 2>/dev/null || break; sleep .1; done; "
+        "rm -f \"$root/term-meshd-peer.sock\" \"$root/term-meshd.sock\"; "
+        "env XDG_DATA_HOME=\"$root/state\" XDG_RUNTIME_DIR=\"$root/runtime\" "
+        "TERMMESH_PEER_STATE_DIR=\"$root/state/peer-state\" "
+        "TERMMESH_SYNC_KEYCHAIN_DIR=\"$root/state/keychain\" "
+        "PATH=/tmp/term-mesh-release-relay-target/release:$HOME/.cargo/bin:$HOME/.local/bin:"
+        "/usr/local/bin:/usr/bin:/bin:$PATH "
+        "TERMMESH_PEER_SOCKET=\"$root/term-meshd-peer.sock\" "
+        "TERMMESH_DAEMON_UNIX_PATH=\"$root/term-meshd.sock\" "
+        f"TERMMESH_PEER_SCREEN_ENGINE={engine!r} "
+        "nohup /tmp/term-mesh-release-relay-target/release/term-meshd "
+        ">>\"$root/daemon.log\" 2>&1 & echo $! >\"$root/pid\"; "
+        "for _ in $(seq 1 120); do [ -S \"$root/term-meshd-peer.sock\" ] && exit 0; sleep .25; done; "
+        "tail -50 \"$root/daemon.log\" >&2; exit 1"
+    )
+    out = subprocess.run(["ssh", "-o", "BatchMode=yes", target, script],
+                         text=True, capture_output=True, timeout=60, check=False)
+    assert out.returncode == 0, ("fixture daemon did not come back", out.stdout, out.stderr)
+
+
+def check_send_after_daemon_restart(viewer, host, target, fixture_root, team, agent, transcript) -> None:
+    """A restarted daemon has forgotten the GUI app's route. The fixture app
+    runs without the daemon event subscription, so only the Hello that names
+    the daemon can put the route back, and it must do so before the viewer
+    sends (#1355 L2, L3)."""
+    restart_fixture_daemon(target, fixture_root)
+    baseline = transcript.read_bytes()
+    message = f"after daemon restart {uuid.uuid4().hex}"
+    request_id = str(uuid.uuid4())
+    try:
+        receipt = viewer._call("team.mesh.send", {
+            "team_name": team, "agent_id": agent["agent_id"], "host_key": host,
+            "request_id": request_id, "text": message,
+        }, timeout_s=30)
+    except termmeshError as error:
+        dump_fixture_logs(target, fixture_root)
+        raise AssertionError(f"mesh send right after the GUI host's daemon restarted failed: {error}") from error
+    assert receipt["state"] in {"submitted", "delivered"}, receipt
+    turn = wait_for(lambda: (lambda data: data if len(data) > len(baseline) else None)(transcript.read_bytes()),
+                    "turn after the daemon restart", timeout=10)
+    assert message in turn[len(baseline):].decode(), turn[len(baseline):]
+    print(f"PASS: a mesh send right after the GUI host's daemon restarted reached the team agent ({request_id})")
 
 
 def check_reply_round_trip(cleanup, viewer, gui, host, target, fixture_root, team, agent, transcript, cli, env,
