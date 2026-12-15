@@ -345,6 +345,7 @@ pub(crate) fn current_reply_instance_id(
     }
     let status = rpc_call(sock, "team.status", json!({ "team_name": team })).ok()?;
     let agents = status["result"]["agents"].as_array()?;
+    let panel_id = panel_id.map(|panel| roster_panel_id(sock, panel));
     instance_id_from_current_pane(agents, sender, panel_id.as_deref(), workspace_id.as_deref())
 }
 
@@ -461,7 +462,46 @@ pub(crate) fn adopted_reply_sender(
     let Some(agents) = status["result"]["agents"].as_array() else {
         return Ok(None);
     };
+    let panel_id = roster_panel_id(sock, panel_id);
     adopted_member_for_panel(agents, team, &panel_id)
+}
+
+/// A shell this Mac's daemon owns gets the daemon's surface id as
+/// `TERMMESH_PANEL_ID`, 32 hex digits, while the roster lists the app's panel
+/// id. The app maps one to the other: `system.identify` resolves the handle
+/// given as the caller's surface.
+fn roster_panel_id(sock: &PathBuf, panel_id: String) -> String {
+    if !is_daemon_surface_handle(&panel_id) {
+        return panel_id;
+    }
+    let Ok(workspace_id) = env::var("TERMMESH_WORKSPACE_ID") else {
+        return panel_id;
+    };
+    let identified = successful_rpc_envelope(rpc_call(
+        sock,
+        "system.identify",
+        json!({ "caller": { "workspace_id": workspace_id, "surface_id": panel_id } }),
+    ));
+    match identified.as_ref().ok().and_then(identified_caller_surface) {
+        Some(surface) => surface,
+        None => {
+            eprintln!(
+                "  Warning: could not resolve this pane's daemon surface {panel_id} to its panel"
+            );
+            panel_id
+        }
+    }
+}
+
+pub(crate) fn is_daemon_surface_handle(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(crate) fn identified_caller_surface(response: &Value) -> Option<String> {
+    response["result"]["caller"]["surface_id"]
+        .as_str()
+        .filter(|surface| !surface.is_empty())
+        .map(str::to_owned)
 }
 
 /// The agent a worker pane runs as, from its `TERMMESH_AGENT_NAME` and
@@ -1880,6 +1920,30 @@ mod adopted_panel_reply_tests {
             Ok(None)
         );
         assert_eq!(adopted_member_for_panel(&[], "ws-1", "LEADER"), Ok(None));
+    }
+
+    #[test]
+    fn only_a_daemon_surface_id_is_resolved_through_the_app() {
+        assert!(is_daemon_surface_handle("0123456789abcdef0123456789ABCDEF"));
+        assert!(!is_daemon_surface_handle(
+            "6F1C2B9E-1D2A-4C3B-9E8F-0A1B2C3D4E5F"
+        ));
+        assert!(!is_daemon_surface_handle("0123456789abcdef"));
+        assert!(!is_daemon_surface_handle(
+            "0123456789abcdef0123456789abcdeg"
+        ));
+    }
+
+    #[test]
+    fn the_identified_caller_surface_is_the_roster_panel() {
+        let response = json!({ "ok": true, "result": { "caller": { "surface_id": "P2" } } });
+        assert_eq!(identified_caller_surface(&response).as_deref(), Some("P2"));
+        let unknown = json!({ "ok": true, "result": { "caller": { "surface_id": null } } });
+        assert_eq!(identified_caller_surface(&unknown), None);
+        assert_eq!(
+            identified_caller_surface(&json!({ "ok": true, "result": { "caller": null } })),
+            None
+        );
     }
 
     #[test]

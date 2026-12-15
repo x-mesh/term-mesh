@@ -74,6 +74,20 @@ final class TerminalPanel: Panel, ObservableObject {
         peerPaneSessionPresent || remotePaneIDPresent
     }
 
+    /// Whether the shell in this pane runs on another machine. A shell this
+    /// Mac's daemon owns is also shown through a relay, but it runs here, and
+    /// `tm-agent` in it reaches this app by its surface handle.
+    var shellRunsOnAnotherMachine: Bool {
+        Self.shellRunsOnAnotherMachine(
+            isRemoteOrigin: isRemoteOrigin,
+            isDaemonOwned: daemonOwnedSurfaceSpec != nil
+        )
+    }
+
+    nonisolated static func shellRunsOnAnotherMachine(isRemoteOrigin: Bool, isDaemonOwned: Bool) -> Bool {
+        isRemoteOrigin && !isDaemonOwned
+    }
+
     private var lastPaneOriginFacts: PaneOriginFacts?
     /// The grid this pane last had while its surface existed. A relay leaf
     /// stays in the layout while its surface is unrealized, and needs a size.

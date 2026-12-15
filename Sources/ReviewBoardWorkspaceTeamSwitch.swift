@@ -104,7 +104,7 @@ extension WorkspaceTeamAdoptDraft {
             return WorkspaceTeamPaneSnapshot(
                 panelId: panelId,
                 title: workspace.panelTitle(panelId: panelId) ?? terminal.displayTitle,
-                isRemote: terminal.remoteHostKey != nil || terminal.peerPaneSession != nil,
+                isRemote: terminal.shellRunsOnAnotherMachine,
                 agentCLI: terminal.agentCLI?.rawValue
             )
         }

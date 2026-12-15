@@ -111,6 +111,12 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         XCTAssertNotNil(draft.validationError)
     }
 
+    func testAShellThisMacsDaemonOwnsIsLocalThoughARelayShowsIt() {
+        XCTAssertFalse(TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: true, isDaemonOwned: true))
+        XCTAssertTrue(TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: true, isDaemonOwned: false))
+        XCTAssertFalse(TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: false, isDaemonOwned: false))
+    }
+
     // MARK: - Pane badge
 
     func testBadgeFollowsAgentStateAndWaitingInput() {

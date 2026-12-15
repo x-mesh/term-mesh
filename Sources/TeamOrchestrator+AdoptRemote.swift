@@ -101,7 +101,9 @@ extension TeamOrchestrator {
         for index in adopted.indices {
             let member = adopted[index]
             guard let panelID = member.panelId,
-                  let session = workspace?.terminalPanel(for: panelID)?.peerPaneSession else { continue }
+                  let panel = workspace?.terminalPanel(for: panelID),
+                  panel.shellRunsOnAnotherMachine,
+                  let session = panel.peerPaneSession else { continue }
             let surfaceID = session.originSurface.surfaceID
             let host = RemoteHostStore.shared.sortedHosts.first {
                 $0.paneHostSpec.hostKey == session.lease.key
