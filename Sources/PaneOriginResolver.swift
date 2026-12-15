@@ -267,10 +267,16 @@ enum PaneOriginNotice {
         return name.isEmpty ? LanguageSettings.localized("another machine") : name
     }
 
+    /// A blocked cell shows its banner over the top of the terminal (32pt,
+    /// `GhosttySurfaceScrollView.layout`). Starting the body this many rows
+    /// down keeps it below the banner for any cell at least 11pt tall.
+    static let bannerRows = 3
+
     static func text(for state: PaneOriginCell.State, owner hint: String, cause: String? = nil) -> String {
         let owner = Self.owner(hint)
         func format(_ key: String) -> String { String(format: LanguageSettings.localized(key), owner) }
         let body: String
+        var topRows = 1
         switch state {
         case .connecting: body = format("Connecting to %@ for this pane…")
         case .attached: return ""
@@ -279,8 +285,9 @@ enum PaneOriginNotice {
             body = Self.body(for: reason, format: format)
                 + (cause.map { "\r\n\r\n" + String(format: LanguageSettings.localized("Cause: %@"), oneLine($0)) } ?? "")
                 + "\r\n\r\n" + LanguageSettings.localized("Press Return to try again.")
+            topRows = bannerRows
         }
-        return "\u{1B}[2J\u{1B}[H\r\n  " + body.replacingOccurrences(of: "\n", with: "\n  ") + "\r\n"
+        return "\u{1B}[2J\u{1B}[H" + String(repeating: "\r\n", count: topRows) + "  " + body.replacingOccurrences(of: "\n", with: "\n  ") + "\r\n"
     }
 
     private static func body(for reason: PaneOriginBlockReason, format: (String) -> String) -> String {

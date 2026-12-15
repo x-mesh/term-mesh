@@ -16407,6 +16407,17 @@ final class PaneOriginCellTests: XCTestCase {
         XCTAssertTrue(PaneOriginNotice.text(for: .blocked(.unreachable), owner: "mac-sub").contains("mac-sub"))
         XCTAssertEqual(PaneOriginNotice.text(for: .attached, owner: "mac-sub"), "")
     }
+
+    func testABlockedNoticeStartsBelowItsBanner() {
+        func blankRowsAbove(_ text: String) -> Int {
+            var rest = Substring(text.dropFirst("\u{1B}[2J\u{1B}[H".count))
+            var rows = 0
+            while rest.hasPrefix("\r\n") { rest = rest.dropFirst(); rows += 1 }
+            return rows
+        }
+        XCTAssertEqual(blankRowsAbove(PaneOriginNotice.text(for: .blocked(.noMatchingHost), owner: "mac-sub")), PaneOriginNotice.bannerRows)
+        XCTAssertEqual(blankRowsAbove(PaneOriginNotice.text(for: .connecting, owner: "mac-sub")), 1)
+    }
 }
 
 @MainActor
