@@ -403,8 +403,9 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
     func callTeamMethod(_ method: String, paramsJSON: String) async -> Result<String, PeerTeamCallFailure>?
     func meshHostPublicKey() async -> Data?
     /// This machine's key for clients that only want to know which machine
-    /// they reached (`host.machine-key.v1`). Unlike `meshHostPublicKey`, it
-    /// may answer from a cache: it runs on every handshake.
+    /// they reached (`host.machine-key.v1`). It runs on every handshake, so it
+    /// must answer without waiting on slow I/O: return nil rather than block
+    /// while the key is not known yet.
     func hostMachineKey() async -> Data?
     func verifyMeshHostProof(
         _ proof: PeerMeshHostProof, recipient: Data, nonce: Data

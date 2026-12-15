@@ -16028,6 +16028,32 @@ final class MeshHostMachineKeyCacheTests: XCTestCase {
         XCTAssertEqual(results, [key, key, key])
         XCTAssertEqual(calls, 1)
     }
+
+    func testConcurrentCallersNeverGetAKeyOfTheWrongSize() async {
+        let daemon = Daemon(answers: [Data(repeating: 9, count: 31)])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        async let a = cache.value()
+        async let b = cache.value()
+        let results = await [a, b]
+
+        XCTAssertEqual(results, [nil, nil])
+    }
+
+    func testAHandshakeNeverWaitsForTheDaemonButLaterOnesGetTheKey() async {
+        let daemon = Daemon(answers: [key])
+        let cache = MeshHostMachineKeyCache(fetch: { await daemon.next() })
+
+        let first = await cache.cachedValue()
+        let later = await cache.value()
+        let afterwards = await cache.cachedValue()
+        let calls = await daemon.calls
+
+        XCTAssertNil(first)
+        XCTAssertEqual(later, key)
+        XCTAssertEqual(afterwards, key)
+        XCTAssertEqual(calls, 1)
+    }
 }
 
 final class PaneOriginExportTests: XCTestCase {

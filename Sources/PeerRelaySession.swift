@@ -6299,12 +6299,11 @@ final class MeshHostPeerKey: @unchecked Sendable {
 
 /// This Mac's machine key, fetched from the daemon once and then kept.
 ///
-/// Every handshake from a `host.machine-key.v1` client asks for it, and the
-/// daemon RPC behind it can take its full timeout when the daemon is busy.
+/// The daemon RPC behind it can take its full timeout when the daemon is busy
+/// or down, so a handshake reads `cachedValue()`, which never waits for it.
 /// The key lives in a this-device-only keychain item, so it does not change
 /// while the app runs. Only a successful answer is kept: a daemon that was not
-/// up yet gets asked again by the next handshake. Concurrent first callers
-/// share one RPC. The mesh proof path does not read this cache, so a key the
+/// up yet gets asked again later. Concurrent first callers share one RPC. The mesh proof path does not read this cache, so a key the
 /// cache got wrong can mislabel a machine but cannot break authentication.
 actor MeshHostMachineKeyCache {
     static let shared = MeshHostMachineKeyCache(fetch: { await MeshHostProofDaemon.publicKey() })
@@ -6319,14 +6318,34 @@ actor MeshHostMachineKeyCache {
 
     func value() async -> Data? {
         if let cached { return cached }
-        if let inFlight { return await inFlight.value }
+        return await finish(startFetch())
+    }
+
+    /// The key if one is already known. Otherwise it starts the daemon RPC
+    /// for a later caller and answers nil at once.
+    func cachedValue() -> Data? {
+        if let cached { return cached }
+        let task = startFetch()
+        Task { _ = await self.finish(task) }
+        return nil
+    }
+
+    private func startFetch() -> Task<Data?, Never> {
+        if let inFlight { return inFlight }
         let fetch = self.fetch
-        let task = Task { await fetch() }
+        let task = Task { () -> Data? in
+            guard let key = await fetch(), key.count == PeerMachineKey.byteCount else { return nil }
+            return key
+        }
         inFlight = task
+        return task
+    }
+
+    private func finish(_ task: Task<Data?, Never>) async -> Data? {
         let key = await task.value
-        inFlight = nil
-        if let key, key.count == PeerMachineKey.byteCount { cached = key }
-        return cached
+        if let key { cached = key }
+        if inFlight == task { inFlight = nil }
+        return key
     }
 }
 
