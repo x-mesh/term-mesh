@@ -4613,6 +4613,18 @@ mod mesh_send_tests {
             ),
             missing()
         );
+        // A host may say the team is missing by code instead of by message.
+        let missing_by_code =
+            || Ok(json!({"id": 1, "error": {"code": "not_found", "message": "no such team"}}));
+        assert_eq!(
+            pick(missing_by_code(), Some("ws-1"), rows("app")),
+            rows("app")
+        );
+        assert_eq!(
+            pick(rows("daemon"), Some("ws-1"), missing_by_code()),
+            rows("daemon")
+        );
+        assert_eq!(pick(missing(), Some("ws-1"), missing_by_code()), missing());
         // A daemon error about something else is not a missing team.
         let other = || {
             Ok(json!({"id": 1, "error": {"code": -32000, "message": "host has no team subsystem"}}))
