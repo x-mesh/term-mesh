@@ -4525,6 +4525,18 @@ final class TeamOrchestrator: ObservableObject {
     /// id, and only a daemon-owned shell survives it, so a pane is matched by
     /// its id first and then by the daemon runner key it kept. A pane matched
     /// by neither is gone, and so is the session that ran in it.
+    /// The panes a saved switch may re-form around, with each one's runner
+    /// key. A pane whose shell runs on another machine is left out; one this
+    /// Mac's daemon owns is in, although it is shown through a relay too.
+    nonisolated static func workspaceTeamRestoreCandidates(
+        _ terminals: [(panelId: UUID, runsElsewhere: Bool, runnerKey: String?)]
+    ) -> [UUID: String?] {
+        terminals.reduce(into: [UUID: String?]()) { result, terminal in
+            guard !terminal.runsElsewhere else { return }
+            result[terminal.panelId] = .some(terminal.runnerKey)
+        }
+    }
+
     nonisolated static func resolveWorkspaceTeamSwitch(
         _ record: WorkspaceTeamSwitchRecord,
         workspaceId: UUID,
@@ -4596,10 +4608,11 @@ final class TeamOrchestrator: ObservableObject {
             let firstSeen = workspaceTeamRestoreFirstSeen[workspaceId] ?? now
             workspaceTeamRestoreFirstSeen[workspaceId] = firstSeen
             let mayDrop = dropUnresolved && now.timeIntervalSince(firstSeen) >= Self.workspaceTeamRestoreSpan
-            let livePanels = workspace.panels.reduce(into: [UUID: String?]()) { result, entry in
-                guard let terminal = entry.value as? TerminalPanel, terminal.remoteHostKey == nil else { return }
-                result[entry.key] = .some(terminal.daemonOwnedSurfaceSpec?.key)
-            }
+            let livePanels = Self.workspaceTeamRestoreCandidates(workspace.panels.compactMap { id, panel in
+                (panel as? TerminalPanel).map {
+                    (id, $0.shellRunsOnAnotherMachine, $0.daemonOwnedSurfaceSpec?.key)
+                }
+            })
             guard let request = Self.resolveWorkspaceTeamSwitch(
                 record, workspaceId: workspaceId, livePanels: livePanels
             ) else {
