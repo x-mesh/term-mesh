@@ -862,9 +862,20 @@ save_failed_attempt_log() {
   local f="$1" n="$2"
   local dest
   dest="$FAILED_ATTEMPT_LOG_DIR/$(basename "$f" .py)-attempt${n}.log"
-  mkdir -p "$FAILED_ATTEMPT_LOG_DIR"
-  cat "$APP_DEBUG_LOG.1" "$APP_DEBUG_LOG" > "$dest" 2>/dev/null || true
-  echo "SAVED app debug log of failed attempt $n: $dest"
+  local sources=()
+  local src
+  for src in "$APP_DEBUG_LOG.1" "$APP_DEBUG_LOG"; do
+    [ -f "$src" ] && sources+=("$src")
+  done
+  if [ "${#sources[@]}" -eq 0 ]; then
+    echo "NOT SAVED app debug log of failed attempt $n: no log at $APP_DEBUG_LOG"
+    return 0
+  fi
+  if mkdir -p "$FAILED_ATTEMPT_LOG_DIR" && cat "${sources[@]}" > "$dest"; then
+    echo "SAVED app debug log of failed attempt $n: $dest (${sources[*]})"
+  else
+    echo "NOT SAVED app debug log of failed attempt $n: copy to $dest failed"
+  fi
 }
 
 run_test_with_retry() {
