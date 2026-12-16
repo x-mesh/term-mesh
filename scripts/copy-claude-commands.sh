@@ -33,7 +33,14 @@ SRC_CMDS="${SRCROOT}/.claude/commands"
 DEST_CMDS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/claude-commands"
 
 SRC_SKILLS="${SRCROOT}/.claude/skills"
-DEST_SKILLS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/claude-skills"
+# Claude skills ship inside the Claude Code plugin that panes load through
+# CLAUDE_CODE_PLUGIN_DIRS, so they follow Settings > Claude Code Integration
+# and stay out of claude sessions outside term-mesh. The build phase rsyncs
+# Resources/claude-plugin before this script runs.
+DEST_SKILLS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/claude-plugin/skills"
+# Builds before the move bundled them here for ClaudeCommandInstaller to copy
+# into ~/.claude/skills; an incremental build must not keep that copy.
+LEGACY_DEST_SKILLS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/claude-skills"
 
 SRC_CODEX="${SRCROOT}/Resources/CodexPrompts"
 DEST_CODEX="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/codex-prompts"
@@ -50,8 +57,8 @@ DEST_CODEX_SKILLS="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/code
 # 전역에 깔면 다른 저장소의 같은 이름 /release 를 가린다. 예전 설치본은 retiredCommandNames 가 지운다.
 COMMANDS=(tm.md team.md team-up.md tm-op.md tm-bench.md watch.md rc.md)
 
-# 설치할 스킬 목록 (디렉토리명) — 새 스킬 추가 시 여기에 추가
-# 각 스킬은 .claude/skills/<name>/SKILL.md 형태여야 함
+# 플러그인에 넣을 스킬 목록 (디렉토리명) — 새 스킬 추가 시 여기에 추가
+# 각 스킬은 .claude/skills/<name>/SKILL.md 형태여야 함. Claude는 `term-mesh:<name>`으로 본다.
 SKILLS=(term-mesh-cli)
 
 # 설치할 Codex prompt 파일 목록 — Claude COMMANDS 와 짝을 이룬다.
@@ -105,33 +112,15 @@ for f in "${CODEX_PROMPTS[@]}"; do
     fi
 done
 
+rm -rf "$LEGACY_DEST_SKILLS"
 mkdir -p "$DEST_SKILLS"
 
 for skill in "${SKILLS[@]}"; do
     src_file="$SRC_SKILLS/$skill/SKILL.md"
     if [ -f "$src_file" ]; then
         mkdir -p "$DEST_SKILLS/$skill"
-        # Skills have YAML frontmatter, so the marker goes AFTER the closing '---'.
-        # Insert marker as an HTML comment on the line right after the frontmatter block.
-        awk '
-            BEGIN { in_fm = 0; fm_done = 0; printed_marker = 0 }
-            NR == 1 && /^---[[:space:]]*$/ { in_fm = 1; print; next }
-            in_fm && /^---[[:space:]]*$/ {
-                print
-                print "<!-- term-mesh-managed: do not remove this line -->"
-                in_fm = 0
-                fm_done = 1
-                printed_marker = 1
-                next
-            }
-            { print }
-            END {
-                if (!printed_marker) {
-                    # No frontmatter; nothing we can do — leader installer will treat as unmanaged
-                }
-            }
-        ' "$src_file" > "$DEST_SKILLS/$skill/SKILL.md"
-        echo "Copied skill $skill to bundle"
+        cp "$src_file" "$DEST_SKILLS/$skill/SKILL.md"
+        echo "Copied skill $skill to the bundled Claude Code plugin"
     else
         echo "warning: $src_file not found, skipping"
     fi
