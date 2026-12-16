@@ -852,6 +852,21 @@ if client is not None:
 PY
 }
 
+# The retry relaunches the app, and the new app keeps writing the same debug
+# log, which rotates once it grows. Copy it first, or the failed attempt's log
+# is gone by the time anyone reads the run.
+APP_DEBUG_LOG="/tmp/cmux-debug-com.termmesh.app.debug.log"
+FAILED_ATTEMPT_LOG_DIR="/tmp/term-mesh-e2e-failed/${E2E_RUN_ID}"
+
+save_failed_attempt_log() {
+  local f="$1" n="$2"
+  local dest
+  dest="$FAILED_ATTEMPT_LOG_DIR/$(basename "$f" .py)-attempt${n}.log"
+  mkdir -p "$FAILED_ATTEMPT_LOG_DIR"
+  cat "$APP_DEBUG_LOG.1" "$APP_DEBUG_LOG" > "$dest" 2>/dev/null || true
+  echo "SAVED app debug log of failed attempt $n: $dest"
+}
+
 run_test_with_retry() {
   local f="$1"
   local attempts=3
@@ -878,6 +893,7 @@ run_test_with_retry() {
       return "$classified"
     fi
 
+    save_failed_attempt_log "$f" "$n"
     if [ "$n" -ge "$attempts" ]; then
       rm -f "$output_file"
       return 1
