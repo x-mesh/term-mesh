@@ -31,6 +31,7 @@ ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 MODE_KEY = "socketControlMode"
 DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
 RESULT_PATH = f"/tmp/term-mesh-e2e-pane-socket-{os.getpid()}.txt"
+GO_PATH = f"/tmp/term-mesh-e2e-pane-socket-{os.getpid()}.go"
 
 
 def fail(msg: str) -> None:
@@ -91,16 +92,19 @@ def main() -> int:
                 fail(f"surface.split returned no surface: {res}")
             c.send_surface(sid, "echo SID=$TERMMESH_SURFACE_ID\n")
             wait_for(lambda: DAEMON_ID.search(c.read_terminal_text(sid)), 20, "a daemon-owned shell")
-            # The pane waits for the mode to change, then asks the app.
+            # The pane asks the app only once this test has seen the socket
+            # refuse an outsider, so its answer comes from termMeshOnly mode.
             c.send_surface(
                 sid,
-                f"sleep 6; '{CLI}' --socket '{SOCKET_PATH}' ping > {RESULT_PATH} 2>&1; echo RC=$? >> {RESULT_PATH}\n",
+                f"while [ ! -e {GO_PATH} ]; do sleep 0.2; done; "
+                f"'{CLI}' --socket '{SOCKET_PATH}' ping > {RESULT_PATH} 2>&1; echo RC=$? >> {RESULT_PATH}\n",
             )
 
         set_mode("termMeshOnly")
         # This process is not a descendant of the app or the daemon.
         refused = wait_for(lambda: cli_ping().stdout.strip() != "PONG", 5, "the socket to leave allowAll")
         print(f"outsider refused in termMeshOnly: {bool(refused)}")
+        Path(GO_PATH).touch()
         result = wait_for(
             lambda: Path(RESULT_PATH).exists() and "RC=" in Path(RESULT_PATH).read_text() and Path(RESULT_PATH).read_text(),
             20,
@@ -125,12 +129,12 @@ def main() -> int:
             except termmeshError:
                 pass
         defaults_restore(ENABLED_KEY, old_enabled, "bool")
-        if old_mode is not None:
-            defaults_restore(MODE_KEY, old_mode, "string")
-        try:
-            os.unlink(RESULT_PATH)
-        except OSError:
-            pass
+        defaults_restore(MODE_KEY, old_mode, "string")
+        for path in (RESULT_PATH, GO_PATH):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     print("PASS: a daemon-owned pane's shell reaches the app socket in termMeshOnly mode")
     return 0

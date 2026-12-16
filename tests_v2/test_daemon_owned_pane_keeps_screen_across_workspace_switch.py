@@ -138,8 +138,8 @@ def main() -> int:
             time.sleep(0.5)
             res = c._call("surface.split", {"surface_id": sid, "direction": "down", "focus": False}) or {}
             sibling = res.get("surface_id")
-            if not sibling:
-                fail(f"surface.split while away returned no surface: {res}")
+            if not sibling or sibling == sid:
+                fail(f"surface.split while away returned no new surface: {res}")
             time.sleep(0.5)
             c.select_workspace(ws)
 
