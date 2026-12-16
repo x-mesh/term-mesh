@@ -337,8 +337,10 @@ enum ClaudeCommandInstaller {
     }
 
     /// Removes `<name>/SKILL.md` for each retired skill that is still term-mesh's
-    /// copy, and the skill directory when nothing else is left in it. Tries every
-    /// name, then throws the first failure so the caller keeps the retry armed.
+    /// copy, and the skill directory when nothing else is left in it. An empty
+    /// directory alone is removed too, so a retry finishes a removal that deleted
+    /// the file but not the directory. Tries every name, then throws the first
+    /// failure so the caller keeps the retry armed.
     static func removeRetiredSkills(
         _ names: Set<String>,
         in dir: URL,
@@ -349,10 +351,15 @@ enum ClaudeCommandInstaller {
         for name in names.sorted() {
             let skillDir = dir.appendingPathComponent(name)
             let file = skillDir.appendingPathComponent("SKILL.md")
-            guard fm.fileExists(atPath: file.path), isManaged(file) else { continue }
+            let hasFile = fm.fileExists(atPath: file.path)
+            if hasFile && !isManaged(file) { continue }
+            let emptyAfterwards = { (try? fm.contentsOfDirectory(atPath: skillDir.path))?.isEmpty == true }
+            guard hasFile || emptyAfterwards() else { continue }
             do {
-                try fm.removeItem(at: file)
-                if (try? fm.contentsOfDirectory(atPath: skillDir.path))?.isEmpty == true {
+                if hasFile {
+                    try fm.removeItem(at: file)
+                }
+                if emptyAfterwards() {
                     try fm.removeItem(at: skillDir)
                 }
                 logger.info("Removed retired skill: \(name, privacy: .public)")

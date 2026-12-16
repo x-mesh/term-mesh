@@ -95,6 +95,20 @@ final class ClaudeCommandInstallerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: managed.appendingPathComponent("notes.md").path))
     }
 
+    /// A run that deleted SKILL.md but could not delete the directory leaves it
+    /// empty; the retry must still remove it.
+    func testARetryRemovesTheEmptyDirectoryLeftBehind() throws {
+        let leftover = dir.appendingPathComponent("term-mesh-cli")
+        try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
+        let unrelated = dir.appendingPathComponent("users-empty")
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
+
+        try ClaudeCommandInstaller.removeRetiredSkills(["term-mesh-cli"], in: dir, isManaged: isManagedSkill)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path), "only retired names are touched")
+    }
+
     func testAFailedSkillRemovalThrowsSoTheInstallIsRetried() throws {
         let managed = try writeSkill("term-mesh-cli", managed: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: managed.path)
