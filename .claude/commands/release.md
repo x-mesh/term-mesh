@@ -23,10 +23,10 @@ Accepted forms:
 
 2. Use `latest_tag` and `git log <latest-tag>..origin/develop --no-merges` to draft one changelog section. Include only user-visible changes and contributor credits. The section must start with `## [X.Y.Z] - YYYY-MM-DD`. Start from the entries already under `## [Unreleased]` in `CHANGELOG.md` on `origin/develop` and keep each one word for word: `prepare` moves them into the new section and refuses notes that leave one out. Write it to a temporary file.
 
-3. Run the daemon test suite on the pinned develop SHA. A test that fails on `develop` blocks the release until it is understood: the relay E2E below exercises one path and does not cover the rest of the daemon. Run it on mac-sub in a release worktree of its own, detached at the pinned SHA. It runs in parallel with the first relay E2E run in step 4, which uses mac-sub2 and the Linux peer; see the schedule there. Do not check out `/Users/jinwoo/work/term-mesh` itself: another session may be working in it. Each test Mac runs one topology at a time.
+3. Run the daemon test suite on the pinned develop SHA. A test that fails on `develop` blocks the release until it is understood: the relay E2E below exercises one path and does not cover the rest of the daemon. Run it on mac-sub2 in a release worktree of its own, detached at the pinned SHA, after the first relay E2E run of step 4 on lane B; see the schedule there. Do not check out `/Users/jinwoo/work/term-mesh` itself: another session may be working in it. Each test Mac runs one topology at a time.
 
    ```bash
-   ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && git fetch origin && \
+   ssh mac-sub2 'cd /Users/jinwoo/work/term-mesh && git fetch origin && \
      git worktree add --detach /Users/jinwoo/work/release-<version> <pinned-sha> && \
      cd /Users/jinwoo/work/release-<version> && \
      test "$(git rev-parse HEAD)" = "<pinned-sha>" && \
@@ -36,10 +36,10 @@ Accepted forms:
      ./scripts/fetch-libghostty-vt.sh >/dev/null && \
      cd daemon && cargo test --workspace --doc --locked && \
      cargo nextest run --workspace --locked'
-   ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && git worktree remove --force /Users/jinwoo/work/release-<version>'
+   ssh mac-sub2 'cd /Users/jinwoo/work/term-mesh && git worktree remove --force /Users/jinwoo/work/release-<version>'
    ```
 
-   The `test` and `git diff --quiet` checks run before any repository script and stop the chain: `HEAD` must equal the pinned SHA, no tracked file may differ, and `daemon` and `Proto` must have no untracked files. Without that the result does not describe the pinned SHA. `--locked` keeps `Cargo.lock` unchanged so the checkout stays clean for the E2E. The tests run under cargo-nextest (`cargo install --locked cargo-nextest` once on mac-sub): it took 100 s where `cargo test --test-threads=4` took 133 s. nextest does not run doctests, so `cargo test --doc` runs them first. `daemon/.config/nextest.toml` sets the rest. It caps the run at 4 threads: at the runner's default parallelism (its CPU count, 10) PTY tests with wall-clock deadlines fail even though they pass alone, and which ones fail changes from run to run. At 4 threads the whole workspace passed three times in a row. Do not raise it to make the suite faster. It also turns fail-fast off, so one failing test does not hide the failures after it.
+   The `test` and `git diff --quiet` checks run before any repository script and stop the chain: `HEAD` must equal the pinned SHA, no tracked file may differ, and `daemon` and `Proto` must have no untracked files. Without that the result does not describe the pinned SHA. `--locked` keeps `Cargo.lock` unchanged so the checkout stays clean for the E2E. The tests run under cargo-nextest (`cargo install --locked cargo-nextest` once on mac-sub2): it took 100 s where `cargo test --test-threads=4` took 133 s. nextest does not run doctests, so `cargo test --doc` runs them first. `daemon/.config/nextest.toml` sets the rest. It caps the run at 4 threads: at the runner's default parallelism (its CPU count, 10) PTY tests with wall-clock deadlines fail even though they pass alone, and which ones fail changes from run to run. At 4 threads the whole workspace passed three times in a row. Do not raise it to make the suite faster. It also turns fail-fast off, so one failing test does not hide the failures after it.
 
    Report the pinned SHA with the total passed and failed counts. If cargo fails before running tests (compile error, lockfile mismatch), that is a defect: stop.
 
@@ -58,14 +58,14 @@ Accepted forms:
 
    | Lane | Host | Runs, in order |
    |------|------|----------------|
-   | A | mac-sub | step 3 daemon tests, then the split churn below |
-   | B | mac-sub2 (runner) and `root@jw11` | relay groups `linux`, `localhost`, `scrollback` |
+   | A | mac-sub | the split churn below |
+   | B | mac-sub2 (runner) and `root@jw11` | relay groups `linux`, `localhost`, `scrollback`, then the step 3 daemon tests |
    | After A and B | mac-sub2 (runner) and mac-sub (`--mac-peer`) | relay groups `gui`, `backpressure` |
 
    The `gui` and `backpressure` groups lock `--mac-peer`. When lane A holds that lock, the suite skips both groups and reports them as `locked`; it does not wait. Start them only after both lanes finish:
 
    ```bash
-   # lane B, in parallel with lane A
+   # lane B, in parallel with lane A; the step 3 daemon tests follow on mac-sub2
    ./scripts/e2e-relay-suite.sh --runner mac-sub2 --mac-peer mac-sub --rev <pinned-sha> \
      --groups linux,localhost,scrollback \
      --receipt-dir /Users/jinwoo/.cache/term-mesh/release-receipts/<version>
@@ -89,12 +89,14 @@ Accepted forms:
    line ends with `(rerun: ...)`, the seed, workspace and cycle settings of that run: set all three
    to rerun a failure before you classify it. The seed alone reruns only the default 40 cycles.
 
-   Run it on lane A after the daemon tests:
+   Run it on lane A:
 
    ```bash
    ./scripts/e2e-remote.sh run mac-sub --rev <pinned-sha> --env TERMMESH_SPLIT_2PANE_CYCLES=220 \
      -- tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py
    ```
+
+   The runner retries a failed attempt with a new seed, so `exit=0` can hide a failure. Count the `RUN` lines in the log and report every failed attempt with its `(rerun: ...)` settings. A failed attempt blocks a stable or a preview release until you find its cause. A rerun of the same seed can pass, because a timing failure does not follow the seed. The runner copies the app debug log of each failed attempt before it retries, and prints `SAVED app debug log of failed attempt <n>: <path>`. Read that file on the test Mac, and measure the failing step until the cause is clear. If it prints `NOT SAVED`, rerun the seed and measure the failing step.
 
 5. Show the version, pinned develop SHA, changelog, relay receipt, and prepare effects: merge `develop→main`, create/push the release branch, and open the release PR. Ask one explicit confirmation. On approval:
 
