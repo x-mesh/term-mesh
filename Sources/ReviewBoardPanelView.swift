@@ -3,6 +3,7 @@ import SwiftUI
 #if DEBUG
 extension Notification.Name {
     static let debugReviewBoardSelectTab = Notification.Name("term-mesh.debug.reviewBoard.selectTab")
+    static let debugReviewBoardClose = Notification.Name("term-mesh.debug.reviewBoard.close")
 }
 #endif
 

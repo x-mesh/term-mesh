@@ -10,6 +10,7 @@ The test writes `reviewBoard.isClosed = false`, opens a window, and checks with
 `debug.reviewboard.state` that no new board panel mounted. It then checks the
 readout itself: the first `debug.reviewboard.tab` call must open the board in
 every window, and the second must select the requested tab in every panel.
+Last, `debug.reviewboard.close` closes the boards it opened.
 """
 
 import os
@@ -94,6 +95,12 @@ def main() -> int:
                 check(c, before)
             finally:
                 c.close_window(created)
+                # check() opened the board in every window. Later tests in this
+                # app run expect the closed board a window starts with.
+                if before["panels"] == 0:
+                    c._call("debug.reviewboard.close")
+                    wait_for(lambda s: s["panels"] == 0, 10,
+                             "the board to close in every window", lambda: board(c))
     finally:
         defaults_restore(CLOSED_KEY, old_closed)
         defaults_restore(ENABLED_KEY, old_enabled)

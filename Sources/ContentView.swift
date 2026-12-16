@@ -2368,6 +2368,9 @@ struct ContentView: View {
                 isReviewBoardClosed = false
             }
         })
+        view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .debugReviewBoardClose)) { _ in
+            isReviewBoardClosed = true
+        })
         #endif
 
         view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .reviewBoardSnapshotDidChange)) { _ in
