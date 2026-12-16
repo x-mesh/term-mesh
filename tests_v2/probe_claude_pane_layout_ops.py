@@ -20,6 +20,46 @@ DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
 TRUSTED_DIR = os.path.expanduser("~/work")
 
 
+
+PAINTER = r"""
+import os, signal, sys, time
+stop = sys.argv[1]; split = len(sys.argv) > 2 and sys.argv[2] == "split"
+def size():
+    r, c = os.popen("stty size < /dev/tty").read().split(); return int(r), int(c)
+state = {"n": 0, "redraw": True}
+signal.signal(signal.SIGWINCH, lambda *_: state.__setitem__("redraw", True))
+def w(b): os.write(1, b)
+while not os.path.exists(stop):
+    if state["redraw"]:
+        state["redraw"] = False
+        R, C = size()
+        out = "\x1b[?2026h\x1b[2J\x1b[H"
+        for i in range(1, R - 5):
+            out += "\x1b[%d;1Hline %06d %s" % (i, state["n"] + i, "x" * (C - 20))
+        out += "\x1b[%d;1H%s" % (R - 4, "-" * C)
+        out += "\x1b[%d;1H> " % (R - 3)
+        out += "\x1b[%d;1H%s" % (R - 2, "-" * C)
+        out += "\x1b[%d;3HSTATUS-ROW-KEEP n=000000" % (R - 1)
+        out += "\x1b[%d;3HMODE-ROW-KEEP" % R
+        out += "\x1b[%d;3H\x1b[?2026l" % (R - 3)
+        w(out.encode())
+    k = 1 + state["n"] % 3
+    head = "\x1b[?2026h\x1b[2;%dr" % (R - 6)
+    body = "\x1b[%dS" % k
+    for j in range(k):
+        state["n"] += 1
+        body += "\x1b[%d;1Hline %06d %s" % (R - 6 - k + 1 + j, state["n"] + R - 6, "y" * (C - 20))
+    body += "\x1b[r\x1b[%d;22H%06d\x1b[%d;1H\x1b[%d;3H\x1b[?2026l" % (R - 1, state["n"], R, R - 3)
+    if split:
+        w(head.encode()); time.sleep(0.002); w(body.encode())
+    else:
+        w((head + body).encode())
+    time.sleep(0.01)
+w(b"\x1b[r")
+time.sleep(600)
+"""
+
+
 def tm_agent() -> str:
     cli = os.environ.get("TERMMESH_CLI", "")
     for cand in (Path(cli).parent / "tm-agent", Path(cli).parent.parent / "Resources/bin/tm-agent"):
@@ -95,19 +135,29 @@ def main() -> int:
             if not daemon_sid:
                 raise termmeshError("no daemon-owned shell")
             pane = [p for p in c.list_panes() if p[3]][0][1]
-            c.send_surface(sid, f"cd {TRUSTED_DIR} && ~/.local/bin/claude\n")
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                text = c.read_terminal_text(sid)
-                if "shift+tab to cycle" in text or "shortcuts" in text:
-                    break
+            mode = os.environ.get("PROBE_PAINTER", "")
+            stop = f"/tmp/probe-painter-stop-{os.getpid()}"
+            script = f"/tmp/probe-painter-{os.getpid()}.py"
+            Path(script).write_text(PAINTER)
+
+            def start_painter():
+                if os.path.exists(stop):
+                    os.remove(stop)
+                c.send_surface(sid, f"clear; python3 {script} {stop} {mode}\n")
+                time.sleep(2.5)
+
+            def stop_painter():
+                Path(stop).write_text("x")
+                time.sleep(1.5)
+
+            def restart_painter():
+                c.send_surface(sid, "\x03")
                 time.sleep(0.5)
-            else:
-                raise termmeshError("claude did not start:\n" + "\n".join(rows(c.read_terminal_text(sid))[-12:]))
-            time.sleep(3)
+                start_painter()
+
+            start_painter()
             grid = c.read_grid(sid)
-            print(f"claude up: grid {grid.get('rows')}x{grid.get('cols')}")
-            print("bottom rows:\n" + "\n".join(app_rows(c, sid)[-6:]))
+            print(f"painter up ({mode or 'whole frames'}): grid {grid.get('rows')}x{grid.get('cols')}")
 
             def split_close(direction, hold):
                 r = c._call("surface.split", {"surface_id": sid, "direction": direction, "focus": False}) or {}
@@ -130,77 +180,26 @@ def main() -> int:
                 c.resize_pane(pane, direction, amount)
                 c.resize_pane(pane, back, amount)
 
-            def wait_idle(timeout=150):
-                deadline = time.time() + timeout
-                last, since = None, time.time()
-                while time.time() < deadline:
-                    text = "\n".join(app_rows(c, sid))
-                    if text != last or "esc to interrupt" in text:
-                        last, since = text, time.time()
-                    elif time.time() - since >= 4:
-                        return
-                    time.sleep(0.5)
-                print("  (wait_idle timed out)")
-
-            def turn(n):
-                c.send_surface(sid, f"Reply with the numbers 1 to {n}, one per line, nothing else. Do not use any tool.")
-                time.sleep(0.5)
-                c.send_surface(sid, "\r")
-                time.sleep(3)
-
-            def wheel(up, times):
+            def burst(fn, times, gap):
                 for _ in range(times):
-                    r = c._call("debug.peer.browse_wheel", {"surface_id": sid, "up": up}) or {}
-                    time.sleep(0.15)
-                return r
-
-            def turn_plain():
-                turn(150); wait_idle()
-
-            def wheel_up_down():
-                print("  wheel up:", wheel(True, 6)); time.sleep(1); print("  wheel down:", wheel(False, 10))
-
-            def help_esc():
-                c.send_surface(sid, "/help"); time.sleep(0.5); c.send_surface(sid, "\r"); time.sleep(2.5)
-                c.send_key_surface(sid, "escape"); time.sleep(1)
-
-            def long_input():
-                c.send_surface(sid, "word " * 120); time.sleep(1.5)
-                c.send_key_surface(sid, "ctrl+c"); time.sleep(1)
-
-            def turn_with_layout():
-                turn(300)
-                for i in range(8):
-                    split_close("down" if i % 2 else "right", 0.0); time.sleep(0.4)
-                wait_idle()
-
-            def turn_with_wheel():
-                turn(300)
-                for _ in range(4):
-                    wheel(True, 3); time.sleep(0.3); wheel(False, 5); time.sleep(0.3)
-                wait_idle()
-
-            def turn_with_workspace():
-                turn(300)
-                for _ in range(3):
-                    other_workspace(0.8); time.sleep(0.3)
-                wait_idle()
+                    fn(); time.sleep(gap)
 
             ops = [
-                ("turn: 150 lines", turn_plain),
-                ("wheel up 6 + down 10", wheel_up_down),
-                ("/help + escape", help_esc),
-                ("long input + ctrl+c", long_input),
-                ("turn 300 lines + split/close while streaming", turn_with_layout),
-                ("turn 300 lines + wheel while streaming", turn_with_wheel),
-                ("turn 300 lines + other workspace while streaming", turn_with_workspace),
-                ("tab in the pane + close hold=1.0", lambda: tab_in_pane(1.0)),
+                ("no operation, 5 s of frames", lambda: time.sleep(5)),
+                ("split down/right + close x10, hold 0", lambda: burst(lambda: (split_close("down", 0.0), split_close("right", 0.0)), 10, 0.1)),
+                ("split down + close x6, hold 0.3", lambda: burst(lambda: split_close("down", 0.3), 6, 0.2)),
+                ("split right + close x6, hold 0.3", lambda: burst(lambda: split_close("right", 0.3), 6, 0.2)),
+                ("tab in the pane + close x5", lambda: burst(lambda: tab_in_pane(0.3), 5, 0.2)),
+                ("other workspace + back x5", lambda: burst(lambda: other_workspace(0.4), 5, 0.2)),
+                ("focus the first pane + back x10", lambda: burst(lambda: (c.focus_surface(first), c.focus_surface(sid)), 10, 0.1)),
             ]
 
+            stop_painter()
             base_diff = differences(c, sid, agent, peer, daemon_sid)
             print(f"baseline differing rows: {len(base_diff)}")
             for i, a, d in base_diff:
                 print(f"  row {i}: app={a[:90]!r}\n          dmn={d[:90]!r}")
+            restart_painter()
 
             for name, op in ops:
                 try:
@@ -208,7 +207,7 @@ def main() -> int:
                 except termmeshError as exc:
                     print(f"OP {name}: could not run: {exc}")
                     continue
-                time.sleep(2.0)
+                stop_painter()
                 diff = differences(c, sid, agent, peer, daemon_sid)
                 grid = c.read_grid(sid)
                 print(f"OP {name}: differing rows {len(diff)} (grid {grid.get('rows')}x{grid.get('cols')})")
@@ -216,12 +215,10 @@ def main() -> int:
                     broken.append(name)
                     for i, a, d in diff[:6]:
                         print(f"  row {i}: app={a[:90]!r}\n          dmn={d[:90]!r}")
-                    c.send_surface(sid, "\x0c")
-                    time.sleep(2.0)
-                    print(f"  after Ctrl+L: differing rows {len(differences(c, sid, agent, peer, daemon_sid))}")
+                restart_painter()
 
-            c.send_surface(sid, "/exit\n")
-            time.sleep(2)
+            c.send_surface(sid, "\x03")
+            time.sleep(1)
             c.close_workspace(ws)
     finally:
         if old.returncode != 0:
