@@ -33,6 +33,13 @@ Then, with every cell present:
 - a mirror reconnect keeps each cell, in the same panel and the same state;
 - closing a cell asks the host to close its pane, blocked or attached.
 
+Last, again only with the fixture on this Mac: the saved host is
+disconnected, and the host opens a relay pane on the fixture daemon's socket,
+which the saved profile does not name. This Mac knows the owner's key but not
+that socket (`ownerSocketUnknown`). The new cell must connect the saved host
+by itself, learn the daemon socket from it and attach, with no
+`peer_host_connect` from the test.
+
 Run it with the staged remote fixture and its GUI host:
 
   TERMMESH_E2E_STAGE_REMOTE_FIXTURE=1 TERMMESH_E2E_GUI_SESSION_OWNER_FIXTURE=1 \\
@@ -146,6 +153,43 @@ def _close_cell(c, host_ws: str, cell: dict, relay_sid: str) -> None:
         raise termmeshError(f"the closed cell stayed in the mirror: {_origins(c)!r}")
 
 
+def _host_row(c, host_id: str) -> dict:
+    return next((h for h in c.peer_host_list() if h.get("id") == host_id), {})
+
+
+def _socket_learned_without_asking(c, host_ws: str, host_id: str, target: str, daemon_sock: str, token: str) -> None:
+    """The saved host keeps the owner's key but holds no connection, and its
+    profile names the fixture app's socket, so the owner has not told this
+    Mac about its daemon socket, where the host's next relay pane runs. The
+    cell must connect that host without `peer_host_connect` and attach once
+    the host reports the daemon socket as its own."""
+    c.peer_host_disconnect(host_id)
+    if not _wait(lambda: _host_row(c, host_id).get("state") != "connected", timeout_s=30):
+        raise termmeshError(f"the saved host stayed connected: {_host_row(c, host_id)!r}")
+    print(f"saved host before the new pane: {_host_row(c, host_id)!r}")
+    known = {o["panel_id"] for o in _origins(c)}
+    relay_sid = _open_relay_pane(
+        c, host_ws, {"ssh_target": target, "remote_sock_path": daemon_sock}, f"C{token}", None
+    )
+    cell = _wait(lambda: _new_origin(c, known, ("attached", "blocked", "connecting", "this_mac")), timeout_s=60)
+    if not cell:
+        raise termmeshError(f"the relay pane never showed as an origin cell: {_origins(c)!r}")
+    print(f"unknown-socket cell, first look: {cell!r}")
+    panel = cell["panel_id"]
+    cell = _wait(lambda: (o := _origin(c, panel)) and o.get("state") == "attached" and o, timeout_s=90)
+    if not cell:
+        raise termmeshError(
+            "a cell blocked on a socket the owner had not reported did not connect the saved host "
+            f"and attach: {_origin(c, panel)!r}, host {_host_row(c, host_id)!r}"
+        )
+    if cell.get("resolved_host") != host_id or not cell.get("has_session"):
+        raise termmeshError(f"the cell attached somewhere else or holds no session: {cell!r}")
+    c.send_surface(panel, f"echo ASKED_NOBODY_{token}\n")
+    if not _wait(lambda: f"ASKED_NOBODY_{token}" in _text(c, relay_sid), timeout_s=20):
+        raise termmeshError("typing into the cell did not reach the owner's shell")
+    _close_cell(c, host_ws, cell, relay_sid)
+
+
 def main() -> int:
     raw = os.environ.get(PROFILE_ENV, "").strip()
     profile = json.loads(raw)[0] if raw else {}
@@ -246,6 +290,14 @@ def main() -> int:
             if (_origin(c, attached) or {}).get("state") != "attached":
                 raise termmeshError(f"closing the blocked cell disturbed the attached one: {_origins(c)!r}")
         _close_cell(c, host_ws, _origin(c, attached), relay_sid)
+
+        # ── a known owner whose socket this Mac has not heard from it: the
+        # cell connects the saved host itself and attaches, no click needed.
+        daemon_sock = Path(remote_sock).parent / "term-meshd-peer.sock"
+        if target == "localhost" and daemon_sock.is_socket():
+            _socket_learned_without_asking(c, host_ws, host_id, target, str(daemon_sock), token)
+        else:
+            print("unknown-socket phase skipped: the fixture daemon socket is not on this Mac")
 
     print("PASS: mirrored relay panes attach to their owner or show why they cannot")
     return 0
