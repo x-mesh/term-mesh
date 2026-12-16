@@ -12,7 +12,10 @@ and the alias map and this file still failed, while the Makefile — which reall
 had been missed — went unchecked.
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -82,6 +85,41 @@ class ReleaseDistributionTests(unittest.TestCase):
                 (ROOT / "Resources/CodexSkills" / name / "SKILL.md").exists(),
                 f"CODEX_SKILLS lists {name} but Resources/CodexSkills/{name}/SKILL.md is missing",
             )
+
+    def test_claude_skills_ship_inside_the_plugin(self):
+        # Pane plugins follow Settings > Claude Code Integration; a copy in
+        # ~/.claude/skills would stay when the user turns the switch off.
+        self.assertRegex(self.copy_script, r'(?m)^DEST_SKILLS="[^"]*/claude-plugin/skills"$')
+        plugin_dir = ROOT / "Resources/claude-plugin/skills"
+        plugin_skills = {p.name for p in plugin_dir.iterdir() if p.is_dir()} if plugin_dir.is_dir() else set()
+        for name in shell_array(self.copy_script, "SKILLS"):
+            self.assertTrue(
+                (ROOT / ".claude/skills" / name / "SKILL.md").exists(),
+                f"SKILLS lists {name} but .claude/skills/{name}/SKILL.md is missing",
+            )
+            self.assertNotIn(name, plugin_skills, f"{name} would overwrite the plugin's own skill")
+            self.assertIn(
+                name, swift_string_set(self.installer, "retiredSkillNames"),
+                f"the installer must remove the old ~/.claude/skills/{name} copy",
+            )
+
+    def test_copy_script_moves_skills_into_the_plugin_and_drops_the_old_bundle_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = Path(tmp) / "Res"
+            (res / "claude-skills" / "term-mesh-cli").mkdir(parents=True)
+            (res / "claude-skills" / "term-mesh-cli" / "SKILL.md").write_text("stale\n")
+            subprocess.run(
+                [str(ROOT / "scripts/copy-claude-commands.sh")],
+                env={**os.environ, "SRCROOT": str(ROOT), "TARGET_BUILD_DIR": tmp,
+                     "UNLOCALIZED_RESOURCES_FOLDER_PATH": "Res"},
+                check=True, capture_output=True,
+            )
+            self.assertFalse((res / "claude-skills").exists(), "an incremental build kept the old claude-skills copy")
+            for name in shell_array(self.copy_script, "SKILLS"):
+                self.assertEqual(
+                    (res / "claude-plugin/skills" / name / "SKILL.md").read_text(),
+                    (ROOT / ".claude/skills" / name / "SKILL.md").read_text(),
+                )
 
     def test_make_install_commands_covers_every_bundled_command(self):
         match = re.search(r"@for cmd in ([\w\s-]+); do", self.makefile)

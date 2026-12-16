@@ -78,10 +78,12 @@ enum ClaudeCommandInstaller {
         Bundle.main.url(forResource: "claude-commands", withExtension: nil)
     }
 
-    /// 번들 내 스킬 디렉토리 (claude-skills/)
-    private static var bundleSkillsURL: URL? {
-        Bundle.main.url(forResource: "claude-skills", withExtension: nil)
-    }
+    /// 예전에 ~/.claude/skills 에 깔던 스킬. 이제 pane이 불러오는 Claude Code 플러그인에 실려
+    /// 설정의 Claude Code Integration 스위치를 따른다. 전역 사본은 스위치를 꺼도 남고 플러그인
+    /// 스킬과 겹치므로, 마커가 있는 설치본만 지운다.
+    static let retiredSkillNames: Set<String> = [
+        "term-mesh-cli"
+    ]
 
     /// 번들 내 Codex prompt 디렉토리 (codex-prompts/)
     private static var bundleCodexPromptsURL: URL? {
@@ -170,19 +172,15 @@ enum ClaudeCommandInstaller {
             logger.error("claude-commands bundle resource not found")
         }
 
-        let installClaudeSkills = needsVersionInstall || needsMigration || needsContentRefresh || needsClaudeSkillsRetry
-        if installClaudeSkills, let srcSkills = bundleSkillsURL {
+        let removeClaudeSkills = needsVersionInstall || needsMigration || needsContentRefresh || needsClaudeSkillsRetry
+        if removeClaudeSkills {
             do {
-                try installSkills(from: srcSkills, to: targetSkillsURL)
+                try removeRetiredSkills(retiredSkillNames, in: targetSkillsURL, isManaged: isManagedSkillFile)
                 UserDefaults.standard.set(false, forKey: claudeSkillsInstallRetryKey)
-                logger.info("Claude skills installed for version \(current, privacy: .public)")
             } catch {
                 UserDefaults.standard.set(true, forKey: claudeSkillsInstallRetryKey)
-                logger.error("Skill install failed: \(error.localizedDescription, privacy: .public)")
+                logger.error("Retired skill removal failed: \(error.localizedDescription, privacy: .public)")
             }
-        } else if installClaudeSkills {
-            UserDefaults.standard.set(false, forKey: claudeSkillsInstallRetryKey)
-            logger.debug("claude-skills bundle resource not found (optional)")
         }
 
         // Codex prompts → ~/.codex/prompts/ (native Codex command support).
@@ -236,7 +234,7 @@ enum ClaudeCommandInstaller {
     private static func managedBundleDigest() -> String {
         var hasher = SHA256()
         var any = false
-        let roots = [bundleCommandsURL, bundleSkillsURL, bundleCodexPromptsURL, bundleCodexSkillsURL].compactMap { $0 }
+        let roots = [bundleCommandsURL, bundleCodexPromptsURL, bundleCodexSkillsURL].compactMap { $0 }
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(
                 at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
@@ -338,6 +336,41 @@ enum ClaudeCommandInstaller {
         if let firstFailure { throw firstFailure }
     }
 
+    /// Removes `<name>/SKILL.md` for each retired skill that is still term-mesh's
+    /// copy, and the skill directory when nothing else is left in it. An empty
+    /// directory alone is removed too, so a retry finishes a removal that deleted
+    /// the file but not the directory. Tries every name, then throws the first
+    /// failure so the caller keeps the retry armed.
+    static func removeRetiredSkills(
+        _ names: Set<String>,
+        in dir: URL,
+        isManaged: (URL) -> Bool
+    ) throws {
+        let fm = FileManager.default
+        var firstFailure: Error?
+        for name in names.sorted() {
+            let skillDir = dir.appendingPathComponent(name)
+            let file = skillDir.appendingPathComponent("SKILL.md")
+            let hasFile = fm.fileExists(atPath: file.path)
+            if hasFile && !isManaged(file) { continue }
+            let emptyAfterwards = { (try? fm.contentsOfDirectory(atPath: skillDir.path))?.isEmpty == true }
+            guard hasFile || emptyAfterwards() else { continue }
+            do {
+                if hasFile {
+                    try fm.removeItem(at: file)
+                }
+                if emptyAfterwards() {
+                    try fm.removeItem(at: skillDir)
+                }
+                logger.info("Removed retired skill: \(name, privacy: .public)")
+            } catch {
+                logger.error("Retired skill removal failed for \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                firstFailure = firstFailure ?? error
+            }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
     /// 사용자 버전 파일을 `<name>.bak-yyyyMMdd-HHmmss` 로 백업.
     /// 심볼릭 링크면 resolved content를 읽어 일반 파일로 백업한다 (원본 보존이 목적).
     /// 실패해도 install은 계속 진행 — 데이터 손실보다 명령 노출이 우선이지만,
@@ -393,7 +426,7 @@ enum ClaudeCommandInstaller {
         return headLines.contains { $0.hasPrefix("<!-- term-mesh-managed:") }
     }
 
-    /// 스킬 설치. 각 스킬은 claude-skills/<name>/SKILL.md 구조로 번들에 있다.
+    /// 스킬 설치. 각 스킬은 번들 디렉토리 안에 <name>/SKILL.md 구조로 있다 (지금은 codex-skills).
     /// 디렉토리 단위로 순회하며, 기존에 같은 이름의 스킬이 있으면 managed 마커가 있을 때만 덮어쓴다.
     private static func installSkills(from src: URL, to dst: URL) throws {
         let fm = FileManager.default
