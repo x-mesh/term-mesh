@@ -60,6 +60,51 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         XCTAssertNil(draft.validationError)
     }
 
+    func testAFocusedShellLeavesTheLeadToTheAgentPaneFocusedLast() {
+        let shell = pane("a-shell")
+        let first = pane("b-claude", cli: "claude")
+        let last = pane("c-codex", cli: "codex")
+        let draft = WorkspaceTeamAdoptDraft(
+            workspaceId: UUID(),
+            panes: [shell, first, last],
+            focusedPanelId: shell.panelId,
+            recentlyFocusedPanelIds: [shell.panelId, last.panelId, first.panelId]
+        )
+        XCTAssertEqual(draft.leaderPanelId, last.panelId)
+        XCTAssertEqual(draft.memberRows.map(\.panelId), [first.panelId])
+        XCTAssertEqual(draft.memberRows.map(\.name), ["local-1"])
+    }
+
+    func testAFocusedShellWithoutFocusHistoryOffersTheFirstAgentPane() {
+        let shell = pane("a-shell")
+        let first = pane("b-claude", cli: "claude")
+        let second = pane("c-codex", cli: "codex")
+        let editor = pane("d-editor", cli: "neovim")
+        let draft = WorkspaceTeamAdoptDraft(
+            workspaceId: UUID(), panes: [shell, editor, second, first], focusedPanelId: shell.panelId
+        )
+        XCTAssertEqual(draft.leaderPanelId, first.panelId)
+    }
+
+    func testAFocusedAgentPaneLeadsEvenWhenAnotherWasFocusedBefore() {
+        let first = pane("a-claude", cli: "claude")
+        let second = pane("b-codex", cli: "codex")
+        let draft = WorkspaceTeamAdoptDraft(
+            workspaceId: UUID(),
+            panes: [first, second],
+            focusedPanelId: second.panelId,
+            recentlyFocusedPanelIds: [first.panelId]
+        )
+        XCTAssertEqual(draft.leaderPanelId, second.panelId)
+    }
+
+    func testAWorkspaceWithoutAgentPanesOffersTheFocusedPane() {
+        let first = pane("a-shell")
+        let focused = pane("b-shell")
+        let draft = WorkspaceTeamAdoptDraft(workspaceId: UUID(), panes: [first, focused], focusedPanelId: focused.panelId)
+        XCTAssertEqual(draft.leaderPanelId, focused.panelId)
+    }
+
     func testARemoteFocusedPaneCannotLeadSoTheFirstLocalPaneIsOffered() {
         let remote = pane("a-remote", cli: "claude", remote: true)
         let local = pane("b-local")
@@ -83,6 +128,7 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         let first = pane("b-claude", cli: "claude")
         let second = pane("c-codex", cli: "codex")
         var draft = WorkspaceTeamAdoptDraft(workspaceId: UUID(), panes: [shell, first, second], focusedPanelId: shell.panelId)
+        draft.leaderPanelId = shell.panelId
         XCTAssertNil(draft.validationError)
 
         draft.rows[0].name = "bad name"

@@ -42,14 +42,26 @@ struct WorkspaceTeamAdoptDraft: Equatable {
     /// Panes whose shell runs on another Mac. 1a adopts local panes only.
     let remotePanes: [WorkspaceTeamPaneSnapshot]
 
-    init(workspaceId: UUID, panes: [WorkspaceTeamPaneSnapshot], focusedPanelId: UUID?) {
+    /// - Parameter recentlyFocusedPanelIds: the workspace's panes, most
+    ///   recently focused first.
+    init(
+        workspaceId: UUID,
+        panes: [WorkspaceTeamPaneSnapshot],
+        focusedPanelId: UUID?,
+        recentlyFocusedPanelIds: [UUID] = []
+    ) {
         self.workspaceId = workspaceId
         let ordered = panes.sorted { ($0.title, $0.panelId.uuidString) < ($1.title, $1.panelId.uuidString) }
         let local = ordered.filter { !$0.isRemote }
         leaderOptions = local
         remotePanes = ordered.filter(\.isRemote)
-        leaderPanelId = local.first(where: { $0.panelId == focusedPanelId })?.panelId ?? local.first?.panelId
         let agents = local.filter { $0.agentCLI.map(Self.agentCLIs.contains) ?? false }
+        leaderPanelId = Self.defaultLeader(
+            local: local,
+            agents: agents,
+            focusedPanelId: focusedPanelId,
+            recentlyFocusedPanelIds: recentlyFocusedPanelIds
+        )
         // Members are numbered first, so they read local-1, local-2, … The
         // leader's row is numbered last; it only needs a name if the leader
         // is changed and that pane becomes a member.
@@ -60,6 +72,24 @@ struct WorkspaceTeamAdoptDraft: Equatable {
             Row(panelId: pane.panelId, title: pane.title, cli: pane.agentCLI ?? "",
                 isChecked: true, name: names[pane.panelId] ?? "")
         }
+    }
+
+    /// The sheet usually opens from the review board while a shell has focus,
+    /// so the focused pane alone would offer a shell to lead agents. An agent
+    /// pane leads by default: the focused one, else the one focused last, else
+    /// the first. A workspace without an agent pane offers the focused pane.
+    private static func defaultLeader(
+        local: [WorkspaceTeamPaneSnapshot],
+        agents: [WorkspaceTeamPaneSnapshot],
+        focusedPanelId: UUID?,
+        recentlyFocusedPanelIds: [UUID]
+    ) -> UUID? {
+        let agentIds = Set(agents.map(\.panelId))
+        let preference = (focusedPanelId.map { [$0] } ?? []) + recentlyFocusedPanelIds
+        if let agent = preference.first(where: agentIds.contains) ?? agents.first?.panelId {
+            return agent
+        }
+        return local.first(where: { $0.panelId == focusedPanelId })?.panelId ?? local.first?.panelId
     }
 
     /// Member rows exclude whichever pane is the leader.
@@ -108,7 +138,12 @@ extension WorkspaceTeamAdoptDraft {
                 agentCLI: terminal.agentCLI?.rawValue
             )
         }
-        self.init(workspaceId: workspace.id, panes: panes, focusedPanelId: workspace.focusedPanelId)
+        self.init(
+            workspaceId: workspace.id,
+            panes: panes,
+            focusedPanelId: workspace.focusedPanelId,
+            recentlyFocusedPanelIds: workspace.recentlyFocusedPanelIds
+        )
     }
 }
 
