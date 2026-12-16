@@ -359,6 +359,24 @@ extension PaneOriginResolver {
         let ids = hosts.map(\.hostID).sorted()
         return ids.isEmpty ? nil : .connectHosts(ids)
     }
+
+    /// Saved hosts a blocked cell connects on its own. Only for a socket the
+    /// owner has not told this Mac about: those hosts carry the owner's own
+    /// key, and connecting one makes it advertise its sockets, which the
+    /// resolve then checks as usual. Hosts picked by name are left to the
+    /// user, since a name can match a different machine. A host is tried
+    /// once, so an owner that is down does not get dialed on every layout.
+    static func hostsToConnectWithoutAsking(
+        for reason: PaneOriginBlockReason,
+        origin: Termmesh_Peer_V1_PaneOrigin,
+        candidates: [PaneOriginCandidate],
+        alreadyTried: Set<String>
+    ) -> [String] {
+        guard reason == .ownerSocketUnknown,
+              case .connectHosts(let ids) = action(for: reason, origin: origin, candidates: candidates)
+        else { return [] }
+        return ids.filter { !alreadyTried.contains($0) }
+    }
 }
 
 extension PaneOriginBlockReason {
