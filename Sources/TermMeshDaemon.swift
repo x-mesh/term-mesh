@@ -465,6 +465,15 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         )
     }
 
+    /// The daemon pid the app socket trusts once the event subscription has
+    /// connected. A connection whose peer cannot be read (it closed before
+    /// the lookup) trusts no pid: the previous daemon's pid may be reused by
+    /// an unrelated process whose children would then pass `isDescendant`.
+    static func trustedDaemonPid(afterConnectingTo peerPID: pid_t?) -> pid_t {
+        guard let peerPID, peerPID > 0 else { return 0 }
+        return peerPID
+    }
+
     /// Whether something is listening on a unix socket right now.
     ///
     /// A file at the path is not a daemon behind it: one killed uncleanly
@@ -2158,10 +2167,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 // was then refused. Trust follows the daemon this
                 // subscription is connected to, so it is right after any
                 // adopt path and after a daemon replacement.
-                if let peerPID, peerPID > 0 {
-                    DispatchQueue.main.async {
-                        TerminalController.shared.trustedDaemonPid = peerPID
-                    }
+                let trusted = TermMeshDaemon.trustedDaemonPid(afterConnectingTo: peerPID)
+                DispatchQueue.main.async {
+                    TerminalController.shared.trustedDaemonPid = trusted
                 }
                 // Finished before the read loop starts, so the restarted
                 // daemon holds this app's route as soon as it is reconnected.

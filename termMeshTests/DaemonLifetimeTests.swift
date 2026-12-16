@@ -1494,4 +1494,13 @@ final class DaemonEventSubscriptionTests: XCTestCase {
         // The fake daemon listens in this test process.
         XCTAssertEqual(recorder.peerPIDs, [getpid()])
     }
+
+    /// A connection whose peer could not be read clears the trust instead
+    /// of keeping the previous daemon's pid.
+    func testTrustedDaemonPidFollowsTheConnectedPeerAndClearsWithoutOne() {
+        XCTAssertEqual(TermMeshDaemon.trustedDaemonPid(afterConnectingTo: 4242), 4242)
+        XCTAssertEqual(TermMeshDaemon.trustedDaemonPid(afterConnectingTo: nil), 0)
+        XCTAssertEqual(TermMeshDaemon.trustedDaemonPid(afterConnectingTo: 0), 0)
+        XCTAssertEqual(TermMeshDaemon.trustedDaemonPid(afterConnectingTo: -1), 0)
+    }
 }
