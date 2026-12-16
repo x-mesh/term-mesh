@@ -264,6 +264,11 @@ final class TerminalPanel: Panel, ObservableObject {
                 let _ = daemon.terminateAgent(id: sessionId, force: false)
             }
         }
+        // dismantleNSView leaves the portal entry in place for SwiftUI's
+        // transient rebuilds, and the portal drops a dead entry only on a later
+        // sync. Until then the closed tab's last frame stays above the tab
+        // that is shown in its place.
+        TerminalWindowPortalRegistry.detachHostedView(hostedView)
         // Close the Ghostty surface immediately so plain shell PTY children are
         // terminated even if SwiftUI/AppKit keeps view references alive briefly.
         unfocus()
