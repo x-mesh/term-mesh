@@ -38,7 +38,7 @@ from termmesh import termmesh, termmeshError
 TEAM_NAME = f"rbload-{uuid.uuid4().hex[:8]}"
 AGENTS = [f"rbl{i}-{uuid.uuid4().hex[:4]}" for i in range(1, 9)]
 DOMAIN = "com.termmesh.app.debug"
-KEYS = {"cliPath.claude": ("-string", None), "reviewBoard.isClosed": ("-bool", "false")}
+KEYS = {"cliPath.claude": ("-string", None)}
 BG_TAB = os.environ.get("RBLOAD_BG_TAB") == "1"
 # Under claude's task directory so the Background tab reads it; per run so two
 # runs never share or delete each other's logs.
@@ -169,7 +169,6 @@ def main() -> int:
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         try:
             _write("cliPath.claude", "-string", str(fake))
-            _write("reviewBoard.isClosed", "-bool", "false")
             with termmesh() as client:
                 client.team_create(TEAM_NAME, [])
                 try:
@@ -200,8 +199,13 @@ def main() -> int:
                                               cwd=repo, env=env, text=True, capture_output=True, timeout=30)
                         if send.returncode != 0:
                             raise termmeshError(f"send {agent} exited {send.returncode}:\n{send.stdout}{send.stderr}")
+                    # Windows open with the board closed: the first call opens it,
+                    # the second picks the tab in the panel that call mounted.
                     # Both ways: a reused app can still show the tab an earlier run chose.
-                    client._call("debug.reviewboard.tab", {"tab": "background" if BG_TAB else "review"})
+                    tab = "background" if BG_TAB else "review"
+                    client._call("debug.reviewboard.tab", {"tab": tab})
+                    time.sleep(1)
+                    client._call("debug.reviewboard.tab", {"tab": tab})
                     time.sleep(8)
                     shot = client._call("debug.window.screenshot", {})
                     print(f"SHOT {shot.get('path') if isinstance(shot, dict) else shot}")

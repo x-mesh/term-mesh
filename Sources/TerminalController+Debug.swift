@@ -1174,9 +1174,11 @@ extension TerminalController {
         return .ok(["revealed": revealed])
     }
 
-    /// Switches every open Review Board panel to a tab. The tab is the panel's
-    /// `@State`, and synthesized clicks do not reach its buttons, so a socket
-    /// has no other way to show the Background tab.
+    /// Opens the Review Board in every window and switches every open panel to
+    /// a tab. The tab is the panel's `@State`, and synthesized clicks do not
+    /// reach its buttons, so a socket has no other way to show the Background
+    /// tab. A panel that this call opens mounts after the request, so call it
+    /// a second time to select the tab there.
     func v2DebugReviewBoardTab(params: [String: Any]) -> V2CallResult {
         guard let raw = params["tab"] as? String,
               let tab = ReviewBoardPanelView.DebugTab(rawValue: raw) else {
