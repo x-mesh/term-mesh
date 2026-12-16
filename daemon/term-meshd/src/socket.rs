@@ -3203,18 +3203,30 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
         // The shells users opened on this machine (`local-pane-` keys), so
         // the app can offer the ones no pane shows. Local control socket only.
         "user_shells.list" => {
+            // The screen is read only when asked: the recovery list previews
+            // it, the routine counts do not need it.
+            let with_screen = req
+                .params
+                .get("with_screen")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let shells = crate::peer::layout::PeerHost::active_host()
                 .map(|host| {
                     host.live_user_shells()
                         .into_iter()
                         .map(|(key, surface)| {
                             let info = surface.info();
-                            serde_json::json!({
+                            let mut shell = serde_json::json!({
                                 "key": key,
                                 "surface_id": surface.surface_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                                 "cwd": info.cwd,
                                 "foreground_busy": info.foreground_busy,
-                            })
+                                "foreground": surface.foreground_command(),
+                            });
+                            if with_screen {
+                                shell["screen"] = surface.screen_text().into();
+                            }
+                            shell
                         })
                         .collect::<Vec<_>>()
                 })
