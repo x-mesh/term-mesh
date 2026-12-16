@@ -19,7 +19,8 @@ class TerminalController {
     static let shared = TerminalController()
 
     /// PID of the daemon process, trusted as an ancestor for headless agents.
-    /// Set after daemon spawn or orphan reuse so isDescendant() grants access.
+    /// Set after daemon spawn or orphan reuse, and again each time the daemon
+    /// event subscription connects, so isDescendant() grants access.
     nonisolated(unsafe) var trustedDaemonPid: pid_t = 0
 
     nonisolated(unsafe) var socketPath = SocketControlSettings.socketPath()

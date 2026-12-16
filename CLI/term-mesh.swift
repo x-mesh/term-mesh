@@ -318,6 +318,12 @@ final class SocketClient {
         if socketFD < 0 {
             throw CLIError(message: "Failed to create socket")
         }
+        // The app answers a refused caller with one ERROR line and closes the
+        // connection, often before the request is written. Without this the
+        // write raises SIGPIPE and the CLI dies silently (exit 141), which is
+        // how a refused Claude hook showed up as a failure with no stderr.
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -354,7 +360,13 @@ final class SocketClient {
         try payload.withCString { ptr in
             let sent = Darwin.write(socketFD, ptr, strlen(ptr))
             if sent < 0 {
-                throw CLIError(message: "Failed to write to socket")
+                let writeError = errno
+                // A refusal is already waiting to be read; report it rather
+                // than the broken pipe it caused.
+                if let refusal = pendingErrorLine() {
+                    throw CLIError(message: refusal)
+                }
+                throw CLIError(message: "Failed to write to socket: \(String(cString: strerror(writeError)))")
             }
         }
 
@@ -396,6 +408,18 @@ final class SocketClient {
             response.removeLast()
         }
         return response
+    }
+
+    /// An `ERROR:` line the app already sent on this connection, if any.
+    private func pendingErrorLine() -> String? {
+        var pollFD = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&pollFD, 1, 0) > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = Darwin.read(socketFD, &buffer, buffer.count)
+        guard count > 0 else { return nil }
+        let text = String(decoding: buffer[0..<count], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.hasPrefix("ERROR:") ? text : nil
     }
 
     func sendV2(method: String, params: [String: Any] = [:]) throws -> [String: Any] {
