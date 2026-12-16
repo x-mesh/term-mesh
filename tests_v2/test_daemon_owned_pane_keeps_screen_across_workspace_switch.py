@@ -131,6 +131,35 @@ def main() -> int:
                     failures.append(f"trip {trip}: borders on {got}, expected {expected}")
 
             c.send_surface(sid, "\x03")
+
+            # A layout change made while the workspace is away still reaches
+            # the pane once it is back.
+            c.select_workspace(home)
+            time.sleep(0.5)
+            res = c._call("surface.split", {"surface_id": sid, "direction": "down", "focus": False}) or {}
+            if not res.get("surface_id"):
+                fail(f"surface.split while away returned no surface: {res}")
+            time.sleep(0.5)
+            c.select_workspace(ws)
+
+            def sizes():
+                grid = c.read_grid(sid)
+                c.send_surface(sid, "clear; echo PTY=$(stty size | tr ' ' x)=\n")
+                time.sleep(0.6)
+                pty = re.search(r"PTY=(\d+)x(\d+)=", c.read_terminal_text(sid))
+                return (int(grid["rows"]), int(grid["cols"])), pty and (int(pty.group(1)), int(pty.group(2)))
+
+            def settled():
+                grid, pty = sizes()
+                return (grid, pty) if pty == grid and grid[0] < rows - 5 else None
+
+            try:
+                grid, pty = wait_for(settled, 10, "the pane to take the split's size")
+                print(f"split while away: pane grid {grid}, pty {pty}")
+            except termmeshError:
+                grid, pty = sizes()
+                failures.append(f"split while away: pane grid {grid}, pty {pty}, rows before {rows}")
+
             c.close_workspace(ws)
             ws = None
             if failures:
