@@ -16580,6 +16580,31 @@ final class PaneOriginActionTests: XCTestCase {
         XCTAssertEqual(PaneOriginResolver.action(for: .ownerSocketUnknown, origin: origin(), candidates: hosts), .connectHosts(["ssh:mac-sub"]))
     }
 
+    func testOnlyAnUnknownSocketConnectsTheSameMachineWithoutAsking() {
+        let hosts = [host("ssh:mac-sub", key: key), host("ssh:other", key: nil)]
+        XCTAssertEqual(
+            PaneOriginResolver.hostsToConnectWithoutAsking(for: .ownerSocketUnknown, origin: origin(), candidates: hosts, alreadyTried: []),
+            ["ssh:mac-sub"]
+        )
+        for reason in PaneOriginBlockReason.allCases where reason != .ownerSocketUnknown {
+            let named = [host("ssh:mac-sub", key: nil), host("ssh:jw@mac-sub", key: Data(repeating: 9, count: 32), label: "mac-sub")]
+            XCTAssertEqual(
+                PaneOriginResolver.hostsToConnectWithoutAsking(for: reason, origin: origin(), candidates: named, alreadyTried: []),
+                [], "\(reason) picks a host by name or not at all, so the user chooses"
+            )
+        }
+    }
+
+    func testAHostIsConnectedWithoutAskingOnlyOnce() {
+        let hosts = [host("ssh:mac-sub", key: key), host("ssh:mac-sub-lan", key: key)]
+        XCTAssertEqual(
+            PaneOriginResolver.hostsToConnectWithoutAsking(
+                for: .ownerSocketUnknown, origin: origin(), candidates: hosts, alreadyTried: ["ssh:mac-sub"]
+            ),
+            ["ssh:mac-sub-lan"]
+        )
+    }
+
     func testAMismatchRefreshesTheSameNamedHost() {
         let hosts = [host("ssh:jw@mac-sub", key: Data(repeating: 9, count: 32), label: "mac-sub")]
         XCTAssertEqual(PaneOriginResolver.action(for: .machineMismatch, origin: origin(), candidates: hosts), .connectHosts(["ssh:jw@mac-sub"]))
