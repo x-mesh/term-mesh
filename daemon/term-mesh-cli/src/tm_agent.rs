@@ -4194,12 +4194,38 @@ fn mesh_failed(reason: impl AsRef<str>, request_id: Option<&str>) -> Value {
     })
 }
 
+/// Whether a host answered `team.recipients` by saying it has no such team.
+fn recipient_team_missing(response: &Value, team: &str) -> bool {
+    response["error"]["code"] == "not_found"
+        || response["error"]["message"].as_str() == Some(format!("team not found: {team}").as_str())
+}
+
+/// The daemon's recipients for `team`, or the app's when the daemon has no
+/// such team. A workspace team made by the review board switch lives only in
+/// the app, so the daemon answers `team not found` for it. The daemon's answer
+/// stands when the app cannot be reached or does not have the team either.
+fn recipients_falling_back_to_app(
+    daemon: Result<Value, String>,
+    team: Option<&str>,
+    app: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    let Some(team) = team else { return daemon };
+    if !matches!(&daemon, Ok(response) if recipient_team_missing(response, team)) {
+        return daemon;
+    }
+    match app() {
+        Ok(response)
+            if !recipient_team_missing(&response, team) && response.get("error").is_none() =>
+        {
+            Ok(response)
+        }
+        _ => daemon,
+    }
+}
+
 fn mesh_recipients(sock: &PathBuf, team: &str) -> Result<Vec<MeshRecipient>, String> {
     let response = rpc_call(sock, "team.recipients", json!({ "team_name": team }))?;
-    let scoped_missing = response["error"]["code"] == "not_found"
-        || response["error"]["message"].as_str()
-            == Some(format!("team not found: {team}").as_str());
-    if scoped_missing {
+    if recipient_team_missing(&response, team) {
         return Ok(Vec::new());
     }
     let response = successful_rpc_envelope(Ok(response))?;
@@ -4554,6 +4580,68 @@ where
 #[cfg(test)]
 mod mesh_send_tests {
     use super::*;
+
+    #[test]
+    fn recipients_fall_back_to_the_app_only_when_the_daemon_lacks_the_team() {
+        let missing =
+            || Ok(json!({"id": 1, "error": {"code": -32601, "message": "team not found: ws-1"}}));
+        let rows = |who: &str| Ok(json!({"id": 1, "result": {"recipients": [{"agent_id": who}]}}));
+        let pick =
+            |daemon: Result<Value, String>, team: Option<&str>, app: Result<Value, String>| {
+                recipients_falling_back_to_app(daemon, team, || app)
+            };
+
+        assert_eq!(pick(missing(), Some("ws-1"), rows("app")), rows("app"));
+        assert_eq!(
+            pick(rows("daemon"), Some("ws-1"), rows("app")),
+            rows("daemon")
+        );
+        assert_eq!(pick(missing(), Some("ws-1"), missing()), missing());
+        assert_eq!(
+            pick(
+                missing(),
+                Some("ws-1"),
+                Err("recipient host socket not found".into())
+            ),
+            missing()
+        );
+        assert_eq!(
+            pick(
+                missing(),
+                Some("ws-1"),
+                Ok(json!({"id": 1, "error": {"code": -32000, "message": "boom"}}))
+            ),
+            missing()
+        );
+        // A host may say the team is missing by code instead of by message.
+        let missing_by_code =
+            || Ok(json!({"id": 1, "error": {"code": "not_found", "message": "no such team"}}));
+        assert_eq!(
+            pick(missing_by_code(), Some("ws-1"), rows("app")),
+            rows("app")
+        );
+        assert_eq!(
+            pick(rows("daemon"), Some("ws-1"), missing_by_code()),
+            rows("daemon")
+        );
+        assert_eq!(pick(missing(), Some("ws-1"), missing_by_code()), missing());
+        // A daemon error about something else is not a missing team.
+        let other = || {
+            Ok(json!({"id": 1, "error": {"code": -32000, "message": "host has no team subsystem"}}))
+        };
+        assert_eq!(pick(other(), Some("ws-1"), rows("app")), other());
+        // A project lookup names no team, so it never falls back.
+        assert_eq!(pick(missing(), None, rows("app")), missing());
+        let mut app_called = false;
+        let _ = recipients_falling_back_to_app(rows("daemon"), Some("ws-1"), || {
+            app_called = true;
+            rows("app")
+        });
+        assert!(
+            !app_called,
+            "a daemon that has the team is the only host asked"
+        );
+    }
 
     #[test]
     fn mesh_reply_parses_text_or_a_file_but_not_both() {
@@ -5581,19 +5669,25 @@ fn main() {
             ));
             return;
         }
-        let sock = if *app {
-            detect_socket()
-        } else {
-            detect_daemon_socket()
+        let team = project
+            .is_none()
+            .then(|| resolve_team_name(cli.team.as_deref()));
+        let params = match (project, &team) {
+            (Some(project_id), _) => json!({ "project_id": project_id }),
+            (None, team) => json!({ "team_name": team }),
         };
-        let params = match project {
-            Some(project_id) => json!({ "project_id": project_id }),
-            None => json!({ "team_name": resolve_team_name(cli.team.as_deref()) }),
-        };
-        print_result(
+        let lookup = |sock: Option<PathBuf>| {
             sock.ok_or_else(|| "recipient host socket not found".to_string())
-                .and_then(|sock| rpc_call(&sock, "team.recipients", params)),
-        );
+                .and_then(|sock| rpc_call(&sock, "team.recipients", params.clone()))
+        };
+        let result = if *app {
+            lookup(detect_socket())
+        } else {
+            recipients_falling_back_to_app(lookup(detect_daemon_socket()), team.as_deref(), || {
+                lookup(detect_socket())
+            })
+        };
+        print_result(result);
         return;
     }
 
