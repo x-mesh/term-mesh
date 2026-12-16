@@ -16605,6 +16605,37 @@ final class PaneOriginActionTests: XCTestCase {
         )
     }
 
+    func testAHostThatFailedToConnectIsNotDialedAgain() {
+        var ledger = PaneOriginAutoConnectLedger()
+        let hosts = [host("ssh:mac-sub", key: key)]
+        XCTAssertEqual(ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(), candidates: hosts), ["ssh:mac-sub"])
+        // The connect failed: the cell is still blocked and the hosts list changes again.
+        XCTAssertEqual(ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(), candidates: hosts), [])
+        XCTAssertEqual(ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(hint: "other"), candidates: hosts), [])
+    }
+
+    func testAnAttachFreesItsHostForTheNextBlockedCell() {
+        var ledger = PaneOriginAutoConnectLedger()
+        let hosts = [host("ssh:mac-sub", key: key), host("ssh:mac-sub-lan", key: key)]
+        XCTAssertEqual(
+            ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(), candidates: hosts),
+            ["ssh:mac-sub", "ssh:mac-sub-lan"]
+        )
+        ledger.attached(through: "ssh:mac-sub")
+        // The host dropped its connection later and a new cell is blocked on its socket.
+        XCTAssertEqual(ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(), candidates: hosts), ["ssh:mac-sub"])
+    }
+
+    func testOtherReasonsLeaveTheLedgerAlone() {
+        var ledger = PaneOriginAutoConnectLedger()
+        let hosts = [host("ssh:mac-sub", key: nil)]
+        XCTAssertEqual(ledger.hostsToConnect(for: .unverifiedHost, origin: origin(), candidates: hosts), [])
+        XCTAssertEqual(
+            ledger.hostsToConnect(for: .ownerSocketUnknown, origin: origin(), candidates: [host("ssh:mac-sub", key: key)]),
+            ["ssh:mac-sub"]
+        )
+    }
+
     func testAMismatchRefreshesTheSameNamedHost() {
         let hosts = [host("ssh:jw@mac-sub", key: Data(repeating: 9, count: 32), label: "mac-sub")]
         XCTAssertEqual(PaneOriginResolver.action(for: .machineMismatch, origin: origin(), candidates: hosts), .connectHosts(["ssh:jw@mac-sub"]))

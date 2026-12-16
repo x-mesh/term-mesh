@@ -255,9 +255,7 @@ extension PeerWorkspaceMirrorController {
         }
         originCells[surfaceID] = entry
         if let session {
-            // Once this host drops its connection, the next cell blocked on
-            // its socket may connect it again without asking.
-            if case .attach(let hostID, _, _) = entry.cell.resolution { originAutoConnectedHosts.remove(hostID) }
+            if case .attach(let hostID, _, _) = entry.cell.resolution { originAutoConnect.attached(through: hostID) }
             showOriginBanner(for: entry, state: .attached)
             entry.io.resumeSessionInput()
             entry.io.showNotice("\u{1B}[2J\u{1B}[H")
@@ -317,11 +315,10 @@ extension PeerWorkspaceMirrorController {
         // be this Mac itself. `originHostsChanged` calls again once it is known.
         guard !thisMachineKey.isEmpty else { return }
         let store = RemoteHostStore.shared
-        let hostIDs = PaneOriginResolver.hostsToConnectWithoutAsking(
-            for: reason, origin: origin, candidates: store.paneOriginCandidates, alreadyTried: originAutoConnectedHosts
+        let hostIDs = originAutoConnect.hostsToConnect(
+            for: reason, origin: origin, candidates: store.paneOriginCandidates
         )
         for hostID in hostIDs {
-            originAutoConnectedHosts.insert(hostID)
             guard let host = store.hosts[hostID] else { continue }
             RemoteWorkLog.info("Origin pane on \(PaneOriginNotice.owner(origin.displayNameHint)): connecting \(host.displayName) to learn its sockets")
             store.connectSavedHost(host)

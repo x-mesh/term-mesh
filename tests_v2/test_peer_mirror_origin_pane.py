@@ -176,12 +176,26 @@ def _socket_learned_without_asking(c, host_ws: str, host_id: str, target: str, d
         raise termmeshError(f"the relay pane never showed as an origin cell: {_origins(c)!r}")
     print(f"unknown-socket cell, first look: {cell!r}")
     panel = cell["panel_id"]
-    cell = _wait(lambda: (o := _origin(c, panel)) and o.get("state") == "attached" and o, timeout_s=90)
+    # Every look until the attach. A cell that attaches straight away never
+    # took the path under test, so the blocked look must come first.
+    seen = [(cell.get("state"), cell.get("reason"))]
+
+    def _attached():
+        o = _origin(c, panel)
+        if o:
+            seen.append((o.get("state"), o.get("reason")))
+        return o if o and o.get("state") == "attached" else None
+
+    cell = _wait(_attached, timeout_s=90)
     if not cell:
         raise termmeshError(
             "a cell blocked on a socket the owner had not reported did not connect the saved host "
             f"and attach: {_origin(c, panel)!r}, host {_host_row(c, host_id)!r}"
         )
+    if ("blocked", "ownerSocketUnknown") not in seen:
+        raise termmeshError(f"the cell attached without first being blocked on the unknown socket: {seen!r}")
+    if _host_row(c, host_id).get("state") != "connected":
+        raise termmeshError(f"the cell attached but the saved host is not connected: {_host_row(c, host_id)!r}")
     if cell.get("resolved_host") != host_id or not cell.get("has_session"):
         raise termmeshError(f"the cell attached somewhere else or holds no session: {cell!r}")
     c.send_surface(panel, f"echo ASKED_NOBODY_{token}\n")
