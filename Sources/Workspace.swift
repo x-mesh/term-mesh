@@ -1088,6 +1088,9 @@ final class Workspace: Identifiable {
     /// pane before it reports the change, so `focusedPanelId` already names the
     /// new panel by then and cannot say where the cursor jump starts.
     @ObservationIgnored var cursorJumpLastFocusedPanelId: UUID?
+    /// Panes in the order they last took focus, most recent first, so the
+    /// team sheet can offer the agent pane the user was working in.
+    @ObservationIgnored var recentlyFocusedPanelIds: [UUID] = []
     @ObservationIgnored var isReconcilingFocusState = false
     @ObservationIgnored var focusReconcileScheduled = false
     @ObservationIgnored var geometryReconcileScheduled = false

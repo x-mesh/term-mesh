@@ -124,6 +124,8 @@ extension Workspace: BonsplitDelegate {
         }
         let cursorJumpSource = cursorJumpLastFocusedPanelId
         cursorJumpLastFocusedPanelId = panelId
+        recentlyFocusedPanelIds.removeAll { $0 == panelId || panels[$0] == nil }
+        recentlyFocusedPanelIds.insert(panelId, at: 0)
         playPaneCursorJump(fromPanelId: cursorJumpSource, toPanelId: panelId, inPane: focusedPane)
         let isManuallyUnread = manualUnreadPanelIds.contains(panelId)
         let markedAt = manualUnreadMarkedAt[panelId]
