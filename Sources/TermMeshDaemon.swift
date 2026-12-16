@@ -2149,7 +2149,20 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     self.startDaemon(assertIntent: false)
                 }
             },
-            onConnected: {
+            onConnected: { peerPID in
+                // The app socket admits processes descended from the trusted
+                // daemon pid, and every daemon pane's shell is one. That pid
+                // was set only where this app spawned or adopted the daemon,
+                // and an adopt that kept another owner's daemon returned
+                // before setting it: Claude's Stop hook in every daemon pane
+                // was then refused. Trust follows the daemon this
+                // subscription is connected to, so it is right after any
+                // adopt path and after a daemon replacement.
+                if let peerPID, peerPID > 0 {
+                    DispatchQueue.main.async {
+                        TerminalController.shared.trustedDaemonPid = peerPID
+                    }
+                }
                 // Finished before the read loop starts, so the restarted
                 // daemon holds this app's route as soon as it is reconnected.
                 let appSocket = await MainActor.run { TerminalController.shared.socketPath }
@@ -2653,7 +2666,7 @@ final class DaemonEventSubscription: @unchecked Sendable {
     private let socketPath: @Sendable () -> String?
     private let nextRequestID: @Sendable () -> Int
     private let onConnectFailure: @Sendable (_ consecutiveFailures: Int) -> Void
-    private let onConnected: @Sendable () async -> Void
+    private let onConnected: @Sendable (_ peerPID: pid_t?) async -> Void
     private let onEvent: EventHandler
     private let backoffSeconds: [Double]
     private let reconnectPauseSeconds: Double
@@ -2666,7 +2679,7 @@ final class DaemonEventSubscription: @unchecked Sendable {
         socketPath: @escaping @Sendable () -> String?,
         nextRequestID: @escaping @Sendable () -> Int,
         onConnectFailure: @escaping @Sendable (_ consecutiveFailures: Int) -> Void,
-        onConnected: @escaping @Sendable () async -> Void,
+        onConnected: @escaping @Sendable (_ peerPID: pid_t?) async -> Void,
         onEvent: @escaping EventHandler,
         backoffSeconds: [Double] = [1.0, 2.0, 5.0],
         reconnectPauseSeconds: Double = 1.0,
@@ -2681,6 +2694,14 @@ final class DaemonEventSubscription: @unchecked Sendable {
         self.backoffSeconds = backoffSeconds
         self.reconnectPauseSeconds = reconnectPauseSeconds
         self.connectSocket = connectSocket
+    }
+
+    /// The process on the other end of a connected Unix socket.
+    static func peerPID(of fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
+        return pid
     }
 
     /// A blocking `connect` to the Unix socket at `path`.
@@ -2806,7 +2827,7 @@ final class DaemonEventSubscription: @unchecked Sendable {
                 release(fd)
                 break
             }
-            await onConnected()
+            await onConnected(Self.peerPID(of: fd))
 
             // Read NDJSON lines until the connection drops or the stream stops.
             var buf = Data(capacity: 65536)

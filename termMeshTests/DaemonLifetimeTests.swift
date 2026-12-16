@@ -1216,9 +1216,11 @@ final class DaemonEventSubscriptionTests: XCTestCase {
         private var _connected = 0
         private var _failures = 0
         private var _lastID = 0
+        private var _peerPIDs: [pid_t?] = []
+        func connected(peer: pid_t?) { lock.lock(); _connected += 1; _peerPIDs.append(peer); lock.unlock() }
+        var peerPIDs: [pid_t?] { lock.lock(); defer { lock.unlock() }; return _peerPIDs }
         func nextID() -> Int { lock.lock(); defer { lock.unlock() }; _lastID += 1; return _lastID }
         func event(_ kind: String) { lock.lock(); _kinds.append(kind); lock.unlock() }
-        func connected() { lock.lock(); _connected += 1; lock.unlock() }
         func failed() { lock.lock(); _failures += 1; lock.unlock() }
         var kinds: [String] { lock.lock(); defer { lock.unlock() }; return _kinds }
         var connections: Int { lock.lock(); defer { lock.unlock() }; return _connected }
@@ -1317,7 +1319,7 @@ final class DaemonEventSubscriptionTests: XCTestCase {
             socketPath: { socketPath },
             nextRequestID: { recorder.nextID() },
             onConnectFailure: { _ in recorder.failed() },
-            onConnected: { recorder.connected() },
+            onConnected: { peer in recorder.connected(peer: peer) },
             onEvent: { kind, _ in recorder.event(kind) },
             backoffSeconds: [0.05],
             reconnectPauseSeconds: reconnectPause,
@@ -1476,5 +1478,20 @@ final class DaemonEventSubscriptionTests: XCTestCase {
         XCTAssertEqual(got, 0x41)
         byte = 0x42
         XCTAssertEqual(write(number, &byte, 1), 1, "stop shut down the reused descriptor")
+    }
+
+    /// The connection reports the process on the other end, so the app can
+    /// trust the daemon it is actually connected to as an ancestor of its
+    /// panes' processes, whichever way it found that daemon.
+    func testConnectReportsThePeerProcessOfTheDaemonSocket() throws {
+        let daemon = try FakeDaemon()
+        let recorder = Recorder()
+        let stream = subscription(daemon, recorder: recorder)
+        stream.start()
+        defer { stream.stop() }
+        _ = try XCTUnwrap(daemon.acceptSubscriber(timeout: 5))
+        XCTAssertTrue(waitUntil { recorder.connections == 1 })
+        // The fake daemon listens in this test process.
+        XCTAssertEqual(recorder.peerPIDs, [getpid()])
     }
 }
