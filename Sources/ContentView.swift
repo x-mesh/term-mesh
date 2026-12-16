@@ -4520,7 +4520,7 @@ struct ContentView: View {
               let panel = source.panels[target.panelId] else { return nil }
         return .workspacePane(
             isInDestination: source.id == tabManager.selectedWorkspace?.id,
-            isRelayViewer: (panel as? TerminalPanel)?.peerPaneSession != nil,
+            isRelayViewer: (panel as? TerminalPanel)?.copyableRelaySession != nil,
             sourceIsMirror: source.isPeerMirror
         )
     }

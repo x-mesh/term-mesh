@@ -2822,6 +2822,28 @@ extension TerminalController {
         return .ok(["profile_id": id.map { $0.uuidString as Any } ?? NSNull()])
     }
 
+    /// Test-only: what Option+Return in the switcher does to a pane, moving
+    /// it into `workspace_id` as a split. It takes the tab-drop path, so a
+    /// relay viewer is copied there and every other pane moves.
+    func v2DebugSurfaceBringHere(params: [String: Any]) -> V2CallResult {
+        guard let surfaceId = v2UUID(params, "surface_id"),
+              let workspaceId = v2UUID(params, "workspace_id") else {
+            return .err(code: "invalid_params", message: "Missing surface_id or workspace_id", data: nil)
+        }
+        let accepted: Bool? = v2MainSync {
+            guard let app = AppDelegate.shared,
+                  let located = app.locateSurface(surfaceId: surfaceId),
+                  let source = located.tabManager.tabs.first(where: { $0.id == located.workspaceId }),
+                  let destination = app.tabManagerFor(tabId: workspaceId)?.tabs.first(where: { $0.id == workspaceId })
+            else { return nil }
+            return destination.bringPanelHere(from: source, panelId: surfaceId)
+        }
+        guard let accepted else {
+            return .err(code: "not_found", message: "No surface \(surfaceId) or workspace \(workspaceId)", data: nil)
+        }
+        return .ok(["accepted": accepted])
+    }
+
     /// Test-only: the banner a new terminal shows when it runs in the app
     /// because the background service could not take it. `action: "state"`
     /// (default) reports it; `"dismiss"` clicks its Dismiss button.

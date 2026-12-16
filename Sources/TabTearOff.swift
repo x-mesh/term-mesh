@@ -199,7 +199,7 @@ extension AppDelegate {
               let panel = sourceWorkspace.panels[panelId] else { return nil }
         return TabTearOffPolicy.decide(
             isMirrorWorkspace: sourceWorkspace.mirrorForwardsLocalActions,
-            isRelayViewer: (panel as? TerminalPanel)?.peerPaneSession != nil,
+            isRelayViewer: (panel as? TerminalPanel)?.copyableRelaySession != nil,
             surfaceCountInWorkspace: sourceWorkspace.panels.count,
             workspaceCountInWindow: source.tabManager.tabs.count
         )
@@ -224,7 +224,7 @@ extension AppDelegate {
         case .noop:
             return TabTearOffResult(outcome: .noop)
         case .copyViewer:
-            guard let sourceSession = (panel as? TerminalPanel)?.peerPaneSession else {
+            guard let sourceSession = (panel as? TerminalPanel)?.copyableRelaySession else {
                 return .refused("relay viewer has no session")
             }
             tearOffViewerCopy(

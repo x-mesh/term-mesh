@@ -3528,9 +3528,10 @@ final class Workspace: Identifiable {
         }
 
         // Relay terminals are viewers of a host-owned surface. Preserve the
-        // original viewer and attach another one at the destination.
+        // original viewer and attach another one at the destination. A shell
+        // this Mac's daemon owns moves below like any local pane.
         if let sourcePanel = sourcePanel as? TerminalPanel,
-           let sourceSession = sourcePanel.peerPaneSession {
+           let sourceSession = sourcePanel.copyableRelaySession {
             let hostLabel = sourcePanel.remoteHostKey.map {
                 PeerHostProfileStore.shared.displayLabel(for: $0)
             }
