@@ -1658,7 +1658,15 @@ final class WindowTerminalPortal: NSObject {
             hostedView.isHidden = true
         }
 
-        if hasFiniteFrame && !Self.rectApproximatelyEqual(oldFrame, targetFrame) {
+        // A pane nobody can see keeps its frame until it is shown again. Its
+        // anchor still gets laid out while its workspace is away, and one such
+        // pass is 32pt shorter for about 30ms. Following it resized the grid
+        // down and back: the terminal moved its rows up, the PTY ended at the
+        // size it had, and a program that draws by absolute row was not told.
+        let followsAnchorFrame = Self.followsAnchorFrame(
+            visibleInUI: entry.visibleInUI, currentFrame: oldFrame
+        )
+        if followsAnchorFrame && hasFiniteFrame && !Self.rectApproximatelyEqual(oldFrame, targetFrame) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             hostedView.frame = targetFrame
@@ -1667,7 +1675,7 @@ final class WindowTerminalPortal: NSObject {
             hostedView.refreshSurfaceNow()
         }
 
-        if hasFiniteFrame {
+        if followsAnchorFrame && hasFiniteFrame {
             let expectedBounds = NSRect(origin: .zero, size: targetFrame.size)
             if !Self.rectApproximatelyEqual(hostedView.bounds, expectedBounds) {
                 CATransaction.begin()
@@ -1716,6 +1724,13 @@ final class WindowTerminalPortal: NSObject {
 #endif
 
         ensureDividerOverlayOnTop()
+    }
+
+    /// Whether a sync may move a hosted view to its anchor's frame. A hidden
+    /// pane that never had a usable frame still takes one, so its first
+    /// reveal does not start from an empty rect.
+    static func followsAnchorFrame(visibleInUI: Bool, currentFrame: NSRect) -> Bool {
+        visibleInUI || currentFrame.width <= tinyHideThreshold || currentFrame.height <= tinyHideThreshold
     }
 
     /// Hide/unhide the entire host view based on whether any entry is currently visible.
