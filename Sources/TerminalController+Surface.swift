@@ -60,7 +60,8 @@ extension TerminalController {
                     "pane_id": self.v2OrNull(paneUUID?.uuidString),
                     "pane_ref": self.v2Ref(kind: .pane, uuid: paneUUID),
                     "index_in_pane": self.v2OrNull(indexInPaneByPanelId[panel.id]),
-                    "selected_in_pane": self.v2OrNull(selectedInPaneByPanelId[panel.id])
+                    "selected_in_pane": self.v2OrNull(selectedInPaneByPanelId[panel.id]),
+                    "directory": self.v2OrNull(ws.panelDirectories[panel.id])
                 ]
                 return item
             }

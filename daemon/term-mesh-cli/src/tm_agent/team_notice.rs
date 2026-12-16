@@ -23,6 +23,8 @@ pub(crate) struct NoticeMember {
     pub role: String,
     pub panel_id: String,
     pub title: Option<String>,
+    /// The pane's current directory, with the home directory shown as `~`.
+    pub directory: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,10 +96,19 @@ pub(crate) fn notice_text(previous: Option<&str>, team: Option<&NoticeTeam>) -> 
     lines.push("Members:".to_string());
     for member in &team.members {
         let here = own.is_some_and(|own| own.panel_id == member.panel_id);
-        let place = match (&member.title, here) {
-            (_, true) => " (this pane)".to_string(),
-            (Some(title), false) => format!(" (pane \"{title}\")"),
-            (None, false) => String::new(),
+        let mut place = Vec::new();
+        if here {
+            place.push("this pane".to_string());
+        } else if let Some(title) = &member.title {
+            place.push(format!("pane \"{title}\""));
+        }
+        if let Some(directory) = &member.directory {
+            place.push(format!("in {directory}"));
+        }
+        let place = if place.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", place.join(", "))
         };
         lines.push(format!("- {} [{}]{}", member.name, member.role, place));
     }
@@ -134,6 +145,22 @@ fn short_title(title: &str) -> Option<String> {
     Some(short)
 }
 
+/// `directory` with a leading `home` shown as `~`.
+fn display_directory(directory: &str, home: Option<&str>) -> Option<String> {
+    let directory = directory.trim();
+    if directory.is_empty() {
+        return None;
+    }
+    match home.filter(|home| !home.is_empty() && *home != "/") {
+        Some(home) if directory == home => Some("~".to_string()),
+        Some(home) => match directory.strip_prefix(home) {
+            Some(rest) if rest.starts_with('/') => Some(format!("~{rest}")),
+            _ => Some(directory.to_string()),
+        },
+        None => Some(directory.to_string()),
+    }
+}
+
 /// Members from `team.recipients`, placed on panes by `team.status` and
 /// titled from `surface.list`. A member's recipient `agent_id` is its agent
 /// instance, not its pane; only the leader's is its panel id.
@@ -141,6 +168,7 @@ pub(crate) fn members_from(
     recipients: &Value,
     status: &Value,
     surfaces: &Value,
+    home: Option<&str>,
 ) -> Vec<NoticeMember> {
     let panels = status["result"]["agents"]
         .as_array()
@@ -157,7 +185,13 @@ pub(crate) fn members_from(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|surface| Some((surface["id"].as_str()?, surface["title"].as_str()?)))
+        .filter_map(|surface| {
+            Some((
+                surface["id"].as_str()?,
+                surface["title"].as_str().unwrap_or_default(),
+                surface["directory"].as_str(),
+            ))
+        })
         .collect::<Vec<_>>();
     recipients["result"]["recipients"]
         .as_array()
@@ -173,15 +207,19 @@ pub(crate) fn members_from(
                 })
                 .map_or(agent_id, |(_, panel)| *panel)
                 .to_string();
-            let title = titles
+            let surface = titles
                 .iter()
-                .find(|(id, _)| !panel_id.is_empty() && id.eq_ignore_ascii_case(&panel_id))
-                .and_then(|(_, title)| short_title(title));
+                .find(|(id, _, _)| !panel_id.is_empty() && id.eq_ignore_ascii_case(&panel_id));
+            let title = surface.and_then(|(_, title, _)| short_title(title));
+            let directory = surface
+                .and_then(|(_, _, directory)| *directory)
+                .and_then(|directory| display_directory(directory, home));
             Some(NoticeMember {
                 name,
                 role: recipient["role"].as_str().unwrap_or("member").to_string(),
                 panel_id,
                 title,
+                directory,
             })
         })
         .collect()
@@ -264,7 +302,12 @@ fn current_team(sock: &PathBuf) -> Result<Option<NoticeTeam>, ()> {
         .unwrap_or(Value::Null);
     Ok(Some(NoticeTeam {
         team,
-        members: members_from(&recipients, &status, &surfaces),
+        members: members_from(
+            &recipients,
+            &status,
+            &surfaces,
+            env::var("HOME").ok().as_deref(),
+        ),
         self_panel: self_panel(sock),
     }))
 }
@@ -327,6 +370,7 @@ mod tests {
             role: role.into(),
             panel_id: panel.into(),
             title: title.map(str::to_owned),
+            directory: None,
         }
     }
 
@@ -348,13 +392,17 @@ mod tests {
 
     #[test]
     fn leader_is_told_to_delegate_with_member_titles() {
-        let text = notice_text(None, Some(&team(Some("AF35")))).unwrap();
+        let mut current = team(Some("AF35"));
+        current.members[1].directory = Some("~/work/project/agentic/kube".into());
+        let text = notice_text(None, Some(&current)).unwrap();
         assert!(text.contains("this pane is its leader"), "{text}");
-        assert!(text.contains("- leader [leader] (this pane)"), "{text}");
         assert!(
-            text.contains("- local-2 [member] (pane \"mem-mesh 기록 및 세션 구성 상태\")"),
+            text.contains(
+                "(pane \"mem-mesh 기록 및 세션 구성 상태\", in ~/work/project/agentic/kube)"
+            ),
             "{text}"
         );
+        assert!(text.contains("- leader [leader] (this pane)"), "{text}");
         assert!(text.contains("tm-agent delegate <member>"), "{text}");
         assert!(text.contains("tm-agent wait"), "{text}");
     }
@@ -424,10 +472,12 @@ mod tests {
             { "agent_instance_id": "bba7ceaf", "panel_id": "56725fa3-6e62" }
         ] } });
         let surfaces = json!({ "result": { "surfaces": [
-            { "id": "AF35A1B7-5D88", "title": "aws-test" },
+            { "id": "AF35A1B7-5D88", "title": "aws-test", "directory": "/Users/me/work/aws-test" },
             { "id": "56725FA3-6E62", "title": "x".repeat(70) }
         ] } });
-        let members = members_from(&recipients, &status, &surfaces);
+        let members = members_from(&recipients, &status, &surfaces, Some("/Users/me"));
+        assert_eq!(members[0].directory.as_deref(), Some("~/work/aws-test"));
+        assert_eq!(members[1].directory, None);
         assert_eq!(members[1].panel_id, "56725fa3-6e62");
         assert_eq!(members[0].title.as_deref(), Some("aws-test"));
         assert_eq!(
@@ -435,6 +485,23 @@ mod tests {
             Some(61)
         );
         assert_eq!(members[2].title, None);
+    }
+
+    #[test]
+    fn home_is_shown_as_tilde_only_at_a_path_boundary() {
+        assert_eq!(
+            display_directory("/Users/me", Some("/Users/me")).as_deref(),
+            Some("~")
+        );
+        assert_eq!(
+            display_directory("/Users/me/x", Some("/Users/me")).as_deref(),
+            Some("~/x")
+        );
+        assert_eq!(
+            display_directory("/Users/meg/x", Some("/Users/me")).as_deref(),
+            Some("/Users/meg/x")
+        );
+        assert_eq!(display_directory(" ", Some("/Users/me")), None);
     }
 
     #[test]
