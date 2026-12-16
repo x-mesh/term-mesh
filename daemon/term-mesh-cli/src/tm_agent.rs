@@ -46,6 +46,8 @@ mod runbook;
 mod socket_rpc;
 #[path = "tm_agent/team.rs"]
 mod team;
+#[path = "tm_agent/team_notice.rs"]
+mod team_notice;
 #[path = "tm_agent/wait.rs"]
 mod wait;
 #[path = "tm_agent/watch.rs"]
@@ -1906,6 +1908,13 @@ struct Cli {
 enum Commands {
     #[command(hide = true)]
     ClaudeQuestion { action: String },
+    #[command(hide = true)]
+    ClaudeTeamNotice {
+        /// Forget what this session was told (SessionStart), so the next
+        /// prompt announces the team again.
+        #[arg(long)]
+        forget: bool,
+    },
     // ── Agent-side ─────────────────────────────────────────────────
     /// Submit a result report
     Report { content: Option<String> },
@@ -5167,6 +5176,10 @@ fn main() {
         let _ = claude_question::run(action);
         return;
     }
+    if let Commands::ClaudeTeamNotice { forget } = &cli.command {
+        team_notice::run(*forget);
+        return;
+    }
 
     // `ls` queries the host's own peer socket, not the team control
     // socket — handle it before detect_socket() (same rationale as Peer).
@@ -5747,6 +5760,7 @@ fn main() {
 
     let result = match cli.command {
         Commands::ClaudeQuestion { .. } => unreachable!("handled before socket resolution"),
+        Commands::ClaudeTeamNotice { .. } => unreachable!("handled before socket resolution"),
         // ── Agent-side commands ──────────────────────────────────
         Commands::Report { content } => run_report_command(
             &team,

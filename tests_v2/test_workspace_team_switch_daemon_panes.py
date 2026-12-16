@@ -167,6 +167,29 @@ def main() -> int:
                 if expected_team not in status:
                     fail(f"member pane did not resolve team {expected_team}: {status!r}")
 
+                # The team notice names a daemon pane's directory too: the
+                # daemon shell reports it like an app shell does.
+                member_dir = root / "member-dir"
+                member_dir.mkdir()
+                client.send_surface(member, f"cd {shlex.quote(str(member_dir))}\n")
+
+                def member_directory():
+                    rows = (client._call("surface.list", {"workspace_id": ws}) or {}).get("surfaces") or []
+                    for row in rows:
+                        seen = row.get("directory")
+                        if str(row.get("id")) == member and isinstance(seen, str) \
+                                and os.path.realpath(seen) == os.path.realpath(member_dir):
+                            return seen
+                    return None
+
+                wait_for(member_directory, 15, "surface.list to report the daemon pane's directory")
+                payload = shlex.quote('{"session_id":"e2e-daemon-' + uuid.uuid4().hex[:8] + '"}')
+                told = _run_in_surface(
+                    client, leader, f"printf %s {payload} | {tm} claude-team-notice", root / "leader.notice",
+                )
+                if "this pane is its leader" not in told or member_dir.name not in told:
+                    fail(f"the daemon leader's team notice lacks its role or the member directory: {told!r}")
+
                 inbox = root / "member.inbox"
                 client.send_surface(member, f"stty -icanon -echo; cat > {shlex.quote(str(inbox))}\n")
                 _wait_text(inbox)

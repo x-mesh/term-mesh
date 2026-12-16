@@ -23,14 +23,29 @@ fi
 
 case "$event" in
     session-start)
-        exec term-mesh claude-hook session-start --workspace-name-hint ;;
+        payload="$(cat)"
+        # A compacted, cleared or resumed session may have lost the team
+        # notice; the next prompt repeats it.
+        printf '%s' "$payload" | tm-agent claude-team-notice --forget 2>/dev/null
+        printf '%s' "$payload" | term-mesh claude-hook session-start --workspace-name-hint
+        exit $? ;;
     stop|notification)
         exec term-mesh claude-hook "$event" ;;
     question-capture|question-answered|question-cancelled)
         exec tm-agent claude-question "${event#question-}" ;;
-    turn-start|turn-end)
+    turn-start)
+        # Both readers need the same prompt payload, and stdin can be read once.
+        payload="$(cat)"
+        # Tells the session when its workspace's team switch changed. Silent
+        # when nothing changed or anything fails.
+        printf '%s' "$payload" | tm-agent claude-team-notice 2>/dev/null
         hook="$(cd "$(dirname "$0")/../../scripts" 2>/dev/null && pwd)/leader-turn-hook.sh"
         [ -x "$hook" ] || exit 0
-        exec "$hook" "--${event#turn-}" ;;
+        printf '%s' "$payload" | "$hook" --start
+        exit $? ;;
+    turn-end)
+        hook="$(cd "$(dirname "$0")/../../scripts" 2>/dev/null && pwd)/leader-turn-hook.sh"
+        [ -x "$hook" ] || exit 0
+        exec "$hook" --end ;;
 esac
 exit 0

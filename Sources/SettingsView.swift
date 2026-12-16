@@ -1995,7 +1995,7 @@ struct SettingsView: View {
 
                         SettingsCardDivider()
 
-                        SettingsCardNote("When enabled, new panes load Term-Mesh's Claude Code plugin, which reports session status and notifications. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.")
+                        SettingsCardNote("When enabled, new panes load Term-Mesh's Claude Code plugin. It reports session status and notifications, and tells Claude how to work with the other panes when the workspace is a team. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.")
                     }
 
                     SettingsCard {
