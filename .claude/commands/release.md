@@ -23,7 +23,7 @@ Accepted forms:
 
 2. Use `latest_tag` and `git log <latest-tag>..origin/develop --no-merges` to draft one changelog section. Include only user-visible changes and contributor credits. The section must start with `## [X.Y.Z] - YYYY-MM-DD`. Start from the entries already under `## [Unreleased]` in `CHANGELOG.md` on `origin/develop` and keep each one word for word: `prepare` moves them into the new section and refuses notes that leave one out. Write it to a temporary file.
 
-3. Run the daemon test suite on the pinned develop SHA. A test that fails on `develop` blocks the release until it is understood: the relay E2E below exercises one path and does not cover the rest of the daemon. Run it on mac-sub in a release worktree of its own, detached at the pinned SHA, and finish it before the E2E starts. Do not check out `/Users/jinwoo/work/term-mesh` itself: another session may be working in it. The runner takes one topology at a time.
+3. Run the daemon test suite on the pinned develop SHA. A test that fails on `develop` blocks the release until it is understood: the relay E2E below exercises one path and does not cover the rest of the daemon. Run it on mac-sub in a release worktree of its own, detached at the pinned SHA. It runs in parallel with the first relay E2E run in step 4, which uses mac-sub2 and the Linux peer; see the schedule there. Do not check out `/Users/jinwoo/work/term-mesh` itself: another session may be working in it. Each test Mac runs one topology at a time.
 
    ```bash
    ssh mac-sub 'cd /Users/jinwoo/work/term-mesh && git fetch origin && \
@@ -52,13 +52,31 @@ Accepted forms:
 
    Classify each test. A test is intermittent only if it passes in all three reruns and its full-run panic was a timeout (`... before timeout`, `did not ... within`). Everything else is a defect, including any test that fails even once alone, a test whose full-run panic was an assertion on state or data (interference between tests), and any case you cannot place. A defect is fixed in a separate PR, then plan again so the pinned SHA moves. The user may release with intermittent tests. Never rerun the whole suite until it goes green.
 
-4. Run the relay E2E suite against the pinned develop SHA. It runs every test that needs a staged remote fixture, which a plain suite run skips, through `scripts/e2e-remote.sh` (the test Mac's lock, a slot detached at the SHA, the display kept on):
+4. Run the relay E2E suite against the pinned develop SHA. It runs every test that needs a staged remote fixture, which a plain suite run skips, through `scripts/e2e-remote.sh` (the test Mac's lock, a slot detached at the SHA, the display kept on).
+
+   Run the checks of steps 3 and 4 on two lanes at the same time, then run the groups that need both Macs:
+
+   | Lane | Host | Runs, in order |
+   |------|------|----------------|
+   | A | mac-sub | step 3 daemon tests, then the split churn below |
+   | B | mac-sub2 (runner) and `root@jw11` | relay groups `linux`, `localhost`, `scrollback` |
+   | After A and B | mac-sub2 (runner) and mac-sub (`--mac-peer`) | relay groups `gui`, `backpressure` |
+
+   The `gui` and `backpressure` groups lock `--mac-peer`. When lane A holds that lock, the suite skips both groups and reports them as `locked`; it does not wait. Start them only after both lanes finish:
 
    ```bash
-   ./scripts/e2e-relay-suite.sh --runner mac-sub --mac-peer mac-sub2 --rev <pinned-sha> \
+   # lane B, in parallel with lane A
+   ./scripts/e2e-relay-suite.sh --runner mac-sub2 --mac-peer mac-sub --rev <pinned-sha> \
+     --groups linux,localhost,scrollback \
      --receipt-dir /Users/jinwoo/.cache/term-mesh/release-receipts/<version>
-   scp mac-sub:/Users/jinwoo/.cache/term-mesh/release-receipts/<version>/relay.json <receipt-path>
+   # after lanes A and B
+   ./scripts/e2e-relay-suite.sh --runner mac-sub2 --mac-peer mac-sub --rev <pinned-sha> \
+     --groups gui,backpressure \
+     --receipt-dir /Users/jinwoo/.cache/term-mesh/release-receipts/<version>
+   scp mac-sub2:/Users/jinwoo/.cache/term-mesh/release-receipts/<version>/relay.json <receipt-path>
    ```
+
+   Do not put a second check on a lane's host while it runs. If one lane fails, the other lane keeps its result: rerun only the failed check on the same SHA.
 
    Two tests in it are the required gates. A SKIP of either is a failure.
    - `test_remote_project_restart_reattach.py` (linux group, Linux peer `root@jw11`) must run create → app restart/adopt → host disconnect/reconnect. It holds exact leader attachment and nonzero relay bytes for 15 seconds past each recovery boundary, and writes `relay.json`.
@@ -70,6 +88,8 @@ Accepted forms:
    it at 40 cycles per workspace with a new seed each time; the release runs 220. Its first
    line ends with `(rerun: ...)`, the seed, workspace and cycle settings of that run: set all three
    to rerun a failure before you classify it. The seed alone reruns only the default 40 cycles.
+
+   Run it on lane A after the daemon tests:
 
    ```bash
    ./scripts/e2e-remote.sh run mac-sub --rev <pinned-sha> --env TERMMESH_SPLIT_2PANE_CYCLES=220 \
