@@ -88,6 +88,13 @@ final class TerminalPanel: Panel, ObservableObject {
         isRemoteOrigin && !isDaemonOwned
     }
 
+    /// The session a drag attaches one more viewer to, leaving this pane in
+    /// place. Nil for a shell this Mac's daemon owns: it also has a session,
+    /// but it is this Mac's pane, so a drag moves it like any local pane.
+    var copyableRelaySession: PeerPaneSession? {
+        shellRunsOnAnotherMachine ? peerPaneSession : nil
+    }
+
     private var lastPaneOriginFacts: PaneOriginFacts?
     /// The grid this pane last had while its surface existed. A relay leaf
     /// stays in the layout while its surface is unrealized, and needs a size.
