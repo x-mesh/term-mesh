@@ -230,6 +230,9 @@ struct VerticalTabsSidebar: View {
             SidebarFleetRestoreBanner()
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+            SidebarDetachedShellsBanner()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
             // Phase 2.5 — resumable team counter. Hidden when count == 0.
             SidebarResumableFooter()
                 .frame(maxWidth: .infinity, alignment: .leading)

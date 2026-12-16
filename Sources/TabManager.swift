@@ -707,6 +707,35 @@ class TabManager {
         restoreSession(session)
     }
 
+    /// Bring shells the daemon still runs back as one workspace, the way a
+    /// session restore lays them out: each leaf of `tree` shows the shell its
+    /// tab id names in `specs`. `id` is the workspace the shells used to be
+    /// in; reusing it lets a saved team switch re-form around them. It is
+    /// dropped when a live workspace already has it. `attach` connects the
+    /// laid-out panes to the daemon; tests lay out without connecting.
+    @discardableResult
+    func restoreDetachedWorkspace(
+        id: UUID?,
+        title: String,
+        directory: String,
+        tree: ExternalTreeNode,
+        specs: [String: PeerRunnerSurfaceSpec],
+        attach: @MainActor (ExternalTreeNode, [String: PeerRunnerSurfaceSpec], Workspace) -> Void = {
+            DaemonOwnedPanes.restore(savedTree: $0, specs: $1, in: $2)
+        }
+    ) -> Workspace {
+        let restoredID = id.flatMap { candidate in
+            tabs.contains(where: { $0.id == candidate }) ? nil : candidate
+        }
+        let workspace = addWorkspace(workingDirectory: directory, select: true, id: restoredID)
+        workspace.customTitle = title
+        workspace.title = title
+        restoreSplitTree(tree, in: workspace, fallbackDirectory: directory, paneDirectories: [:])
+        attach(tree, specs, workspace)
+        scheduleSessionSave()
+        return workspace
+    }
+
     private func restoreSession(_ session: SavedSessionState) {
         // Remove the default workspace created by init
         tabs.removeAll()

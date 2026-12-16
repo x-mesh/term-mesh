@@ -309,6 +309,8 @@ struct CommandPaletteSwitcherWorkspaceInput {
     let panes: [CommandPaletteSwitcherPaneInput]
     let layout: CommandPaletteSwitcherLayoutNode?
     var focusedPanelId: UUID? = nil
+    /// Shells the daemon runs that no pane shows; choosing restores them.
+    var isDetached = false
 }
 
 struct CommandPaletteSwitcherPane: Identifiable, Equatable {
@@ -341,6 +343,7 @@ struct CommandPaletteSwitcherGroup: Identifiable, Equatable {
     /// where a search should land inside this workspace.
     let bestPaneId: UUID?
     var focusedPanelId: UUID? = nil
+    var isDetached = false
 
     /// A group listing only agents that have no pane here.
     var isAgentDirectory: Bool { !panes.isEmpty && panes.allSatisfy(\.isPaneless) }
@@ -409,11 +412,14 @@ enum CommandPaletteBringHereAction: Equatable {
     /// Another view of the same host surface opens in the current workspace;
     /// the original pane stays where it is.
     case openHereToo
+    /// A shell the daemon runs that no pane shows opens in a tab here.
+    case showHere
 
     var footerLabel: String {
         switch self {
         case .moveHere: return "Move here"
         case .openHereToo: return "Open here too"
+        case .showHere: return "Show here"
         }
     }
 }
@@ -425,6 +431,8 @@ enum CommandPaletteBringHereSource: Equatable {
     case hostPane(listed: Bool)
     /// A pane in a local or mirror workspace.
     case workspacePane(isInDestination: Bool, isRelayViewer: Bool, sourceIsMirror: Bool)
+    /// A shell this Mac's daemon runs that no pane shows.
+    case detachedShell
 }
 
 enum CommandPaletteSwitcherModel {
@@ -445,6 +453,8 @@ enum CommandPaletteSwitcherModel {
             // A relay pane attaches another viewer even out of a mirror.
             if isRelayViewer { return .openHereToo }
             return sourceIsMirror ? nil : .moveHere
+        case .detachedShell:
+            return .showHere
         }
     }
 
@@ -756,7 +766,8 @@ enum CommandPaletteSwitcherModel {
                     cells: workspace.layout.map(CommandPaletteSwitcherLayout.cells(for:)) ?? [],
                     workspaceMatches: !queryIsEmpty && workspacePosition != nil,
                     bestPaneId: landsOnPane ? bestPaneId : nil,
-                    focusedPanelId: workspace.focusedPanelId
+                    focusedPanelId: workspace.focusedPanelId,
+                    isDetached: workspace.isDetached
                 ),
                 best,
                 order
@@ -779,11 +790,18 @@ enum CommandPaletteSwitcherModel {
         var seen: Set<String> = []
         var remotes: [CommandPaletteSwitcherHost] = []
         var hasLocal = false
+        var detached: CommandPaletteSwitcherHost?
         for host in workspaces.flatMap({ [workspaceHost(of: $0)] + $0.panes.map(\.host) }) where seen.insert(host.key).inserted {
-            if host.isLocal { hasLocal = true } else { remotes.append(host) }
+            if host.isLocal {
+                hasLocal = true
+            } else if host.isDetached {
+                detached = host
+            } else {
+                remotes.append(host)
+            }
         }
         remotes.sort { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
-        return (hasLocal ? [.local] : []) + remotes
+        return (hasLocal ? [.local] : []) + remotes + [detached].compactMap { $0 }
     }
 
     static func isExpanded(_ group: CommandPaletteSwitcherGroup, options: CommandPaletteSwitcherRowOptions) -> Bool {

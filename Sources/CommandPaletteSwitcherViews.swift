@@ -549,7 +549,7 @@ struct CommandPaletteSwitcherRowView: View {
                 CommandPaletteHighlightedText(text: host.label, query: query)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
-                Text(host.isLocal ? "Local" : "Remote")
+                Text(host.isLocal ? "Local" : host.isDetached ? "Detached" : "Remote")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 6)
@@ -571,11 +571,21 @@ struct CommandPaletteSwitcherRowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if group.isCurrent { currentBadge }
+                if group.isDetached { detachedBadge }
             if showsWorkspaceHost { CommandPaletteHostChip(host: group.host) }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    private var detachedBadge: some View {
+        Text("Detached")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.orange.opacity(0.14), in: Capsule())
     }
 
     private var currentBadge: some View {
@@ -606,6 +616,7 @@ struct CommandPaletteSwitcherRowView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 if group.isCurrent { currentBadge }
+                if group.isDetached { detachedBadge }
                 if showsWorkspaceHost { CommandPaletteHostChip(host: group.host) }
                 if let windowLabel = group.windowLabel {
                     Text(windowLabel)
@@ -683,6 +694,7 @@ struct CommandPaletteSwitcherRowView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                     if group.isCurrent { currentBadge }
+                if group.isDetached { detachedBadge }
                     if showsWorkspaceHost { CommandPaletteHostChip(host: group.host) }
                     if let windowLabel = group.windowLabel {
                         Text(windowLabel)
@@ -890,7 +902,7 @@ struct CommandPaletteSwitcherPreviewPane: View {
             details([
                 ("Team", pane.agent?.teamName),
                 ("CLI", pane.agent?.provider),
-                ("Host", pane.host.isLocal ? nil : pane.host.label)
+                ("Host", pane.host.isLocal || pane.host.isDetached ? nil : pane.host.label)
             ])
         }
     }
@@ -910,6 +922,7 @@ struct CommandPaletteSwitcherPreviewPane: View {
                 ("Branch", pane.branch),
                 ("Ports", pane.ports.isEmpty ? nil : pane.ports.map { ":\($0)" }.joined(separator: "  "))
             ])
+            if group.isDetached { detachedHint(group) }
         }
     }
 
@@ -930,6 +943,28 @@ struct CommandPaletteSwitcherPreviewPane: View {
                     ("Panes", "\(group.panes.count)"),
                     ("Window", group.windowLabel)
                 ])
+                if group.isDetached { detachedHint(group) }
+            }
+        }
+    }
+
+    /// Shells no pane shows: say what the keys do, since a detached row does
+    /// not switch anywhere.
+    private func detachedHint(_ group: CommandPaletteSwitcherGroup) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                CommandPaletteKeyCap(key: "↵")
+                Text(group.commandId == CommandPaletteSwitcherModel.detachedGroupCommandId(groupID: "idle")
+                    ? "Restore the selected shell as a workspace"
+                    : "Restore as workspace")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 4) {
+                CommandPaletteKeyCap(key: "⌥↵")
+                Text("Show the selected shell in this workspace")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -937,7 +972,7 @@ struct CommandPaletteSwitcherPreviewPane: View {
     private func hostPreview(_ host: CommandPaletteSwitcherHost) -> some View {
         let members = groups.filter { $0.host.key == host.key }
         return VStack(alignment: .leading, spacing: 12) {
-            Text(host.isLocal ? "This computer" : "Remote host")
+            Text(host.isLocal ? "This computer" : host.isDetached ? "Running with no pane" : "Remote host")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             HStack(spacing: 8) {

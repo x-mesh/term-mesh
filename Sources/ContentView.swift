@@ -2300,6 +2300,10 @@ struct ContentView: View {
                 mainWindow: NSApp.mainWindow
             ) else { return }
             openCommandPaletteSwitcher()
+            if isCommandPalettePresented,
+               let scope = notification.userInfo?[SidebarDetachedShellsBanner.hostScopeKey] as? String {
+                setCommandPaletteSwitcherHostScope(scope)
+            }
         })
 
         view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPalettePeersRequested)) { notification in
@@ -2337,6 +2341,9 @@ struct ContentView: View {
             DispatchQueue.main.async { CommandPaletteAgentDirectory.shared.refreshLocal() }
         })
         view = AnyView(view.onReceive(CommandPaletteAgentDirectory.shared.$revision) { _ in
+            peerStoreRevision &+= 1
+        })
+        view = AnyView(view.onReceive(DetachedShellStore.shared.$groups) { _ in
             peerStoreRevision &+= 1
         })
 
@@ -3398,6 +3405,10 @@ struct ContentView: View {
             || command.id.hasPrefix(CommandPaletteSwitcherModel.remoteSurfacePrefix) {
             return CommandPaletteTrailingLabel(text: "Remote", style: .kind)
         }
+        if command.id.hasPrefix(CommandPaletteSwitcherModel.detachedGroupPrefix)
+            || command.id.hasPrefix(CommandPaletteSwitcherModel.detachedShellPrefix) {
+            return CommandPaletteTrailingLabel(text: LanguageSettings.localized("Detached"), style: .kind)
+        }
         if command.id.hasPrefix("switcher.workspace.") {
             return CommandPaletteTrailingLabel(text: "Workspace", style: .kind)
         }
@@ -3756,6 +3767,56 @@ struct ContentView: View {
                         dismissOnRun: true,
                         action: {
                             Self.openCommandPaletteRemotePane(hostID: hostID, workspaceID: workspaceID, surfaceID: surfaceID)
+                        }
+                    )
+                )
+                nextRank += 1
+            }
+        }
+
+        for group in DetachedShellStore.shared.groups {
+            let groupID = group.id
+            let restoreTitle = LanguageSettings.localized("Restore as workspace")
+            entries.append(
+                CommandPaletteCommand(
+                    id: CommandPaletteSwitcherModel.detachedGroupCommandId(groupID: groupID),
+                    rank: nextRank,
+                    title: group.title,
+                    subtitle: "\(restoreTitle) • \(group.shells.count)",
+                    shortcutHint: nil,
+                    keywords: ["detached", "restore", "recover", "lost", "session", group.title, group.directory],
+                    // Idle prompts are restored one at a time: the group holds
+                    // every shell left at a prompt, which is no workspace.
+                    dismissOnRun: group.kind != .idle,
+                    action: {
+                        guard let group = DetachedShellStore.shared.group(id: groupID), group.kind != .idle else {
+                            NSSound.beep()
+                            return
+                        }
+                        DetachedShellRecovery.restore(group, in: tabManager)
+                    }
+                )
+            )
+            nextRank += 1
+            for shell in group.shells {
+                let key = shell.key
+                entries.append(
+                    CommandPaletteCommand(
+                        id: CommandPaletteSwitcherModel.detachedShellCommandId(key: key),
+                        rank: nextRank,
+                        title: shell.foreground ?? "Terminal",
+                        subtitle: "\(restoreTitle) • \(group.title)",
+                        shortcutHint: nil,
+                        keywords: ["detached", "restore", "recover", "shell", group.title, shell.cwd]
+                            + [shell.foreground].compactMap { $0 },
+                        dismissOnRun: true,
+                        action: {
+                            guard let group = DetachedShellStore.shared.group(id: groupID),
+                                  let target = DetachedShellRecovery.restoreTarget(
+                                      key: key, in: group,
+                                      homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+                                  ) else { return }
+                            DetachedShellRecovery.restore(target, in: tabManager)
                         }
                     )
                 )
@@ -4197,6 +4258,10 @@ struct ContentView: View {
             }
         }
         inputs += CommandPaletteSwitcherModel.remoteWorkspaceInputs(commandPaletteRemoteWorkspaceSources())
+        inputs += CommandPaletteSwitcherModel.detachedInputs(
+            DetachedShellStore.shared.groups,
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+        )
         inputs += CommandPaletteSwitcherModel.panelessAgentInputs(
             placement.paneless,
             groupName: LanguageSettings.localized("Agents without a pane")
@@ -4342,6 +4407,11 @@ struct ContentView: View {
                 CommandPaletteFooterHint(keys: ["↑", "↓"], label: "Move"),
                 CommandPaletteFooterHint(keys: ["↵"], label: "Switch")
             ]
+        }
+        // A detached shell has nowhere to switch to: Return restores it.
+        if let group = switcherState.selectedRow?.group, switcherState.groups[group].isDetached,
+           let index = hints.firstIndex(where: { $0.keys == ["↵"] }) {
+            hints[index] = CommandPaletteFooterHint(keys: ["↵"], label: "Restore")
         }
         if let action = commandPaletteBringHereAction(in: switcherState) {
             hints.append(CommandPaletteFooterHint(keys: ["⌥", "↵"], label: action.footerLabel))
@@ -4506,6 +4576,9 @@ struct ContentView: View {
     }
 
     private func commandPaletteBringHereSource(commandId: String) -> CommandPaletteBringHereSource? {
+        if let key = CommandPaletteSwitcherModel.detachedShellKey(commandId: commandId) {
+            return DetachedShellStore.shared.shell(key: key) == nil ? nil : .detachedShell
+        }
         if let remote = CommandPaletteSwitcherModel.remoteSurfaceTarget(commandId: commandId) {
             let listed = Self.commandPaletteRemoteWorkspace(hostID: remote.hostID, workspaceID: remote.workspaceID)?
                 .workspace.panes.contains { $0.id == remote.surfaceID } ?? false
@@ -4540,6 +4613,21 @@ struct ContentView: View {
             commandId = results.isEmpty
                 ? nil
                 : results[commandPaletteSelectedIndex(resultCount: results.count)].command.id
+        }
+
+        // A shell the daemon runs that no pane shows: show it in a tab here.
+        if let commandId,
+           let key = CommandPaletteSwitcherModel.detachedShellKey(commandId: commandId) {
+            guard let destination = tabManager.selectedWorkspace,
+                  destination.peerMirror == nil,
+                  let shell = DetachedShellStore.shared.shell(key: key) else {
+                NSSound.beep()
+                return .handled
+            }
+            DetachedShellRecovery.attach(shell, to: destination)
+            recordCommandPaletteUsage(commandId)
+            dismissCommandPalette(restoreFocus: false)
+            return .handled
         }
 
         // A pane on a host workspace that no local workspace mirrors: attach
@@ -6297,6 +6385,7 @@ struct ContentView: View {
         let agentDirectory = CommandPaletteAgentDirectory.shared
         agentDirectory.refreshLocal()
         agentDirectory.update(hosts: Self.commandPaletteAgentHostSnapshots())
+        Task { await DetachedShellStore.shared.refresh(withScreen: true) }
         isCommandPalettePresented = true
         // Nothing from a previous open may leak into this query, and the drop
         // counter reports on this open, not on the window's whole lifetime.
