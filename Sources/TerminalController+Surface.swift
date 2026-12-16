@@ -879,7 +879,9 @@ extension TerminalController {
                 terminalPanel.surface.forceRefresh()
                 queued = false
             } else {
-                terminalPanel.sendText(queuedText)
+                // Typed input, not sendText: a paste replaces control bytes
+                // such as ^D, ^C and ESC with spaces, so the key never arrives.
+                terminalPanel.surface.sendTypedInput(Data(queuedText.utf8))
                 terminalPanel.surface.requestBackgroundSurfaceStartIfNeeded()
                 queued = true
             }
