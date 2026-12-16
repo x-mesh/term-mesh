@@ -160,8 +160,7 @@ final class PeerWorkspaceMirrorController {
     var thisMachineKey = Data()
     var thisMachineKeyRefresh: Task<Void, Never>?
     var originHostObserver: AnyCancellable?
-    /// Saved hosts an origin cell already connected without asking.
-    var originAutoConnectedHosts: Set<String> = []
+    var originAutoConnect = PaneOriginAutoConnectLedger()
 
     private var subscriptionTransport: UnixSocketTransport?
     private var subscriptionSession: PeerSession?

@@ -402,3 +402,26 @@ extension PaneOriginBlockReason {
         }
     }
 }
+
+/// The saved hosts one mirror's origin cells connected without asking. A host
+/// is tried once, so an owner that is down is not dialed on every layout; a
+/// cell attaching through it frees it, so a later drop gets one more try.
+struct PaneOriginAutoConnectLedger: Equatable {
+    private var tried: Set<String> = []
+
+    mutating func hostsToConnect(
+        for reason: PaneOriginBlockReason,
+        origin: Termmesh_Peer_V1_PaneOrigin,
+        candidates: [PaneOriginCandidate]
+    ) -> [String] {
+        let hostIDs = PaneOriginResolver.hostsToConnectWithoutAsking(
+            for: reason, origin: origin, candidates: candidates, alreadyTried: tried
+        )
+        tried.formUnion(hostIDs)
+        return hostIDs
+    }
+
+    mutating func attached(through hostID: String) {
+        tried.remove(hostID)
+    }
+}
