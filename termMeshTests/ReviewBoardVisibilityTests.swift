@@ -15,17 +15,14 @@ import XCTest
 /// other key, which changed nothing.
 final class ReviewBoardVisibilityTests: XCTestCase {
     private var savedEnabled = false
-    private var savedClosed = false
 
     override func setUp() {
         super.setUp()
         savedEnabled = UserDefaults.standard.bool(forKey: ReviewBoardSettings.enabledKey)
-        savedClosed = UserDefaults.standard.bool(forKey: ReviewBoardSettings.isClosedKey)
     }
 
     override func tearDown() {
         UserDefaults.standard.set(savedEnabled, forKey: ReviewBoardSettings.enabledKey)
-        UserDefaults.standard.set(savedClosed, forKey: ReviewBoardSettings.isClosedKey)
         super.tearDown()
     }
 
@@ -47,25 +44,12 @@ final class ReviewBoardVisibilityTests: XCTestCase {
         return defaults
     }
 
-    func testBoardStartsClosedUntilTheUserOpensIt() {
-        XCTAssertTrue(ReviewBoardSettings.defaultClosed)
-        XCTAssertTrue(ReviewBoardSettings.isClosed(defaults: isolatedDefaults()))
-    }
-
-    func testTheLastOpenOrClosedChoiceIsRestored() {
-        let defaults = isolatedDefaults()
-
-        ReviewBoardSettings.setClosed(false, defaults: defaults)
-        XCTAssertFalse(ReviewBoardSettings.isClosed(defaults: defaults), "an explicit open survives a relaunch")
-
-        ReviewBoardSettings.setClosed(true, defaults: defaults)
-        XCTAssertTrue(ReviewBoardSettings.isClosed(defaults: defaults))
-    }
-
-    func testRestoringTheClosedChoiceLeavesTheFeatureGateAlone() {
-        let defaults = isolatedDefaults()
-        ReviewBoardSettings.setClosed(true, defaults: defaults)
-        XCTAssertTrue(ReviewBoardSettings.isEnabled(defaults: defaults), "reviewBoard.enabled keeps its meaning")
+    /// The board opens only when asked: a window starts with it closed even
+    /// after the user opened it in another window or an earlier launch.
+    func testEveryWindowStartsWithTheBoardClosed() {
+        XCTAssertTrue(ReviewBoardSettings.initiallyClosed)
+        XCTAssertFalse(ReviewBoardSettings.isVisible(enabled: true, isClosed: ReviewBoardSettings.initiallyClosed))
+        XCTAssertTrue(ReviewBoardSettings.isEnabled(defaults: isolatedDefaults()), "reviewBoard.enabled keeps its meaning")
     }
 
     func testToggleAlternates() {
@@ -139,12 +123,10 @@ final class ReviewBoardVisibilityTests: XCTestCase {
 
     func testEnablingDoesNotChangeWindowDismissalState() {
         UserDefaults.standard.set(true, forKey: ReviewBoardSettings.enabledKey)
-        UserDefaults.standard.set(true, forKey: ReviewBoardSettings.isClosedKey)
         XCTAssertFalse(ReviewBoardSettings.isVisible(enabled: true, isClosed: true))
 
         ReviewBoardSettings.setVisible(true)
         XCTAssertTrue(ReviewBoardSettings.isVisible)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: ReviewBoardSettings.isClosedKey))
     }
 
     func testDisablingTheFeatureChangesOnlyTheGlobalPreference() {
@@ -225,15 +207,10 @@ final class ReviewBoardLegacyCloseRepairTests: XCTestCase {
 
     func testRepairRaisesAGateThatOnlyACloseCouldHaveLowered() {
         defaults.set(false, forKey: ReviewBoardSettings.enabledKey)
-        defaults.set(true, forKey: ReviewBoardSettings.isClosedKey)
 
         ReviewBoardSettings.repairLegacyCloseState(defaults: defaults)
 
         XCTAssertTrue(defaults.bool(forKey: ReviewBoardSettings.enabledKey))
-        XCTAssertTrue(
-            defaults.bool(forKey: ReviewBoardSettings.isClosedKey),
-            "repair restores the gate, not the panel the user dismissed"
-        )
     }
 
     /// A user who switched the feature off in Settings stays switched off.

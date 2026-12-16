@@ -5,7 +5,6 @@ enum ReviewBoardSettings {
     static let enabledKey = "reviewBoard.enabled"
     static let defaultEnabled = true
     static let widthKey = "reviewBoard.width"
-    static let isClosedKey = "reviewBoard.isClosed"
     static let selectedTaskIDKey = "reviewBoard.selectedTaskID"
 
     /// Whether the review-board feature is enabled for the application.
@@ -13,18 +12,10 @@ enum ReviewBoardSettings {
         isEnabled()
     }
 
-    /// Until the user opens it, the board stays out of the way.
-    static let defaultClosed = true
-
-    /// The last open/closed choice, so a window starts the way the user left it.
-    static func isClosed(defaults: UserDefaults = .standard) -> Bool {
-        guard defaults.object(forKey: isClosedKey) != nil else { return defaultClosed }
-        return defaults.bool(forKey: isClosedKey)
-    }
-
-    static func setClosed(_ closed: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(closed, forKey: isClosedKey)
-    }
+    /// Every window starts with the board closed, and opening it is not
+    /// remembered: a board that opened with each window got in the way more
+    /// often than it helped, and the toggle is one shortcut away.
+    static let initiallyClosed = true
 
     static func isVisible(enabled: Bool, isClosed: Bool) -> Bool {
         enabled && !isClosed

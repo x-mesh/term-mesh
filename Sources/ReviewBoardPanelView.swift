@@ -655,6 +655,7 @@ private struct ReviewBoardTaskRow: View, Equatable {
                         Text(task.status.replacingOccurrences(of: "_", with: " "))
                             .font(.system(size: 10, weight: .medium))
                             .foregroundColor(.secondary)
+                            .fixedSize()
                     }
                 }
                 HStack(spacing: 6) {
@@ -670,11 +671,15 @@ private struct ReviewBoardTaskRow: View, Equatable {
                         Text("·")
                         Text("done \(finished)")
                             .monospacedDigit()
+                            .fixedSize()
                     }
                     if let chip = backgroundChip {
                         Button { onOpenBackground(chip) } label: {
+                            // Fixed size: a narrow board wrapped it one
+                            // letter per line inside the capsule.
                             Text(chip.title)
                                 .font(.system(size: 9, weight: .medium))
+                                .fixedSize()
                                 .foregroundColor(chip.failed > 0 ? .red : .accentColor)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -688,7 +693,9 @@ private struct ReviewBoardTaskRow: View, Equatable {
                     Spacer(minLength: 4)
                     Text("P\(task.priority)")
                         .monospacedDigit()
+                        .fixedSize()
                 }
+                .lineLimit(1)
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
             }
