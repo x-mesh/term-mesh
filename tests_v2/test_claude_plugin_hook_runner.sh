@@ -56,7 +56,11 @@ expect_silent() {
     [ ! -s "$LOG" ] || fail "$event $*: expected no call, got '$(cat "$LOG")'"
 }
 
-expect_call session-start      "term-mesh claude-hook session-start --workspace-name-hint"
+# session-start forgets the team notice, then reports the session.
+run_hook session-start
+want='tm-agent claude-team-notice --forget stdin={"session_id":"s-1"}
+term-mesh claude-hook session-start --workspace-name-hint stdin={"session_id":"s-1"}'
+[ "$(cat "$LOG")" = "$want" ] || fail "session-start: expected '$want', got '$(cat "$LOG")'"
 expect_silent session-start TERMMESH_TEAM_AGENT=1
 expect_silent session-start CLAUDE_CODE_ENTRYPOINT=sdk-cli
 expect_silent session-start TERMMESH_CLAUDE_HOOKS_DISABLED=1
@@ -98,7 +102,8 @@ expect_call turn-start "tm-agent claude-team-notice"
 expect_silent turn-end
 
 # The plugin carries the team skill.
-grep -q '^name: team$' "$SRC/skills/team/SKILL.md" || fail "skills/team/SKILL.md has no name: team"
+grep -q '^name: workspace-team$' "$SRC/skills/workspace-team/SKILL.md" \
+    || fail "skills/workspace-team/SKILL.md has no name: workspace-team"
 
 /usr/bin/python3 - "$SRC" <<'EOF' || fail "hooks.json does not match the wrapper's hooks"
 import json, os, sys

@@ -7396,12 +7396,12 @@
         }
       }
     },
-    "When enabled, new panes load Term-Mesh's Claude Code plugin, which reports session status and notifications. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.": {
+    "When enabled, new panes load Term-Mesh's Claude Code plugin. It reports session status and notifications, and tells Claude how to work with the other panes when the workspace is a team. Requires Claude Code 2.1.280 or later. Disable if you prefer to manage Claude Code hooks yourself.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "켜면 새 pane에서 term-mesh의 Claude Code 플러그인을 불러와 세션 상태와 알림을 보냅니다. Claude Code 2.1.280 이상이 필요합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
+            "value": "켜면 새 pane에서 term-mesh의 Claude Code 플러그인을 불러옵니다. 플러그인은 세션 상태와 알림을 보내고, workspace가 팀이면 다른 pane과 일하는 방법을 Claude에게 알려 줍니다. Claude Code 2.1.280 이상이 필요합니다. 끄면 Claude Code 설정을 그대로 사용합니다."
           }
         }
       }

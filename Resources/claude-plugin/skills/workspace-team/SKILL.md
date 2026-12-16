@@ -1,5 +1,5 @@
 ---
-name: team
+name: workspace-team
 description: Work with other panes of a term-mesh workspace team through tm-agent. Use when this session runs in a term-mesh pane and the user wants another pane, session, or agent in the same workspace to do some work ("have the kube session do it", "다른 세션이 작업하게 하자", "ask the other pane"), or when a "[term-mesh] This workspace is the term-mesh team" notice appeared. Use tm-agent instead of Claude Code's own cross-session messages for these.
 ---
 

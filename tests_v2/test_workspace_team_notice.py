@@ -6,8 +6,9 @@ board switch on, `tm-agent claude-team-notice` run in the leader pane names
 the team, says this pane leads it, and lists member `local-1` with its
 directory, which `surface.list` now reports. The same session hears nothing
 on its next prompt. Run in the member pane it says the pane is `local-1` and
-should reply. After the switch turns off, the leader's session is told once
-that the team is gone.
+should reply. A SessionStart `--forget` makes the next prompt repeat the
+notice. After the switch turns off, the leader's session is told once that
+the team is gone.
 """
 
 from __future__ import annotations
@@ -126,6 +127,17 @@ def main() -> int:
             again = notice(leader, leader_session, "leader.again")
             if again.strip():
                 raise termmeshError(f"an unchanged team was announced twice: {again!r}")
+
+            # SessionStart (compact, clear, resume) forgets, so the next
+            # prompt announces the team again.
+            forget_payload = shlex.quote('{"session_id":"' + leader_session + '"}')
+            _run_in_surface(
+                client, leader, f"printf %s {forget_payload} | {tm} claude-team-notice --forget",
+                root / "leader.forget",
+            )
+            retold = notice(leader, leader_session, "leader.retold")
+            if "this pane is its leader" not in retold:
+                raise termmeshError(f"a session that started again was not told again: {retold!r}")
 
             member_told = notice(member, f"e2e-member-{uuid.uuid4().hex[:8]}", "member.on")
             for needle in ("this pane is its member `local-1`", "tm-agent reply"):

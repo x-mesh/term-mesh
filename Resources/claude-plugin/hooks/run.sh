@@ -23,7 +23,12 @@ fi
 
 case "$event" in
     session-start)
-        exec term-mesh claude-hook session-start --workspace-name-hint ;;
+        payload="$(cat)"
+        # A compacted, cleared or resumed session may have lost the team
+        # notice; the next prompt repeats it.
+        printf '%s' "$payload" | tm-agent claude-team-notice --forget 2>/dev/null
+        printf '%s' "$payload" | term-mesh claude-hook session-start --workspace-name-hint
+        exit $? ;;
     stop|notification)
         exec term-mesh claude-hook "$event" ;;
     question-capture|question-answered|question-cancelled)

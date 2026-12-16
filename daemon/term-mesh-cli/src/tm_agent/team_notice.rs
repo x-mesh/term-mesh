@@ -113,6 +113,11 @@ pub(crate) fn notice_text(previous: Option<&str>, team: Option<&NoticeTeam>) -> 
         lines.push(format!("- {} [{}]{}", member.name, member.role, place));
     }
     match own {
+        None => lines.push(
+            "Only the leader pane hands out work. Tell the user if they want this pane in the \
+             team; the review board adds members."
+                .to_string(),
+        ),
         Some(member) if member.role != "leader" => lines.push(
             "When the leader sends you a task, answer it with `tm-agent reply \"<result>\"`."
                 .to_string(),
@@ -127,7 +132,7 @@ pub(crate) fn notice_text(previous: Option<&str>, team: Option<&NoticeTeam>) -> 
         }
     }
     lines.push(
-        "`tm-agent status` shows the team again; the term-mesh:team skill has the details."
+        "`tm-agent status` shows the team again; the term-mesh:workspace-team skill has the details."
             .to_string(),
     );
     Some(lines.join("\n"))
@@ -161,15 +166,10 @@ fn display_directory(directory: &str, home: Option<&str>) -> Option<String> {
     }
 }
 
-/// Members from `team.recipients`, placed on panes by `team.status` and
-/// titled from `surface.list`. A member's recipient `agent_id` is its agent
-/// instance, not its pane; only the leader's is its panel id.
-pub(crate) fn members_from(
-    recipients: &Value,
-    status: &Value,
-    surfaces: &Value,
-    home: Option<&str>,
-) -> Vec<NoticeMember> {
+/// Members from `team.recipients`, placed on panes by `team.status`. A
+/// member's recipient `agent_id` is its agent instance, not its pane; only the
+/// leader's is its panel id.
+pub(crate) fn members_from(recipients: &Value, status: &Value) -> Vec<NoticeMember> {
     let panels = status["result"]["agents"]
         .as_array()
         .into_iter()
@@ -178,18 +178,6 @@ pub(crate) fn members_from(
             Some((
                 agent["agent_instance_id"].as_str()?,
                 agent["panel_id"].as_str()?,
-            ))
-        })
-        .collect::<Vec<_>>();
-    let titles = surfaces["result"]["surfaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|surface| {
-            Some((
-                surface["id"].as_str()?,
-                surface["title"].as_str().unwrap_or_default(),
-                surface["directory"].as_str(),
             ))
         })
         .collect::<Vec<_>>();
@@ -207,22 +195,38 @@ pub(crate) fn members_from(
                 })
                 .map_or(agent_id, |(_, panel)| *panel)
                 .to_string();
-            let surface = titles
-                .iter()
-                .find(|(id, _, _)| !panel_id.is_empty() && id.eq_ignore_ascii_case(&panel_id));
-            let title = surface.and_then(|(_, title, _)| short_title(title));
-            let directory = surface
-                .and_then(|(_, _, directory)| *directory)
-                .and_then(|directory| display_directory(directory, home));
             Some(NoticeMember {
                 name,
                 role: recipient["role"].as_str().unwrap_or("member").to_string(),
                 panel_id,
-                title,
-                directory,
+                title: None,
+                directory: None,
             })
         })
         .collect()
+}
+
+/// Titles and directories from `surface.list`. Only a notice that will print
+/// needs them, and the app answers `surface.list` on its main thread.
+pub(crate) fn place_members(members: &mut [NoticeMember], surfaces: &Value, home: Option<&str>) {
+    let rows = surfaces["result"]["surfaces"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for member in members.iter_mut() {
+        let Some(row) = rows.iter().find(|row| {
+            !member.panel_id.is_empty()
+                && row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&member.panel_id))
+        }) else {
+            continue;
+        };
+        member.title = row["title"].as_str().and_then(short_title);
+        member.directory = row["directory"]
+            .as_str()
+            .and_then(|directory| display_directory(directory, home));
+    }
 }
 
 fn session_id(payload: &str) -> Option<String> {
@@ -288,31 +292,34 @@ fn current_team(sock: &PathBuf) -> Result<Option<NoticeTeam>, ()> {
         RPC_TIMEOUT_SECS,
     )
     .unwrap_or(Value::Null);
-    let surfaces = env::var("TERMMESH_WORKSPACE_ID")
-        .ok()
-        .and_then(|workspace| {
-            rpc_call_timeout(
-                sock,
-                "surface.list",
-                json!({ "workspace_id": workspace }),
-                RPC_TIMEOUT_SECS,
-            )
-            .ok()
-        })
-        .unwrap_or(Value::Null);
     Ok(Some(NoticeTeam {
         team,
-        members: members_from(
-            &recipients,
-            &status,
-            &surfaces,
-            env::var("HOME").ok().as_deref(),
-        ),
+        members: members_from(&recipients, &status),
         self_panel: self_panel(sock),
     }))
 }
 
-pub(crate) fn run() {
+fn place_from_app(sock: &PathBuf, team: &mut NoticeTeam) {
+    let Ok(workspace) = env::var("TERMMESH_WORKSPACE_ID") else {
+        return;
+    };
+    let surfaces = rpc_call_timeout(
+        sock,
+        "surface.list",
+        json!({ "workspace_id": workspace }),
+        RPC_TIMEOUT_SECS,
+    )
+    .unwrap_or(Value::Null);
+    place_members(
+        &mut team.members,
+        &surfaces,
+        env::var("HOME").ok().as_deref(),
+    );
+}
+
+/// `forget` is the SessionStart path: a compacted, cleared or resumed session
+/// may no longer hold the notice it was given, so the next prompt repeats it.
+pub(crate) fn run(forget: bool) {
     // A pane a team launched, or a /team-up pane, already carries its team's
     // instructions.
     if env::var("TERMMESH_TEAM").is_ok_and(|team| !team.is_empty())
@@ -331,10 +338,14 @@ pub(crate) fn run() {
     let Some(session) = session_id(&payload) else {
         return;
     };
+    if forget {
+        let _ = fs::remove_file(state_path(&session));
+        return;
+    }
     let Some(sock) = detect_socket() else {
         return;
     };
-    let Ok(team) = current_team(&sock) else {
+    let Ok(mut team) = current_team(&sock) else {
         return;
     };
     let path = state_path(&session);
@@ -343,6 +354,9 @@ pub(crate) fn run() {
     let current = fingerprint(team.as_ref());
     if previous == Some(current.as_str()) {
         return;
+    }
+    if let Some(team) = team.as_mut() {
+        place_from_app(&sock, team);
     }
     let text = notice_text(previous, team.as_ref());
     // Record before speaking: a notice that fails to print is cheaper than
@@ -419,6 +433,11 @@ mod tests {
     fn pane_outside_the_team_is_told_so() {
         let text = notice_text(None, Some(&team(None))).unwrap();
         assert!(text.contains("not one of its members"), "{text}");
+        assert!(
+            text.contains("Only the leader pane hands out work"),
+            "{text}"
+        );
+        assert!(!text.contains("tm-agent delegate"), "{text}");
         assert!(!text.contains("(this pane)"), "{text}");
     }
 
@@ -475,7 +494,9 @@ mod tests {
             { "id": "AF35A1B7-5D88", "title": "aws-test", "directory": "/Users/me/work/aws-test" },
             { "id": "56725FA3-6E62", "title": "x".repeat(70) }
         ] } });
-        let members = members_from(&recipients, &status, &surfaces, Some("/Users/me"));
+        let mut members = members_from(&recipients, &status);
+        assert_eq!(members[0].title, None);
+        place_members(&mut members, &surfaces, Some("/Users/me"));
         assert_eq!(members[0].directory.as_deref(), Some("~/work/aws-test"));
         assert_eq!(members[1].directory, None);
         assert_eq!(members[1].panel_id, "56725fa3-6e62");
