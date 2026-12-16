@@ -35,7 +35,10 @@ MARKERS = [f"MARK-{i}-KEEP-THIS-ROW" for i in range(4)]
 PAINT = (
     "clear; r=$(tput lines); i=0; "
     "while [ $i -lt 4 ]; do printf '\\033[%d;3HMARK-%d-KEEP-THIS-ROW' $((r-i)) $i; i=$((i+1)); done; "
-    "printf '\\033[1;1HPAINTED rows=%d cols=%d' $r $(tput cols); sleep 600\n"
+    "printf '\\033[1;1HPAINTED rows=%d cols=%d' $r $(tput cols); "
+    # Leave the cursor on the row above the markers, as a TUI's input line
+    # sits above its status rows.
+    "printf '\\033[%d;3H> ' $((r-4)); sleep 600\n"
 )
 
 
@@ -87,12 +90,12 @@ def paint(c, sid: str) -> str:
     return f"{match.group(1)}x{match.group(2)}" if match else "?"
 
 
-def split_and_close(c, sid: str, direction: str) -> None:
+def split_and_close(c, sid: str, direction: str, hold_s: float) -> None:
     res = c._call("surface.split", {"surface_id": sid, "direction": direction, "focus": False}) or {}
     sibling = res.get("surface_id")
     if not sibling:
         fail(f"surface.split {direction} returned no surface: {res}")
-    time.sleep(1.0)
+    time.sleep(hold_s)
     c.close_surface(sibling)
     time.sleep(1.5)
 
@@ -114,14 +117,17 @@ def main() -> int:
             wait_for(lambda: DAEMON_ID.search(c.read_terminal_text(sid)), 20, "a daemon-owned shell")
 
             failures = []
-            for direction in ("down", "right", "up", "left"):
-                size = paint(c, sid)
-                split_and_close(c, sid, direction)
-                missing = missing_markers(c, sid)
-                print(f"{direction}: painted at {size}, missing after the change: {missing or 'none'}")
-                if missing:
-                    tail = "\n".join(c.read_terminal_text(sid).splitlines()[-8:])
-                    failures.append(f"{direction} (painted at {size}): lost {missing}\n{tail}")
+            # 1.0 s lets each size reach the PTY; 0 s returns the pane to its
+            # size before the relay sends the smaller one.
+            for hold_s in (1.0, 0.0):
+                for direction in ("down", "right", "up", "left"):
+                    size = paint(c, sid)
+                    split_and_close(c, sid, direction, hold_s)
+                    missing = missing_markers(c, sid)
+                    print(f"{direction} hold={hold_s}: painted at {size}, missing after the change: {missing or 'none'}")
+                    if missing:
+                        tail = "\n".join(c.read_terminal_text(sid).splitlines()[-8:])
+                        failures.append(f"{direction} hold={hold_s} (painted at {size}): lost {missing}\n{tail}")
 
             c.send_surface(sid, "\x03")
             c.close_workspace(ws)
