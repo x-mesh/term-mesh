@@ -169,11 +169,13 @@ fn display_directory(directory: &str, home: Option<&str>) -> Option<String> {
 /// Members from `team.recipients`, placed on panes by `team.status`. A
 /// member's recipient `agent_id` is its agent instance, not its pane; only the
 /// leader's is its panel id.
-pub(crate) fn members_from(recipients: &Value, status: &Value) -> Vec<NoticeMember> {
+/// `None` when `status` has no agent list: a member's `agent_id` is its agent
+/// instance id, not its pane, so without `team.status` no member can be placed
+/// and this pane would be told it is outside the team.
+pub(crate) fn members_from(recipients: &Value, status: &Value) -> Option<Vec<NoticeMember>> {
     let panels = status["result"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
+        .as_array()?
+        .iter()
         .filter_map(|agent| {
             Some((
                 agent["agent_instance_id"].as_str()?,
@@ -181,7 +183,7 @@ pub(crate) fn members_from(recipients: &Value, status: &Value) -> Vec<NoticeMemb
             ))
         })
         .collect::<Vec<_>>();
-    recipients["result"]["recipients"]
+    let members = recipients["result"]["recipients"]
         .as_array()
         .into_iter()
         .flatten()
@@ -203,16 +205,22 @@ pub(crate) fn members_from(recipients: &Value, status: &Value) -> Vec<NoticeMemb
                 directory: None,
             })
         })
-        .collect()
+        .collect();
+    Some(members)
 }
 
 /// Titles and directories from `surface.list`. Only a notice that will print
 /// needs them, and the app answers `surface.list` on its main thread.
-pub(crate) fn place_members(members: &mut [NoticeMember], surfaces: &Value, home: Option<&str>) {
-    let rows = surfaces["result"]["surfaces"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+/// `false` when `surfaces` has no surface list, so the caller can ask again on
+/// the next prompt instead of recording a notice without directories.
+pub(crate) fn place_members(
+    members: &mut [NoticeMember],
+    surfaces: &Value,
+    home: Option<&str>,
+) -> bool {
+    let Some(rows) = surfaces["result"]["surfaces"].as_array() else {
+        return false;
+    };
     for member in members.iter_mut() {
         let Some(row) = rows.iter().find(|row| {
             !member.panel_id.is_empty()
@@ -227,6 +235,7 @@ pub(crate) fn place_members(members: &mut [NoticeMember], surfaces: &Value, home
             .as_str()
             .and_then(|directory| display_directory(directory, home));
     }
+    true
 }
 
 fn session_id(payload: &str) -> Option<String> {
@@ -249,23 +258,24 @@ fn state_path(session: &str) -> PathBuf {
 }
 
 /// This pane's panel id in the app. A shell this Mac's daemon owns carries the
-/// daemon's surface id, which the app maps through `system.identify`.
-fn self_panel(sock: &PathBuf) -> Option<String> {
-    let panel = env::var("TERMMESH_PANEL_ID")
-        .ok()
-        .filter(|p| !p.is_empty())?;
+/// daemon's surface id, which the app maps through `system.identify`; when that
+/// fails the pane's role cannot be told, so this is `Err` rather than `None`.
+fn self_panel(sock: &PathBuf) -> Result<Option<String>, ()> {
+    let Some(panel) = env::var("TERMMESH_PANEL_ID").ok().filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
     if !is_daemon_surface_handle(&panel) {
-        return Some(panel);
+        return Ok(Some(panel));
     }
-    let workspace = env::var("TERMMESH_WORKSPACE_ID").ok()?;
+    let workspace = env::var("TERMMESH_WORKSPACE_ID").map_err(|_| ())?;
     let identified = successful_rpc_envelope(rpc_call_timeout(
         sock,
         "system.identify",
         json!({ "caller": { "workspace_id": workspace, "surface_id": panel } }),
         RPC_TIMEOUT_SECS,
     ))
-    .ok()?;
-    identified_caller_surface(&identified)
+    .map_err(|_| ())?;
+    identified_caller_surface(&identified).map(Some).ok_or(())
 }
 
 /// `Ok(None)` when the workspace has no team; `Err` when that could not be
@@ -285,36 +295,37 @@ fn current_team(sock: &PathBuf) -> Result<Option<NoticeTeam>, ()> {
     if recipients["result"]["recipients"].as_array().is_none() {
         return Err(());
     }
-    let status = rpc_call_timeout(
+    let status = successful_rpc_envelope(rpc_call_timeout(
         sock,
         "team.status",
         json!({ "team_name": team }),
         RPC_TIMEOUT_SECS,
-    )
-    .unwrap_or(Value::Null);
+    ))
+    .map_err(|_| ())?;
     Ok(Some(NoticeTeam {
+        members: members_from(&recipients, &status).ok_or(())?,
+        self_panel: self_panel(sock)?,
         team,
-        members: members_from(&recipients, &status),
-        self_panel: self_panel(sock),
     }))
 }
 
-fn place_from_app(sock: &PathBuf, team: &mut NoticeTeam) {
+fn place_from_app(sock: &PathBuf, team: &mut NoticeTeam) -> bool {
     let Ok(workspace) = env::var("TERMMESH_WORKSPACE_ID") else {
-        return;
+        return false;
     };
-    let surfaces = rpc_call_timeout(
+    let Ok(surfaces) = successful_rpc_envelope(rpc_call_timeout(
         sock,
         "surface.list",
         json!({ "workspace_id": workspace }),
         RPC_TIMEOUT_SECS,
-    )
-    .unwrap_or(Value::Null);
+    )) else {
+        return false;
+    };
     place_members(
         &mut team.members,
         &surfaces,
         env::var("HOME").ok().as_deref(),
-    );
+    )
 }
 
 /// `forget` is the SessionStart path: a compacted, cleared or resumed session
@@ -355,8 +366,12 @@ pub(crate) fn run(forget: bool) {
     if previous == Some(current.as_str()) {
         return;
     }
+    // Nothing is recorded when the titles and directories cannot be fetched,
+    // so the next prompt asks again rather than settling on a notice without them.
     if let Some(team) = team.as_mut() {
-        place_from_app(&sock, team);
+        if !place_from_app(&sock, team) {
+            return;
+        }
     }
     let text = notice_text(previous, team.as_ref());
     // Record before speaking: a notice that fails to print is cheaper than
@@ -494,9 +509,9 @@ mod tests {
             { "id": "AF35A1B7-5D88", "title": "aws-test", "directory": "/Users/me/work/aws-test" },
             { "id": "56725FA3-6E62", "title": "x".repeat(70) }
         ] } });
-        let mut members = members_from(&recipients, &status);
+        let mut members = members_from(&recipients, &status).unwrap();
         assert_eq!(members[0].title, None);
-        place_members(&mut members, &surfaces, Some("/Users/me"));
+        assert!(place_members(&mut members, &surfaces, Some("/Users/me")));
         assert_eq!(members[0].directory.as_deref(), Some("~/work/aws-test"));
         assert_eq!(members[1].directory, None);
         assert_eq!(members[1].panel_id, "56725fa3-6e62");
@@ -506,6 +521,35 @@ mod tests {
             Some(61)
         );
         assert_eq!(members[2].title, None);
+    }
+
+    /// Without `team.status` a member's instance id would stand in for its pane,
+    /// and the member would be told it is outside the team.
+    #[test]
+    fn a_failed_status_places_no_member() {
+        let recipients = json!({ "result": { "recipients": [
+            { "agent_name": "local-1", "agent_id": "BBA7CEAF", "role": "member" }
+        ] } });
+        assert!(members_from(&recipients, &Value::Null).is_none());
+        assert!(members_from(&recipients, &json!({ "ok": false, "error": "timeout" })).is_none());
+        assert_eq!(
+            members_from(&recipients, &json!({ "result": { "agents": [] } }))
+                .map(|members| members.len()),
+            Some(1)
+        );
+    }
+
+    /// A surface list that did not arrive must not be recorded as "no
+    /// directories", or the session never asks again while the team holds.
+    #[test]
+    fn a_failed_surface_list_is_reported() {
+        let mut members = vec![member("local-1", "member", "5672", None)];
+        assert!(!place_members(&mut members, &Value::Null, None));
+        assert!(place_members(
+            &mut members,
+            &json!({ "result": { "surfaces": [] } }),
+            None
+        ));
     }
 
     #[test]

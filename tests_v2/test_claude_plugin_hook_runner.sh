@@ -78,6 +78,26 @@ expect_silent turn-start TERMMESH_CLAUDE_HOOKS_DISABLED=1
 expect_silent turn-start TERMMESH_TEAM_AGENT=1
 expect_call turn-end           "leader-turn-hook --end"
 
+# A failing or missing team notice does not stop the session report or the
+# leader hook, and turn-start still returns the leader hook's own status.
+cp "$TMP/bin/tm-agent" "$TMP/tm-agent.ok"
+printf '#!/bin/sh\ncat >/dev/null\nprintf "tm-agent failed %%s\\n" "$*" >> "%s"\nexit 1\n' "$LOG" > "$TMP/bin/tm-agent"
+run_hook session-start
+grep -q '^term-mesh claude-hook session-start' "$LOG" || fail "a failing notice stopped session-start: '$(cat "$LOG")'"
+run_hook turn-start
+grep -q '^leader-turn-hook --start' "$LOG" || fail "a failing notice stopped turn-start: '$(cat "$LOG")'"
+rm "$TMP/bin/tm-agent"
+run_hook turn-start
+grep -q '^leader-turn-hook --start' "$LOG" || fail "a missing tm-agent stopped turn-start: '$(cat "$LOG")'"
+mv "$TMP/tm-agent.ok" "$TMP/bin/tm-agent"
+cp "$RES/scripts/leader-turn-hook.sh" "$TMP/leader.ok"
+printf '#!/bin/sh\ncat >/dev/null\nexit 3\n' > "$RES/scripts/leader-turn-hook.sh"
+status=0
+echo '{"session_id":"s-1"}' | env -i PATH="$TMP/bin:/usr/bin:/bin" TERMMESH_SURFACE_ID=surface-1 \
+    "$RUN" turn-start || status=$?
+[ "$status" = 3 ] || fail "turn-start exited $status, not the leader hook's 3"
+mv "$TMP/leader.ok" "$RES/scripts/leader-turn-hook.sh"
+
 # CMUX_SURFACE_ID alone identifies a pane too.
 : > "$LOG"
 echo '{}' | env -i PATH="$TMP/bin:/usr/bin:/bin" CMUX_SURFACE_ID=s "$RUN" stop

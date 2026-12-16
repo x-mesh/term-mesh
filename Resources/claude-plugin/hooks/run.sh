@@ -42,7 +42,7 @@ case "$event" in
         hook="$(cd "$(dirname "$0")/../../scripts" 2>/dev/null && pwd)/leader-turn-hook.sh"
         [ -x "$hook" ] || exit 0
         printf '%s' "$payload" | "$hook" --start
-        exit 0 ;;
+        exit $? ;;
     turn-end)
         hook="$(cd "$(dirname "$0")/../../scripts" 2>/dev/null && pwd)/leader-turn-hook.sh"
         [ -x "$hook" ] || exit 0
