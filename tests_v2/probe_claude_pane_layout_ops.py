@@ -61,7 +61,7 @@ def differences(c, sid, agent, peer, daemon_sid) -> list:
     best = None
     for _ in range(4):
         a, d = app_rows(c, sid), daemon_rows(agent, peer, daemon_sid)
-        n = min(len(a), len(d), 14)
+        n = min(len(a), len(d), 90)
         diff = [(i, a[len(a) - n + i], d[len(d) - n + i]) for i in range(n) if a[len(a) - n + i] != d[len(d) - n + i]]
         if best is None or len(diff) < len(best):
             best = diff
@@ -130,17 +130,72 @@ def main() -> int:
                 c.resize_pane(pane, direction, amount)
                 c.resize_pane(pane, back, amount)
 
-            ops = []
-            for hold in (1.0, 0.0):
-                for direction in ("down", "right", "up", "left"):
-                    ops.append((f"split {direction} + close hold={hold}", lambda d=direction, h=hold: split_close(d, h)))
-            for hold in (1.0, 0.0):
-                ops.append((f"tab in the pane + close hold={hold}", lambda h=hold: tab_in_pane(h)))
-                ops.append((f"other workspace + back hold={hold}", lambda h=hold: other_workspace(h)))
-            ops.append(("pane resize left 60 + right 60", lambda: resize_back("left", "right", 60)))
-            ops.append(("focus the first pane + back", lambda: (c.focus_surface(first), time.sleep(0.5), c.focus_surface(sid))))
-            ops.append(("drag to split down", lambda: c.drag_surface_to_split(sid, "down")))
-            ops.append(("drag to split right", lambda: c.drag_surface_to_split(sid, "right")))
+            def wait_idle(timeout=150):
+                deadline = time.time() + timeout
+                last, since = None, time.time()
+                while time.time() < deadline:
+                    text = "\n".join(app_rows(c, sid))
+                    if text != last or "esc to interrupt" in text:
+                        last, since = text, time.time()
+                    elif time.time() - since >= 4:
+                        return
+                    time.sleep(0.5)
+                print("  (wait_idle timed out)")
+
+            def turn(n):
+                c.send_surface(sid, f"Reply with the numbers 1 to {n}, one per line, nothing else. Do not use any tool.")
+                time.sleep(0.5)
+                c.send_surface(sid, "\r")
+                time.sleep(3)
+
+            def wheel(up, times):
+                for _ in range(times):
+                    r = c._call("debug.peer.browse_wheel", {"surface_id": sid, "up": up}) or {}
+                    time.sleep(0.15)
+                return r
+
+            def turn_plain():
+                turn(150); wait_idle()
+
+            def wheel_up_down():
+                print("  wheel up:", wheel(True, 6)); time.sleep(1); print("  wheel down:", wheel(False, 10))
+
+            def help_esc():
+                c.send_surface(sid, "/help"); time.sleep(0.5); c.send_surface(sid, "\r"); time.sleep(2.5)
+                c.send_key_surface(sid, "escape"); time.sleep(1)
+
+            def long_input():
+                c.send_surface(sid, "word " * 120); time.sleep(1.5)
+                c.send_key_surface(sid, "ctrl+c"); time.sleep(1)
+
+            def turn_with_layout():
+                turn(300)
+                for i in range(8):
+                    split_close("down" if i % 2 else "right", 0.0); time.sleep(0.4)
+                wait_idle()
+
+            def turn_with_wheel():
+                turn(300)
+                for _ in range(4):
+                    wheel(True, 3); time.sleep(0.3); wheel(False, 5); time.sleep(0.3)
+                wait_idle()
+
+            def turn_with_workspace():
+                turn(300)
+                for _ in range(3):
+                    other_workspace(0.8); time.sleep(0.3)
+                wait_idle()
+
+            ops = [
+                ("turn: 150 lines", turn_plain),
+                ("wheel up 6 + down 10", wheel_up_down),
+                ("/help + escape", help_esc),
+                ("long input + ctrl+c", long_input),
+                ("turn 300 lines + split/close while streaming", turn_with_layout),
+                ("turn 300 lines + wheel while streaming", turn_with_wheel),
+                ("turn 300 lines + other workspace while streaming", turn_with_workspace),
+                ("tab in the pane + close hold=1.0", lambda: tab_in_pane(1.0)),
+            ]
 
             base_diff = differences(c, sid, agent, peer, daemon_sid)
             print(f"baseline differing rows: {len(base_diff)}")
