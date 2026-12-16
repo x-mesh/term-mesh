@@ -3,7 +3,8 @@
 E2E test for the bundled Claude Code plugin that replaced Resources/bin/claude.
 
 Validates, without a real claude:
-1) a new pane's CLAUDE_CODE_PLUGIN_DIRS ends with this bundle's claude-plugin
+1) a new pane's CLAUDE_CODE_PLUGIN_DIRS ends with this bundle's claude-plugin,
+   which carries the term-mesh-cli skill
 2) the plugin's run.sh, called with a pane environment, maps the session on
    session-start, notifies on notification, and consumes the mapping on stop
 3) run.sh changes nothing for headless runs (CLAUDE_CODE_ENTRYPOINT=sdk-cli),
@@ -108,6 +109,9 @@ def main() -> int:
             run_sh = plugin_root / "hooks" / "run.sh"
             if not os.access(run_sh, os.X_OK):
                 return fail(f"{run_sh} is missing or not executable")
+            cli_skill = plugin_root / "skills" / "term-mesh-cli" / "SKILL.md"
+            if not cli_skill.is_file():
+                return fail(f"{cli_skill} is missing; the plugin carries the term-mesh-cli skill")
 
             base_env = {
                 "PATH": f"{app_bin}:/usr/bin:/bin",
