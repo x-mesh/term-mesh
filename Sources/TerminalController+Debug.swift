@@ -1190,6 +1190,27 @@ extension TerminalController {
         return .ok(["tab": raw])
     }
 
+    /// Closes the Review Board in every window, so a test that opened it can
+    /// hand the next test the closed board every window starts with.
+    func v2DebugReviewBoardClose() -> V2CallResult {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .debugReviewBoardClose, object: nil)
+        }
+        return .ok([:])
+    }
+
+    /// How many windows show the Review Board, and the tab each one shows.
+    func v2DebugReviewBoardState() -> V2CallResult {
+        var tabs: [String] = []
+        let completed = v2MainExec(timeout: 2) {
+            tabs = ReviewBoardDebugPanels.tabs.values
+                .map { $0 == .background ? "background" : "review" }
+                .sorted()
+        }
+        if !completed { return .err(code: "timeout", message: "Main thread busy", data: nil) }
+        return .ok(["panels": tabs.count, "tabs": tabs])
+    }
+
     func v2DebugTeamAttachRemote(params: [String: Any]) -> V2CallResult {
         guard let team = params["team"] as? String, !team.isEmpty,
               let host = params["host"] as? String, !host.isEmpty,

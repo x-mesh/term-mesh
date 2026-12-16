@@ -1569,6 +1569,10 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugReviewBoardReveal(params: params))
         case "debug.reviewboard.tab":
             return v2Result(id: id, self.v2DebugReviewBoardTab(params: params))
+        case "debug.reviewboard.state":
+            return v2Result(id: id, self.v2DebugReviewBoardState())
+        case "debug.reviewboard.close":
+            return v2Result(id: id, self.v2DebugReviewBoardClose())
         case "debug.flash.count":
             return v2Result(id: id, self.v2DebugFlashCount(params: params))
         case "debug.flash.reset":

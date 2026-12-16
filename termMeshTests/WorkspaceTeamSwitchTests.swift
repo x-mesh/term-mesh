@@ -105,6 +105,24 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         XCTAssertEqual(draft.leaderPanelId, focused.panelId)
     }
 
+    func testFocusingPanesKeepsEachOnceMostRecentFirstAndDropsClosedOnes() throws {
+        let manager = TabManager()
+        let workspace = try XCTUnwrap(manager.selectedWorkspace)
+        let first = try XCTUnwrap(workspace.focusedPanelId)
+        let second = try XCTUnwrap(workspace.newTerminalSplit(from: first, orientation: .horizontal, focus: false)).id
+        let third = try XCTUnwrap(workspace.newTerminalSplit(from: second, orientation: .horizontal, focus: false)).id
+
+        workspace.focusPanel(second)
+        workspace.focusPanel(third)
+        workspace.focusPanel(second)
+        XCTAssertEqual(Array(workspace.recentlyFocusedPanelIds.prefix(2)), [second, third])
+        XCTAssertEqual(workspace.recentlyFocusedPanelIds.filter { $0 == second }.count, 1)
+
+        XCTAssertTrue(workspace.closePanel(third, force: true))
+        workspace.focusPanel(first)
+        XCTAssertEqual(workspace.recentlyFocusedPanelIds, [first, second])
+    }
+
     func testARemoteFocusedPaneCannotLeadSoTheFirstLocalPaneIsOffered() {
         let remote = pane("a-remote", cli: "claude", remote: true)
         let local = pane("b-local")

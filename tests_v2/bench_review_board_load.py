@@ -131,6 +131,17 @@ def _frame_samples(text):
     return totals
 
 
+def _wait_board(client, pred, what, timeout_s=10.0):
+    deadline = time.time() + timeout_s
+    state = None
+    while time.time() < deadline:
+        state = client._call("debug.reviewboard.state") or {}
+        if pred(state):
+            return
+        time.sleep(0.1)
+    raise termmeshError(f"timed out waiting for {what}; last={state}")
+
+
 def _read(key):
     p = subprocess.run(["defaults", "read", DOMAIN, key], text=True, capture_output=True)
     return p.returncode == 0, p.stdout.rstrip("\n")
@@ -200,12 +211,16 @@ def main() -> int:
                         if send.returncode != 0:
                             raise termmeshError(f"send {agent} exited {send.returncode}:\n{send.stdout}{send.stderr}")
                     # Windows open with the board closed: the first call opens it,
-                    # the second picks the tab in the panel that call mounted.
+                    # the second picks the tab in the panels that call mounted.
                     # Both ways: a reused app can still show the tab an earlier run chose.
                     tab = "background" if BG_TAB else "review"
+                    windows = len(client.list_windows())
                     client._call("debug.reviewboard.tab", {"tab": tab})
-                    time.sleep(1)
+                    _wait_board(client, lambda s: s.get("panels", 0) >= windows,
+                                f"the board to open in all {windows} windows")
                     client._call("debug.reviewboard.tab", {"tab": tab})
+                    _wait_board(client, lambda s: s.get("tabs") and all(t == tab for t in s["tabs"]),
+                                f"every panel to show the {tab} tab")
                     time.sleep(8)
                     shot = client._call("debug.window.screenshot", {})
                     print(f"SHOT {shot.get('path') if isinstance(shot, dict) else shot}")

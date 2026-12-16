@@ -3,6 +3,7 @@ import SwiftUI
 #if DEBUG
 extension Notification.Name {
     static let debugReviewBoardSelectTab = Notification.Name("term-mesh.debug.reviewBoard.selectTab")
+    static let debugReviewBoardClose = Notification.Name("term-mesh.debug.reviewBoard.close")
 }
 #endif
 
@@ -26,6 +27,9 @@ struct ReviewBoardPanelView: View {
     @State private var isRejecting = false
     @State private var tabState = BackgroundTabState()
     @State private var isPanelVisible = false
+    #if DEBUG
+    @State private var debugPanelId = UUID()
+    #endif
 
     /// Folded state for the two settings sections below the work.
     ///
@@ -59,6 +63,9 @@ struct ReviewBoardPanelView: View {
             guard let tab = note.object as? DebugTab else { return }
             tabState.tab = tab == .background ? .background : .review
         }
+        .onAppear { ReviewBoardDebugPanels.tabs[debugPanelId] = tabState.tab }
+        .onChange(of: tabState.tab) { _, tab in ReviewBoardDebugPanels.tabs[debugPanelId] = tab }
+        .onDisappear { ReviewBoardDebugPanels.tabs[debugPanelId] = nil }
         #endif
     }
 
@@ -1538,3 +1545,12 @@ extension ReviewBoardPanelView {
         }
     }
 }
+
+#if DEBUG
+/// The tab of every mounted Review Board panel, for `debug.reviewboard.state`:
+/// a panel is mounted only while its window shows the board.
+@MainActor
+enum ReviewBoardDebugPanels {
+    static var tabs: [UUID: BackgroundTabState.Tab] = [:]
+}
+#endif
