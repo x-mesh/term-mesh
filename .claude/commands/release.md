@@ -96,7 +96,7 @@ Accepted forms:
      -- tests_v2/test_split_cmd_d_ctrl_d_two_pane_frame_guard.py
    ```
 
-   The runner retries a failed attempt with a new seed, so `exit=0` can hide a failure. Count the `RUN` lines in the log and report every failed attempt with its `(rerun: ...)` settings. In a stable release a failed attempt blocks the release until you rerun its seed and classify it. A preview may publish when a later attempt passes: report the failed seed to the user, and classify it before the next stable release.
+   The runner retries a failed attempt with a new seed, so `exit=0` can hide a failure. Count the `RUN` lines in the log and report every failed attempt with its `(rerun: ...)` settings. A failed attempt blocks a stable or a preview release until you find its cause. A rerun of the same seed can pass, because a timing failure does not follow the seed. Read the app debug log of the failed run before the next run on that host overwrites it, and measure the failing step until the cause is clear.
 
 5. Show the version, pinned develop SHA, changelog, relay receipt, and prepare effects: merge `develop→main`, create/push the release branch, and open the release PR. Ask one explicit confirmation. On approval:
 
