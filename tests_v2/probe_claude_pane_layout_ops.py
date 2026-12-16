@@ -99,7 +99,7 @@ def main() -> int:
             deadline = time.time() + 90
             while time.time() < deadline:
                 text = c.read_terminal_text(sid)
-                if "shortcuts" in text or "bypass permissions" in text or "accept edits" in text:
+                if "shift+tab to cycle" in text or "shortcuts" in text:
                     break
                 time.sleep(0.5)
             else:
