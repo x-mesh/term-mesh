@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from termmesh import termmesh, termmeshError
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
-MAX_TRIALS = 60
+MAX_TRIALS = 80
 QUEUED_TARGET = 3
 CLOSE_TIMEOUT_S = 4.0
 
@@ -58,8 +58,10 @@ def main() -> int:
                         break
         finally:
             c.close_workspace(ws)
-    if queued_seen == 0:
-        raise termmeshError(f"no trial hit the queued path in {MAX_TRIALS} trials")
+    if queued_seen < QUEUED_TARGET:
+        raise termmeshError(
+            f"only {queued_seen} of {MAX_TRIALS} trials hit the queued path; need {QUEUED_TARGET}"
+        )
     print(f"PASS: early ctrl+d closes the pane (queued trials={queued_seen})")
     return 0
 
