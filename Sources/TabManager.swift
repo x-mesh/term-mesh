@@ -571,12 +571,21 @@ class TabManager {
         // A remote Project viewer declares no project, so it is named here:
         // it is rebuilt only from the roster, and restoring it as shells left
         // one dead duplicate per relaunch.
-        let nonTeamTabs = tabs.filter {
+        //
+        // A team workspace is the exception that is kept when it shows
+        // daemon-owned shells: those outlive the app, and the saved team
+        // switch can only re-form the team around a workspace that came back
+        // under its own id. Leaving it out lost every such workspace across an
+        // update while the daemon kept running all of its shells.
+        let savedTabs = tabs.filter {
             Self.restoresFromSavedSession($0, teamWorkspaceIDs: teamWorkspaceIds)
+                || (teamWorkspaceIds.contains($0.id)
+                    && Self.restoresFromSavedSession($0, teamWorkspaceIDs: [])
+                    && !DaemonOwnedPanes.savedSpecs(in: $0).isEmpty)
         }
 
         let encoder = JSONEncoder()
-        let workspaceStates = nonTeamTabs.map { workspace -> SavedWorkspaceState in
+        let workspaceStates = savedTabs.map { workspace -> SavedWorkspaceState in
             let treeData: Data? = {
                 let snapshot = workspace.bonsplitController.treeSnapshot()
                 return try? encoder.encode(snapshot)
@@ -604,14 +613,14 @@ class TabManager {
             )
         }
         let selectedIndex = selectedTabId.flatMap { id in
-            nonTeamTabs.firstIndex(where: { $0.id == id })
+            savedTabs.firstIndex(where: { $0.id == id })
         }
         return SavedSessionState(
             version: 2,
             workspaces: workspaceStates,
             selectedIndex: selectedIndex,
             windowFrame: nil,
-            selectedWorkspaceID: selectedIndex.map { nonTeamTabs[$0].id }
+            selectedWorkspaceID: selectedIndex.map { savedTabs[$0].id }
         )
     }
 
