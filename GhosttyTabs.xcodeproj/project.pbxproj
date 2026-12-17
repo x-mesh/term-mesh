@@ -163,6 +163,8 @@
 			CVB00099 /* PeerWorkspaceMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00099 /* PeerWorkspaceMirror.swift */; };
 			CVB0009A /* PeerWorkspaceMirror+Reconcile.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */; };
 			CVB0P0R2 /* PeerWorkspaceMirror+Origins.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */; };
+		CVB0P0A1 /* AddOriginPaneHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0P0A1 /* AddOriginPaneHost.swift */; };
+		CVB0P0A2 /* PeerWorkspaceMirror+AddOriginPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS0P0A2 /* PeerWorkspaceMirror+AddOriginPane.swift */; };
 			CVB00088 /* PeerBonjour.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00088 /* PeerBonjour.swift */; };
 			CVB00089 /* PeerFederationSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00089 /* PeerFederationSettings.swift */; };
 			CVB00950 /* PeerKeepAwake.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00950 /* PeerKeepAwake.swift */; };
@@ -436,6 +438,7 @@
 				F1E5000000000000000000B1 /* RelayInputFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000B2 /* RelayInputFilterTests.swift */; };
 				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000C2 /* RelayManualIOTests.swift */; };
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */; };
+				TOAP0000A1B2C3D4E5F60718 /* AddOriginPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */; };
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */; };
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */; };
 				CVB00951 /* PeerKeepAwakePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00951 /* PeerKeepAwakePolicyTests.swift */; };
@@ -661,6 +664,8 @@
 			CVS00099 /* PeerWorkspaceMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceMirror.swift; sourceTree = "<group>"; };
 			CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeerWorkspaceMirror+Reconcile.swift"; sourceTree = "<group>"; };
 			CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeerWorkspaceMirror+Origins.swift"; sourceTree = "<group>"; };
+		CVS0P0A1 /* AddOriginPaneHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddOriginPaneHost.swift; sourceTree = "<group>"; };
+		CVS0P0A2 /* PeerWorkspaceMirror+AddOriginPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeerWorkspaceMirror+AddOriginPane.swift"; sourceTree = "<group>"; };
 			CVS00088 /* PeerBonjour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerBonjour.swift; sourceTree = "<group>"; };
 			CVS00089 /* PeerFederationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerFederationSettings.swift; sourceTree = "<group>"; };
 			CVS00950 /* PeerKeepAwake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerKeepAwake.swift; sourceTree = "<group>"; };
@@ -935,6 +940,7 @@
 			F1E5000000000000000000B2 /* RelayInputFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayInputFilterTests.swift; sourceTree = "<group>"; };
 			F1E5000000000000000000C2 /* RelayManualIOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayManualIOTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceMirrorTests.swift; sourceTree = "<group>"; };
+		TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddOriginPaneTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerAgentCorrelationCarryTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentReplayBoundaryTests.swift; sourceTree = "<group>"; };
 			CVS00951 /* PeerKeepAwakePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerKeepAwakePolicyTests.swift; sourceTree = "<group>"; };
@@ -1182,6 +1188,8 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CVS00099 /* PeerWorkspaceMirror.swift */,
 				CVS0009A /* PeerWorkspaceMirror+Reconcile.swift */,
 				CVS0P0R2 /* PeerWorkspaceMirror+Origins.swift */,
+				CVS0P0A2 /* PeerWorkspaceMirror+AddOriginPane.swift */,
+				CVS0P0A1 /* AddOriginPaneHost.swift */,
 				CVS00088 /* PeerBonjour.swift */,
 				CVS00089 /* PeerFederationSettings.swift */,
 				CVS00950 /* PeerKeepAwake.swift */,
@@ -1486,6 +1494,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F1E5000000000000000000B2 /* RelayInputFilterTests.swift */,
 				F1E5000000000000000000C2 /* RelayManualIOTests.swift */,
 				FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */,
+				TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */,
 				FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */,
 				FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */,
 				CVS00951 /* PeerKeepAwakePolicyTests.swift */,
@@ -1795,6 +1804,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CVB00099 /* PeerWorkspaceMirror.swift in Sources */,
 				CVB0009A /* PeerWorkspaceMirror+Reconcile.swift in Sources */,
 				CVB0P0R2 /* PeerWorkspaceMirror+Origins.swift in Sources */,
+				CVB0P0A1 /* AddOriginPaneHost.swift in Sources */,
+				CVB0P0A2 /* PeerWorkspaceMirror+AddOriginPane.swift in Sources */,
 				CVB00088 /* PeerBonjour.swift in Sources */,
 				CVB00089 /* PeerFederationSettings.swift in Sources */,
 				CVB00950 /* PeerKeepAwake.swift in Sources */,
@@ -2072,6 +2083,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F1E5000000000000000000B1 /* RelayInputFilterTests.swift in Sources */,
 				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */,
+				TOAP0000A1B2C3D4E5F60718 /* AddOriginPaneTests.swift in Sources */,
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */,
 				CVB00951 /* PeerKeepAwakePolicyTests.swift in Sources */,

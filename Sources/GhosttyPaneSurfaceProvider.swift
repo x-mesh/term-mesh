@@ -2767,6 +2767,16 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         await MainActor.run { performCreateWorkspace(title: title) }
     }
 
+    func supportsAddOriginPane() async -> Bool { true }
+
+    func addOriginPane(
+        _ request: Termmesh_Peer_V1_AddOriginPaneRequest
+    ) async -> Termmesh_Peer_V1_AddOriginPaneResponse {
+        let response = await AddOriginPaneHost.shared.handle(request)
+        RemoteWorkLog.info("A peer asked to add a relay pane here: result=\(response.result)")
+        return response
+    }
+
     func renameWorkspace(id workspaceID: Data, title: String) async -> Bool {
         await MainActor.run { performRenameWorkspace(workspaceIDBytes: workspaceID, title: title) }
     }

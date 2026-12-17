@@ -182,6 +182,12 @@ public enum PeerCapability {
     /// their owner. A host lists relay panes only to a client that advertised
     /// this. Joins `supported` once the viewer can resolve and render them.
     public static let paneOriginV1 = "pane.origin.v1"
+    /// Advertised by the HOST: it answers `AddOriginPaneRequest` by opening,
+    /// over its own route, a relay pane on the machine the origin names. Only
+    /// a host that can hold relay panes (the Mac app) advertises it; it is not
+    /// in `supported`, which the client Hello also sends. A Swift host adds it
+    /// when its provider's `supportsAddOriginPane()` says so.
+    public static let paneOriginAddV1 = "pane.origin.add.v1"
 
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list

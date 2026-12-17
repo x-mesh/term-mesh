@@ -3476,6 +3476,15 @@ final class Workspace: Identifiable {
     /// the focused pane. Returns false, with no side effects, when it cannot.
     @discardableResult
     func bringPanelHere(from source: Workspace, panelId: UUID) -> Bool {
+        // A mirror cannot take the pane itself; its host can open one more
+        // relay pane on the machine that runs it. The source stays.
+        if source !== self, mirrorForwardsLocalActions, let peerMirror,
+           let origin = AddOriginPaneSource.origin(ofPanel: panelId, in: source) {
+            let beside = bonsplitController.focusedPaneId
+                .flatMap { bonsplitController.selectedTab(inPane: $0) }
+                .flatMap { panelIdFromSurfaceId($0.id) }
+            return peerMirror.requestAddOriginPane(origin, besidePanelID: beside)
+        }
         guard source !== self,
               !mirrorForwardsLocalActions,
               let tabId = source.surfaceIdFromPanelId(panelId),
@@ -3814,22 +3823,35 @@ final class Workspace: Identifiable {
         session: PeerPaneSession,
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> Bool {
+        guard let placement = placeRemotePaneKeepingFocus(session: session, destination: destination)
+        else { return false }
+        bonsplitController.focusPane(placement.finalPane)
+        bonsplitController.selectTab(placement.tabId)
+        focusPanel(placement.panel.id)
+        return true
+    }
+
+    /// `placeExternalRemotePane` without moving focus, for a pane another
+    /// machine asked for: a remote request must not change this app's
+    /// selection.
+    func placeRemotePaneKeepingFocus(
+        session: PeerPaneSession,
+        destination: BonsplitController.ExternalTabDropRequest.Destination
+    ) -> ExternalRemotePanePlacement? {
         let io = session.makePaneIO()
         guard let placement = materializeExternalRemotePane(
             command: io.command,
             environment: io.environment,
             manualIO: io.manualIO,
-            destination: destination
+            destination: destination,
+            keepFocus: true
         )
-        else { return false }
+        else { return nil }
 
         if let manualIO = io.manualIO { session.connectManualIO(manualIO) }
         bindRemotePane(session: session, to: placement.panel)
-        bonsplitController.focusPane(placement.finalPane)
-        bonsplitController.selectTab(placement.tabId)
-        focusPanel(placement.panel.id)
         scheduleTerminalGeometryReconcile()
-        return true
+        return placement
     }
 
     struct ExternalRemotePanePlacement {
@@ -3846,8 +3868,18 @@ final class Workspace: Identifiable {
         command: String?,
         environment: [String: String],
         manualIO: RelayManualIO? = nil,
-        destination: BonsplitController.ExternalTabDropRequest.Destination
+        destination: BonsplitController.ExternalTabDropRequest.Destination,
+        keepFocus: Bool = false
     ) -> ExternalRemotePanePlacement? {
+        // Bonsplit focuses the pane a split creates and selects a tab it
+        // creates; `keepFocus` puts both back for a caller with no focus intent.
+        let focusedBefore = bonsplitController.focusedPaneId
+        let selectedBefore: [(pane: PaneID, tab: TabID)] = bonsplitController.allPaneIds.compactMap { pane in
+            bonsplitController.selectedTab(inPane: pane).map { (pane, $0.id) }
+        }
+        defer {
+            if keepFocus { restoreFocus(pane: focusedBefore, selectedTabs: selectedBefore) }
+        }
         let targetPane: PaneID
         switch destination {
         case .insert(let pane, _), .split(let pane, _, _):
@@ -3889,6 +3921,19 @@ final class Workspace: Identifiable {
             tabId: tabId,
             finalPane: finalPane
         )
+    }
+
+    private func restoreFocus(pane: PaneID?, selectedTabs: [(pane: PaneID, tab: TabID)]) {
+        let panes = Set(bonsplitController.allPaneIds)
+        for (pane, tab) in selectedTabs
+        where panes.contains(pane)
+            && bonsplitController.selectedTab(inPane: pane)?.id != tab
+            && bonsplitController.tabs(inPane: pane).contains(where: { $0.id == tab }) {
+            bonsplitController.reselectTabQuietly(tab)
+        }
+        if let pane, panes.contains(pane), bonsplitController.focusedPaneId != pane {
+            bonsplitController.focusPane(pane)
+        }
     }
 
     /// Phase 2B live mirror: non-nil when this workspace mirrors a host

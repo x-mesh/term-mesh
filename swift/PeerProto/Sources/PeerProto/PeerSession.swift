@@ -331,6 +331,12 @@ public actor PeerSession {
     /// answers to a send still in flight are kept, at most one per send.
     private var unclaimedSurfaceAnswers: [UInt64: Termmesh_Peer_V1_TeamCallResponse] = [:]
     private nonisolated let surfaceCallSeqsInFlight = SurfaceCallSeqs()
+    /// `addOriginPane` calls waiting for their answer, by request seq. Same
+    /// matching as `surfaceCallWaiters`, including answers that beat the
+    /// caller's registration.
+    private var addOriginPaneWaiters: [UInt64: CheckedContinuation<Termmesh_Peer_V1_AddOriginPaneResponse, Error>] = [:]
+    private var unclaimedAddOriginPaneAnswers: [UInt64: Termmesh_Peer_V1_AddOriginPaneResponse] = [:]
+    private nonisolated let addOriginPaneSeqsInFlight = SurfaceCallSeqs()
     private var didCloseTransport = false
     private var directResponseRPCInFlight = false
     private var negotiatedHostCapabilities: PeerCapabilities?
@@ -1454,6 +1460,58 @@ public actor PeerSession {
 
     var unclaimedSurfaceAnswerCount: Int { unclaimedSurfaceAnswers.count }
 
+    /// Ask the host to open a relay pane on the machine `request.origin`
+    /// names and wait for its answer. Works on a session another loop reads
+    /// (a mirror's subscription): the inbound pump matches the answer by seq.
+    /// Throws `capabilityNotNegotiated` when the host did not advertise
+    /// `pane.origin.add.v1`, and `rpcTimedOut` when it does not answer in
+    /// `timeoutSeconds`; a timeout does not mean the pane was not added.
+    public func addOriginPane(
+        _ request: Termmesh_Peer_V1_AddOriginPaneRequest,
+        timeoutSeconds: TimeInterval = 30
+    ) async throws -> Termmesh_Peer_V1_AddOriginPaneResponse {
+        try requireHostCapability(PeerCapability.paneOriginAddV1)
+        if let inboundTerminalError { throw inboundTerminalError }
+        var env = Termmesh_Peer_V1_Envelope()
+        env.addOriginPaneRequest = request
+        let seq: UInt64
+        do {
+            seq = try await outbound.send(env, registeringIn: addOriginPaneSeqsInFlight)
+        } catch {
+            unclaimedAddOriginPaneAnswers = unclaimedAddOriginPaneAnswers.filter {
+                addOriginPaneSeqsInFlight.contains($0.key)
+            }
+            throw error
+        }
+        addOriginPaneSeqsInFlight.remove(seq)
+        if let early = unclaimedAddOriginPaneAnswers.removeValue(forKey: seq) { return early }
+        if let inboundTerminalError { throw inboundTerminalError }
+        return try await withCheckedThrowingContinuation { continuation in
+            addOriginPaneWaiters[seq] = continuation
+            startInboundPumpIfNeeded()
+            Task { [weak self] in
+                // A non-finite or huge value would trap in the UInt64
+                // conversion; cap the wait at one day like the other RPCs.
+                let seconds = timeoutSeconds.isFinite ? min(max(0, timeoutSeconds), 86_400) : 0
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                await self?.failAddOriginPane(seq: seq, error: PeerSessionError.rpcTimedOut(operation: "addOriginPane"))
+            }
+        }
+    }
+
+    private func failAddOriginPane(seq: UInt64, error: Error) {
+        addOriginPaneWaiters.removeValue(forKey: seq)?.resume(throwing: error)
+    }
+
+    private func deliverAddOriginPaneAnswer(_ response: Termmesh_Peer_V1_AddOriginPaneResponse, correlationID: UInt64) {
+        if let waiter = addOriginPaneWaiters.removeValue(forKey: correlationID) {
+            waiter.resume(returning: response)
+            return
+        }
+        guard addOriginPaneSeqsInFlight.contains(correlationID) else { return }
+        unclaimedAddOriginPaneAnswers[correlationID] = response
+    }
+
     private func failSurfaceCall(seq: UInt64, error: Error) {
         surfaceCallWaiters.removeValue(forKey: seq)?.resume(throwing: error)
     }
@@ -1486,7 +1544,8 @@ public actor PeerSession {
                     || !activePortsForwardRequestIDs.isEmpty
                     || !activePortsServeRequestIDs.isEmpty
                     || !incomingWaiters.isEmpty
-                    || !surfaceCallWaiters.isEmpty else {
+                    || !surfaceCallWaiters.isEmpty
+                    || !addOriginPaneWaiters.isEmpty else {
                 inboundPumpTask = nil
                 return
             }
@@ -1529,6 +1588,10 @@ public actor PeerSession {
 
             if case .teamCallResponse(let response) = envelope.payload {
                 deliverSurfaceAnswer(response, correlationID: envelope.correlationID)
+                continue
+            }
+            if case .addOriginPaneResponse(let response) = envelope.payload {
+                deliverAddOriginPaneAnswer(response, correlationID: envelope.correlationID)
                 continue
             }
             if case .portsObserveResponse(let response) = envelope.payload {
@@ -1637,6 +1700,12 @@ public actor PeerSession {
         surfaceCallWaiters.removeAll()
         unclaimedSurfaceAnswers.removeAll()
         for continuation in surfaceCalls {
+            continuation.resume(throwing: error)
+        }
+        let addOriginPaneCalls = addOriginPaneWaiters.values
+        addOriginPaneWaiters.removeAll()
+        unclaimedAddOriginPaneAnswers.removeAll()
+        for continuation in addOriginPaneCalls {
             continuation.resume(throwing: error)
         }
         task?.cancel()

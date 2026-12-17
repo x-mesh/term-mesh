@@ -109,6 +109,14 @@ final class PeerWorkspaceMirrorController {
     let hostWorkspaceTitle: String
     var remoteLayoutIsEmpty = false
     private(set) var supportsDurableWorkspace = false
+    /// The host opens relay panes on other machines for this viewer
+    /// (`pane.origin.add.v1`). Read on every handshake, so a host that went
+    /// back to an older build stops being asked.
+    private(set) var supportsAddOriginPane = false
+    /// Origins (machine key + surface) with an add request still waiting for
+    /// the host's answer; a second request for one is not sent.
+    var addOriginPaneInFlight: Set<Data> = []
+    var addOriginPaneRequestIDs = AddOriginPaneRequestIDs()
     /// The host's session-owner daemon socket from the latest handshake;
     /// daemon-owned leaves attach there (`attachRosterLeaf`).
     private(set) var sessionHostSockPath = ""
@@ -164,6 +172,9 @@ final class PeerWorkspaceMirrorController {
 
     private var subscriptionTransport: UnixSocketTransport?
     private var subscriptionSession: PeerSession?
+    /// The subscription session while it is up, for a request that waits on
+    /// its own answer beside the receive loop.
+    var liveSubscriptionSession: PeerSession? { subscriptionAlive ? subscriptionSession : nil }
     private var receiveTask: Task<Void, Never>?
     /// Session the current receive loop reads from; nil once that loop
     /// exits. A status probe can then tell "subscription installed" from
@@ -276,6 +287,7 @@ final class PeerWorkspaceMirrorController {
             throw CancellationError()
         }
         supportsDurableWorkspace = info.hasHostCapability(PeerCapability.workspaceDurableV1)
+        supportsAddOriginPane = info.hasHostCapability(PeerCapability.paneOriginAddV1)
         sessionHostSockPath = info.sessionHostSocketPath
         subscriptionTransport = transport
         subscriptionSession = session
@@ -1352,11 +1364,13 @@ final class PeerWorkspaceMirrorController {
                 )
                 let workspaces: [Termmesh_Peer_V1_Workspace]
                 let supportsDurableWorkspace: Bool
+                let supportsAddOriginPane: Bool
                 let sessionHostSockPath: String
                 do {
                     let info = try await session.handshake(options: Self.mirrorHandshakeOptions)
                     supportsDurableWorkspace = info.hasHostCapability(
                         PeerCapability.workspaceDurableV1)
+                    supportsAddOriginPane = info.hasHostCapability(PeerCapability.paneOriginAddV1)
                     sessionHostSockPath = info.sessionHostSocketPath
                     workspaces = try await session.listWorkspaces()
                 } catch {
@@ -1382,6 +1396,7 @@ final class PeerWorkspaceMirrorController {
                     return
                 }
                 self.supportsDurableWorkspace = supportsDurableWorkspace
+                self.supportsAddOriginPane = supportsAddOriginPane
                 self.sessionHostSockPath = sessionHostSockPath
                 guard let target = matchAndAdoptWorkspace(workspaces) else {
                     await transport.close()

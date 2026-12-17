@@ -429,8 +429,10 @@ enum CommandPaletteBringHereSource: Equatable {
     /// A pane on a connected host's workspace that no local workspace mirrors.
     /// `listed` is false when the host is gone or no longer lists the pane.
     case hostPane(listed: Bool)
-    /// A pane in a local or mirror workspace.
-    case workspacePane(isInDestination: Bool, isRelayViewer: Bool, sourceIsMirror: Bool)
+    /// A pane in a local or mirror workspace. `hasAddableOrigin` is true when
+    /// another Mac could open the pane from where it runs
+    /// (`AddOriginPaneSource`).
+    case workspacePane(isInDestination: Bool, isRelayViewer: Bool, sourceIsMirror: Bool, hasAddableOrigin: Bool = false)
     /// A shell this Mac's daemon runs that no pane shows.
     case detachedShell
 }
@@ -440,15 +442,27 @@ enum CommandPaletteSwitcherModel {
     /// and `Workspace.bringPanelHere`, so the footer names the action the key
     /// takes and hides the hint where the key only beeps.
     /// `destinationIsMirror` is nil when the window has no selected workspace.
+    /// `destinationAcceptsAddedPanes` is true for a mirror whose host opens
+    /// relay panes on other machines (`pane.origin.add.v1`).
     static func bringHereAction(
         source: CommandPaletteBringHereSource?,
-        destinationIsMirror: Bool?
+        destinationIsMirror: Bool?,
+        destinationAcceptsAddedPanes: Bool = false
     ) -> CommandPaletteBringHereAction? {
-        guard let source, let destinationIsMirror, !destinationIsMirror else { return nil }
+        guard let source, let destinationIsMirror else { return nil }
+        if destinationIsMirror {
+            // The host opens another relay pane where the terminal runs;
+            // nothing else can go into a mirror.
+            guard destinationAcceptsAddedPanes,
+                  case let .workspacePane(isInDestination, _, _, hasAddableOrigin) = source,
+                  !isInDestination, hasAddableOrigin
+            else { return nil }
+            return .openHereToo
+        }
         switch source {
         case let .hostPane(listed):
             return listed ? .openHereToo : nil
-        case let .workspacePane(isInDestination, isRelayViewer, sourceIsMirror):
+        case let .workspacePane(isInDestination, isRelayViewer, sourceIsMirror, _):
             if isInDestination { return nil }
             // A relay pane attaches another viewer even out of a mirror.
             if isRelayViewer { return .openHereToo }
