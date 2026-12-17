@@ -9,6 +9,22 @@ import XCTest
 
 @MainActor
 final class WorkspaceTeamSwitchTests: XCTestCase {
+    func testOnlyLocalProjectUpdatesKeepLiveSnapshots() {
+        func keep(update: Bool = true, enabled: Bool = true, mode: String = "claude",
+                  owner: Bool = true, uuid: String? = UUID().uuidString) -> Bool {
+            TeamOrchestrator.keepsLiveSnapshotForQuit(
+                updating: update, restoreEnabled: enabled, leaderMode: mode,
+                ownsRemotePresentation: owner, teamUUID: uuid
+            )
+        }
+        XCTAssertTrue(keep())
+        XCTAssertFalse(keep(update: false))
+        XCTAssertFalse(keep(enabled: false))
+        XCTAssertFalse(keep(mode: "adopted"))
+        XCTAssertFalse(keep(owner: false))
+        XCTAssertFalse(keep(uuid: nil))
+    }
+
     private typealias Orchestrator = TeamOrchestrator
 
     private func pane(_ title: String, cli: String? = nil, remote: Bool = false, id: UUID = UUID()) -> WorkspaceTeamPaneSnapshot {

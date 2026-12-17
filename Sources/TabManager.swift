@@ -624,8 +624,31 @@ class TabManager {
         )
     }
 
+    func finishSessionSaveForQuit(updating: Bool) {
+        guard persistsSessionState else { return }
+        sessionSaveWorkItem?.cancel()
+        enqueueSessionSave(backup: updating)
+        Self.sessionSaveQueue.sync {}
+    }
+
     func saveSessionState() {
         guard persistsSessionState else { return }
+        enqueueSessionSave(backup: false)
+    }
+
+    nonisolated static func writeSession(_ session: SavedSessionState, to url: URL, backup: Bool) throws {
+        let data = try JSONEncoder().encode(session)
+        if backup && !session.workspaces.isEmpty {
+            do {
+                try data.write(to: url.appendingPathExtension("before-update"), options: .atomic)
+            } catch {
+                Logger.app.error("session-restore: update backup failed: \(error, privacy: .public)")
+            }
+        }
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func enqueueSessionSave(backup: Bool) {
         let session = savedSessionState()
         let sessionFilePath = SessionRestoreSettings.sessionFilePath
 
@@ -634,11 +657,7 @@ class TabManager {
         // in the 30s periodic save (Sentry TERM-MESH-2).
         Self.sessionSaveQueue.async {
             do {
-                let data = try JSONEncoder().encode(session)
-                try data.write(
-                    to: URL(fileURLWithPath: sessionFilePath),
-                    options: .atomicWrite
-                )
+                try Self.writeSession(session, to: URL(fileURLWithPath: sessionFilePath), backup: backup)
                 Logger.app.info("session-restore: saved \(session.workspaces.count, privacy: .public) workspace(s) (v2, split trees included)")
             } catch {
                 Logger.app.error("session-restore: save failed: \(error, privacy: .public)")
@@ -683,20 +702,36 @@ class TabManager {
     }
 
     static func loadSavedSession() -> SavedSessionState? {
-        let path = SessionRestoreSettings.sessionFilePath
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        loadSavedSession(at: URL(fileURLWithPath: SessionRestoreSettings.sessionFilePath))
+    }
+
+    static func loadSavedSession(at url: URL) -> SavedSessionState? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let data = try Data(contentsOf: url)
             let session = try JSONDecoder().decode(SavedSessionState.self, from: data)
             // Load guard: reject unknown future formats (version 3+) rather than silently misinterpret.
             // The >= 2 guard in restoreSplitTree is intentionally broader — split tree restore degrades
             // gracefully on unknown data (try? decode + silent skip), whereas loading unknown top-level
             // fields could corrupt workspace state.
-            guard (session.version == 1 || session.version == 2), !session.workspaces.isEmpty else { return nil }
+            guard session.version == 1 || session.version == 2 else {
+                preserveUnreadableSession(at: url)
+                return nil
+            }
+            guard !session.workspaces.isEmpty else { return nil }
             return session
         } catch {
+            preserveUnreadableSession(at: url)
             Logger.app.error("session-restore: load failed: \(error, privacy: .public)")
             return nil
+        }
+    }
+
+    private static func preserveUnreadableSession(at url: URL) {
+        do {
+            try FileManager.default.copyItem(at: url, to: url.appendingPathExtension("unreadable-" + UUID().uuidString))
+        } catch {
+            Logger.app.error("session-restore: backup failed: \(error, privacy: .public)")
         }
     }
 

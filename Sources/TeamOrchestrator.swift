@@ -2857,6 +2857,7 @@ final class TeamOrchestrator: ObservableObject {
         /// Pane-mode resume supplies the archived cwd for each roster entry.
         /// A non-nil array reuses those checkouts instead of provisioning new ones.
         agentWorkingDirectories: [String?]? = nil,
+        restoredWorkspaceID: UUID? = nil,
         /// Project creation holds this MainActor reservation from the conflict
         /// check through installation. Ordinary ad-hoc teams do not participate
         /// in that transaction and retain their existing lifecycle.
@@ -3029,10 +3030,10 @@ final class TeamOrchestrator: ObservableObject {
         var takenColors: Set<String> = []
         var members: [AgentMember] = []
 
-        // Create a single workspace for the team
         let workspace = tabManager.addWorkspace(
             workingDirectory: workingDirectory,
-            select: true
+            select: true,
+            id: restoredWorkspaceID
         )
         // The workspace is this team's, and the team's name is the project's.
         // Declared here rather than at the New Project sheet because every
@@ -10456,6 +10457,13 @@ final class TeamOrchestrator: ObservableObject {
             return teams[teamName]
         }
         let archivedTeamUuid = result["team_uuid"] as? String
+        let workspaceID = archivedTeamUuid.flatMap { Self.updateWorkspaces[$0.lowercased()] }
+            .flatMap(UUID.init(uuidString:))
+            .flatMap { id -> UUID? in
+                guard !tabManager.tabs.contains(where: { $0.id == id }),
+                      AppDelegate.shared?.tabManagerFor(tabId: id) == nil else { return nil }
+                return id
+            }
         let leaderDict = result["leader"] as? [String: Any]
         let leaderSessionId = (leaderDict?["session_id"] as? String) ?? ""
         let leaderMode = (leaderDict?["mode"] as? String) ?? "claude"
@@ -10596,6 +10604,7 @@ final class TeamOrchestrator: ObservableObject {
                 worktreeMode: archivedWorktreeMode,
                 resolvedDirectories: agentTuples.map(\.workingDirectory)
             ),
+            restoredWorkspaceID: workspaceID,
             tabManager: tabManager
         ) != nil else {
             Logger.team.error("[pane-resume] createTeam failed for '\(teamName, privacy: .public)'")
@@ -10618,6 +10627,7 @@ final class TeamOrchestrator: ObservableObject {
             t.delegationState = restoredDelegation
             if let uuid = archivedTeamUuid, !uuid.isEmpty {
                 t.teamUuid = uuid
+                Self.updateWorkspaces.removeValue(forKey: uuid.lowercased())
                 // Same-run destroy → resume: lift the snapshot retirement so
                 // the revived team persists live snapshots again.
                 teamLiveSnapshotGate.revive(uuid: uuid)
@@ -11013,13 +11023,21 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
-    /// Phase 2 (pane-mode resume): archive every live pane-mode team
-    /// synchronously. Called from `applicationWillTerminate` so a plain Cmd+Q
-    /// also leaves resumable archives on disk — users shouldn't have to
-    /// explicitly destroy a team just to see it in the resume picker later.
-    /// Runs each archive RPC inline on the calling queue (the main thread
-    /// during termination) so the writes finish before the daemon is stopped.
-    func archiveAllLivePaneTeamsForQuit() {
+    private static var updateWorkspaces: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "project.updateWorkspaces") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "project.updateWorkspaces") }
+    }
+
+    static func keepsLiveSnapshotForQuit(
+        updating: Bool, restoreEnabled: Bool, leaderMode: String,
+        ownsRemotePresentation: Bool, teamUUID: String?
+    ) -> Bool {
+        updating && restoreEnabled && leaderMode != "adopted"
+            && shouldPersistProjectPresentationSnapshot(presentationOwnedByRequester: ownsRemotePresentation)
+            && teamUUID.flatMap(UUID.init(uuidString:)) != nil
+    }
+
+    func archiveAllLivePaneTeamsForQuit(updating: Bool = false) {
         // Pane-mode = at least one agent has a real GUI panel. Mirrors the
         // skip rule in `archivePaneTeamIfApplicable`.
         let live = teams.values.filter { team in
@@ -11028,9 +11046,38 @@ final class TeamOrchestrator: ObservableObject {
         #if DEBUG
         dlog("[archive_pane] quit hook: total teams=\(teams.count) live-pane=\(live.count)")
         #endif
+        var workspaceIDs: [String: String] = [:]
+        defer { Self.updateWorkspaces = workspaceIDs }
         if live.isEmpty { return }
-        Logger.team.info("[archive_pane] quit: archiving \(live.count) live pane team(s)")
+        Logger.team.info("[archive_pane] quit: saving \(live.count) live pane team(s)")
+        liveSnapshotDebounce?.cancel()
+        let restoreEnabled = DaemonOwnedPaneSettings.isEnabled && FleetRestoreMode.current != .never
         for team in live {
+            let keepLive = Self.keepsLiveSnapshotForQuit(
+                updating: updating, restoreEnabled: restoreEnabled, leaderMode: team.leaderMode,
+                ownsRemotePresentation: team.ownsRemotePresentation, teamUUID: team.teamUuid
+            )
+            if keepLive, case .local = team.leaderEndpoint, let uuid = team.teamUuid {
+                Logger.team.notice("update: preserving live Project \(uuid, privacy: .public)")
+                workspaceIDs[uuid.lowercased()] = team.workspaceId.uuidString
+                let payload = Self.buildLiveSnapshotParams(
+                    team: team,
+                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+                    appSocketPath: SocketControlSettings.socketPath()
+                )
+                // Archiving removes the live directory that list_live_pane scans on launch.
+                let response = panePersistQueue.sync {
+                    TermMeshDaemon.shared.rpcCallRaw(method: "team.snapshot_pane", params: payload)
+                }
+                if let data = response?.data(using: .utf8),
+                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   result["error"] == nil { continue }
+                Logger.team.warning("Update snapshot unconfirmed, retaining previous live snapshot")
+                continue
+            }
+            if updating {
+                Logger.team.notice("update: archive mode=\(team.leaderMode, privacy: .public) restore=\(restoreEnabled) owner=\(team.ownsRemotePresentation)")
+            }
             archivePaneTeamIfApplicable(team, synchronous: true)
         }
     }

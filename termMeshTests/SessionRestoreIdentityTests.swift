@@ -20,6 +20,36 @@ import XCTest
 /// a hand-built struct, which is the only place the defect was ever visible.
 @MainActor
 final class SessionRestoreIdentityTests: XCTestCase {
+    func testUpdateCheckpointSurvivesLaterAutosaves() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let original = manager().savedSessionState()
+        let replacement = manager().savedSessionState()
+        XCTAssertFalse(original.workspaces.isEmpty)
+        XCTAssertNotEqual(original.workspaces.first?.id, replacement.workspaces.first?.id)
+        try TabManager.writeSession(original, to: url, backup: true)
+        try TabManager.writeSession(replacement, to: url, backup: false)
+        let checkpoint = TabManager.loadSavedSession(at: url.appendingPathExtension("before-update"))
+        XCTAssertEqual(checkpoint?.workspaces.first?.id, original.workspaces.first?.id)
+        XCTAssertEqual(TabManager.loadSavedSession(at: url)?.workspaces.first?.id, replacement.workspaces.first?.id)
+    }
+
+    func testUnreadableSessionSurvivesNextSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let broken = Data("{".utf8)
+        try broken.write(to: url)
+        XCTAssertNil(TabManager.loadSavedSession(at: url))
+        try TabManager.writeSession(manager().savedSessionState(), to: url, backup: false)
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("session.json.unreadable-") })
+        XCTAssertEqual(try Data(contentsOf: backup), broken)
+    }
+
     private func manager() -> TabManager {
         TabManager(persistsSessionState: false)
     }

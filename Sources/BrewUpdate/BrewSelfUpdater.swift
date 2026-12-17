@@ -128,6 +128,14 @@ final class BrewSelfUpdater {
     /// second helper would run its own `brew upgrade` against the same
     /// Caskroom, and the two remove each other's install.
     private var helperSpawned = false
+
+    var isRestartingForUpdate: Bool {
+#if DEBUG
+        if let directory = SessionRestoreSettings.stateDirectoryOverride(),
+           FileManager.default.fileExists(atPath: directory + "/simulate-update-quit") { return true }
+#endif
+        return helperSpawned
+    }
     /// Set while the ready-to-install pill stands for a channel switch rather
     /// than an upgrade of the installed cask.
     private var pendingSwitch: UpdateChannel?
