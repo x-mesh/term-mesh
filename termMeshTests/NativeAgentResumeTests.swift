@@ -28,4 +28,15 @@ final class NativeAgentResumeTests: XCTestCase {
         XCTAssertTrue(TeamOrchestrator.isLiveTeamUuid("F84C8BEF-46A8-44D8-97C2-EB37406A36FA", among: live))
         XCTAssertFalse(TeamOrchestrator.isLiveTeamUuid("3623d64f-000f-4824-95b6-2e7e0a535997", among: live))
     }
+
+    /// Claude replaces every character that is not an ASCII letter or digit.
+    @MainActor
+    func testTheTranscriptDirectoryMatchesWhatClaudeWrites() {
+        let dir = ClaudeSessionWatcher.encodedProjectDir(
+            workDir: "/private/var/folders/rd/lv9yrlr56tv_k51f8m34yg640000gn/T/Users/me/.gk/a_b"
+        )
+        XCTAssertTrue(dir.hasSuffix(
+            "/.claude/projects/-private-var-folders-rd-lv9yrlr56tv-k51f8m34yg640000gn-T-Users-me--gk-a-b"
+        ), dir)
+    }
 }

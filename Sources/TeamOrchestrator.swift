@@ -13055,7 +13055,15 @@ final class ClaudeSessionWatcher {
     private var bound = false
 
     static func encodedProjectDir(workDir: String) -> String {
-        let encoded = workDir.replacingOccurrences(of: "/", with: "-")
+        // Claude names the directory by replacing every character that is not
+        // an ASCII letter or digit with `-`, not only `/`: a `_` in a temp
+        // path or the `.` of `~/.gk` made this miss the transcript, and the
+        // resume path dropped the session id as stale.
+        let encoded = String(workDir.utf16.map { unit -> Character in
+            guard unit < 0x80, let scalar = Unicode.Scalar(unit),
+                  CharacterSet.alphanumerics.contains(scalar) else { return "-" }
+            return Character(scalar)
+        })
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return "\(home)/.claude/projects/\(encoded)"
     }
