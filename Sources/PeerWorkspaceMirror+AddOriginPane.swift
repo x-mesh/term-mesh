@@ -157,11 +157,31 @@ extension PeerWorkspaceMirrorController {
             }
             guard let self else { return }
             self.addOriginPaneInFlight.remove(key)
+            self.lastAddOriginPaneOutcome = outcome
+            self.addOriginPaneAnswerCount += 1
             RemoteWorkLog.info("\(host) answered the relay pane add: \(outcome)")
             let text = AddOriginPaneNotice.text(for: outcome, host: host, owner: origin.displayNameHint)
             self.showAddOriginPaneNotice(text, panelID: noticePanel)
         }
         return true
+    }
+
+    /// The add request state as the debug socket reports it.
+    var debugAddOriginPane: [String: Any] {
+        var entry: [String: Any] = [
+            "accepts": acceptsAddedPanes,
+            "in_flight": addOriginPaneInFlight.count,
+            "answers": addOriginPaneAnswerCount,
+        ]
+        switch lastAddOriginPaneOutcome {
+        case .answered(let result, let cause)?:
+            entry["last"] = String(describing: result)
+            entry["last_cause"] = cause
+        case .noAnswer?: entry["last"] = "noAnswer"
+        case .connectionLost?: entry["last"] = "connectionLost"
+        case nil: break
+        }
+        return entry
     }
 
     /// One line over the pane the request was made from; nil hides it.
