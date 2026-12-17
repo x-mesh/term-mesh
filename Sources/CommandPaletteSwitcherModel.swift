@@ -836,10 +836,18 @@ enum CommandPaletteSwitcherModel {
             return scoped.flatMap { rows(forGroup: $0.element, at: $0.offset, options: options) }
         }
 
+        let shownHosts = hosts.filter { host in
+            options.hostsMatchingQuery.contains(host.key) || scoped.contains { $0.element.host.key == host.key }
+        }
+        // A header names a host among others. With only this Mac's
+        // workspaces it is the default every row already implies.
+        if shownHosts.map(\.key) == [CommandPaletteSwitcherHost.localKey] {
+            return scoped.flatMap { rows(forGroup: $0.element, at: $0.offset, options: options) }
+        }
+
         var out: [CommandPaletteSwitcherRow] = []
-        for host in hosts {
+        for host in shownHosts {
             let members = scoped.filter { $0.element.host.key == host.key }
-            guard !members.isEmpty || options.hostsMatchingQuery.contains(host.key) else { continue }
             let hostOpen = options.style != .hostScopes || !options.queryIsEmpty || !options.collapsedHosts.contains(host.key)
             out.append(CommandPaletteSwitcherRow(id: "host:\(host.key)", kind: .host(host), isLastInGroup: false, isExpanded: hostOpen))
             guard hostOpen else { continue }

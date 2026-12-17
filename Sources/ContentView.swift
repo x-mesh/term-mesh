@@ -976,6 +976,25 @@ struct ContentView: View {
     /// the host's branch when it reports one. No local branch or directory.
     @ViewBuilder
     private func titlebarRemoteChips(_ remote: TitlebarRemoteContext) -> some View {
+        // This Mac's own daemon pane: no host to name, since a pane with no
+        // host label is read as local, as everywhere else.
+        if PeerHostProfileStore.isThisMac(remote.hostKey) {
+            if !remote.directory.isEmpty {
+                Text(remote.directory)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(titlebarColor(opacity: 0.85))
+                    .truncationMode(.middle)
+                    .modifier(TitlebarChipBackground(appearance: cardChromeAppearance, shape: .rounded))
+            }
+        } else {
+            titlebarRemoteHostChip(remote)
+        }
+        titlebarRemoteBranchChip(remote)
+        titlebarHostStatsFitting
+    }
+
+    @ViewBuilder
+    private func titlebarRemoteHostChip(_ remote: TitlebarRemoteContext) -> some View {
         let hostColor = Color(nsColor: PeerHostAccent.paneColor(for: remote.hostKey))
         let hostLabel = PeerHostProfileStore.shared.displayLabel(for: remote.hostKey)
         let isLight = BonsplitCardPalette.cardBackground(for: cardChromeAppearance).isLightForTitlebar
@@ -1009,6 +1028,10 @@ struct ContentView: View {
                 ? "Remote host \(hostLabel)"
                 : "Remote host \(hostLabel), directory \(remote.directory)"
         )
+    }
+
+    @ViewBuilder
+    private func titlebarRemoteBranchChip(_ remote: TitlebarRemoteContext) -> some View {
         if !remote.branch.isEmpty {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch")
@@ -1020,7 +1043,6 @@ struct ContentView: View {
             }
             .modifier(TitlebarChipBackground(appearance: cardChromeAppearance, shape: .rounded))
         }
-        titlebarHostStatsFitting
     }
 
     private var titlebarLocalBranchAndDirectory: some View {
@@ -1061,14 +1083,16 @@ struct ContentView: View {
                     .foregroundColor(titlebarColor(opacity: 0.6))
             }
             if let hostKey = titlebarHostKey {
-                let hostColor = Color(nsColor: PeerHostAccent.paneColor(for: hostKey))
-                Circle()
-                    .fill(hostColor)
-                    .frame(width: 5, height: 5)
-                    .padding(.leading, 6)
-                Text(PeerHostProfileStore.shared.displayLabel(for: hostKey))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(hostColor)
+                if !PeerHostProfileStore.isThisMac(hostKey) {
+                    let hostColor = Color(nsColor: PeerHostAccent.paneColor(for: hostKey))
+                    Circle()
+                        .fill(hostColor)
+                        .frame(width: 5, height: 5)
+                        .padding(.leading, 6)
+                    Text(PeerHostProfileStore.shared.displayLabel(for: hostKey))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundColor(hostColor)
+                }
                 // How loaded that machine is, when it tells us. Dimmer than
                 // the host name: it is context for the pane, not its identity,
                 // and it changes every couple of seconds.

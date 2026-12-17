@@ -189,6 +189,24 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(initial, "ws:\(local.workspaceId.uuidString)")
     }
 
+    /// With only this Mac's workspaces there is no other host to tell
+    /// apart, so the "This Mac" header is left out.
+    func testHostGroupingOmitsTheHeaderWhenOnlyThisMacIsShown() {
+        let first = workspace("first", panes: [pane()])
+        let second = workspace("second", panes: [pane()])
+        let inputs = [first, second]
+        let groups = CommandPaletteSwitcherModel.groups(workspaces: inputs, rankedCommandIds: [], queryIsEmpty: true, homeDirectory: "")
+        let rows = CommandPaletteSwitcherModel.rows(
+            groups: groups,
+            hosts: CommandPaletteSwitcherModel.hosts(in: inputs),
+            options: CommandPaletteSwitcherRowOptions(style: .layoutMap, grouping: .host, hostScope: nil, queryIsEmpty: true)
+        )
+        XCTAssertEqual(rows.map(\.id), [
+            "ws:\(first.workspaceId.uuidString)",
+            "ws:\(second.workspaceId.uuidString)"
+        ])
+    }
+
     func testHostScopeFiltersWorkspaces() {
         let local = workspace("local", panes: [pane()])
         let remote = workspace("remote", panes: [pane(host: studio)])
