@@ -641,6 +641,23 @@ final class PeerWorkspaceMirrorController {
         Task { try? await session.requestSplitPane(paneID: sid, orientation: orientation.rawValue) }
     }
 
+    @discardableResult
+    func forwardMove(source: UUID, target: UUID, orientation: SplitOrientation, first: Bool) -> Bool {
+        guard let session = subscriptionSession, let from = wireSurfaceID(forPanelId: source),
+              let to = wireSurfaceID(forPanelId: target), from != to else { return false }
+        var request = Termmesh_Peer_V1_MovePaneRequest()
+        request.surfaceID = from
+        request.targetSurfaceID = to
+        request.orientation = orientation.rawValue
+        request.insertFirst = first
+        // The drop is consumed before the send finishes, so a move that never
+        // left still owes the user the same beep as one refused up front.
+        Task {
+            do { try await session.requestMovePane(request) } catch { NSSound.beep() }
+        }
+        return true
+    }
+
     func forwardClose(panelId: UUID) {
         guard let sid = wireSurfaceID(forPanelId: panelId) else {
             RemoteWorkLog.warningOffMain(

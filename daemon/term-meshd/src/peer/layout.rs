@@ -260,11 +260,35 @@ impl LayoutStore {
         let Some(root) = self.root.as_mut() else {
             return Err(LayoutError::NotFound);
         };
-        if !Self::split_in(root, pane_id, orientation, &new_surface, id) {
+        if !Self::split_in(root, pane_id, orientation, &new_surface, id, false) {
             // The reserved id is simply skipped; gaps are harmless.
             return Err(LayoutError::NotFound);
         }
         Ok(true)
+    }
+
+    fn move_pane(
+        &mut self,
+        source: &[u8],
+        target: &[u8],
+        orientation: Orientation,
+        first: bool,
+    ) -> bool {
+        if source == target || !self.surface_ids().iter().any(|id| id == target) {
+            return false;
+        }
+        if !self.remove_surface(source) {
+            return false;
+        }
+        let id = self.take_split_id();
+        Self::split_in(
+            self.root.as_mut().unwrap(),
+            target,
+            orientation,
+            &source.to_vec(),
+            id,
+            first,
+        )
     }
 
     fn split_in(
@@ -273,6 +297,7 @@ impl LayoutStore {
         orientation: Orientation,
         new_surface: &SurfaceId,
         split_id: u64,
+        insert_first: bool,
     ) -> bool {
         match node {
             LayoutNode::Pane { tabs, .. } => {
@@ -301,11 +326,29 @@ impl LayoutStore {
                 );
                 // `new_pane` was the placeholder we swapped in; drop it.
                 drop(new_pane);
+                if insert_first {
+                    if let LayoutNode::Split { first, second, .. } = node {
+                        std::mem::swap(first, second);
+                    }
+                }
                 true
             }
             LayoutNode::Split { first, second, .. } => {
-                Self::split_in(first, pane_id, orientation, new_surface, split_id)
-                    || Self::split_in(second, pane_id, orientation, new_surface, split_id)
+                Self::split_in(
+                    first,
+                    pane_id,
+                    orientation,
+                    new_surface,
+                    split_id,
+                    insert_first,
+                ) || Self::split_in(
+                    second,
+                    pane_id,
+                    orientation,
+                    new_surface,
+                    split_id,
+                    insert_first,
+                )
             }
         }
     }
@@ -3716,6 +3759,20 @@ impl PeerHost {
             // R10: the daemon has no keyboard focus to move, and the Swift
             // host deliberately no-ops this too.
             Some(Kind::FocusPane(_)) => None,
+            Some(Kind::MovePane(req)) => {
+                Orientation::parse(&req.orientation).and_then(|orientation| {
+                    let ws = self.workspace_id_for_surface(&req.surface_id)?;
+                    self.with_store(&ws, |store| {
+                        store.move_pane(
+                            &req.surface_id,
+                            &req.target_surface_id,
+                            orientation,
+                            req.insert_first,
+                        )
+                    })?
+                    .then_some(ws)
+                })
+            }
             Some(Kind::SplitPane(req)) => self.split_pane(&req.pane_id, &req.orientation, durable),
             Some(Kind::ClosePane(req)) => self.close_pane(&req.pane_id, durable),
             Some(Kind::SetDivider(req)) => {
@@ -4981,6 +5038,16 @@ mod tests {
             LayoutError::NotFound
         );
         assert_eq!(store.surface_ids(), vec![sid("b"), sid("c")]);
+    }
+
+    #[test]
+    fn move_pane_keeps_surfaces_and_rejects_stale_targets() {
+        let mut store = store_with(&["a", "b", "c"]);
+        let before = store.surface_ids();
+        assert!(!store.move_pane(&sid("c"), &sid("gone"), Orientation::Vertical, true));
+        assert_eq!(store.surface_ids(), before);
+        assert!(store.move_pane(&sid("c"), &sid("a"), Orientation::Vertical, true));
+        assert_eq!(store.surface_ids(), vec![sid("c"), sid("a"), sid("b")]);
     }
 
     #[test]

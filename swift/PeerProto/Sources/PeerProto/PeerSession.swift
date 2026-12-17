@@ -1208,6 +1208,12 @@ public actor PeerSession {
         }
     }
 
+    public func requestMovePane(_ request: Termmesh_Peer_V1_MovePaneRequest) async throws {
+        try await sendEnvelope { env in
+            env.workspaceControl.movePane = request
+        }
+    }
+
     /// Ask the host to close a pane. Fire-and-forget.
     public func requestClosePane(paneID: Data) async throws {
         try await sendEnvelope { env in

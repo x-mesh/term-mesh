@@ -688,6 +688,13 @@ final class Workspace: Identifiable {
 
         // Set ourselves as delegate
         bonsplitController.delegate = self
+        bonsplitController.interceptTabSplit = { [weak self] tab, target, orientation, first in
+            guard let self, self.mirrorForwardsLocalActions else { return false }
+            if let source = self.panelIdFromSurfaceId(tab) {
+                self.forwardMirrorDrop(source: source, target: target, orientation: orientation, first: first)
+            }
+            return true
+        }
         bonsplitController.onExternalTabDrop = { [weak self] request in
             self?.handleExternalTabDrop(request) ?? false
         }
@@ -3561,6 +3568,13 @@ final class Workspace: Identifiable {
                tabId: request.tabId,
                sourcePaneId: request.sourcePaneId
            ),
+           located.workspace === self,
+           case let .split(target, orientation, first) = request.destination {
+            forwardMirrorDrop(source: located.panelId, target: target, orientation: orientation, first: first)
+            return true
+        }
+        if mirrorForwardsLocalActions,
+           let located = AppDelegate.shared?.locateBonsplitTab(tabId: request.tabId, sourcePaneId: request.sourcePaneId),
            let sent = requestAddToMirror(
                from: located.workspace, panelId: located.panelId, destination: request.destination
            ) {
@@ -3650,6 +3664,34 @@ final class Workspace: Identifiable {
             panelId: located.panelId,
             destination: request.destination
         )
+    }
+
+    /// The host moves a surface beside another surface, so a pane whose only
+    /// tab is the one being dragged has nothing to move it beside.
+    func mirrorDropAnchor(source: UUID, target: PaneID) -> UUID? {
+        bonsplitController.tabs(inPane: target).lazy
+            .compactMap { self.panelIdFromSurfaceId($0.id) }
+            .first { $0 != source }
+    }
+
+    // The drop is already consumed, so a move that cannot be sent beeps like
+    // the mirror's other refused actions instead of vanishing.
+    private func forwardMirrorDrop(source: UUID, target: PaneID, orientation: SplitOrientation, first: Bool) {
+        guard let anchor = mirrorDropAnchor(source: source, target: target),
+              peerMirror?.forwardMove(source: source, target: anchor, orientation: orientation, first: first) == true
+        else {
+            NSSound.beep()
+            return
+        }
+    }
+
+    func movePeerPane(source: UUID, target: UUID, orientation: SplitOrientation, first: Bool) -> Bool {
+        guard peerMirror == nil, source != target,
+              let tab = surfaceIdFromPanelId(source), let pane = paneId(forPanelId: target),
+              bonsplitController.splitPane(pane, orientation: orientation, movingTab: tab, insertFirst: first) != nil
+        else { return false }
+        postPeerLayoutChange()
+        return true
     }
 
     private func recoverLocalPanelDrop(

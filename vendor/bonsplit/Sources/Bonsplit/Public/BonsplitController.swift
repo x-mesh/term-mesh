@@ -131,6 +131,7 @@ public final class BonsplitController {
 
     /// Handler for tab drops originating from another Bonsplit controller (e.g. another workspace/window).
     /// Return `true` when the drop has been handled by the host application.
+    @ObservationIgnored public var interceptTabSplit: ((TabID, PaneID, SplitOrientation, Bool) -> Bool)?
     @ObservationIgnored public var onExternalTabDrop: ((ExternalTabDropRequest) -> Bool)?
 
     /// Where a tab-strip drag ended. `wasAccepted` is false when no drop target in
@@ -627,6 +628,7 @@ public final class BonsplitController {
 
         // Default target to the tab's current pane to match edge-drop behavior on the source pane.
         let targetPaneId = paneId ?? sourcePane.id
+        if interceptTabSplit?(tabId, targetPaneId, orientation, insertFirst) == true { return nil }
 
         // Check with delegate
         if delegate?.splitTabBar(self, shouldSplitPane: targetPaneId, orientation: orientation) == false {

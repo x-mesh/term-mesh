@@ -3167,6 +3167,12 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
 
     private func applyWorkspaceControl(_ control: Termmesh_Peer_V1_WorkspaceControl) {
         switch control.kind {
+        case .movePane(let req):
+            guard let source = uuidFromSurfaceID(req.surfaceID),
+                  let target = uuidFromSurfaceID(req.targetSurfaceID),
+                  let orientation = SplitOrientation(rawValue: req.orientation),
+                  let workspace = workspaceContaining(panelUUID: source) else { return }
+            _ = workspace.movePeerPane(source: source, target: target, orientation: orientation, first: req.insertFirst)
         case .splitPane(let req):
             performSplit(paneIDBytes: req.paneID, orientationString: req.orientation)
         case .closePane(let req):
