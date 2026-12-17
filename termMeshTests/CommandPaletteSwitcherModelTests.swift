@@ -207,6 +207,21 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         ])
     }
 
+    /// A query that names this Mac keeps its header: that row is the match,
+    /// even when no local workspace matches as well.
+    func testHostGroupingKeepsThisMacsHeaderWhenTheQueryNamesIt() {
+        let groups = CommandPaletteSwitcherModel.groups(workspaces: [], rankedCommandIds: [], queryIsEmpty: false, homeDirectory: "")
+        let rows = CommandPaletteSwitcherModel.rows(
+            groups: groups,
+            hosts: [CommandPaletteSwitcherHost.local],
+            options: CommandPaletteSwitcherRowOptions(
+                style: .hostScopes, grouping: .host, hostScope: nil, queryIsEmpty: false,
+                hostsMatchingQuery: [CommandPaletteSwitcherHost.localKey]
+            )
+        )
+        XCTAssertEqual(rows.map(\.id), ["host:\(CommandPaletteSwitcherHost.localKey)"])
+    }
+
     func testHostScopeFiltersWorkspaces() {
         let local = workspace("local", panes: [pane()])
         let remote = workspace("remote", panes: [pane(host: studio)])

@@ -330,7 +330,8 @@ struct TabItemView: View, Equatable {
                 if let program {
                     SidebarProgramStatusBadge(status: program, isActive: usesInvertedActiveForeground)
                         .fixedSize(horizontal: true, vertical: false)
-                } else if let statusText {
+                }
+                if let statusText {
                     Text(statusText)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(usesInvertedActiveForeground ? .white : statusColor(entries))

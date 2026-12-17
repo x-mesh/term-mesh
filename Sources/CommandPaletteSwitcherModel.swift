@@ -840,8 +840,10 @@ enum CommandPaletteSwitcherModel {
             options.hostsMatchingQuery.contains(host.key) || scoped.contains { $0.element.host.key == host.key }
         }
         // A header names a host among others. With only this Mac's
-        // workspaces it is the default every row already implies.
-        if shownHosts.map(\.key) == [CommandPaletteSwitcherHost.localKey] {
+        // workspaces it is the default every row already implies, unless
+        // the query names this Mac: then the header is the match.
+        if shownHosts.map(\.key) == [CommandPaletteSwitcherHost.localKey],
+           !options.hostsMatchingQuery.contains(CommandPaletteSwitcherHost.localKey) {
             return scoped.flatMap { rows(forGroup: $0.element, at: $0.offset, options: options) }
         }
 
