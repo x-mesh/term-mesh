@@ -44,7 +44,48 @@ final class BrewReleaseNotesService {
         return trimmed.hasPrefix("v") ? trimmed : "v\(trimmed)"
     }
 
-    private static func fetch(tag: String, repo: String) async -> String? {
+    typealias Load = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    /// The release body, from the `release-notes.md` asset first and the REST
+    /// API second. The asset download is a plain file URL outside the API's
+    /// unauthenticated 60-per-hour budget, which every program on the IP
+    /// shares and which answered this request 403 on most updates. Releases
+    /// published before the asset existed still answer through the API.
+    static func fetch(
+        tag: String,
+        repo: String,
+        load: Load = { try await URLSession.shared.data(for: $0) }
+    ) async -> String? {
+        if let notes = await fetchAsset(tag: tag, repo: repo, load: load) { return notes }
+        return await fetchAPI(tag: tag, repo: repo, load: load)
+    }
+
+    static func assetURL(tag: String, repo: String) -> URL? {
+        URL(string: "https://github.com/\(repo)/releases/download/\(tag)/release-notes.md")
+    }
+
+    private static func fetchAsset(tag: String, repo: String, load: Load) async -> String? {
+        guard let url = assetURL(tag: tag, repo: repo) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("term-mesh-brew-update", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await load(request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                UpdateLogStore.shared.append("brew release notes: asset http \((response as? HTTPURLResponse)?.statusCode ?? -1) for \(tag)")
+                return nil
+            }
+            guard let body = String(data: data, encoding: .utf8), !body.isEmpty else {
+                UpdateLogStore.shared.append("brew release notes: empty asset for \(tag)")
+                return nil
+            }
+            return body
+        } catch {
+            UpdateLogStore.shared.append("brew release notes: asset fetch error for \(tag) — \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private static func fetchAPI(tag: String, repo: String, load: Load) async -> String? {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/tags/\(tag)") else {
             return nil
         }
@@ -52,7 +93,7 @@ final class BrewReleaseNotesService {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("term-mesh-brew-update", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await load(request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 UpdateLogStore.shared.append("brew release notes: http \( (response as? HTTPURLResponse)?.statusCode ?? -1) for \(tag)")
                 return nil
