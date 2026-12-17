@@ -53,6 +53,25 @@ enum AddOriginPaneSource {
     }
 }
 
+/// The `request_id` each pending add goes out with. A request that got no
+/// answer may still add its pane, so asking again for the same pane reuses
+/// its ID and the host answers it instead of adding a second pane.
+struct AddOriginPaneRequestIDs {
+    private var byPane: [Data: Data] = [:]
+
+    mutating func id(for pane: Data) -> Data {
+        if let id = byPane[pane] { return id }
+        let id = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+        byPane[pane] = id
+        return id
+    }
+
+    /// An answered request is done; an unanswered one keeps its ID.
+    mutating func settle(_ pane: Data, with outcome: AddOriginPaneNotice.Outcome) {
+        if case .answered = outcome { byPane.removeValue(forKey: pane) }
+    }
+}
+
 enum AddOriginPaneNotice {
     enum Outcome: Equatable {
         case answered(AddOriginPaneResult, cause: String)
@@ -138,7 +157,7 @@ extension PeerWorkspaceMirrorController {
         request.orientation = vertical ? "vertical" : "horizontal"
         request.insertFirst = insertFirst
         request.origin = origin
-        withUnsafeBytes(of: UUID().uuid) { request.requestID = Data($0) }
+        request.requestID = addOriginPaneRequestIDs.id(for: key)
 
         let host = PeerHostProfileStore.shared.displayLabel(for: lease.key)
         let noticePanel = besidePanelID.flatMap { id in isOriginCell(panelID: id) ? nil : id }
@@ -157,6 +176,7 @@ extension PeerWorkspaceMirrorController {
             }
             guard let self else { return }
             self.addOriginPaneInFlight.remove(key)
+            self.addOriginPaneRequestIDs.settle(key, with: outcome)
             RemoteWorkLog.info("\(host) answered the relay pane add: \(outcome)")
             let text = AddOriginPaneNotice.text(for: outcome, host: host, owner: origin.displayNameHint)
             self.showAddOriginPaneNotice(text, panelID: noticePanel)
