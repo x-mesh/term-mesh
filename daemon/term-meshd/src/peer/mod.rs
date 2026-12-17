@@ -5,6 +5,8 @@
 //! surfaces. Phase 2.2 ships a single synthetic `TickSurface` so the wire
 //! protocol can be exercised end-to-end before real PTY integration.
 
+#[cfg(test)]
+mod admission_properties;
 pub mod background_log;
 pub(crate) mod burst_timing;
 pub mod connection;

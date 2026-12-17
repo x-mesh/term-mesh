@@ -106,6 +106,8 @@ libz-sys = { version = "1", features = ["static"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Property tests (peer/admission_properties.rs). Not on crates.io; pinned to a tag.
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 # Paused-clock control for watch scheduler tests (tokio::time::advance / start_paused).
 # Dev-only so the production build keeps the plain "full" feature set.
 tokio = { version = "1", features = ["full", "test-util"] }
