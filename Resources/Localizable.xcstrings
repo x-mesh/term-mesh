@@ -991,12 +991,12 @@
         }
       }
     },
-    "This Mac · keeps running after quit": {
+    "Keeps running after quit": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 Mac · 종료 후 유지"
+            "value": "종료 후에도 유지"
           }
         }
       }
