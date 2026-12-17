@@ -164,8 +164,12 @@ struct WorkspaceTeamSwitchRow: View {
     }
 
     var body: some View {
-        if let workspace = tabManager.selectedWorkspace {
+        // A workspace that already holds a team, such as a Project team, has
+        // nothing for the switch to do, so the row and its divider leave.
+        if let workspace = tabManager.selectedWorkspace,
+           !isOtherTeam(orchestrator.workspaceTeamSwitchState(workspaceId: workspace.id)) {
             content(workspace: workspace)
+            Divider()
         }
     }
 
@@ -189,7 +193,6 @@ struct WorkspaceTeamSwitchRow: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .disabled(isOtherTeam(state))
                     .accessibilityIdentifier("reviewBoard.workspaceTeamSwitch")
             }
             caption(state)
@@ -233,14 +236,10 @@ struct WorkspaceTeamSwitchRow: View {
     @ViewBuilder
     private func caption(_ state: TeamOrchestrator.WorkspaceTeamSwitchState) -> some View {
         switch state {
-        case .off:
+        case .off, .otherTeam:
             EmptyView()
         case .on(let teamName, let memberCount):
             Text("Team \(teamName) · \(memberCount) member(s)")
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-        case .otherTeam(let name):
-            Text("This workspace already belongs to team \(name).")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }

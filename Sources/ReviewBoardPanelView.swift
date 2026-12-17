@@ -80,7 +80,6 @@ struct ReviewBoardPanelView: View {
             header
             Divider()
             WorkspaceTeamSwitchRow()
-            Divider()
             tabStrip(board: board)
             Divider()
             if tabState.tab == .background {
