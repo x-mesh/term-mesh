@@ -132,6 +132,18 @@ private final class SSHPipeTail: @unchecked Sendable {
 /// Holds a terminal tunnel shutdown independently from the tunnel object.
 /// The detached task captures only the process, socket path and completion
 /// callback, so deinit can return while ssh is still being reaped.
+/// The `ssh -G` resolution of one reconnect loop, kept so a long outage asks
+/// ssh once instead of on every probe.
+private final class BackoffProbeResolution: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: PeerHostReachabilityProbe.Resolution?
+
+    var value: PeerHostReachabilityProbe.Resolution? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 final class PeerSSHTunnelShutdownCoordinator: @unchecked Sendable {
     typealias Reaper = @Sendable (Process?) -> Bool
     typealias Unlink = @Sendable (String) -> Void
@@ -224,6 +236,8 @@ final class PeerSSHTunnel: @unchecked Sendable {
     private var wantsRunning = false
     private var state: PeerSSHTunnelState = .stopped
     private var restartTask: Task<Void, Never>?
+    /// Set by `wakeBackoff()`; the reconnect loop's sleep reads and clears it.
+    private var backoffWakeRequested = false
     /// Terminal stop state and its reaper outlive this object when needed.
     private let shutdown = PeerSSHTunnelShutdownCoordinator()
 
@@ -856,10 +870,17 @@ final class PeerSSHTunnel: @unchecked Sendable {
             self.emit(.down(reason: initialReason))
             var attempt = 1
             var lastError: String = initialReason
+            let probe = self.backoffReachabilityProbe()
+            // A wake left over from the previous loop is not about this one.
+            _ = self.takeBackoffWake()
             while !Task.isCancelled, attempt <= Self.maxReconnectAttempts {
                 self.emit(.reconnecting(attempt: attempt))
                 let delaySec = min(30, 1 << min(attempt - 1, 5))
-                try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
+                _ = await Self.sleepOutBackoff(
+                    seconds: TimeInterval(delaySec),
+                    probe: probe,
+                    takeWake: { [weak self] in self?.takeBackoffWake() ?? true }
+                )
                 if Task.isCancelled { break }
                 let stillWants = self.lock.withLock { self.wantsRunning }
                 if !stillWants { break }
@@ -888,6 +909,98 @@ final class PeerSSHTunnel: @unchecked Sendable {
         }
         restartTask = task
         lock.unlock()
+    }
+
+    /// Ends the reconnect loop's current sleep so its next ssh starts now.
+    /// For outside evidence that the link is back (the network path changed,
+    /// the Mac woke): a pane heartbeat must not call it, or a flapping host
+    /// loses its backoff. Returns false when no reconnect loop is running.
+    @discardableResult
+    func wakeBackoff() -> Bool {
+        lock.withLock {
+            guard restartTask != nil else { return false }
+            backoffWakeRequested = true
+            return true
+        }
+    }
+
+    private func takeBackoffWake() -> Bool {
+        lock.withLock {
+            let woken = backoffWakeRequested
+            backoffWakeRequested = false
+            return woken
+        }
+    }
+
+    /// A TCP connect to the host's first ssh hop, resolved once per outage
+    /// with `ssh -G`. nil for a ProxyCommand host, which has no hop to ask.
+    private func backoffReachabilityProbe() -> (@Sendable () async -> Bool?) {
+        let target = sshTarget
+        let port = port
+        let resolved = BackoffProbeResolution()
+        return {
+            let resolution: PeerHostReachabilityProbe.Resolution
+            if let cached = resolved.value {
+                resolution = cached
+            } else {
+                resolution = await PeerHostReachabilityProbe.resolve(sshTarget: target, port: port)
+                if resolution != .unresolved { resolved.value = resolution }
+            }
+            guard let hop = resolution.target else { return nil }
+            return await PeerHostReachabilityProbe.isReachable(hop, timeout: Self.backoffProbeTimeoutSeconds)
+        }
+    }
+
+    enum BackoffWake: Equatable {
+        case elapsed
+        case woken
+        case linkReturned
+        case cancelled
+    }
+
+    static let backoffPollSeconds: TimeInterval = 0.25
+    static let backoffProbeIntervalSeconds: TimeInterval = 2
+    static let backoffProbeTimeoutSeconds: TimeInterval = 1.5
+
+    /// A host that stops refusing connects has come back; one that answered
+    /// all along is failing for another reason (auth, a dead daemon) and keeps
+    /// its backoff, or its ssh would respawn every probe interval.
+    nonisolated static func linkReturned(previous: Bool?, current: Bool?) -> Bool {
+        previous == false && current == true
+    }
+
+    /// Sleeps `seconds` unless woken first. A link that returns while the
+    /// loop sleeps used to wait out the rest of a 30-second sleep before ssh
+    /// even started; past the router, no network-path change reports it.
+    nonisolated static func sleepOutBackoff(
+        seconds: TimeInterval,
+        pollSeconds: TimeInterval = backoffPollSeconds,
+        probeIntervalSeconds: TimeInterval = backoffProbeIntervalSeconds,
+        probe: (@Sendable () async -> Bool?)?,
+        takeWake: () -> Bool
+    ) async -> BackoffWake {
+        let deadline = Date().addingTimeInterval(seconds)
+        let probes = probe != nil && seconds > probeIntervalSeconds
+        var reachable: Bool? = probes ? await probe?() : nil
+        var nextProbe = Date().addingTimeInterval(probeIntervalSeconds)
+        while Date() < deadline {
+            if Task.isCancelled { return .cancelled }
+            if takeWake() { return .woken }
+            if probes, Date() >= nextProbe {
+                let now = await probe?() ?? nil
+                if linkReturned(previous: reachable, current: now) { return .linkReturned }
+                if now != nil { reachable = now }
+                nextProbe = Date().addingTimeInterval(probeIntervalSeconds)
+                continue
+            }
+            let slice = min(pollSeconds, max(0, deadline.timeIntervalSinceNow))
+            do {
+                try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000))
+            } catch {
+                return .cancelled
+            }
+        }
+        return .elapsed
     }
 
     private func emit(_ newState: PeerSSHTunnelState) {

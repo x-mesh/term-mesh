@@ -368,6 +368,12 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             guard verdict != .usable,
                   registry.activeLease(forKey: key) === lease
             else { continue }
+            // A tunnel still retrying would otherwise wait out its current
+            // sleep, up to 30 seconds, before trying the network that just
+            // came back. Joining the restart below does not shorten it.
+            if verdict == .waitForRestart {
+                lease.tunnel?.wakeBackoff()
+            }
             // Replacing a tunnel that gave up, while its host still cannot
             // be reached, only retires it and fails: every pane parked on it
             // pays for an ssh that could not work. Ask the host first; a
