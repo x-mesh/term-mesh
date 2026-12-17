@@ -20,6 +20,16 @@ enum TabHostBadgeStyle {
     static let dotSize: CGFloat = 6
     static let height: CGFloat = 16
     static let backgroundOpacity: Double = 0.18
+    static let selectedTabTintOpacity: Double = 0.22
+    static let unselectedTabTintOpacity: Double = 0.10
+
+    /// How strongly a remote tab is filled with its host color, or nil when
+    /// the tab is not filled. The selected tab stays the stronger fill, so
+    /// selection still reads in a pane of several remote tabs.
+    static func tabTintOpacity(badge: TabHostBadge?, isSelected: Bool) -> Double? {
+        guard let badge, badge.tintsTab else { return nil }
+        return isSelected ? selectedTabTintOpacity : unselectedTabTintOpacity
+    }
 
     /// The name is left out when the title already carries it — a shell that
     /// titles itself `user@host: dir` would otherwise say the host twice.
@@ -583,6 +593,12 @@ struct TabItemView: View {
                 pill.fill(TabBarColors.hoveredTabBackground(for: appearance))
             } else {
                 Color.clear
+            }
+        }
+        .overlay {
+            if let badge = tab.hostBadge,
+               let opacity = TabHostBadgeStyle.tabTintOpacity(badge: badge, isSelected: isSelected) {
+                pill.fill(Color(.sRGB, red: badge.red, green: badge.green, blue: badge.blue, opacity: opacity))
             }
         }
         .frame(height: BonsplitCardMetrics.tabPillHeight)

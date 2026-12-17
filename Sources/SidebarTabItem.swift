@@ -229,7 +229,7 @@ struct TabItemView: View, Equatable {
     @ViewBuilder
     private var hostChip: some View {
         if let hostKey = tab.dominantRemoteHostKey, let remoteHostLabel {
-            let chipColor = Color(nsColor: PeerHostAccent.primaryColor(for: hostKey))
+            let chipColor = Color(nsColor: PeerHostAccent.paneColor(for: hostKey))
             // Dot always carries the host hue. Text switches to white on a
             // selected row (bright gradient background) where the host hue
             // would blend in; on an unselected (dark) row it keeps the hue.
@@ -801,7 +801,7 @@ struct TabItemView: View, Equatable {
     /// local selected-row gradient below.
     private var peerAccentNSColors: [NSColor]? {
         guard let mirror = tab.peerMirror else { return nil }
-        return PeerHostAccent.colors(for: mirror.lease.key)
+        return PeerHostAccent.colors(for: PeerHostAccent.sidebarColorKey(for: mirror.lease.key))
     }
 
     private var activeTabGradientOrColor: AnyShapeStyle {

@@ -10,12 +10,29 @@ public struct TabHostBadge: Hashable, Codable, Sendable {
     public let red: Double
     public let green: Double
     public let blue: Double
+    /// Whether the whole tab is filled with the host color. A tab running on
+    /// another machine is; a shell on this machine's daemon keeps its chip
+    /// but not the fill, which says "remote".
+    public let tintsTab: Bool
 
-    public init(label: String, red: Double, green: Double, blue: Double) {
+    public init(label: String, red: Double, green: Double, blue: Double, tintsTab: Bool = true) {
         self.label = label
         self.red = red
         self.green = green
         self.blue = blue
+        self.tintsTab = tintsTab
+    }
+
+    private enum CodingKeys: String, CodingKey { case label, red, green, blue, tintsTab }
+
+    /// A tab dragged in from an older build carries no `tintsTab`.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        label = try container.decode(String.self, forKey: .label)
+        red = try container.decode(Double.self, forKey: .red)
+        green = try container.decode(Double.self, forKey: .green)
+        blue = try container.decode(Double.self, forKey: .blue)
+        tintsTab = try container.decodeIfPresent(Bool.self, forKey: .tintsTab) ?? true
     }
 
     /// The host color made readable as small text. Host hues are chosen to
