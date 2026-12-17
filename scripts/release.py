@@ -376,6 +376,11 @@ def github_release_reading(tag: str) -> tuple[dict[str, Any] | None, str | None]
     }, None
 
 
+# The release body as an asset: the app's update dialog downloads it instead of
+# reading the unauthenticated REST API, whose per-IP budget is routinely spent.
+RELEASE_NOTES_ASSET = "release-notes.md"
+
+
 def release_assets(tag: str) -> list[str]:
     """Asset names currently attached to a tag's GitHub Release.
 
@@ -1295,7 +1300,8 @@ def publish(args: argparse.Namespace, state: dict[str, Any] | None = None) -> di
         develop_sha = remote_sha("develop")
         if main_sha != merge_sha or develop_sha != merge_sha:
             raise ReleaseError(f"branch mismatch: main={main_sha} develop={develop_sha} release={merge_sha}")
-        required = {f"term-mesh-macos-{state['version']}.dmg", "term-meshd-linux-aarch64.tar.gz", "term-meshd-linux-x86_64.tar.gz"}
+        required = {f"term-mesh-macos-{state['version']}.dmg", RELEASE_NOTES_ASSET,
+                    "term-meshd-linux-aarch64.tar.gz", "term-meshd-linux-x86_64.tar.gz"}
         deadline = time.monotonic() + 1200
         while True:
             release, error = github_release_reading(tag)

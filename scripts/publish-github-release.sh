@@ -11,6 +11,9 @@
 #     (the file produced by `make dmg`).
 #   - Re-running for an existing release replaces the DMG asset and regenerates
 #     the release notes from CHANGELOG.md.
+#   - The notes are also attached as release-notes.md. The app's update dialog
+#     downloads that asset, because the unauthenticated REST API it used shares
+#     a 60-per-hour budget per IP and answers 403 once it is spent.
 #
 # Environment:
 #   PRERELEASE=1          mark the release as a prerelease (preview channel).
@@ -50,8 +53,9 @@ if ! git ls-remote --tags origin "$TAG" | grep -q "$TAG"; then
 fi
 
 # Extract the changelog section for this version (best-effort)
-NOTES_FILE=$(mktemp -t term-mesh-notes.XXXXXX.md)
-trap 'rm -f "$NOTES_FILE"' EXIT
+NOTES_DIR=$(mktemp -d -t term-mesh-notes.XXXXXX)
+trap 'rm -rf "$NOTES_DIR"' EXIT
+NOTES_FILE="$NOTES_DIR/release-notes.md"
 
 if [[ -n "${RELEASE_NOTES_FILE:-}" ]]; then
   cp "$RELEASE_NOTES_FILE" "$NOTES_FILE"
@@ -76,14 +80,14 @@ fi
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   echo "==> Updating release $TAG on $REPO"
   gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE" ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"}
-  gh release upload "$TAG" --repo "$REPO" --clobber "$DMG_PATH"
+  gh release upload "$TAG" --repo "$REPO" --clobber "$DMG_PATH" "$NOTES_FILE"
 else
   echo "==> Creating release $TAG on $REPO"
   gh release create "$TAG" --repo "$REPO" \
     --title "term-mesh ${VERSION}" \
     --notes-file "$NOTES_FILE" \
     ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"} \
-    "$DMG_PATH"
+    "$DMG_PATH" "$NOTES_FILE"
 fi
 
 echo ""
