@@ -30,9 +30,10 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import termmesh, termmeshError, daemon_call
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
+DAEMON_SOCKET = os.environ.get("TERMMESH_DAEMON_UNIX_PATH", "")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 ANSWER = re.compile(r"\bSID=([0-9a-f]{32}) PID=(\d+) ANSWER=42\b")
@@ -104,8 +105,16 @@ def screen_text(client: termmesh, ws: str, sid: str) -> str:
     return str(res.get("text") or "")
 
 
+def user_shell_keys() -> set:
+    """Every user shell the daemon runs, shown or not."""
+    res = daemon_call("user_shells.list", {}, timeout=10.0, daemon_socket=DAEMON_SOCKET) or {}
+    return {str(shell.get("key")) for shell in res.get("shells") or []}
+
+
 def daemon_shells(client: termmesh, ws: str, count: int, timeout_s: float = 60) -> set:
-    """(daemon surface id, shell pid) of each daemon-owned terminal in `ws`."""
+    """(daemon surface id, shell pid) of each daemon-owned terminal in `ws`,
+    once each answers. `ws` must hold exactly `count` terminals: a restore that
+    also opened another pane or shell is a failure, not a pass."""
     asked = set()
     state = {}
 
@@ -118,6 +127,9 @@ def daemon_shells(client: termmesh, ws: str, count: int, timeout_s: float = 60) 
         state["terminals"] = len(sids)
         if len(sids) < count:
             return None
+        surfaces = client.list_surfaces(ws)
+        if len(surfaces) != count or len(sids) != count:
+            fail(f"workspace {ws} holds {len(surfaces)} panes ({len(sids)} daemon-owned), expected {count}")
         found = set()
         for sid in sids:
             if sid not in asked:
@@ -132,6 +144,8 @@ def daemon_shells(client: termmesh, ws: str, count: int, timeout_s: float = 60) 
                 state["waiting"] = sid
                 return None
             found.add((match.group(1), int(match.group(2))))
+        if len(found) != count:
+            fail(f"terminals in {ws} share shells: {sorted(found)}")
         return found
 
     try:
@@ -203,14 +217,21 @@ def main() -> int:
             if on.get("team_name") != team or on.get("state") != "on":
                 fail(f"switch did not make the workspace a team: {on!r}")
             before = daemon_shells(client, ws, 2)
-            print(f"before: workspace={ws} team={team} shells={sorted(before)}")
+            keys_before = user_shell_keys()
+            print(f"before: workspace={ws} team={team} shells={sorted(before)} daemon user shells={len(keys_before)}")
+
+            def no_new_daemon_shell(when: str) -> None:
+                added = user_shell_keys() - keys_before
+                if added:
+                    fail(f"{when} started daemon shells that were not running before: {sorted(added)}")
 
             # 1. A plain relaunch keeps the team workspace.
             client.relaunch()
             wait_for(lambda: ws in workspace_ids(client), 30, "the team workspace to come back under its id")
             wait_for(lambda: team_formed(client, team), 30, f"team {team} to re-form")
             kept = daemon_shells(client, ws, 2)
-            if not before <= kept:
+            no_new_daemon_shell("the relaunch")
+            if kept != before:
                 fail(f"the relaunch did not bring back the same shells: {sorted(before)} -> {sorted(kept)}")
             print(f"relaunch kept workspace {ws}, team {team} and shells {sorted(before)}")
 
@@ -223,7 +244,8 @@ def main() -> int:
             print(f"palette restored via {chosen}")
             wait_for(lambda: ws in workspace_ids(client), 20, "the palette to restore the workspace under its id")
             restored = daemon_shells(client, ws, 2)
-            if not before <= restored:
+            no_new_daemon_shell("the palette restore")
+            if restored != before:
                 fail(f"the palette did not restore the same shells: {sorted(before)} -> {sorted(restored)}")
             wait_for(lambda: team_formed(client, team), 30, f"team {team} to re-form after the palette restore")
             print(f"palette restored workspace {ws}, team {team} and shells {sorted(restored)}")
