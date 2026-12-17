@@ -224,28 +224,157 @@ struct TabItemView: View, Equatable {
         Binding(get: getDropIndicator, set: setDropIndicator)
     }
 
-    /// Host chip for a relay/remote workspace row. Extracted from `body`
-    /// to keep the row's VStack within the Swift type-checker's budget.
+    /// The second line of the card: the remote host when a pane runs on
+    /// another Mac, then the branch and the directories.
     @ViewBuilder
-    private var hostChip: some View {
-        if let hostKey = tab.dominantRemoteHostKey, let remoteHostLabel {
-            let chipColor = Color(nsColor: PeerHostAccent.paneColor(for: hostKey))
-            // Dot always carries the host hue. Text switches to white on a
-            // selected row (bright gradient background) where the host hue
-            // would blend in; on an unselected (dark) row it keeps the hue.
-            let textColor = usesInvertedActiveForeground ? Color.white : chipColor.opacity(0.9)
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(chipColor)
-                    .frame(width: 5, height: 5)
-                Text(remoteHostLabel)
-                    .font(.system(size: 10, weight: usesInvertedActiveForeground ? .medium : .regular, design: .monospaced))
-                    .foregroundColor(textColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+    private func pathRow(verticalLines: [SidebarBranchOrdering.BranchDirectoryDisplayLine]) -> some View {
+        let host = remoteHostPrefix
+        let hasRows = sidebarBranchVerticalLayout ? !verticalLines.isEmpty : branchDirectoryRow != nil
+        if host != nil || hasRows {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                if let host {
+                    Text(host.label)
+                        .font(.system(size: 10, weight: usesInvertedActiveForeground ? .medium : .regular, design: .monospaced))
+                        .foregroundColor(usesInvertedActiveForeground ? .white : host.color.opacity(0.9))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if hasRows {
+                        Text(" · ")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(activeSecondaryColor(0.6))
+                    }
+                }
+                if sidebarBranchVerticalLayout {
+                    if !verticalLines.isEmpty {
+                        HStack(alignment: .top, spacing: 3) {
+                            if sidebarShowGitBranchIcon,
+                               sidebarShowGitBranch,
+                               verticalLines.contains(where: { $0.branch != nil }) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(activeSecondaryColor(0.6))
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                ForEach(Array(verticalLines.enumerated()), id: \.offset) { _, line in
+                                    HStack(spacing: 3) {
+                                        if let branch = line.branch {
+                                            Text(branch)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(activeSecondaryColor(0.75))
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
+                                        if line.branch != nil, line.directory != nil {
+                                            Image(systemName: "circle.fill")
+                                                .font(.system(size: 3))
+                                                .foregroundColor(activeSecondaryColor(0.6))
+                                                .padding(.horizontal, 1)
+                                        }
+                                        if let directory = line.directory {
+                                            SidebarFittingPathText(
+                                                forms: SidebarPathAbbreviation.candidates(for: directory),
+                                                font: .system(size: 10, design: .monospaced),
+                                                color: activeSecondaryColor(0.75)
+                                            )
+                                            .help(directory)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let dirRow = branchDirectoryRow {
+                    HStack(spacing: 3) {
+                        if sidebarShowGitBranch && gitBranchSummaryText != nil && sidebarShowGitBranchIcon {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 9))
+                                .foregroundColor(activeSecondaryColor(0.6))
+                        }
+                        SidebarFittingPathText(
+                            forms: dirRow.forms,
+                            font: .system(size: 10, design: .monospaced),
+                            color: activeSecondaryColor(0.75)
+                        )
+                        .help(dirRow.fullPaths.joined(separator: "\n"))
+                    }
+                }
             }
         }
     }
+
+    /// The host this workspace's panes run on, only when it is another Mac:
+    /// every local card used to say "This Mac", which told nothing apart.
+    private var remoteHostPrefix: (label: String, color: Color)? {
+        guard let hostKey = tab.dominantRemoteHostKey,
+              let remoteHostLabel,
+              !PeerHostProfileStore.isThisMac(hostKey) else { return nil }
+        return (remoteHostLabel, Color(nsColor: PeerHostAccent.paneColor(for: hostKey)))
+    }
+
+    /// One line for what wants attention: the unread count, the agent or
+    /// status label, and the latest notification, which said the same thing
+    /// as the label on a line of its own.
+    @ViewBuilder
+    private var attentionLine: some View {
+        let unread = notificationSummary.unreadCount
+        let program = sidebarShowStatusPills ? tab.dominantProgramStatus : nil
+        let entries = sidebarShowStatusPills ? sortedStatusEntries : []
+        let statusText = entries.isEmpty ? nil : Self.statusText(entries)
+        let note = latestNotificationText
+        if unread > 0 || program != nil || statusText != nil || note != nil {
+            HStack(spacing: 6) {
+                if unread > 0 {
+                    metaChip("\(unread) unread", emphasized: true)
+                        .fixedSize()
+                }
+                if let program {
+                    SidebarProgramStatusBadge(status: program, isActive: usesInvertedActiveForeground)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if let statusText {
+                    Text(statusText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(usesInvertedActiveForeground ? .white : statusColor(entries))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+                if let note {
+                    let labelled = program != nil || statusText != nil
+                    Text(note)
+                        .font(.system(size: 10))
+                        .foregroundColor(activeSecondaryColor(labelled ? 0.6 : 0.8))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .help([statusText, note].compactMap { $0 }.joined(separator: "\n"))
+            .transition(.opacity)
+        }
+    }
+
+    private var sortedStatusEntries: [SidebarStatusEntry] {
+        tab.statusEntries.values.sorted { lhs, rhs in
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.key < rhs.key
+        }
+    }
+
+    private static func statusText(_ entries: [SidebarStatusEntry]) -> String {
+        entries
+            .map { entry in
+                let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? entry.key : value
+            }
+            .joined(separator: " · ")
+    }
+
+    private func statusColor(_ entries: [SidebarStatusEntry]) -> Color {
+        guard let hex = entries.first?.color, let color = NSColor(hex: hex) else {
+            return activeSecondaryColor(0.9)
+        }
+        return Color(nsColor: color)
+    }
+
     @AppStorage(ShortcutHintDebugSettings.sidebarHintXKey) private var sidebarShortcutHintXOffset = ShortcutHintDebugSettings.defaultSidebarHintX
     @AppStorage(ShortcutHintDebugSettings.sidebarHintYKey) private var sidebarShortcutHintYOffset = ShortcutHintDebugSettings.defaultSidebarHintY
     @AppStorage(ShortcutHintDebugSettings.alwaysShowHintsKey) private var alwaysShowShortcutHints = ShortcutHintDebugSettings.defaultAlwaysShowHints
@@ -451,48 +580,18 @@ struct TabItemView: View, Equatable {
                 }
                 .animation(.easeInOut(duration: 0.14), value: showsCommandShortcutHints || alwaysShowShortcutHints)
                 .frame(width: cachedSlotWidth, height: 16, alignment: .trailing)
+
+                if let teamName = teamRuntimeSnapshot?.teamName {
+                    teamIndicatorView(teamName: teamName, part: .accessory)
+                }
             }
 
-            // Remote pane host chip — pane-mixing model (distinct from the
-            // peerMirror row gradient above): shows which host receives
-            // input for THIS workspace's panes so a relay workspace isn't
-            // just an anonymous shell CWD in the list.
-            hostChip
+            pathRow(verticalLines: verticalLines)
 
-            workspaceMetaChips
+            attentionLine
 
-            if let subtitle = latestNotificationText {
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundColor(activeSecondaryColor(0.8))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-            }
-
-            if sidebarShowStatusPills, let programStatus = tab.dominantProgramStatus {
-                SidebarProgramStatusBadge(
-                    status: programStatus,
-                    isActive: usesInvertedActiveForeground
-                )
-                .transition(.opacity)
-            }
-
-            if sidebarShowStatusPills, !tab.statusEntries.isEmpty {
-                SidebarStatusPillsRow(
-                    entries: tab.statusEntries.values.sorted(by: { (lhs, rhs) in
-                        if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
-                        return lhs.key < rhs.key
-                    }),
-                    isActive: usesInvertedActiveForeground,
-                    onFocus: { updateSelection() }
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
-            // Active team indicator with inbox badge and expandable overview
             if let teamName = teamRuntimeSnapshot?.teamName {
-                teamIndicatorView(teamName: teamName)
+                teamIndicatorView(teamName: teamName, part: .details)
             }
 
             // Latest log entry
@@ -532,62 +631,6 @@ struct TabItemView: View, Equatable {
                     }
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
-            // Branch + directory row
-            if sidebarBranchVerticalLayout {
-                if !verticalLines.isEmpty {
-                    HStack(alignment: .top, spacing: 3) {
-                        if sidebarShowGitBranchIcon,
-                           sidebarShowGitBranch,
-                           verticalLines.contains(where: { $0.branch != nil }) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 9))
-                                .foregroundColor(activeSecondaryColor(0.6))
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            ForEach(Array(verticalLines.enumerated()), id: \.offset) { _, line in
-                                HStack(spacing: 3) {
-                                    if let branch = line.branch {
-                                        Text(branch)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(activeSecondaryColor(0.75))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    if line.branch != nil, line.directory != nil {
-                                        Image(systemName: "circle.fill")
-                                            .font(.system(size: 3))
-                                            .foregroundColor(activeSecondaryColor(0.6))
-                                            .padding(.horizontal, 1)
-                                    }
-                                    if let directory = line.directory {
-                                        SidebarFittingPathText(
-                                            forms: SidebarPathAbbreviation.candidates(for: directory),
-                                            font: .system(size: 10, design: .monospaced),
-                                            color: activeSecondaryColor(0.75)
-                                        )
-                                        .help(directory)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if let dirRow = branchDirectoryRow {
-                HStack(spacing: 3) {
-                    if sidebarShowGitBranch && gitBranchSummaryText != nil && sidebarShowGitBranchIcon {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 9))
-                            .foregroundColor(activeSecondaryColor(0.6))
-                    }
-                    SidebarFittingPathText(
-                        forms: dirRow.forms,
-                        font: .system(size: 10, design: .monospaced),
-                        color: activeSecondaryColor(0.75)
-                    )
-                    .help(dirRow.fullPaths.joined(separator: "\n"))
-                }
             }
 
             // Ports row
@@ -765,14 +808,6 @@ struct TabItemView: View, Equatable {
 
     private var selectedCardShadowColor: Color {
         selectedCardShadow ? Color(red: 0.55, green: 0.39, blue: 0.9).opacity(0.35) : .clear
-    }
-
-    @ViewBuilder
-    private var workspaceMetaChips: some View {
-        let unreadCount = notificationSummary.unreadCount
-        if unreadCount > 0 {
-            metaChip("\(unreadCount) unread", emphasized: true)
-        }
     }
 
     private func metaChip(_ text: String, emphasized: Bool = false) -> some View {
@@ -1077,11 +1112,11 @@ struct TabItemView: View, Equatable {
     }
 
     @ViewBuilder
-    private func teamIndicatorView(teamName: String) -> some View {
-        // Wrapped in a per-team view so @AppStorage for expansion state
-        // can drive both the chevron orientation and the inline agent list
-        // in a single SwiftUI subtree.
+    private func teamIndicatorView(teamName: String, part: TeamIndicatorBlock.Part) -> some View {
+        // Both parts read the same per-team @AppStorage key, so the dots in
+        // the title row open the agent list under the card.
         TeamIndicatorBlock(
+            part: part,
             teamName: teamName,
             activeTeam: activeTeam,
             attentionCount: teamRuntimeSnapshot?.attentionCount ?? 0,
@@ -1512,6 +1547,11 @@ private struct SidebarTabContextMenu: View, Equatable {
 /// for its chevron state so toggling persists across launches AND drives the
 /// inline-list visibility without forcing the parent view to redraw.
 private struct TeamIndicatorBlock: View {
+    /// The card shows a team in two places that share one expansion state:
+    /// the dots in the title row and the agent list under the card.
+    enum Part { case accessory, details }
+
+    let part: Part
     let teamName: String
     let activeTeam: TeamOrchestrator.Team?
     let attentionCount: Int
@@ -1526,6 +1566,7 @@ private struct TeamIndicatorBlock: View {
     @State private var watchEnabled = false
 
     init(
+        part: Part,
         teamName: String,
         activeTeam: TeamOrchestrator.Team?,
         attentionCount: Int,
@@ -1533,6 +1574,7 @@ private struct TeamIndicatorBlock: View {
         teamContextMenuBuilder: @escaping () -> AnyView,
         agentDotBuilder: @escaping (TeamOrchestrator.AgentMember) -> AnyView
     ) {
+        self.part = part
         self.teamName = teamName
         self.activeTeam = activeTeam
         self.attentionCount = attentionCount
@@ -1547,112 +1589,105 @@ private struct TeamIndicatorBlock: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Button {
-                    isExpanded.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .semibold))
-                        Image(systemName: "person.3.fill")
-                            .font(.system(size: 8))
-                        Text(teamName)
-                            .font(.system(size: 10, weight: .medium))
+        switch part {
+        case .accessory: accessory
+        case .details: details
+        }
+    }
 
-                        if attentionCount > 0 {
-                            Text("\(attentionCount)")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(attentionCount > 2 ? Color.red : Color.orange))
-                        }
-                    }
-                    .foregroundColor(badgeForegroundColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    // Existing team actions
-                    teamContextMenuBuilder()
-                    // P0-2: Watch actions
-                    Divider()
-                    Button("Configure Watch…") {
-                        showWatchConfig = true
-                    }
-                    Button("Stop Watch") {
-                        let params: [String: Any] = ["team_id": teamName]
-                        _ = TermMeshDaemon.shared.rpcCallRaw(method: "watch.off", params: params)
-                        refreshWatchChip()
-                    }
-                    .disabled(!watchEnabled)
-                    // R4: watch.trigger_now — fires one immediate check, bypassing the interval
-                    Button("Run Watch Check Now") {
-                        let tn = teamName
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let raw = TermMeshDaemon.shared.rpcCallRaw(
-                                method: "watch.trigger_now", params: ["team_id": tn])
-                            DispatchQueue.main.async {
-                                guard let raw,
-                                      let data = raw.data(using: .utf8),
-                                      let json = try? JSONSerialization.jsonObject(with: data)
-                                            as? [String: Any]
-                                else {
-                                    let a = NSAlert()
-                                    a.messageText = "Watch check failed"
-                                    a.informativeText = "Could not reach the daemon"
-                                    a.alertStyle = .warning
-                                    a.runModal()
-                                    return
-                                }
-                                if (json["status"] as? String) == "rejected" {
-                                    let reason = json["reason"] as? String ?? "in-flight or disabled"
-                                    let a = NSAlert()
-                                    a.messageText = "Watch check skipped"
-                                    a.informativeText = reason.prefix(1).uppercased() + reason.dropFirst()
-                                    a.alertStyle = .informational
-                                    a.runModal()
-                                }
-                                // status == "ok": silent success
-                            }
-                        }
-                    }
-                    .disabled(!watchEnabled)
-                }
-            }
-
-            // P0-2: watch status chip (shown when watch is enabled)
-            if let chipText = watchChipText {
-                Text(chipText)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, 4)
-            }
-
-            if let team = activeTeam {
-                HStack(spacing: 3) {
+    /// The team's agent dots in the card's title row. A click opens the agent
+    /// list under the card, the context menu holds the team actions, and the
+    /// tooltip names the team and its watch.
+    private var accessory: some View {
+        Button {
+            isExpanded.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                if let team = activeTeam, !team.agents.isEmpty {
                     ForEach(team.agents, id: \.agentInstanceId) { agent in
                         agentDotBuilder(agent)
                     }
+                } else {
+                    Image(systemName: "person.3.fill")
+                        .font(.system(size: 8))
+                        .foregroundColor(badgeForegroundColor)
                 }
-                .padding(.leading, 4)
-
-                if isExpanded {
-                    ExpandedTeamAgentList(team: team)
-                        .padding(.leading, 4)
+                if attentionCount > 0 {
+                    Text("\(attentionCount)")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(attentionCount > 2 ? Color.red : Color.orange))
                 }
             }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(([teamName] + [watchChipText].compactMap { $0 }).joined(separator: "\n"))
+        .contextMenu { teamMenu }
         .onAppear { refreshWatchChip() }
         .sheet(isPresented: $showWatchConfig, onDismiss: { refreshWatchChip() }) {
             WatchConfigSheet(teamName: teamName, workingDirectory: workingDirectory)
                 .frame(width: 480)
         }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if isExpanded, let team = activeTeam {
+            ExpandedTeamAgentList(team: team)
+        }
+    }
+
+    @ViewBuilder
+    private var teamMenu: some View {
+        // Existing team actions
+        teamContextMenuBuilder()
+        // P0-2: Watch actions
+        Divider()
+        Button("Configure Watch…") {
+            showWatchConfig = true
+        }
+        Button("Stop Watch") {
+            let params: [String: Any] = ["team_id": teamName]
+            _ = TermMeshDaemon.shared.rpcCallRaw(method: "watch.off", params: params)
+            refreshWatchChip()
+        }
+        .disabled(!watchEnabled)
+        // R4: watch.trigger_now — fires one immediate check, bypassing the interval
+        Button("Run Watch Check Now") {
+            let tn = teamName
+            DispatchQueue.global(qos: .userInitiated).async {
+                let raw = TermMeshDaemon.shared.rpcCallRaw(
+                    method: "watch.trigger_now", params: ["team_id": tn])
+                DispatchQueue.main.async {
+                    guard let raw,
+                          let data = raw.data(using: .utf8),
+                          let json = try? JSONSerialization.jsonObject(with: data)
+                                as? [String: Any]
+                    else {
+                        let a = NSAlert()
+                        a.messageText = "Watch check failed"
+                        a.informativeText = "Could not reach the daemon"
+                        a.alertStyle = .warning
+                        a.runModal()
+                        return
+                    }
+                    if (json["status"] as? String) == "rejected" {
+                        let reason = json["reason"] as? String ?? "in-flight or disabled"
+                        let a = NSAlert()
+                        a.messageText = "Watch check skipped"
+                        a.informativeText = reason.prefix(1).uppercased() + reason.dropFirst()
+                        a.alertStyle = .informational
+                        a.runModal()
+                    }
+                    // status == "ok": silent success
+                }
+            }
+        }
+        .disabled(!watchEnabled)
     }
 
     private func refreshWatchChip() {
@@ -2138,62 +2173,6 @@ struct SidebarProgramStatusBadge: View {
         case .done: return .green
         case .idle: return .secondary
         }
-    }
-}
-
-struct SidebarStatusPillsRow: View {
-    let entries: [SidebarStatusEntry]
-    let isActive: Bool
-    let onFocus: () -> Void
-
-    @State private var isExpanded: Bool = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(statusText)
-                .font(.system(size: 10))
-                .foregroundColor(isActive ? .white.opacity(0.8) : .secondary)
-                .lineLimit(isExpanded ? nil : 3)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    onFocus()
-                    guard shouldShowToggle else { return }
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isExpanded.toggle()
-                    }
-                }
-
-            if shouldShowToggle {
-                Button(isExpanded ? "Show less" : "Show more") {
-                    onFocus()
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isExpanded.toggle()
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(isActive ? .white.opacity(0.65) : .secondary.opacity(0.9))
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .help(statusText)
-    }
-
-    private var statusText: String {
-        entries
-            .map { entry in
-                let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !value.isEmpty { return value }
-                return entry.key
-            }
-            .joined(separator: "\n")
-    }
-
-    private var shouldShowToggle: Bool {
-        entries.count > 1 || statusText.count > 120
     }
 }
 

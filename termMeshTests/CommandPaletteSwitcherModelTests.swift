@@ -189,6 +189,39 @@ final class CommandPaletteSwitcherModelTests: XCTestCase {
         XCTAssertEqual(initial, "ws:\(local.workspaceId.uuidString)")
     }
 
+    /// With only this Mac's workspaces there is no other host to tell
+    /// apart, so the "This Mac" header is left out.
+    func testHostGroupingOmitsTheHeaderWhenOnlyThisMacIsShown() {
+        let first = workspace("first", panes: [pane()])
+        let second = workspace("second", panes: [pane()])
+        let inputs = [first, second]
+        let groups = CommandPaletteSwitcherModel.groups(workspaces: inputs, rankedCommandIds: [], queryIsEmpty: true, homeDirectory: "")
+        let rows = CommandPaletteSwitcherModel.rows(
+            groups: groups,
+            hosts: CommandPaletteSwitcherModel.hosts(in: inputs),
+            options: CommandPaletteSwitcherRowOptions(style: .layoutMap, grouping: .host, hostScope: nil, queryIsEmpty: true)
+        )
+        XCTAssertEqual(rows.map(\.id), [
+            "ws:\(first.workspaceId.uuidString)",
+            "ws:\(second.workspaceId.uuidString)"
+        ])
+    }
+
+    /// A query that names this Mac keeps its header: that row is the match,
+    /// even when no local workspace matches as well.
+    func testHostGroupingKeepsThisMacsHeaderWhenTheQueryNamesIt() {
+        let groups = CommandPaletteSwitcherModel.groups(workspaces: [], rankedCommandIds: [], queryIsEmpty: false, homeDirectory: "")
+        let rows = CommandPaletteSwitcherModel.rows(
+            groups: groups,
+            hosts: [CommandPaletteSwitcherHost.local],
+            options: CommandPaletteSwitcherRowOptions(
+                style: .hostScopes, grouping: .host, hostScope: nil, queryIsEmpty: false,
+                hostsMatchingQuery: [CommandPaletteSwitcherHost.localKey]
+            )
+        )
+        XCTAssertEqual(rows.map(\.id), ["host:\(CommandPaletteSwitcherHost.localKey)"])
+    }
+
     func testHostScopeFiltersWorkspaces() {
         let local = workspace("local", panes: [pane()])
         let remote = workspace("remote", panes: [pane(host: studio)])

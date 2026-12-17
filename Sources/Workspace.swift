@@ -1246,7 +1246,9 @@ final class Workspace: Identifiable {
         // the same chip: a Project member is named after its role alone.
         let hostKey = (panels[panelId] as? TerminalPanel)?.remoteHostKey
             ?? remoteAgentPaneSessions[panelId]?.lease.key
-        if let hostKey {
+        // This Mac's own daemon pane gets no host chip: a tab without one
+        // is read as local, and its badge already says it outlives the app.
+        if let hostKey, !PeerHostProfileStore.isThisMac(hostKey) {
             return Self.titleWithRemoteHost(
                 base,
                 hostLabel: PeerHostProfileStore.shared.displayLabel(for: hostKey)
@@ -1298,7 +1300,7 @@ final class Workspace: Identifiable {
     /// The chip of a shell the user opened on this machine's daemon says what
     /// sets it apart from the other tabs: it outlives the app. The daemon's
     /// socket name, the label of any other direct host, says nothing there.
-    static let keepsRunningAfterQuitLabel = "This Mac · keeps running after quit"
+    static let keepsRunningAfterQuitLabel = "Keeps running after quit"
 
     static func tabHostBadge(for hostKey: PeerPaneHostKey, keepsRunningAfterQuit: Bool = false) -> TabHostBadge {
         let hostColor = PeerHostAccent.paneColor(for: hostKey)
