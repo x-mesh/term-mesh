@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -45,23 +46,82 @@ final class SessionRestoreIdentityTests: XCTestCase {
         let uuid = UUID().uuidString
         let valid = "{\"team_uuid\":\"\(uuid)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
         let wrong = "{\"team_uuid\":\"\(UUID().uuidString)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
-        var spawned = 0
-        for response in [nil, wrong] {
-            XCTAssertThrowsError(try BrewSelfUpdater.prepareAndSpawn(prepare: {
-                guard TeamOrchestrator.validUpdateSnapshot(response, uuid: uuid, agentCount: 1) else {
-                    throw NSError(domain: "test", code: 1)
-                }
-            }, spawn: { spawned += 1 }))
-        }
-        XCTAssertEqual(spawned, 0)
-        try BrewSelfUpdater.prepareAndSpawn(prepare: {
-            XCTAssertTrue(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 1))
-        }, spawn: { spawned += 1 })
-        XCTAssertEqual(spawned, 1)
-        XCTAssertThrowsError(try BrewSelfUpdater.prepareAndSpawn(prepare: {}, spawn: {
-            throw NSError(domain: "test", code: 2)
-        }))
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(nil, uuid: uuid, agentCount: 1))
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(wrong, uuid: uuid, agentCount: 1))
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 2))
+        XCTAssertTrue(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 1))
     }
+
+#if DEBUG
+    private final class RestartProbe: BrewUpdatePreparation {
+        enum Failure: Error { case preparation, launch }
+        var failure: Failure?
+        var confirmed = true
+        var events: [String] = []
+
+        func prepareForUpdate() throws {
+            events.append("prepare")
+            if failure == .preparation { throw Failure.preparation }
+        }
+
+        func finishPreparingUpdate() { events.append("commit") }
+        func cancelPreparingUpdate() { events.append("cancel") }
+
+        func updater() -> BrewSelfUpdater {
+            let actions = BrewSelfUpdater.RestartActions(
+                applicationsInstall: true,
+                helperPath: { "/test/upgrade.sh" },
+                preparation: { self },
+                showAlert: { alert in
+                    if alert.alertStyle == .warning {
+                        self.events.append("warning")
+                        return .alertFirstButtonReturn
+                    }
+                    self.events.append("confirm")
+                    return self.confirmed ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                },
+                launch: { process in
+                    self.events.append("launch")
+                    XCTAssertEqual(process.arguments?.first, "/test/upgrade.sh")
+                    if self.failure == .launch { throw Failure.launch }
+                },
+                terminate: { self.events.append($0 ? "delayed quit" : "quit") }
+            )
+            return BrewSelfUpdater(testingRestart: actions, state: .readyToInstall(installed: "1", latest: "2"))
+        }
+    }
+
+    func testTriggerInstallAndRestartRetriesFailuresAndLaunchesOnlyOnce() {
+        let probe = RestartProbe()
+        let updater = probe.updater()
+        let ready = updater.viewModel.state
+        probe.confirmed = false
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        XCTAssertEqual(probe.events, ["confirm"])
+        XCTAssertFalse(updater.isRestartingForUpdate)
+
+        probe.confirmed = true
+        for failure in [RestartProbe.Failure.preparation, .launch] {
+            probe.events = []
+            probe.failure = failure
+            XCTAssertFalse(updater.triggerInstallAndRestart())
+            let prefix = failure == .launch ? ["confirm", "prepare", "launch"] : ["confirm", "prepare"]
+            XCTAssertEqual(probe.events, prefix + ["cancel", "warning"])
+            XCTAssertEqual(updater.viewModel.state, ready)
+            XCTAssertTrue(updater.canTriggerRestartAndUpgrade)
+            XCTAssertFalse(updater.isRestartingForUpdate)
+        }
+
+        probe.failure = nil
+        probe.events = []
+        XCTAssertTrue(updater.triggerInstallAndRestart())
+        XCTAssertTrue(updater.isRestartingForUpdate)
+        XCTAssertEqual(probe.events, ["confirm", "prepare", "launch", "commit", "delayed quit"])
+        probe.events = []
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        XCTAssertEqual(probe.events, ["quit"])
+    }
+#endif
 
     func testUpdateCheckpointSurvivesLaterAutosaves() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
