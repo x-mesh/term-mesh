@@ -231,6 +231,26 @@ final class WorkspaceTeamSwitchTests: XCTestCase {
         XCTAssertEqual(request.members.map(\.panelId), [newMember, keptMember])
     }
 
+    /// A daemon-owned pane is shown through a relay like another Mac's pane.
+    /// Leaving it out kept every saved switch of daemon panes from re-forming
+    /// after a relaunch, although its workspace came back.
+    func testSavedSwitchReFormsAroundDaemonPanesButNotAnotherMachinesPane() throws {
+        let daemonLeader = UUID(), daemonMember = UUID(), remote = UUID()
+        let candidates = Orchestrator.workspaceTeamRestoreCandidates([
+            (daemonLeader, TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: true, isDaemonOwned: true), "runner-leader"),
+            (daemonMember, TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: true, isDaemonOwned: true), "runner-member"),
+            (remote, TerminalPanel.shellRunsOnAnotherMachine(isRemoteOrigin: true, isDaemonOwned: false), nil),
+        ])
+        XCTAssertEqual(Set(candidates.keys), [daemonLeader, daemonMember])
+        let record = WorkspaceTeamSwitchRecord(
+            leaderPanelId: UUID(), leaderRunnerKey: "runner-leader",
+            members: [.init(name: "local-1", panelId: UUID(), runnerKey: "runner-member")]
+        )
+        let request = try XCTUnwrap(Orchestrator.resolveWorkspaceTeamSwitch(record, workspaceId: UUID(), livePanels: candidates))
+        XCTAssertEqual(request.leaderPanelId, daemonLeader)
+        XCTAssertEqual(request.members.map(\.panelId), [daemonMember])
+    }
+
     func testSavedSwitchWithoutItsLeaderOrAnyMemberIsNotRestored() {
         let leader = UUID(), member = UUID()
         let record = WorkspaceTeamSwitchRecord(

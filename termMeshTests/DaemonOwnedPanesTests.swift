@@ -972,4 +972,56 @@ final class DaemonOwnedPanesTests: XCTestCase {
             XCTAssertNotEqual(localized(reason.sourceText), reason.sourceText, "no ko entry for \(reason)")
         }
     }
+
+    // MARK: - A workspace that became a team
+
+    private func teamWorkspace(holdingDaemonShell: Bool) throws -> (TabManager, Workspace, String) {
+        let tabs = TabManager(persistsSessionState: false)
+        let workspace = tabs.addWorkspace(select: false)
+        let panel = try XCTUnwrap(workspace.panels.values.compactMap { $0 as? TerminalPanel }.first)
+        if holdingDaemonShell {
+            panel.daemonOwnedSurfaceSpec = spec("local-pane-team-leader")
+        }
+        let name = TeamOrchestrator.workspaceTeamName(for: workspace.id)
+        TeamOrchestrator.shared.teams[name] = TeamOrchestrator.Team(
+            id: name, leaderSessionId: "leader", leaderMode: "adopted",
+            leaderModel: "sonnet", leaderCli: "claude",
+            leaderPanelId: panel.id, leaderEndpoint: .local,
+            workingDirectory: "/tmp", workspaceId: workspace.id,
+            agents: [], createdAt: Date(), worktreeMode: "off", teamUuid: UUID().uuidString,
+            ownsRemotePresentation: false
+        )
+        return (tabs, workspace, name)
+    }
+
+    /// The 2026-12-17 loss: every workspace had been switched into a team, so
+    /// the saved session held none of them and the next launch opened an empty
+    /// window while the daemon still ran every shell those workspaces showed.
+    func test_aTeamWorkspaceWhoseShellsOutliveTheAppIsStillSaved() throws {
+        let (tabs, workspace, name) = try teamWorkspace(holdingDaemonShell: true)
+        defer {
+            TeamOrchestrator.shared.teams[name] = nil
+            tabs.closeWorkspace(workspace)
+        }
+
+        let saved = tabs.savedSessionState().workspaces.first { $0.id == workspace.id }
+
+        XCTAssertEqual(
+            saved?.daemonPanes?.values.map(\.key), ["local-pane-team-leader"],
+            "the team's panes are daemon shells the next launch must lead back to"
+        )
+    }
+
+    func test_aTeamWorkspaceWithOnlyAppShellsIsStillLeftToTheTeam() throws {
+        let (tabs, workspace, name) = try teamWorkspace(holdingDaemonShell: false)
+        defer {
+            TeamOrchestrator.shared.teams[name] = nil
+            tabs.closeWorkspace(workspace)
+        }
+
+        XCTAssertFalse(
+            tabs.savedSessionState().workspaces.contains { $0.id == workspace.id },
+            "its panes end with the app, so a saved copy would come back as empty shells"
+        )
+    }
 }

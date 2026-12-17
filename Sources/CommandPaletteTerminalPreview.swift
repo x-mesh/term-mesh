@@ -35,6 +35,20 @@ final class CommandPaletteTerminalPreviewLoader: ObservableObject {
         screens.removeAll()
     }
 
+    /// Show text read elsewhere (a daemon's shell no pane shows) under
+    /// `panelId`, which no local surface answers to.
+    func show(text: String, for panelId: UUID) {
+        let lines = text.components(separatedBy: "\n")
+        let screen = CommandPaletteVTScreenParser.parse(
+            text.replacingOccurrences(of: "\n", with: "\r\n"),
+            columns: max(1, lines.map { line in
+                line.reduce(0) { $0 + CommandPaletteVTScreenParser.displayWidth(of: $1) }
+            }.max() ?? 1),
+            rows: max(1, lines.count)
+        )
+        if screens[panelId] != screen { screens[panelId] = screen }
+    }
+
     private struct LeasedRead: @unchecked Sendable {
         let panelId: UUID
         let lease: SurfaceReadLease

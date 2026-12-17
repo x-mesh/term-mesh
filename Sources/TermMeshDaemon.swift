@@ -2211,12 +2211,18 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let surfaceID: String
         let cwd: String
         let foregroundBusy: Bool
+        /// The executable running in the foreground (`claude`, `zsh`); nil
+        /// from a daemon older than the field.
+        var foreground: String? = nil
+        /// The visible screen, only when asked for with `withScreen`.
+        var screen: String? = nil
     }
 
     /// The live shells users opened on this daemon; nil when it did not answer
     /// (not running, or older than the method).
-    func userShells() -> [UserShell]? {
-        guard let result = rpcCall(method: "user_shells.list", params: [:]) as? [String: Any],
+    func userShells(withScreen: Bool = false) -> [UserShell]? {
+        let params: [String: Any] = withScreen ? ["with_screen": true] : [:]
+        guard let result = rpcCall(method: "user_shells.list", params: params) as? [String: Any],
               let shells = result["shells"] as? [[String: Any]] else { return nil }
         return shells.compactMap { shell in
             guard let key = shell["key"] as? String,
@@ -2225,7 +2231,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 key: key,
                 surfaceID: surfaceID,
                 cwd: shell["cwd"] as? String ?? "",
-                foregroundBusy: shell["foreground_busy"] as? Bool ?? false
+                foregroundBusy: shell["foreground_busy"] as? Bool ?? false,
+                foreground: shell["foreground"] as? String,
+                screen: shell["screen"] as? String
             )
         }
     }

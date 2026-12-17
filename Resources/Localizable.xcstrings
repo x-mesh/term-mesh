@@ -9453,6 +9453,146 @@
         }
       }
     },
+    "%d shell": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸 %d개"
+          }
+        }
+      }
+    },
+    "%d shells": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸 %d개"
+          }
+        }
+      }
+    },
+    "%d running a program": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d개에서 프로그램 실행 중"
+          }
+        }
+      }
+    },
+    "List shells that still run with no pane, and restore them": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 없이 실행 중인 셸을 보고 복구"
+          }
+        }
+      }
+    },
+    "Dismiss (the shells keep running)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "닫기 (셸은 계속 실행됨)"
+          }
+        }
+      }
+    },
+    "Show here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 표시"
+          }
+        }
+      }
+    },
+    "Restore": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구"
+          }
+        }
+      }
+    },
+    "Detached shells": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분리된 셸"
+          }
+        }
+      }
+    },
+    "Restore the selected shell as a workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 셸을 워크스페이스로 복구"
+          }
+        }
+      }
+    },
+    "Running with no pane": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pane 없이 실행 중"
+          }
+        }
+      }
+    },
+    "Detached": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분리됨"
+          }
+        }
+      }
+    },
+    "Idle shells": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기 중인 셸"
+          }
+        }
+      }
+    },
+    "Restore as workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스로 복구"
+          }
+        }
+      }
+    },
+    "Show the selected shell in this workspace": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 셸을 이 워크스페이스에 표시"
+          }
+        }
+      }
+    },
     "No pane here": {
       "localizations": {
         "ko": {

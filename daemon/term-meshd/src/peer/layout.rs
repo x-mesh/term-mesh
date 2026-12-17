@@ -6393,6 +6393,39 @@ mod tests {
         ));
     }
 
+    /// The recovery list names what a lost shell runs, so a pane with an
+    /// agent in it can be told from an idle prompt.
+    #[tokio::test]
+    async fn a_listed_user_shell_names_its_foreground_job() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}busy");
+        let shell = host.ensure_surface(&key, &spec).expect("ensure");
+        let (_, surface) = host
+            .live_user_shells()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .expect("listed");
+        let mut foreground = None;
+        for _ in 0..50 {
+            foreground = surface.foreground_command();
+            if foreground.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(foreground.as_deref(), Some("cat"));
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+    }
+
     #[tokio::test]
     async fn ensured_surface_is_visible_in_workspace_and_termination_cleans_it() {
         let dir = tempfile::tempdir().unwrap();

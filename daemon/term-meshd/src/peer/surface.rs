@@ -3892,6 +3892,26 @@ impl PtySurface {
         ))
     }
 
+    /// The executable name of the job in the terminal's foreground, the shell
+    /// itself when nothing else runs. `None` for an agent surface, a dead
+    /// child, or a lookup the platform refuses.
+    pub fn foreground_command(&self) -> Option<String> {
+        let pty = self.pty_io()?;
+        match self.child.lock() {
+            Ok(child) if child.state == ChildState::Running => {}
+            _ => return None,
+        }
+        let fg = unsafe { libc::tcgetpgrp(pty.master_fd) };
+        if fg <= 0 {
+            return None;
+        }
+        let executable = process_executable(fg)?;
+        Path::new(&executable)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_string)
+    }
+
     /// Where the shell sits *now*, not where it was spawned.
     ///
     /// A terminal normally learns this from the shell's own OSC 7 report, but
