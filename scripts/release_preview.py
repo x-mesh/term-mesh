@@ -286,8 +286,9 @@ def publish(args: argparse.Namespace) -> dict[str, Any]:
         finally:
             Path(notes.name).unlink(missing_ok=True)
         assets = R.release_assets(tag)
-        if Path(dmg).name not in assets:
-            raise R.ReleaseError(f"{Path(dmg).name} is not attached to {tag}: {assets}")
+        missing = [name for name in (Path(dmg).name, R.RELEASE_NOTES_ASSET) if name not in assets]
+        if missing:
+            raise R.ReleaseError(f"{missing} not attached to {tag}: {assets}")
         R.mark(state, "github_release", url=f"https://github.com/{R.REPO}/releases/tag/{tag}",
                assets=assets)
 

@@ -241,6 +241,73 @@ class HomebrewCaskTests(unittest.TestCase):
         self.assertNotEqual(self.cask("0.316.0-preview.1", "stable").returncode, 0)
 
 
+class ReleaseNotesAssetTests(unittest.TestCase):
+    """The notes go up as `release-notes.md` too: the app downloads that asset
+    because the unauthenticated REST API answers 403 once the per-IP budget
+    is spent."""
+
+    def publish(self, release_exists: bool) -> tuple[list[str], dict[str, str]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/publish-github-release.sh", root / "scripts")
+            (root / "scripts/check-ghostty-kit.sh").write_text("#!/bin/sh\nexit 0\n")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            uploads = root / "uploads"
+            uploads.mkdir()
+            (bin_dir / "git").write_text("#!/bin/sh\necho \"abc refs/tags/v0.1.0-preview.1\"\n")
+            # Logs each call and keeps a copy of every file handed to gh.
+            (bin_dir / "gh").write_text(
+                "#!/bin/sh\n"
+                f"echo \"$*\" >> {root}/gh.log\n"
+                # The closing `release view --json url` reads the release it made.
+                "case \"$*\" in *--json*) exit 0;; esac\n"
+                f"if [ \"$1 $2\" = \"release view\" ]; then exit {0 if release_exists else 1}; fi\n"
+                f"for a in \"$@\"; do [ -f \"$a\" ] && cp \"$a\" {uploads}/; done\n"
+                "exit 0\n"
+            )
+            for name in ("git", "gh"):
+                (bin_dir / name).chmod(0o755)
+            (root / "scripts/check-ghostty-kit.sh").chmod(0o755)
+            dmg = root / "term-mesh-macos-0.1.0-preview.1.dmg"
+            dmg.write_text("dmg")
+            notes = root / "notes.md"
+            notes.write_text("### Fixed\n\n- a fix\n")
+            result = subprocess.run(
+                ["bash", str(root / "scripts/publish-github-release.sh"), "0.1.0-preview.1", str(dmg)],
+                cwd=root, capture_output=True, text=True,
+                env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                     "PRERELEASE": "1", "RELEASE_NOTES_FILE": str(notes)},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (root / "gh.log").read_text().splitlines()
+            files = {path.name: path.read_text() for path in uploads.iterdir()}
+            return calls, files
+
+    def test_a_new_release_attaches_the_notes(self):
+        calls, files = self.publish(release_exists=False)
+        create = next(call for call in calls if call.startswith("release create"))
+        self.assertTrue(create.endswith("release-notes.md"), create)
+        self.assertEqual(files["release-notes.md"], "### Fixed\n\n- a fix\n")
+
+    def test_an_existing_release_replaces_the_notes(self):
+        calls, files = self.publish(release_exists=True)
+        upload = next(call for call in calls if call.startswith("release upload"))
+        self.assertIn("--clobber", upload)
+        self.assertTrue(upload.endswith("release-notes.md"), upload)
+        self.assertEqual(files["release-notes.md"], "### Fixed\n\n- a fix\n")
+
+    def test_both_releases_require_the_notes_asset(self):
+        self.assertEqual(release.RELEASE_NOTES_ASSET, "release-notes.md")
+        stable = (ROOT / "scripts/release.py").read_text()
+        verify = stable.split('if not completed(state, "verify"):', 1)[1].split("deadline", 1)[0]
+        self.assertIn("RELEASE_NOTES_ASSET", verify)
+        body = (ROOT / "scripts/release_preview.py").read_text()
+        step = body.split('if not R.completed(state, "github_release"):', 1)[1].split("R.mark", 1)[0]
+        self.assertIn("R.RELEASE_NOTES_ASSET", step)
+
+
 class LinuxWorkflowTests(unittest.TestCase):
     def test_preview_tags_do_not_build_linux_assets(self):
         body = (ROOT / ".github/workflows/release-linux.yml").read_text()
