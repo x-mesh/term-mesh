@@ -4058,6 +4058,12 @@ impl PeerHost {
     pub fn watch_title_changes(self: &Arc<Self>) {
         use tokio::sync::broadcast::error::{RecvError, TryRecvError};
         let mut changes = super::surface::subscribe_title_changes();
+        // A surface that titled itself before this subscription kept its
+        // unseen mark with no one to clear it. Its title is already in every
+        // snapshot, so clear the mark and let the next change announce.
+        for surface in self.pty.list() {
+            surface.mark_title_seen();
+        }
         let host = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
@@ -6335,6 +6341,69 @@ mod tests {
         assert!(
             in_roster,
             "the new title must reach the sidebar in a roster push"
+        );
+    }
+
+    /// A surface that the daemon adopted at start can title itself before the
+    /// watcher listens. Its later titles must still reach the sidebar.
+    #[tokio::test]
+    async fn a_title_set_before_the_watcher_starts_does_not_silence_later_ones() {
+        let manager = Arc::new(PtyManager::new());
+        let early = PtySurface::spawn(
+            sid("early"),
+            "shell 5".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "printf '\\033]0;early title\\007'; read go; \\
+                 printf '\\033]0;later title\\007'; sleep 5",
+            ],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn /bin/sh");
+        manager.insert_surface(Arc::clone(&early));
+        let host = Arc::new(PeerHost::new(manager));
+        let mut titled = false;
+        for _ in 0..100 {
+            if early.display_title() == "early title" {
+                titled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            titled,
+            "the shell must title itself before the watcher starts"
+        );
+
+        host.watch_title_changes();
+        let (tx, mut rx) = mpsc::channel(64);
+        let _client = host.clients.register_with_roster_flag(
+            tx,
+            Arc::new(AtomicU64::new(0)),
+            vec![0xE2; 16],
+            Arc::new(AtomicBool::new(true)),
+            false,
+        );
+        early.write_all(b"\n").expect("release the shell");
+        let in_roster = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(env) = rx.recv().await {
+                if let Some(Payload::WorkspaceListChanged(roster)) = env.payload {
+                    if format!("{:?}", roster.workspaces).contains("\"later title\"") {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        early.hangup();
+        assert!(
+            in_roster,
+            "a title change after the watcher starts must reach the sidebar"
         );
     }
 

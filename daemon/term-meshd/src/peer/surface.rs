@@ -4005,8 +4005,12 @@ impl PtySurface {
         *current = next;
         drop(current);
         if before != after && !self.title_unseen.swap(true, Ordering::AcqRel) {
-            // Err only means no host is listening, as in most tests.
-            let _ = title_changes().send(self.surface_id.clone());
+            // Err means no host is listening, as in most tests. Nobody will
+            // mark the change seen then, so drop the mark here or every later
+            // change stays unannounced.
+            if title_changes().send(self.surface_id.clone()).is_err() {
+                self.title_unseen.store(false, Ordering::Release);
+            }
         }
     }
 
