@@ -996,14 +996,17 @@ final class PeerSSHTunnel: @unchecked Sendable {
         probe: (@Sendable () async -> Bool?)?,
         takeWake: () -> Bool
     ) async -> BackoffSleep {
-        let deadline = Date().addingTimeInterval(seconds)
+        // Uptime, not the wall clock: a clock set back during the sleep (NTP
+        // after a wake, a restored VM) would otherwise stretch it by as much.
+        let uptime = { ProcessInfo.processInfo.systemUptime }
+        let deadline = uptime() + seconds
         var reachable = previouslyReachable
         var probing = probe != nil && seconds > probeIntervalSeconds && reachable != true
-        var nextProbe = Date()
-        while Date() < deadline {
+        var nextProbe = uptime()
+        while uptime() < deadline {
             if Task.isCancelled { return BackoffSleep(wake: .cancelled, reachable: reachable) }
             if takeWake() { return BackoffSleep(wake: .woken, reachable: reachable) }
-            if probing, Date() >= nextProbe {
+            if probing, uptime() >= nextProbe {
                 let now = await probe?() ?? nil
                 if linkReturned(previous: reachable, current: now) {
                     return BackoffSleep(wake: .linkReturned, reachable: now)
@@ -1012,10 +1015,10 @@ final class PeerSSHTunnel: @unchecked Sendable {
                     reachable = now
                     if now { probing = false }
                 }
-                nextProbe = Date().addingTimeInterval(probeIntervalSeconds)
+                nextProbe = uptime() + probeIntervalSeconds
                 continue
             }
-            let slice = min(pollSeconds, max(0, deadline.timeIntervalSinceNow))
+            let slice = min(pollSeconds, max(0, deadline - uptime()))
             do {
                 try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000))
             } catch {
