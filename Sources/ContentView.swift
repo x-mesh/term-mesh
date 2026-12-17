@@ -4574,7 +4574,8 @@ struct ContentView: View {
         let commandId = state.selectedRow.flatMap { commandPaletteSwitcherCommandId(for: $0, in: state) }
         return CommandPaletteSwitcherModel.bringHereAction(
             source: commandId.flatMap(commandPaletteBringHereSource(commandId:)),
-            destinationIsMirror: tabManager.selectedWorkspace.map(\.isPeerMirror)
+            destinationIsMirror: tabManager.selectedWorkspace.map(\.isPeerMirror),
+            destinationAcceptsAddedPanes: tabManager.selectedWorkspace?.peerMirror?.acceptsAddedPanes ?? false
         )
     }
 
@@ -4594,7 +4595,9 @@ struct ContentView: View {
         return .workspacePane(
             isInDestination: source.id == tabManager.selectedWorkspace?.id,
             isRelayViewer: (panel as? TerminalPanel)?.copyableRelaySession != nil,
-            sourceIsMirror: source.isPeerMirror
+            sourceIsMirror: source.isPeerMirror,
+            hasAddableOrigin: tabManager.selectedWorkspace?.isPeerMirror == true
+                && AddOriginPaneSource.origin(ofPanel: target.panelId, in: source) != nil
         )
     }
 

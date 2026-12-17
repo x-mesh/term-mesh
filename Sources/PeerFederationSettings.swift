@@ -112,6 +112,7 @@ enum PeerFederationSettings {
     static let remoteDashboardPortKey = "peerFederationRemoteDashboardPort"
     static let keepAwakeKey = "peerFederationKeepAwakeWhileConnected"
     static let exportPaneOriginsKey = "peerFederationExportPaneOrigins"
+    static let acceptAddedPanesKey = "peerFederationAcceptAddedPanes"
     static let defaultKeepAwakeMode = PeerKeepAwakeMode.onPowerAdapter
     static let sharedSizeRuleKey = "peerFederationSharedSizeRule"
     static let defaultSharedSizeRule = PeerSharedSizeRule.latestViewer
@@ -265,6 +266,15 @@ enum PeerFederationSettings {
     /// Off, those panes still reach the viewer, as blocked panes that say why.
     static func exportsPaneOrigins(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: exportPaneOriginsKey) as? Bool ?? true
+    }
+
+    /// Whether a viewer of this Mac may add, to one of its workspaces, a
+    /// relay pane on another machine, which this Mac then reaches over its
+    /// own SSH route. On by default: a viewer that can drive this Mac's
+    /// workspaces can already type into its shells, and this Mac only dials
+    /// hosts it registered itself, at sockets they told it about.
+    static func acceptsAddedPanes(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: acceptAddedPanesKey) as? Bool ?? true
     }
 
     /// When on, the host measures the peer input path (receive → inject →
