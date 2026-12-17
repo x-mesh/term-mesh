@@ -255,10 +255,16 @@ final class DetachedShellStore: ObservableObject {
 
     private var refreshing = false
 
-    /// Reads the daemon's user shells, with their screens when asked; nil
-    /// when the daemon did not answer. Tests replace it.
-    var readShells: @Sendable (Bool) -> [TermMeshDaemon.UserShell]? = { withScreen in
-        TermMeshDaemon.shared.userShells(withScreen: withScreen)
+    /// Reads the daemon's user shells without their screens; nil when the
+    /// daemon did not answer. Tests replace it.
+    var readShells: @Sendable () -> [TermMeshDaemon.UserShell]? = {
+        TermMeshDaemon.shared.userShells()
+    }
+
+    /// Reads one shell's screen; nil when the daemon gave none. Tests
+    /// replace it.
+    var readScreen: @Sendable (String) -> String? = { key in
+        TermMeshDaemon.shared.userShellScreen(key: key)
     }
 
     var shellCount: Int { groups.reduce(0) { $0 + $1.shells.count } }
@@ -284,7 +290,7 @@ final class DetachedShellStore: ObservableObject {
         let idleTitle = LanguageSettings.localized(DetachedShellRecovery.idleTitle)
         let readShells = readShells
         let read = await Task.detached(priority: .userInitiated) { () -> [TermMeshDaemon.UserShell]? in
-            readShells(withScreen)
+            readShells()
         }.value
         // A daemon that does not answer leaves nothing to restore: the last
         // list would offer shells no one can check, and choosing one beeps.
@@ -305,10 +311,18 @@ final class DetachedShellStore: ObservableObject {
         }.value
         if grouped != groups { groups = grouped }
         if withScreen {
-            let fresh = Dictionary(
-                detached.compactMap { shell in shell.screen.map { (shell.key, $0) } },
-                uniquingKeysWith: { first, _ in first }
-            )
+            // One shell per request: the screens of every shell together
+            // exceed the daemon's 64 KiB response cap, and the whole list
+            // then came back as an error.
+            let keys = detached.map(\.key)
+            let readScreen = readScreen
+            let fresh = await Task.detached(priority: .userInitiated) { () -> [String: String] in
+                var screens: [String: String] = [:]
+                for key in keys {
+                    if let text = readScreen(key) { screens[key] = text }
+                }
+                return screens
+            }.value
             if fresh != screens { screens = fresh }
             let preview = CommandPaletteTerminalPreviewLoader.shared
             for (key, text) in fresh {

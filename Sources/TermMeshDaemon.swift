@@ -2214,15 +2214,22 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         /// The executable running in the foreground (`claude`, `zsh`); nil
         /// from a daemon older than the field.
         var foreground: String? = nil
-        /// The visible screen, only when asked for with `withScreen`.
-        var screen: String? = nil
     }
 
     /// The live shells users opened on this daemon; nil when it did not answer
     /// (not running, or older than the method).
-    func userShells(withScreen: Bool = false) -> [UserShell]? {
-        let params: [String: Any] = withScreen ? ["with_screen": true] : [:]
+    /// The screen of the user shell `key`. A daemon that predates the
+    /// `keys` filter sends every screen; that answer is still read when it
+    /// fits the response cap.
+    func userShellScreen(key: String) -> String? {
+        let params: [String: Any] = ["with_screen": true, "keys": [key]]
         guard let result = rpcCall(method: "user_shells.list", params: params) as? [String: Any],
+              let shells = result["shells"] as? [[String: Any]] else { return nil }
+        return shells.first { $0["key"] as? String == key }?["screen"] as? String
+    }
+
+    func userShells() -> [UserShell]? {
+        guard let result = rpcCall(method: "user_shells.list", params: [:]) as? [String: Any],
               let shells = result["shells"] as? [[String: Any]] else { return nil }
         return shells.compactMap { shell in
             guard let key = shell["key"] as? String,
@@ -2232,8 +2239,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 surfaceID: surfaceID,
                 cwd: shell["cwd"] as? String ?? "",
                 foregroundBusy: shell["foreground_busy"] as? Bool ?? false,
-                foreground: shell["foreground"] as? String,
-                screen: shell["screen"] as? String
+                foreground: shell["foreground"] as? String
             )
         }
     }

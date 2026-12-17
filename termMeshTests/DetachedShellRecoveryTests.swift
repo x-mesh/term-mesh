@@ -166,13 +166,28 @@ final class DetachedShellRecoveryTests: XCTestCase {
     func test_aDaemonThatStopsAnsweringLeavesNothingToRestore() async {
         let store = DetachedShellStore()
         let answer = AnswerBox([shell("local-pane-lost-to-test", busy: true, foreground: "claude")])
-        store.readShells = { _ in answer.value }
+        store.readShells = { answer.value }
         await store.refresh()
         XCTAssertEqual(store.shellKeys, ["local-pane-lost-to-test"])
         answer.value = nil
         await store.refresh()
         XCTAssertTrue(store.groups.isEmpty)
         XCTAssertEqual(store.shellCount, 0)
+    }
+
+    func test_screensTooLargeForOneAnswerStillLeaveTheListAndEachPreview() async {
+        let store = DetachedShellStore()
+        let keys = (0..<32).map { "local-pane-many-\($0)" }
+        let shells = keys.map { shell($0, busy: true, foreground: "claude") }
+        store.readShells = { shells }
+        // Each screen comes on its own, so a daemon whose screens together
+        // pass the response cap still lists every shell.
+        store.readScreen = { key in key.hasSuffix("-7") ? nil : "screen of \(key)" }
+        await store.refresh(withScreen: true)
+        XCTAssertEqual(store.shellKeys, Set(keys))
+        XCTAssertEqual(store.screens.count, 31)
+        XCTAssertEqual(store.screens["local-pane-many-3"], "screen of local-pane-many-3")
+        XCTAssertNil(store.screens["local-pane-many-7"])
     }
 
     func test_aDismissedBannerComesBackForAShellLostSince() {
