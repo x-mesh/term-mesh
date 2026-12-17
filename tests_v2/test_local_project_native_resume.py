@@ -36,10 +36,9 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError, daemon_call
+from termmesh import termmesh, termmeshError
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
-DAEMON_SOCKET = os.environ.get("TERMMESH_DAEMON_UNIX_PATH") or None
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 FLEET_KEY = "fleetRestoreMode"
 HEADLESS_ROOT = Path.home() / ".term-mesh" / "headless"
@@ -111,17 +110,12 @@ def team_row(client: termmesh, name: str):
 
 
 def snapshot_sid(team_uuid: str, agent: str):
-    res = daemon_call(
-        "headless.list_live_pane", {"limit": 50, "app_socket_path": SOCKET_PATH},
-        timeout=10.0, daemon_socket=DAEMON_SOCKET,
-    ) or {}
-    for row in res.get("teams") or []:
-        if str(row.get("team_uuid", "")).lower() != team_uuid.lower():
-            continue
-        for a in row.get("agents") or []:
-            if a.get("name") == agent and a.get("session_id"):
-                return a["session_id"]
-    return None
+    """The session id in the team's live snapshot. `headless.list_live_pane`
+    reports only `has_session`, so read the agent file the snapshot wrote."""
+    path = HEADLESS_ROOT / team_uuid.lower() / "agents" / f"{agent}.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text()).get("session_id")
 
 
 def archived_sid(team_uuid: str, agent: str):
