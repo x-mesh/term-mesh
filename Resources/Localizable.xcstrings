@@ -486,7 +486,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 workspace를 팀으로"
+            "value": "이 workspace로 팀 구성"
           }
         }
       }
@@ -497,16 +497,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "팀 %1$@ · 멤버 %2$lld명"
-          }
-        }
-      }
-    },
-    "This workspace already belongs to team %@.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 workspace는 이미 %@ 팀에 속해 있습니다."
           }
         }
       }
@@ -546,7 +536,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 workspace를 팀으로"
+            "value": "이 workspace로 팀 구성"
           }
         }
       }
