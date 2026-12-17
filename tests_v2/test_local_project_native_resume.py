@@ -16,7 +16,8 @@ This test checks the whole path with a real Claude turn:
 1. after one turn the live snapshot holds the agent's session id;
 2. after a crash (SIGKILL) Restore Fleet re-creates the team under the same
    uuid and the new native agent runs `--resume` with that id;
-3. after a normal quit the archive still holds the id, so the daemon's gc
+3. an update preserves the live snapshot, workspace, team and session ids;
+4. after a normal quit the archive still holds the id, so the daemon's gc
    keeps it for the Resume Team picker.
 
 The test Mac must have a logged-in `claude`.
@@ -139,10 +140,14 @@ def stop_pid(pid: int) -> None:
 
 def main() -> int:
     old_fleet = defaults_read(FLEET_KEY)
+    daemon_key = "terminal.daemonOwnedPanes.enabled"
+    old_daemon = defaults_read(daemon_key)
+    marker = Path(os.environ["TERMMESH_E2E_STATE_DIR"]) / "simulate-update-quit"
     team_name = None
     client = None
     try:
         defaults_set(FLEET_KEY, "always")
+        subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, daemon_key, "-bool", "true"], check=True)
         with tempfile.TemporaryDirectory(prefix="native-resume-") as temp_dir:
             work = str(Path(temp_dir).resolve() / ("nr" + uuid.uuid4().hex[:8]))
             Path(work).mkdir()
@@ -182,11 +187,35 @@ def main() -> int:
                 fail(f"the restored native agent does not resume {sid}: {cmd[:400]}")
             print(f"2. restored pid={second_pid} resumes {sid}")
 
-            # 3. A normal quit archives the team with the id, so gc keeps it.
+            workspace_id = restored["workspace_id"]
+
+            def check_update_snapshot():
+                marker.unlink(missing_ok=True)
+                if not (marker.parent / "session.json.before-update").is_file():
+                    fail("update did not checkpoint the session")
+                if snapshot_sid(team_uuid, agent) != sid:
+                    fail("update did not retain a live snapshot with the native session")
+                if archived_sid(team_uuid, agent):
+                    fail("update archived the Project")
+
+            marker.touch()
+            client.relaunch(while_stopped=check_update_snapshot)
+            stop_pid(second_pid)
+            restored = wait_for(lambda: team_row(client, team_name), 90, "update to restore the Project", 1)
+            if str(restored.get("team_uuid", "")).lower() != team_uuid.lower():
+                fail("update changed the Project UUID")
+            if restored["workspace_id"].lower() != workspace_id.lower():
+                fail("update changed the Project workspace UUID")
+            second_pid, cmd = wait_for(lambda: native_claude(work), 60, "the updated native claude")[0]
+            if f"--resume {sid}" not in cmd:
+                fail("update lost the native session")
+            print(f"update restored team={team_uuid} session={sid}")
+
+            # 4. A normal quit archives the team with the id, so gc keeps it.
             client.relaunch()
             stop_pid(second_pid)
             kept = wait_for(lambda: archived_sid(team_uuid, agent), 30, "the session id in the quit archive")
-            print(f"3. quit archive session_id={kept}")
+            print(f"4. quit archive session_id={kept}")
     finally:
         if client is not None and team_name:
             try:
@@ -197,6 +226,11 @@ def main() -> int:
         if client is not None:
             client.close()
         defaults_set(FLEET_KEY, old_fleet)
+        marker.unlink(missing_ok=True)
+        if old_daemon is None:
+            defaults_set(daemon_key, None)
+        else:
+            subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, daemon_key, "-bool", old_daemon], check=True)
 
     print("PASS: a native Claude agent resumes its session after a crash and keeps it through a quit")
     return 0

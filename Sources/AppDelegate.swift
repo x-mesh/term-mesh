@@ -1263,6 +1263,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Only when there are any, and never for longer than `quitGrace` — a
     /// tidy exit is worth a second, not a quit that hangs because a peer
     /// stopped answering.
+    private var preparedUpdateWorkspaces: [String: String]?
+    private var updatePreparationCommitted = false
+
+    func prepareForUpdate() throws {
+        preparedUpdateWorkspaces = nil
+        preparedUpdateWorkspaces = try TeamOrchestrator.shared.prepareProjectsForUpdate()
+        try tabManager?.prepareSessionForUpdate()
+    }
+
+    func finishPreparingUpdate() {
+        guard let preparedUpdateWorkspaces else { return }
+        TeamOrchestrator.shared.commitPreparedProjectsForUpdate(preparedUpdateWorkspaces)
+        updatePreparationCommitted = true
+    }
+
+    func cancelPreparingUpdate() {
+        preparedUpdateWorkspaces = nil
+        updatePreparationCommitted = false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Quitting closes every pane on the way out, and that must not end
         // the shells the daemon keeps for the next launch.
@@ -1322,7 +1342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         #if DEBUG
-        dlog("[app.willTerminate] fired — archiving live pane teams before daemon shutdown")
+        dlog("[app.willTerminate] saving pane teams, update=\(brewSelfUpdater.isRestartingForUpdate)")
         #endif
         if let observer = systemAppearanceObserver {
             DistributedNotificationCenter.default.removeObserver(observer)
@@ -1336,13 +1356,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let observer = screensWakeRecoveryObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
-        tabManager?.saveSessionState()
+        let updating = brewSelfUpdater.isRestartingForUpdate
+        if !updatePreparationCommitted {
+            tabManager?.finishSessionSaveForQuit(updating: updating)
+        }
         TeamOrchestrator.shared.flushProjectPresentationLayoutsForQuit()
-        // Phase 2 (pane-mode resume): archive live pane teams to disk before
-        // the daemon goes away — without this, a plain Cmd+Q would lose the
-        // team and leave the resume picker empty. Headless teams are persisted
-        // by the daemon's own shutdown path.
-        TeamOrchestrator.shared.archiveAllLivePaneTeamsForQuit()
+        TeamOrchestrator.shared.archiveAllLivePaneTeamsForQuit(
+            updating: updating, prepared: updatePreparationCommitted ? preparedUpdateWorkspaces : nil
+        )
         TerminalController.shared.stop()
         // Worktree cleanup, if enabled, was started in applicationShouldTerminate
         // so it can run while the daemon is still up.

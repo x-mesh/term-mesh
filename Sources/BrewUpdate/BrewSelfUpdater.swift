@@ -92,7 +92,45 @@ final class BrewSelfUpdateViewModel: ObservableObject {
 }
 
 @MainActor
+protocol BrewUpdatePreparation: AnyObject {
+    func prepareForUpdate() throws
+    func finishPreparingUpdate()
+    func cancelPreparingUpdate()
+}
+
+extension AppDelegate: BrewUpdatePreparation {}
+
+@MainActor
 final class BrewSelfUpdater {
+    @MainActor
+    struct RestartActions {
+        let applicationsInstall: Bool
+        let helperPath: () -> String?
+        let preparation: () -> (any BrewUpdatePreparation)?
+        let showAlert: (NSAlert) -> NSApplication.ModalResponse
+        let launch: (Process) throws -> Void
+        let terminate: (Bool) -> Void
+
+        static var live: Self {
+            Self(
+                applicationsInstall: BrewSelfUpdater.isApplicationsInstall,
+                helperPath: BrewSelfUpdater.bundledHelperPath,
+                preparation: { AppDelegate.shared },
+                showAlert: { $0.runModal() },
+                launch: { try $0.run() },
+                terminate: { waitForHelper in
+                    if waitForHelper {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            )
+        }
+    }
+
+    private let restart: RestartActions
+
     nonisolated static let defaultOutdatedInterval: TimeInterval = 30 * 60      // 30 min
     nonisolated static let defaultRefreshInterval: TimeInterval = 6 * 60 * 60   // 6 h
     /// How stale the tap may be before an outdated check refreshes it first.
@@ -128,6 +166,14 @@ final class BrewSelfUpdater {
     /// second helper would run its own `brew upgrade` against the same
     /// Caskroom, and the two remove each other's install.
     private var helperSpawned = false
+
+    var isRestartingForUpdate: Bool {
+#if DEBUG
+        if let directory = SessionRestoreSettings.stateDirectoryOverride(),
+           FileManager.default.fileExists(atPath: directory + "/simulate-update-quit") { return true }
+#endif
+        return helperSpawned
+    }
     /// Set while the ready-to-install pill stands for a channel switch rather
     /// than an upgrade of the installed cask.
     private var pendingSwitch: UpdateChannel?
@@ -137,9 +183,21 @@ final class BrewSelfUpdater {
     /// so we don't have to hop back to the main actor before spawning a process.
     private let cachedBrewPath: String?
 
+#if DEBUG
+    init(testingRestart restart: RestartActions, state: BrewSelfUpdateState) {
+        self.restart = restart
+        caskToken = UpdateChannel.stable.caskToken
+        installedChannel = .stable
+        cachedBrewPath = "/test/bin/brew"
+        viewModel = BrewSelfUpdateViewModel()
+        viewModel.update(state: state)
+    }
+#endif
+
     /// `caskToken` nil means: follow the cask the Caskroom says is installed.
     init(caskToken: String? = nil,
          viewModel: BrewSelfUpdateViewModel? = nil) {
+        self.restart = .live
         var channel = UpdateChannel.installed { Self.caskroomPath(for: $0) != nil }
 #if DEBUG
         // Shows the channel UI of a brew install in a DerivedData build.
@@ -356,7 +414,7 @@ final class BrewSelfUpdater {
             return .alertFirstButtonReturn
         }
 #endif
-        return alert.runModal()
+        return restart.showAlert(alert)
     }
 
     // MARK: - Channel
@@ -485,7 +543,7 @@ final class BrewSelfUpdater {
 
     /// True only when the running app bundle lives under `/Applications/` —
     /// prevents wrecking a DerivedData / DEV install with a `brew upgrade`.
-    var isApplicationsInstall: Bool { Self.isApplicationsInstall }
+    var isApplicationsInstall: Bool { restart.applicationsInstall }
 
     nonisolated static var isApplicationsInstall: Bool {
 #if DEBUG
@@ -514,7 +572,7 @@ final class BrewSelfUpdater {
     func triggerInstallAndRestart() -> Bool {
         if helperSpawned {
             UpdateLogStore.shared.append("brew self-update: helper already spawned — asking to quit again instead of spawning another")
-            NSApp.terminate(nil)
+            restart.terminate(false)
             return false
         }
         guard canTriggerRestartAndUpgrade else {
@@ -558,7 +616,7 @@ final class BrewSelfUpdater {
     /// installed cask; otherwise the helper replaces it with that channel's cask.
     @discardableResult
     private func spawnHelper(switchTo target: UpdateChannel?, description: String) -> Bool {
-        guard let helper = Self.bundledHelperPath() else {
+        guard let helper = restart.helperPath() else {
             UpdateLogStore.shared.append("brew self-update: helper script missing from bundle")
             viewModel.update(state: .error(message: "Update helper not found in app bundle."))
             return false
@@ -578,6 +636,10 @@ final class BrewSelfUpdater {
         }
 #endif
 
+        guard let appDelegate = restart.preparation() else {
+            viewModel.update(state: .error(message: "Update preparation is unavailable."))
+            return false
+        }
         UpdateLogStore.shared.append("brew self-update: spawning helper for \(description) (caller pid=\(callerPid))")
 
         let process = Process()
@@ -588,18 +650,23 @@ final class BrewSelfUpdater {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try appDelegate.prepareForUpdate()
+            try restart.launch(process)
             helperSpawned = true
+            appDelegate.finishPreparingUpdate()
         } catch {
+            appDelegate.cancelPreparingUpdate()
             UpdateLogStore.shared.append("brew self-update: helper spawn failed — \(error.localizedDescription)")
-            viewModel.update(state: .error(message: "Failed to launch update helper: \(error.localizedDescription)"))
+            let alert = NSAlert()
+            alert.messageText = "Could not prepare or start update"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            _ = restart.showAlert(alert)
             return false
         }
 
         // Give the helper a moment to start its wait loop before we exit.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            NSApp.terminate(nil)
-        }
+        restart.terminate(true)
         return true
     }
 

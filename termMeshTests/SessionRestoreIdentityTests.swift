@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 #if canImport(term_mesh_DEV)
@@ -20,6 +21,138 @@ import XCTest
 /// a hand-built struct, which is the only place the defect was ever visible.
 @MainActor
 final class SessionRestoreIdentityTests: XCTestCase {
+    func testFutureSessionBytesArePreserved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let data = Data("{\"version\":999,\"selectedIndex\":0,\"workspaces\":[]}".utf8)
+        try data.write(to: url)
+        XCTAssertNil(TabManager.loadSavedSession(at: url))
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("session.json.unreadable-") })
+        XCTAssertEqual(try Data(contentsOf: backup), data)
+    }
+    func testUpdatePreparationFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let original = Data("original".utf8)
+        try original.write(to: url)
+        try FileManager.default.createDirectory(at: url.appendingPathExtension("before-update"), withIntermediateDirectories: false)
+        XCTAssertThrowsError(try TabManager.writeSession(manager().savedSessionState(), to: url, backup: true))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        let uuid = UUID().uuidString
+        let valid = "{\"team_uuid\":\"\(uuid)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
+        let wrong = "{\"team_uuid\":\"\(UUID().uuidString)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(nil, uuid: uuid, agentCount: 1))
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(wrong, uuid: uuid, agentCount: 1))
+        XCTAssertFalse(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 2))
+        XCTAssertTrue(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 1))
+    }
+
+#if DEBUG
+    private final class RestartProbe: BrewUpdatePreparation {
+        enum Failure: Error { case preparation, launch }
+        var failure: Failure?
+        var confirmed = true
+        var events: [String] = []
+
+        func prepareForUpdate() throws {
+            events.append("prepare")
+            if failure == .preparation { throw Failure.preparation }
+        }
+
+        func finishPreparingUpdate() { events.append("commit") }
+        func cancelPreparingUpdate() { events.append("cancel") }
+
+        func updater() -> BrewSelfUpdater {
+            let actions = BrewSelfUpdater.RestartActions(
+                applicationsInstall: true,
+                helperPath: { "/test/upgrade.sh" },
+                preparation: { self },
+                showAlert: { alert in
+                    if alert.alertStyle == .warning {
+                        self.events.append("warning")
+                        return .alertFirstButtonReturn
+                    }
+                    self.events.append("confirm")
+                    return self.confirmed ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                },
+                launch: { process in
+                    self.events.append("launch")
+                    XCTAssertEqual(process.arguments?.first, "/test/upgrade.sh")
+                    if self.failure == .launch { throw Failure.launch }
+                },
+                terminate: { self.events.append($0 ? "delayed quit" : "quit") }
+            )
+            return BrewSelfUpdater(testingRestart: actions, state: .readyToInstall(installed: "1", latest: "2"))
+        }
+    }
+
+    func testTriggerInstallAndRestartRetriesFailuresAndLaunchesOnlyOnce() {
+        let probe = RestartProbe()
+        let updater = probe.updater()
+        let ready = updater.viewModel.state
+        probe.confirmed = false
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        XCTAssertEqual(probe.events, ["confirm"])
+        XCTAssertFalse(updater.isRestartingForUpdate)
+
+        probe.confirmed = true
+        for failure in [RestartProbe.Failure.preparation, .launch] {
+            probe.events = []
+            probe.failure = failure
+            XCTAssertFalse(updater.triggerInstallAndRestart())
+            let prefix = failure == .launch ? ["confirm", "prepare", "launch"] : ["confirm", "prepare"]
+            XCTAssertEqual(probe.events, prefix + ["cancel", "warning"])
+            XCTAssertEqual(updater.viewModel.state, ready)
+            XCTAssertTrue(updater.canTriggerRestartAndUpgrade)
+            XCTAssertFalse(updater.isRestartingForUpdate)
+        }
+
+        probe.failure = nil
+        probe.events = []
+        XCTAssertTrue(updater.triggerInstallAndRestart())
+        XCTAssertTrue(updater.isRestartingForUpdate)
+        XCTAssertEqual(probe.events, ["confirm", "prepare", "launch", "commit", "delayed quit"])
+        probe.events = []
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        XCTAssertEqual(probe.events, ["quit"])
+    }
+#endif
+
+    func testUpdateCheckpointSurvivesLaterAutosaves() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let original = manager().savedSessionState()
+        let replacement = manager().savedSessionState()
+        XCTAssertFalse(original.workspaces.isEmpty)
+        XCTAssertNotEqual(original.workspaces.first?.id, replacement.workspaces.first?.id)
+        try TabManager.writeSession(original, to: url, backup: true)
+        try TabManager.writeSession(replacement, to: url, backup: false)
+        let checkpoint = TabManager.loadSavedSession(at: url.appendingPathExtension("before-update"))
+        XCTAssertEqual(checkpoint?.workspaces.first?.id, original.workspaces.first?.id)
+        XCTAssertEqual(TabManager.loadSavedSession(at: url)?.workspaces.first?.id, replacement.workspaces.first?.id)
+    }
+
+    func testUnreadableSessionSurvivesNextSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let broken = Data("{".utf8)
+        try broken.write(to: url)
+        XCTAssertNil(TabManager.loadSavedSession(at: url))
+        try TabManager.writeSession(manager().savedSessionState(), to: url, backup: false)
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("session.json.unreadable-") })
+        XCTAssertEqual(try Data(contentsOf: backup), broken)
+    }
+
     private func manager() -> TabManager {
         TabManager(persistsSessionState: false)
     }
