@@ -2646,6 +2646,11 @@ actor PeerServerSession {
     private var portControlOnly = false
     /// This session's Hello advertised `pane.origin.add.v1`.
     private var acceptsAddOriginPane = false
+    /// Add requests this connection is still working on. Each may hold an
+    /// SSH connect for seconds, so a peer cannot start more than
+    /// `addOriginPaneLimit` at once.
+    private var addOriginPaneRunning = 0
+    static let addOriginPaneLimit = 4
     private var portControlScope: PeerPortControlAttachmentScope?
     private var scopedPortForwardLeases: Set<Data> = []
     /// What the client called itself in its Hello, kept so `session-end` can
@@ -3408,9 +3413,17 @@ actor PeerServerSession {
             // The host may need seconds to reach the owner over SSH; this
             // connection keeps reading input and resizes meanwhile.
             let correlation = env.seq
+            guard addOriginPaneRunning < Self.addOriginPaneLimit else {
+                var busy = Termmesh_Peer_V1_AddOriginPaneResponse()
+                busy.result = .unreachable
+                busy.cause = "This Mac is already adding \(Self.addOriginPaneLimit) panes for this viewer."
+                try? await sendAddOriginPaneResponse(busy, correlation: correlation)
+                break
+            }
+            addOriginPaneRunning += 1
             Task { [weak self, provider] in
                 let response = await provider.addOriginPane(request)
-                try? await self?.sendAddOriginPaneResponse(response, correlation: correlation)
+                await self?.finishAddOriginPane(response, correlation: correlation)
             }
 
         case (.ready, .renameWorkspaceRequest(let req)):
@@ -4619,6 +4632,14 @@ actor PeerServerSession {
 
     private func sendEnvelope(configure: (inout Termmesh_Peer_V1_Envelope) -> Void) async throws {
         try await sendEnvelopeWithCorrelation(0, configure: configure)
+    }
+
+    private func finishAddOriginPane(
+        _ response: Termmesh_Peer_V1_AddOriginPaneResponse,
+        correlation: UInt64
+    ) async {
+        addOriginPaneRunning -= 1
+        try? await sendAddOriginPaneResponse(response, correlation: correlation)
     }
 
     private func sendAddOriginPaneResponse(
