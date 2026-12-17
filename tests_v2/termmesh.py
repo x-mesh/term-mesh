@@ -1602,15 +1602,28 @@ class termmesh:
             params["surface_id"] = sid
         return dict(self._call("debug.peer.replay_probe", params) or {})
 
-    def peer_open_remote_pane(self, sock_path: Optional[str] = None) -> dict:
+    def peer_open_remote_pane(
+        self,
+        sock_path: Optional[str] = None,
+        ssh_target: Optional[str] = None,
+        remote_sock_path: Optional[str] = None,
+        ssh_port: Optional[int] = None,
+    ) -> dict:
         """Fire-and-forget headless remote-pane open via
         `debug.peer.open_remote_pane` (DEBUG-only, Phase 1 remote pane
         primitive). With no sock_path the app brings up its own peer
-        server and loopback-mirrors one of its surfaces. Poll
-        `peer_pane_status()['last_open_result']` for the outcome."""
+        server and loopback-mirrors one of its surfaces. With ssh_target and
+        remote_sock_path it opens the pane through an SSH tunnel instead.
+        Poll `peer_pane_status()['last_open_result']` for the outcome."""
         params: Dict[str, Any] = {}
         if sock_path:
             params["sock_path"] = sock_path
+        if ssh_target:
+            params["ssh_target"] = ssh_target
+        if remote_sock_path:
+            params["remote_sock_path"] = remote_sock_path
+        if ssh_port:
+            params["ssh_port"] = ssh_port
         return dict(self._call("debug.peer.open_remote_pane", params) or {})
 
     def peer_host_list(self) -> list:

@@ -368,6 +368,12 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
             guard verdict != .usable,
                   registry.activeLease(forKey: key) === lease
             else { continue }
+            // A tunnel still retrying would otherwise wait out its current
+            // sleep, up to 30 seconds, before trying the network that just
+            // came back. Joining the restart below does not shorten it.
+            if verdict == .waitForRestart {
+                lease.tunnel?.wakeBackoff()
+            }
             // Replacing a tunnel that gave up, while its host still cannot
             // be reached, only retires it and fails: every pane parked on it
             // pays for an ssh that could not work. Ask the host first; a
@@ -2211,7 +2217,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// this instance's own surfaces (loopback self-mirror). An sshTarget
     /// routes through the same ssh-tunnel spec the picker flow uses, so
     /// socket e2e can exercise a real remote host end to end.
-    func debugOpenRemotePane(sockPath: String?, sshTarget: String? = nil, remoteSockPath: String? = nil) {
+    func debugOpenRemotePane(
+        sockPath: String?, sshTarget: String? = nil, remoteSockPath: String? = nil, sshPort: Int? = nil
+    ) {
         debugLastPaneOpenResult = nil
         Task { @MainActor in
             let spec: PeerPaneHostSpec
@@ -2220,7 +2228,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     self.debugLastPaneOpenResult = ["ok": false, "error": "no_remote_sock_path"]
                     return
                 }
-                spec = .ssh(target: target, remoteSockPath: remoteSock, port: nil, identityFile: nil)
+                spec = .ssh(target: target, remoteSockPath: remoteSock, port: sshPort, identityFile: nil)
                 return await debugOpenRemotePaneResolved(spec: spec)
             }
             var resolvedSock = sockPath

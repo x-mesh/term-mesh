@@ -2699,15 +2699,16 @@ extension TerminalController {
         let sockPath = v2String(params, "sock_path")
         let sshTarget = v2String(params, "ssh_target")
         let remoteSockPath = v2String(params, "remote_sock_path")
+        let sshPort = (params["ssh_port"] as? NSNumber)?.intValue
         if Thread.isMainThread {
             MainActor.assumeIsolated {
                 PeerClientCoordinator.shared.debugOpenRemotePane(
-                    sockPath: sockPath, sshTarget: sshTarget, remoteSockPath: remoteSockPath)
+                    sockPath: sockPath, sshTarget: sshTarget, remoteSockPath: remoteSockPath, sshPort: sshPort)
             }
         } else {
             DispatchQueue.main.async {
                 PeerClientCoordinator.shared.debugOpenRemotePane(
-                    sockPath: sockPath, sshTarget: sshTarget, remoteSockPath: remoteSockPath)
+                    sockPath: sockPath, sshTarget: sshTarget, remoteSockPath: remoteSockPath, sshPort: sshPort)
             }
         }
         return .ok(["ok": true, "started": true])
