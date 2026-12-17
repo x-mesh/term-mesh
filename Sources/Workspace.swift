@@ -3476,11 +3476,13 @@ final class Workspace: Identifiable {
     /// the focused pane. Returns false, with no side effects, when it cannot.
     @discardableResult
     func bringPanelHere(from source: Workspace, panelId: UUID) -> Bool {
-        if let focused = bonsplitController.focusedPaneId ?? bonsplitController.allPaneIds.first,
-           let sent = requestAddToMirror(
-               from: source, panelId: panelId,
-               destination: .split(targetPane: focused, orientation: .horizontal, insertFirst: false)
-           ) {
+        // A mirror with no pane yet still asks: the host puts the pane in
+        // its empty workspace's seed pane.
+        let focused = bonsplitController.focusedPaneId ?? bonsplitController.allPaneIds.first
+        if let sent = requestAddToMirror(
+            from: source, panelId: panelId,
+            destination: focused.map { .split(targetPane: $0, orientation: .horizontal, insertFirst: false) }
+        ) {
             return sent
         }
         guard source !== self,
@@ -3505,16 +3507,21 @@ final class Workspace: Identifiable {
 
     /// A mirror cannot take a pane itself; its host can open one more relay
     /// pane on the machine that runs it, at `destination`. The source stays.
+    /// A nil `destination` lets the host choose: beside its focused pane, or
+    /// in the seed pane of an empty workspace.
     /// Nil when this is not a mirror or the pane cannot be added that way, so
     /// the caller goes on as before; otherwise whether the request was sent.
     func requestAddToMirror(
         from source: Workspace,
         panelId: UUID,
-        destination: BonsplitController.ExternalTabDropRequest.Destination
+        destination: BonsplitController.ExternalTabDropRequest.Destination?
     ) -> Bool? {
         guard source !== self, mirrorForwardsLocalActions, let peerMirror,
               let origin = AddOriginPaneSource.origin(ofPanel: panelId, in: source)
         else { return nil }
+        guard let destination else {
+            return peerMirror.requestAddOriginPane(origin, besidePanelID: nil)
+        }
         let placement = Self.mirrorAddPlacement(for: destination)
         let beside = bonsplitController.selectedTab(inPane: placement.pane).flatMap { panelIdFromSurfaceId($0.id) }
         return peerMirror.requestAddOriginPane(
