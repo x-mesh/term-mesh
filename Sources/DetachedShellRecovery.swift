@@ -255,7 +255,14 @@ final class DetachedShellStore: ObservableObject {
 
     private var refreshing = false
 
+    /// Reads the daemon's user shells, with their screens when asked; nil
+    /// when the daemon did not answer. Tests replace it.
+    var readShells: @Sendable (Bool) -> [TermMeshDaemon.UserShell]? = { withScreen in
+        TermMeshDaemon.shared.userShells(withScreen: withScreen)
+    }
+
     var shellCount: Int { groups.reduce(0) { $0 + $1.shells.count } }
+    var shellKeys: Set<String> { Set(groups.flatMap { $0.shells.map(\.key) }) }
     var busyShellCount: Int { groups.reduce(0) { $0 + $1.shells.filter(\.foregroundBusy).count } }
 
     func group(id: String) -> DetachedShellGroup? { groups.first { $0.id == id } }
@@ -275,10 +282,17 @@ final class DetachedShellStore: ObservableObject {
         let home = NSHomeDirectory()
         let teamKeys = DetachedShellRecovery.teamKeys(WorkspaceTeamSwitchStore.shared.records)
         let idleTitle = LanguageSettings.localized(DetachedShellRecovery.idleTitle)
+        let readShells = readShells
         let read = await Task.detached(priority: .userInitiated) { () -> [TermMeshDaemon.UserShell]? in
-            TermMeshDaemon.shared.userShells(withScreen: withScreen)
+            readShells(withScreen)
         }.value
-        guard let read else { return }
+        // A daemon that does not answer leaves nothing to restore: the last
+        // list would offer shells no one can check, and choosing one beeps.
+        guard let read else {
+            if !groups.isEmpty { groups = [] }
+            if !screens.isEmpty { screens = [:] }
+            return
+        }
         let detached = DaemonOwnedPanes.unshown(read, shown: DaemonOwnedPanes.shownKeys())
         let grouped = await Task.detached(priority: .userInitiated) {
             DetachedShellRecovery.groups(
@@ -417,7 +431,9 @@ extension CommandPaletteSwitcherModel {
 /// layout is an empty window.
 struct SidebarDetachedShellsBanner: View {
     @ObservedObject private var store = DetachedShellStore.shared
-    @State private var dismissedCount: Int?
+    /// The shells listed when the banner was dismissed. A shell outside it
+    /// is a layout lost since, so the banner comes back for it.
+    @State private var dismissedKeys: Set<String>?
 
     /// Past the session restore and the team switch retries (1, 3, 8 s), so a
     /// shell still being reattached is not counted as lost.
@@ -426,7 +442,7 @@ struct SidebarDetachedShellsBanner: View {
 
     var body: some View {
         Group {
-            if store.shellCount > 0, dismissedCount != store.shellCount {
+            if Self.isShown(shellKeys: store.shellKeys, dismissedKeys: dismissedKeys) {
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.stack.badge.plus")
                         .font(.system(size: 10))
@@ -453,7 +469,7 @@ struct SidebarDetachedShellsBanner: View {
                     .foregroundColor(.accentColor)
                     .help("List shells that still run with no pane, and restore them")
                     Button {
-                        dismissedCount = store.shellCount
+                        dismissedKeys = store.shellKeys
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 8, weight: .bold))
@@ -476,6 +492,12 @@ struct SidebarDetachedShellsBanner: View {
     }
 
     static let hostScopeKey = "host_scope"
+
+    static func isShown(shellKeys: Set<String>, dismissedKeys: Set<String>?) -> Bool {
+        guard !shellKeys.isEmpty else { return false }
+        guard let dismissedKeys else { return true }
+        return !shellKeys.isSubset(of: dismissedKeys)
+    }
 
     private var subtitle: String {
         let shells = store.shellCount
