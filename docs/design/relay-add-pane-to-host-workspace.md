@@ -150,8 +150,8 @@ message AddOriginPaneResponse {
 - **[구현 중 확인]** 포커스 세 줄을 빼는 것만으로는 부족하다. `materializeExternalRemotePane` 안에서 Bonsplit의 `createTab`이 대상 칸의 선택 탭을 바꾸고, `splitPane(movingTab:)`이 새 칸에 포커스를 준다. 그래서 `materializeExternalRemotePane`에 `keepFocus`를 두고, 배치 전의 포커스 칸과 칸별 선택 탭을 되돌린다. 탭 선택은 `reselectTabQuietly`로 delegate 없이 되돌리고, 포커스 칸이 바뀐 경우에만 `focusPane`으로 원래 칸을 다시 지정한다.
 - 원래 주인의 surface 정보(`SurfaceInfo`)는 lease에서 `PeerPaneSession.listSurfaces`로 얻는다. 목록에 `surfaceID`가 없으면 `RESULT_SURFACE_GONE`이다.
 - 메인 스레드에서는 workspace 변경만 한다. SSH 연결과 attach는 비동기로 기다린다.
-- `PeerServer`는 이 요청을 연결의 읽기 루프에서 기다리지 않고 별도 Task에서 처리한 뒤 envelope `seq`로 답한다. 읽기 루프에서 기다리면 SSH 연결이 끝날 때까지 같은 연결의 입력과 크기 변경이 멈춘다 (`PeerAddOriginPaneTests.testSlowAddDoesNotHoldUpTheConnection`).
-- 호스트는 끝난 응답을 `request_id`별로 최근 64개까지 기억한다 (`AddOriginPaneHost.finishedLimit`). 이번 PR의 뷰어는 시간 초과나 재연결 뒤 자동으로 다시 보내지 않는다. 중복 제거는 다시 보내는 뷰어가 생겨도 칸이 두 개 생기지 않게 하는 호스트 쪽 보장이다.
+- `PeerServer`는 이 요청을 연결의 읽기 루프에서 기다리지 않고 별도 Task에서 처리한 뒤 envelope `seq`로 답한다. 읽기 루프에서 기다리면 SSH 연결이 끝날 때까지 같은 연결의 입력과 크기 변경이 멈춘다 (`PeerAddOriginPaneTests.testSlowAddDoesNotHoldUpTheConnection`). 한 연결에서 동시에 처리하는 요청은 4개까지다 (`PeerServerSession.addOriginPaneLimit`). 넘는 요청은 provider에 넘기지 않고 바로 `RESULT_UNREACHABLE`로 답한다. 인증된 피어가 서로 다른 `request_id`로 요청을 쏟아내도 SSH 연결 작업이 무한히 늘지 않게 하기 위해서다.
+- 호스트는 끝난 응답을 `request_id`별로 최근 64개까지 기억한다 (`AddOriginPaneHost.finishedLimit`). 뷰어는 시간 초과나 재연결 뒤 자동으로 다시 보내지 않는다. 다만 응답을 받지 못한 요청은 호스트가 나중에 칸을 추가할 수 있으므로, 사용자가 같은 pane을 다시 추가하면 뷰어는 같은 `request_id`를 다시 쓴다 (`AddOriginPaneRequestIDs`). 응답을 받으면 그 ID를 버린다.
 - **[미확인]** 선택되지 않은 호스트 workspace에 넣은 relay pane은 그 workspace가 화면에 올라오기 전까지 surface가 만들어지지 않는다. relay leaf는 surface 없이도 레이아웃에 실리므로(`layoutGridSize`) 뷰어 미러에는 나타나야 한다. 호스트 화면에서 그 workspace를 열었을 때 relay pane이 정상으로 그려지는지는 E2E로 확인한다.
 - **[구현 중 확인]** 호스트가 자기 기계 키를 모르면(`MeshHostMachineKeyCache`가 nil) resolver에 빈 키를 넘기므로 `.thisMac`을 판정할 수 없다. 이때 호스트 자신을 가리키는 출처는 호스트 후보에 자기 자신이 등록된 경우에만 attach까지 간다.
 
