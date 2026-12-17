@@ -20,6 +20,8 @@ struct AddOriginPaneTarget: Equatable {
     /// The pane to split beside; nil = the workspace's focused or first pane.
     let besidePanelID: UUID?
     let orientation: SplitOrientation
+    /// The new pane goes left of or above the pane beside.
+    var insertFirst = false
 }
 
 enum AddOriginPaneTargetLookup: Equatable {
@@ -75,7 +77,7 @@ final class AddOriginPaneHost {
         var isEnabled: @MainActor () -> Bool
         var thisMachineKey: @MainActor () async -> Data
         var candidates: @MainActor () -> [PaneOriginCandidate]
-        var lookupTarget: @MainActor (_ workspaceID: Data, _ besideSurfaceID: Data, _ orientation: String) -> AddOriginPaneTargetLookup
+        var lookupTarget: @MainActor (_ request: Termmesh_Peer_V1_AddOriginPaneRequest) -> AddOriginPaneTargetLookup
         var connect: @MainActor (
             _ hostID: String, _ spec: PeerPaneHostSpec, _ surfaceID: Data, _ expectedKey: Data
         ) async -> Result<AddOriginPaneAttached, PaneOriginAttachFailure>
@@ -129,7 +131,7 @@ final class AddOriginPaneHost {
 
         guard environment.isEnabled() else { return answer(.disabled) }
         let target: AddOriginPaneTarget
-        switch environment.lookupTarget(request.workspaceID, request.besideSurfaceID, request.orientation) {
+        switch environment.lookupTarget(request) {
         case .found(let found): target = found
         case .gone: return answer(.targetGone)
         case .mirror: return answer(.targetIsMirror)
@@ -169,9 +171,10 @@ extension AddOriginPaneHost.Environment {
             isEnabled: { PeerFederationSettings.acceptsAddedPanes() },
             thisMachineKey: { await MeshHostMachineKeyCache.shared.value() ?? Data() },
             candidates: { RemoteHostStore.shared.paneOriginCandidates },
-            lookupTarget: { workspaceID, besideSurfaceID, orientation in
+            lookupTarget: { request in
                 AddOriginPaneHost.lookupTarget(
-                    workspaceID: workspaceID, besideSurfaceID: besideSurfaceID, orientation: orientation,
+                    workspaceID: request.workspaceID, besideSurfaceID: request.besideSurfaceID,
+                    orientation: request.orientation, insertFirst: request.insertFirst,
                     workspaces: AddOriginPaneHost.allWorkspaces()
                 )
             },
@@ -187,6 +190,7 @@ extension AddOriginPaneHost {
         workspaceID: Data,
         besideSurfaceID: Data,
         orientation: String,
+        insertFirst: Bool = false,
         workspaces: [Workspace]
     ) -> AddOriginPaneTargetLookup {
         guard let id = uuid(fromBytes: workspaceID),
@@ -203,7 +207,8 @@ extension AddOriginPaneHost {
         return .found(AddOriginPaneTarget(
             workspaceID: id,
             besidePanelID: besidePanelID,
-            orientation: orientation == "vertical" ? .vertical : .horizontal
+            orientation: orientation == "vertical" ? .vertical : .horizontal,
+            insertFirst: insertFirst
         ))
     }
 
@@ -223,7 +228,7 @@ extension AddOriginPaneHost {
         guard let pane else { return nil }
         // A workspace with no pane yet takes the first one in its seed pane.
         if workspace.panels.isEmpty { return .insert(targetPane: pane, targetIndex: nil) }
-        return .split(targetPane: pane, orientation: target.orientation, insertFirst: false)
+        return .split(targetPane: pane, orientation: target.orientation, insertFirst: target.insertFirst)
     }
 
     static func allWorkspaces() -> [Workspace] {

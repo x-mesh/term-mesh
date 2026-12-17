@@ -67,7 +67,7 @@ final class AddOriginPaneTests: XCTestCase {
             isEnabled: { enabled },
             thisMachineKey: { self.hostKey },
             candidates: { [self.ownerCandidate] },
-            lookupTarget: { _, _, _ in lookup ?? .found(target) },
+            lookupTarget: { _ in lookup ?? .found(target) },
             connect: { hostID, spec, surfaceID, expectedKey in
                 probe.connects.append((hostID, spec, surfaceID, expectedKey))
                 if probe.holdConnect {
@@ -237,7 +237,41 @@ final class AddOriginPaneTests: XCTestCase {
         XCTAssertEqual(workspace.bonsplitController.selectedTab(inPane: pane)?.id, selected)
     }
 
+    func testTargetKeepsTheDropEdge() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let id = withUnsafeBytes(of: workspace.id.uuid) { Data($0) }
+        guard case .found(let target) = AddOriginPaneHost.lookupTarget(
+            workspaceID: id, besideSurfaceID: Data(), orientation: "vertical", insertFirst: true, workspaces: [workspace]
+        ) else { return XCTFail("workspace not found") }
+        XCTAssertTrue(target.insertFirst)
+        // A workspace with panes splits beside the focused one on that edge.
+        _ = workspace.newTerminalSurfaceInFocusedPane(focus: false)
+        let pane = try XCTUnwrap(workspace.bonsplitController.focusedPaneId)
+        guard case .split(let splitPane, let orientation, let insertFirst)? = AddOriginPaneHost.destination(for: target, in: workspace)
+        else { return XCTFail("expected a split") }
+        XCTAssertEqual(splitPane, pane)
+        XCTAssertEqual(orientation, .vertical)
+        XCTAssertTrue(insertFirst)
+    }
+
     // MARK: - Viewer
+
+    func testMirrorDropPlacementFollowsTheDropZone() {
+        let pane = PaneID()
+        let top = Workspace.mirrorAddPlacement(for: .split(targetPane: pane, orientation: .vertical, insertFirst: true))
+        XCTAssertEqual(top.pane, pane)
+        XCTAssertTrue(top.vertical)
+        XCTAssertTrue(top.insertFirst)
+        let right = Workspace.mirrorAddPlacement(for: .split(targetPane: pane, orientation: .horizontal, insertFirst: false))
+        XCTAssertFalse(right.vertical)
+        XCTAssertFalse(right.insertFirst)
+        // The host takes a split, so a centre or tab-strip drop opens beside.
+        let centre = Workspace.mirrorAddPlacement(for: .insert(targetPane: pane, targetIndex: 2))
+        XCTAssertEqual(centre.pane, pane)
+        XCTAssertFalse(centre.vertical)
+        XCTAssertFalse(centre.insertFirst)
+    }
 
     func testOriginComesFromAnSSHRelayPane() {
         let facts = PaneOriginFacts(

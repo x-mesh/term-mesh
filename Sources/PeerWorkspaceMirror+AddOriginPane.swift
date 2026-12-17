@@ -120,7 +120,12 @@ extension PeerWorkspaceMirrorController {
     /// Ask the host to open a relay pane on `origin` beside `besidePanelID`.
     /// Returns false, with nothing sent, when the host cannot be asked.
     @discardableResult
-    func requestAddOriginPane(_ origin: Termmesh_Peer_V1_PaneOrigin, besidePanelID: UUID?) -> Bool {
+    func requestAddOriginPane(
+        _ origin: Termmesh_Peer_V1_PaneOrigin,
+        besidePanelID: UUID?,
+        vertical: Bool = false,
+        insertFirst: Bool = false
+    ) -> Bool {
         guard acceptsAddedPanes, let session = liveSubscriptionSession else { return false }
         let key = origin.machineKey + origin.surfaceID
         // The answer to the request already waiting will show; a second one
@@ -130,7 +135,8 @@ extension PeerWorkspaceMirrorController {
         var request = Termmesh_Peer_V1_AddOriginPaneRequest()
         request.workspaceID = hostWorkspaceID
         request.besideSurfaceID = besidePanelID.flatMap(wireSurfaceID(forPanelId:)) ?? Data()
-        request.orientation = "horizontal"
+        request.orientation = vertical ? "vertical" : "horizontal"
+        request.insertFirst = insertFirst
         request.origin = origin
         withUnsafeBytes(of: UUID().uuid) { request.requestID = Data($0) }
 
