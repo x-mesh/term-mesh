@@ -1,7 +1,7 @@
 # 상세설계 — 미러 workspace에 원격 pane 추가하기 (출처 연결의 역방향)
 
 작성일: 2026-12-17
-상태: 11절 1~3단계 구현 (드래그, Settings UI, E2E는 다음 PR)
+상태: 11절 1~5단계 구현 (E2E와 프로토콜 문서는 다음 PR)
 선행 설계: [`relay-nested-pane-origin.md`](relay-nested-pane-origin.md) (PR #1367, 구현됨)
 관련 코드: `Sources/PaneOriginResolver.swift`, `Sources/PeerWorkspaceMirror+Origins.swift`, `Sources/GhosttyPaneSurfaceProvider.swift`, `Sources/Workspace.swift`, `Sources/CommandPaletteSwitcherModel.swift`, `Sources/ContentView.swift`, `Sources/PeerMenu.swift`, `Sources/Panels/TerminalPanel.swift`, `proto/peer/v1/peer.proto`
 
@@ -88,6 +88,9 @@ message AddOriginPaneRequest {
   // timeout or a reconnect. The host dedupes on it; the response itself is
   // matched by envelope seq, as CreateWorkspaceResponse is.
   bytes request_id = 5;
+  // Put the new pane before (left of or above) `beside_surface_id` instead of
+  // after it, as a drop on that edge asks.
+  bool insert_first = 6;
 }
 
 message AddOriginPaneResponse {
@@ -176,9 +179,9 @@ SSH 연결과 attach는 몇 초 걸릴 수 있다. 호스트는 연결 단계 �
 | 진입점 | 변경 |
 |------|------|
 | 팔레트 "여기에도 열기" | `bringHereAction`이 대상이 미러이고, 그 호스트가 `pane.origin.add.v1`을 광고했고, 원본에서 출처를 만들 수 있으면(`hasAddableOrigin`) `.openHereToo`를 돌려준다. 조건을 "relay 뷰어"가 아니라 "출처를 만들 수 있음"으로 둔 이유는 §4의 막힘 상태 출처 칸이 relay 세션 없이 꼬리표만 가진 칸이기 때문이다. 그 밖의 칸은 계속 막는다. |
-| 드래그 | 미러로 드래그해 놓으면 같은 요청을 보낸다. 로컬 workspace에서도 relay pane 드래그는 이미 추가이므로 의미가 같다. 놓는 자리(대상 칸과 방향)를 `beside_surface_id`, `orientation`으로 보낸다. |
+| 드래그 | 미러로 드래그해 놓으면 같은 요청을 보낸다. 로컬 workspace에서도 relay pane 드래그는 이미 추가이므로 의미가 같다. 놓는 자리(대상 칸과 방향)를 `beside_surface_id`, `orientation`으로 보낸다. **[구현 중 확인]** 왼쪽이나 위쪽 가장자리에 놓으면 새 칸이 대상 칸 앞에 와야 하는데, `orientation`만으로는 그 정보가 없어 `insert_first`(6번)를 추가했다. 칸 가운데나 탭 줄에 놓는 경우(`.insert`)에는 호스트가 탭이 아니라 분할만 받으므로 대상 칸 오른쪽에 나란히 연다 (`Workspace.mirrorAddPlacement`). |
 
-`bringPanelHere`와 `handleExternalTabDrop`의 `!mirrorForwardsLocalActions` 가드는 지우지 않는다. 미러 대상일 때만 relay 원본을 요청으로 바꾸는 분기를 가드 앞에 둔다. 그 밖의 칸은 지금처럼 거부한다.
+`bringPanelHere`와 `handleExternalTabDrop`의 `!mirrorForwardsLocalActions` 가드는 지우지 않는다. 미러 대상일 때만 relay 원본을 요청으로 바꾸는 분기(`Workspace.requestAddToMirror`)를 가드 앞에 둔다. 그 밖의 칸은 지금처럼 거부한다. **[미확인]** 출처를 만들 수 없는 칸을 미러에 끌고 가도 Bonsplit의 드롭 표시는 나타나고, 놓으면 아무 일도 일어나지 않는다. 드롭 표시 단계에서 거부하려면 Bonsplit에 수락 여부를 묻는 hook이 필요해 이번에는 넣지 않았다.
 
 ### 7.2 결과 표시
 
@@ -241,7 +244,7 @@ E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
 
 ## 12. 열린 질문
 
-- ~~설정 `peerFederationAcceptAddedPanes`의 기본값.~~ 켜짐으로 구현했다 (`PeerFederationSettings.acceptsAddedPanes`). §8의 근거(미러 조작자는 이미 셸 입력 권한이 있고, 호스트는 자기가 등록하고 키를 확인한 호스트의 자기가 들은 소켓에만 붙는다)를 따랐다. Settings UI 토글은 다음 PR이다.
+- ~~설정 `peerFederationAcceptAddedPanes`의 기본값.~~ 켜짐으로 구현했다 (`PeerFederationSettings.acceptsAddedPanes`). §8의 근거(미러 조작자는 이미 셸 입력 권한이 있고, 호스트는 자기가 등록하고 키를 확인한 호스트의 자기가 들은 소켓에만 붙는다)를 따랐다. Settings > peer의 "Let other Macs add remote panes here" 토글로 끈다. 토글은 다음 요청부터 적용되고, capability 광고는 바꾸지 않는다(꺼져 있으면 `RESULT_DISABLED`).
 - 뷰어 자신의 pane(§4)을 호스트 workspace에 넣는 기능. 같은 요청 형식으로 가능하지만, 호스트가 뷰어에 들어오는 SSH 경로를 가져야 하고 뷰어 앱이 소유한 PTY의 소켓을 알려야 한다.
 - `RESULT_OWNER_IS_HOST`를 거부 대신 "호스트 안에서 그 pane을 이 workspace로 옮기기"로 바꿀지. 호스트 pane은 PTY 소유 칸이라 이번에는 추가가 아니라 이동이 맞고, 의미가 달라서 따로 정한다.
 - 두 뷰어와 호스트가 같은 PTY를 볼 때 크기 권한. #1367에서도 열린 항목이고, 이 기능을 쓰면 세 곳이 동시에 보는 상황이 흔해진다.
