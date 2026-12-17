@@ -54,10 +54,29 @@ final class BrewReleaseNotesService {
     static func fetch(
         tag: String,
         repo: String,
+        assetLoad: Load = { try await boundedData(for: $0, limit: assetByteLimit) },
         load: Load = { try await URLSession.shared.data(for: $0) }
     ) async -> String? {
-        if let notes = await fetchAsset(tag: tag, repo: repo, load: load) { return notes }
+        if let notes = await fetchAsset(tag: tag, repo: repo, load: assetLoad) { return notes }
         return await fetchAPI(tag: tag, repo: repo, load: load)
+    }
+
+    /// Far above any release body; an asset past it is not one.
+    nonisolated static let assetByteLimit = 256 * 1024
+
+    struct AssetTooLarge: Error {}
+
+    /// Reads at most `limit` bytes, so a public asset of any size never lands
+    /// in memory whole.
+    nonisolated static func boundedData(for request: URLRequest, limit: Int) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        if response.expectedContentLength > Int64(limit) { throw AssetTooLarge() }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > limit { throw AssetTooLarge() }
+        }
+        return (data, response)
     }
 
     static func assetURL(tag: String, repo: String) -> URL? {
@@ -74,8 +93,9 @@ final class BrewReleaseNotesService {
                 UpdateLogStore.shared.append("brew release notes: asset http \((response as? HTTPURLResponse)?.statusCode ?? -1) for \(tag)")
                 return nil
             }
-            guard let body = String(data: data, encoding: .utf8), !body.isEmpty else {
-                UpdateLogStore.shared.append("brew release notes: empty asset for \(tag)")
+            guard data.count <= assetByteLimit,
+                  let body = String(data: data, encoding: .utf8), !body.isEmpty else {
+                UpdateLogStore.shared.append("brew release notes: unusable asset (\(data.count) bytes) for \(tag)")
                 return nil
             }
             return body

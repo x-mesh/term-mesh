@@ -24,11 +24,56 @@ final class BrewReleaseNotesTests: XCTestCase {
         }
     }
 
-    func test_theAssetAnswersWithoutTouchingTheAPI() async {
+    private func fetch(_ load: @escaping BrewReleaseNotesService.Load) async -> String? {
+        await BrewReleaseNotesService.fetch(tag: tag, repo: repo, assetLoad: load, load: load)
+    }
+
+    func test_anAssetThatFailsToLoadFallsBackToTheAPI() async {
         let asked = RequestLog()
+        let api = respond(["api.github.com": (200, #"{"body": "from the API"}"#)], asked: asked)
         let notes = await BrewReleaseNotesService.fetch(
             tag: tag, repo: repo,
-            load: respond(["/releases/download/": (200, "### Fixed\n\n- a fix\n")], asked: asked)
+            assetLoad: { request in
+                asked.append(request.url!.absoluteString)
+                throw BrewReleaseNotesService.AssetTooLarge()
+            },
+            load: api
+        )
+        XCTAssertEqual(notes, "from the API")
+        XCTAssertEqual(asked.urls.count, 2)
+    }
+
+    func test_anOversizedAssetIsNotShown() async {
+        let asked = RequestLog()
+        let huge = String(repeating: "x", count: BrewReleaseNotesService.assetByteLimit + 1)
+        let notes = await fetch(respond([
+            "/releases/download/": (200, huge),
+            "api.github.com": (200, #"{"body": "from the API"}"#),
+        ], asked: asked))
+        XCTAssertEqual(notes, "from the API")
+    }
+
+    func test_theAssetReadStopsPastItsLimit() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let small = dir.appendingPathComponent("small.md")
+        try Data("notes".utf8).write(to: small)
+        let big = dir.appendingPathComponent("big.md")
+        try Data(repeating: 0x78, count: 65).write(to: big)
+
+        let (data, _) = try await BrewReleaseNotesService.boundedData(for: URLRequest(url: small), limit: 64)
+        XCTAssertEqual(String(data: data, encoding: .utf8), "notes")
+        do {
+            _ = try await BrewReleaseNotesService.boundedData(for: URLRequest(url: big), limit: 64)
+            XCTFail("a 65-byte asset passed a 64-byte limit")
+        } catch is BrewReleaseNotesService.AssetTooLarge {}
+    }
+
+    func test_theAssetAnswersWithoutTouchingTheAPI() async {
+        let asked = RequestLog()
+        let notes = await fetch(
+            respond(["/releases/download/": (200, "### Fixed\n\n- a fix\n")], asked: asked)
         )
         XCTAssertEqual(notes, "### Fixed\n\n- a fix\n")
         XCTAssertEqual(asked.urls, ["https://github.com/x-mesh/term-mesh/releases/download/v0.316.0-preview.15/release-notes.md"])
@@ -36,9 +81,8 @@ final class BrewReleaseNotesTests: XCTestCase {
 
     func test_aReleaseWithoutTheAssetStillAnswersThroughTheAPI() async {
         let asked = RequestLog()
-        let notes = await BrewReleaseNotesService.fetch(
-            tag: tag, repo: repo,
-            load: respond(["api.github.com": (200, #"{"body": "from the API"}"#)], asked: asked)
+        let notes = await fetch(
+            respond(["api.github.com": (200, #"{"body": "from the API"}"#)], asked: asked)
         )
         XCTAssertEqual(notes, "from the API")
         XCTAssertEqual(asked.urls.count, 2)
@@ -47,9 +91,8 @@ final class BrewReleaseNotesTests: XCTestCase {
 
     func test_anEmptyAssetFallsBackToTheAPI() async {
         let asked = RequestLog()
-        let notes = await BrewReleaseNotesService.fetch(
-            tag: tag, repo: repo,
-            load: respond([
+        let notes = await fetch(
+            respond([
                 "/releases/download/": (200, ""),
                 "api.github.com": (200, #"{"body": "from the API"}"#),
             ], asked: asked)
@@ -59,9 +102,8 @@ final class BrewReleaseNotesTests: XCTestCase {
 
     func test_neitherSourceLeavesNoNotes() async {
         let asked = RequestLog()
-        let notes = await BrewReleaseNotesService.fetch(
-            tag: tag, repo: repo,
-            load: respond(["api.github.com": (403, #"{"message": "API rate limit exceeded"}"#)], asked: asked)
+        let notes = await fetch(
+            respond(["api.github.com": (403, #"{"message": "API rate limit exceeded"}"#)], asked: asked)
         )
         XCTAssertNil(notes)
     }
