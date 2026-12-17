@@ -39,4 +39,14 @@ final class NativeAgentResumeTests: XCTestCase {
             "/.claude/projects/-private-var-folders-rd-lv9yrlr56tv-k51f8m34yg640000gn-T-Users-me--gk-a-b"
         ), dir)
     }
+
+    /// The leader's id is the newest transcript in the team's directory that
+    /// no agent has claimed; an agent writing there must not lend it its id.
+    func testTheLeaderSessionIsNotAnAgentsTranscript() {
+        let old = Date(timeIntervalSince1970: 1), new = Date(timeIntervalSince1970: 2)
+        let files = [(sid: "leader", mtime: old), (sid: "agent", mtime: new)]
+        XCTAssertEqual(TeamOrchestrator.newestSessionId(files, excluding: []), "agent")
+        XCTAssertEqual(TeamOrchestrator.newestSessionId(files, excluding: ["agent"]), "leader")
+        XCTAssertNil(TeamOrchestrator.newestSessionId(files, excluding: ["agent", "leader"]))
+    }
 }

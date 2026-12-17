@@ -10778,13 +10778,15 @@ final class TeamOrchestrator: ObservableObject {
     ///
     /// Returns nil when the directory is absent or empty. The encoded directory
     /// name mirrors what claude itself produces (`/` → `-`).
-    private static func discoverClaudeSessionId(workingDirectory: String) -> String? {
+    private static func discoverClaudeSessionId(
+        workingDirectory: String, excluding excluded: Set<String> = []
+    ) -> String? {
         guard !workingDirectory.isEmpty else { return nil }
         let dir = ClaudeSessionWatcher.encodedProjectDir(workDir: workingDirectory)
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir),
               let items = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
-        var best: (sid: String, mtime: Date)?
+        var candidates: [(sid: String, mtime: Date)] = []
         for item in items {
             guard item.hasSuffix(".jsonl") else { continue }
             let sid = String(item.dropLast(6))
@@ -10792,11 +10794,25 @@ final class TeamOrchestrator: ObservableObject {
             let path = "\(dir)/\(item)"
             guard let attrs = try? fm.attributesOfItem(atPath: path),
                   let mtime = attrs[.modificationDate] as? Date else { continue }
-            if best == nil || mtime > best!.mtime {
-                best = (sid, mtime)
-            }
+            candidates.append((sid, mtime))
         }
-        return best?.sid
+        return newestSessionId(candidates, excluding: excluded)
+    }
+
+    /// The most recently written transcript that no one else has claimed.
+    nonisolated static func newestSessionId(
+        _ candidates: [(sid: String, mtime: Date)], excluding excluded: Set<String>
+    ) -> String? {
+        candidates.filter { !excluded.contains($0.sid) }.max { $0.mtime < $1.mtime }?.sid
+    }
+
+    /// Session ids the team's agents have recorded. An agent that shares the
+    /// team's working directory writes its transcript next to the leader's,
+    /// so the newest file there is as likely the agent's: taken as the
+    /// leader's, the agent lost its id and the leader would resume the
+    /// agent's conversation.
+    private static func agentSessionIds(_ team: Team) -> Set<String> {
+        Set(team.agents.compactMap { $0.claudeSessionId?.nilIfBlank })
     }
 
     /// Arguments for a native Claude agent: `--resume <sid>` follows the
@@ -10887,7 +10903,9 @@ final class TeamOrchestrator: ObservableObject {
         // from `~/.claude/projects/`), not the team's ephemeral routing UUID.
         // Empty string when no claude transcript exists yet (e.g., a team
         // destroyed before the leader pane was used).
-        let leaderSid = Self.discoverClaudeSessionId(workingDirectory: team.workingDirectory) ?? ""
+        let leaderSid = Self.discoverClaudeSessionId(
+            workingDirectory: team.workingDirectory, excluding: Self.agentSessionIds(team)
+        ) ?? ""
         var payload: [String: Any] = [
             "team_name": team.id,
             "leader_session_id": leaderSid,
@@ -11100,7 +11118,9 @@ final class TeamOrchestrator: ObservableObject {
     private static func buildLiveSnapshotParams(
         team: Team, appVersion: String, appSocketPath: String
     ) -> [String: Any] {
-        let leaderSid = discoverClaudeSessionId(workingDirectory: team.workingDirectory) ?? ""
+        let leaderSid = discoverClaudeSessionId(
+            workingDirectory: team.workingDirectory, excluding: agentSessionIds(team)
+        ) ?? ""
         var payload: [String: Any] = [
             "team_uuid": team.teamUuid ?? "",
             "team_name": team.id,
