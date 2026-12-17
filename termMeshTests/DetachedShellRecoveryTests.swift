@@ -182,12 +182,40 @@ final class DetachedShellRecoveryTests: XCTestCase {
         store.readShells = { shells }
         // Each screen comes on its own, so a daemon whose screens together
         // pass the response cap still lists every shell.
-        store.readScreen = { key in key.hasSuffix("-7") ? nil : "screen of \(key)" }
+        store.readScreens = { asked in
+            Dictionary(uniqueKeysWithValues: asked.filter { !$0.hasSuffix("-7") }.map { ($0, "screen of \($0)") })
+        }
         await store.refresh(withScreen: true)
         XCTAssertEqual(store.shellKeys, Set(keys))
         XCTAssertEqual(store.screens.count, 31)
         XCTAssertEqual(store.screens["local-pane-many-3"], "screen of local-pane-many-3")
         XCTAssertNil(store.screens["local-pane-many-7"])
+    }
+
+    func test_aDaemonWithoutTheKeysFilterIsAskedForScreensOnce() {
+        let keys = ["local-pane-a", "local-pane-b"]
+        var asked: [[String]] = []
+        // Over the response cap: the older daemon fails whatever is named.
+        let failing = DetachedShellRecovery.screens(of: keys) { names in asked.append(names); return nil }
+        XCTAssertEqual(failing, [:])
+        XCTAssertEqual(asked, [[]])
+
+        asked = []
+        // Under the cap: it sends every shell's screen, named or not.
+        let all = ["local-pane-a": "A", "local-pane-b": "B", "local-pane-shown": "S"]
+        let fitting = DetachedShellRecovery.screens(of: keys) { names in asked.append(names); return all }
+        XCTAssertEqual(fitting, ["local-pane-a": "A", "local-pane-b": "B"])
+        XCTAssertEqual(asked, [[]])
+
+        asked = []
+        // A daemon with the filter answers the empty filter with no shells,
+        // then one request per shell.
+        let filtered = DetachedShellRecovery.screens(of: keys) { names in
+            asked.append(names)
+            return Dictionary(uniqueKeysWithValues: names.map { ($0, "screen \($0)") })
+        }
+        XCTAssertEqual(filtered, ["local-pane-a": "screen local-pane-a", "local-pane-b": "screen local-pane-b"])
+        XCTAssertEqual(asked, [[], ["local-pane-a"], ["local-pane-b"]])
     }
 
     func test_aDismissedBannerComesBackForAShellLostSince() {

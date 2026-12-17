@@ -117,6 +117,23 @@ enum DetachedShellRecovery {
         return (directory as NSString).lastPathComponent
     }
 
+    /// The screens of `keys`, one request per shell. An empty `keys` filter
+    /// tells the daemons apart first: one that knows the filter answers with
+    /// no shells, an older one sends every screen or fails over the response
+    /// cap, and that single answer is all it gets asked.
+    static func screens(
+        of keys: [String],
+        read: ([String]) -> [String: String]?
+    ) -> [String: String] {
+        guard !keys.isEmpty, let probe = read([]) else { return [:] }
+        guard probe.isEmpty else { return probe.filter { keys.contains($0.key) } }
+        var screens: [String: String] = [:]
+        for key in keys {
+            if let text = read([key])?[key] { screens[key] = text }
+        }
+        return screens
+    }
+
     /// The nearest directory at or above `directory` that holds `.git`, or
     /// `directory` itself when there is none.
     static func gitRoot(of directory: String, fileExists: (String) -> Bool = {
@@ -261,10 +278,10 @@ final class DetachedShellStore: ObservableObject {
         TermMeshDaemon.shared.userShells()
     }
 
-    /// Reads one shell's screen; nil when the daemon gave none. Tests
-    /// replace it.
-    var readScreen: @Sendable (String) -> String? = { key in
-        TermMeshDaemon.shared.userShellScreen(key: key)
+    /// Reads the screens of the named shells; nil when the daemon did not
+    /// answer. Tests replace it.
+    var readScreens: @Sendable ([String]) -> [String: String]? = { keys in
+        TermMeshDaemon.shared.userShellScreens(keys: keys)
     }
 
     var shellCount: Int { groups.reduce(0) { $0 + $1.shells.count } }
@@ -315,13 +332,9 @@ final class DetachedShellStore: ObservableObject {
             // exceed the daemon's 64 KiB response cap, and the whole list
             // then came back as an error.
             let keys = detached.map(\.key)
-            let readScreen = readScreen
-            let fresh = await Task.detached(priority: .userInitiated) { () -> [String: String] in
-                var screens: [String: String] = [:]
-                for key in keys {
-                    if let text = readScreen(key) { screens[key] = text }
-                }
-                return screens
+            let readScreens = readScreens
+            let fresh = await Task.detached(priority: .userInitiated) {
+                DetachedShellRecovery.screens(of: keys, read: readScreens)
             }.value
             if fresh != screens { screens = fresh }
             let preview = CommandPaletteTerminalPreviewLoader.shared

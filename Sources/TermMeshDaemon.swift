@@ -2218,14 +2218,20 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
 
     /// The live shells users opened on this daemon; nil when it did not answer
     /// (not running, or older than the method).
-    /// The screen of the user shell `key`. A daemon that predates the
-    /// `keys` filter sends every screen; that answer is still read when it
-    /// fits the response cap.
-    func userShellScreen(key: String) -> String? {
-        let params: [String: Any] = ["with_screen": true, "keys": [key]]
+    /// The screens of the user shells `keys`, by key; nil when the daemon
+    /// did not answer. A daemon that predates the `keys` filter sends every
+    /// shell's screen instead, or fails when they pass the response cap.
+    func userShellScreens(keys: [String]) -> [String: String]? {
+        let params: [String: Any] = ["with_screen": true, "keys": keys]
         guard let result = rpcCall(method: "user_shells.list", params: params) as? [String: Any],
               let shells = result["shells"] as? [[String: Any]] else { return nil }
-        return shells.first { $0["key"] as? String == key }?["screen"] as? String
+        var screens: [String: String] = [:]
+        for shell in shells {
+            if let key = shell["key"] as? String, let screen = shell["screen"] as? String {
+                screens[key] = screen
+            }
+        }
+        return screens
     }
 
     func userShells() -> [UserShell]? {

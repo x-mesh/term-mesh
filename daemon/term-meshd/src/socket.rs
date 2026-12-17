@@ -6538,6 +6538,11 @@ mod tests {
         assert_eq!(keys_of(&one), vec![second.clone()]);
         assert!(one[0]["screen"].is_string());
 
+        // The app sends an empty filter to tell this daemon from one that
+        // ignores `keys`: it must come back empty, not as every shell.
+        let none = std::collections::HashSet::new();
+        assert!(user_shell_rows(&host, true, Some(&none)).is_empty());
+
         assert!(host.terminate_surface(&a.surface_id).unwrap());
         assert!(host.terminate_surface(&b.surface_id).unwrap());
     }
