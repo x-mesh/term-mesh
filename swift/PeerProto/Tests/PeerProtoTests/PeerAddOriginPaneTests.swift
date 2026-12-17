@@ -46,6 +46,57 @@ final class PeerAddOriginPaneTests: XCTestCase {
         XCTAssertEqual(firstAnswer.requestID, Data(repeating: 1, count: 16))
     }
 
+    /// A peer cannot keep more adds running than the limit: the next one is
+    /// answered at once, and a finished add frees its place.
+    func testAddsBeyondTheLimitAreAnsweredAtOnce() async throws {
+        let provider = AddOriginPaneProvider(supports: true, holdAll: true)
+        let (server, session, sockPath, _) = try await connect(provider: provider)
+        defer {
+            try? FileManager.default.removeItem(atPath: sockPath)
+            Task { await server.stop() }
+        }
+        let limit = PeerServerSession.addOriginPaneLimit
+        let held = (0..<limit).map { index in
+            Task { try await session.addOriginPane(request(id: UInt8(index + 1)), timeoutSeconds: 10) }
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while await provider.requests.count < limit {
+            if Date() > deadline { return XCTFail("the held adds never reached the provider") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let extra = try await session.addOriginPane(request(id: 0x50), timeoutSeconds: 3)
+        XCTAssertEqual(extra.result, .unreachable)
+        XCTAssertFalse(extra.cause.isEmpty)
+        let reached = await provider.requests.count
+        XCTAssertEqual(reached, limit, "the add over the limit must not reach the provider")
+
+        await provider.releaseAll()
+        for task in held {
+            let answer = try await task.value
+            XCTAssertEqual(answer.result, .added)
+        }
+        let after = try await session.addOriginPane(request(id: 0x51), timeoutSeconds: 3)
+        XCTAssertEqual(after.result, .added)
+    }
+
+    /// A wait that cannot be converted to nanoseconds times out at once
+    /// instead of trapping.
+    func testUnboundedTimeoutFailsInsteadOfTrapping() async throws {
+        let provider = AddOriginPaneProvider(supports: true, holdAll: true)
+        let (server, session, sockPath, _) = try await connect(provider: provider)
+        defer {
+            try? FileManager.default.removeItem(atPath: sockPath)
+            Task { await server.stop() }
+        }
+        for timeout in [TimeInterval.infinity, .nan] {
+            do {
+                _ = try await session.addOriginPane(request(id: 1), timeoutSeconds: timeout)
+                XCTFail("a held add must time out")
+            } catch PeerSessionError.rpcTimedOut {}
+        }
+        await provider.releaseAll()
+    }
+
     func testHostWithoutTheCapabilityIsNeverAsked() async throws {
         let provider = AddOriginPaneProvider(supports: false)
         let (server, session, sockPath, info) = try await connect(provider: provider)
@@ -106,13 +157,16 @@ final class PeerAddOriginPaneTests: XCTestCase {
 private actor AddOriginPaneProvider: PeerSurfaceProvider {
     private let supports: Bool
     private var holdFirst: Bool
+    private var holdAll: Bool
+    private var gates: [CheckedContinuation<Void, Never>] = []
     private var firstGate: CheckedContinuation<Void, Never>?
     private var firstReleased = false
     private(set) var requests: [Termmesh_Peer_V1_AddOriginPaneRequest] = []
 
-    init(supports: Bool, holdFirst: Bool = false) {
+    init(supports: Bool, holdFirst: Bool = false, holdAll: Bool = false) {
         self.supports = supports
         self.holdFirst = holdFirst
+        self.holdAll = holdAll
     }
 
     func listSurfaces() async -> [Termmesh_Peer_V1_SurfaceInfo] { [] }
@@ -130,6 +184,9 @@ private actor AddOriginPaneProvider: PeerSurfaceProvider {
         _ request: Termmesh_Peer_V1_AddOriginPaneRequest
     ) async -> Termmesh_Peer_V1_AddOriginPaneResponse {
         requests.append(request)
+        if holdAll {
+            await withCheckedContinuation { gates.append($0) }
+        }
         if holdFirst {
             holdFirst = false
             if !firstReleased {
@@ -141,6 +198,12 @@ private actor AddOriginPaneProvider: PeerSurfaceProvider {
         response.result = .added
         response.surfaceID = Data(repeating: 0xAB, count: 16)
         return response
+    }
+
+    func releaseAll() {
+        holdAll = false
+        gates.forEach { $0.resume() }
+        gates.removeAll()
     }
 
     func releaseFirst() {

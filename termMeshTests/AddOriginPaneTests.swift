@@ -341,6 +341,21 @@ final class AddOriginPaneTests: XCTestCase {
         ))
     }
 
+    func testARetryAfterNoAnswerReusesTheRequestID() {
+        var ids = AddOriginPaneRequestIDs()
+        let pane = Data([1, 2, 3])
+        let first = ids.id(for: pane)
+        // The host may still add the pane: the retry must be the same request.
+        ids.settle(pane, with: .noAnswer)
+        XCTAssertEqual(ids.id(for: pane), first)
+        ids.settle(pane, with: .connectionLost)
+        XCTAssertEqual(ids.id(for: pane), first)
+        XCTAssertNotEqual(ids.id(for: Data([9])), first, "another pane is another request")
+        // An answer ends the request; the next add is a new one.
+        ids.settle(pane, with: .answered(.added, cause: ""))
+        XCTAssertNotEqual(ids.id(for: pane), first)
+    }
+
     func testNoticeHidesOnSuccessAndExplainsEverythingElse() {
         XCTAssertNil(AddOriginPaneNotice.text(for: .answered(.added, cause: ""), host: "mac-studio", owner: "mac-sub"))
         let results: [AddOriginPaneResult] = [

@@ -116,6 +116,7 @@ final class PeerWorkspaceMirrorController {
     /// Origins (machine key + surface) with an add request still waiting for
     /// the host's answer; a second request for one is not sent.
     var addOriginPaneInFlight: Set<Data> = []
+    var addOriginPaneRequestIDs = AddOriginPaneRequestIDs()
     /// How the last add request ended, for the debug socket.
     var lastAddOriginPaneOutcome: AddOriginPaneNotice.Outcome?
     var addOriginPaneAnswerCount = 0

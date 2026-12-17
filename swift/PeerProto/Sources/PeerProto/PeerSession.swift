@@ -1490,7 +1490,10 @@ public actor PeerSession {
             addOriginPaneWaiters[seq] = continuation
             startInboundPumpIfNeeded()
             Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(0, timeoutSeconds) * 1_000_000_000))
+                // A non-finite or huge value would trap in the UInt64
+                // conversion; cap the wait at one day like the other RPCs.
+                let seconds = timeoutSeconds.isFinite ? min(max(0, timeoutSeconds), 86_400) : 0
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 await self?.failAddOriginPane(seq: seq, error: PeerSessionError.rpcTimedOut(operation: "addOriginPane"))
             }
         }
