@@ -791,6 +791,10 @@ final class WindowTerminalPortal: NSObject {
                       let splitView = notification.object as? NSSplitView,
                       let window = self.window,
                       splitView.window === window else { return }
+                // The overlay redraws every divider, but the sync below stops
+                // when no terminal moved. A divider between browser or agent
+                // panes then stayed painted where it was before the split.
+                self.dividerOverlayView.needsDisplay = true
                 self.scheduleExternalGeometrySynchronize()
             }
         })
