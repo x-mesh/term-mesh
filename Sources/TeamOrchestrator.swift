@@ -2592,10 +2592,20 @@ final class TeamOrchestrator: ObservableObject {
                     model: Self.resolveClaudeModelArg(agentModel),
                     effort: agentEffort,
                     instructions: agentInstructions,
-                    extraArgs: extraArgs,
+                    extraArgs: Self.nativeClaudeArguments(
+                        extraArgs: extraArgs, resumeSessionId: resumeSessionId
+                    ),
                     environment: nativeEnvironment,
                     protectedEnvironmentKeys: protectedNativeKeys
                 )
+                // A native Claude states its session id on the pipe. Without
+                // it the team's snapshot holds no id, the archive written at
+                // quit has nothing to resume, and the daemon's gc deletes it.
+                agentPanel.session.onSessionId = { [teamName, agentName] sid in
+                    TeamOrchestrator.shared.applyClaudeSessionId(
+                        teamName: teamName, agentName: agentName, sid: sid
+                    )
+                }
             }
             // The turn states its own end and carries its final text, so the
             // reply is read from that rather than scraped off a screen.
@@ -10768,13 +10778,15 @@ final class TeamOrchestrator: ObservableObject {
     ///
     /// Returns nil when the directory is absent or empty. The encoded directory
     /// name mirrors what claude itself produces (`/` → `-`).
-    private static func discoverClaudeSessionId(workingDirectory: String) -> String? {
+    private static func discoverClaudeSessionId(
+        workingDirectory: String, excluding excluded: Set<String> = []
+    ) -> String? {
         guard !workingDirectory.isEmpty else { return nil }
         let dir = ClaudeSessionWatcher.encodedProjectDir(workDir: workingDirectory)
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir),
               let items = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
-        var best: (sid: String, mtime: Date)?
+        var candidates: [(sid: String, mtime: Date)] = []
         for item in items {
             guard item.hasSuffix(".jsonl") else { continue }
             let sid = String(item.dropLast(6))
@@ -10782,11 +10794,44 @@ final class TeamOrchestrator: ObservableObject {
             let path = "\(dir)/\(item)"
             guard let attrs = try? fm.attributesOfItem(atPath: path),
                   let mtime = attrs[.modificationDate] as? Date else { continue }
-            if best == nil || mtime > best!.mtime {
-                best = (sid, mtime)
-            }
+            candidates.append((sid, mtime))
         }
-        return best?.sid
+        return newestSessionId(candidates, excluding: excluded)
+    }
+
+    /// The most recently written transcript that no one else has claimed.
+    nonisolated static func newestSessionId(
+        _ candidates: [(sid: String, mtime: Date)], excluding excluded: Set<String>
+    ) -> String? {
+        candidates.filter { !excluded.contains($0.sid) }.max { $0.mtime < $1.mtime }?.sid
+    }
+
+    /// Session ids the team's agents have recorded. An agent that shares the
+    /// team's working directory writes its transcript next to the leader's,
+    /// so the newest file there is as likely the agent's: taken as the
+    /// leader's, the agent lost its id and the leader would resume the
+    /// agent's conversation.
+    private static func agentSessionIds(_ team: Team) -> Set<String> {
+        Set(team.agents.compactMap { $0.claudeSessionId?.nilIfBlank })
+    }
+
+    /// Arguments for a native Claude agent: `--resume <sid>` follows the
+    /// caller's extras when the team is being resumed. The terminal path puts
+    /// the same flag on its command string, which a native agent never runs.
+    nonisolated static func nativeClaudeArguments(
+        extraArgs: [String], resumeSessionId: String?
+    ) -> [String] {
+        guard let sid = resumeSessionId?.trimmingCharacters(in: .whitespaces),
+              !sid.isEmpty else { return extraArgs }
+        return extraArgs + ["--resume", sid]
+    }
+
+    /// Whether a daemon snapshot's team uuid names a team this app runs. The
+    /// app writes `UUID().uuidString` (upper case) and the daemon stores the
+    /// lower-case form, so a plain comparison offered a running team for
+    /// restore.
+    nonisolated static func isLiveTeamUuid(_ uuid: String, among live: [String]) -> Bool {
+        live.contains { $0.caseInsensitiveCompare(uuid) == .orderedSame }
     }
 
     /// D3-A: callback installed by `ClaudeSessionWatcher.bindIfNeeded()`
@@ -10858,7 +10903,9 @@ final class TeamOrchestrator: ObservableObject {
         // from `~/.claude/projects/`), not the team's ephemeral routing UUID.
         // Empty string when no claude transcript exists yet (e.g., a team
         // destroyed before the leader pane was used).
-        let leaderSid = Self.discoverClaudeSessionId(workingDirectory: team.workingDirectory) ?? ""
+        let leaderSid = Self.discoverClaudeSessionId(
+            workingDirectory: team.workingDirectory, excluding: Self.agentSessionIds(team)
+        ) ?? ""
         var payload: [String: Any] = [
             "team_name": team.id,
             "leader_session_id": leaderSid,
@@ -11071,7 +11118,9 @@ final class TeamOrchestrator: ObservableObject {
     private static func buildLiveSnapshotParams(
         team: Team, appVersion: String, appSocketPath: String
     ) -> [String: Any] {
-        let leaderSid = discoverClaudeSessionId(workingDirectory: team.workingDirectory) ?? ""
+        let leaderSid = discoverClaudeSessionId(
+            workingDirectory: team.workingDirectory, excluding: agentSessionIds(team)
+        ) ?? ""
         var payload: [String: Any] = [
             "team_uuid": team.teamUuid ?? "",
             "team_name": team.id,
@@ -12668,11 +12717,11 @@ final class TeamOrchestrator: ObservableObject {
             if rows.isEmpty { dlog("restore.detect empty rawNil=\(raw == nil) attempt=\(attempt)") }
             #endif
             DispatchQueue.main.async { [self] in
-                let liveUuids = Set(self.teams.values.compactMap { $0.teamUuid })
+                let liveUuids = self.teams.values.compactMap { $0.teamUuid }
                 let fleets: [RestorableFleet] = rows.compactMap { row in
                     guard let uuid = row["team_uuid"] as? String,
                           let name = row["team_name"] as? String,
-                          !liveUuids.contains(uuid),
+                          !Self.isLiveTeamUuid(uuid, among: liveUuids),
                           !self.dismissedFleetUuids.contains(uuid) else { return nil }
                     let ts = (row["last_snapshot_at"] as? Double) ?? 0
                     return RestorableFleet(
@@ -13026,7 +13075,15 @@ final class ClaudeSessionWatcher {
     private var bound = false
 
     static func encodedProjectDir(workDir: String) -> String {
-        let encoded = workDir.replacingOccurrences(of: "/", with: "-")
+        // Claude names the directory by replacing every character that is not
+        // an ASCII letter or digit with `-`, not only `/`: a `_` in a temp
+        // path or the `.` of `~/.gk` made this miss the transcript, and the
+        // resume path dropped the session id as stale.
+        let encoded = String(workDir.utf16.map { unit -> Character in
+            guard unit < 0x80, let scalar = Unicode.Scalar(unit),
+                  CharacterSet.alphanumerics.contains(scalar) else { return "-" }
+            return Character(scalar)
+        })
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return "\(home)/.claude/projects/\(encoded)"
     }

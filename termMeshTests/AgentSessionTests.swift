@@ -727,6 +727,25 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertNotEqual(launch.workingDirectory, "/app/project with space")
     }
 
+    /// The session id arrives on `init`, and a resumed CLI may start a new
+    /// one, so every `init` reports the id it carries, not only the first.
+    func testEveryInitEventReportsItsSessionId() {
+        let session = AgentSession()
+        var reported: [String] = []
+        session.onSessionId = { reported.append($0) }
+        session.ingestForTesting(event(["type": "system", "subtype": "init", "model": "m"]))
+        session.ingestForTesting(event([
+            "type": "system", "subtype": "init", "model": "m", "session_id": "first",
+        ]))
+        session.ingestForTesting(event([
+            "type": "system", "subtype": "init", "model": "m", "session_id": "second",
+        ]))
+        session.ingestForTesting(event([
+            "type": "system", "subtype": "hook_started", "session_id": "not-an-init",
+        ]))
+        XCTAssertEqual(reported, ["first", "second"])
+    }
+
     func testEnvironmentEventUpdatesPaneWithoutCarryingValues() {
         let session = AgentSession()
         var reported: AgentEnvironmentSummary?

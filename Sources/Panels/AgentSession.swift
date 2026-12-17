@@ -1627,6 +1627,9 @@ final class AgentSession {
     /// not need a separate error path for Claude versus a bridged CLI.
     @ObservationIgnored var onDiagnostic: ((DiagnosticSeverity, String) -> Void)?
     @ObservationIgnored var onEnvironmentSummary: ((AgentEnvironmentSummary) -> Void)?
+    /// Called with the CLI's session id from each `init` event. A resumed CLI
+    /// can start under a new id, so a caller keeps the latest one.
+    @ObservationIgnored var onSessionId: ((String) -> Void)?
 
     func setEnvironmentMismatch(_ value: String?) {
         guard environmentMismatch != value else { return }
@@ -3660,7 +3663,9 @@ final class AgentSession {
         // Hooks fire a dozen times before an agent does anything, and a running
         // token estimate arrives throughout. Neither is an event a person is
         // watching for; the totals come with the turn.
-        guard o["subtype"] as? String == "init", summary == nil else { return }
+        guard o["subtype"] as? String == "init" else { return }
+        if let sid = o["session_id"] as? String, !sid.isEmpty { onSessionId?(sid) }
+        guard summary == nil else { return }
         let model = o["model"] as? String ?? ""
         modelName = model
         let tools = (o["tools"] as? [Any])?.count ?? 0
