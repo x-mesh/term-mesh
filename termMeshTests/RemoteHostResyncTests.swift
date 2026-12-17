@@ -534,4 +534,17 @@ final class PeerListThisMacTests: XCTestCase {
             target: "mac-studio", remoteSockPath: daemon, port: nil, identityFile: nil
         ).targetsThisMac)
     }
+
+    /// The sidebar card hides the host for this Mac's own daemon and names
+    /// every other host, so a relay workspace still says where it runs.
+    func test_sidebarHostLabelIsHiddenOnlyForThisMachinesDaemon() {
+        let daemon = TermMeshDaemon.shared.daemonPeerSocketPath
+        XCTAssertFalse(daemon.isEmpty)
+
+        XCTAssertTrue(PeerHostProfileStore.isThisMac(.direct(sockPath: daemon)))
+        XCTAssertFalse(PeerHostProfileStore.isThisMac(.direct(sockPath: "/tmp/another-daemon-peer.sock")))
+        XCTAssertFalse(PeerHostProfileStore.isThisMac(.ssh(
+            target: "mac-sub2", remoteSockPath: daemon, port: nil
+        )))
+    }
 }

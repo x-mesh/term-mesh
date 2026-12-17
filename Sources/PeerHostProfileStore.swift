@@ -63,11 +63,18 @@ final class PeerHostProfileStore: ObservableObject {
         }
         // This machine's own daemon has no name to show but its socket
         // file's, which says nothing to the person reading a tab.
-        if case .direct(let sockPath) = hostKey,
-           Workspace.isLocalSessionHost(.direct(sockPath: sockPath)) {
+        if Self.isThisMac(hostKey) {
             return LanguageSettings.localized("This Mac")
         }
         return hostKey.shortLabel
+    }
+
+    /// Whether the key is this Mac's own daemon rather than another host.
+    static func isThisMac(_ hostKey: PeerPaneHostKey) -> Bool {
+        if case .direct(let sockPath) = hostKey {
+            return Workspace.isLocalSessionHost(.direct(sockPath: sockPath))
+        }
+        return false
     }
 
     /// Profiles that have an explicit process recipe. Plain saved hosts stay
