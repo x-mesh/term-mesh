@@ -97,6 +97,36 @@ enum PeerHostAccent {
     static func primaryColor(for key: PeerPaneHostKey) -> NSColor {
         colors(for: key)[1]
     }
+
+    /// The key whose hue the Peer Hosts row for this pane's machine shows.
+    ///
+    /// One machine reaches this app under several keys: the GUI socket the
+    /// row is built from, the daemon that holds its long-lived sessions, and
+    /// any other socket a pane was opened on. Each hashes to its own hue, so a
+    /// pane leased on the daemon socket showed a color the row never shows.
+    /// Panes take the row's key instead. Matching on the SSH target and port
+    /// follows `PeerHostProfileStore.displayLabel(for:)`, so the chip's color
+    /// and name come from the same row.
+    static func sidebarColorKey(for key: PeerPaneHostKey, among hosts: [HostEntry]) -> PeerPaneHostKey {
+        if hosts.contains(where: { $0.paneHostSpec.hostKey == key }) { return key }
+        if let host = hosts.first(where: { $0.teamHostSpec?.hostKey == key }) {
+            return host.paneHostSpec.hostKey
+        }
+        guard case .ssh(let target, _, let port) = key else { return key }
+        let sameMachine = hosts.filter { $0.sshTarget == target && $0.sshPort == port }
+        guard sameMachine.count == 1, let host = sameMachine.first else { return key }
+        return host.paneHostSpec.hostKey
+    }
+
+    @MainActor
+    static func sidebarColorKey(for key: PeerPaneHostKey) -> PeerPaneHostKey {
+        sidebarColorKey(for: key, among: Array(RemoteHostStore.shared.hosts.values))
+    }
+
+    @MainActor
+    static func paneColor(for key: PeerPaneHostKey) -> NSColor {
+        primaryColor(for: sidebarColorKey(for: key))
+    }
 }
 
 // MARK: - NSWindow install/remove

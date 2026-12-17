@@ -190,6 +190,8 @@ final class DaemonOwnedPanesTests: XCTestCase {
             LanguageSettings.localized(Workspace.keepsRunningAfterQuitLabel)
         )
         XCTAssertEqual(Workspace.tabHostBadge(for: key).label, key.shortLabel)
+        XCTAssertFalse(Workspace.tabHostBadge(for: key, keepsRunningAfterQuit: true).tintsTab)
+        XCTAssertTrue(Workspace.tabHostBadge(for: key).tintsTab)
         let ko = String(localized: String.LocalizationValue(Workspace.keepsRunningAfterQuitLabel), bundle: .main, locale: Locale(identifier: "ko"))
         XCTAssertNotEqual(ko, Workspace.keepsRunningAfterQuitLabel)
     }

@@ -4359,6 +4359,42 @@ final class PeerPaneSessionTests: XCTestCase {
         )
     }
 
+    private func savedHost(_ target: String, sock: String, daemonSock: String? = nil, port: Int? = nil) -> HostEntry {
+        var host = HostEntry(
+            id: "ssh:\(target)", displayName: target, connectionState: .connected,
+            workspaces: [], activeSockPath: "", sshTarget: target, remoteSockPath: sock
+        )
+        host.sshPort = port
+        host.sessionHostRemoteSockPath = daemonSock
+        return host
+    }
+
+    func test_aPaneOnTheHostsDaemonTakesTheColorOfItsSidebarRow() {
+        let row = savedHost("jinwoo@mac-sub", sock: "/tmp/term-mesh.sock", daemonSock: "/tmp/term-meshd-peer.sock")
+        let other = savedHost("jinwoo@mac-sub2", sock: "/tmp/term-mesh.sock")
+        let daemonKey = PeerPaneHostKey.ssh(target: "jinwoo@mac-sub", remoteSockPath: "/tmp/term-meshd-peer.sock", port: nil)
+        XCTAssertNotEqual(daemonKey, row.paneHostSpec.hostKey)
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: daemonKey, among: [other, row]), row.paneHostSpec.hostKey)
+    }
+
+    func test_aPaneOnAnotherSocketOfTheSameMachineTakesTheRowColor() {
+        let row = savedHost("jinwoo@mac-sub", sock: "/tmp/term-mesh.sock")
+        let key = PeerPaneHostKey.ssh(target: "jinwoo@mac-sub", remoteSockPath: "/tmp/other.sock", port: nil)
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: key, among: [row]), row.paneHostSpec.hostKey)
+    }
+
+    func test_aPaneKeepsItsOwnColorWhenNoRowOrSeveralRowsClaimItsMachine() {
+        let key = PeerPaneHostKey.ssh(target: "jinwoo@mac-sub", remoteSockPath: "/tmp/other.sock", port: nil)
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: key, among: []), key)
+        let onOtherPort = savedHost("jinwoo@mac-sub", sock: "/tmp/term-mesh.sock", port: 2222)
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: key, among: [onOtherPort]), key)
+        let a = savedHost("jinwoo@mac-sub", sock: "/tmp/a.sock")
+        let b = savedHost("jinwoo@mac-sub", sock: "/tmp/b.sock")
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: key, among: [a, b]), key)
+        let direct = PeerPaneHostKey.direct(sockPath: "/tmp/x.sock")
+        XCTAssertEqual(PeerHostAccent.sidebarColorKey(for: direct, among: [a]), direct)
+    }
+
     // MARK: - Registry refcount (direct lease — no tunnel process)
 
     @MainActor

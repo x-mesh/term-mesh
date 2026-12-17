@@ -976,7 +976,8 @@ struct ContentView: View {
     /// the host's branch when it reports one. No local branch or directory.
     @ViewBuilder
     private func titlebarRemoteChips(_ remote: TitlebarRemoteContext) -> some View {
-        let hostColor = Color(nsColor: PeerHostAccent.primaryColor(for: remote.hostKey))
+        let hostColor = Color(nsColor: PeerHostAccent.paneColor(for: remote.hostKey))
+        let hostLabel = PeerHostProfileStore.shared.displayLabel(for: remote.hostKey)
         let isLight = BonsplitCardPalette.cardBackground(for: cardChromeAppearance).isLightForTitlebar
         let text = Workspace.tabHostBadge(for: remote.hostKey).labelRGB(onLightBackground: isLight)
         let hostTextColor = Color(.sRGB, red: text.red, green: text.green, blue: text.blue, opacity: 1)
@@ -986,7 +987,7 @@ struct ContentView: View {
                 .frame(width: 6, height: 6)
             // The host is what this chip is for; in a narrow titlebar the
             // directory gives way first.
-            Text(remote.hostKey.shortLabel)
+            Text(hostLabel)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(hostTextColor)
                 .fixedSize()
@@ -1005,8 +1006,8 @@ struct ContentView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             remote.directory.isEmpty
-                ? "Remote host \(remote.hostKey.shortLabel)"
-                : "Remote host \(remote.hostKey.shortLabel), directory \(remote.directory)"
+                ? "Remote host \(hostLabel)"
+                : "Remote host \(hostLabel), directory \(remote.directory)"
         )
         if !remote.branch.isEmpty {
             HStack(spacing: 5) {
@@ -1060,12 +1061,12 @@ struct ContentView: View {
                     .foregroundColor(titlebarColor(opacity: 0.6))
             }
             if let hostKey = titlebarHostKey {
-                let hostColor = Color(nsColor: PeerHostAccent.primaryColor(for: hostKey))
+                let hostColor = Color(nsColor: PeerHostAccent.paneColor(for: hostKey))
                 Circle()
                     .fill(hostColor)
                     .frame(width: 5, height: 5)
                     .padding(.leading, 6)
-                Text(hostKey.shortLabel)
+                Text(PeerHostProfileStore.shared.displayLabel(for: hostKey))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundColor(hostColor)
                 // How loaded that machine is, when it tells us. Dimmer than

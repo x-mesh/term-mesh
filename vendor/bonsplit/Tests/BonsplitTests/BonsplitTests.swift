@@ -697,6 +697,25 @@ final class BonsplitTests: XCTestCase {
         }
     }
 
+    func testRemoteTabFillKeepsTheSelectedTabStronger() {
+        let remote = TabHostBadge(label: "mac-sub", red: 0.95, green: 0.5, blue: 0.35)
+        let keptShell = TabHostBadge(label: "This Mac", red: 0.3, green: 0.7, blue: 0.6, tintsTab: false)
+        let selected = try? XCTUnwrap(TabHostBadgeStyle.tabTintOpacity(badge: remote, isSelected: true))
+        let unselected = try? XCTUnwrap(TabHostBadgeStyle.tabTintOpacity(badge: remote, isSelected: false))
+        XCTAssertGreaterThan(selected ?? 0, unselected ?? 1)
+        XCTAssertGreaterThan(unselected ?? 0, 0)
+        XCTAssertNil(TabHostBadgeStyle.tabTintOpacity(badge: keptShell, isSelected: true))
+        XCTAssertNil(TabHostBadgeStyle.tabTintOpacity(badge: nil, isSelected: true))
+    }
+
+    func testHostBadgeFromAnOlderBuildFillsTheTab() throws {
+        let json = #"{"label":"mac-sub","red":0.9,"green":0.5,"blue":0.3}"#
+        let badge = try JSONDecoder().decode(TabHostBadge.self, from: Data(json.utf8))
+        XCTAssertTrue(badge.tintsTab)
+        let kept = TabHostBadge(label: "This Mac", red: 0.3, green: 0.7, blue: 0.6, tintsTab: false)
+        XCTAssertEqual(try JSONDecoder().decode(TabHostBadge.self, from: JSONEncoder().encode(kept)), kept)
+    }
+
     @MainActor
     func testHostBadgeSurvivesUpdateSplitAndTransferEncoding() throws {
         let controller = BonsplitController()

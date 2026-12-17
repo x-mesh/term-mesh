@@ -1301,15 +1301,16 @@ final class Workspace: Identifiable {
     static let keepsRunningAfterQuitLabel = "This Mac · keeps running after quit"
 
     static func tabHostBadge(for hostKey: PeerPaneHostKey, keepsRunningAfterQuit: Bool = false) -> TabHostBadge {
-        let color = PeerHostAccent.primaryColor(for: hostKey).usingColorSpace(.sRGB)
-            ?? PeerHostAccent.primaryColor(for: hostKey)
+        let hostColor = PeerHostAccent.paneColor(for: hostKey)
+        let color = hostColor.usingColorSpace(.sRGB) ?? hostColor
         return TabHostBadge(
             label: keepsRunningAfterQuit
                 ? LanguageSettings.localized(keepsRunningAfterQuitLabel)
-                : hostKey.shortLabel,
+                : PeerHostProfileStore.shared.displayLabel(for: hostKey),
             red: Double(color.redComponent),
             green: Double(color.greenComponent),
-            blue: Double(color.blueComponent)
+            blue: Double(color.blueComponent),
+            tintsTab: !keepsRunningAfterQuit
         )
     }
 
