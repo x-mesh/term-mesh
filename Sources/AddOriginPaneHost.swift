@@ -83,6 +83,12 @@ final class AddOriginPaneHost {
         ) async -> Result<AddOriginPaneAttached, PaneOriginAttachFailure>
     }
 
+    #if DEBUG
+    /// Test-only: a saved host this Mac pretends it does not have, so an E2E
+    /// reaches `RESULT_NO_MATCHING_HOST` without deleting the profile.
+    static var debugHiddenHostID: String?
+    #endif
+
     static let shared = AddOriginPaneHost(environment: .live)
 
     /// How many finished answers are kept for a resend.
@@ -170,7 +176,15 @@ extension AddOriginPaneHost.Environment {
         Self(
             isEnabled: { PeerFederationSettings.acceptsAddedPanes() },
             thisMachineKey: { await MeshHostMachineKeyCache.shared.value() ?? Data() },
-            candidates: { RemoteHostStore.shared.paneOriginCandidates },
+            candidates: {
+                let all = RemoteHostStore.shared.paneOriginCandidates
+                #if DEBUG
+                if let hidden = AddOriginPaneHost.debugHiddenHostID {
+                    return all.filter { $0.hostID != hidden }
+                }
+                #endif
+                return all
+            },
             lookupTarget: { request in
                 AddOriginPaneHost.lookupTarget(
                     workspaceID: request.workspaceID, besideSurfaceID: request.besideSurfaceID,

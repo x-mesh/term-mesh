@@ -2943,6 +2943,29 @@ extension TerminalController {
 
     /// Test-only: what the Settings picker does, so a socket test can switch
     /// the shared-size rule and have open relays and hosted panes re-arbitrate.
+    /// Test-only: how this Mac answers a viewer's request to add a relay
+    /// pane. `accept` writes the Settings toggle; `hide_host` names a saved
+    /// host the request handler acts as if it did not have (null shows all).
+    func v2DebugPeerAddOriginPaneSettings(params: [String: Any]) -> V2CallResult {
+        let hide = params["hide_host"]
+        guard hide == nil || hide is NSNull || hide is String else {
+            return .err(code: "invalid_params", message: "hide_host must be a host id or null", data: nil)
+        }
+        let result: [String: Any] = v2MainSync {
+            if let accept = params["accept"] as? Bool {
+                UserDefaults.standard.set(accept, forKey: PeerFederationSettings.acceptAddedPanesKey)
+            }
+            if hide != nil {
+                MainActor.assumeIsolated { AddOriginPaneHost.debugHiddenHostID = hide as? String }
+            }
+            return [
+                "accept": PeerFederationSettings.acceptsAddedPanes(),
+                "hide_host": MainActor.assumeIsolated { AddOriginPaneHost.debugHiddenHostID } as Any? ?? NSNull(),
+            ]
+        }
+        return .ok(result)
+    }
+
     func v2DebugPeerSetSharedSizeRule(params: [String: Any]) -> V2CallResult {
         guard let raw = v2String(params, "rule"), let rule = PeerSharedSizeRule(rawValue: raw) else {
             return .err(

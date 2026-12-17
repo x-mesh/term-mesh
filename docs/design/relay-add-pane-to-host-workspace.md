@@ -1,7 +1,7 @@
 # 상세설계 — 미러 workspace에 원격 pane 추가하기 (출처 연결의 역방향)
 
 작성일: 2026-12-17
-상태: 11절 1~5단계 구현 (E2E와 프로토콜 문서는 다음 PR)
+상태: 11절 1~6단계 구현 (E2E는 작성했고, 실행 결과는 아직 없다)
 선행 설계: [`relay-nested-pane-origin.md`](relay-nested-pane-origin.md) (PR #1367, 구현됨)
 관련 코드: `Sources/PaneOriginResolver.swift`, `Sources/PeerWorkspaceMirror+Origins.swift`, `Sources/GhosttyPaneSurfaceProvider.swift`, `Sources/Workspace.swift`, `Sources/CommandPaletteSwitcherModel.swift`, `Sources/ContentView.swift`, `Sources/PeerMenu.swift`, `Sources/Panels/TerminalPanel.swift`, `proto/peer/v1/peer.proto`
 
@@ -213,6 +213,13 @@ SSH 연결과 attach는 몇 초 걸릴 수 있다. 호스트는 연결 단계 �
 새 가드는 일부러 깨뜨려서 테스트가 실제로 실패하는지 확인한다.
 
 E2E (`tests_v2/`, `scripts/e2e-remote.sh`):
+
+**[구현 중 확인]** 구현한 E2E는 `tests_v2/test_peer_mirror_add_origin_pane.py`이다. 아래 1~4의 3대 구성이 아니라 #1367의 `test_peer_mirror_origin_pane.py`와 같은 구성(앱 하나와 원격 GUI fixture)을 쓴다. 앱이 자기 workspace B를 자기 peer 서버로 미러하므로 호스트와 뷰어를 겸하고, fixture가 원래 주인이다. 기존 E2E 실행기(`e2e-remote.sh`)가 이 구성을 지원하고, 뷰어 미러 칸이 원래 주인에 직접 붙는 경로와 호스트가 자기 SSH 경로로 붙는 경로를 모두 지난다. 이 구성의 차이는 다음과 같다.
+
+- 3번(`RESULT_OWNER_IS_HOST`)은 뷰어와 호스트가 다른 Mac이어야 생긴다. 이 구성에서는 뷰어가 "이 Mac의 pane"으로 보고 요청을 보내지 않는 것을 확인하고, 호스트 쪽 응답은 단위 테스트가 맡는다.
+- 2번은 호스트의 프로필을 지우는 대신, DEBUG 소켓 명령 `debug.peer.add_origin_pane_settings`의 `hide_host`로 요청 처리기에서만 그 호스트를 숨긴다. 같은 명령의 `accept`로 Settings 토글을 끄고 `RESULT_DISABLED`도 확인한다.
+- 원래 주인 쪽 칸은 fixture의 GUI pane(`gui-peer.sock`) 하나만 시험한다. daemon pane 경우는 3대 구성에서 따로 확인해야 한다.
+- 결과 코드는 `debug.peer.mirror_status`의 `add_origin_pane`(`accepts`, `in_flight`, `answers`, `last`, `last_cause`)으로 읽는다.
 
 1. 3대 구성: 뷰어가 원래 주인 workspace와 호스트 workspace를 미러로 열고, 원래 주인 미러의 칸을 호스트 미러에 추가한다. 원래 주인 쪽 칸은 session-owner 칸(daemon pane)과 앱 pane을 각각 시험한다. 호스트 화면(소켓 상태와 스크린샷)에 새 칸이 있고, 뷰어 미러의 같은 자리가 원래 주인에 직접 붙은 출처 칸이다. 호스트 칸, 뷰어 미러 칸, 뷰어 원래 칸 세 곳에서 같은 출력이 보인다.
 2. 호스트에서 원래 주인 프로필을 지운 뒤 추가하면 `RESULT_NO_MATCHING_HOST`이고, 호스트 레이아웃은 바뀌지 않는다.
