@@ -4518,6 +4518,46 @@ final class WorkspacePanelGitBranchTests: XCTestCase {
     }
 }
 
+final class SidebarPathAbbreviationTests: XCTestCase {
+    func testADeepPathShortensByWholeFoldersAndKeepsItsLastFolder() {
+        XCTAssertEqual(
+            SidebarPathAbbreviation.candidates(for: "~/work/project/agentic/dash-extension"),
+            ["~/work/project/agentic/dash-extension", "~/…/agentic/dash-extension", "…/dash-extension"]
+        )
+    }
+
+    func testAnAbsolutePathKeepsItsRootSlashInTheMiddleForm() {
+        XCTAssertEqual(
+            SidebarPathAbbreviation.candidates(for: "/Volumes/data/src/api"),
+            ["/Volumes/data/src/api", "/…/src/api", "…/api"]
+        )
+    }
+
+    func testAShortPathOffersOnlyFormsThatAreShorter() {
+        XCTAssertEqual(
+            SidebarPathAbbreviation.candidates(for: "~/work/docker-gnuboard5-intranet"),
+            ["~/work/docker-gnuboard5-intranet", "…/docker-gnuboard5-intranet"]
+        )
+        XCTAssertEqual(SidebarPathAbbreviation.candidates(for: "~/work"), ["~/work"])
+        XCTAssertEqual(SidebarPathAbbreviation.candidates(for: "~"), ["~"])
+        XCTAssertEqual(SidebarPathAbbreviation.candidates(for: "/"), ["/"])
+    }
+
+    func testSeveralPathsShortenTogetherAfterTheBranchPrefix() {
+        XCTAssertEqual(
+            SidebarPathAbbreviation.candidates(
+                forPaths: ["~/work/project/agentic/kube", "~/work"],
+                prefix: "main · "
+            ),
+            [
+                "main · ~/work/project/agentic/kube | ~/work",
+                "main · ~/…/agentic/kube | ~/work",
+                "main · …/kube | ~/work",
+            ]
+        )
+    }
+}
+
 @MainActor
 final class SidebarBranchOrderingTests: XCTestCase {
 
