@@ -163,6 +163,27 @@ final class DetachedShellRecoveryTests: XCTestCase {
         XCTAssertEqual(CommandPaletteSwitcherModel.workspaceHost(of: inputs[0]).key, "detached")
     }
 
+    func test_aDaemonThatStopsAnsweringLeavesNothingToRestore() async {
+        let store = DetachedShellStore()
+        let answer = AnswerBox([shell("local-pane-lost-to-test", busy: true, foreground: "claude")])
+        store.readShells = { _ in answer.value }
+        await store.refresh()
+        XCTAssertEqual(store.shellKeys, ["local-pane-lost-to-test"])
+        answer.value = nil
+        await store.refresh()
+        XCTAssertTrue(store.groups.isEmpty)
+        XCTAssertEqual(store.shellCount, 0)
+    }
+
+    func test_aDismissedBannerComesBackForAShellLostSince() {
+        XCTAssertFalse(SidebarDetachedShellsBanner.isShown(shellKeys: [], dismissedKeys: nil))
+        XCTAssertTrue(SidebarDetachedShellsBanner.isShown(shellKeys: ["a", "b"], dismissedKeys: nil))
+        XCTAssertFalse(SidebarDetachedShellsBanner.isShown(shellKeys: ["a", "b"], dismissedKeys: ["a", "b"]))
+        XCTAssertFalse(SidebarDetachedShellsBanner.isShown(shellKeys: ["a"], dismissedKeys: ["a", "b"]))
+        // The same number of shells, but other ones: a layout lost since.
+        XCTAssertTrue(SidebarDetachedShellsBanner.isShown(shellKeys: ["c", "d"], dismissedKeys: ["a", "b"]))
+    }
+
     func test_noShellsLayOutNothing() {
         XCTAssertNil(DetachedShellRecovery.layout([], homeDirectory: home))
     }
@@ -222,5 +243,18 @@ final class DetachedShellRecoveryTests: XCTestCase {
             ]
         )
         XCTAssertEqual(DetachedShellRecovery.teamKeys([workspace: record])[workspace], ["local-pane-leader", "local-pane-a"])
+    }
+}
+
+/// What a fake daemon answers; read off the main actor by the store.
+private final class AnswerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var shells: [TermMeshDaemon.UserShell]?
+
+    init(_ shells: [TermMeshDaemon.UserShell]?) { self.shells = shells }
+
+    var value: [TermMeshDaemon.UserShell]? {
+        get { lock.withLock { shells } }
+        set { lock.withLock { shells = newValue } }
     }
 }
