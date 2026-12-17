@@ -1681,6 +1681,32 @@ async fn handle_connection(
     Ok(())
 }
 
+/// One `user_shells.list` row per user shell, limited to `keys` when given.
+fn user_shell_rows(
+    host: &crate::peer::layout::PeerHost,
+    with_screen: bool,
+    keys: Option<&std::collections::HashSet<String>>,
+) -> Vec<serde_json::Value> {
+    host.live_user_shells()
+        .into_iter()
+        .filter(|(key, _)| keys.is_none_or(|keys| keys.contains(key)))
+        .map(|(key, surface)| {
+            let info = surface.info();
+            let mut shell = serde_json::json!({
+                "key": key,
+                "surface_id": surface.surface_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                "cwd": info.cwd,
+                "foreground_busy": info.foreground_busy,
+                "foreground": surface.foreground_command(),
+            });
+            if with_screen {
+                shell["screen"] = surface.screen_text().into();
+            }
+            shell
+        })
+        .collect()
+}
+
 fn serialize_bounded_response(
     response: &Response,
     id: Option<serde_json::Value>,
@@ -3210,26 +3236,19 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 .get("with_screen")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            // Screens of every shell can exceed the 64 KiB response cap, so
+            // a caller that wants them names the shells it previews.
+            let keys: Option<std::collections::HashSet<String>> = req
+                .params
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .map(|keys| {
+                    keys.iter()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect()
+                });
             let shells = crate::peer::layout::PeerHost::active_host()
-                .map(|host| {
-                    host.live_user_shells()
-                        .into_iter()
-                        .map(|(key, surface)| {
-                            let info = surface.info();
-                            let mut shell = serde_json::json!({
-                                "key": key,
-                                "surface_id": surface.surface_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                                "cwd": info.cwd,
-                                "foreground_busy": info.foreground_busy,
-                                "foreground": surface.foreground_command(),
-                            });
-                            if with_screen {
-                                shell["screen"] = surface.screen_text().into();
-                            }
-                            shell
-                        })
-                        .collect::<Vec<_>>()
-                })
+                .map(|host| user_shell_rows(&host, with_screen, keys.as_ref()))
                 .unwrap_or_default();
             Ok(serde_json::json!({ "shells": shells }))
         }
@@ -6480,6 +6499,53 @@ fn pane_agents_json(panes: &HashMap<String, crate::pane_tracker::PaneInfo>) -> s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A caller that names shells gets only those rows, so the screens it
+    /// asks for stay inside the response cap however many shells run.
+    #[tokio::test]
+    async fn user_shell_rows_keep_only_the_named_shells() {
+        use crate::peer::layout::{PeerHost, USER_SHELL_KEY_PREFIX};
+        use crate::peer::surface::{EnsureRestartPolicy, SurfaceKind, SurfaceSpec};
+        let manager = std::sync::Arc::new(crate::peer::surface::PtyManager::new());
+        let host = std::sync::Arc::new(PeerHost::new(std::sync::Arc::clone(&manager)));
+        let spec = SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy: EnsureRestartPolicy::Never,
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let first = format!("{USER_SHELL_KEY_PREFIX}rows-first");
+        let second = format!("{USER_SHELL_KEY_PREFIX}rows-second");
+        let a = host.ensure_surface(&first, &spec).expect("ensure first");
+        let b = host.ensure_surface(&second, &spec).expect("ensure second");
+        let keys_of = |rows: &[serde_json::Value]| {
+            let mut keys: Vec<String> = rows
+                .iter()
+                .map(|row| row["key"].as_str().unwrap_or_default().to_string())
+                .collect();
+            keys.sort();
+            keys
+        };
+
+        let all = user_shell_rows(&host, false, None);
+        assert_eq!(keys_of(&all), vec![first.clone(), second.clone()]);
+        assert!(all.iter().all(|row| row.get("screen").is_none()));
+
+        let named = std::collections::HashSet::from([second.clone()]);
+        let one = user_shell_rows(&host, true, Some(&named));
+        assert_eq!(keys_of(&one), vec![second.clone()]);
+        assert!(one[0]["screen"].is_string());
+
+        // The app sends an empty filter to tell this daemon from one that
+        // ignores `keys`: it must come back empty, not as every shell.
+        let none = std::collections::HashSet::new();
+        assert!(user_shell_rows(&host, true, Some(&none)).is_empty());
+
+        assert!(host.terminate_surface(&a.surface_id).unwrap());
+        assert!(host.terminate_surface(&b.surface_id).unwrap());
+    }
 
     #[test]
     fn pane_agents_json_maps_each_panel_to_its_cli() {
