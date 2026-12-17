@@ -362,6 +362,7 @@ struct SettingsView: View {
     @AppStorage(PeerFederationSettings.displayNameKey) private var peerFederationDisplayName = ""
     @AppStorage(PeerFederationSettings.forceRedrawKey) private var peerFederationForceRedraw = false
     @AppStorage(PeerFederationSettings.exportPaneOriginsKey) private var peerFederationExportPaneOrigins = true
+    @AppStorage(PeerFederationSettings.acceptAddedPanesKey) private var peerFederationAcceptAddedPanes = true
     @AppStorage(PeerFederationSettings.sharedSizeRuleKey)
     private var peerFederationSharedSizeRule = PeerFederationSettings.defaultSharedSizeRule.rawValue
     @AppStorage(PeerFederationSettings.keepAwakeKey) private var peerFederationKeepAwake = PeerFederationSettings.defaultKeepAwakeMode.rawValue
@@ -3283,6 +3284,19 @@ struct SettingsView: View {
                     : "Someone viewing this Mac's workspaces sees a blocked pane where this Mac shows a pane from another machine."
             ) {
                 Toggle("", isOn: $peerFederationExportPaneOrigins)
+                    .labelsHidden()
+                    .controlSize(.small)
+            }
+
+            SettingsCardDivider()
+
+            SettingsCardRow(
+                "Let other Macs add remote panes here",
+                subtitle: peerFederationAcceptAddedPanes
+                    ? "Someone viewing this Mac's workspaces can add a pane that runs on another machine. This Mac connects to that machine with its own access, and only to hosts registered on this Mac."
+                    : "Someone viewing this Mac's workspaces cannot add panes from other machines to them."
+            ) {
+                Toggle("", isOn: $peerFederationAcceptAddedPanes)
                     .labelsHidden()
                     .controlSize(.small)
             }
