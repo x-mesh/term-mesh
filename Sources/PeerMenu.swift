@@ -2211,7 +2211,9 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
     /// this instance's own surfaces (loopback self-mirror). An sshTarget
     /// routes through the same ssh-tunnel spec the picker flow uses, so
     /// socket e2e can exercise a real remote host end to end.
-    func debugOpenRemotePane(sockPath: String?, sshTarget: String? = nil, remoteSockPath: String? = nil) {
+    func debugOpenRemotePane(
+        sockPath: String?, sshTarget: String? = nil, remoteSockPath: String? = nil, sshPort: Int? = nil
+    ) {
         debugLastPaneOpenResult = nil
         Task { @MainActor in
             let spec: PeerPaneHostSpec
@@ -2220,7 +2222,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     self.debugLastPaneOpenResult = ["ok": false, "error": "no_remote_sock_path"]
                     return
                 }
-                spec = .ssh(target: target, remoteSockPath: remoteSock, port: nil, identityFile: nil)
+                spec = .ssh(target: target, remoteSockPath: remoteSock, port: sshPort, identityFile: nil)
                 return await debugOpenRemotePaneResolved(spec: spec)
             }
             var resolvedSock = sockPath
