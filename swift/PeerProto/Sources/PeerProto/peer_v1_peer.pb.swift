@@ -2101,6 +2101,10 @@ public nonisolated struct Termmesh_Peer_V1_AddOriginPaneRequest: Sendable {
   /// matched by envelope seq, as CreateWorkspaceResponse is.
   public var requestID: Data = Data()
 
+  /// Put the new pane before (left of or above) `beside_surface_id` instead of
+  /// after it, as a drop on that edge asks.
+  public var insertFirst: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -6555,7 +6559,7 @@ nonisolated extension Termmesh_Peer_V1_PaneOrigin.Unavailable: SwiftProtobuf._Pr
 
 nonisolated extension Termmesh_Peer_V1_AddOriginPaneRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AddOriginPaneRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}beside_surface_id\0\u{1}orientation\0\u{1}origin\0\u{3}request_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}beside_surface_id\0\u{1}orientation\0\u{1}origin\0\u{3}request_id\0\u{3}insert_first\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6568,6 +6572,7 @@ nonisolated extension Termmesh_Peer_V1_AddOriginPaneRequest: SwiftProtobuf.Messa
       case 3: try { try decoder.decodeSingularStringField(value: &self.orientation) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._origin) }()
       case 5: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.insertFirst) }()
       default: break
       }
     }
@@ -6593,6 +6598,9 @@ nonisolated extension Termmesh_Peer_V1_AddOriginPaneRequest: SwiftProtobuf.Messa
     if !self.requestID.isEmpty {
       try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 5)
     }
+    if self.insertFirst != false {
+      try visitor.visitSingularBoolField(value: self.insertFirst, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6602,6 +6610,7 @@ nonisolated extension Termmesh_Peer_V1_AddOriginPaneRequest: SwiftProtobuf.Messa
     if lhs.orientation != rhs.orientation {return false}
     if lhs._origin != rhs._origin {return false}
     if lhs.requestID != rhs.requestID {return false}
+    if lhs.insertFirst != rhs.insertFirst {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

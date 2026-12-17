@@ -681,6 +681,9 @@ message AddOriginPaneRequest {
   // timeout or a reconnect. The host dedupes on it; the response itself is
   // matched by envelope seq, as CreateWorkspaceResponse is.
   bytes request_id = 5;
+  // Put the new pane before (left of or above) `beside_surface_id` instead of
+  // after it, as a drop on that edge asks.
+  bool insert_first = 6;
 }
 
 message AddOriginPaneResponse {
