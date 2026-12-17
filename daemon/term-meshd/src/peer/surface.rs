@@ -610,6 +610,20 @@ enum Screen {
 const SCREEN_ENGINE_ENV: &str = "TERMMESH_PEER_SCREEN_ENGINE";
 static SCREEN_ENGINE: OnceLock<ScreenEngine> = OnceLock::new();
 
+/// Surface ids whose [`PtySurface::display_title`] changed, for the host that
+/// lists them. Process-wide like the other statics here: every PTY reader
+/// reports to it, whichever path created the surface.
+static TITLE_CHANGES: OnceLock<broadcast::Sender<Vec<u8>>> = OnceLock::new();
+
+fn title_changes() -> &'static broadcast::Sender<Vec<u8>> {
+    TITLE_CHANGES.get_or_init(|| broadcast::channel(256).0)
+}
+
+/// Subscribe to surface title changes. A lagged receiver has missed some.
+pub fn subscribe_title_changes() -> broadcast::Receiver<Vec<u8>> {
+    title_changes().subscribe()
+}
+
 fn parse_screen_engine(raw: Option<&str>) -> Result<ScreenEngine, String> {
     match raw.map(str::trim) {
         // libghostty-vt is the default. `vt100` stays selectable so a host
@@ -1366,6 +1380,9 @@ impl PtyOutput {
             raw,
             self.answer_live_queries.then_some(&mut self.live_queries),
         );
+        if let Some(title) = self.filter.take_title() {
+            surface.set_live_title(title);
+        }
         if !mode_events.is_empty() {
             // Only take the lock when a mode actually transitioned — most PTY
             // output carries no DECSET/DECRST, so the hot path stays
@@ -1927,7 +1944,17 @@ pub struct SurfaceExitInfo {
 
 pub struct PtySurface {
     pub surface_id: Vec<u8>,
+    /// The name the surface was spawned under. `SurfaceInfo.title` reports it,
+    /// and clients select surfaces by it (`term-mesh-peer attach <name>`), so it
+    /// never changes. Layouts show [`PtySurface::display_title`] instead.
     pub title: String,
+    /// The window title the program last set (`OSC 0`/`OSC 2`), `None` until
+    /// it sets one or after it clears it.
+    live_title: Mutex<Option<String>>,
+    /// Set when a title change was announced and the host has not taken it
+    /// yet ([`PtySurface::mark_title_seen`]). A spinner retitles several times
+    /// a second; this keeps it at one announcement per host pass.
+    title_unseen: AtomicBool,
     pub workspace_name: String,
     pub cols: AtomicU32,
     pub rows: AtomicU32,
@@ -2480,6 +2507,8 @@ impl PtySurface {
         let surface = Arc::new(PtySurface {
             surface_id: surface_id.clone(),
             title,
+            live_title: Mutex::new(None),
+            title_unseen: AtomicBool::new(false),
             workspace_name: "peer-host".into(),
             cols: AtomicU32::new(cols as u32),
             rows: AtomicU32::new(rows as u32),
@@ -2824,6 +2853,8 @@ impl PtySurface {
         let surface = Arc::new(PtySurface {
             surface_id,
             title,
+            live_title: Mutex::new(None),
+            title_unseen: AtomicBool::new(false),
             workspace_name: "peer-host".into(),
             // No grid behind an agent surface; reported as 0×0 and Resize
             // is accepted-and-ignored (see `resize`).
@@ -3948,6 +3979,44 @@ impl PtySurface {
         process_cwd(child.pid).unwrap_or_else(|| self.cwd.clone())
     }
 
+    /// The name a layout shows for this surface: the window title its program
+    /// set, or the name it was spawned under when it set none.
+    pub fn display_title(&self) -> String {
+        self.live_title
+            .lock()
+            .ok()
+            .and_then(|title| title.clone())
+            .unwrap_or_else(|| self.title.clone())
+    }
+
+    /// Record a window title from the output. An empty one clears it.
+    /// Announces the surface on [`subscribe_title_changes`] when what a layout
+    /// shows changes and no earlier announcement is still unseen.
+    fn set_live_title(&self, title: String) {
+        let next = (!title.is_empty()).then_some(title);
+        let Ok(mut current) = self.live_title.lock() else {
+            return;
+        };
+        if *current == next {
+            return;
+        }
+        let before = current.clone().unwrap_or_else(|| self.title.clone());
+        let after = next.clone().unwrap_or_else(|| self.title.clone());
+        *current = next;
+        drop(current);
+        if before != after && !self.title_unseen.swap(true, Ordering::AcqRel) {
+            // Err only means no host is listening, as in most tests.
+            let _ = title_changes().send(self.surface_id.clone());
+        }
+    }
+
+    /// The host took the announced change; the next one is announced again.
+    /// Call it before reading [`PtySurface::display_title`] for a push, so a
+    /// change that lands after the read is never left unannounced.
+    pub fn mark_title_seen(&self) {
+        self.title_unseen.store(false, Ordering::Release);
+    }
+
     pub fn info(&self) -> SurfaceInfo {
         // Both are derived live. A branch pinned at spawn time would contradict
         // a cwd that has since moved into a different repository, and a viewer
@@ -4594,6 +4663,8 @@ impl PtySurface {
         let surface = Arc::new(PtySurface {
             surface_id: handoff.surface_id,
             title: handoff.title,
+            live_title: Mutex::new(None),
+            title_unseen: AtomicBool::new(false),
             workspace_name: handoff.workspace_name,
             cols: AtomicU32::new(0),
             rows: AtomicU32::new(0),
@@ -4697,6 +4768,8 @@ impl PtySurface {
         let surface = Arc::new(PtySurface {
             surface_id: handoff.surface_id,
             title: handoff.title,
+            live_title: Mutex::new(None),
+            title_unseen: AtomicBool::new(false),
             workspace_name: handoff.workspace_name,
             cols: AtomicU32::new(handoff.cols.into()),
             rows: AtomicU32::new(handoff.rows.into()),
@@ -10053,6 +10126,102 @@ mod tests {
             whole.snapshot(),
             "chunk-split escape must render identically to the unsplit form"
         );
+    }
+
+    /// A program's window title names the surface for viewers, an empty one
+    /// gives the spawn name back, and each change is announced once.
+    #[tokio::test]
+    async fn window_title_from_output_names_the_surface() {
+        let id = surface_id_from_name("osc-title");
+        let mut changes = subscribe_title_changes();
+        let surface = PtySurface::spawn(
+            id.clone(),
+            "shell 7".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "printf '\\033]2;first\\007'; sleep 0.3; \\
+                 printf '\\033]2;build \\342\\234\\263\\007'; read go; \\
+                 printf '\\033]2;build \\342\\234\\263\\007repeated'; read go; \\
+                 printf '\\033]2;\\007'; sleep 5",
+            ],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn osc-title surface");
+
+        async fn wait_for_title(surface: &PtySurface, want: &str) -> bool {
+            for _ in 0..100 {
+                if surface.display_title() == want {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            false
+        }
+        async fn announcements(changes: &mut broadcast::Receiver<Vec<u8>>, id: &[u8]) -> usize {
+            let mut count = 0;
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_millis(300), changes.recv())
+                    .await
+                {
+                    Ok(Ok(changed)) if changed == id => count += 1,
+                    Ok(Ok(_)) => {}
+                    // The channel is process-wide; other tests' shells title
+                    // their panes too.
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+                    _ => break,
+                }
+            }
+            count
+        }
+
+        assert!(
+            wait_for_title(&surface, "build \u{2733}").await,
+            "the program's title must name the surface"
+        );
+        assert_eq!(
+            surface.info().title,
+            "shell 7",
+            "clients select surfaces by the spawn name, so SurfaceInfo keeps it"
+        );
+        assert_eq!(
+            announcements(&mut changes, &id).await,
+            1,
+            "a second title before the host took the first announces nothing"
+        );
+        surface.mark_title_seen();
+
+        surface
+            .write_all(b"\n")
+            .expect("let the shell repeat its title");
+        let mut repeated = false;
+        for _ in 0..100 {
+            if surface
+                .screen_text()
+                .is_some_and(|text| text.contains("repeated"))
+            {
+                repeated = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let announced_on_repeat = announcements(&mut changes, &id).await;
+
+        surface
+            .write_all(b"\n")
+            .expect("let the shell clear its title");
+        let cleared = wait_for_title(&surface, "shell 7").await;
+        let announced_on_clear = announcements(&mut changes, &id).await;
+        surface.hangup();
+        assert!(repeated, "the shell must have repeated its title");
+        assert_eq!(
+            announced_on_repeat, 0,
+            "repeating the same title announces nothing"
+        );
+        assert!(cleared, "an empty title must give the spawn name back");
+        assert_eq!(announced_on_clear, 1, "clearing the title announces once");
     }
 
     /// Alt-screen: the snapshot must carry ESC[?1049h ahead of vt100's own

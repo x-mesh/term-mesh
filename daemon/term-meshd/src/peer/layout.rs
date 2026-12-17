@@ -534,7 +534,13 @@ impl LayoutStore {
                 let info = s.info();
                 (
                     info.surface_id.clone(),
-                    (info.title, info.cols, info.rows, info.cwd, s.is_busy()),
+                    (
+                        s.display_title(),
+                        info.cols,
+                        info.rows,
+                        info.cwd,
+                        s.is_busy(),
+                    ),
                 )
             })
             .collect();
@@ -1685,6 +1691,10 @@ struct SurfaceAdmission {
 /// divider sends at 150 ms, so anything in this range coalesces a drag
 /// into a handful of pushes instead of hundreds.
 const PUSH_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Shortest gap between two layout pushes that only carry new pane titles.
+/// A busy agent retitles its pane several times a second (a spinner), and
+/// every push rebuilds the roster for each subscriber.
+const TITLE_PUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Failure modes for `PeerHost::remove_workspace`, wired up to
 /// `DeleteWorkspaceRequest` in `connection.rs`. Through M2 the collection-
@@ -4041,6 +4051,57 @@ impl PeerHost {
         });
     }
 
+    /// Push the layout of each workspace whose pane titles changed, so the
+    /// sidebar of every viewer shows what the programs named their windows
+    /// instead of the names the panes were spawned under. Titles arriving
+    /// within [`TITLE_PUSH_INTERVAL`] share one push.
+    pub fn watch_title_changes(self: &Arc<Self>) {
+        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        let mut changes = super::surface::subscribe_title_changes();
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let mut changed = HashSet::new();
+                let mut lagged = false;
+                match changes.recv().await {
+                    Ok(surface_id) => {
+                        changed.insert(surface_id);
+                    }
+                    Err(RecvError::Lagged(_)) => lagged = true,
+                    Err(RecvError::Closed) => return,
+                }
+                tokio::time::sleep(TITLE_PUSH_INTERVAL).await;
+                loop {
+                    match changes.try_recv() {
+                        Ok(surface_id) => {
+                            changed.insert(surface_id);
+                        }
+                        Err(TryRecvError::Lagged(_)) => lagged = true,
+                        Err(_) => break,
+                    }
+                }
+                let Some(host) = host.upgrade() else { return };
+                for surface in host.pty.list() {
+                    if lagged || changed.contains(&surface.surface_id) {
+                        surface.mark_title_seen();
+                    }
+                }
+                // A lagged receiver does not know which surfaces it missed.
+                let workspaces: HashSet<Vec<u8>> = if lagged {
+                    host.workspaces.lock().unwrap().keys().cloned().collect()
+                } else {
+                    changed
+                        .iter()
+                        .filter_map(|surface_id| host.workspace_id_for_surface(surface_id))
+                        .collect()
+                };
+                for workspace_id in workspaces {
+                    host.schedule_layout_push(workspace_id);
+                }
+            }
+        });
+    }
+
     /// Debounced fan-out of `workspace_id`'s current tree to every
     /// connection. The snapshot is taken when the timer fires, so a burst
     /// of mutations against the SAME workspace yields one push carrying
@@ -6209,6 +6270,126 @@ mod tests {
         assert!(
             plain_rx.try_recv().is_err(),
             "the non-subscriber must still receive nothing"
+        );
+    }
+
+    /// A window title set by a pane's program reaches connected viewers in
+    /// a layout push, without any change to the tree.
+    #[tokio::test]
+    async fn window_title_change_pushes_the_layout() {
+        let manager = Arc::new(PtyManager::new());
+        let titled = PtySurface::spawn(
+            sid("titled"),
+            "shell 3".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "read go; printf '\\033]0;agent at work\\007'; sleep 5",
+            ],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn /bin/sh");
+        manager.insert_surface(Arc::clone(&titled));
+        let host = Arc::new(PeerHost::new(manager));
+        assert!(host.workspace_id_for_surface(&sid("titled")).is_some());
+        host.watch_title_changes();
+        let (tx, mut rx) = mpsc::channel(64);
+        // The sidebar reads the roster push, not the layout push.
+        let _client = host.clients.register_with_roster_flag(
+            tx,
+            Arc::new(AtomicU64::new(0)),
+            vec![0xE1; 16],
+            Arc::new(AtomicBool::new(true)),
+            false,
+        );
+
+        titled.write_all(b"\n").expect("release the shell");
+        let (mut in_layout, mut in_roster) = (false, false);
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(env) = rx.recv().await {
+                match env.payload {
+                    Some(Payload::WorkspaceUpdate(WorkspaceUpdate {
+                        kind: Some(workspace_update::Kind::WorkspaceLayout(changed)),
+                    })) => {
+                        in_layout |= format!("{:?}", changed.layout).contains("\"agent at work\"")
+                    }
+                    Some(Payload::WorkspaceListChanged(roster)) => {
+                        in_roster |=
+                            format!("{:?}", roster.workspaces).contains("\"agent at work\"")
+                    }
+                    _ => {}
+                }
+                if in_layout && in_roster {
+                    return;
+                }
+            }
+        })
+        .await;
+        titled.hangup();
+        assert!(
+            in_layout,
+            "the new title must reach viewers in a layout push"
+        );
+        assert!(
+            in_roster,
+            "the new title must reach the sidebar in a roster push"
+        );
+    }
+
+    /// A spinner that retitles ten times a second costs about one push a
+    /// second, not one per title.
+    #[tokio::test]
+    async fn window_title_pushes_are_throttled() {
+        let manager = Arc::new(PtyManager::new());
+        let spinner = PtySurface::spawn(
+            sid("spinner"),
+            "shell 4".into(),
+            "/bin/sh",
+            &[
+                "-c",
+                "read go; i=0; while [ $i -lt 30 ]; do \\
+                 printf '\\033]2;spin %d\\007' $i; i=$((i+1)); sleep 0.1; done; sleep 5",
+            ],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn /bin/sh");
+        manager.insert_surface(Arc::clone(&spinner));
+        let host = Arc::new(PeerHost::new(manager));
+        host.watch_title_changes();
+        let (tx, mut rx) = mpsc::channel(256);
+        let _client = host
+            .clients
+            .register(tx, Arc::new(AtomicU64::new(0)), vec![0xE2; 16]);
+
+        spinner.write_all(b"\n").expect("start the spinner");
+        let mut pushes = 0;
+        let mut last_title_seen = false;
+        let window = tokio::time::sleep(Duration::from_millis(4500));
+        tokio::pin!(window);
+        loop {
+            tokio::select! {
+                _ = &mut window => break,
+                env = rx.recv() => {
+                    let Some(env) = env else { break };
+                    if let Some(Payload::WorkspaceUpdate(WorkspaceUpdate {
+                        kind: Some(workspace_update::Kind::WorkspaceLayout(changed)),
+                    })) = env.payload
+                    {
+                        pushes += 1;
+                        last_title_seen |= format!("{:?}", changed.layout).contains("\"spin 29\"");
+                    }
+                }
+            }
+        }
+        spinner.hangup();
+        assert!(last_title_seen, "the last title must still reach viewers");
+        assert!(
+            (2..=6).contains(&pushes),
+            "30 titles over 3 s must cost a few pushes, got {pushes}"
         );
     }
 
