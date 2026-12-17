@@ -636,14 +636,20 @@ class TabManager {
         enqueueSessionSave(backup: false)
     }
 
+    func prepareSessionForUpdate() throws {
+        guard persistsSessionState else { return }
+        sessionSaveWorkItem?.cancel()
+        let session = savedSessionState()
+        let url = URL(fileURLWithPath: SessionRestoreSettings.sessionFilePath)
+        try Self.sessionSaveQueue.sync {
+            try Self.writeSession(session, to: url, backup: true)
+        }
+    }
+
     nonisolated static func writeSession(_ session: SavedSessionState, to url: URL, backup: Bool) throws {
         let data = try JSONEncoder().encode(session)
         if backup && !session.workspaces.isEmpty {
-            do {
-                try data.write(to: url.appendingPathExtension("before-update"), options: .atomic)
-            } catch {
-                Logger.app.error("session-restore: update backup failed: \(error, privacy: .public)")
-            }
+            try data.write(to: url.appendingPathExtension("before-update"), options: .atomic)
         }
         try data.write(to: url, options: .atomic)
     }

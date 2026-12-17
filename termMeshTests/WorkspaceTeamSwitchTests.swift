@@ -9,6 +9,32 @@ import XCTest
 
 @MainActor
 final class WorkspaceTeamSwitchTests: XCTestCase {
+    func testProjectRestoreRetry() {
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        XCTAssertTrue(TeamOrchestrator.updateRestoreNeedsRetry(expected: [first, second, first], known: [first.lowercased()], attempt: 3, limit: 30))
+        XCTAssertFalse(TeamOrchestrator.updateRestoreNeedsRetry(expected: [first, second], known: [first.lowercased(), second], attempt: 3, limit: 30))
+        XCTAssertFalse(TeamOrchestrator.updateRestoreNeedsRetry(expected: [first], known: [], attempt: 29, limit: 30))
+        XCTAssertFalse(TeamOrchestrator.updateRestoreNeedsRetry(expected: ["invalid"], known: [], attempt: 0, limit: 30))
+        let now = Date()
+        let deadline = now.addingTimeInterval(30)
+        XCTAssertTrue(TeamOrchestrator.shouldRetryUpdateResume(responseMissing: true, always: true, expected: true, now: now, deadline: deadline))
+        XCTAssertFalse(TeamOrchestrator.shouldRetryUpdateResume(responseMissing: false, always: true, expected: true, now: now, deadline: deadline))
+        XCTAssertFalse(TeamOrchestrator.shouldRetryUpdateResume(responseMissing: true, always: false, expected: true, now: now, deadline: deadline))
+        XCTAssertFalse(TeamOrchestrator.shouldRetryUpdateResume(responseMissing: true, always: true, expected: true, now: deadline, deadline: deadline))
+        var requested: Set<String> = []
+        XCTAssertTrue(TeamOrchestrator.claimRestoreNotification(first, requested: &requested))
+        XCTAssertFalse(TeamOrchestrator.claimRestoreNotification(first.lowercased(), requested: &requested))
+    }
+
+    func testPeerLeaderIsNotEligibleForUpdateSnapshot() {
+        XCTAssertFalse(TeamOrchestrator.keepsLiveSnapshotForQuit(
+            updating: true, restoreEnabled: true, leaderMode: "claude",
+            ownsRemotePresentation: true, teamUUID: UUID().uuidString,
+            leaderEndpoint: .peer(hostKey: "mac-sub")
+        ))
+    }
+
     func testOnlyLocalProjectUpdatesKeepLiveSnapshots() {
         func keep(update: Bool = true, enabled: Bool = true, mode: String = "claude",
                   owner: Bool = true, uuid: String? = UUID().uuidString) -> Bool {

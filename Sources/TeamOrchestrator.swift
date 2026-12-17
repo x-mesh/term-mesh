@@ -11028,56 +11028,73 @@ final class TeamOrchestrator: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "project.updateWorkspaces") }
     }
 
+    func prepareProjectsForUpdate() throws -> [String: String] {
+        let restoreEnabled = DaemonOwnedPaneSettings.isEnabled && FleetRestoreMode.current != .never
+        var workspaceIDs: [String: String] = [:]
+        for team in teams.values {
+            guard !team.agents.isEmpty, !team.agents.allSatisfy({ $0.panelId == nil }),
+                  Self.keepsLiveSnapshotForQuit(
+                    updating: true, restoreEnabled: restoreEnabled, leaderMode: team.leaderMode,
+                    ownsRemotePresentation: team.ownsRemotePresentation, teamUUID: team.teamUuid,
+                    leaderEndpoint: team.leaderEndpoint
+                  ), let uuid = team.teamUuid else { continue }
+            let payload = Self.buildLiveSnapshotParams(
+                team: team,
+                appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+                appSocketPath: SocketControlSettings.socketPath()
+            )
+            let response = panePersistQueue.sync {
+                TermMeshDaemon.shared.rpcCallRaw(method: "team.snapshot_pane", params: payload)
+            }
+            guard Self.validUpdateSnapshot(response, uuid: uuid, agentCount: team.agents.count) else {
+                throw NSError(domain: "term-mesh.update", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not save Project \(uuid)."])
+            }
+            workspaceIDs[uuid.lowercased()] = team.workspaceId.uuidString
+        }
+        return workspaceIDs
+    }
+
+    static func validUpdateSnapshot(_ response: String?, uuid: String, agentCount: Int) -> Bool {
+        guard let data = response?.data(using: .utf8),
+              let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              result["error"] == nil,
+              let returnedUUID = result["team_uuid"] as? String,
+              returnedUUID.lowercased() == uuid.lowercased(),
+              let path = result["snapshot_path"] as? String, !path.isEmpty,
+              let written = result["agents_written"] as? Int else { return false }
+        return written == agentCount
+    }
+
+    func commitPreparedProjectsForUpdate(_ workspaceIDs: [String: String]) {
+        Self.updateWorkspaces = workspaceIDs
+    }
+
     static func keepsLiveSnapshotForQuit(
         updating: Bool, restoreEnabled: Bool, leaderMode: String,
-        ownsRemotePresentation: Bool, teamUUID: String?
+        ownsRemotePresentation: Bool, teamUUID: String?, leaderEndpoint: LeaderEndpoint = .local
     ) -> Bool {
-        updating && restoreEnabled && leaderMode != "adopted"
+        guard case .local = leaderEndpoint else { return false }
+        return updating && restoreEnabled && leaderMode != "adopted"
             && shouldPersistProjectPresentationSnapshot(presentationOwnedByRequester: ownsRemotePresentation)
             && teamUUID.flatMap(UUID.init(uuidString:)) != nil
     }
 
-    func archiveAllLivePaneTeamsForQuit(updating: Bool = false) {
-        // Pane-mode = at least one agent has a real GUI panel. Mirrors the
-        // skip rule in `archivePaneTeamIfApplicable`.
-        let live = teams.values.filter { team in
-            !team.agents.isEmpty && !team.agents.allSatisfy { $0.panelId == nil }
+    func archiveAllLivePaneTeamsForQuit(updating: Bool = false, prepared: [String: String]? = nil) {
+        let live = teams.values.filter { !$0.agents.isEmpty && !$0.agents.allSatisfy { $0.panelId == nil } }
+        var preserved = prepared ?? [:]
+        if updating && prepared == nil {
+            do {
+                preserved = try prepareProjectsForUpdate()
+                commitPreparedProjectsForUpdate(preserved)
+            } catch {
+                Logger.team.error("Update snapshot preparation failed: \(error.localizedDescription, privacy: .public)")
+            }
+        } else if !updating {
+            Self.updateWorkspaces = [:]
         }
-        #if DEBUG
-        dlog("[archive_pane] quit hook: total teams=\(teams.count) live-pane=\(live.count)")
-        #endif
-        var workspaceIDs: [String: String] = [:]
-        defer { Self.updateWorkspaces = workspaceIDs }
-        if live.isEmpty { return }
-        Logger.team.info("[archive_pane] quit: saving \(live.count) live pane team(s)")
         liveSnapshotDebounce?.cancel()
-        let restoreEnabled = DaemonOwnedPaneSettings.isEnabled && FleetRestoreMode.current != .never
         for team in live {
-            let keepLive = Self.keepsLiveSnapshotForQuit(
-                updating: updating, restoreEnabled: restoreEnabled, leaderMode: team.leaderMode,
-                ownsRemotePresentation: team.ownsRemotePresentation, teamUUID: team.teamUuid
-            )
-            if keepLive, case .local = team.leaderEndpoint, let uuid = team.teamUuid {
-                Logger.team.notice("update: preserving live Project \(uuid, privacy: .public)")
-                workspaceIDs[uuid.lowercased()] = team.workspaceId.uuidString
-                let payload = Self.buildLiveSnapshotParams(
-                    team: team,
-                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
-                    appSocketPath: SocketControlSettings.socketPath()
-                )
-                // Archiving removes the live directory that list_live_pane scans on launch.
-                let response = panePersistQueue.sync {
-                    TermMeshDaemon.shared.rpcCallRaw(method: "team.snapshot_pane", params: payload)
-                }
-                if let data = response?.data(using: .utf8),
-                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   result["error"] == nil { continue }
-                Logger.team.warning("Update snapshot unconfirmed, retaining previous live snapshot")
-                continue
-            }
-            if updating {
-                Logger.team.notice("update: archive mode=\(team.leaderMode, privacy: .public) restore=\(restoreEnabled) owner=\(team.ownsRemotePresentation)")
-            }
+            if let uuid = team.teamUuid, preserved[uuid.lowercased()] != nil { continue }
             archivePaneTeamIfApplicable(team, synchronous: true)
         }
     }
@@ -12730,14 +12747,33 @@ final class TeamOrchestrator: ObservableObject {
     /// Scan for crash-recoverable live snapshots and publish them. In
     /// `always` mode each candidate immediately posts
     /// `.restoreFleetRequested` (handled where a `TabManager` is in scope).
+    private var updateRestoreDeadline: Date?
+    private var completedUpdateRestores: Set<String> = []
+    private var requestedUpdateRestores: Set<String> = []
+
+    static func updateRestoreNeedsRetry(expected: [String], known: [String], attempt: Int, limit: Int) -> Bool {
+        let pending = Set(expected.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+            .subtracting(known.map { $0.lowercased() })
+        return !pending.isEmpty && attempt + 1 < limit
+    }
+
+    static func shouldRetryUpdateResume(responseMissing: Bool, always: Bool, expected: Bool, now: Date, deadline: Date?) -> Bool {
+        responseMissing && always && expected && deadline.map { now < $0 } == true
+    }
+
+    static func claimRestoreNotification(_ uuid: String, requested: inout Set<String>) -> Bool {
+        requested.insert(uuid.lowercased()).inserted
+    }
+
     func detectRestorableFleets(attempt: Int = 0) {
         guard FleetRestoreMode.current != .never else { return }
+        if attempt == 0 { updateRestoreDeadline = Date().addingTimeInterval(30) }
         // The parse fix below is the real fix; testing shows a freshly-spawned
         // daemon is ready by launch+1.5s (restore succeeds on attempt 0). This
         // short retry is defense-in-depth only — for a cold or loaded daemon
         // that might briefly report an empty scan — and stops on the first
         // non-empty result, so the normal path runs exactly once.
-        let maxAttempts = 3
+        let maxAttempts = 30
         let params: [String: Any] = [
             "limit": 20,
             "app_socket_path": SocketControlSettings.socketPath(),
@@ -12765,11 +12801,15 @@ final class TeamOrchestrator: ObservableObject {
             #endif
             DispatchQueue.main.async { [self] in
                 let liveUuids = self.teams.values.compactMap { $0.teamUuid }
+                var seen: Set<String> = []
                 let fleets: [RestorableFleet] = rows.compactMap { row in
                     guard let uuid = row["team_uuid"] as? String,
                           let name = row["team_name"] as? String,
+                          seen.insert(uuid.lowercased()).inserted,
                           !Self.isLiveTeamUuid(uuid, among: liveUuids),
-                          !self.dismissedFleetUuids.contains(uuid) else { return nil }
+                          !self.dismissedFleetUuids.contains(where: { $0.lowercased() == uuid.lowercased() }),
+                          !self.completedUpdateRestores.contains(uuid.lowercased()),
+                          !self.restoreInFlightUuids.contains(where: { $0.lowercased() == uuid.lowercased() }) else { return nil }
                     let ts = (row["last_snapshot_at"] as? Double) ?? 0
                     return RestorableFleet(
                         teamUuid: uuid,
@@ -12780,18 +12820,32 @@ final class TeamOrchestrator: ObservableObject {
                         hasAnySession: (row["has_any_session"] as? Bool) ?? false
                     )
                 }
-                self.restorableFleets = fleets
-                if fleets.isEmpty {
+                if FleetRestoreMode.current == .ask {
+                    let newIDs = Set(fleets.map { $0.teamUuid.lowercased() })
+                    self.restorableFleets = self.restorableFleets.filter { !newIDs.contains($0.teamUuid.lowercased()) } + fleets
+                } else {
+                    self.restorableFleets = fleets
+                }
+                let expected = Set(Self.updateWorkspaces.keys.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+                let known = Set(fleets.map { $0.teamUuid.lowercased() })
+                    .union(liveUuids.map { $0.lowercased() })
+                    .union(self.dismissedFleetUuids.map { $0.lowercased() })
+                    .union(self.completedUpdateRestores)
+                if attempt + 1 >= maxAttempts && !expected.subtracting(known).isEmpty {
+                    Logger.team.warning("[restore-fleet] update restore scan exhausted; use manual recovery")
+                }
+                if (expected.isEmpty && fleets.isEmpty && attempt < 2) || Self.updateRestoreNeedsRetry(expected: Array(expected), known: Array(known), attempt: attempt, limit: maxAttempts) {
                     if attempt + 1 < maxAttempts {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                             self?.detectRestorableFleets(attempt: attempt + 1)
                         }
                     }
-                    return
+                    if fleets.isEmpty { return }
                 }
                 Logger.team.info("[restore-fleet] detected \(fleets.count) restorable fleet(s)")
                 if FleetRestoreMode.current == .always {
                     for fleet in fleets {
+                        guard Self.claimRestoreNotification(fleet.teamUuid, requested: &self.requestedUpdateRestores) else { continue }
                         NotificationCenter.default.post(
                             name: .restoreFleetRequested,
                             object: nil,
@@ -12810,9 +12864,22 @@ final class TeamOrchestrator: ObservableObject {
     func restoreFleet(
         teamUuid: String,
         tabManager: TabManager,
+        retryingUpdate: Bool = false,
         completion: ((Bool, String?) -> Void)? = nil
     ) {
-        guard !restoreInFlightUuids.contains(teamUuid) else {
+        let normalizedUUID = teamUuid.lowercased()
+        guard FleetRestoreMode.current != .never,
+              !dismissedFleetUuids.contains(where: { $0.lowercased() == normalizedUUID }),
+              !completedUpdateRestores.contains(normalizedUUID),
+              !Self.isLiveTeamUuid(teamUuid, among: teams.values.compactMap({ $0.teamUuid })) else {
+            completion?(false, "restore no longer eligible")
+            return
+        }
+        if retryingUpdate && FleetRestoreMode.current != .always {
+            completion?(false, "automatic restore disabled")
+            return
+        }
+        guard !restoreInFlightUuids.contains(where: { $0.lowercased() == normalizedUUID }) else {
             completion?(false, "restore already in flight")
             return
         }
@@ -12839,12 +12906,37 @@ final class TeamOrchestrator: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.restoreInFlightUuids.remove(teamUuid)
+                guard FleetRestoreMode.current != .never,
+                      !self.dismissedFleetUuids.contains(where: { $0.lowercased() == normalizedUUID }),
+                      !self.completedUpdateRestores.contains(normalizedUUID),
+                      !Self.isLiveTeamUuid(teamUuid, among: self.teams.values.compactMap({ $0.teamUuid })) else {
+                    completion?(false, "restore no longer eligible")
+                    return
+                }
                 if let errMsg {
                     Logger.team.warning("[restore-fleet] resume_pane failed uuid=\(teamUuid, privacy: .public): \(errMsg, privacy: .public)")
+                    if Self.shouldRetryUpdateResume(
+                        responseMissing: raw == nil, always: FleetRestoreMode.current == .always,
+                        expected: Self.updateWorkspaces.keys.contains(where: { $0.lowercased() == normalizedUUID }),
+                        now: Date(), deadline: self.updateRestoreDeadline
+                    ) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak tabManager] in
+                            guard let self, let tabManager else { completion?(false, "restore context unavailable"); return }
+                            guard let deadline = self.updateRestoreDeadline, Date() < deadline else {
+                                completion?(false, "restore retry deadline exceeded")
+                                return
+                            }
+                            self.restoreFleet(teamUuid: teamUuid, tabManager: tabManager, retryingUpdate: true, completion: completion)
+                        }
+                        return
+                    }
+                    if raw == nil { Logger.team.warning("[restore-fleet] resume retry ended; use manual recovery") }
                     completion?(false, errMsg)
                     return
                 }
                 guard let resultDict,
+                      let returnedUUID = resultDict["team_uuid"] as? String,
+                      returnedUUID.lowercased() == normalizedUUID,
                       let team = self.adoptResumedPaneTeam(result: resultDict, tabManager: tabManager)
                 else {
                     Logger.team.warning("[restore-fleet] adopt failed uuid=\(teamUuid, privacy: .public)")
@@ -12852,6 +12944,7 @@ final class TeamOrchestrator: ObservableObject {
                     return
                 }
                 self.restorableFleets.removeAll { $0.teamUuid == teamUuid }
+                self.completedUpdateRestores.insert(normalizedUUID)
                 Logger.team.info("[restore-fleet] restored team '\(team.id, privacy: .public)' (\(team.agents.count) agents)")
                 completion?(true, nil)
             }

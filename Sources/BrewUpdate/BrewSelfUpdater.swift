@@ -93,6 +93,10 @@ final class BrewSelfUpdateViewModel: ObservableObject {
 
 @MainActor
 final class BrewSelfUpdater {
+    static func prepareAndSpawn(prepare: () throws -> Void, spawn: () throws -> Void) throws {
+        try prepare()
+        try spawn()
+    }
     nonisolated static let defaultOutdatedInterval: TimeInterval = 30 * 60      // 30 min
     nonisolated static let defaultRefreshInterval: TimeInterval = 6 * 60 * 60   // 6 h
     /// How stale the tap may be before an outdated check refreshes it first.
@@ -586,6 +590,10 @@ final class BrewSelfUpdater {
         }
 #endif
 
+        guard let appDelegate = AppDelegate.shared else {
+            viewModel.update(state: .error(message: "Update preparation is unavailable."))
+            return false
+        }
         UpdateLogStore.shared.append("brew self-update: spawning helper for \(description) (caller pid=\(callerPid))")
 
         let process = Process()
@@ -596,11 +604,17 @@ final class BrewSelfUpdater {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try Self.prepareAndSpawn(prepare: { try appDelegate.prepareForUpdate() }, spawn: { try process.run() })
             helperSpawned = true
+            appDelegate.finishPreparingUpdate()
         } catch {
+            appDelegate.cancelPreparingUpdate()
             UpdateLogStore.shared.append("brew self-update: helper spawn failed — \(error.localizedDescription)")
-            viewModel.update(state: .error(message: "Failed to launch update helper: \(error.localizedDescription)"))
+            let alert = NSAlert()
+            alert.messageText = "Could not prepare or start update"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
             return false
         }
 

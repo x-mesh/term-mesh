@@ -1263,6 +1263,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Only when there are any, and never for longer than `quitGrace` — a
     /// tidy exit is worth a second, not a quit that hangs because a peer
     /// stopped answering.
+    private var preparedUpdateWorkspaces: [String: String]?
+    private var updatePreparationCommitted = false
+
+    func prepareForUpdate() throws {
+        preparedUpdateWorkspaces = nil
+        preparedUpdateWorkspaces = try TeamOrchestrator.shared.prepareProjectsForUpdate()
+        try tabManager?.prepareSessionForUpdate()
+    }
+
+    func finishPreparingUpdate() {
+        guard let preparedUpdateWorkspaces else { return }
+        TeamOrchestrator.shared.commitPreparedProjectsForUpdate(preparedUpdateWorkspaces)
+        updatePreparationCommitted = true
+    }
+
+    func cancelPreparingUpdate() {
+        preparedUpdateWorkspaces = nil
+        updatePreparationCommitted = false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Quitting closes every pane on the way out, and that must not end
         // the shells the daemon keeps for the next launch.
@@ -1337,9 +1357,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         let updating = brewSelfUpdater.isRestartingForUpdate
-        tabManager?.finishSessionSaveForQuit(updating: updating)
+        if !updatePreparationCommitted {
+            tabManager?.finishSessionSaveForQuit(updating: updating)
+        }
         TeamOrchestrator.shared.flushProjectPresentationLayoutsForQuit()
-        TeamOrchestrator.shared.archiveAllLivePaneTeamsForQuit(updating: updating)
+        TeamOrchestrator.shared.archiveAllLivePaneTeamsForQuit(
+            updating: updating, prepared: updatePreparationCommitted ? preparedUpdateWorkspaces : nil
+        )
         TerminalController.shared.stop()
         // Worktree cleanup, if enabled, was started in applicationShouldTerminate
         // so it can run while the daemon is still up.

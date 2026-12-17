@@ -20,6 +20,49 @@ import XCTest
 /// a hand-built struct, which is the only place the defect was ever visible.
 @MainActor
 final class SessionRestoreIdentityTests: XCTestCase {
+    func testFutureSessionBytesArePreserved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let data = Data("{\"version\":999,\"selectedIndex\":0,\"workspaces\":[]}".utf8)
+        try data.write(to: url)
+        XCTAssertNil(TabManager.loadSavedSession(at: url))
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("session.json.unreadable-") })
+        XCTAssertEqual(try Data(contentsOf: backup), data)
+    }
+    func testUpdatePreparationFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.json")
+        let original = Data("original".utf8)
+        try original.write(to: url)
+        try FileManager.default.createDirectory(at: url.appendingPathExtension("before-update"), withIntermediateDirectories: false)
+        XCTAssertThrowsError(try TabManager.writeSession(manager().savedSessionState(), to: url, backup: true))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        let uuid = UUID().uuidString
+        let valid = "{\"team_uuid\":\"\(uuid)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
+        let wrong = "{\"team_uuid\":\"\(UUID().uuidString)\",\"snapshot_path\":\"/tmp/snapshot\",\"agents_written\":1}"
+        var spawned = 0
+        for response in [nil, wrong] {
+            XCTAssertThrowsError(try BrewSelfUpdater.prepareAndSpawn(prepare: {
+                guard TeamOrchestrator.validUpdateSnapshot(response, uuid: uuid, agentCount: 1) else {
+                    throw NSError(domain: "test", code: 1)
+                }
+            }, spawn: { spawned += 1 }))
+        }
+        XCTAssertEqual(spawned, 0)
+        try BrewSelfUpdater.prepareAndSpawn(prepare: {
+            XCTAssertTrue(TeamOrchestrator.validUpdateSnapshot(valid, uuid: uuid, agentCount: 1))
+        }, spawn: { spawned += 1 })
+        XCTAssertEqual(spawned, 1)
+        XCTAssertThrowsError(try BrewSelfUpdater.prepareAndSpawn(prepare: {}, spawn: {
+            throw NSError(domain: "test", code: 2)
+        }))
+    }
+
     func testUpdateCheckpointSurvivesLaterAutosaves() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
