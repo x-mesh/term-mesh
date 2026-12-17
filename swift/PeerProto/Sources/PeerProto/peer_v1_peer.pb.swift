@@ -1052,6 +1052,24 @@ public nonisolated struct Termmesh_Peer_V1_Envelope: Sendable {
     set {payload = .portsControlPairResponse(newValue)}
   }
 
+  /// Ask a host to open a relay pane on a terminal another machine owns.
+  /// Gated behind capability "pane.origin.add.v1".
+  public var addOriginPaneRequest: Termmesh_Peer_V1_AddOriginPaneRequest {
+    get {
+      if case .addOriginPaneRequest(let v)? = payload {return v}
+      return Termmesh_Peer_V1_AddOriginPaneRequest()
+    }
+    set {payload = .addOriginPaneRequest(newValue)}
+  }
+
+  public var addOriginPaneResponse: Termmesh_Peer_V1_AddOriginPaneResponse {
+    get {
+      if case .addOriginPaneResponse(let v)? = payload {return v}
+      return Termmesh_Peer_V1_AddOriginPaneResponse()
+    }
+    set {payload = .addOriginPaneResponse(newValue)}
+  }
+
   public var error: Termmesh_Peer_V1_Error {
     get {
       if case .error(let v)? = payload {return v}
@@ -1148,6 +1166,10 @@ public nonisolated struct Termmesh_Peer_V1_Envelope: Sendable {
     /// Redeem a one-shot token minted by an exact live PTY attachment.
     case portsControlPairRequest(Termmesh_Peer_V1_PortsControlPairRequest)
     case portsControlPairResponse(Termmesh_Peer_V1_PortsControlPairResponse)
+    /// Ask a host to open a relay pane on a terminal another machine owns.
+    /// Gated behind capability "pane.origin.add.v1".
+    case addOriginPaneRequest(Termmesh_Peer_V1_AddOriginPaneRequest)
+    case addOriginPaneResponse(Termmesh_Peer_V1_AddOriginPaneResponse)
     case error(Termmesh_Peer_V1_Error)
 
   }
@@ -2031,6 +2053,165 @@ public nonisolated struct Termmesh_Peer_V1_PaneOrigin: Sendable {
       .none,
       .ownerIdentityUnknown,
       .exportDisabled,
+    ]
+
+  }
+
+  public init() {}
+}
+
+/// Ask the host to open, in one of its own workspaces, a relay pane on a
+/// terminal that a third machine owns. The host dials that machine over a
+/// route of its own (never the viewer's) and answers once the pane is placed
+/// or the attempt failed. Viewers then see the new leaf through its
+/// `PaneOrigin` tag, as with any other relay pane on the host.
+///
+/// Gated behind capability "pane.origin.add.v1", which only a host that can
+/// hold relay panes advertises. A host without it ignores the request and
+/// sends nothing back. The answer names the request by envelope seq
+/// (correlation_id), as CreateWorkspaceResponse does.
+/// See docs/design/relay-add-pane-to-host-workspace.md.
+public nonisolated struct Termmesh_Peer_V1_AddOriginPaneRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Host-side workspace that receives the pane.
+  public var workspaceID: Data = Data()
+
+  /// Layout surface id of the pane to split beside. Empty = the workspace's
+  /// focused pane on the host, or the seed of an empty workspace.
+  public var besideSurfaceID: Data = Data()
+
+  /// "horizontal" (side-by-side) or "vertical" (stacked), as SplitPaneRequest.
+  public var orientation: String = String()
+
+  /// Where the terminal runs, in the same form a host tags a relay leaf with.
+  public var origin: Termmesh_Peer_V1_PaneOrigin {
+    get {_origin ?? Termmesh_Peer_V1_PaneOrigin()}
+    set {_origin = newValue}
+  }
+  /// Returns true if `origin` has been explicitly set.
+  public var hasOrigin: Bool {self._origin != nil}
+  /// Clears the value of `origin`. Subsequent reads from it will return its default value.
+  public mutating func clearOrigin() {self._origin = nil}
+
+  /// Viewer-chosen id that stays the same when the viewer resends after a
+  /// timeout or a reconnect. The host dedupes on it; the response itself is
+  /// matched by envelope seq, as CreateWorkspaceResponse is.
+  public var requestID: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _origin: Termmesh_Peer_V1_PaneOrigin? = nil
+}
+
+public nonisolated struct Termmesh_Peer_V1_AddOriginPaneResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: Data = Data()
+
+  public var result: Termmesh_Peer_V1_AddOriginPaneResponse.Result = .unspecified
+
+  /// Host-side surface id of the new relay pane. Empty unless RESULT_ADDED.
+  public var surfaceID: Data = Data()
+
+  /// One line of the underlying error for RESULT_UNREACHABLE and
+  /// RESULT_AUTH_REJECTED. Display only; sanitized by the receiver.
+  public var cause: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum Result: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case added // = 1
+
+    /// host setting is off
+    case disabled // = 2
+
+    /// origin machine key is the host's own
+    case ownerIsHost // = 3
+    case noMatchingHost // = 4
+    case unverifiedHost // = 5
+    case ownerSocketUnknown // = 6
+    case machineMismatch // = 7
+    case ownerIdentityUnknown // = 8
+    case unreachable // = 9
+    case authRejected // = 10
+    case surfaceGone // = 11
+
+    /// workspace or beside pane no longer exists
+    case targetGone // = 12
+
+    /// the host's workspace is itself a mirror
+    case targetIsMirror // = 13
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .added
+      case 2: self = .disabled
+      case 3: self = .ownerIsHost
+      case 4: self = .noMatchingHost
+      case 5: self = .unverifiedHost
+      case 6: self = .ownerSocketUnknown
+      case 7: self = .machineMismatch
+      case 8: self = .ownerIdentityUnknown
+      case 9: self = .unreachable
+      case 10: self = .authRejected
+      case 11: self = .surfaceGone
+      case 12: self = .targetGone
+      case 13: self = .targetIsMirror
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .added: return 1
+      case .disabled: return 2
+      case .ownerIsHost: return 3
+      case .noMatchingHost: return 4
+      case .unverifiedHost: return 5
+      case .ownerSocketUnknown: return 6
+      case .machineMismatch: return 7
+      case .ownerIdentityUnknown: return 8
+      case .unreachable: return 9
+      case .authRejected: return 10
+      case .surfaceGone: return 11
+      case .targetGone: return 12
+      case .targetIsMirror: return 13
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [Termmesh_Peer_V1_AddOriginPaneResponse.Result] = [
+      .unspecified,
+      .added,
+      .disabled,
+      .ownerIsHost,
+      .noMatchingHost,
+      .unverifiedHost,
+      .ownerSocketUnknown,
+      .machineMismatch,
+      .ownerIdentityUnknown,
+      .unreachable,
+      .authRejected,
+      .surfaceGone,
+      .targetGone,
+      .targetIsMirror,
     ]
 
   }
@@ -3891,7 +4072,7 @@ nonisolated extension Termmesh_Peer_V1_TeamLeaderRole: SwiftProtobuf._ProtoNameP
 
 nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}correlation_id\0\u{2}\u{8}hello\0\u{3}auth_challenge\0\u{1}auth\0\u{3}auth_result\0\u{4}\u{7}list_surfaces\0\u{3}surface_list\0\u{3}attach_surface\0\u{3}attach_result\0\u{3}detach_surface\0\u{3}list_workspaces\0\u{3}workspace_list\0\u{3}workspace_control\0\u{3}create_workspace_request\0\u{3}create_workspace_response\0\u{3}pty_data\0\u{1}input\0\u{1}resize\0\u{3}grid_snapshot\0\u{3}data_ack\0\u{3}scrollback_request\0\u{3}scrollback_chunk\0\u{4}\u{4}workspace_update\0\u{3}rename_workspace_request\0\u{3}delete_workspace_request\0\u{3}ensure_surface_request\0\u{3}ensure_surface_response\0\u{3}terminate_surface_request\0\u{3}terminate_surface_response\0\u{3}host_stats\0\u{3}list_teams\0\u{3}team_list\0\u{1}ping\0\u{1}pong\0\u{3}team_call_request\0\u{3}team_call_response\0\u{3}team_leader_bootstrap_request\0\u{3}team_leader_bootstrap_response\0\u{3}subscribe_workspace_list\0\u{3}workspace_list_changed\0\u{3}team_leader_command_request\0\u{3}team_leader_command_response\0\u{1}goodbye\0\u{3}surface_exited\0\u{3}upsert_project_presentation_request\0\u{3}upsert_project_presentation_response\0\u{3}repair_stale_project_presentation_request\0\u{3}repair_stale_project_presentation_response\0\u{3}relay_telemetry\0\u{3}ports_observe_request\0\u{3}ports_observe_response\0\u{3}ports_forward_request\0\u{3}ports_forward_response\0\u{3}ports_serve_request\0\u{3}ports_serve_response\0\u{3}ports_control_pair_request\0\u{3}ports_control_pair_response\0\u{2}\u{19}error\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}correlation_id\0\u{2}\u{8}hello\0\u{3}auth_challenge\0\u{1}auth\0\u{3}auth_result\0\u{4}\u{7}list_surfaces\0\u{3}surface_list\0\u{3}attach_surface\0\u{3}attach_result\0\u{3}detach_surface\0\u{3}list_workspaces\0\u{3}workspace_list\0\u{3}workspace_control\0\u{3}create_workspace_request\0\u{3}create_workspace_response\0\u{3}pty_data\0\u{1}input\0\u{1}resize\0\u{3}grid_snapshot\0\u{3}data_ack\0\u{3}scrollback_request\0\u{3}scrollback_chunk\0\u{4}\u{4}workspace_update\0\u{3}rename_workspace_request\0\u{3}delete_workspace_request\0\u{3}ensure_surface_request\0\u{3}ensure_surface_response\0\u{3}terminate_surface_request\0\u{3}terminate_surface_response\0\u{3}host_stats\0\u{3}list_teams\0\u{3}team_list\0\u{1}ping\0\u{1}pong\0\u{3}team_call_request\0\u{3}team_call_response\0\u{3}team_leader_bootstrap_request\0\u{3}team_leader_bootstrap_response\0\u{3}subscribe_workspace_list\0\u{3}workspace_list_changed\0\u{3}team_leader_command_request\0\u{3}team_leader_command_response\0\u{1}goodbye\0\u{3}surface_exited\0\u{3}upsert_project_presentation_request\0\u{3}upsert_project_presentation_response\0\u{3}repair_stale_project_presentation_request\0\u{3}repair_stale_project_presentation_response\0\u{3}relay_telemetry\0\u{3}ports_observe_request\0\u{3}ports_observe_response\0\u{3}ports_forward_request\0\u{3}ports_forward_response\0\u{3}ports_serve_request\0\u{3}ports_serve_response\0\u{3}ports_control_pair_request\0\u{3}ports_control_pair_response\0\u{3}add_origin_pane_request\0\u{3}add_origin_pane_response\0\u{2}\u{17}error\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4629,6 +4810,32 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
           self.payload = .portsControlPairResponse(v)
         }
       }()
+      case 75: try {
+        var v: Termmesh_Peer_V1_AddOriginPaneRequest?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .addOriginPaneRequest(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .addOriginPaneRequest(v)
+        }
+      }()
+      case 76: try {
+        var v: Termmesh_Peer_V1_AddOriginPaneResponse?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .addOriginPaneResponse(let m) = current {v = m; self.payload = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .addOriginPaneResponse(v)
+        }
+      }()
       case 99: try {
         var v: Termmesh_Peer_V1_Error?
         var hadOneofValue = false
@@ -4882,6 +5089,14 @@ nonisolated extension Termmesh_Peer_V1_Envelope: SwiftProtobuf.Message, SwiftPro
     case .portsControlPairResponse?: try {
       guard case .portsControlPairResponse(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 74)
+    }()
+    case .addOriginPaneRequest?: try {
+      guard case .addOriginPaneRequest(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 75)
+    }()
+    case .addOriginPaneResponse?: try {
+      guard case .addOriginPaneResponse(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 76)
     }()
     case .error?: try {
       guard case .error(let v)? = self.payload else { preconditionFailure() }
@@ -6336,6 +6551,109 @@ nonisolated extension Termmesh_Peer_V1_PaneOrigin: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Termmesh_Peer_V1_PaneOrigin.Unavailable: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0UNAVAILABLE_NONE\0\u{1}UNAVAILABLE_OWNER_IDENTITY_UNKNOWN\0\u{1}UNAVAILABLE_EXPORT_DISABLED\0")
+}
+
+nonisolated extension Termmesh_Peer_V1_AddOriginPaneRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AddOriginPaneRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}beside_surface_id\0\u{1}orientation\0\u{1}origin\0\u{3}request_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.besideSurfaceID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.orientation) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._origin) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.besideSurfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.besideSurfaceID, fieldNumber: 2)
+    }
+    if !self.orientation.isEmpty {
+      try visitor.visitSingularStringField(value: self.orientation, fieldNumber: 3)
+    }
+    try { if let v = self._origin {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_AddOriginPaneRequest, rhs: Termmesh_Peer_V1_AddOriginPaneRequest) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.besideSurfaceID != rhs.besideSurfaceID {return false}
+    if lhs.orientation != rhs.orientation {return false}
+    if lhs._origin != rhs._origin {return false}
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_AddOriginPaneResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AddOriginPaneResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}result\0\u{3}surface_id\0\u{1}cause\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.result) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.cause) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.requestID, fieldNumber: 1)
+    }
+    if self.result != .unspecified {
+      try visitor.visitSingularEnumField(value: self.result, fieldNumber: 2)
+    }
+    if !self.surfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.surfaceID, fieldNumber: 3)
+    }
+    if !self.cause.isEmpty {
+      try visitor.visitSingularStringField(value: self.cause, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_AddOriginPaneResponse, rhs: Termmesh_Peer_V1_AddOriginPaneResponse) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.result != rhs.result {return false}
+    if lhs.surfaceID != rhs.surfaceID {return false}
+    if lhs.cause != rhs.cause {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_AddOriginPaneResponse.Result: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RESULT_UNSPECIFIED\0\u{1}RESULT_ADDED\0\u{1}RESULT_DISABLED\0\u{1}RESULT_OWNER_IS_HOST\0\u{1}RESULT_NO_MATCHING_HOST\0\u{1}RESULT_UNVERIFIED_HOST\0\u{1}RESULT_OWNER_SOCKET_UNKNOWN\0\u{1}RESULT_MACHINE_MISMATCH\0\u{1}RESULT_OWNER_IDENTITY_UNKNOWN\0\u{1}RESULT_UNREACHABLE\0\u{1}RESULT_AUTH_REJECTED\0\u{1}RESULT_SURFACE_GONE\0\u{1}RESULT_TARGET_GONE\0\u{1}RESULT_TARGET_IS_MIRROR\0")
 }
 
 nonisolated extension Termmesh_Peer_V1_CreateWorkspaceRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

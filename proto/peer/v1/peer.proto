@@ -120,6 +120,10 @@ message Envelope {
     // Redeem a one-shot token minted by an exact live PTY attachment.
     PortsControlPairRequest ports_control_pair_request = 73;
     PortsControlPairResponse ports_control_pair_response = 74;
+    // Ask a host to open a relay pane on a terminal another machine owns.
+    // Gated behind capability "pane.origin.add.v1".
+    AddOriginPaneRequest add_origin_pane_request = 75;
+    AddOriginPaneResponse add_origin_pane_response = 76;
 
     Error error = 99;
   }
@@ -650,6 +654,59 @@ message PaneOrigin {
   // The name this host knows the owner by. For display only, never matched.
   string display_name_hint = 4;
   Unavailable unavailable = 5;
+}
+
+// Ask the host to open, in one of its own workspaces, a relay pane on a
+// terminal that a third machine owns. The host dials that machine over a
+// route of its own (never the viewer's) and answers once the pane is placed
+// or the attempt failed. Viewers then see the new leaf through its
+// `PaneOrigin` tag, as with any other relay pane on the host.
+//
+// Gated behind capability "pane.origin.add.v1", which only a host that can
+// hold relay panes advertises. A host without it ignores the request and
+// sends nothing back. The answer names the request by envelope seq
+// (correlation_id), as CreateWorkspaceResponse does.
+// See docs/design/relay-add-pane-to-host-workspace.md.
+message AddOriginPaneRequest {
+  // Host-side workspace that receives the pane.
+  bytes workspace_id = 1;
+  // Layout surface id of the pane to split beside. Empty = the workspace's
+  // focused pane on the host, or the seed of an empty workspace.
+  bytes beside_surface_id = 2;
+  // "horizontal" (side-by-side) or "vertical" (stacked), as SplitPaneRequest.
+  string orientation = 3;
+  // Where the terminal runs, in the same form a host tags a relay leaf with.
+  PaneOrigin origin = 4;
+  // Viewer-chosen id that stays the same when the viewer resends after a
+  // timeout or a reconnect. The host dedupes on it; the response itself is
+  // matched by envelope seq, as CreateWorkspaceResponse is.
+  bytes request_id = 5;
+}
+
+message AddOriginPaneResponse {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    RESULT_ADDED = 1;
+    RESULT_DISABLED = 2;           // host setting is off
+    RESULT_OWNER_IS_HOST = 3;      // origin machine key is the host's own
+    RESULT_NO_MATCHING_HOST = 4;
+    RESULT_UNVERIFIED_HOST = 5;
+    RESULT_OWNER_SOCKET_UNKNOWN = 6;
+    RESULT_MACHINE_MISMATCH = 7;
+    RESULT_OWNER_IDENTITY_UNKNOWN = 8;
+    RESULT_UNREACHABLE = 9;
+    RESULT_AUTH_REJECTED = 10;
+    RESULT_SURFACE_GONE = 11;
+    RESULT_TARGET_GONE = 12;       // workspace or beside pane no longer exists
+    RESULT_TARGET_IS_MIRROR = 13;  // the host's workspace is itself a mirror
+  }
+  bytes request_id = 1;
+  Result result = 2;
+  // Host-side surface id of the new relay pane. Empty unless RESULT_ADDED.
+  bytes surface_id = 3;
+  // One line of the underlying error for RESULT_UNREACHABLE and
+  // RESULT_AUTH_REJECTED. Display only; sanitized by the receiver.
+  string cause = 4;
 }
 
 // ============================================================

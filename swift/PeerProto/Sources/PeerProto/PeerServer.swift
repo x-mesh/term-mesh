@@ -513,6 +513,15 @@ public protocol PeerSurfaceProvider: AnyObject, Sendable {
         context: PeerPortShareAuthorizationContext
     ) async -> Termmesh_Peer_V1_PortsServeResponse
     func supportsPortSharing() async -> Bool
+    /// Whether this host can open a relay pane on a third machine for a
+    /// viewer (`pane.origin.add.v1`).
+    func supportsAddOriginPane() async -> Bool
+    /// Open a relay pane on the machine `request.origin` names, in one of this
+    /// host's workspaces, and say what happened. May take seconds (an SSH
+    /// connect); the server runs it off the connection's read loop.
+    func addOriginPane(
+        _ request: Termmesh_Peer_V1_AddOriginPaneRequest
+    ) async -> Termmesh_Peer_V1_AddOriginPaneResponse
 }
 
 public struct PeerPortShareAuthorizationContext: Sendable, Equatable {
@@ -671,6 +680,15 @@ public extension PeerSurfaceProvider {
         return response
     }
     func supportsPortSharing() async -> Bool { false }
+    func supportsAddOriginPane() async -> Bool { false }
+    func addOriginPane(
+        _ request: Termmesh_Peer_V1_AddOriginPaneRequest
+    ) async -> Termmesh_Peer_V1_AddOriginPaneResponse {
+        var response = Termmesh_Peer_V1_AddOriginPaneResponse()
+        response.requestID = request.requestID
+        response.result = .disabled
+        return response
+    }
 }
 
 /// Provider for the list-only case: static surfaces, no attach support.
@@ -2626,6 +2644,8 @@ actor PeerServerSession {
     /// while another peer cannot replay a captured grant.
     private var clientPeerID = Data()
     private var portControlOnly = false
+    /// This session's Hello advertised `pane.origin.add.v1`.
+    private var acceptsAddOriginPane = false
     private var portControlScope: PeerPortControlAttachmentScope?
     private var scopedPortForwardLeases: Set<Data> = []
     /// What the client called itself in its Hello, kept so `session-end` can
@@ -3054,6 +3074,10 @@ actor PeerServerSession {
             if await provider.supportsAgentBackground() {
                 advertisedCapabilities.append(PeerCapability.surfaceAgentBackgroundV1)
             }
+            if await provider.supportsAddOriginPane() {
+                advertisedCapabilities.append(PeerCapability.paneOriginAddV1)
+                acceptsAddOriginPane = true
+            }
             if !(await provider.supportsPortObservation()) {
                 advertisedCapabilities.removeAll { $0 == PeerCapability.portsObserveV1 }
             }
@@ -3375,6 +3399,18 @@ actor PeerServerSession {
             }
             if workspaceID != nil {
                 try await pushWorkspaceListChanged(await provider.listWorkspaces())
+            }
+
+        case (.ready, .addOriginPaneRequest(let request)):
+            // A host that did not advertise the capability treats this like
+            // any payload it does not know: no reply.
+            guard acceptsAddOriginPane else { break }
+            // The host may need seconds to reach the owner over SSH; this
+            // connection keeps reading input and resizes meanwhile.
+            let correlation = env.seq
+            Task { [weak self, provider] in
+                let response = await provider.addOriginPane(request)
+                try? await self?.sendAddOriginPaneResponse(response, correlation: correlation)
             }
 
         case (.ready, .renameWorkspaceRequest(let req)):
@@ -4583,6 +4619,16 @@ actor PeerServerSession {
 
     private func sendEnvelope(configure: (inout Termmesh_Peer_V1_Envelope) -> Void) async throws {
         try await sendEnvelopeWithCorrelation(0, configure: configure)
+    }
+
+    private func sendAddOriginPaneResponse(
+        _ response: Termmesh_Peer_V1_AddOriginPaneResponse,
+        correlation: UInt64
+    ) async throws {
+        guard state == .ready else { return }
+        try await sendEnvelopeWithCorrelation(correlation) { inner in
+            inner.addOriginPaneResponse = response
+        }
     }
 
     private func sendEnvelopeWithCorrelation(
