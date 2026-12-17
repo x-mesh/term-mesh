@@ -3,8 +3,9 @@
 //! tear-pbt generates sequences of ensures over the three admission paths, an
 //! admission close, and races that start an ensure and the close together on
 //! two threads, and runs them against a real `PeerHost`. Invariants:
-//! - an ensure after the close is refused with `EnsureError::Closing`, which
-//!   an app retries against the next daemon;
+//! - an ensure before the close is admitted, and one after it is refused
+//!   with `EnsureError::Closing`, which an app retries against the next
+//!   daemon; a race gets one of the two;
 //! - no surface appears after the close: the live set equals the set the close
 //!   saw while it held the admission lock, which is what a handoff carries.
 //!
@@ -103,9 +104,21 @@ fn violation(host: &Arc<PeerHost>, actions: &[Action]) -> Option<String> {
                 ensured.join().unwrap()
             }),
         };
-        if closed_before && !matches!(result, Err(EnsureError::Closing)) {
+        // A spawn failure (the exec handshake timing out on a loaded machine)
+        // is the pty's answer, not the gate's, so it passes while admission
+        // is open. A race may land on either side of the close.
+        let allowed = match (*action, closed_before) {
+            (_, true) => matches!(result, Err(EnsureError::Closing)),
+            (Action::Race(_), false) => matches!(
+                result,
+                Ok(()) | Err(EnsureError::Closing) | Err(EnsureError::Spawn(_))
+            ),
+            _ => matches!(result, Ok(()) | Err(EnsureError::Spawn(_))),
+        };
+        if !allowed {
+            let when = if closed_before { "after" } else { "before" };
             return Some(format!(
-                "step {step} {action:?} after the close got {result:?}"
+                "step {step} {action:?} {when} the close got {result:?}"
             ));
         }
     }
