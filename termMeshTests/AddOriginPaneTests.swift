@@ -38,6 +38,17 @@ final class AddOriginPaneTests: XCTestCase {
         XCTAssertEqual(workspace.paneId(forPanelId: source.id), before.last)
     }
 
+    func testEdgeDropAnchorsOnAnotherTabOrNothing() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let target = try XCTUnwrap(workspace.panels.keys.first)
+        let source = try XCTUnwrap(workspace.newTerminalSplit(from: target, orientation: .horizontal))
+        let targetPane = try XCTUnwrap(workspace.paneId(forPanelId: target))
+        let sourcePane = try XCTUnwrap(workspace.paneId(forPanelId: source.id))
+        XCTAssertEqual(workspace.mirrorDropAnchor(source: source.id, target: targetPane), target)
+        XCTAssertNil(workspace.mirrorDropAnchor(source: source.id, target: sourcePane))
+    }
+
     func testMoveToUpperEdgeKeepsBothPanels() throws {
         _ = NSApplication.shared
         let workspace = Workspace()

@@ -3666,11 +3666,23 @@ final class Workspace: Identifiable {
         )
     }
 
+    /// The host moves a surface beside another surface, so a pane whose only
+    /// tab is the one being dragged has nothing to move it beside.
+    func mirrorDropAnchor(source: UUID, target: PaneID) -> UUID? {
+        bonsplitController.tabs(inPane: target).lazy
+            .compactMap { self.panelIdFromSurfaceId($0.id) }
+            .first { $0 != source }
+    }
+
+    // The drop is already consumed, so a move that cannot be sent beeps like
+    // the mirror's other refused actions instead of vanishing.
     private func forwardMirrorDrop(source: UUID, target: PaneID, orientation: SplitOrientation, first: Bool) {
-        guard let tab = bonsplitController.tabs(inPane: target).first(where: {
-            panelIdFromSurfaceId($0.id) != source
-        }), let anchor = panelIdFromSurfaceId(tab.id) else { return }
-        peerMirror?.forwardMove(source: source, target: anchor, orientation: orientation, first: first)
+        guard let anchor = mirrorDropAnchor(source: source, target: target),
+              peerMirror?.forwardMove(source: source, target: anchor, orientation: orientation, first: first) == true
+        else {
+            NSSound.beep()
+            return
+        }
     }
 
     func movePeerPane(source: UUID, target: UUID, orientation: SplitOrientation, first: Bool) -> Bool {
