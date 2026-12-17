@@ -2592,10 +2592,20 @@ final class TeamOrchestrator: ObservableObject {
                     model: Self.resolveClaudeModelArg(agentModel),
                     effort: agentEffort,
                     instructions: agentInstructions,
-                    extraArgs: extraArgs,
+                    extraArgs: Self.nativeClaudeArguments(
+                        extraArgs: extraArgs, resumeSessionId: resumeSessionId
+                    ),
                     environment: nativeEnvironment,
                     protectedEnvironmentKeys: protectedNativeKeys
                 )
+                // A native Claude states its session id on the pipe. Without
+                // it the team's snapshot holds no id, the archive written at
+                // quit has nothing to resume, and the daemon's gc deletes it.
+                agentPanel.session.onSessionId = { [teamName, agentName] sid in
+                    TeamOrchestrator.shared.applyClaudeSessionId(
+                        teamName: teamName, agentName: agentName, sid: sid
+                    )
+                }
             }
             // The turn states its own end and carries its final text, so the
             // reply is read from that rather than scraped off a screen.
@@ -10789,6 +10799,25 @@ final class TeamOrchestrator: ObservableObject {
         return best?.sid
     }
 
+    /// Arguments for a native Claude agent: `--resume <sid>` follows the
+    /// caller's extras when the team is being resumed. The terminal path puts
+    /// the same flag on its command string, which a native agent never runs.
+    nonisolated static func nativeClaudeArguments(
+        extraArgs: [String], resumeSessionId: String?
+    ) -> [String] {
+        guard let sid = resumeSessionId?.trimmingCharacters(in: .whitespaces),
+              !sid.isEmpty else { return extraArgs }
+        return extraArgs + ["--resume", sid]
+    }
+
+    /// Whether a daemon snapshot's team uuid names a team this app runs. The
+    /// app writes `UUID().uuidString` (upper case) and the daemon stores the
+    /// lower-case form, so a plain comparison offered a running team for
+    /// restore.
+    nonisolated static func isLiveTeamUuid(_ uuid: String, among live: [String]) -> Bool {
+        live.contains { $0.caseInsensitiveCompare(uuid) == .orderedSame }
+    }
+
     /// D3-A: callback installed by `ClaudeSessionWatcher.bindIfNeeded()`
     /// when the first claude pane is spawned. Stamps the captured Claude sid
     /// onto the matching `AgentMember.claudeSessionId` and syncs daemon state.
@@ -12668,11 +12697,11 @@ final class TeamOrchestrator: ObservableObject {
             if rows.isEmpty { dlog("restore.detect empty rawNil=\(raw == nil) attempt=\(attempt)") }
             #endif
             DispatchQueue.main.async { [self] in
-                let liveUuids = Set(self.teams.values.compactMap { $0.teamUuid })
+                let liveUuids = self.teams.values.compactMap { $0.teamUuid }
                 let fleets: [RestorableFleet] = rows.compactMap { row in
                     guard let uuid = row["team_uuid"] as? String,
                           let name = row["team_name"] as? String,
-                          !liveUuids.contains(uuid),
+                          !Self.isLiveTeamUuid(uuid, among: liveUuids),
                           !self.dismissedFleetUuids.contains(uuid) else { return nil }
                     let ts = (row["last_snapshot_at"] as? Double) ?? 0
                     return RestorableFleet(
