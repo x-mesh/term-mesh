@@ -280,6 +280,56 @@ struct ShellIntegrationHealth {
     }
 }
 
+/// Shorter forms of a sidebar path that keep its last folder whole, for a
+/// card too narrow for the full path. Cutting the tail instead dropped the
+/// folder name, which is the part that tells workspaces apart.
+enum SidebarPathAbbreviation {
+    /// `~/a/b/c/leaf` → full, `~/…/c/leaf`, `…/leaf`; each strictly shorter
+    /// than the one before, so a short path keeps only the forms it needs.
+    static func candidates(for path: String) -> [String] {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let leaf = parts.last else { return [trimmed] }
+        let root: String
+        let rest: [String]
+        if trimmed.hasPrefix("~") {
+            root = "~"
+            rest = Array(parts.dropFirst())
+        } else {
+            root = ""
+            rest = parts
+        }
+        var forms = [trimmed]
+        func add(_ form: String) {
+            if let previous = forms.last, form.count < previous.count {
+                forms.append(form)
+            }
+        }
+        if rest.count >= 3 {
+            add(root + "/…/" + rest[rest.count - 2] + "/" + leaf)
+        }
+        if rest.count >= 2 {
+            add("…/" + leaf)
+        }
+        return forms
+    }
+
+    /// The forms of several paths shown on one line, shortened together, each
+    /// after `prefix` (the branch summary).
+    static func candidates(forPaths paths: [String], prefix: String = "", separator: String = " | ") -> [String] {
+        let each = paths.map { candidates(for: $0) }
+        let levels = each.map(\.count).max() ?? 0
+        var forms: [String] = []
+        for level in 0..<levels {
+            let line = prefix + each.map { $0[min(level, $0.count - 1)] }.joined(separator: separator)
+            if forms.last != line {
+                forms.append(line)
+            }
+        }
+        return forms.isEmpty ? [prefix] : forms
+    }
+}
+
 enum SidebarBranchOrdering {
     struct BranchEntry: Equatable {
         let name: String

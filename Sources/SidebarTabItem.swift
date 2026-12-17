@@ -562,11 +562,12 @@ struct TabItemView: View, Equatable {
                                             .padding(.horizontal, 1)
                                     }
                                     if let directory = line.directory {
-                                        Text(directory)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(activeSecondaryColor(0.75))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
+                                        SidebarFittingPathText(
+                                            forms: SidebarPathAbbreviation.candidates(for: directory),
+                                            font: .system(size: 10, design: .monospaced),
+                                            color: activeSecondaryColor(0.75)
+                                        )
+                                        .help(directory)
                                     }
                                 }
                             }
@@ -580,11 +581,12 @@ struct TabItemView: View, Equatable {
                             .font(.system(size: 9))
                             .foregroundColor(activeSecondaryColor(0.6))
                     }
-                    Text(dirRow)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(activeSecondaryColor(0.75))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    SidebarFittingPathText(
+                        forms: dirRow.forms,
+                        font: .system(size: 10, design: .monospaced),
+                        color: activeSecondaryColor(0.75)
+                    )
+                    .help(dirRow.fullPaths.joined(separator: "\n"))
                 }
             }
 
@@ -1190,21 +1192,16 @@ struct TabItemView: View, Equatable {
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
     }
 
-    private var branchDirectoryRow: String? {
-        var parts: [String] = []
-
-        // Git branch (if enabled and available)
-        if sidebarShowGitBranch, let gitSummary = gitBranchSummaryText {
-            parts.append(gitSummary)
+    /// The branch summary and the directories, longest form first; the row
+    /// shows the first form that fits the card.
+    private var branchDirectoryRow: (forms: [String], fullPaths: [String])? {
+        let branch = sidebarShowGitBranch ? gitBranchSummaryText : nil
+        let directories = directoryEntries
+        if directories.isEmpty {
+            return branch.map { ([$0], []) }
         }
-
-        // Directory summary
-        if let dirs = directorySummaryText {
-            parts.append(dirs)
-        }
-
-        let result = parts.joined(separator: " · ")
-        return result.isEmpty ? nil : result
+        let prefix = branch.map { $0 + " · " } ?? ""
+        return (SidebarPathAbbreviation.candidates(forPaths: directories, prefix: prefix), directories)
     }
 
     private var gitBranchSummaryText: String? {
@@ -1227,8 +1224,8 @@ struct TabItemView: View, Equatable {
         }
     }
 
-    private var directorySummaryText: String? {
-        guard !tab.panels.isEmpty else { return nil }
+    private var directoryEntries: [String] {
+        guard !tab.panels.isEmpty else { return [] }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var seen: Set<String> = []
         var entries: [String] = []
@@ -1240,7 +1237,7 @@ struct TabItemView: View, Equatable {
                 entries.append(shortened)
             }
         }
-        return entries.isEmpty ? nil : entries.joined(separator: " | ")
+        return entries
     }
 
     private func logLevelIcon(_ level: SidebarLogLevel) -> String {
@@ -2329,5 +2326,30 @@ enum SidebarDropPlanner {
         let clampedInsertion = max(0, min(insertionPosition, totalCount))
         let adjusted = clampedInsertion > sourceIndex ? clampedInsertion - 1 : clampedInsertion
         return max(0, min(adjusted, max(0, totalCount - 1)))
+    }
+}
+
+/// One line of path text that shows the longest of `forms` the width allows,
+/// and truncates the last form only when even that does not fit.
+private struct SidebarFittingPathText: View {
+    let forms: [String]
+    let font: Font
+    let color: Color
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(Array(forms.dropLast().enumerated()), id: \.offset) { _, form in
+                Text(form)
+                    .font(font)
+                    .foregroundColor(color)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            Text(forms.last ?? "")
+                .font(font)
+                .foregroundColor(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
     }
 }
