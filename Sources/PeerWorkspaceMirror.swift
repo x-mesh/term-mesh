@@ -650,7 +650,11 @@ final class PeerWorkspaceMirrorController {
         request.targetSurfaceID = to
         request.orientation = orientation.rawValue
         request.insertFirst = first
-        Task { try? await session.requestMovePane(request) }
+        // The drop is consumed before the send finishes, so a move that never
+        // left still owes the user the same beep as one refused up front.
+        Task {
+            do { try await session.requestMovePane(request) } catch { NSSound.beep() }
+        }
         return true
     }
 
