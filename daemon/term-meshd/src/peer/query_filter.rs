@@ -65,6 +65,9 @@ pub(super) enum LiveQueryKind {
 pub struct QueryFilter {
     state: State,
     pending: Vec<u8>,
+    /// The last window title (`OSC 0` or `OSC 2`) seen since
+    /// [`QueryFilter::take_title`]. Empty means the program cleared it.
+    title: Option<String>,
 }
 
 impl Default for QueryFilter {
@@ -72,6 +75,7 @@ impl Default for QueryFilter {
         Self {
             state: State::Ground,
             pending: Vec::with_capacity(64),
+            title: None,
         }
     }
 }
@@ -101,7 +105,18 @@ impl QueryFilter {
             4 => State::OscEsc,
             _ => return None,
         };
-        Some(Self { state, pending })
+        Some(Self {
+            state,
+            pending,
+            title: None,
+        })
+    }
+
+    /// The window title the output set since the last call, if it set one.
+    /// The sequence itself still reaches viewers, so their own terminals
+    /// title the pane as before.
+    pub fn take_title(&mut self) -> Option<String> {
+        self.title.take()
     }
 
     /// Process PTY output bytes. Returns:
@@ -280,6 +295,9 @@ impl QueryFilter {
         } else if let Some(reply) = osc_query_reply(&self.pending) {
             responses.extend_from_slice(&reply);
         } else {
+            if let Some(title) = window_title(&self.pending) {
+                self.title = Some(title);
+            }
             out.extend_from_slice(&self.pending);
             out.extend_from_slice(terminator);
         }
@@ -369,6 +387,22 @@ fn csi_query_reply(pending: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
+/// The title an `OSC 0` (icon name and title) or `OSC 2` (title) sets.
+/// `body` holds the OSC introducer plus its payload, as in
+/// [`osc_query_reply`]. Control characters are dropped: the title is shown
+/// in another machine's sidebar, not interpreted by a terminal.
+fn window_title(body: &[u8]) -> Option<String> {
+    let payload = body.strip_prefix(b"\x1b]")?;
+    let text = payload
+        .strip_prefix(b"0;")
+        .or_else(|| payload.strip_prefix(b"2;"))?;
+    let title: String = String::from_utf8_lossy(text)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    Some(title.trim().to_string())
+}
+
 /// `body` holds the OSC introducer plus its payload: ESC ']' Ps ; Pt.
 fn osc_query_reply(body: &[u8]) -> Option<Vec<u8>> {
     if body.len() < 4 {
@@ -394,6 +428,47 @@ mod tests {
 
     fn process(filter: &mut QueryFilter, input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<ModeEvent>) {
         filter.process(input)
+    }
+
+    #[test]
+    fn window_title_is_recorded_and_still_passed_through() {
+        for (input, title) in [
+            (
+                b"\x1b]0;build \xe2\x9c\xb3\x07".as_slice(),
+                "build \u{2733}",
+            ),
+            (b"\x1b]2;  spaced  \x1b\\", "spaced"),
+            (b"\x1b]2;\x07", ""),
+        ] {
+            for split in 0..=input.len() {
+                let mut filter = QueryFilter::default();
+                let (mut out, replies, _) = filter.process(&input[..split]);
+                let (tail, more_replies, _) = filter.process(&input[split..]);
+                out.extend(tail);
+                assert_eq!(out, input, "split at {split}");
+                assert!(replies.is_empty() && more_replies.is_empty());
+                assert_eq!(
+                    filter.take_title().as_deref(),
+                    Some(title),
+                    "split at {split}"
+                );
+                assert_eq!(filter.take_title(), None, "a title is taken once");
+            }
+        }
+    }
+
+    #[test]
+    fn other_osc_and_control_bytes_do_not_set_a_title() {
+        let mut filter = QueryFilter::default();
+        filter.process(b"\x1b]1;icon\x07\x1b]7;file:///tmp\x07\x1b]11;?\x07plain");
+        assert_eq!(filter.take_title(), None);
+
+        filter.process(b"\x1b]2;a\x01b\x07\x1b]0;last\x07");
+        assert_eq!(
+            filter.take_title().as_deref(),
+            Some("last"),
+            "the latest title in one pass wins"
+        );
     }
 
     #[test]

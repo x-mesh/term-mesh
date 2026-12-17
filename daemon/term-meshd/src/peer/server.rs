@@ -146,6 +146,9 @@ pub async fn serve(
     // this path — wired here (rather than baked into `with_workspaces`)
     // so that constructor stays I/O-free for every test/embedder caller.
     host.set_persist_path(workspaces_path);
+    // Only the daemon pushes title changes; test hosts stay quiet unless a
+    // test starts the watcher itself.
+    host.watch_title_changes();
     // Only the daemon has a monitor; the test/embedder constructors below
     // leave the host without one and simply never push HostStats.
     host.set_monitor(monitor_rx);
