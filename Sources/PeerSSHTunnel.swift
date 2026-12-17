@@ -873,14 +873,20 @@ final class PeerSSHTunnel: @unchecked Sendable {
             let probe = self.backoffReachabilityProbe()
             // A wake left over from the previous loop is not about this one.
             _ = self.takeBackoffWake()
+            // Carried across sleeps: a link that returns while an ssh attempt
+            // is failing is first seen by the next sleep, and only the earlier
+            // refusal says it came back.
+            var lastReachable: Bool?
             while !Task.isCancelled, attempt <= Self.maxReconnectAttempts {
                 self.emit(.reconnecting(attempt: attempt))
                 let delaySec = min(30, 1 << min(attempt - 1, 5))
-                _ = await Self.sleepOutBackoff(
+                let slept = await Self.sleepOutBackoff(
                     seconds: TimeInterval(delaySec),
+                    previouslyReachable: lastReachable,
                     probe: probe,
                     takeWake: { [weak self] in self?.takeBackoffWake() ?? true }
                 )
+                lastReachable = slept.reachable
                 if Task.isCancelled { break }
                 let stillWants = self.lock.withLock { self.wantsRunning }
                 if !stillWants { break }
@@ -958,6 +964,12 @@ final class PeerSSHTunnel: @unchecked Sendable {
         case cancelled
     }
 
+    struct BackoffSleep: Equatable {
+        let wake: BackoffWake
+        /// The last probe answer, or the one passed in when none came.
+        let reachable: Bool?
+    }
+
     static let backoffPollSeconds: TimeInterval = 0.25
     static let backoffProbeIntervalSeconds: TimeInterval = 2
     static let backoffProbeTimeoutSeconds: TimeInterval = 1.5
@@ -972,24 +984,34 @@ final class PeerSSHTunnel: @unchecked Sendable {
     /// Sleeps `seconds` unless woken first. A link that returns while the
     /// loop sleeps used to wait out the rest of a 30-second sleep before ssh
     /// even started; past the router, no network-path change reports it.
+    ///
+    /// Probing stops once the host answers: the connect question is settled,
+    /// and probing on would knock on its ssh port every interval for the
+    /// whole retry budget while ssh fails for some other reason.
     nonisolated static func sleepOutBackoff(
         seconds: TimeInterval,
+        previouslyReachable: Bool? = nil,
         pollSeconds: TimeInterval = backoffPollSeconds,
         probeIntervalSeconds: TimeInterval = backoffProbeIntervalSeconds,
         probe: (@Sendable () async -> Bool?)?,
         takeWake: () -> Bool
-    ) async -> BackoffWake {
+    ) async -> BackoffSleep {
         let deadline = Date().addingTimeInterval(seconds)
-        let probes = probe != nil && seconds > probeIntervalSeconds
-        var reachable: Bool? = probes ? await probe?() : nil
-        var nextProbe = Date().addingTimeInterval(probeIntervalSeconds)
+        var reachable = previouslyReachable
+        var probing = probe != nil && seconds > probeIntervalSeconds && reachable != true
+        var nextProbe = Date()
         while Date() < deadline {
-            if Task.isCancelled { return .cancelled }
-            if takeWake() { return .woken }
-            if probes, Date() >= nextProbe {
+            if Task.isCancelled { return BackoffSleep(wake: .cancelled, reachable: reachable) }
+            if takeWake() { return BackoffSleep(wake: .woken, reachable: reachable) }
+            if probing, Date() >= nextProbe {
                 let now = await probe?() ?? nil
-                if linkReturned(previous: reachable, current: now) { return .linkReturned }
-                if now != nil { reachable = now }
+                if linkReturned(previous: reachable, current: now) {
+                    return BackoffSleep(wake: .linkReturned, reachable: now)
+                }
+                if let now {
+                    reachable = now
+                    if now { probing = false }
+                }
                 nextProbe = Date().addingTimeInterval(probeIntervalSeconds)
                 continue
             }
@@ -997,10 +1019,10 @@ final class PeerSSHTunnel: @unchecked Sendable {
             do {
                 try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000))
             } catch {
-                return .cancelled
+                return BackoffSleep(wake: .cancelled, reachable: reachable)
             }
         }
-        return .elapsed
+        return BackoffSleep(wake: .elapsed, reachable: reachable)
     }
 
     private func emit(_ newState: PeerSSHTunnelState) {

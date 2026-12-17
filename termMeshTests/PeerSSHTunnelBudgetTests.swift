@@ -209,19 +209,48 @@ final class PeerSSHTunnelBackoffWakeTests: XCTestCase {
             seconds: 30, pollSeconds: 0.01, probeIntervalSeconds: 0.05,
             probe: { answers.next() }, takeWake: { false }
         )
-        XCTAssertEqual(wake, .linkReturned)
+        XCTAssertEqual(wake.wake, .linkReturned)
+        XCTAssertEqual(wake.reachable, true)
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
         XCTAssertEqual(answers.asked, 3)
     }
 
-    func test_aHostThatAnsweredAllAlongKeepsItsBackoff() async {
+    /// An ssh that fails for another reason (auth, a dead daemon) must not
+    /// cost the host a connect on its ssh port every probe interval.
+    func test_aHostThatAnswersIsAskedOnceAndKeepsItsBackoff() async {
         let answers = Answers([true])
         let wake = await PeerSSHTunnel.sleepOutBackoff(
             seconds: 0.3, pollSeconds: 0.01, probeIntervalSeconds: 0.05,
             probe: { answers.next() }, takeWake: { false }
         )
-        XCTAssertEqual(wake, .elapsed)
-        XCTAssertGreaterThan(answers.asked, 2)
+        XCTAssertEqual(wake, PeerSSHTunnel.BackoffSleep(wake: .elapsed, reachable: true))
+        XCTAssertEqual(answers.asked, 1)
+    }
+
+    /// The link came back while an ssh attempt was failing: the sleep before
+    /// saw a refusal, so the next sleep's first answer is the return.
+    func test_aRefusalFromTheSleepBeforeMakesTheFirstAnswerAReturn() async {
+        let answers = Answers([true])
+        let started = Date()
+        let wake = await PeerSSHTunnel.sleepOutBackoff(
+            seconds: 30, previouslyReachable: false, pollSeconds: 0.01, probeIntervalSeconds: 0.05,
+            probe: { answers.next() }, takeWake: { false }
+        )
+        XCTAssertEqual(wake, PeerSSHTunnel.BackoffSleep(wake: .linkReturned, reachable: true))
+        XCTAssertEqual(answers.asked, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    /// After that return the loop carries `true`, so a host whose ssh still
+    /// fails is not probed again and gets no second early wake.
+    func test_aHostAlreadySeenAnsweringIsNotProbed() async {
+        let answers = Answers([false, true])
+        let wake = await PeerSSHTunnel.sleepOutBackoff(
+            seconds: 0.3, previouslyReachable: true, pollSeconds: 0.01, probeIntervalSeconds: 0.05,
+            probe: { answers.next() }, takeWake: { false }
+        )
+        XCTAssertEqual(wake, PeerSSHTunnel.BackoffSleep(wake: .elapsed, reachable: true))
+        XCTAssertEqual(answers.asked, 0)
     }
 
     func test_anUnprobeableHostSleepsTheWholeDelay() async {
@@ -230,7 +259,7 @@ final class PeerSSHTunnelBackoffWakeTests: XCTestCase {
             seconds: 0.3, pollSeconds: 0.01, probeIntervalSeconds: 0.05,
             probe: { answers.next() }, takeWake: { false }
         )
-        XCTAssertEqual(wake, .elapsed)
+        XCTAssertEqual(wake, PeerSSHTunnel.BackoffSleep(wake: .elapsed, reachable: nil))
     }
 
     func test_aShortDelayDoesNotProbe() async {
@@ -239,7 +268,7 @@ final class PeerSSHTunnelBackoffWakeTests: XCTestCase {
             seconds: 0.1, pollSeconds: 0.01, probeIntervalSeconds: 0.5,
             probe: { answers.next() }, takeWake: { false }
         )
-        XCTAssertEqual(wake, .elapsed)
+        XCTAssertEqual(wake.wake, .elapsed)
         XCTAssertEqual(answers.asked, 0)
     }
 
@@ -250,7 +279,7 @@ final class PeerSSHTunnelBackoffWakeTests: XCTestCase {
             seconds: 30, pollSeconds: 0.01, probe: nil,
             takeWake: { polls += 1; return polls >= 3 }
         )
-        XCTAssertEqual(wake, .woken)
+        XCTAssertEqual(wake.wake, .woken)
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 

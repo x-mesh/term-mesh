@@ -184,12 +184,13 @@ def main() -> int:
         row = wait_for(healthy, "pane healthy after the link returned", 90, step_s=0.05)
         recovery_s = time.monotonic() - restored_at
         # The relay timestamps each connection, so this separates the tunnel's
-        # wait for its next ssh from the pane's reattach after it.
+        # wait from the pane's reattach after it. The first connection can be
+        # the tunnel's reachability probe rather than ssh itself.
         since = [t - restored_at for t in relay.accept_times if t >= restored_at]
-        first_ssh = f"{since[0]:.1f}s" if since else "none"
+        first_connect = f"{since[0]:.1f}s" if since else "none"
         print(f"outage noticed after {noticed_s:.1f}s; "
               f"link restored after {OUTAGE_S:.0f}s; "
-              f"first ssh through the relay {first_ssh} later; "
+              f"first connection through the relay {first_connect} later; "
               f"pane healthy {recovery_s:.1f}s later "
               f"(connections since restore: {relay.accepted - accepted_before})")
         if recovery_s > RECOVERY_BOUND_S:
