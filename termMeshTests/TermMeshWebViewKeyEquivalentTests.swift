@@ -7188,6 +7188,75 @@ final class GhosttySurfaceOverlayTests: XCTestCase {
         XCTAssertNil(weakSurface, "Mounted search overlay must not retain TerminalSurface")
     }
 
+    func testDividerOverlayRedrawsWhenOnlyNonTerminalPanesResize() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+        let portal = WindowTerminalPortal(window: window)
+        // The portal observes split views only while it is alive.
+        defer { withExtendedLifetime(portal) {} }
+
+        guard let contentView = window.contentView else {
+            XCTFail("Expected content view")
+            return
+        }
+        // A terminal on the left keeps the portal host shown, as the leader
+        // pane does beside agent panes. The split on the right holds no terminal.
+        let terminalAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 320))
+        contentView.addSubview(terminalAnchor)
+        let surface = TerminalSurface(
+            tabId: UUID(),
+            context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+            configTemplate: nil,
+            workingDirectory: nil
+        )
+        portal.bind(hostedView: surface.hostedView, to: terminalAnchor, visibleInUI: true)
+
+        let splitView = NSSplitView(frame: NSRect(x: 160, y: 0, width: 320, height: 320))
+        splitView.isVertical = true
+        splitView.addArrangedSubview(NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 320)))
+        splitView.addArrangedSubview(NSView(frame: NSRect(x: 160, y: 0, width: 160, height: 320)))
+        contentView.addSubview(splitView)
+        splitView.adjustSubviews()
+
+        func findOverlay(in view: NSView) -> NSView? {
+            if String(describing: type(of: view)) == "SplitDividerOverlayView" { return view }
+            for subview in view.subviews {
+                if let found = findOverlay(in: subview) { return found }
+            }
+            return nil
+        }
+        guard let root = contentView.superview, let overlay = findOverlay(in: root) else {
+            XCTFail("Expected the portal's divider overlay in the window")
+            return
+        }
+
+        // The first resize also runs a full portal sync. Let it settle so the
+        // next one finds no terminal geometry change.
+        splitView.setPosition(140, ofDividerAt: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(overlay.isHiddenOrHasHiddenAncestor, "The terminal must keep the portal host shown")
+        guard let overlayLayer = overlay.layer else {
+            XCTFail("Expected a layer-backed overlay")
+            return
+        }
+        overlayLayer.displayIfNeeded()
+        XCTAssertFalse(overlayLayer.needsDisplay())
+
+        // Read the layer before the run loop turns: the next Core Animation
+        // commit redraws it and clears the flag. NSView.needsDisplay reads
+        // false in a window that is not on screen.
+        splitView.setPosition(100, ofDividerAt: 0)
+        XCTAssertTrue(
+            overlayLayer.needsDisplay(),
+            "A divider moving between panes with no terminal must repaint the overlay, or the old line stays"
+        )
+    }
+
     func testSearchOverlaySurvivesPortalRebindDuringSplitLikeChurn() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
