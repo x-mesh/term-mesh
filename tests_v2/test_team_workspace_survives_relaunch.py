@@ -111,6 +111,23 @@ def user_shell_keys() -> set:
     return {str(shell.get("key")) for shell in res.get("shells") or []}
 
 
+def app_shells_elsewhere(client: termmesh, ws: str) -> int:
+    """Terminals outside `ws` that run in the app, not the daemon. With the
+    setting on, a relaunch moves each one to a new daemon shell."""
+    count = 0
+    for _i, other, _t, _s in client.list_workspaces():
+        if other.lower() == ws:
+            continue
+        for _j, sid, _f in client.list_surfaces(other):
+            try:
+                banner = client._call("debug.daemon_fallback_banner", {"surface_id": sid}) or {}
+            except termmeshError:
+                continue
+            if not banner.get("daemon_owned"):
+                count += 1
+    return count
+
+
 def daemon_shells(client: termmesh, ws: str, count: int, timeout_s: float = 60) -> set:
     """(daemon surface id, shell pid) of each daemon-owned terminal in `ws`,
     once each answers. `ws` must hold exactly `count` terminals: a restore that
@@ -220,17 +237,24 @@ def main() -> int:
             keys_before = user_shell_keys()
             print(f"before: workspace={ws} team={team} shells={sorted(before)} daemon user shells={len(keys_before)}")
 
-            def no_new_daemon_shell(when: str) -> None:
-                added = user_shell_keys() - keys_before
-                if added:
-                    fail(f"{when} started daemon shells that were not running before: {sorted(added)}")
+            converted = app_shells_elsewhere(client, ws)
+
+            def new_daemon_shells(when: str, expected: int) -> set:
+                keys = user_shell_keys()
+                added = keys - keys_before
+                if len(added) != expected:
+                    fail(f"{when} started {len(added)} daemon shells, expected {expected}: {sorted(added)}")
+                return keys
 
             # 1. A plain relaunch keeps the team workspace.
             client.relaunch()
             wait_for(lambda: ws in workspace_ids(client), 30, "the team workspace to come back under its id")
             wait_for(lambda: team_formed(client, team), 30, f"team {team} to re-form")
             kept = daemon_shells(client, ws, 2)
-            no_new_daemon_shell("the relaunch")
+            # Only the app shells of other workspaces move to the daemon.
+            wait_for(lambda: app_shells_elsewhere(client, ws) == 0, 30, "other workspaces' app shells to move to the daemon")
+            keys_before = new_daemon_shells("the relaunch", converted)
+            print(f"relaunch moved {converted} app shell(s) of other workspaces to the daemon")
             if kept != before:
                 fail(f"the relaunch did not bring back the same shells: {sorted(before)} -> {sorted(kept)}")
             print(f"relaunch kept workspace {ws}, team {team} and shells {sorted(before)}")
@@ -244,7 +268,7 @@ def main() -> int:
             print(f"palette restored via {chosen}")
             wait_for(lambda: ws in workspace_ids(client), 20, "the palette to restore the workspace under its id")
             restored = daemon_shells(client, ws, 2)
-            no_new_daemon_shell("the palette restore")
+            new_daemon_shells("the palette restore", 0)
             if restored != before:
                 fail(f"the palette did not restore the same shells: {sorted(before)} -> {sorted(restored)}")
             wait_for(lambda: team_formed(client, team), 30, f"team {team} to re-form after the palette restore")
