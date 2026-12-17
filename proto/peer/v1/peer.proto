@@ -788,7 +788,15 @@ message WorkspaceControl {
     SetDividerPositionRequest set_divider = 4;
     NewTabRequest new_tab = 5;
     ActivateTabRequest activate_tab = 6;
+    MovePaneRequest move_pane = 7;
   }
+}
+
+message MovePaneRequest {
+  bytes surface_id = 1;
+  bytes target_surface_id = 2;
+  string orientation = 3;
+  bool insert_first = 4;
 }
 
 message SplitPaneRequest {

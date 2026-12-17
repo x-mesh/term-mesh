@@ -14,6 +14,44 @@ import PeerProto
 /// the origin a viewer sends, and when the palette offers it.
 @MainActor
 final class AddOriginPaneTests: XCTestCase {
+    func testForwardedEdgeDropSkipsLocalSplitAndKeepsSource() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let target = try XCTUnwrap(workspace.panels.keys.first)
+        let source = try XCTUnwrap(workspace.newTerminalSplit(from: target, orientation: .horizontal))
+        let controller = workspace.bonsplitController
+        let tab = try XCTUnwrap(workspace.surfaceIdFromPanelId(source.id))
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: target))
+        let before = controller.allPaneIds
+        var forwarded = 0
+        controller.interceptTabSplit = { moving, destination, orientation, first in
+            XCTAssertEqual(moving, tab)
+            XCTAssertEqual(destination, pane)
+            XCTAssertEqual(orientation, .vertical)
+            XCTAssertTrue(first)
+            forwarded += 1
+            return true
+        }
+        XCTAssertNil(controller.splitPane(pane, orientation: .vertical, movingTab: tab, insertFirst: true))
+        XCTAssertEqual(forwarded, 1)
+        XCTAssertEqual(controller.allPaneIds, before)
+        XCTAssertEqual(workspace.paneId(forPanelId: source.id), before.last)
+    }
+
+    func testMoveToUpperEdgeKeepsBothPanels() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let target = try XCTUnwrap(workspace.panels.keys.first)
+        let source = try XCTUnwrap(workspace.newTerminalSplit(from: target, orientation: .horizontal))
+        let ids = Set(workspace.panels.keys)
+        XCTAssertFalse(workspace.movePeerPane(source: source.id, target: UUID(), orientation: .vertical, first: true))
+        XCTAssertTrue(workspace.movePeerPane(source: source.id, target: target, orientation: .vertical, first: true))
+        XCTAssertEqual(workspace.bonsplitController.allPaneIds.count, 2)
+        XCTAssertEqual(workspace.bonsplitController.allPaneIds.first, workspace.paneId(forPanelId: source.id))
+        XCTAssertEqual(Set(workspace.panels.keys), ids)
+        XCTAssertTrue(workspace.terminalPanel(for: source.id) === source)
+    }
+
     private let hostKey = Data(repeating: 0x01, count: 32)
     private let ownerKey = Data(repeating: 0x02, count: 32)
     private let ownerSurface = Data(repeating: 0x33, count: 16)

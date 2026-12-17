@@ -2359,6 +2359,14 @@ public nonisolated struct Termmesh_Peer_V1_WorkspaceControl: Sendable {
     set {kind = .activateTab(newValue)}
   }
 
+  public var movePane: Termmesh_Peer_V1_MovePaneRequest {
+    get {
+      if case .movePane(let v)? = kind {return v}
+      return Termmesh_Peer_V1_MovePaneRequest()
+    }
+    set {kind = .movePane(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -2368,8 +2376,27 @@ public nonisolated struct Termmesh_Peer_V1_WorkspaceControl: Sendable {
     case setDivider(Termmesh_Peer_V1_SetDividerPositionRequest)
     case newTab(Termmesh_Peer_V1_NewTabRequest)
     case activateTab(Termmesh_Peer_V1_ActivateTabRequest)
+    case movePane(Termmesh_Peer_V1_MovePaneRequest)
 
   }
+
+  public init() {}
+}
+
+public nonisolated struct Termmesh_Peer_V1_MovePaneRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var surfaceID: Data = Data()
+
+  public var targetSurfaceID: Data = Data()
+
+  public var orientation: String = String()
+
+  public var insertFirst: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -6832,7 +6859,7 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceRemoved: SwiftProtobuf.Message, 
 
 nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".WorkspaceControl"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}split_pane\0\u{3}close_pane\0\u{3}focus_pane\0\u{3}set_divider\0\u{3}new_tab\0\u{3}activate_tab\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}split_pane\0\u{3}close_pane\0\u{3}focus_pane\0\u{3}set_divider\0\u{3}new_tab\0\u{3}activate_tab\0\u{3}move_pane\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6918,6 +6945,19 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
           self.kind = .activateTab(v)
         }
       }()
+      case 7: try {
+        var v: Termmesh_Peer_V1_MovePaneRequest?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .movePane(let m) = current {v = m; self.kind = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .movePane(v)
+        }
+      }()
       default: break
       }
     }
@@ -6953,6 +6993,10 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
       guard case .activateTab(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
     }()
+    case .movePane?: try {
+      guard case .movePane(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -6960,6 +7004,51 @@ nonisolated extension Termmesh_Peer_V1_WorkspaceControl: SwiftProtobuf.Message, 
 
   public static func ==(lhs: Termmesh_Peer_V1_WorkspaceControl, rhs: Termmesh_Peer_V1_WorkspaceControl) -> Bool {
     if lhs.kind != rhs.kind {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Termmesh_Peer_V1_MovePaneRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MovePaneRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}surface_id\0\u{3}target_surface_id\0\u{1}orientation\0\u{3}insert_first\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.targetSurfaceID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.orientation) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.insertFirst) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.surfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.surfaceID, fieldNumber: 1)
+    }
+    if !self.targetSurfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.targetSurfaceID, fieldNumber: 2)
+    }
+    if !self.orientation.isEmpty {
+      try visitor.visitSingularStringField(value: self.orientation, fieldNumber: 3)
+    }
+    if self.insertFirst != false {
+      try visitor.visitSingularBoolField(value: self.insertFirst, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Termmesh_Peer_V1_MovePaneRequest, rhs: Termmesh_Peer_V1_MovePaneRequest) -> Bool {
+    if lhs.surfaceID != rhs.surfaceID {return false}
+    if lhs.targetSurfaceID != rhs.targetSurfaceID {return false}
+    if lhs.orientation != rhs.orientation {return false}
+    if lhs.insertFirst != rhs.insertFirst {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
