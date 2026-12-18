@@ -15,6 +15,7 @@ mod http;
 mod http_mobile;
 pub(crate) use http_mobile::cli_path;
 mod live_upgrade;
+mod log_rotation;
 mod monitor;
 mod pane_tracker;
 mod paste_cleanup;
@@ -347,6 +348,7 @@ async fn async_main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("term_meshd=debug".parse()?))
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
+    log_rotation::spawn();
 
     START_TIME.get_or_init(Instant::now);
     IMAGE_STARTED_AT_MS.get_or_init(|| {
