@@ -313,12 +313,11 @@ public actor PeerSession {
     private var activePortsServeRequestIDs: Set<Data> = []
     private var portsObservationTokens: [Data: UUID] = [:]
     private var inboundPumpTask: Task<Void, Never>?
-    private var bufferedIncomingMessages: [PeerIncomingMessage] = []
     /// Keep the transport reader independent from a slow downstream consumer.
     /// Relay output ultimately drains through a bounded local socket writer; if
     /// that writer stalls, tying socket reads to `receiveNextMessage()` leaves
     /// Pong frames unread and can make a healthy host look dead.
-    private static let maxBufferedIncomingMessages = 256
+    private var bufferedIncomingMessages = PeerIncomingBuffer()
     private var incomingWaiters: [UUID: CheckedContinuation<PeerIncomingMessage, Error>] = [:]
     private var inboundTerminalError: Error?
     /// `surfaceCall`s waiting for their answer, by the seq of the request:
@@ -1632,54 +1631,7 @@ public actor PeerSession {
         }
     }
 
-    /// Bound PTY backlog without sacrificing control messages. Dropping an old
-    /// PtyData frame is observable through the protocol byte sequence, so the
-    /// relay's existing gap/resume path can repair it. Pong is consumed above
-    /// and never reaches this buffer; errors/goodbye/layout pushes are retained.
-    ///
-    /// The cap is enforced on arrival of *any* message, not only PtyData:
-    /// gating it on the incoming type meant a run of control messages could
-    /// push the buffer past the limit unchecked, which is the unbounded growth
-    /// the cap exists to prevent.
     private func bufferIncoming(_ message: PeerIncomingMessage) {
-        Self.appendBufferedIncoming(message, to: &bufferedIncomingMessages)
-    }
-
-    /// Internal pure seam for the queue policy. The receive actor calls this
-    /// synchronously; tests can exercise thousands of control frames without
-    /// manufacturing a live socket and heartbeat pump.
-    static func appendBufferedIncoming(
-        _ message: PeerIncomingMessage,
-        to bufferedIncomingMessages: inout [PeerIncomingMessage]
-    ) {
-        // Complete rosters are replacement values. Keeping an older one has
-        // no semantic value and can retain a full recursive workspace tree.
-        if case .workspaceListChanged = message,
-           let olderSnapshot = bufferedIncomingMessages.firstIndex(where: {
-               if case .workspaceListChanged = $0 { return true }
-               return false
-           }) {
-            bufferedIncomingMessages.remove(at: olderSnapshot)
-        }
-
-        if bufferedIncomingMessages.count >= Self.maxBufferedIncomingMessages {
-            let oldestPty = bufferedIncomingMessages.firstIndex(where: {
-               if case .ptyData = $0 { return true }
-               return false
-            })
-            // Preserve terminal errors/goodbye when possible, but the hard
-            // count bound is non-negotiable: a control-only stream must not
-            // turn a slow UI consumer into unbounded process memory.
-            let oldestDroppableControl = bufferedIncomingMessages.firstIndex(where: {
-                switch $0 {
-                case .error, .goodbye: return false
-                default: return true
-                }
-            })
-            bufferedIncomingMessages.remove(
-                at: oldestPty ?? oldestDroppableControl ?? bufferedIncomingMessages.startIndex
-            )
-        }
         bufferedIncomingMessages.append(message)
     }
 
@@ -1995,8 +1947,8 @@ public actor PeerSession {
     /// as the protocol grows (Phase 2.4b's WorkspaceUpdate.meta is
     /// already surfaced here).
     public func receiveNextMessage() async throws -> PeerIncomingMessage {
-        if !bufferedIncomingMessages.isEmpty {
-            return bufferedIncomingMessages.removeFirst()
+        if let buffered = bufferedIncomingMessages.popFirst() {
+            return buffered
         }
         if let inboundTerminalError { throw inboundTerminalError }
         guard !directResponseRPCInFlight else {
@@ -2363,4 +2315,104 @@ public actor PeerSession {
 
 private func majorComponent(of semver: String) -> Substring {
     semver.split(separator: ".").first ?? Substring(semver)
+}
+
+/// Messages the inbound pump read before anyone asked for them.
+///
+/// PtyData and control messages have separate bounds. PtyData is bounded by
+/// bytes, not by count: a reattach replays the host's ring as a burst of small
+/// frames before the relay drains, and a count cap dropped the start of that
+/// burst while it held a few hundred KB. Nothing reports a frame dropped
+/// before the relay's first frame, so the budget must hold a burst whole.
+/// The budget equals the old worst case (256 frames of the host's largest
+/// 64 KiB chunk); each frame also pays a fixed cost so a flood of empty
+/// frames stays bounded. Past the budget the oldest PtyData goes, which the
+/// relay sees as a byte_seq gap.
+struct PeerIncomingBuffer {
+    static let maxPtyBytes = 256 * 65_536
+    static let ptyFrameOverheadBytes = 128
+    static let maxControlMessages = 256
+
+    private var storage: [PeerIncomingMessage] = []
+    private var head = 0
+    private(set) var ptyBytes = 0
+    private(set) var controlCount = 0
+
+    var count: Int { storage.count - head }
+    var isEmpty: Bool { head == storage.count }
+    var messages: ArraySlice<PeerIncomingMessage> { storage[head...] }
+
+    mutating func popFirst() -> PeerIncomingMessage? {
+        guard head < storage.count else { return nil }
+        let message = storage[head]
+        head += 1
+        account(removing: message)
+        if head == storage.count {
+            storage.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 1_024, head * 2 >= storage.count {
+            storage.removeFirst(head)
+            head = 0
+        }
+        return message
+    }
+
+    mutating func append(_ message: PeerIncomingMessage) {
+        // Complete rosters are replacement values. Keeping an older one has
+        // no semantic value and can retain a full recursive workspace tree.
+        if case .workspaceListChanged = message,
+           let older = firstIndex(where: {
+               if case .workspaceListChanged = $0 { return true }
+               return false
+           }) {
+            remove(at: older)
+        }
+        storage.append(message)
+        account(adding: message)
+
+        while ptyBytes > Self.maxPtyBytes,
+              let oldestPty = firstIndex(where: Self.isPty) {
+            remove(at: oldestPty)
+        }
+        if controlCount > Self.maxControlMessages {
+            // Preserve terminal errors/goodbye when possible, but the hard
+            // count bound is non-negotiable: a control-only stream must not
+            // turn a slow UI consumer into unbounded process memory.
+            let victim = firstIndex(where: {
+                switch $0 {
+                case .ptyData, .error, .goodbye: return false
+                default: return true
+                }
+            }) ?? firstIndex(where: { !Self.isPty($0) })
+            if let victim { remove(at: victim) }
+        }
+    }
+
+    private static func isPty(_ message: PeerIncomingMessage) -> Bool {
+        if case .ptyData = message { return true }
+        return false
+    }
+
+    private static func ptyCost(_ message: PeerIncomingMessage) -> Int? {
+        guard case .ptyData(_, _, let payload, _, _) = message else { return nil }
+        return payload.count + ptyFrameOverheadBytes
+    }
+
+    private func firstIndex(where predicate: (PeerIncomingMessage) -> Bool) -> Int? {
+        storage[head...].firstIndex(where: predicate)
+    }
+
+    private mutating func remove(at index: Int) {
+        let message = index == head ? storage[head] : storage.remove(at: index)
+        if index == head { head += 1 }
+        account(removing: message)
+    }
+
+    private mutating func account(adding message: PeerIncomingMessage) {
+        if let cost = Self.ptyCost(message) { ptyBytes += cost } else { controlCount += 1 }
+    }
+
+    private mutating func account(removing message: PeerIncomingMessage) {
+        if let cost = Self.ptyCost(message) { ptyBytes -= cost } else { controlCount -= 1 }
+    }
 }
