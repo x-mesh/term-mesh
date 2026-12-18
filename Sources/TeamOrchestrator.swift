@@ -2925,9 +2925,11 @@ final class TeamOrchestrator: ObservableObject {
         /// invoke each agent CLI with `--resume <sid>`. Pane-mode resume passes
         /// this; fresh team creation leaves it nil.
         agentResumeSessionIds: [String: String]? = nil,
-        /// Pane-mode resume: agent name → the surface this Mac's daemon ran the
-        /// agent in. A member whose surface still runs is reattached to it.
-        agentDaemonSurfaceIds: [String: Data]? = nil,
+        /// Pane-mode resume: per roster entry, in `agents` order, the surface
+        /// this Mac's daemon ran the agent in. A member whose surface still runs
+        /// is reattached to it. Positional, not by name: two members can share
+        /// a name and each owns its own surface.
+        agentDaemonSurfaceIds: [Data?]? = nil,
         /// Pane-mode resume supplies the archived cwd for each roster entry.
         /// A non-nil array reuses those checkouts instead of provisioning new ones.
         agentWorkingDirectories: [String?]? = nil,
@@ -3860,7 +3862,9 @@ final class TeamOrchestrator: ObservableObject {
                 splitFrom: splitFrom,
                 orientation: orientation,
                 resumeSessionId: agentResumeSid,
-                restoredDaemonSurfaceID: agentDaemonSurfaceIds?[agent.name],
+                restoredDaemonSurfaceID: agentDaemonSurfaceIds.flatMap {
+                    index < $0.count ? $0[index] : nil
+                },
                 agentInstanceId: reservedAgentInstanceIds[index],
                 extraArgs: profileExtraArgs,
                 extraEnv: profileExtraEnv,
@@ -10671,12 +10675,10 @@ final class TeamOrchestrator: ObservableObject {
             agentResumeMap[name] = sid
         }
 
-        var agentDaemonSurfaceMap: [String: Data] = [:]
-        for a in agentsArr {
-            guard let name = a["name"] as? String,
-                  let hex = a["daemon_surface_id"] as? String,
-                  let surfaceID = RemoteAdoptedPanes.data(hex: hex), !surfaceID.isEmpty else { continue }
-            agentDaemonSurfaceMap[name] = surfaceID
+        let agentDaemonSurfaces: [Data?] = agentsArr.map { a in
+            guard let hex = a["daemon_surface_id"] as? String,
+                  let surfaceID = RemoteAdoptedPanes.data(hex: hex), !surfaceID.isEmpty else { return nil }
+            return surfaceID
         }
 
         // Fresh leader routing UUID for the new team (regenerated each create).
@@ -10708,7 +10710,7 @@ final class TeamOrchestrator: ObservableObject {
             checkoutMode: archivedCheckoutMode,
             executionMode: "pane",
             agentResumeSessionIds: agentResumeMap.isEmpty ? nil : agentResumeMap,
-            agentDaemonSurfaceIds: agentDaemonSurfaceMap.isEmpty ? nil : agentDaemonSurfaceMap,
+            agentDaemonSurfaceIds: agentDaemonSurfaces.contains { $0 != nil } ? agentDaemonSurfaces : nil,
             agentWorkingDirectories: Self.paneResumePlacementDirectories(
                 worktreeMode: archivedWorktreeMode,
                 resolvedDirectories: agentTuples.map(\.workingDirectory)
