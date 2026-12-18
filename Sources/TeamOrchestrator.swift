@@ -11010,6 +11010,9 @@ final class TeamOrchestrator: ObservableObject {
                 ) {
                     row["session_id"] = sid
                 }
+                if let surfaceID = a.localDaemonAgentSurfaceID {
+                    row["daemon_surface_id"] = surfaceID.map { String(format: "%02x", $0) }.joined()
+                }
                 if !a.instructions.isEmpty {
                     row["instructions"] = a.instructions
                 }
@@ -11281,6 +11284,9 @@ final class TeamOrchestrator: ObservableObject {
                     a, leaderSid: leaderSid, teamWorkingDirectory: team.workingDirectory
                 ) {
                     row["session_id"] = sid
+                }
+                if let surfaceID = a.localDaemonAgentSurfaceID {
+                    row["daemon_surface_id"] = surfaceID.map { String(format: "%02x", $0) }.joined()
                 }
                 if let capturedAt = a.claudeSessionIdCapturedAt {
                     row["session_id_captured_at"] = Int(capturedAt.timeIntervalSince1970)

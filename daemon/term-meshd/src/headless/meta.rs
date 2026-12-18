@@ -144,6 +144,11 @@ pub struct AgentMeta {
     /// to judge staleness. None for headless agents (sid is spawn-time there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id_captured_at: Option<u64>,
+    /// Surface id (hex) of the agent this Mac's daemon runs for the member,
+    /// when the app placed it there. A restored team reattaches to that
+    /// surface while it is still running instead of starting a second agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_surface_id: Option<String>,
 }
 
 /// Phase 2.5: cumulative stream-json `usage` counters for a single agent.
