@@ -220,7 +220,7 @@ struct TabItemView: View {
             minHeight: TabBarMetrics.tabHeight,
             maxHeight: TabBarMetrics.tabHeight
         )
-        .background(tabBackground.saturation(saturation))
+        .background(tabBackground.saturation(saturation).overlay { hostTint })
         .animation(.easeInOut(duration: 0.14), value: showsShortcutHint)
         .contentShape(Rectangle())
         // Middle click to close (macOS convention).
@@ -595,13 +595,19 @@ struct TabItemView: View {
                 Color.clear
             }
         }
-        .overlay {
-            if let badge = tab.hostBadge,
-               let opacity = TabHostBadgeStyle.tabTintOpacity(badge: badge, isSelected: isSelected) {
-                pill.fill(Color(.sRGB, red: badge.red, green: badge.green, blue: badge.blue, opacity: opacity))
-            }
-        }
         .frame(height: BonsplitCardMetrics.tabPillHeight)
+    }
+
+    /// Kept out of the tab bar's saturation: an unfocused pane draws its tabs
+    /// in grayscale, and the host fill is what tells its remote tabs apart.
+    @ViewBuilder
+    private var hostTint: some View {
+        if let badge = tab.hostBadge,
+           let opacity = TabHostBadgeStyle.tabTintOpacity(badge: badge, isSelected: isSelected) {
+            RoundedRectangle(cornerRadius: BonsplitCardMetrics.tabPillCornerRadius, style: .continuous)
+                .fill(Color(.sRGB, red: badge.red, green: badge.green, blue: badge.blue, opacity: opacity))
+                .frame(height: BonsplitCardMetrics.tabPillHeight)
+        }
     }
 
     // MARK: - Close Button / Dirty Indicator
