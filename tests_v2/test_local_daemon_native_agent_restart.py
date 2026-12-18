@@ -9,7 +9,8 @@ the agent running and bring the team back to that same process:
 2. an update (`simulate-update-quit`): the Project comes back from the live
    snapshot;
 3. a normal quit: the team is archived for the Resume Team picker, and
-   resuming it from there reattaches too.
+   resuming it from there reattaches too, and the reattached agent takes a
+   new turn that reports.
 
 A pane that reattaches replays the agent's whole stream. The turns in it were
 reported by the app that ran then, so the member's reply file must not be
@@ -250,7 +251,23 @@ def main() -> int:
             wait_for(lambda: team_row(client, team_name), 90, "Resume Team to bring the team back", 1)
             observe("resume", stopped.get("alive", False), stopped.get("record", {}))
 
-            # 5. Destroying the team ends the agent.
+            # 5. The reattached agent still takes a turn, and that turn reports.
+            client._call("team.send", {
+                "team_name": team_name, "agent_name": agent,
+                "text": "Reply with exactly the word AGAIN and do nothing else.",
+            }, timeout_s=30)
+            answered_at = wait_for(
+                lambda: (m := reply_mtime(team_name, agent)) != reported_at and m, 180,
+                "the reattached agent to report a new turn", 2,
+            )
+            replies = [Path(f).read_text() for f in glob.glob(str(RESULTS_ROOT / team_name / f"{agent}*reply.md"))]
+            if not any("AGAIN" in r for r in replies):
+                fail(f"the new turn's reply is not AGAIN: {replies!r}")
+            if native_claude(work) != [first_pid]:
+                fail(f"the new turn ran outside pid {first_pid}: {native_claude(work)}")
+            print(f"turn after reattach: reported at {answered_at}")
+
+            # 6. Destroying the team ends the agent.
             if team_row(client, team_name):
                 client._call("team.destroy", {"team_name": team_name}, timeout_s=30)
             try:
