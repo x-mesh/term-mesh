@@ -13,7 +13,7 @@
 //! budget is spent. The relay is then unavailable for the budget rather than
 //! for `TimeoutStopSec`, and the journal names the step to fix.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,9 @@ static HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 /// Set by the raw SIGTERM/SIGINT handler. The watchdog trusts this even when
 /// the runtime never delivers the signal to its own listener.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
+/// The first stop signal and the pid that sent it, for the exit record.
+static SIGNAL_NUMBER: AtomicI32 = AtomicI32::new(0);
+static SIGNAL_SENDER: AtomicI32 = AtomicI32::new(0);
 static EXITING: AtomicBool = AtomicBool::new(false);
 /// Teardown fault injection, read once at `install`.
 static STALL: OnceLock<Option<Stall>> = OnceLock::new();
@@ -203,7 +206,13 @@ fn observe_stop_signals() -> bool {
         // SAFETY: the callback touches nothing but atomics, so it is safe to
         // run from a signal handler.
         let registered = unsafe {
-            signal_hook_registry::register(signal, || {
+            signal_hook_registry::register_sigaction(signal, move |info| {
+                if SIGNAL_NUMBER
+                    .compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    SIGNAL_SENDER.store(signal_sender(info), Ordering::SeqCst);
+                }
                 SIGNALLED.store(true, Ordering::SeqCst);
             })
         };
@@ -213,6 +222,25 @@ fn observe_stop_signals() -> bool {
         }
     }
     installed
+}
+
+#[cfg(target_os = "macos")]
+fn signal_sender(info: &libc::siginfo_t) -> i32 {
+    info.si_pid
+}
+
+#[cfg(not(target_os = "macos"))]
+fn signal_sender(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: SIGTERM and SIGINT carry a sender pid in siginfo.
+    unsafe { info.si_pid() }
+}
+
+/// The first stop signal received and the pid that sent it.
+pub fn stop_signal() -> Option<(i32, i32)> {
+    match SIGNAL_NUMBER.load(Ordering::SeqCst) {
+        0 => None,
+        signal => Some((signal, SIGNAL_SENDER.load(Ordering::SeqCst))),
+    }
 }
 
 /// Stamp a heartbeat every second so the watchdog can tell a slow teardown
@@ -326,6 +354,11 @@ fn spawn_hard_exit(budget: Duration) {
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                 {
+                    crate::exit_record::record(&format!(
+                        "term-meshd[{}] shutdown budget spent in '{}'; forced exit {FORCED_EXIT_CODE}",
+                        std::process::id(),
+                        step_name(STEP.load(Ordering::SeqCst))
+                    ));
                     std::process::exit(FORCED_EXIT_CODE);
                 }
             }

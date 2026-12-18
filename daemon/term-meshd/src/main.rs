@@ -9,6 +9,7 @@ mod app_socket;
 mod auto_reply;
 mod auto_reply_emit;
 mod codex_tokens;
+mod exit_record;
 mod gc;
 mod headless;
 mod http;
@@ -347,6 +348,7 @@ async fn async_main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("term_meshd=debug".parse()?))
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
+    exit_record::install_panic_hook();
 
     START_TIME.get_or_init(Instant::now);
     IMAGE_STARTED_AT_MS.get_or_init(|| {
@@ -879,6 +881,10 @@ async fn async_main() -> anyhow::Result<()> {
     // sets no signal, so a wedge placed ahead of this had no deadline at all
     // on those paths and simply slept.
     shutdown::begin();
+    exit_record::record(&exit_record::shutdown_line(
+        shutdown_reason,
+        shutdown::stop_signal(),
+    ));
     // Injected before the receipt below on purpose: the 2026-08-27 hang logged
     // no SIGTERM receipt at all, so the wedge has to sit where nothing else on
     // this path has run yet. Only the hard-exit thread can end the process
