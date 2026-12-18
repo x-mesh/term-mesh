@@ -70,4 +70,54 @@ final class RemoteAgentReplayBoundaryTests: XCTestCase {
             )
         )
     }
+
+    /// A rebuilt pane that replays the whole ring reaches back past the fresh
+    /// tail. On the same host instance that is still the retired stream.
+    func testAWholeRingReplayOnTheSameHostKeepsItsLongHistory() {
+        let host = Data([1, 2, 3])
+        let limit = RemoteAgentReplayBoundary.replayLimit(
+            newAttachReplaysWholeRing: true, retiredHostInstanceID: host, newHostInstanceID: host
+        )
+        XCTAssertEqual(
+            RemoteAgentReplayBoundary.historyBytes(
+                appliedHostSeq: 407_707, retiredInitialSeq: 0, newInitialSeq: 0, replayLimit: limit
+            ),
+            407_707
+        )
+    }
+
+    /// A restarted host starts the surface at seq 0 again; only the instance
+    /// id tells it from a ring that never wrapped.
+    func testAWholeRingReplayFromAnotherHostInstanceIsAGap() {
+        let limit = RemoteAgentReplayBoundary.replayLimit(
+            newAttachReplaysWholeRing: true,
+            retiredHostInstanceID: Data([1]),
+            newHostInstanceID: Data([2])
+        )
+        XCTAssertEqual(limit, cap)
+        XCTAssertNil(
+            RemoteAgentReplayBoundary.historyBytes(
+                appliedHostSeq: 407_707, retiredInitialSeq: 0, newInitialSeq: 0, replayLimit: limit
+            )
+        )
+    }
+
+    func testAHostWithoutAnInstanceIdKeepsTheFreshTailLimit() {
+        XCTAssertEqual(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: true, retiredHostInstanceID: Data(), newHostInstanceID: Data()
+            ),
+            cap
+        )
+    }
+
+    func testATailAttachKeepsTheFreshTailLimit() {
+        let host = Data([1])
+        XCTAssertEqual(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: false, retiredHostInstanceID: host, newHostInstanceID: host
+            ),
+            cap
+        )
+    }
 }

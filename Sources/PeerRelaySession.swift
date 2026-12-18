@@ -3088,6 +3088,9 @@ final class PeerRelaySession {
     /// that is dropped at the first restart sees one contiguous stream from
     /// here, so its byte count maps onto the host's seq space.
     let originHostSeq: UInt64?
+    /// The first attach asked for the whole replay ring, so `originHostSeq`
+    /// can sit further back than the daemon's fresh-attach tail.
+    let originReplaysWholeRing: Bool
 
     func setResizeAuthorityEligible(_ eligible: Bool) {
         resizeAuthorityEligible = eligible
@@ -3717,6 +3720,10 @@ final class PeerRelaySession {
         ptyDelivery: PtyDelivery = .relaySocket
     ) async throws -> PeerRelaySession {
         await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
+        let resumeFromSeq = Self.initialResumeSeq(
+            surfaceType: surface.surfaceType,
+            hostCapabilities: connection.hostCapabilities
+        )
         let outcome: PeerAttachOutcome
         do {
             outcome = try await connection.session.attachSurface(
@@ -3724,10 +3731,7 @@ final class PeerRelaySession {
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
                 rows: UInt32(surface.rows),
-                resumeFromSeq: Self.initialResumeSeq(
-                    surfaceType: surface.surfaceType,
-                    hostCapabilities: connection.hostCapabilities
-                ),
+                resumeFromSeq: resumeFromSeq,
                 preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
@@ -3774,6 +3778,7 @@ final class PeerRelaySession {
             onSharedDetach: nil,
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
+            originReplaysWholeRing: resumeFromSeq == .max,
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
             hostMachineKey: connection.hostMachineKey,
@@ -3999,6 +4004,7 @@ final class PeerRelaySession {
         onSharedDetach: (@Sendable () async -> Void)?,
         attachInitialSeq: UInt64,
         hostSupportsReplayRing: Bool,
+        originReplaysWholeRing: Bool = false,
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
         hostMachineKey: Data = Data(),
@@ -4021,6 +4027,7 @@ final class PeerRelaySession {
         self.attachInitialSeq = attachInitialSeq
         self.hostSupportsReplayRing = hostSupportsReplayRing
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
+        self.originReplaysWholeRing = originReplaysWholeRing
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
         self.hostMachineKey = hostMachineKey
