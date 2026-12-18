@@ -708,6 +708,56 @@ final class BonsplitTests: XCTestCase {
         XCTAssertNil(TabHostBadgeStyle.tabTintOpacity(badge: nil, isSelected: true))
     }
 
+    @MainActor
+    func testRemoteTabFillKeepsItsColorInAnUnfocusedPane() throws {
+        func fillPixel(saturation: Double, badge: TabHostBadge?, isSelected: Bool = true) throws -> (r: Double, g: Double, b: Double) {
+            // The fill alone: ImageRenderer draws the tab's AppKit middle-click
+            // monitor as an opaque placeholder, which an unselected tab's
+            // transparent pill would otherwise show.
+            let tabView = TabItemFill(
+                isSelected: isSelected,
+                isHovered: false,
+                appearance: BonsplitConfiguration.Appearance(),
+                saturation: saturation,
+                hostBadge: badge
+            )
+            .frame(width: 200)
+            .environment(\.colorScheme, .light)
+            let renderer = ImageRenderer(content: tabView)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            // Composite onto an opaque gray like the tab bar's: an unselected tab
+            // has no pill, so its 10% fill is mostly transparent on its own.
+            let width = image.width, height = image.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn: Void? = pixels.withUnsafeMutableBytes { buffer in
+                guard let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else { return nil }
+                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+                context.setFillColor(CGColor(srgbRed: 0.8, green: 0.8, blue: 0.8, alpha: 1))
+                context.fill(bounds)
+                context.draw(image, in: bounds)
+            }
+            try XCTUnwrap(drawn)
+            let offset = ((height / 2) * width + width * 6 / 10) * 4
+            return (Double(pixels[offset]) / 255, Double(pixels[offset + 1]) / 255, Double(pixels[offset + 2]) / 255)
+        }
+
+        let remote = TabHostBadge(label: "h", red: 1, green: 0, blue: 0)
+        let unfocused = try fillPixel(saturation: 0, badge: remote)
+        let unfocusedBackground = try fillPixel(saturation: 0, badge: remote, isSelected: false)
+        let local = try fillPixel(saturation: 0, badge: nil)
+        // The unfocused tab bar renders in grayscale; the host fill must not.
+        XCTAssertGreaterThan(unfocused.r - unfocused.b, 0.1, "fill \(unfocused), local \(local)")
+        XCTAssertGreaterThan(unfocusedBackground.r - unfocusedBackground.b, 0.05, "unselected fill \(unfocusedBackground)")
+        XCTAssertGreaterThan(unfocused.r - unfocused.b, unfocusedBackground.r - unfocusedBackground.b)
+        XCTAssertLessThan(abs(local.r - local.b), 0.02, "local tab \(local)")
+    }
+
     func testHostBadgeFromAnOlderBuildFillsTheTab() throws {
         let json = #"{"label":"mac-sub","red":0.9,"green":0.5,"blue":0.3}"#
         let badge = try JSONDecoder().decode(TabHostBadge.self, from: Data(json.utf8))
