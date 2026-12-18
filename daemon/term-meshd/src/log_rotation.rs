@@ -84,10 +84,22 @@ pub fn rotate_if_over(fds: &[libc::c_int], path: &Path, max_bytes: u64) -> Outco
             // A full disk can refuse the new inode. The old file stays the log.
             return Outcome::Failed(format!("open: {open_error}"));
         }
+        let mut redirect_error = None;
         for &target in fds {
-            libc::dup2(fresh, target);
+            while libc::dup2(fresh, target) < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    redirect_error.get_or_insert(format!("dup2 fd {target}: {error}"));
+                    break;
+                }
+            }
         }
         libc::close(fresh);
+        if let Some(error) = redirect_error {
+            // An fd left on the moved file escapes the cap check, which
+            // only stats the first fd.
+            return Outcome::Failed(error);
+        }
         if still_current {
             Outcome::Rotated(size)
         } else {
@@ -191,6 +203,26 @@ mod tests {
             64
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"after");
+    }
+
+    #[test]
+    fn a_failed_redirect_is_reported_instead_of_a_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&[b'a'; 64]).unwrap();
+
+        // dup2 refuses a negative target with EBADF.
+        let outcome = rotate_if_over(&[file.as_raw_fd(), -1], &path, 32);
+
+        assert!(
+            matches!(&outcome, Outcome::Failed(message) if message.starts_with("dup2 fd -1")),
+            "{outcome:?}"
+        );
     }
 
     #[test]
