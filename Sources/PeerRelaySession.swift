@@ -3708,11 +3708,20 @@ final class PeerRelaySession {
     /// rebuilds the conversation from the first event. A host without
     /// `replay.ring.v1` ignores the field, and a host that draws agents as
     /// live presentation frames sends a snapshot, not NDJSON, so both keep 0.
+    ///
+    /// A surface the host has just created keeps 0 too. Its ring is empty
+    /// until the process writes, and a daemon before the fix in
+    /// `PtySurface::replay_snapshot_from` answers a resume into an empty ring
+    /// as an exact continuation from that position: `initial_seq` came back
+    /// as `UInt64.max` and every byte the agent wrote afterwards was dropped
+    /// as already seen. A new surface has no history to ask for anyway.
     static func initialResumeSeq(
         surfaceType: String,
-        hostCapabilities: PeerCapabilities
+        hostCapabilities: PeerCapabilities,
+        freshSurface: Bool = false
     ) -> UInt64 {
-        guard SessionHostPanes.isAgentSurfaceType(surfaceType),
+        guard !freshSurface,
+              SessionHostPanes.isAgentSurfaceType(surfaceType),
               hostCapabilities.has(PeerCapability.replayRingV1),
               !hostCapabilities.has(PeerCapability.agentPresentationV1)
         else { return 0 }
@@ -3722,12 +3731,14 @@ final class PeerRelaySession {
     static func attach(
         _ connection: PeerRelayConnection,
         surface: Termmesh_Peer_V1_SurfaceInfo,
-        ptyDelivery: PtyDelivery = .relaySocket
+        ptyDelivery: PtyDelivery = .relaySocket,
+        freshSurface: Bool = false
     ) async throws -> PeerRelaySession {
         await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
         let resumeFromSeq = Self.initialResumeSeq(
             surfaceType: surface.surfaceType,
-            hostCapabilities: connection.hostCapabilities
+            hostCapabilities: connection.hostCapabilities,
+            freshSurface: freshSurface
         )
         let outcome: PeerAttachOutcome
         do {

@@ -3482,10 +3482,20 @@ impl PtySurface {
     /// allowing the connection layer to choose screen repaint for terminals
     /// or consumer restart + replay for agent streams.
     pub(super) fn replay_snapshot_from(&self, from_seq: u64) -> ResumeReplay {
-        self.replay
-            .lock()
-            .map(|replay| replay.snapshot_from(from_seq))
-            .unwrap_or(ResumeReplay::Unavailable)
+        let Ok(replay) = self.replay.lock() else {
+            return ResumeReplay::Unavailable;
+        };
+        // A position this surface has not reached is another seq space. The
+        // ring checks that against its own end, but an empty ring has no end
+        // and answers every position as an exact continuation; the attach
+        // then reported that position as `initial_seq` and dropped every
+        // later byte as already seen. A fresh agent surface attached at
+        // `u64::MAX` before its first write lost all of its output that way.
+        // The seq is claimed before the ring push, so it is never behind.
+        if replay.chunks.is_empty() && from_seq > self.current_byte_seq() {
+            return ResumeReplay::Unavailable;
+        }
+        replay.snapshot_from(from_seq)
     }
 
     /// `replay_snapshot()`, bounded to the newest `FRESH_ATTACH_REPLAY_BYTES`.
@@ -8141,6 +8151,21 @@ mod tests {
     /// when the replay ring is empty (fresh surface, nothing buffered yet)
     /// — it must track real PTY output as it happens, not just report the
     /// zero it starts at.
+    #[tokio::test]
+    async fn a_resume_past_an_empty_ring_is_not_an_exact_continuation() {
+        let surface = cat_surface();
+        assert_eq!(surface.current_byte_seq(), 0);
+        assert_eq!(
+            surface.replay_snapshot_from(u64::MAX),
+            ResumeReplay::Unavailable,
+            "an empty ring must not pin initial_seq to a position the surface never reached"
+        );
+        assert_eq!(
+            surface.replay_snapshot_from(0),
+            ResumeReplay::Exact(Vec::new())
+        );
+    }
+
     #[tokio::test]
     async fn current_byte_seq_reflects_live_pty_output() {
         let surface = cat_surface();

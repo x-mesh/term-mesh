@@ -16728,6 +16728,13 @@ final class PeerRelayInitialResumeSeqTests: XCTestCase {
         )
     }
 
+    func testASurfaceTheHostJustCreatedKeepsAFreshAttach() {
+        XCTAssertEqual(
+            PeerRelaySession.initialResumeSeq(surfaceType: "agent", hostCapabilities: daemon, freshSurface: true),
+            0
+        )
+    }
+
     func testTerminalSurfaceKeepsAFreshAttach() {
         XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "", hostCapabilities: daemon), 0)
         XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "pty", hostCapabilities: daemon), 0)
