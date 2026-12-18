@@ -3690,6 +3690,27 @@ final class PeerRelaySession {
         )
     }
 
+    /// Where a first attach asks the host to start.
+    ///
+    /// Zero is a fresh attach, and for an agent surface the host answers it
+    /// with only the last 64 KiB of its ring: an agent that had written more
+    /// than that came back after an app relaunch with its earlier turns gone.
+    /// A position past the ring's end makes the host send the whole ring
+    /// instead, which is what an agent transcript needs because its NDJSON
+    /// rebuilds the conversation from the first event. A host without
+    /// `replay.ring.v1` ignores the field, and a host that draws agents as
+    /// live presentation frames sends a snapshot, not NDJSON, so both keep 0.
+    static func initialResumeSeq(
+        surfaceType: String,
+        hostCapabilities: PeerCapabilities
+    ) -> UInt64 {
+        guard SessionHostPanes.isAgentSurfaceType(surfaceType),
+              hostCapabilities.has(PeerCapability.replayRingV1),
+              !hostCapabilities.has(PeerCapability.agentPresentationV1)
+        else { return 0 }
+        return .max
+    }
+
     static func attach(
         _ connection: PeerRelayConnection,
         surface: Termmesh_Peer_V1_SurfaceInfo,
@@ -3703,6 +3724,10 @@ final class PeerRelaySession {
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
                 rows: UInt32(surface.rows),
+                resumeFromSeq: Self.initialResumeSeq(
+                    surfaceType: surface.surfaceType,
+                    hostCapabilities: connection.hostCapabilities
+                ),
                 preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {

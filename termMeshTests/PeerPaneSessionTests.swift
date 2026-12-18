@@ -16716,3 +16716,42 @@ final class PaneOriginTextSafetyTests: XCTestCase {
         XCTAssertEqual(PaneOriginResolver.action(for: .unverifiedHost, origin: origin, candidates: hosts), .connectHosts(["ssh:jw@mac-sub"]))
     }
 }
+
+@MainActor
+final class PeerRelayInitialResumeSeqTests: XCTestCase {
+    private let daemon = PeerCapabilities([PeerCapability.replayRingV1, PeerCapability.surfaceAgentV1])
+
+    func testAgentSurfaceOnDaemonAsksForTheWholeRing() {
+        XCTAssertEqual(
+            PeerRelaySession.initialResumeSeq(surfaceType: "agent", hostCapabilities: daemon),
+            .max
+        )
+    }
+
+    func testTerminalSurfaceKeepsAFreshAttach() {
+        XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "", hostCapabilities: daemon), 0)
+        XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "pty", hostCapabilities: daemon), 0)
+    }
+
+    func testHostWithoutReplayRingKeepsAFreshAttach() {
+        XCTAssertEqual(
+            PeerRelaySession.initialResumeSeq(
+                surfaceType: "agent",
+                hostCapabilities: PeerCapabilities([PeerCapability.surfaceAgentV1])
+            ),
+            0
+        )
+    }
+
+    func testLivePresentationHostKeepsAFreshAttach() {
+        XCTAssertEqual(
+            PeerRelaySession.initialResumeSeq(
+                surfaceType: "agent",
+                hostCapabilities: PeerCapabilities([
+                    PeerCapability.replayRingV1, PeerCapability.agentPresentationV1,
+                ])
+            ),
+            0
+        )
+    }
+}
