@@ -139,6 +139,18 @@ pub async fn serve(
         host.adopt_layout(workspaces, ephemeral_counter, watched, instances);
     }
     super::install_remote_leader_router(&host.clients);
+    // The headless zombie sweep keeps a quit archive only while the agent
+    // surface it names still runs here.
+    {
+        let pty = host.pty.clone();
+        crate::headless::meta::set_live_surface_ids_provider(Arc::new(move || {
+            pty.list()
+                .into_iter()
+                .filter(|surface| surface.is_live())
+                .map(|surface| super::surface::hex_id(&surface.surface_id))
+                .collect()
+        }));
+    }
     // Restored workspaces persist identity only, so give each one a legacy
     // temporary seed. A negotiated durable close can empty it later.
     host.seed_empty_workspaces();

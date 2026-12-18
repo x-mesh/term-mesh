@@ -6612,6 +6612,26 @@ mod tests {
     }
 
     #[test]
+    fn sweep_zombie_pane_archives_keeps_an_archive_whose_surface_still_runs() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5D143A0E77B659B7A01F35DDBF8399C9".into()));
+        let live: HashSet<String> = ["5d143a0e77b659b7a01f35ddbf8399c9".to_string()].into();
+        assert_eq!(meta::sweep_zombie_pane_archives_with(Some(&live)), 0);
+        assert!(archived.exists());
+    }
+
+    #[test]
+    fn sweep_zombie_pane_archives_removes_an_archive_whose_surface_ended() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5d143a0e77b659b7a01f35ddbf8399c9".into()));
+        let live: HashSet<String> = ["00000000000000000000000000000000".to_string()].into();
+        assert_eq!(meta::sweep_zombie_pane_archives_with(Some(&live)), 1);
+        assert!(!archived.exists());
+    }
+
+    #[test]
     fn in_flight_guard_releases_on_panic() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let set: Arc<std::sync::Mutex<HashSet<String>>> =
