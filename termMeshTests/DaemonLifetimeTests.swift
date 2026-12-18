@@ -16,6 +16,32 @@ final class DaemonLifetimeTests: XCTestCase {
     /// two cache counters arrive as `cache_read_input_tokens` and
     /// `cache_creation_input_tokens`. Reading the Swift property spelling
     /// instead returned 0 for both without any decode error.
+    /// The exit record is what tells an orderly shutdown from an abort or a
+    /// kill after the daemon's own log is gone, so each case must read
+    /// differently.
+    func test_daemonExitSummaryTellsShutdownAbortAndKillApart() {
+        XCTAssertEqual(
+            TermMeshDaemon.daemonExitSummary(status: 0, reason: .exit),
+            "exit 0 (orderly shutdown)"
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.daemonExitSummary(status: 2, reason: .exit),
+            "exit 2 (shutdown budget spent, forced exit)"
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.daemonExitSummary(status: 101, reason: .exit),
+            "exit 101 (panic reached main)"
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.daemonExitSummary(status: SIGABRT, reason: .uncaughtSignal),
+            "signal 6 (SIGABRT, an abort such as a panic that could not unwind)"
+        )
+        XCTAssertEqual(
+            TermMeshDaemon.daemonExitSummary(status: SIGKILL, reason: .uncaughtSignal),
+            "signal 9 (SIGKILL)"
+        )
+    }
+
     func test_usageTickCacheCountersDecodeFromTheDaemonWireNames() {
         let parsed = TermMeshDaemon.parseUsageTickAgents(
             [[

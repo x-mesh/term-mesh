@@ -713,6 +713,41 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// the size of one.
     static let daemonLogMaxBytes: Int64 = 50 * 1024 * 1024
 
+    /// How a spawned daemon ended, in the unified log rather than the daemon's
+    /// own file log: on 2026-12-18 the disk filled, the daemon's log and any
+    /// crash report were lost with it, and nothing recorded whether it exited
+    /// on its own, aborted, or was killed. The unified log kept recording.
+    /// Exit codes follow term-meshd: 2 is `shutdown::FORCED_EXIT_CODE`, 101 is
+    /// Rust's status for a panic that reached `main`.
+    static func daemonExitSummary(status: Int32, reason: Process.TerminationReason) -> String {
+        switch reason {
+        case .uncaughtSignal:
+            let name: String
+            switch status {
+            case SIGABRT: name = "SIGABRT, an abort such as a panic that could not unwind"
+            case SIGKILL: name = "SIGKILL"
+            case SIGTERM: name = "SIGTERM"
+            case SIGSEGV: name = "SIGSEGV"
+            case SIGBUS: name = "SIGBUS"
+            case SIGHUP: name = "SIGHUP"
+            case SIGINT: name = "SIGINT"
+            default: name = "signal"
+            }
+            return "signal \(status) (\(name))"
+        case .exit:
+            let meaning: String
+            switch status {
+            case 0: meaning = "orderly shutdown"
+            case 2: meaning = "shutdown budget spent, forced exit"
+            case 101: meaning = "panic reached main"
+            default: meaning = "error exit"
+            }
+            return "exit \(status) (\(meaning))"
+        @unknown default:
+            return "status \(status) (unknown termination reason)"
+        }
+    }
+
     enum DaemonLogOpen: Equatable {
         case appended(fd: Int32)
         case rotated(fd: Int32, bytes: Int64)
@@ -1089,6 +1124,15 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             }
             process.standardOutput = logHandle ?? FileHandle.nullDevice
             process.standardError = logHandle ?? FileHandle.nullDevice
+            process.terminationHandler = { finished in
+                let summary = Self.daemonExitSummary(
+                    status: finished.terminationStatus,
+                    reason: finished.terminationReason
+                )
+                Logger.daemon.error(
+                    "daemon exited (pid: \(finished.processIdentifier, privacy: .public)): \(summary, privacy: .public)"
+                )
+            }
 
             do {
                 try process.run()

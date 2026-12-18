@@ -57,6 +57,9 @@ static HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 /// Set by the raw SIGTERM/SIGINT handler. The watchdog trusts this even when
 /// the runtime never delivers the signal to its own listener.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
+/// The first stop signal and the pid that sent it, for the exit record. One
+/// word holds both so a reader never sees the signal without its sender.
+static STOP_SIGNAL: AtomicU64 = AtomicU64::new(0);
 static EXITING: AtomicBool = AtomicBool::new(false);
 /// Teardown fault injection, read once at `install`.
 static STALL: OnceLock<Option<Stall>> = OnceLock::new();
@@ -203,7 +206,13 @@ fn observe_stop_signals() -> bool {
         // SAFETY: the callback touches nothing but atomics, so it is safe to
         // run from a signal handler.
         let registered = unsafe {
-            signal_hook_registry::register(signal, || {
+            signal_hook_registry::register_sigaction(signal, move |info| {
+                let _ = STOP_SIGNAL.compare_exchange(
+                    0,
+                    pack_stop_signal(signal, signal_sender(info)),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
                 SIGNALLED.store(true, Ordering::SeqCst);
             })
         };
@@ -213,6 +222,33 @@ fn observe_stop_signals() -> bool {
         }
     }
     installed
+}
+
+#[cfg(target_os = "macos")]
+fn signal_sender(info: &libc::siginfo_t) -> i32 {
+    info.si_pid
+}
+
+#[cfg(not(target_os = "macos"))]
+fn signal_sender(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: SIGTERM and SIGINT carry a sender pid in siginfo.
+    unsafe { info.si_pid() }
+}
+
+/// The first stop signal received and the pid that sent it.
+pub fn stop_signal() -> Option<(i32, i32)> {
+    unpack_stop_signal(STOP_SIGNAL.load(Ordering::SeqCst))
+}
+
+fn pack_stop_signal(signal: i32, sender: i32) -> u64 {
+    (u64::from(signal as u32) << 32) | u64::from(sender as u32)
+}
+
+fn unpack_stop_signal(packed: u64) -> Option<(i32, i32)> {
+    match (packed >> 32) as u32 as i32 {
+        0 => None,
+        signal => Some((signal, packed as u32 as i32)),
+    }
 }
 
 /// Stamp a heartbeat every second so the watchdog can tell a slow teardown
@@ -326,6 +362,11 @@ fn spawn_hard_exit(budget: Duration) {
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                 {
+                    crate::exit_record::record(&format!(
+                        "term-meshd[{}] shutdown budget spent in '{}'; forced exit {FORCED_EXIT_CODE}",
+                        std::process::id(),
+                        step_name(STEP.load(Ordering::SeqCst))
+                    ));
                     std::process::exit(FORCED_EXIT_CODE);
                 }
             }
@@ -402,6 +443,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_signal_keeps_signal_and_sender_together() {
+        assert_eq!(unpack_stop_signal(0), None);
+        for (signal, sender) in [
+            (libc::SIGTERM, 57678),
+            (libc::SIGINT, 0),
+            (libc::SIGTERM, -1),
+        ] {
+            assert_eq!(
+                unpack_stop_signal(pack_stop_signal(signal, sender)),
+                Some((signal, sender))
+            );
+        }
+    }
 
     #[test]
     fn every_step_index_has_a_name() {
