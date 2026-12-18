@@ -87,6 +87,8 @@ actor MockTransport {
         }
     }
 
+    func pendingServerToClientCount() -> Int { serverToClient.count }
+
     func serverRead() async -> Data {
         if !clientToServer.isEmpty {
             return clientToServer.removeFirst()
@@ -447,27 +449,120 @@ actor TeamRPCMockHost {
 
 final class PeerSessionTests: XCTestCase {
     func testControlOnlyIncomingBufferHasAHardCountCap() {
-        var buffered: [PeerIncomingMessage] = []
+        var buffered = PeerIncomingBuffer()
         for index in 0..<1_000 {
-            PeerSession.appendBufferedIncoming(
-                .workspaceRemoved(workspaceID: Data(repeating: UInt8(index & 0xFF), count: 16)),
-                to: &buffered
+            buffered.append(
+                .workspaceRemoved(workspaceID: Data(repeating: UInt8(index & 0xFF), count: 16))
             )
         }
         XCTAssertEqual(buffered.count, 256)
     }
 
+    func testPtyBacklogIsBoundedByBytesAndDropsTheOldestFrame() {
+        var buffered = PeerIncomingBuffer()
+        let chunk = 65_536
+        for index in 0..<300 {
+            buffered.append(.ptyData(
+                surfaceID: Data(count: 16), byteSeq: UInt64(index * chunk),
+                payload: Data(count: chunk), ptyCols: 80, ptyRows: 24
+            ))
+        }
+        XCTAssertLessThanOrEqual(buffered.ptyBytes, PeerIncomingBuffer.maxPtyBytes)
+        guard case .ptyData(_, let firstSeq, _, _, _) = buffered.messages.first else {
+            return XCTFail("expected PtyData")
+        }
+        let kept = buffered.count
+        XCTAssertEqual(firstSeq, UInt64((300 - kept) * chunk), "the oldest frames go first")
+    }
+
+    func testControlFloodDoesNotEvictPtyData() {
+        var buffered = PeerIncomingBuffer()
+        buffered.append(.ptyData(
+            surfaceID: Data(count: 16), byteSeq: 0, payload: Data(count: 10), ptyCols: 80, ptyRows: 24
+        ))
+        for index in 0..<1_000 {
+            buffered.append(.workspaceRemoved(workspaceID: Data(repeating: UInt8(index & 0xFF), count: 16)))
+        }
+        XCTAssertEqual(buffered.controlCount, 256)
+        guard case .ptyData = buffered.messages.first else {
+            return XCTFail("a control flood must not drop PtyData")
+        }
+    }
+
+    func testPopFirstKeepsOrderAcrossCompaction() {
+        var buffered = PeerIncomingBuffer()
+        for index in 0..<5_000 {
+            buffered.append(.ptyData(
+                surfaceID: Data(count: 16), byteSeq: UInt64(index), payload: Data(count: 1),
+                ptyCols: 80, ptyRows: 24
+            ))
+        }
+        for index in 0..<5_000 {
+            guard case .ptyData(_, let seq, _, _, _) = buffered.popFirst() else {
+                return XCTFail("missing frame \(index)")
+            }
+            XCTAssertEqual(seq, UInt64(index))
+        }
+        XCTAssertTrue(buffered.isEmpty)
+        XCTAssertEqual(buffered.ptyBytes, 0)
+    }
+
+    /// A reattach replays the host's ring as a burst of small frames before
+    /// the relay starts draining. Measured on 2026-12-18: 1,531 frames of
+    /// 271 bytes (407 KB) arrived in 115 ms and only the last 255 survived,
+    /// so the pane lost every earlier turn without a gap or a log line.
+    func testBurstOfSmallPtyFramesIsKeptUntilTheConsumerReads() async throws {
+        let transport = MockTransport()
+        let session = PeerSession(
+            read: { await transport.clientRead() },
+            write: { await transport.clientWrite($0) }
+        )
+        await session.startHeartbeat(intervalSeconds: 30, deadAfterSeconds: 120) {}
+
+        let frameBytes = 271
+        let frames = 1_531
+        let surfaceID = Data(repeating: 0xCD, count: 16)
+        for index in 0..<frames {
+            var envelope = Termmesh_Peer_V1_Envelope()
+            envelope.seq = UInt64(index + 1)
+            var pty = Termmesh_Peer_V1_PtyData()
+            pty.surfaceID = surfaceID
+            pty.byteSeq = UInt64(index * frameBytes)
+            pty.payload = Data(repeating: 0x41, count: frameBytes)
+            envelope.ptyData = pty
+            await transport.serverWrite(try encodeFrame(envelope))
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while await transport.pendingServerToClientCount() > 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        var expectedSeq: UInt64 = 0
+        for _ in 0..<frames {
+            guard case .ptyData(_, let byteSeq, let payload, _, _) = try await session.receiveNextMessage() else {
+                return XCTFail("expected only PtyData frames")
+            }
+            guard byteSeq == expectedSeq else {
+                return XCTFail("frames before seq \(byteSeq) were dropped; expected \(expectedSeq)")
+            }
+            expectedSeq += UInt64(payload.count)
+        }
+        XCTAssertEqual(expectedSeq, UInt64(frames * frameBytes))
+        await session.stopHeartbeat()
+    }
+
     func testWorkspaceRosterSnapshotsCoalesceToLatestValue() {
-        var buffered: [PeerIncomingMessage] = []
+        var buffered = PeerIncomingBuffer()
         var first = Termmesh_Peer_V1_Workspace()
         first.title = "old"
         var latest = Termmesh_Peer_V1_Workspace()
         latest.title = "latest"
-        PeerSession.appendBufferedIncoming(.workspaceListChanged([first]), to: &buffered)
-        PeerSession.appendBufferedIncoming(.workspaceListChanged([latest]), to: &buffered)
+        buffered.append(.workspaceListChanged([first]))
+        buffered.append(.workspaceListChanged([latest]))
 
         XCTAssertEqual(buffered.count, 1)
-        guard case .workspaceListChanged(let workspaces) = buffered[0] else {
+        guard case .workspaceListChanged(let workspaces) = buffered.messages.first else {
             return XCTFail("expected a coalesced roster snapshot")
         }
         XCTAssertEqual(workspaces.map(\.title), ["latest"])
