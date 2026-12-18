@@ -1297,7 +1297,8 @@ final class PeerPaneSession {
             relay = try await PeerRelaySession.attach(
                 conn,
                 surface: exactSurface,
-                ptyDelivery: isAgent ? .callback : (manualIO ? .manualSurface : .relaySocket)
+                ptyDelivery: isAgent ? .callback : (manualIO ? .manualSurface : .relaySocket),
+                freshSurface: outcome.result == .created || outcome.result == .recreated
             )
         } catch {
             await conn.cancel()
