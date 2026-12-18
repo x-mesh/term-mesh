@@ -3270,6 +3270,8 @@ static func focusLog(_ message: String) {
 #endif
     private var eventMonitor: Any?
     private var trackingArea: NSTrackingArea?
+    // AppKit detaches the view (window == nil) between the two windows.
+    private var lastAttachedWindowID: ObjectIdentifier?
     private var windowObserver: NSObjectProtocol?
     private var windowKeyObserver: NSObjectProtocol?
 	    private var lastScrollEventTime: CFTimeInterval = 0
@@ -3449,6 +3451,10 @@ static func focusLog(_ message: String) {
 #endif
         guard let window else { return }
 
+        let destination = ObjectIdentifier(window)
+        let changedWindow = lastAttachedWindowID.map { $0 != destination } ?? false
+        lastAttachedWindowID = destination
+
         // If the surface creation was deferred while detached, create/attach it now.
         terminalSurface?.attachToView(self)
         terminalSurface?.onDidEnterWindow?()
@@ -3486,6 +3492,13 @@ static func focusLog(_ message: String) {
         applySurfaceBackground()
         applySurfaceColorScheme(force: true)
         applyWindowBackgroundIfActive()
+
+        // A workspace tear-off can preserve both visibility and pane size.
+        // Only the focused pane gets a focus callback. Check every moved
+        // renderer once its new layer has had time to present a frame.
+        if changedWindow, isVisibleInUI {
+            terminalSurface?.scheduleAutoBlankRecovery(reason: "windowMove")
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
