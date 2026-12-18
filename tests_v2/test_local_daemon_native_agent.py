@@ -183,7 +183,7 @@ def main() -> int:
             # 4. Destroying the team stops the daemon's agent.
             client._call("team.destroy", {"team_name": team_name}, timeout_s=30)
             team_name = None
-            wait_for(lambda: not pid_alive(agent_pid), 30, f"the agent's claude pid {agent_pid} to exit")
+            wait_for(lambda: not native_claude(work), 30, "every claude of the agent to exit")
             agent_pid = None
             print("4. team.destroy stopped the daemon's agent")
     finally:

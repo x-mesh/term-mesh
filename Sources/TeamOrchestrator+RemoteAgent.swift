@@ -12331,6 +12331,18 @@ extension TeamOrchestrator {
             LocalDaemonAgents.terminate(surfaceID: LocalDaemonAgents.surfaceID(forKey: spec.key))
             return
         }
+        // The member already recorded the derived id; every later terminate
+        // uses it. A daemon that named the surface otherwise would leave the
+        // agent unreachable, so refuse it here instead of orphaning it.
+        guard ensured.outcome.surfaceID == LocalDaemonAgents.surfaceID(forKey: spec.key) else {
+            RemoteWorkLog.info(
+                "\(agentName): this Mac's daemon named its surface differently than expected; stopping it"
+            )
+            ensured.session.teardown()
+            await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+            LocalDaemonAgents.terminate(surfaceID: ensured.outcome.surfaceID)
+            return
+        }
         guard let panel = workspace.agentPanel(for: panelID) else {
             ensured.session.teardown()
             await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
