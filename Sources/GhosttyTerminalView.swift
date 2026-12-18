@@ -5427,7 +5427,21 @@ struct GhosttyTerminalView: NSViewRepresentable {
         var desiredShowsUnreadNotificationRing: Bool = false
         var desiredUnreadNotificationID: UUID?
         var desiredPortalZPriority: Int = 0
-        var lastBoundHostId: ObjectIdentifier?
+        private(set) var lastBoundHostId: ObjectIdentifier?
+        private var lastBoundWindowId: ObjectIdentifier?
+
+        @MainActor func recordBinding(to host: NSView) {
+            lastBoundHostId = ObjectIdentifier(host)
+            lastBoundWindowId = host.window.map(ObjectIdentifier.init)
+        }
+
+        // SwiftUI can update the retiring tree after a workspace tear-off has
+        // already moved its shared scroll view into the destination window.
+        // A fresh coordinator must still be able to take over the view.
+        @MainActor func wasReplaced(in hostedView: NSView) -> Bool {
+            guard let lastBoundWindowId, let owner = hostedView.window else { return false }
+            return lastBoundWindowId != ObjectIdentifier(owner)
+        }
         var lastPaneDropZone: DropZone?
         weak var hostedView: GhosttySurfaceScrollView?
     }
@@ -5445,6 +5459,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let hostedView = terminalSurface.hostedView
         let coordinator = context.coordinator
+        guard !coordinator.wasReplaced(in: hostedView) else { return }
 #if DEBUG
         let previousDesiredIsActive = coordinator.desiredIsActive
 #endif
@@ -5522,14 +5537,14 @@ struct GhosttyTerminalView: NSViewRepresentable {
             host.onDidMoveToWindow = { [weak host, weak hostedView, weak coordinator] in
                 guard let host, let hostedView, let coordinator else { return }
                 guard coordinator.attachGeneration == generation else { return }
-                guard host.window != nil else { return }
+                guard host.window != nil, !coordinator.wasReplaced(in: hostedView) else { return }
                 TerminalWindowPortalRegistry.bind(
                     hostedView: hostedView,
                     to: host,
                     visibleInUI: coordinator.desiredIsVisibleInUI,
                     zPriority: coordinator.desiredPortalZPriority
                 )
-                coordinator.lastBoundHostId = ObjectIdentifier(host)
+                coordinator.recordBinding(to: host)
                 hostedView.setVisibleInUI(coordinator.desiredIsVisibleInUI)
                 hostedView.setActive(coordinator.desiredIsActive)
                 hostedView.setNotificationRing(
@@ -5552,6 +5567,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                 let shouldBindNow =
                     coordinator.lastBoundHostId != hostId ||
                     hostedView.superview == nil ||
+                    (isVisibleInUI && hostedView.superview?.isHidden == true) ||
                     previousDesiredIsVisibleInUI != isVisibleInUI ||
                     previousDesiredShowsUnreadNotificationRing != showsUnreadNotificationRing ||
                     previousDesiredPortalZPriority != portalZPriority
@@ -5562,7 +5578,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                         visibleInUI: coordinator.desiredIsVisibleInUI,
                         zPriority: coordinator.desiredPortalZPriority
                     )
-                    coordinator.lastBoundHostId = hostId
+                    coordinator.recordBinding(to: host)
                 }
             } else {
                 // Bind is deferred until host moves into a window. Update the
@@ -5583,7 +5599,6 @@ struct GhosttyTerminalView: NSViewRepresentable {
         coordinator.desiredShowsUnreadNotificationRing = false
         coordinator.desiredUnreadNotificationID = nil
         coordinator.desiredPortalZPriority = 0
-        coordinator.lastBoundHostId = nil
 
         let hostedView = coordinator.hostedView
 #if DEBUG
@@ -5612,9 +5627,11 @@ struct GhosttyTerminalView: NSViewRepresentable {
         // SwiftUI can transiently dismantle/rebuild NSViewRepresentable instances during split
         // tree updates. Do not force visible/active false here; that causes avoidable blackouts
         // when the same hosted view is rebound moments later.
-        hostedView?.setFocusHandler(nil)
-        hostedView?.setTriggerFlashHandler(nil)
-        hostedView?.setDropZoneOverlay(zone: nil)
+        if let hostedView, !coordinator.wasReplaced(in: hostedView) {
+            hostedView.setFocusHandler(nil)
+            hostedView.setTriggerFlashHandler(nil)
+            hostedView.setDropZoneOverlay(zone: nil)
+        }
         coordinator.hostedView = nil
 
         nsView.subviews.forEach { $0.removeFromSuperview() }
