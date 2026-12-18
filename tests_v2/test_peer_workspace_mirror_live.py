@@ -15,7 +15,8 @@ Covers:
      pane by itself) → A gains a pane → the echo push converges B to 4.
   4. Close forwarding: socket-closing a B pane forwards → both sides
      drop to 3; a surviving B pane still renders (PTY continuity).
-  5. Teardown: closing B releases every session, the lease, and the
+  5. Move B into a new window and recover lost render targets in all panes.
+  6. Teardown: closing B releases every session, the lease, and the
      mirror controller.
 """
 import sys
@@ -49,6 +50,50 @@ def _pane_status(c) -> dict:
         return c.peer_pane_status()
     except termmeshError:
         return {}
+
+
+def _check_window_move(c, workspace_id, expected_panels):
+    # Use the same workspace detach/attach as a sidebar tear-off. A selected
+    # mirror stays visible throughout, so only one pane gets a focus change.
+    ids = sorted(sid for _, sid, _ in c.list_surfaces(workspace_id))
+    if len(ids) != expected_panels:
+        raise termmeshError(f"expected {expected_panels} mirror surfaces, got {ids}")
+
+    def states(inject=False):
+        return [c._call("debug.blank_recovery.state", {
+            "workspace_id": workspace_id, "surface_id": sid, "inject": inject,
+        }) for sid in ids]
+
+    # Let initial visibility checks finish so they cannot mask a missed move.
+    if not _wait(lambda: all(s["checks"] and not s["pending"] and not s["current_problem"]
+                             for s in states()), timeout_s=10):
+        raise termmeshError(f"mirror did not settle before move: {states()}")
+
+    window = c.new_window()
+    c.move_workspace_to_window(workspace_id, window)
+    c.focus_window(window)
+    c.select_workspace(workspace_id)
+
+    def mounted():
+        panels = c.layout_debug().get("selectedPanels") or []
+        return {p["panelId"] for p in panels if p.get("inWindow") and not p.get("hidden")} == set(ids)
+
+    if not _wait(mounted, timeout_s=5, interval_s=0.05):
+        raise termmeshError(f"mirror failed to mount: {c.layout_debug()}")
+    # Drop actual GPU resources without telling the visibility controller.
+    # Do not simulate a successful rebuild or focus each pane to wake it.
+    faults = states(inject=True)
+    if not all(s["injected"] for s in faults):
+        raise termmeshError(f"renderer fault injection failed: {faults}")
+
+    def recovered():
+        return all(s["rebuilds"] == fault["rebuilds"] + 1 and not s["current_problem"]
+                   for s, fault in zip(states(), faults))
+
+    if not _wait(recovered, timeout_s=10):
+        raise termmeshError(f"mirror renderers did not recover: {states()}")
+    print("Recovered moved mirror", [(s["surface_ref"], s["last_reason"]) for s in states()])
+    return window
 
 
 def main() -> int:
@@ -140,7 +185,9 @@ def main() -> int:
         if not _wait(lambda: c.read_terminal_text(None).strip() != "", timeout_s=20):
             raise termmeshError("surviving mirror pane rendered nothing after reconcile")
 
-        # ── 5. teardown: closing B releases sessions + lease + mirror
+        window = _check_window_move(c, ws_b, base_a + 1)
+
+        # ── 6. teardown: closing B releases sessions + lease + mirror
         c.close_workspace(ws_b)
 
         def _cleaned() -> bool:
@@ -154,6 +201,7 @@ def main() -> int:
                 f"mirror close did not clean up: mirror={_mirror(c)!r} panes={_pane_status(c)!r}"
             )
 
+        c.close_window(window)
         print("OK test_peer_workspace_mirror_live")
         return 0
 
