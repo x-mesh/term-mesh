@@ -52,7 +52,7 @@ def _pane_status(c) -> dict:
         return {}
 
 
-def _check_window_move(c, workspace_id, expected_panels):
+def _check_window_move(c, workspace_id, expected_panels, host_workspace):
     # Use the same workspace detach/attach as a sidebar tear-off. A selected
     # mirror stays visible throughout, so only one pane gets a focus change.
     ids = sorted(sid for _, sid, _ in c.list_surfaces(workspace_id))
@@ -69,15 +69,35 @@ def _check_window_move(c, workspace_id, expected_panels):
                              for s in states()), timeout_s=10):
         raise termmeshError(f"mirror did not settle before move: {states()}")
 
-    window = c.new_window()
-    c.move_workspace_to_window(workspace_id, window)
-    c.focus_window(window)
-    c.select_workspace(workspace_id)
-
     def mounted():
         panels = c.layout_debug().get("selectedPanels") or []
         return {p["panelId"] for p in panels if p.get("inWindow") and not p.get("hidden")} == set(ids)
 
+    def move_to(window):
+        c.move_workspace_to_window(workspace_id, window)
+        c.focus_window(window)
+        c.select_workspace(workspace_id)
+
+    # Move a background mirror while its hidden views are still mounted in
+    # the source window. Check after the retiring SwiftUI tree has gone away:
+    # the destination can be visible briefly before a late hide from the source.
+    source = c.current_window()
+    c.select_workspace(host_workspace)
+    if not _wait(lambda: not mounted(), timeout_s=5):
+        raise termmeshError("source did not switch away from the mirror")
+    window = c.new_window()
+    move_to(window)
+    if not _wait(mounted, timeout_s=5):
+        raise termmeshError(f"background mirror failed to mount: {c.layout_debug()}")
+    time.sleep(1)
+    if not mounted():
+        raise termmeshError(f"retiring window hid the moved mirror: {c.layout_debug()}")
+
+    # Exercise the selected-workspace path separately.
+    move_to(source)
+    if not _wait(mounted, timeout_s=5):
+        raise termmeshError("mirror failed to return to the source")
+    move_to(window)
     if not _wait(mounted, timeout_s=5, interval_s=0.05):
         raise termmeshError(f"mirror failed to mount: {c.layout_debug()}")
     # Drop actual GPU resources without telling the visibility controller.
@@ -185,7 +205,7 @@ def main() -> int:
         if not _wait(lambda: c.read_terminal_text(None).strip() != "", timeout_s=20):
             raise termmeshError("surviving mirror pane rendered nothing after reconcile")
 
-        window = _check_window_move(c, ws_b, base_a + 1)
+        window = _check_window_move(c, ws_b, base_a + 1, ws_a)
 
         # ── 6. teardown: closing B releases sessions + lease + mirror
         c.close_workspace(ws_b)

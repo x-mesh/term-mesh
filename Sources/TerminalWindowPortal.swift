@@ -1480,6 +1480,11 @@ final class WindowTerminalPortal: NSObject {
         let primaryHostedId = hostedByAnchorId[anchorId]
         if let primaryHostedId {
             synchronizeHostedView(withId: primaryHostedId, installationPrepared: true)
+            // A full pass can hide the portal while every anchor is still empty.
+            // A frame-only update may be the only pass that reveals a terminal.
+            if hostView.isHidden, entriesByHostedId[primaryHostedId]?.hostedView?.isHidden == false {
+                hostView.isHidden = false
+            }
         }
 
         // Structural churn can make another anchor miss its callback, so retain the deferred

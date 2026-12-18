@@ -7394,6 +7394,48 @@ final class TerminalWindowPortalLifecycleTests: XCTestCase {
         XCTAssertEqual(TerminalWindowPortalRegistry.debugPortalCount(), baseline)
     }
 
+    func testRetiringCoordinatorCannotUpdateTerminalMovedToAnotherWindow() throws {
+        let source = NSWindow()
+        let destination = NSWindow()
+        let oldAnchor = try XCTUnwrap(source.contentView)
+        let newAnchor = try XCTUnwrap(destination.contentView)
+        let hosted = NSView()
+        let retiring = GhosttyTerminalView.Coordinator()
+        let incoming = GhosttyTerminalView.Coordinator()
+        oldAnchor.addSubview(hosted)
+        retiring.recordBinding(to: oldAnchor)
+        XCTAssertFalse(retiring.wasReplaced(in: hosted))
+        XCTAssertFalse(incoming.wasReplaced(in: hosted), "A new coordinator must be able to take over")
+
+        hosted.removeFromSuperview()
+        newAnchor.addSubview(hosted)
+        incoming.recordBinding(to: newAnchor)
+        XCTAssertTrue(retiring.wasReplaced(in: hosted))
+        XCTAssertFalse(incoming.wasReplaced(in: hosted))
+    }
+
+    func testFrameOnlyRevealUnhidesPortalAfterEmptyLayout() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        let content = try XCTUnwrap(window.contentView)
+        let portal = WindowTerminalPortal(window: window)
+        let anchor = NSView(frame: .zero)
+        content.addSubview(anchor)
+        let hosted = GhosttySurfaceScrollView(surfaceView: GhosttyNSView(frame: .zero))
+        portal.bind(hostedView: hosted, to: anchor, visibleInUI: true)
+        portal.synchronizeAllHostedViewsNow()
+        let host = try XCTUnwrap(hosted.superview)
+        XCTAssertTrue(host.isHidden)
+
+        // The new window finishes laying out without changing the anchor's parent.
+        anchor.frame = NSRect(x: 20, y: 20, width: 240, height: 120)
+        portal.synchronizeHostedViewForAnchor(anchor, needsFullReconciliation: false)
+        XCTAssertFalse(hosted.isHidden)
+        XCTAssertFalse(host.isHidden, "A visible terminal must not remain under a hidden portal")
+    }
+
     func testPruneDeadEntriesDetachesAnchorlessHostedView() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
