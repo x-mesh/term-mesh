@@ -91,7 +91,9 @@ Per-surface attach modes:
 2. `co-write` — client can send Input and Resize. Multiple writers are allowed but discouraged; the host surfaces a small indicator showing active attach count.
 3. `take-over` — client claims sole writer; host locally shows a banner. Single future attempt for this is out of MVP scope.
 
-Resize policy: the host PTY uses the most recent resize from any attached party. If the host's local window and a client disagree, last-writer-wins with a small debounce. A more ambitious policy (letterbox to smallest active viewer) is a post-MVP consideration.
+By default, the host PTY follows the viewer most recently focused or used for input. A workspace mirror and a pane brought into a local workspace report their own dimensions even on the same Mac, so zooming one can use its full area. A smaller background view may wrap or clip output until focused.
+
+With **Shared terminal size** set to **Smallest viewer**, the host uses the minimum width and height across attached viewers. Views of the same host surface on one Mac also send their per-axis minimum in this mode. This keeps full-screen programs such as Vim visible in every view and leaves margins in larger ones.
 
 ## Security Model
 

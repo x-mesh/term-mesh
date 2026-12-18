@@ -2082,6 +2082,7 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         _ collector: ResizeColsCollector,
         key: RelayLocalSurfaceViews.Key?,
         views: RelayLocalSurfaceViews,
+        smallest: Bool = true,
         authorityEligible: Bool = false
     ) -> RelayResizeCoalescer {
         RelayResizeCoalescer(
@@ -2093,6 +2094,7 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
             delayMs: 1,
             localViewsKey: key,
             localViews: views,
+            prefersSmallest: { smallest },
             onHeal: { _, _ in }
         )
     }
@@ -2110,9 +2112,35 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         surfaceID: Data(repeating: 0x22, count: 16)
     )
 
-    /// The reproduced case: a mirror pane (wide) and a pane brought into a
-    /// local workspace (narrow) show one host surface. Both must ask the host
-    /// for the narrow size, or the narrow view draws output laid out wider.
+    func testLatestViewerZoomAndRestoreIgnoreBackgroundMirror() async throws {
+        let views = RelayLocalSurfaceViews()
+        let background = ResizeColsCollector(), active = ResizeColsCollector()
+        let mirror = makeView(background, key: sameSurface, views: views, smallest: false)
+        let pane = makeView(active, key: sameSurface, views: views, smallest: false)
+        await mirror.submit(cols: 98, rows: 59)
+        await mirror.flushNow()
+        await pane.submit(cols: 98, rows: 59)
+        await pane.flushNow()
+        await pane.resendForSizeRuleChange()
+        await pane.setAuthorityEligible(true)
+        await pane.flushNow()
+        await pane.submit(cols: 275, rows: 117)
+        await pane.flushNow()
+        await mirror.submit(cols: 80, rows: 24)
+        await mirror.flushNow()
+        await pane.submit(cols: 98, rows: 59)
+        await pane.flushNow()
+        let cols = await active.cols()
+        let rows = await active.rows()
+        let claims = await active.claims()
+        XCTAssertEqual(cols, [98, 98, 275, 98])
+        XCTAssertEqual(rows, [59, 59, 117, 59])
+        XCTAssertEqual(claims, [false, true, true, true])
+        await pane.cancel()
+        await mirror.cancel()
+    }
+
+    /// Smallest viewer keeps even a focused, wider pane within the narrow grid.
     func testTwoViewsOfOneSurfaceBothSendTheSmallerSize() async throws {
         let views = RelayLocalSurfaceViews()
         let narrowSent = ResizeColsCollector(), wideSent = ResizeColsCollector()
