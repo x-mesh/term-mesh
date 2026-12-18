@@ -743,7 +743,9 @@ fn process_line(state: &mut TrackerState, entry: &JsonlLine, file_path: &Path) {
         .latest_session_per_cwd
         .insert(project_path, session_id);
 
-    tracing::debug!(
+    // Trace, not debug: the startup scan reaches this once per usage record
+    // in ~/.claude/projects, which wrote ~190k lines (25 MB) per daemon start.
+    tracing::trace!(
         "sidebar.token.update agent={} in={} out={}",
         stats.session_id,
         usage.input_tokens,
