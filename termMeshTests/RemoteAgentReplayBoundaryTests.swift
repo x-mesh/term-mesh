@@ -73,11 +73,11 @@ final class RemoteAgentReplayBoundaryTests: XCTestCase {
 
     /// A rebuilt pane that replays the whole ring reaches back past the fresh
     /// tail. On the same host instance that is still the retired stream.
-    func testAWholeRingReplayOnTheSameHostKeepsItsLongHistory() {
+    func testAWholeRingReplayOnTheSameHostKeepsItsLongHistory() throws {
         let host = Data([1, 2, 3])
-        let limit = RemoteAgentReplayBoundary.replayLimit(
+        let limit = try XCTUnwrap(RemoteAgentReplayBoundary.replayLimit(
             newAttachReplaysWholeRing: true, retiredHostInstanceID: host, newHostInstanceID: host
-        )
+        ))
         XCTAssertEqual(
             RemoteAgentReplayBoundary.historyBytes(
                 appliedHostSeq: 407_707, retiredInitialSeq: 0, newInitialSeq: 0, replayLimit: limit
@@ -88,12 +88,12 @@ final class RemoteAgentReplayBoundaryTests: XCTestCase {
 
     /// A restarted host starts the surface at seq 0 again; only the instance
     /// id tells it from a ring that never wrapped.
-    func testAWholeRingReplayFromAnotherHostInstanceIsAGap() {
-        let limit = RemoteAgentReplayBoundary.replayLimit(
+    func testAWholeRingReplayFromAnotherHostInstanceIsAGap() throws {
+        let limit = try XCTUnwrap(RemoteAgentReplayBoundary.replayLimit(
             newAttachReplaysWholeRing: true,
             retiredHostInstanceID: Data([1]),
             newHostInstanceID: Data([2])
-        )
+        ))
         XCTAssertEqual(limit, cap)
         XCTAssertNil(
             RemoteAgentReplayBoundary.historyBytes(
@@ -119,5 +119,82 @@ final class RemoteAgentReplayBoundaryTests: XCTestCase {
             ),
             cap
         )
+    }
+
+    // A surface ensured again under the same surface id on the same host
+    // restarts its seqs at 0 with a new process id: the whole ring it replays
+    // is not the retired stream, however long.
+    func testAnotherProcessOnTheSameHostIsAGap() {
+        let host = Data([1])
+        XCTAssertNil(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: true,
+                retiredHostInstanceID: host,
+                newHostInstanceID: host,
+                retiredProcessInstanceID: Data([7]),
+                newProcessInstanceID: Data([8])
+            )
+        )
+        XCTAssertNil(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: false,
+                retiredHostInstanceID: host,
+                newHostInstanceID: host,
+                retiredProcessInstanceID: Data([7]),
+                newProcessInstanceID: Data([8])
+            ),
+            "a fresh tail from another process is no more the retired stream"
+        )
+    }
+
+    func testTheSameProcessKeepsTheWholeRingLimit() {
+        XCTAssertEqual(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: true,
+                retiredHostInstanceID: Data([1]),
+                newHostInstanceID: Data([1]),
+                retiredProcessInstanceID: Data([7]),
+                newProcessInstanceID: Data([7])
+            ),
+            RemoteAgentReplayBoundary.wholeRingMaxReplayBytes
+        )
+        XCTAssertEqual(
+            RemoteAgentReplayBoundary.replayLimit(
+                newAttachReplaysWholeRing: false,
+                retiredHostInstanceID: Data([1]),
+                newHostInstanceID: Data([1]),
+                retiredProcessInstanceID: Data([7]),
+                newProcessInstanceID: Data([7])
+            ),
+            cap
+        )
+    }
+
+    // A pane retired before its host reported process ids, or rebuilt against
+    // a host that does not report them, falls back to the host instance rule.
+    func testAMissingProcessIdFallsBackToTheHostInstance() {
+        let host = Data([1])
+        for (retired, new) in [(Data(), Data([8])), (Data([7]), Data())] {
+            XCTAssertEqual(
+                RemoteAgentReplayBoundary.replayLimit(
+                    newAttachReplaysWholeRing: true,
+                    retiredHostInstanceID: host,
+                    newHostInstanceID: host,
+                    retiredProcessInstanceID: retired,
+                    newProcessInstanceID: new
+                ),
+                RemoteAgentReplayBoundary.wholeRingMaxReplayBytes
+            )
+            XCTAssertEqual(
+                RemoteAgentReplayBoundary.replayLimit(
+                    newAttachReplaysWholeRing: true,
+                    retiredHostInstanceID: host,
+                    newHostInstanceID: Data([2]),
+                    retiredProcessInstanceID: retired,
+                    newProcessInstanceID: new
+                ),
+                cap
+            )
+        }
     }
 }

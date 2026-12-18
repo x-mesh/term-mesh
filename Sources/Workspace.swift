@@ -4777,15 +4777,18 @@ final class Workspace: Identifiable {
             return
         }
         guard let initialSeq = session.relaySession.originHostSeq,
+              let replayLimit = RemoteAgentReplayBoundary.replayLimit(
+                  newAttachReplaysWholeRing: session.relaySession.originReplaysWholeRing,
+                  retiredHostInstanceID: entry.retiredHostInstanceID,
+                  newHostInstanceID: session.relaySession.hostInstanceID,
+                  retiredProcessInstanceID: entry.retiredProcessInstanceID,
+                  newProcessInstanceID: session.relaySession.originProcessInstanceID
+              ),
               let history = RemoteAgentReplayBoundary.historyBytes(
                   appliedHostSeq: entry.boundarySeq,
                   retiredInitialSeq: entry.retiredInitialSeq,
                   newInitialSeq: initialSeq,
-                  replayLimit: RemoteAgentReplayBoundary.replayLimit(
-                      newAttachReplaysWholeRing: session.relaySession.originReplaysWholeRing,
-                      retiredHostInstanceID: entry.retiredHostInstanceID,
-                      newHostInstanceID: session.relaySession.hostInstanceID
-                  )
+                  replayLimit: replayLimit
               )
         else {
             entry.lose(AgentSession.paneRebuildLossReason(cause: entry.cause, acrossGap: true))
@@ -4842,6 +4845,7 @@ final class Workspace: Identifiable {
             boundarySeq: carried.replayBoundarySeq ?? (origin &+ agentSession.appliedRemoteBytes),
             retiredInitialSeq: origin,
             retiredHostInstanceID: session.relaySession.hostInstanceID,
+            retiredProcessInstanceID: session.relaySession.originProcessInstanceID,
             carry: carried,
             cause: cause
         ) { reason in
