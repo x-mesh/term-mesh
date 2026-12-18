@@ -498,7 +498,8 @@ pub fn rename_to_live(archived_dir: &Path, team_uuid: &str) -> Result<PathBuf, S
 }
 
 /// Zombie sweep: remove archived pane-mode teams that can never be resumed
-/// (leader and every agent lack a `session_id`). Ignores retention age — a
+/// (leader and every agent lack a `session_id`, and no agent names a surface
+/// this Mac's daemon ran it in). Ignores retention age — a
 /// pane archive without any session IDs is dead weight and clutters the
 /// resume picker. Returns count removed.
 ///
@@ -527,7 +528,7 @@ pub fn sweep_zombie_pane_archives() -> usize {
                 .agents
                 .iter()
                 .all(|name| match agent_metas.get(name) {
-                    Some(m) => m.session_id.is_none(),
+                    Some(m) => m.session_id.is_none() && m.daemon_surface_id.is_none(),
                     None => true,
                 });
         if !all_sessions_missing {

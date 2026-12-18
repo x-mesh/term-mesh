@@ -305,6 +305,13 @@ message AttachResult {
   // across a daemon live upgrade, which keeps the stream. Empty for a surface
   // that was not ensured and from hosts that predate this field.
   bytes process_instance_id = 7;
+  // Absolute seq where the bytes this attach replays end: wire bytes below
+  // `replay_end_seq - initial_seq` repeat what the surface wrote before the
+  // attach, and every later byte is new. An agent viewer that attaches to a
+  // running agent uses it to apply the replayed NDJSON as history, so a turn
+  // that ended before the attach does not report again. 0 from hosts that
+  // predate this field.
+  uint64 replay_end_seq = 8;
 }
 
 message PortsControlPairRequest {

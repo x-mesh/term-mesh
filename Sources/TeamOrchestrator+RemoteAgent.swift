@@ -12352,4 +12352,74 @@ extension TeamOrchestrator {
         workspace.bindRemoteAgentPane(session: ensured.session, to: panel, preStartedLink: link)
         await link.bind(ensured.session.relaySession)
     }
+
+    /// A restored member whose agent this Mac's daemon ran before the app
+    /// relaunched. While that surface still runs, the pane attaches to it by
+    /// id and nothing new is started; its replayed turns render as history.
+    /// A surface that ended is removed, confirmed, before a replacement
+    /// resumes the same session, and the member then names the replacement.
+    /// When the daemon cannot be asked, the pane fails instead of starting a
+    /// second agent next to one that may still run.
+    static func reattachLocalDaemonAgent(
+        restoredSurfaceID: Data,
+        spec: PeerRunnerSurfaceSpec,
+        environment: [String: String],
+        teamName: String,
+        agentName: String,
+        panelID: UUID,
+        workspace: Workspace,
+        link: LocalDaemonAgentLink,
+        sockPath: String
+    ) async {
+        let hostSpec = PeerPaneHostSpec.direct(sockPath: sockPath)
+        let registry = PeerPaneHostRegistry.shared
+        var listed: Termmesh_Peer_V1_SurfaceInfo?
+        do {
+            let lease = try await registry.acquire(hostSpec)
+            defer { registry.release(lease) }
+            listed = try await PeerPaneSession.listSurfaces(on: lease)
+                .first { $0.surfaceID == restoredSurfaceID }
+            if let surface = listed, surface.attachable {
+                let session = try await PeerPaneSession.attach(
+                    lease: lease, surface: surface, title: agentName, spec: hostSpec
+                )
+                guard let panel = workspace.agentPanel(for: panelID) else {
+                    session.teardown()
+                    await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+                    return
+                }
+                workspace.bindRemoteAgentPane(
+                    session: session, to: panel, preStartedLink: link, replayIsHistory: true
+                )
+                await link.bind(session.relaySession)
+                return
+            }
+        } catch {
+            RemoteWorkLog.info("\(agentName) could not reach its agent on this Mac's daemon: \(error)")
+            await link.fail(error)
+            return
+        }
+        if listed != nil {
+            guard await terminatePeerAgentSurfaceConfirmed(
+                hostSockPath: sockPath, surfaceID: restoredSurfaceID
+            ) else {
+                RemoteWorkLog.info("\(agentName): its ended agent on this Mac's daemon could not be removed")
+                await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+                return
+            }
+        }
+        TeamOrchestrator.shared.applyLocalDaemonAgentSurfaceID(
+            teamName: teamName, agentName: agentName,
+            surfaceID: LocalDaemonAgents.surfaceID(forKey: spec.key)
+        )
+        await attachLocalDaemonAgent(
+            spec: spec,
+            environment: environment,
+            agentName: agentName,
+            panelID: panelID,
+            workspace: workspace,
+            link: link,
+            sockPath: sockPath
+        )
+    }
 }

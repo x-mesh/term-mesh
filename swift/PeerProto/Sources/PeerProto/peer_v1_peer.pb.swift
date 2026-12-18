@@ -1443,6 +1443,14 @@ public nonisolated struct Termmesh_Peer_V1_AttachResult: Sendable {
   /// that was not ensured and from hosts that predate this field.
   public var processInstanceID: Data = Data()
 
+  /// Absolute seq where the bytes this attach replays end: wire bytes below
+  /// `replay_end_seq - initial_seq` repeat what the surface wrote before the
+  /// attach, and every later byte is new. An agent viewer that attaches to a
+  /// running agent uses it to apply the replayed NDJSON as history, so a turn
+  /// that ended before the attach does not report again. 0 from hosts that
+  /// predate this field.
+  public var replayEndSeq: UInt64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -5537,7 +5545,7 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
 
 nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AttachResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0\u{3}ports_control_nonce\0\u{3}process_instance_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0\u{3}ports_control_nonce\0\u{3}process_instance_id\0\u{3}replay_end_seq\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5552,6 +5560,7 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
       case 5: try { try decoder.decodeSingularEnumField(value: &self.grantedMode) }()
       case 6: try { try decoder.decodeSingularBytesField(value: &self.portsControlNonce) }()
       case 7: try { try decoder.decodeSingularBytesField(value: &self.processInstanceID) }()
+      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.replayEndSeq) }()
       default: break
       }
     }
@@ -5579,6 +5588,9 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if !self.processInstanceID.isEmpty {
       try visitor.visitSingularBytesField(value: self.processInstanceID, fieldNumber: 7)
     }
+    if self.replayEndSeq != 0 {
+      try visitor.visitSingularUInt64Field(value: self.replayEndSeq, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -5590,6 +5602,7 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if lhs.grantedMode != rhs.grantedMode {return false}
     if lhs.portsControlNonce != rhs.portsControlNonce {return false}
     if lhs.processInstanceID != rhs.processInstanceID {return false}
+    if lhs.replayEndSeq != rhs.replayEndSeq {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

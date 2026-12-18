@@ -3096,6 +3096,11 @@ final class PeerRelaySession {
     /// `originHostSeq`: a later reconnect to another process does not move the
     /// seq space a consumer's byte count is measured from.
     let originProcessInstanceID: Data
+    /// Wire bytes at the start of the first attach that repeat what the
+    /// surface wrote before it (`AttachResult.replay_end_seq` minus
+    /// `initial_seq`). An agent viewer applies them as history. 0 when the
+    /// host did not say.
+    let originReplayHistoryBytes: UInt64
 
     func setResizeAuthorityEligible(_ eligible: Bool) {
         resizeAuthorityEligible = eligible
@@ -3698,6 +3703,13 @@ final class PeerRelaySession {
         )
     }
 
+    /// How many wire bytes of an attach repeat history. A host that predates
+    /// `replay_end_seq` reports 0, which reads as no history.
+    static func replayHistoryBytes(_ outcome: PeerAttachOutcome) -> UInt64 {
+        guard outcome.replayEndSeq > outcome.initialByteSeq else { return 0 }
+        return outcome.replayEndSeq - outcome.initialByteSeq
+    }
+
     /// Where a first attach asks the host to start.
     ///
     /// Zero is a fresh attach, and for an agent surface the host answers it
@@ -3796,6 +3808,7 @@ final class PeerRelaySession {
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
             originReplaysWholeRing: resumeFromSeq == .max,
             originProcessInstanceID: outcome.processInstanceID,
+            originReplayHistoryBytes: Self.replayHistoryBytes(outcome),
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
             hostMachineKey: connection.hostMachineKey,
@@ -3982,6 +3995,7 @@ final class PeerRelaySession {
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: hostCapabilities.has(PeerCapability.replayRingV1),
             originProcessInstanceID: outcome.processInstanceID,
+            originReplayHistoryBytes: Self.replayHistoryBytes(outcome),
             portsControlNonce: outcome.portsControlNonce
         )
     }
@@ -4024,6 +4038,7 @@ final class PeerRelaySession {
         hostSupportsReplayRing: Bool,
         originReplaysWholeRing: Bool = false,
         originProcessInstanceID: Data = Data(),
+        originReplayHistoryBytes: UInt64 = 0,
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
         hostMachineKey: Data = Data(),
@@ -4048,6 +4063,7 @@ final class PeerRelaySession {
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
         self.originReplaysWholeRing = originReplaysWholeRing
         self.originProcessInstanceID = originProcessInstanceID
+        self.originReplayHistoryBytes = originReplayHistoryBytes
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
         self.hostMachineKey = hostMachineKey

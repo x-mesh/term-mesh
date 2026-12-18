@@ -6515,9 +6515,8 @@ mod tests {
         assert_eq!(listed.teams[0].team_uuid, fresh);
     }
 
-    #[test]
-    fn sweep_zombie_pane_archives_removes_all_session_none() {
-        let _scope = scoped_root();
+    /// A pane archive whose leader and only agent have no session id.
+    fn write_session_less_pane_archive(daemon_surface_id: Option<String>) -> std::path::PathBuf {
         let team_uuid = "33333333-4444-5555-6666-777777777777".to_string();
         let destroyed_at = 1_000_000u64;
         let archived = meta::headless_root().join(format!("{team_uuid}.archived.{destroyed_at}"));
@@ -6580,7 +6579,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
-            daemon_surface_id: None,
+            daemon_surface_id,
         };
         std::fs::write(
             archived.join("agents/a.json"),
@@ -6588,9 +6587,28 @@ mod tests {
         )
         .unwrap();
 
+        archived
+    }
+
+    #[test]
+    fn sweep_zombie_pane_archives_removes_all_session_none() {
+        let _scope = scoped_root();
+        let archived = write_session_less_pane_archive(None);
         let removed = meta::sweep_zombie_pane_archives();
         assert_eq!(removed, 1);
         assert!(!archived.exists(), "zombie archive must be removed");
+    }
+
+    /// An agent this Mac's daemon still runs is what a quit archive without a
+    /// session id leads back to. Removing the archive would leave that agent
+    /// running with nothing that can reattach to it or end it.
+    #[test]
+    fn sweep_zombie_pane_archives_keeps_an_archive_with_a_daemon_surface() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5d143a0e77b659b7a01f35ddbf8399c9".into()));
+        assert_eq!(meta::sweep_zombie_pane_archives(), 0);
+        assert!(archived.exists());
     }
 
     #[test]

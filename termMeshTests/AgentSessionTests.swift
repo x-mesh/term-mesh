@@ -3362,6 +3362,32 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(lost.isEmpty)
     }
 
+    /// A pane reattaching after an app relaunch to an agent that kept
+    /// running replays turns the earlier app already reported. With nothing
+    /// to carry they still render and report nothing; the first turn after
+    /// them reports as usual.
+    func testAReplayWithoutACarryRendersHistoryAndReportsOnlyNewTurns() async throws {
+        var ended: [String] = []
+        var lost: [String] = []
+        let s = AgentSession()
+        s.onTurnEnd = { text, _, _ in ended.append(text) }
+        s.onTaskCorrelationLost = { task, _ in lost.append(task) }
+        s.startRemote { _ in }
+        let history = Data((resultSaying(doneReport("old")) + "\n").utf8)
+        let fresh = Data((resultSaying(doneReport("new")) + "\n").utf8)
+
+        XCTAssertTrue(s.expectReplayHistory(
+            bytes: UInt64(history.count), carried: nil, lossReason: "", deadline: 120
+        ))
+        s.consume(history + fresh)
+        let settled = await waitUntil { ended.count == 1 }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(turnEndedCount(s), 2, "the replayed turn still renders")
+        XCTAssertTrue(ended.first?.contains("new") ?? false, "only the new turn reports")
+        XCTAssertNil(s.pendingTaskIdForTesting)
+        XCTAssertTrue(lost.isEmpty)
+    }
+
     func testTheReplayBoundaryHoldsWhereverTheChunksSplit() async throws {
         let history = Data((assistantSaid("working") + "\n"
             + resultSaying(doneReport("old")) + "\n").utf8)

@@ -4660,7 +4660,11 @@ final class Workspace: Identifiable {
         /// Set when the pane's session already started with this link as its
         /// sink (`TeamOrchestrator.attachLocalDaemonAgent`); the caller binds
         /// the link to this session's relay.
-        preStartedLink: LocalDaemonAgentLink? = nil
+        preStartedLink: LocalDaemonAgentLink? = nil,
+        /// Set when the pane attaches to an agent that was already running
+        /// before the app started (this Mac's daemon kept it through a
+        /// relaunch). The replayed turns render as history and report nothing.
+        replayIsHistory: Bool = false
     ) {
         let relay = session.relaySession
         let agentSession = panel.session
@@ -4754,6 +4758,13 @@ final class Workspace: Identifiable {
 
         if let rebuildCarry {
             expectRebuildReplay(rebuildCarry, session: session, agentSession: agentSession)
+        } else if replayIsHistory {
+            agentSession.expectReplayHistory(
+                bytes: relay.originReplayHistoryBytes,
+                carried: nil,
+                lossReason: "",
+                deadline: Self.relaunchReplayHistoryDeadline
+            )
         }
 
         // Callback delivery has no helper to accept, so start is quick —
@@ -4770,6 +4781,11 @@ final class Workspace: Identifiable {
             }
         }
     }
+
+    /// How long a relaunched pane waits for the replay of an agent that kept
+    /// running. It only bounds a stream that stops short of its own history;
+    /// the window normally closes at the boundary.
+    static let relaunchReplayHistoryDeadline: TimeInterval = 60
 
     /// The rebuilt session starts past the bytes the retired pane applied.
     /// Runs before `start()`, so no byte has been delivered yet.

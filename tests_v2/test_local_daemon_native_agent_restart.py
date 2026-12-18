@@ -8,7 +8,12 @@ the agent running and bring the team back to that same process:
 1. a crash (SIGKILL): Restore Fleet re-creates the team;
 2. an update (`simulate-update-quit`): the Project comes back from the live
    snapshot;
-3. a normal quit: the team is archived for the Resume Team picker.
+3. a normal quit: the team is archived for the Resume Team picker, and
+   resuming it from there reattaches too.
+
+A pane that reattaches replays the agent's whole stream. The turns in it were
+reported by the app that ran then, so the member's reply file must not be
+written again.
 
 The test records what happens in every mode before it judges, so one run
 shows the whole picture: whether the original pid survived the stop, which
@@ -42,6 +47,7 @@ FEATURE_KEY = "localProjectDaemonAgents"
 DAEMON_PANES_KEY = "terminal.daemonOwnedPanes.enabled"
 FLEET_KEY = "fleetRestoreMode"
 HEADLESS_ROOT = Path.home() / ".term-mesh" / "headless"
+RESULTS_ROOT = Path.home() / ".term-mesh" / "results"
 ROLE = "tester"
 SETTLE_S = 20
 
@@ -135,6 +141,12 @@ def archived_agent(team_uuid: str, agent: str) -> dict:
     return {}
 
 
+def reply_mtime(team_name: str, agent: str) -> float:
+    """Newest write to the member's reply file (`TeamOrchestrator.fileReport`)."""
+    files = glob.glob(str(RESULTS_ROOT / team_name / f"{agent}*reply.md"))
+    return max((os.path.getmtime(f) for f in files), default=0.0)
+
+
 def kept(record: dict) -> dict:
     return {k: record.get(k) for k in ("session_id", "daemon_surface_id")}
 
@@ -184,6 +196,7 @@ def main() -> int:
                      "the session id in the live snapshot", 2)
             wait_for(lambda: live_agent(team_uuid, agent).get("daemon_surface_id"), 30,
                      "the daemon surface id in the live snapshot", 1)
+            reported_at = wait_for(lambda: reply_mtime(team_name, agent), 30, "the member's reply file")
             print(f"start: pid={first_pid} snapshot={kept(live_agent(team_uuid, agent))}")
 
             def observe(mode: str, stopped_alive: bool, record: dict) -> None:
@@ -197,6 +210,7 @@ def main() -> int:
                     "claude_after_return": pids,
                     "original_pid": first_pid,
                     "team_back": bool(team_row(client, team_name)),
+                    "reply_rewritten": reply_mtime(team_name, agent) != reported_at,
                 }
                 observations.append(row)
                 print("observe: " + json.dumps(row))
@@ -231,7 +245,12 @@ def main() -> int:
             client.relaunch(while_stopped=during_quit)
             observe("quit", stopped.get("alive", False), stopped.get("record", {}))
 
-            # 4. Destroying the team ends the agent.
+            # 4. Resume Team brings the archived team back to the same agent.
+            client._call("debug.team.restore_fleet", {"team_uuid": team_uuid}, timeout_s=10)
+            wait_for(lambda: team_row(client, team_name), 90, "Resume Team to bring the team back", 1)
+            observe("resume", stopped.get("alive", False), stopped.get("record", {}))
+
+            # 5. Destroying the team ends the agent.
             if team_row(client, team_name):
                 client._call("team.destroy", {"team_name": team_name}, timeout_s=30)
             try:
@@ -249,8 +268,10 @@ def main() -> int:
                     problems.append(f"{mode}: the original claude did not outlive the app")
                 if not row["kept_while_stopped"].get("daemon_surface_id"):
                     problems.append(f"{mode}: the daemon surface id was not kept")
-                if mode != "quit" and row["claude_after_return"] != [first_pid]:
+                if row["claude_after_return"] != [first_pid]:
                     problems.append(f"{mode}: expected only pid {first_pid}, saw {row['claude_after_return']}")
+                if row["reply_rewritten"]:
+                    problems.append(f"{mode}: the replayed turn was reported again")
             if left:
                 problems.append(f"team.destroy left claude {left}")
             if problems:

@@ -2583,10 +2583,14 @@ final class AgentSession {
     /// `deadline` the window closes and an uninstalled carry is lost with
     /// `lossReason`. Returns false, taking nothing, when no remote stream is
     /// installed to measure.
+    ///
+    /// `carried` is nil for a pane attaching to an agent that ran before the
+    /// pane existed (an app relaunch): its replayed turns were answered, or
+    /// reported, by the app that was running then.
     @discardableResult
     func expectReplayHistory(
         bytes: UInt64,
-        carried: CarriedTaskCorrelation,
+        carried: CarriedTaskCorrelation?,
         lossReason: String,
         deadline: TimeInterval
     ) -> Bool {
@@ -2599,7 +2603,7 @@ final class AgentSession {
             uninstalledCarry = nil
             loseCarriedCorrelation(displaced.carry, .sessionEnded(displaced.lossReason))
         }
-        uninstalledCarry = UninstalledCarry(carry: carried, lossReason: lossReason)
+        uninstalledCarry = carried.map { UninstalledCarry(carry: $0, lossReason: lossReason) }
         guard bytes > 0 else {
             installCarriedCorrelation()
             if closedOpenWindow { deliverQueuedInstructionAfterReplay() }

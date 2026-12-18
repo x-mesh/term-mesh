@@ -91,19 +91,24 @@ public struct PeerAttachOutcome: Sendable, Equatable {
     /// `AttachResult.process_instance_id`; empty from a host that predates it
     /// or for a surface that was not ensured.
     public let processInstanceID: Data
+    /// `AttachResult.replay_end_seq`: where the bytes this attach replays end,
+    /// in the host's absolute seq space. 0 from a host that predates it.
+    public let replayEndSeq: UInt64
 
     public init(
         surfaceID: Data,
         initialByteSeq: UInt64,
         grantedMode: Termmesh_Peer_V1_AttachMode,
         portsControlNonce: Data?,
-        processInstanceID: Data = Data()
+        processInstanceID: Data = Data(),
+        replayEndSeq: UInt64 = 0
     ) {
         self.surfaceID = surfaceID
         self.initialByteSeq = initialByteSeq
         self.grantedMode = grantedMode
         self.portsControlNonce = portsControlNonce
         self.processInstanceID = processInstanceID
+        self.replayEndSeq = replayEndSeq
     }
 }
 
@@ -1922,7 +1927,8 @@ public actor PeerSession {
             initialByteSeq: r.initialSeq,
             grantedMode: r.grantedMode,
             portsControlNonce: r.portsControlNonce.isEmpty ? nil : r.portsControlNonce,
-            processInstanceID: r.processInstanceID
+            processInstanceID: r.processInstanceID,
+            replayEndSeq: r.replayEndSeq
         )
     }
 
