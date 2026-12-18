@@ -16735,6 +16735,21 @@ final class PeerRelayInitialResumeSeqTests: XCTestCase {
         )
     }
 
+    func testReplayHistoryBytesCoverTheAttachReplay() {
+        func outcome(initial: UInt64, end: UInt64) -> PeerAttachOutcome {
+            PeerAttachOutcome(
+                surfaceID: Data([1]), initialByteSeq: initial, grantedMode: .coWrite,
+                portsControlNonce: nil, replayEndSeq: end
+            )
+        }
+        XCTAssertEqual(PeerRelaySession.replayHistoryBytes(outcome(initial: 100, end: 350)), 250)
+        XCTAssertEqual(
+            PeerRelaySession.replayHistoryBytes(outcome(initial: 100, end: 0)), 0,
+            "a host that predates replay_end_seq reports no history"
+        )
+        XCTAssertEqual(PeerRelaySession.replayHistoryBytes(outcome(initial: 0, end: 0)), 0)
+    }
+
     func testTerminalSurfaceKeepsAFreshAttach() {
         XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "", hostCapabilities: daemon), 0)
         XCTAssertEqual(PeerRelaySession.initialResumeSeq(surfaceType: "pty", hostCapabilities: daemon), 0)

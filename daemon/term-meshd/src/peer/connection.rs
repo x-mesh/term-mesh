@@ -1362,6 +1362,7 @@ async fn reader_loop(
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
                             process_instance_id: Vec::new(),
+                            replay_end_seq: 0,
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1392,6 +1393,7 @@ async fn reader_loop(
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
                             process_instance_id: Vec::new(),
+                            replay_end_seq: 0,
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1418,6 +1420,7 @@ async fn reader_loop(
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
                             process_instance_id: Vec::new(),
+                            replay_end_seq: 0,
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1436,6 +1439,7 @@ async fn reader_loop(
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
                             process_instance_id: Vec::new(),
+                            replay_end_seq: 0,
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1629,6 +1633,13 @@ async fn reader_loop(
                     Some((_, snap_seq)) => *snap_seq,
                     None => attach_base.saturating_sub(mode_prefix.len() as u64),
                 };
+                let replay_end_seq = match &typed_snapshot {
+                    Some((_, snap_seq)) => *snap_seq,
+                    None => replay
+                        .last()
+                        .map(|chunk| chunk.seq.wrapping_add(chunk.bytes.len() as u64))
+                        .unwrap_or(attach_base),
+                };
 
                 let reply = Envelope {
                     seq: next_seq(&seq_counter),
@@ -1641,6 +1652,7 @@ async fn reader_loop(
                         granted_mode: granted as i32,
                         ports_control_nonce: Vec::new(),
                         process_instance_id: surface.ensure_instance().to_vec(),
+                        replay_end_seq,
                     })),
                 };
                 send(&outgoing_tx, reply).await?;
@@ -8022,6 +8034,46 @@ mod agent_surface_tests {
         );
         let replayed = collect_pty_data(&mut reader, &agent_id, expected.len()).await;
         assert_eq!(replayed, expected, "fallback must resend the whole ring");
+
+        manager.remove(&agent_id);
+    }
+
+    /// An agent viewer that attaches to a running agent applies the replay as
+    /// history. `replay_end_seq` is where that history ends, so it must cover
+    /// exactly the ring the attach resent and nothing the agent writes later.
+    #[tokio::test]
+    async fn whole_ring_attach_reports_where_the_replay_ends() {
+        let manager = Arc::new(PtyManager::new());
+        let outcome = manager
+            .ensure(
+                "agent-replay-end",
+                &script_agent_spec(r#"printf '{"a":1}\n{"b":2}\n'; sleep 30"#),
+            )
+            .expect("ensure agent");
+        let agent_id = outcome.surface_id.clone();
+        tokio::time::timeout(IO_TIMEOUT, async {
+            while outcome.surface.replay_snapshot().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("agent output must reach the ring");
+        let ring_bytes: u64 = outcome
+            .surface
+            .replay_snapshot()
+            .iter()
+            .map(|chunk| chunk.bytes.len() as u64)
+            .sum();
+
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let (mut reader, mut writer) = handshake(host, capability::supported_vec()).await;
+        let granted = attach(&mut reader, &mut writer, 10, agent_id.clone(), u64::MAX).await;
+        assert!(granted.accepted, "{}", granted.reason);
+        assert_eq!(
+            granted.replay_end_seq.wrapping_sub(granted.initial_seq),
+            ring_bytes,
+            "the history an agent viewer skips is exactly the replayed ring"
+        );
 
         manager.remove(&agent_id);
     }

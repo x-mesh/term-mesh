@@ -1527,6 +1527,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugTeamAttachRemote(params: params))
         case "debug.project.create":
             return v2Result(id: id, self.v2DebugProjectCreate(params: params))
+        case "debug.team.restore_fleet":
+            return v2Result(id: id, self.v2DebugTeamRestoreFleet(params: params))
         case "debug.project.create_status":
             return v2Result(id: id, self.v2DebugProjectCreateStatus(params: params))
         case "debug.project.creation_attempt":

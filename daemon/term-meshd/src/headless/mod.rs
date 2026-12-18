@@ -1784,6 +1784,7 @@ impl HeadlessManager {
                 auto_recycle_every: spec.auto_recycle_every,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                daemon_surface_id: None,
             };
 
             // Persist instructions (raw bytes) + agent.json before spawn so a
@@ -2174,6 +2175,7 @@ impl HeadlessManager {
                 auto_recycle_every: None,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                daemon_surface_id: a.daemon_surface_id.clone().filter(|s| !s.is_empty()),
             };
             meta::write_agent_meta(&agent_meta)?;
         }
@@ -2289,6 +2291,7 @@ impl HeadlessManager {
                 auto_recycle_every: a.auto_recycle_every,
                 completed_task_count: a.completed_task_count.unwrap_or(0),
                 session_id_captured_at: a.session_id_captured_at,
+                daemon_surface_id: a.daemon_surface_id.clone().filter(|s| !s.is_empty()),
             };
             meta::write_agent_meta(&agent_meta)?;
         }
@@ -2439,6 +2442,7 @@ impl HeadlessManager {
                 color: am.color,
                 session_id: am.session_id,
                 instructions: instr,
+                daemon_surface_id: am.daemon_surface_id,
             });
         }
 
@@ -2758,6 +2762,7 @@ impl HeadlessManager {
                 auto_recycle_every: spec.auto_recycle_every,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                daemon_surface_id: None,
             };
             if let Some(ref bytes) = instr_bytes {
                 let _ = meta::write_instructions(&team_uuid, &spec.name, bytes);
@@ -3841,6 +3846,9 @@ pub struct ArchivePaneAgent {
     /// rebuild the agent's role description. May be empty.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// See `AgentMeta::daemon_surface_id`.
+    #[serde(default)]
+    pub daemon_surface_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3919,6 +3927,9 @@ pub struct SnapshotPaneAgent {
     pub auto_recycle_every: Option<u32>,
     #[serde(default)]
     pub completed_task_count: Option<u32>,
+    /// See `AgentMeta::daemon_surface_id`.
+    #[serde(default)]
+    pub daemon_surface_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3981,6 +3992,8 @@ pub struct ResumePaneAgent {
     pub color: Option<String>,
     pub session_id: Option<String>,
     pub instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_surface_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -5661,6 +5674,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            daemon_surface_id: None,
         };
         std::fs::write(
             agents_dir.join("explorer.json"),
@@ -5757,6 +5771,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            daemon_surface_id: None,
         };
         std::fs::write(
             archived_dir.join("agents/explorer.json"),
@@ -5941,6 +5956,7 @@ mod tests {
             auto_recycle_every: Some(3),
             completed_task_count: 2,
             session_id_captured_at: None,
+            daemon_surface_id: None,
         };
         let bytes = serde_json::to_vec_pretty(&meta_in).unwrap();
         let meta_out: meta::AgentMeta = serde_json::from_slice(&bytes).unwrap();
@@ -6014,6 +6030,7 @@ mod tests {
                 color: None,
                 session_id: Some("agent-sid".into()),
                 instructions: Some("test".into()),
+                daemon_surface_id: None,
             }],
             termmesh_app_version: Some("0.0.0-test".into()),
         }
@@ -6118,6 +6135,7 @@ mod tests {
                     parked: None,
                     auto_recycle_every: Some(5),
                     completed_task_count: Some(2),
+                    daemon_surface_id: None,
                 },
                 SnapshotPaneAgent {
                     name: "reviewer".into(),
@@ -6133,6 +6151,7 @@ mod tests {
                     parked: Some(true),
                     auto_recycle_every: None,
                     completed_task_count: None,
+                    daemon_surface_id: None,
                 },
             ],
             termmesh_app_version: Some("0.0.0-test".into()),
@@ -6329,6 +6348,7 @@ mod tests {
             color: None,
             session_id: None,
             instructions: None,
+            daemon_surface_id: None,
         });
         mgr.archive_pane_team(params).expect("archive");
 
@@ -6400,6 +6420,52 @@ mod tests {
     }
 
     #[test]
+    fn resume_pane_returns_the_daemon_surface_id_from_snapshot_and_archive() {
+        let _scope = scoped_root();
+        let mut mgr = HeadlessManager::new();
+        let surface = "5d143a0e77b659b7a01f35ddbf8399c9";
+
+        let live_uuid = "dddddddd-eeee-4fff-8000-111111111111";
+        let mut params = sample_snapshot_params(live_uuid);
+        params.agents[0].daemon_surface_id = Some(surface.into());
+        mgr.snapshot_pane_team(params).expect("live snapshot");
+        let res = mgr
+            .resume_pane(ResumePaneParams {
+                team_uuid: live_uuid.into(),
+            })
+            .expect("resume from live snapshot");
+        assert_eq!(
+            res.agents[0].daemon_surface_id.as_deref(),
+            Some(surface),
+            "a restored team must learn which daemon agent is still running for the member"
+        );
+        assert_eq!(res.agents[1].daemon_surface_id, None);
+
+        let archived_uuid = "eeeeeeee-ffff-4000-8111-222222222222";
+        let mut params = sample_archive_params(Some(archived_uuid.into()));
+        params.agents[0].daemon_surface_id = Some(surface.into());
+        mgr.archive_pane_team(params).expect("archive");
+        let res = mgr
+            .resume_pane(ResumePaneParams {
+                team_uuid: archived_uuid.into(),
+            })
+            .expect("resume from archive");
+        assert_eq!(res.agents[0].daemon_surface_id.as_deref(), Some(surface));
+    }
+
+    #[test]
+    fn agent_meta_without_a_daemon_surface_id_still_parses() {
+        let json = r#"{"schema":1,"team_uuid":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","name":"explorer","agent_type":"explorer","cli":"claude","model":"sonnet","effort":"","created_at":1715600000}"#;
+        let am: meta::AgentMeta = serde_json::from_str(json).expect("legacy agent meta");
+        assert_eq!(am.daemon_surface_id, None);
+        let written = serde_json::to_string(&am).expect("serialize");
+        assert!(
+            !written.contains("daemon_surface_id"),
+            "an agent with no daemon surface keeps the old file shape: {written}"
+        );
+    }
+
+    #[test]
     fn archive_after_snapshot_clears_live_dir() {
         let _scope = scoped_root();
         let mut mgr = HeadlessManager::new();
@@ -6449,9 +6515,8 @@ mod tests {
         assert_eq!(listed.teams[0].team_uuid, fresh);
     }
 
-    #[test]
-    fn sweep_zombie_pane_archives_removes_all_session_none() {
-        let _scope = scoped_root();
+    /// A pane archive whose leader and only agent have no session id.
+    fn write_session_less_pane_archive(daemon_surface_id: Option<String>) -> std::path::PathBuf {
         let team_uuid = "33333333-4444-5555-6666-777777777777".to_string();
         let destroyed_at = 1_000_000u64;
         let archived = meta::headless_root().join(format!("{team_uuid}.archived.{destroyed_at}"));
@@ -6514,6 +6579,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            daemon_surface_id,
         };
         std::fs::write(
             archived.join("agents/a.json"),
@@ -6521,9 +6587,48 @@ mod tests {
         )
         .unwrap();
 
+        archived
+    }
+
+    #[test]
+    fn sweep_zombie_pane_archives_removes_all_session_none() {
+        let _scope = scoped_root();
+        let archived = write_session_less_pane_archive(None);
         let removed = meta::sweep_zombie_pane_archives();
         assert_eq!(removed, 1);
         assert!(!archived.exists(), "zombie archive must be removed");
+    }
+
+    /// An agent this Mac's daemon still runs is what a quit archive without a
+    /// session id leads back to. Removing the archive would leave that agent
+    /// running with nothing that can reattach to it or end it.
+    #[test]
+    fn sweep_zombie_pane_archives_keeps_an_archive_with_a_daemon_surface() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5d143a0e77b659b7a01f35ddbf8399c9".into()));
+        assert_eq!(meta::sweep_zombie_pane_archives(), 0);
+        assert!(archived.exists());
+    }
+
+    #[test]
+    fn sweep_zombie_pane_archives_keeps_an_archive_whose_surface_still_runs() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5D143A0E77B659B7A01F35DDBF8399C9".into()));
+        let live: HashSet<String> = ["5d143a0e77b659b7a01f35ddbf8399c9".to_string()].into();
+        assert_eq!(meta::sweep_zombie_pane_archives_with(Some(&live)), 0);
+        assert!(archived.exists());
+    }
+
+    #[test]
+    fn sweep_zombie_pane_archives_removes_an_archive_whose_surface_ended() {
+        let _scope = scoped_root();
+        let archived =
+            write_session_less_pane_archive(Some("5d143a0e77b659b7a01f35ddbf8399c9".into()));
+        let live: HashSet<String> = ["00000000000000000000000000000000".to_string()].into();
+        assert_eq!(meta::sweep_zombie_pane_archives_with(Some(&live)), 1);
+        assert!(!archived.exists());
     }
 
     #[test]

@@ -144,6 +144,11 @@ pub struct AgentMeta {
     /// to judge staleness. None for headless agents (sid is spawn-time there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id_captured_at: Option<u64>,
+    /// Surface id (hex) of the agent this Mac's daemon runs for the member,
+    /// when the app placed it there. A restored team reattaches to that
+    /// surface while it is still running instead of starting a second agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_surface_id: Option<String>,
 }
 
 /// Phase 2.5: cumulative stream-json `usage` counters for a single agent.
@@ -492,14 +497,37 @@ pub fn rename_to_live(archived_dir: &Path, team_uuid: &str) -> Result<PathBuf, S
     Ok(to)
 }
 
+/// Hex ids of the surfaces this daemon still runs live, installed once the
+/// peer host exists. The zombie sweep reads it to tell an archive that leads
+/// back to a running agent from one whose agent is gone.
+pub type LiveSurfaceIds =
+    std::sync::Arc<dyn Fn() -> std::collections::HashSet<String> + Send + Sync>;
+
+static LIVE_SURFACE_IDS: std::sync::OnceLock<LiveSurfaceIds> = std::sync::OnceLock::new();
+
+pub fn set_live_surface_ids_provider(provider: LiveSurfaceIds) {
+    let _ = LIVE_SURFACE_IDS.set(provider);
+}
+
 /// Zombie sweep: remove archived pane-mode teams that can never be resumed
-/// (leader and every agent lack a `session_id`). Ignores retention age — a
+/// (leader and every agent lack a `session_id`, and no agent names a surface
+/// this Mac's daemon still runs). Ignores retention age — a
 /// pane archive without any session IDs is dead weight and clutters the
 /// resume picker. Returns count removed.
 ///
 /// Runs alongside `gc_sweep` at boot and lazily on each `list_resumable`
 /// call so stale entries are pruned without waiting for the 7d window.
 pub fn sweep_zombie_pane_archives() -> usize {
+    let live = LIVE_SURFACE_IDS.get().map(|provider| provider());
+    sweep_zombie_pane_archives_with(live.as_ref())
+}
+
+/// [`sweep_zombie_pane_archives`] with the live surfaces given. `None` means
+/// they are not known yet (the peer host has not started), and an archive
+/// that names a surface is then kept.
+pub fn sweep_zombie_pane_archives_with(
+    live_surfaces: Option<&std::collections::HashSet<String>>,
+) -> usize {
     let entries = match list_archived_teams() {
         Ok(v) => v,
         Err(_) => return 0,
@@ -522,7 +550,13 @@ pub fn sweep_zombie_pane_archives() -> usize {
                 .agents
                 .iter()
                 .all(|name| match agent_metas.get(name) {
-                    Some(m) => m.session_id.is_none(),
+                    Some(m) => {
+                        m.session_id.is_none()
+                            && m.daemon_surface_id.as_deref().is_none_or(|id| {
+                                live_surfaces
+                                    .is_some_and(|live| !live.contains(&id.to_ascii_lowercase()))
+                            })
+                    }
                     None => true,
                 });
         if !all_sessions_missing {

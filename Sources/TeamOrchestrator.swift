@@ -528,6 +528,11 @@ final class TeamOrchestrator: ObservableObject {
         /// the worktree path or the team's working directory). Hard restart feeds
         /// it back into `addAgentPaneToWorkspace` so cwd is preserved.
         var originalAgentWorkDir: String?
+        /// This Mac's daemon surface running this member's native agent
+        /// (`LocalDaemonAgents`), or nil when the app runs it as its child.
+        /// Kept apart from `remoteAgentSurface`, whose readers all expect a
+        /// peer host.
+        var localDaemonAgentSurfaceID: Data?
         /// Auto-recycle threshold: recycle this agent every N completed tasks.
         /// nil = inherit team default; 0 = explicitly disabled for this agent.
         var autoRecycleEvery: Int? = nil
@@ -2374,6 +2379,10 @@ final class TeamOrchestrator: ObservableObject {
         /// Other CLIs (codex/kiro/gemini) currently ignore this; resume
         /// support for them is a follow-up.
         resumeSessionId: String? = nil,
+        /// The surface this Mac's daemon ran the agent in before the app
+        /// relaunched. While it still runs the pane reattaches to it; otherwise
+        /// it is ended before a replacement resumes the same session.
+        restoredDaemonSurfaceID: Data? = nil,
         /// Hard restart keeps the durable process identity; a fresh attach
         /// leaves this nil and receives a new instance.
         agentInstanceId existingAgentInstanceId: String? = nil,
@@ -2549,6 +2558,7 @@ final class TeamOrchestrator: ObservableObject {
             // usage tick for a confirmed one. So every native agent reported
             // no tokens and no context at all, and the pane header, which
             // hides rather than showing a blank, showed nothing.
+            var localDaemonSurfaceID: Data?
             var nativeEnvironment = ProcessInfo.processInfo.environment
                 .merging(paneEnv) { _, paneValue in paneValue }
             nativeEnvironment["TERMMESH_PANEL_ID"] = agentPanel.id.uuidString
@@ -2585,6 +2595,66 @@ final class TeamOrchestrator: ObservableObject {
                         + "Do no work now: reply with exactly "
                         + "\"Agent \(agentName) ready.\" and wait."
                     _ = try? agentPanel.session.send(briefing, from: .leader)
+                }
+            } else if restoredDaemonSurfaceID != nil || LocalDaemonAgents.isEnabled(),
+                      let sockPath = LocalDaemonAgents.peerSocketPath() {
+                // A member restored with a daemon surface takes this path even
+                // with the setting off: the agent may still run there, and a
+                // second one started by the app would answer the same session.
+                let spec = LocalDaemonAgents.claudeSurfaceSpec(
+                    teamName: teamName,
+                    agentInstanceId: agentInstanceId,
+                    claudePath: cliPath,
+                    model: Self.resolveClaudeModelArg(agentModel),
+                    effort: agentEffort,
+                    instructions: agentInstructions,
+                    extraArgs: Self.nativeClaudeArguments(
+                        extraArgs: extraArgs, resumeSessionId: resumeSessionId
+                    ),
+                    workingDirectory: agentWorkDir
+                )
+                localDaemonSurfaceID = restoredDaemonSurfaceID ?? LocalDaemonAgents.surfaceID(forKey: spec.key)
+                let link = LocalDaemonAgentLink()
+                agentPanel.startRemote(
+                    interruptible: Workspace.remoteAgentInterruptible(agentCli: agentCli),
+                    cli: agentCli,
+                    sink: { line in try await link.send(line) }
+                )
+                let panelID = agentPanel.id
+                let environment = LocalDaemonAgents.environment(paneEnvironment: paneEnv)
+                Task { @MainActor [weak workspace] in
+                    guard let workspace else {
+                        await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+                        return
+                    }
+                    if let restoredDaemonSurfaceID {
+                        await Self.reattachLocalDaemonAgent(
+                            restoredSurfaceID: restoredDaemonSurfaceID,
+                            spec: spec,
+                            environment: environment,
+                            teamName: teamName,
+                            agentName: agentName,
+                            panelID: panelID,
+                            workspace: workspace,
+                            link: link,
+                            sockPath: sockPath
+                        )
+                    } else {
+                        await Self.attachLocalDaemonAgent(
+                            spec: spec,
+                            environment: environment,
+                            agentName: agentName,
+                            panelID: panelID,
+                            workspace: workspace,
+                            link: link,
+                            sockPath: sockPath
+                        )
+                    }
+                }
+                agentPanel.session.onSessionId = { [teamName, agentName] sid in
+                    TeamOrchestrator.shared.applyClaudeSessionId(
+                        teamName: teamName, agentName: agentName, sid: sid
+                    )
                 }
             } else {
                 agentPanel.start(
@@ -2642,7 +2712,8 @@ final class TeamOrchestrator: ObservableObject {
                 worktreePath: worktreePath,
                 worktreeBranch: worktreeBranch,
                 originalSpawnCommand: agentCommand,
-                originalAgentWorkDir: agentWorkDir
+                originalAgentWorkDir: agentWorkDir,
+                localDaemonAgentSurfaceID: localDaemonSurfaceID
             )
         }
 
@@ -2854,6 +2925,11 @@ final class TeamOrchestrator: ObservableObject {
         /// invoke each agent CLI with `--resume <sid>`. Pane-mode resume passes
         /// this; fresh team creation leaves it nil.
         agentResumeSessionIds: [String: String]? = nil,
+        /// Pane-mode resume: per roster entry, in `agents` order, the surface
+        /// this Mac's daemon ran the agent in. A member whose surface still runs
+        /// is reattached to it. Positional, not by name: two members can share
+        /// a name and each owns its own surface.
+        agentDaemonSurfaceIds: [Data?]? = nil,
         /// Pane-mode resume supplies the archived cwd for each roster entry.
         /// A non-nil array reuses those checkouts instead of provisioning new ones.
         agentWorkingDirectories: [String?]? = nil,
@@ -3786,6 +3862,9 @@ final class TeamOrchestrator: ObservableObject {
                 splitFrom: splitFrom,
                 orientation: orientation,
                 resumeSessionId: agentResumeSid,
+                restoredDaemonSurfaceID: agentDaemonSurfaceIds.flatMap {
+                    index < $0.count ? $0[index] : nil
+                },
                 agentInstanceId: reservedAgentInstanceIds[index],
                 extraArgs: profileExtraArgs,
                 extraEnv: profileExtraEnv,
@@ -9062,7 +9141,11 @@ final class TeamOrchestrator: ObservableObject {
         teamName: String,
         agentName: String,
         disambiguatePanelId: UUID? = nil,
-        tabManager preferred: TabManager? = nil
+        tabManager preferred: TabManager? = nil,
+        /// Rebuild only the pane of a member whose agent this Mac's daemon
+        /// runs: the new pane reattaches to the same surface, and the agent
+        /// keeps its process. Used when the pane's connection dropped.
+        keepDaemonAgent: Bool = false
     ) async -> Result<(old: UUID, new: UUID), RestartHardError> {
         // When `disambiguatePanelId` is provided, match by (name, panelId) so
         // duplicate-named agents resolve to the correct pane. Falls back to
@@ -9248,6 +9331,8 @@ final class TeamOrchestrator: ObservableObject {
             splitFrom: splitFrom,
             orientation: orientation,
             insertFirst: insertFirst,
+            resumeSessionId: keepDaemonAgent ? old.claudeSessionId : nil,
+            restoredDaemonSurfaceID: keepDaemonAgent ? old.localDaemonAgentSurfaceID : nil,
             agentInstanceId: old.agentInstanceId,
             extraArgs: restartExtraArgs,
             extraEnv: restartExtraEnv,
@@ -9271,6 +9356,10 @@ final class TeamOrchestrator: ObservableObject {
         // Now close the dead panel. bonsplit collapses the outer parent split,
         // promoting the inner (new, sibling) split into the slot it occupied.
         let closed = workspace.closePanel(oldPid, force: true)
+        if let oldSurfaceID = old.localDaemonAgentSurfaceID,
+           oldSurfaceID != newMember.localDaemonAgentSurfaceID {
+            LocalDaemonAgents.terminate(surfaceID: oldSurfaceID)
+        }
         #if DEBUG
         dlog("[team.restart] mode=hard closed=\(closed) oldPanel=\(oldPid.uuidString.prefix(8))")
         if !closed {
@@ -9285,7 +9374,15 @@ final class TeamOrchestrator: ObservableObject {
         // Both single (recycleAgent) and bulk (recycleAllAgents) paths go through here,
         // so no external post-restart reset is needed or correct.
         var memberToSwap = newMember
-        memberToSwap.completedTaskCount = 0
+        if keepDaemonAgent {
+            // Same agent, same conversation: only the pane is new.
+            memberToSwap.completedTaskCount = old.completedTaskCount
+            memberToSwap.claudeSessionId = memberToSwap.claudeSessionId ?? old.claudeSessionId
+            memberToSwap.claudeSessionIdCapturedAt = memberToSwap.claudeSessionIdCapturedAt
+                ?? old.claudeSessionIdCapturedAt
+        } else {
+            memberToSwap.completedTaskCount = 0
+        }
         team.agents[idx] = memberToSwap
         teams[teamName] = team
         TeamDataStore.shared.registerTeam(teamName, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
@@ -10322,6 +10419,13 @@ final class TeamOrchestrator: ObservableObject {
                 Self.releasePeerOwnedAgentSurface(agent)
             }
         }
+        // An agent this Mac's daemon runs outlives its pane, and destroy is the
+        // last moment its surface id is known.
+        for agent in team.agents {
+            if let surfaceID = agent.localDaemonAgentSurfaceID {
+                LocalDaemonAgents.terminate(surfaceID: surfaceID)
+            }
+        }
 
         // D3-A P2 (b): release any pending claude-sid watcher slots so
         // FSEventStream(s) for this team's workdirs tear down promptly.
@@ -10571,6 +10675,12 @@ final class TeamOrchestrator: ObservableObject {
             agentResumeMap[name] = sid
         }
 
+        let agentDaemonSurfaces: [Data?] = agentsArr.map { a in
+            guard let hex = a["daemon_surface_id"] as? String,
+                  let surfaceID = RemoteAdoptedPanes.data(hex: hex), !surfaceID.isEmpty else { return nil }
+            return surfaceID
+        }
+
         // Fresh leader routing UUID for the new team (regenerated each create).
         let freshLeaderSessionId = UUID().uuidString
 
@@ -10600,6 +10710,7 @@ final class TeamOrchestrator: ObservableObject {
             checkoutMode: archivedCheckoutMode,
             executionMode: "pane",
             agentResumeSessionIds: agentResumeMap.isEmpty ? nil : agentResumeMap,
+            agentDaemonSurfaceIds: agentDaemonSurfaces.contains { $0 != nil } ? agentDaemonSurfaces : nil,
             agentWorkingDirectories: Self.paneResumePlacementDirectories(
                 worktreeMode: archivedWorktreeMode,
                 resolvedDirectories: agentTuples.map(\.workingDirectory)
@@ -10844,6 +10955,32 @@ final class TeamOrchestrator: ObservableObject {
         live.contains { $0.caseInsensitiveCompare(uuid) == .orderedSame }
     }
 
+    /// The team member whose pane `panelID` shows the agent this Mac's daemon
+    /// runs in `surfaceID`.
+    func localDaemonAgentMember(panelID: UUID, surfaceID: Data) -> (teamName: String, agentName: String)? {
+        for (teamName, team) in teams {
+            if let agent = team.agents.first(where: {
+                $0.panelId == panelID && $0.localDaemonAgentSurfaceID == surfaceID
+            }) {
+                return (teamName, agent.name)
+            }
+        }
+        return nil
+    }
+
+    /// The daemon surface a member's agent runs in changed: a restored member
+    /// whose surface had ended got a replacement. The snapshot must name the
+    /// running one, or the next restore reattaches to nothing and starts a
+    /// second agent.
+    func applyLocalDaemonAgentSurfaceID(teamName: String, agentName: String, surfaceID: Data) {
+        guard var team = teams[teamName],
+              let idx = team.agents.firstIndex(where: { $0.name == agentName }),
+              team.agents[idx].localDaemonAgentSurfaceID != surfaceID else { return }
+        team.agents[idx].localDaemonAgentSurfaceID = surfaceID
+        teams[teamName] = team
+        syncTeamStateToDaemon()
+    }
+
     /// D3-A: callback installed by `ClaudeSessionWatcher.bindIfNeeded()`
     /// when the first claude pane is spawned. Stamps the captured Claude sid
     /// onto the matching `AgentMember.claudeSessionId` and syncs daemon state.
@@ -10949,6 +11086,9 @@ final class TeamOrchestrator: ObservableObject {
                     a, leaderSid: leaderSid, teamWorkingDirectory: team.workingDirectory
                 ) {
                     row["session_id"] = sid
+                }
+                if let surfaceID = a.localDaemonAgentSurfaceID {
+                    row["daemon_surface_id"] = RemoteAdoptedPanes.hex(surfaceID)
                 }
                 if !a.instructions.isEmpty {
                     row["instructions"] = a.instructions
@@ -11221,6 +11361,9 @@ final class TeamOrchestrator: ObservableObject {
                     a, leaderSid: leaderSid, teamWorkingDirectory: team.workingDirectory
                 ) {
                     row["session_id"] = sid
+                }
+                if let surfaceID = a.localDaemonAgentSurfaceID {
+                    row["daemon_surface_id"] = RemoteAdoptedPanes.hex(surfaceID)
                 }
                 if let capturedAt = a.claudeSessionIdCapturedAt {
                     row["session_id_captured_at"] = Int(capturedAt.timeIntervalSince1970)

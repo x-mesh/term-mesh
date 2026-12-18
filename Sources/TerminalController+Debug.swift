@@ -1242,6 +1242,21 @@ extension TerminalController {
     /// Drive what the New Project sheet's Create button does, without the
     /// sheet. The interesting half is the wiring — a workspace opened and a
     /// team standing in it — and that is unreachable from a socket otherwise.
+    /// Brings a pane team back from its live snapshot or archive the way the
+    /// Resume Team picker does (`TeamOrchestrator.restoreFleet`), so an E2E
+    /// can resume a team a normal quit archived. Returns once the restore is
+    /// requested; the caller waits for the team in `team.list`.
+    func v2DebugTeamRestoreFleet(params: [String: Any]) -> V2CallResult {
+        guard let teamUuid = params["team_uuid"] as? String, !teamUuid.isEmpty else {
+            return .err(code: "invalid_params", message: "team_uuid is required", data: nil)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let tabManager = self?.tabManager else { return }
+            TeamOrchestrator.shared.restoreFleet(teamUuid: teamUuid, tabManager: tabManager)
+        }
+        return .ok(["requested": true])
+    }
+
     func v2DebugProjectCreate(params: [String: Any]) -> V2CallResult {
         guard let directory = params["directory"] as? String, !directory.isEmpty else {
             return .err(code: "invalid_params", message: "directory is required", data: nil)

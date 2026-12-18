@@ -4656,7 +4656,15 @@ final class Workspace: Identifiable {
         session: PeerPaneSession,
         to panel: AgentPanel,
         rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil,
-        bindingRole: PaneBindingRole = .owned
+        bindingRole: PaneBindingRole = .owned,
+        /// Set when the pane's session already started with this link as its
+        /// sink (`TeamOrchestrator.attachLocalDaemonAgent`); the caller binds
+        /// the link to this session's relay.
+        preStartedLink: LocalDaemonAgentLink? = nil,
+        /// Set when the pane attaches to an agent that was already running
+        /// before the app started (this Mac's daemon kept it through a
+        /// relaunch). The replayed turns render as history and report nothing.
+        replayIsHistory: Bool = false
     ) {
         let relay = session.relaySession
         let agentSession = panel.session
@@ -4691,16 +4699,18 @@ final class Workspace: Identifiable {
         // turns, interrupts) goes out as one Input.keys frame. Weak relay:
         // when it is gone the send must fail visibly — the session leaves
         // a notice — instead of vanishing into a released closure.
-        panel.startRemote(
-            interruptible: Self.remoteAgentInterruptible(agentCli: session.originSurface.agentCli),
-            cli: session.originSurface.agentCli,
-            sink: { [weak relay] line in
-                guard let relay else { throw RemoteAgentPaneError.transportClosed }
-                guard try await relay.sendRemoteKeys(line) else {
-                    throw RemoteAgentPaneError.transportClosed
+        if preStartedLink == nil {
+            panel.startRemote(
+                interruptible: Self.remoteAgentInterruptible(agentCli: session.originSurface.agentCli),
+                cli: session.originSurface.agentCli,
+                sink: { [weak relay] line in
+                    guard let relay else { throw RemoteAgentPaneError.transportClosed }
+                    guard try await relay.sendRemoteKeys(line) else {
+                        throw RemoteAgentPaneError.transportClosed
+                    }
                 }
-            }
-        )
+            )
+        }
 
         // Output: the pump delivers chunks off-main in arrival order,
         // straight into the session's receive pipeline — `consume` decodes
@@ -4748,6 +4758,13 @@ final class Workspace: Identifiable {
 
         if let rebuildCarry {
             expectRebuildReplay(rebuildCarry, session: session, agentSession: agentSession)
+        } else if replayIsHistory {
+            agentSession.expectReplayHistory(
+                bytes: relay.originReplayHistoryBytes,
+                carried: nil,
+                lossReason: "",
+                deadline: Self.relaunchReplayHistoryDeadline
+            )
         }
 
         // Callback delivery has no helper to accept, so start is quick —
@@ -4764,6 +4781,11 @@ final class Workspace: Identifiable {
             }
         }
     }
+
+    /// How long a relaunched pane waits for the replay of an agent that kept
+    /// running. It only bounds a stream that stops short of its own history;
+    /// the window normally closes at the boundary.
+    static let relaunchReplayHistoryDeadline: TimeInterval = 60
 
     /// The rebuilt session starts past the bytes the retired pane applied.
     /// Runs before `start()`, so no byte has been delivered yet.
@@ -4945,7 +4967,6 @@ final class Workspace: Identifiable {
         session.teardown()
         let surfaceID = session.originSurface.surfaceID
         let isLocalDaemonSession = Self.isLocalSessionHost(session.originSpec)
-        _ = closePanel(panelId, force: true)
         // Reopen promptly when the daemon still holds the session — the
         // poller would get there on its own schedule, this just asks now.
         // "Promptly" is for the healthy cases (a rewind is one or two
@@ -4954,6 +4975,27 @@ final class Workspace: Identifiable {
         // governor withholds it and the reopen falls back to the poller's
         // own cadence.
         let mayReopenNow = SessionHostPanes.noteAgentPaneDropped(surfaceID: surfaceID)
+        // A team member whose agent this Mac's daemon runs is not a Project
+        // surface, so the poller below never reopens it. The team rebuilds the
+        // pane in place against the same surface; the old pane stays until the
+        // new one is up, which keeps the layout.
+        if isLocalDaemonSession,
+           let member = TeamOrchestrator.shared.localDaemonAgentMember(panelID: panelId, surfaceID: surfaceID) {
+            Task { @MainActor in
+                if !mayReopenNow { try? await Task.sleep(for: SessionHostPanes.pollInterval) }
+                let result = await TeamOrchestrator.shared.restartAgentPaneHard(
+                    teamName: member.teamName,
+                    agentName: member.agentName,
+                    disambiguatePanelId: panelId,
+                    keepDaemonAgent: true
+                )
+                if case .failure(let error) = result {
+                    RemoteWorkLog.info("\(member.agentName)'s pane could not be reopened: \(error)")
+                }
+            }
+            return
+        }
+        _ = closePanel(panelId, force: true)
         // WHICH daemon holds it decides who can bring it back, and only one
         // of the two answers is the poller's. `SessionHostPanes.reconcile()`
         // lists this Mac's own daemon socket and nothing else, so a surface
