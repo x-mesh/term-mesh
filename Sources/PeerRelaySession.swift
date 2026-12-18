@@ -3088,6 +3088,9 @@ final class PeerRelaySession {
     /// that is dropped at the first restart sees one contiguous stream from
     /// here, so its byte count maps onto the host's seq space.
     let originHostSeq: UInt64?
+    /// The first attach asked for the whole replay ring, so `originHostSeq`
+    /// can sit further back than the daemon's fresh-attach tail.
+    let originReplaysWholeRing: Bool
 
     func setResizeAuthorityEligible(_ eligible: Bool) {
         resizeAuthorityEligible = eligible
@@ -3690,12 +3693,37 @@ final class PeerRelaySession {
         )
     }
 
+    /// Where a first attach asks the host to start.
+    ///
+    /// Zero is a fresh attach, and for an agent surface the host answers it
+    /// with only the last 64 KiB of its ring: an agent that had written more
+    /// than that came back after an app relaunch with its earlier turns gone.
+    /// A position past the ring's end makes the host send the whole ring
+    /// instead, which is what an agent transcript needs because its NDJSON
+    /// rebuilds the conversation from the first event. A host without
+    /// `replay.ring.v1` ignores the field, and a host that draws agents as
+    /// live presentation frames sends a snapshot, not NDJSON, so both keep 0.
+    static func initialResumeSeq(
+        surfaceType: String,
+        hostCapabilities: PeerCapabilities
+    ) -> UInt64 {
+        guard SessionHostPanes.isAgentSurfaceType(surfaceType),
+              hostCapabilities.has(PeerCapability.replayRingV1),
+              !hostCapabilities.has(PeerCapability.agentPresentationV1)
+        else { return 0 }
+        return .max
+    }
+
     static func attach(
         _ connection: PeerRelayConnection,
         surface: Termmesh_Peer_V1_SurfaceInfo,
         ptyDelivery: PtyDelivery = .relaySocket
     ) async throws -> PeerRelaySession {
         await connection.transport.setReadTimeoutSeconds(setupReadTimeoutSeconds)
+        let resumeFromSeq = Self.initialResumeSeq(
+            surfaceType: surface.surfaceType,
+            hostCapabilities: connection.hostCapabilities
+        )
         let outcome: PeerAttachOutcome
         do {
             outcome = try await connection.session.attachSurface(
@@ -3703,6 +3731,7 @@ final class PeerRelaySession {
                 mode: .coWrite,
                 cols: UInt32(surface.cols),
                 rows: UInt32(surface.rows),
+                resumeFromSeq: resumeFromSeq,
                 preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
             )
         } catch {
@@ -3749,6 +3778,7 @@ final class PeerRelaySession {
             onSharedDetach: nil,
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
+            originReplaysWholeRing: resumeFromSeq == .max,
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
             hostMachineKey: connection.hostMachineKey,
@@ -3974,6 +4004,7 @@ final class PeerRelaySession {
         onSharedDetach: (@Sendable () async -> Void)?,
         attachInitialSeq: UInt64,
         hostSupportsReplayRing: Bool,
+        originReplaysWholeRing: Bool = false,
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
         hostMachineKey: Data = Data(),
@@ -3996,6 +4027,7 @@ final class PeerRelaySession {
         self.attachInitialSeq = attachInitialSeq
         self.hostSupportsReplayRing = hostSupportsReplayRing
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
+        self.originReplaysWholeRing = originReplaysWholeRing
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
         self.hostMachineKey = hostMachineKey

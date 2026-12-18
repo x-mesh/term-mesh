@@ -373,6 +373,7 @@ final class PeerAgentCorrelationCarryStore {
         let surfaceID: Data
         let boundarySeq: UInt64
         let retiredInitialSeq: UInt64
+        let retiredHostInstanceID: Data
         let carry: AgentSession.CarriedTaskCorrelation
         let cause: String
         let deadline: Date
@@ -405,13 +406,14 @@ final class PeerAgentCorrelationCarryStore {
         surfaceID: Data,
         boundarySeq: UInt64,
         retiredInitialSeq: UInt64,
+        retiredHostInstanceID: Data = Data(),
         carry: AgentSession.CarriedTaskCorrelation,
         cause: String,
         lose: @escaping (String) -> Void
     ) {
         insert(Entry(
             key: key, surfaceID: surfaceID, boundarySeq: boundarySeq,
-            retiredInitialSeq: retiredInitialSeq, carry: carry,
+            retiredInitialSeq: retiredInitialSeq, retiredHostInstanceID: retiredHostInstanceID, carry: carry,
             cause: cause, deadline: now().addingTimeInterval(Self.carryDeadline), lose: lose
         ))
     }
