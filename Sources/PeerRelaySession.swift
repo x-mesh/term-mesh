@@ -1023,17 +1023,10 @@ private final class RelayFrameReader: @unchecked Sendable {
     }
 }
 
-/// The views on this Mac of one host surface, so they ask the host for one
-/// size.
-///
-/// One Mac can show a host pane twice: in a workspace mirror and as a pane
-/// brought into a local workspace. Each view relays on its own connection and
-/// asked the host for its own size, so the host followed whichever was used
-/// last and the other view drew output laid out for a grid it did not have
-/// (wrapped lines, a TUI's status row on the wrong line). Views on one screen
-/// are read by one person, so here they all ask for the smallest of their
-/// sizes: the larger view leaves margin, and neither breaks. Views on other
-/// Macs and the host's own pane keep the host's rule (last used wins).
+/// Track mirror and adopted views even under latestViewer so switching to
+/// smallest can use current geometry immediately. Only smallest combines
+/// their sizes. Otherwise the host needs each viewer's actual dimensions
+/// to follow focus and input, including a zoomed pane.
 ///
 /// Keyed by the host instance as well as the surface: a daemon derives a
 /// surface ID from its name, so two hosts can share one. A host that sends no
@@ -1177,6 +1170,7 @@ actor RelayResizeCoalescer {
     private var resizeHoldObserver: RelayResizeHold.Observer?
     /// The other views of this surface on this Mac; nil when not grouped.
     private let localViewsKey: RelayLocalSurfaceViews.Key?
+    private let prefersSmallest: @Sendable () -> Bool
     private let localViews: RelayLocalSurfaceViews
 
     init(
@@ -1192,8 +1186,10 @@ actor RelayResizeCoalescer {
         resizeHold: RelayResizeHold = .shared,
         localViewsKey: RelayLocalSurfaceViews.Key? = nil,
         localViews: RelayLocalSurfaceViews = .shared,
+        prefersSmallest: @escaping @Sendable () -> Bool = { PeerFederationSettings.prefersSmallestGrid },
         onHeal: @escaping @Sendable (String, UInt64) async -> Void
     ) {
+        self.prefersSmallest = prefersSmallest
         self.localViewsKey = localViewsKey
         self.localViews = localViews
         self.session = session
@@ -1247,14 +1243,15 @@ actor RelayResizeCoalescer {
     }
 
     private func notifyLocalViews(_ views: [RelayResizeCoalescer]) {
+        guard prefersSmallest() else { return }
         for view in views {
             Task { await view.resendForLocalViewsChange() }
         }
     }
 
     /// What goes on the wire for a view that wants `size`.
-    private func outgoingSize(_ size: PendingResize) -> (cols: UInt32, rows: UInt32) {
-        guard let localViewsKey else { return (size.cols, size.rows) }
+    private func outgoingSize(_ size: PendingResize, smallest: Bool) -> (cols: UInt32, rows: UInt32) {
+        guard smallest, let localViewsKey else { return (size.cols, size.rows) }
         return localViews.outgoing(localViewsKey, cols: size.cols, rows: size.rows)
     }
 
@@ -1319,8 +1316,10 @@ actor RelayResizeCoalescer {
             // stays passive and is followed by one explicit reassert.
             if case .helper(let pastInitialResize) = pending.reason {
                 reassertAfterInitialResize = !pastInitialResize
+                return
             }
-            return
+            // A passive rule/group resend must not swallow a focus change.
+            if case .sessionAdopted = pending.reason { return }
         }
         pending = PendingResize(
             cols: size.cols, rows: size.rows, reason: .focusReassert
@@ -1431,13 +1430,14 @@ actor RelayResizeCoalescer {
         dlog("peer.relay.resize.send cols=\(size.cols) rows=\(size.rows)")
         #endif
         do {
-            let sent = outgoingSize(size)
+            let smallest = prefersSmallest()
+            let sent = outgoingSize(size, smallest: smallest)
             try await session.sendResize(
                 surfaceID: surfaceID,
                 cols: sent.cols,
                 rows: sent.rows,
                 claimAuthority: claimAuthorityNow(size),
-                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
+                preferSmallestGrid: smallest
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {
@@ -1468,13 +1468,14 @@ actor RelayResizeCoalescer {
         pending = nil
         flushTask = nil
         do {
-            let sent = outgoingSize(size)
+            let smallest = prefersSmallest()
+            let sent = outgoingSize(size, smallest: smallest)
             try await session.sendResize(
                 surfaceID: surfaceID,
                 cols: sent.cols,
                 rows: sent.rows,
                 claimAuthority: claimAuthorityNow(size),
-                preferSmallestGrid: PeerFederationSettings.prefersSmallestGrid
+                preferSmallestGrid: smallest
             )
             scheduleDeferredFocusReassert(after: size)
         } catch {

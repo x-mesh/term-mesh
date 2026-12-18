@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
-"""Two views of one host surface on the same Mac ask the host for the
-smaller grid, whichever of them has focus.
+"""Loopback mirror and adopted pane share one host PTY on a test Mac.
 
-One Mac can show a host pane twice: as a pane brought into a local
-workspace and in a workspace mirror. Each view relays on its own connection.
-Before the fix each asked for its own size, so the host followed whichever
-was used last, and the other view drew output laid out for a grid it did not
-have (wrapped lines, a TUI's status row glued onto another line).
-
-Loopback, like `test_peer_remote_pane.py`: this app is both host and viewer.
-`debug.peer.open_remote_pane` attaches one of this app's own surfaces as a
-remote pane, then `debug.peer.open_workspace_mirror` mirrors the workspace
-that holds the host surface, so the host surface has two relay views. The
-test focuses each view in turn and requires the host grid to equal the
-per-axis minimum of the two views' grids both times. Before the fix the
-host grid followed the focused view, so one of the two checks failed. It
-SKIPs when the two views already have the same grid.
-
-Runner-only: run through `scripts/e2e-remote.sh` on mac-sub, never on a
-development host.
+Under the default latest-viewer policy, focus, zoom and restore must
+resize the host even with a smaller background view still attached.
+Run through scripts/e2e-remote.sh on a test Mac.
 """
 from __future__ import annotations
 
 import base64
+import os
+import subprocess
 import sys
 import time
 import uuid
@@ -101,27 +88,52 @@ def main() -> int:
             )
         mirror = str(mirror_view()["panel_id"]).upper()
 
-        adopted_size = _grid(c, adopted)
-        mirror_size = _grid(c, mirror)
-        if adopted_size == mirror_size:
-            print(f"SKIP: both views have the grid {adopted_size}; a missing minimum is not visible")
-            return 0
-        expected = (min(adopted_size[0], mirror_size[0]), min(adopted_size[1], mirror_size[1]))
-        print(f"views: adopted={adopted_size} mirror={mirror_size} -> expected host grid {expected}")
+        def check(label, view, matches=lambda grid: True):
+            # Focus switches can change the sidebar and settle in several steps.
+            previous = None
+            stable_since = time.monotonic()
 
-        # 3. Whichever view has focus, the host grid is the smaller one.
-        for name, view in (("adopted", adopted), ("mirror", mirror), ("adopted", adopted)):
-            c._call("debug.app.activate")
-            c.focus_surface(view)
-            if not _wait(lambda: _grid(c, host) == expected, 20):
+            def settled():
+                nonlocal previous, stable_since
+                pair = (_grid(c, view), _grid(c, host))
+                if previous != pair:
+                    previous = pair
+                    stable_since = time.monotonic()
+                return (pair[0] == pair[1] and matches(pair[0])
+                        and time.monotonic() - stable_since >= 1)
+
+            if not _wait(settled, 20):
+                print(c.screenshot("grid-failure"))
                 raise termmeshError(
-                    f"with the {name} view focused the host grid is {_grid(c, host)}, "
-                    f"expected the smaller of the two views {expected} "
-                    f"(adopted={_grid(c, adopted)} mirror={_grid(c, mirror)})"
+                    f"{label}: host={_grid(c, host)} adopted={_grid(c, adopted)} "
+                    f"mirror={_grid(c, mirror)}"
                 )
-            print(f"{name} focused: host grid {expected}")
+            print(f"{label}: view and host={previous[0]}", flush=True)
+            return previous[0]
 
-    print(f"PASS: two views of one host surface on this Mac keep the host at the smaller grid {expected}")
+        c._call("debug.app.activate")
+        c.focus_surface(adopted)
+        original = check("adopted", adopted)
+        c.simulate_shortcut("cmd+shift+enter")
+        cols, rows = check("zoom", adopted, lambda grid: grid[0] > original[0])
+        # Confirm the shell actually sees the new PTY size, independently
+        # of the host and viewer render grids. Input follows the passive check.
+        c.send_surface(adopted, "printf 'GRID='; stty size\n")
+        expected = f"GRID={rows} {cols}"
+        if not _wait(lambda: expected in c.read_terminal_text(adopted), 10):
+            raise termmeshError(f"zoomed shell did not report {expected}")
+        print(f"zoomed shell: {expected}")
+        if os.environ.get("TERMMESH_E2E_GRID_SCREENSHOT"):
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-m",
+                            "/tmp/term-mesh-grid-zoom.png"], check=True)
+        c.simulate_shortcut("cmd+shift+enter")
+        check("restore", adopted, lambda grid: grid == original)
+        c.focus_surface(mirror)
+        check("mirror", mirror)
+        c.focus_surface(adopted)
+        check("return", adopted)
+
+    print("PASS: host follows active view through zoom, restore and focus changes")
     return 0
 
 
