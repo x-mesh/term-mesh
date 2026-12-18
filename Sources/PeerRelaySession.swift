@@ -3091,6 +3091,11 @@ final class PeerRelaySession {
     /// The first attach asked for the whole replay ring, so `originHostSeq`
     /// can sit further back than the daemon's fresh-attach tail.
     let originReplaysWholeRing: Bool
+    /// The host process `originHostSeq` counts in (`AttachResult.
+    /// process_instance_id`), or empty when the host did not say. Fixed with
+    /// `originHostSeq`: a later reconnect to another process does not move the
+    /// seq space a consumer's byte count is measured from.
+    let originProcessInstanceID: Data
 
     func setResizeAuthorityEligible(_ eligible: Bool) {
         resizeAuthorityEligible = eligible
@@ -3779,6 +3784,7 @@ final class PeerRelaySession {
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: connection.hostCapabilities.has(PeerCapability.replayRingV1),
             originReplaysWholeRing: resumeFromSeq == .max,
+            originProcessInstanceID: outcome.processInstanceID,
             hostResyncsOnOverflow: connection.hostCapabilities.has(PeerCapability.overflowResyncV1),
             hostInstanceID: connection.hostInstanceID,
             hostMachineKey: connection.hostMachineKey,
@@ -3964,6 +3970,7 @@ final class PeerRelaySession {
             },
             attachInitialSeq: outcome.initialByteSeq,
             hostSupportsReplayRing: hostCapabilities.has(PeerCapability.replayRingV1),
+            originProcessInstanceID: outcome.processInstanceID,
             portsControlNonce: outcome.portsControlNonce
         )
     }
@@ -4005,6 +4012,7 @@ final class PeerRelaySession {
         attachInitialSeq: UInt64,
         hostSupportsReplayRing: Bool,
         originReplaysWholeRing: Bool = false,
+        originProcessInstanceID: Data = Data(),
         hostResyncsOnOverflow: Bool = false,
         hostInstanceID: Data = Data(),
         hostMachineKey: Data = Data(),
@@ -4028,6 +4036,7 @@ final class PeerRelaySession {
         self.hostSupportsReplayRing = hostSupportsReplayRing
         self.originHostSeq = hostSupportsReplayRing ? attachInitialSeq : nil
         self.originReplaysWholeRing = originReplaysWholeRing
+        self.originProcessInstanceID = originProcessInstanceID
         self.hostResyncsOnOverflow = hostResyncsOnOverflow
         self.hostInstanceID = hostInstanceID
         self.hostMachineKey = hostMachineKey

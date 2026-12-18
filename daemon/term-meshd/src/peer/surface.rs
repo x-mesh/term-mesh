@@ -2001,6 +2001,11 @@ pub struct PtySurface {
     replay: Mutex<ReplayBuffer>,
     /// Kind-specific state — see [`SurfaceIo`].
     io: SurfaceIo,
+    /// `EnsureSurfaceResponse.instance_id` of the ensure that spawned this
+    /// process, unset for a surface that was not ensured. It lives on the
+    /// surface, not only in the manager's record, so an attach reads the id of
+    /// the exact process it subscribed to even while an ensure replaces it.
+    ensure_instance: OnceLock<Vec<u8>>,
     child: Mutex<ChildLifecycle>,
     signal_owners: AtomicUsize,
     reap_owners: AtomicUsize,
@@ -2523,6 +2528,7 @@ impl PtySurface {
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
+            ensure_instance: OnceLock::new(),
             io: SurfaceIo::Pty(PtyIo {
                 master_fd: child.master_fd,
                 modes: Mutex::new(BTreeSet::new()),
@@ -2871,6 +2877,7 @@ impl PtySurface {
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(ReplayBuffer::default()),
+            ensure_instance: OnceLock::new(),
             io: SurfaceIo::Agent(AgentIo {
                 agent_cli,
                 input,
@@ -4021,6 +4028,17 @@ impl PtySurface {
         self.title_unseen.store(false, Ordering::Release);
     }
 
+    /// See [`PtySurface::ensure_instance`]'s field. Empty when not ensured.
+    pub fn ensure_instance(&self) -> &[u8] {
+        self.ensure_instance.get().map_or(&[], Vec::as_slice)
+    }
+
+    fn set_ensure_instance(&self, instance_id: &[u8]) {
+        // Set once, before the surface is published; a second call would mean
+        // two ensures claimed one process.
+        let _ = self.ensure_instance.set(instance_id.to_vec());
+    }
+
     pub fn info(&self) -> SurfaceInfo {
         // Both are derived live. A branch pinned at spawn time would contradict
         // a cwd that has since moved into a different repository, and a viewer
@@ -4683,6 +4701,7 @@ impl PtySurface {
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(replay),
+            ensure_instance: OnceLock::new(),
             io: SurfaceIo::Agent(AgentIo {
                 agent_cli: handoff.agent_cli,
                 input: Arc::clone(&input),
@@ -4788,6 +4807,7 @@ impl PtySurface {
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
             replay: Mutex::new(replay),
+            ensure_instance: OnceLock::new(),
             io: SurfaceIo::Pty(PtyIo {
                 master_fd: fd,
                 modes: Mutex::new(handoff.modes.into_iter().collect()),
@@ -5053,6 +5073,11 @@ impl PtyManager {
         }
         let mut ensured = manager.ensured.write().unwrap();
         for record in handoff.ensured {
+            // The adopted process is the one this record spawned: a live
+            // upgrade keeps its seq space, so it keeps its id too.
+            if let Some(surface) = manager.surfaces.read().unwrap().get(&record.surface_id) {
+                surface.set_ensure_instance(&record.instance_id);
+            }
             ensured.insert(
                 record.surface_id,
                 EnsuredRecord {
@@ -5759,6 +5784,7 @@ impl PtyManager {
             )
             .map_err(EnsureError::Spawn)?;
             let instance_id = uuid::Uuid::new_v4().as_bytes().to_vec();
+            surface.set_ensure_instance(&instance_id);
             let generation = record
                 .generation
                 .checked_add(1)
@@ -5826,6 +5852,7 @@ impl PtyManager {
         )
         .map_err(EnsureError::Spawn)?;
         let instance_id = uuid::Uuid::new_v4().as_bytes().to_vec();
+        surface.set_ensure_instance(&instance_id);
         let record = EnsuredRecord {
             key: key.to_string(),
             spec_hash: requested_spec_hash,
@@ -9060,6 +9087,38 @@ mod tests {
         assert!(!same_process_is_live(&child));
     }
 
+    /// An attach reports the ensure instance of the process it streams from:
+    /// the id the ensure returned, and a new one when the key is ensured again
+    /// after its surface was removed, which restarts the seqs at 0 under the
+    /// same surface id.
+    #[tokio::test]
+    async fn a_surface_ensured_again_carries_a_new_instance() {
+        let manager = PtyManager::new();
+        let first = manager
+            .ensure("instance-runner", &ensure_spec())
+            .expect("create");
+        assert_eq!(
+            first.surface.ensure_instance(),
+            first.instance_id.as_slice()
+        );
+        assert!(manager.remove(&first.surface_id));
+
+        let second = manager
+            .ensure("instance-runner", &ensure_spec())
+            .expect("ensure again");
+        assert_eq!(second.disposition, EnsureDisposition::Created);
+        assert_eq!(second.surface_id, first.surface_id);
+        assert_eq!(
+            second.surface.ensure_instance(),
+            second.instance_id.as_slice()
+        );
+        assert_ne!(
+            second.surface.ensure_instance(),
+            first.surface.ensure_instance()
+        );
+        assert!(manager.remove(&second.surface_id));
+    }
+
     #[tokio::test]
     async fn ensure_rejects_invalid_keys_before_reservation_lookup() {
         let manager = PtyManager::new();
@@ -11466,6 +11525,35 @@ mod tests {
         })
         .await;
         assert!(adopted.remove(&surface.surface_id));
+    }
+
+    /// A live upgrade keeps an ensured process and its seq space, so the
+    /// adopted surface reports the ensure instance it had before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_ensured_surface_keeps_its_instance() {
+        let manager = PtyManager::new();
+        let outcome = manager
+            .ensure("handoff-ensured", &ensure_spec())
+            .expect("create");
+        let surface_id = outcome.surface_id.clone();
+        if engine_refuses_handoff() {
+            assert!(manager.remove(&surface_id));
+            return;
+        }
+        let handoff = manager.park_for_handoff().await.expect("handoff");
+        let decoded = through_a_file(handoff);
+        let instance_id = outcome.instance_id.clone();
+        drop(outcome);
+        std::mem::forget(manager);
+
+        let adopted = PtyManager::adopt(decoded);
+        let surface = adopted
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == surface_id)
+            .expect("adopted surface");
+        assert_eq!(surface.ensure_instance(), instance_id.as_slice());
+        assert!(adopted.remove(&surface_id));
     }
 
     /// A handoff naming an fd that is not a PTY adopts nothing for that

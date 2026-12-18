@@ -1434,6 +1434,15 @@ public nonisolated struct Termmesh_Peer_V1_AttachResult: Sendable {
   /// Present only when both peers negotiated "ports.control.v1".
   public var portsControlNonce: Data = Data()
 
+  /// The process this attach streams from: the same value as
+  /// EnsureSurfaceResponse.instance_id. Seqs restart at 0 when the host
+  /// respawns a surface under the same surface_id, and that respawn gets a new
+  /// value here, so a client holding a seq position from an earlier attach can
+  /// tell whether `initial_seq` belongs to the same stream. It stays the same
+  /// across a daemon live upgrade, which keeps the stream. Empty for a surface
+  /// that was not ensured and from hosts that predate this field.
+  public var processInstanceID: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -5528,7 +5537,7 @@ nonisolated extension Termmesh_Peer_V1_AttachSurface: SwiftProtobuf.Message, Swi
 
 nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AttachResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0\u{3}ports_control_nonce\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accepted\0\u{1}reason\0\u{3}surface_id\0\u{3}initial_seq\0\u{3}granted_mode\0\u{3}ports_control_nonce\0\u{3}process_instance_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5542,6 +5551,7 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.initialSeq) }()
       case 5: try { try decoder.decodeSingularEnumField(value: &self.grantedMode) }()
       case 6: try { try decoder.decodeSingularBytesField(value: &self.portsControlNonce) }()
+      case 7: try { try decoder.decodeSingularBytesField(value: &self.processInstanceID) }()
       default: break
       }
     }
@@ -5566,6 +5576,9 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if !self.portsControlNonce.isEmpty {
       try visitor.visitSingularBytesField(value: self.portsControlNonce, fieldNumber: 6)
     }
+    if !self.processInstanceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.processInstanceID, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -5576,6 +5589,7 @@ nonisolated extension Termmesh_Peer_V1_AttachResult: SwiftProtobuf.Message, Swif
     if lhs.initialSeq != rhs.initialSeq {return false}
     if lhs.grantedMode != rhs.grantedMode {return false}
     if lhs.portsControlNonce != rhs.portsControlNonce {return false}
+    if lhs.processInstanceID != rhs.processInstanceID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

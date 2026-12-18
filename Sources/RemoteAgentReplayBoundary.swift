@@ -13,16 +13,27 @@ enum RemoteAgentReplayBoundary {
     /// `daemon/term-meshd/src/peer/surface.rs`).
     static let wholeRingMaxReplayBytes: UInt64 = 64 * 1024 * 1024
 
-    /// The most the new attach can have replayed. A whole-ring attach can
-    /// reach back past the fresh tail, but only an unchanged host instance
-    /// proves the two attaches share one seq space at that distance: a
-    /// restarted host starts its surfaces at seq 0 again, so a ring that
-    /// never wrapped would otherwise read as the same stream.
+    /// The most the new attach can have replayed, or nil when it streams from
+    /// another process than the retired attach did.
+    ///
+    /// When both attaches name their process (`AttachResult.
+    /// process_instance_id`), those ids decide: the host respawning a surface
+    /// under the same surface id restarts its seqs at 0 with a new id, so a
+    /// differing id means the seqs cannot be compared at all. When either
+    /// attach lacks one (a host that predates the field), an unchanged host
+    /// instance is the best proof left that a whole-ring attach shares the
+    /// retired seq space at that distance.
     nonisolated static func replayLimit(
         newAttachReplaysWholeRing: Bool,
         retiredHostInstanceID: Data,
-        newHostInstanceID: Data
-    ) -> UInt64 {
+        newHostInstanceID: Data,
+        retiredProcessInstanceID: Data = Data(),
+        newProcessInstanceID: Data = Data()
+    ) -> UInt64? {
+        if !retiredProcessInstanceID.isEmpty, !newProcessInstanceID.isEmpty {
+            guard newProcessInstanceID == retiredProcessInstanceID else { return nil }
+            return newAttachReplaysWholeRing ? wholeRingMaxReplayBytes : maxReplayBytes
+        }
         guard newAttachReplaysWholeRing,
               !newHostInstanceID.isEmpty,
               newHostInstanceID == retiredHostInstanceID
@@ -36,14 +47,13 @@ enum RemoteAgentReplayBoundary {
     /// own start (a fresh tail never moves backwards on a live host, so the
     /// host restarted), or further back than any fresh attach replays.
     ///
-    /// Accepted residual risk: seqs restart at 0 each time the host daemon
-    /// spawns a surface, and `SurfaceInfo` carries no instance id, so a host
-    /// restart that recreates the same surface id within the carry deadline,
-    /// with a new attach starting between `retiredInitialSeq` and
-    /// `appliedHostSeq`, passes as one seq space. The misread stays within `maxReplayBytes` (a whole-ring
-    /// limit needs a matching host instance id), and agent surfaces
-    /// use restart policy `.never`, so a restarted host normally reports
-    /// them missing instead.
+    /// Accepted residual risk, only against a host that does not report
+    /// `AttachResult.process_instance_id` (see `replayLimit`): seqs restart at
+    /// 0 each time the host spawns a surface, so a surface ensured again under
+    /// the same surface id within the carry deadline, with a new attach
+    /// starting between `retiredInitialSeq` and `appliedHostSeq`, passes as one
+    /// seq space. The misread stays within `maxReplayBytes` unless the host
+    /// instance is unchanged and the new attach replayed the whole ring.
     nonisolated static func historyBytes(
         appliedHostSeq: UInt64,
         retiredInitialSeq: UInt64,

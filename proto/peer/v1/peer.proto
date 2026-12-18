@@ -297,6 +297,14 @@ message AttachResult {
   // Short-lived, one-use token for a second authenticated ports-only session.
   // Present only when both peers negotiated "ports.control.v1".
   bytes ports_control_nonce = 6;
+  // The process this attach streams from: the same value as
+  // EnsureSurfaceResponse.instance_id. Seqs restart at 0 when the host
+  // respawns a surface under the same surface_id, and that respawn gets a new
+  // value here, so a client holding a seq position from an earlier attach can
+  // tell whether `initial_seq` belongs to the same stream. It stays the same
+  // across a daemon live upgrade, which keeps the stream. Empty for a surface
+  // that was not ensured and from hosts that predate this field.
+  bytes process_instance_id = 7;
 }
 
 message PortsControlPairRequest {

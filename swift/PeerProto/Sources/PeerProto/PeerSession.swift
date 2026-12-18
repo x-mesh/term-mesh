@@ -88,6 +88,23 @@ public struct PeerAttachOutcome: Sendable, Equatable {
     public let initialByteSeq: UInt64
     public let grantedMode: Termmesh_Peer_V1_AttachMode
     public let portsControlNonce: Data?
+    /// `AttachResult.process_instance_id`; empty from a host that predates it
+    /// or for a surface that was not ensured.
+    public let processInstanceID: Data
+
+    public init(
+        surfaceID: Data,
+        initialByteSeq: UInt64,
+        grantedMode: Termmesh_Peer_V1_AttachMode,
+        portsControlNonce: Data?,
+        processInstanceID: Data = Data()
+    ) {
+        self.surfaceID = surfaceID
+        self.initialByteSeq = initialByteSeq
+        self.grantedMode = grantedMode
+        self.portsControlNonce = portsControlNonce
+        self.processInstanceID = processInstanceID
+    }
 }
 
 public struct PeerPortsControlScope: Sendable, Equatable {
@@ -1904,7 +1921,8 @@ public actor PeerSession {
             surfaceID: r.surfaceID,
             initialByteSeq: r.initialSeq,
             grantedMode: r.grantedMode,
-            portsControlNonce: r.portsControlNonce.isEmpty ? nil : r.portsControlNonce
+            portsControlNonce: r.portsControlNonce.isEmpty ? nil : r.portsControlNonce,
+            processInstanceID: r.processInstanceID
         )
     }
 

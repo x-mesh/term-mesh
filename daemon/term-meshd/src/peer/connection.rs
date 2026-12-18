@@ -1361,6 +1361,7 @@ async fn reader_loop(
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
+                            process_instance_id: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1390,6 +1391,7 @@ async fn reader_loop(
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
+                            process_instance_id: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1415,6 +1417,7 @@ async fn reader_loop(
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
+                            process_instance_id: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1432,6 +1435,7 @@ async fn reader_loop(
                             initial_seq: 0,
                             granted_mode: AttachMode::Unspecified as i32,
                             ports_control_nonce: Vec::new(),
+                            process_instance_id: Vec::new(),
                         })),
                     };
                     send(&outgoing_tx, reply).await?;
@@ -1636,6 +1640,7 @@ async fn reader_loop(
                         initial_seq,
                         granted_mode: granted as i32,
                         ports_control_nonce: Vec::new(),
+                        process_instance_id: surface.ensure_instance().to_vec(),
                     })),
                 };
                 send(&outgoing_tx, reply).await?;
