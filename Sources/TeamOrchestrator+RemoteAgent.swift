@@ -1,5 +1,6 @@
 import AppKit
 import Bonsplit
+import CryptoKit
 import Foundation
 import PeerProto
 
@@ -10446,6 +10447,12 @@ extension TeamOrchestrator {
             return
         }
 
+        // Closing the pane only detaches from this Mac's daemon; the agent
+        // there has to be stopped by its surface id.
+        if let surfaceID = agent.localDaemonAgentSurfaceID {
+            LocalDaemonAgents.terminate(surfaceID: surfaceID)
+        }
+
         // A native remote member is an SSH child owned by AgentSession.
         // Closing the panel stops that process; there is no peer surface or
         // interactive CLI to unwind first.
@@ -12146,5 +12153,191 @@ extension TeamOrchestrator {
         try? await Task.sleep(
             nanoseconds: UInt64(max(0, settleDelay) * 1_000_000_000)
         )
+    }
+}
+
+// MARK: - Native agents this Mac's daemon runs
+
+/// A native Claude agent of a Project on this Mac, run by this Mac's daemon
+/// instead of as a child of the app, so it keeps its turn through an app
+/// update or restart. Off unless `localProjectDaemonAgents` is set (or the
+/// `TERMMESH_LOCAL_DAEMON_AGENTS=1` environment the E2E runner passes).
+enum LocalDaemonAgents {
+    static let defaultsKey = "localProjectDaemonAgents"
+
+    static func isEnabled(
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if environment["TERMMESH_LOCAL_DAEMON_AGENTS"] == "1" { return true }
+        return defaults.bool(forKey: defaultsKey)
+    }
+
+    /// The daemon's peer socket, when it is there to ask. Without it the
+    /// agent starts as the app's child, as before the setting existed.
+    static func peerSocketPath() -> String? {
+        let path = TermMeshDaemon.shared.daemonPeerSocketPath
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+        return path
+    }
+
+    /// The daemon's surface id for an ensure key: UUIDv5 of the key under the
+    /// daemon's namespace (`surface_id_from_name` and `SURFACE_NAMESPACE` in
+    /// `daemon/term-meshd/src/peer/surface.rs`). Known before the ensure
+    /// answers, so a member removed meanwhile can still be cleaned up.
+    static func surfaceID(forKey key: String) -> Data {
+        let namespace: [UInt8] = [
+            0xf5, 0x75, 0x6e, 0x86, 0xa7, 0xde, 0x49, 0x3b,
+            0x9d, 0x43, 0x12, 0x95, 0xed, 0xc8, 0x2a, 0xd0,
+        ]
+        var hash = Array(Insecure.SHA1.hash(data: Data(namespace + Array(key.utf8))))
+        hash[6] = (hash[6] & 0x0f) | 0x50
+        hash[8] = (hash[8] & 0x3f) | 0x80
+        return Data(hash.prefix(16))
+    }
+
+    /// The ensure recipe: the same Claude launch line the app would run, with
+    /// its instructions and `--resume`, under the team agent ensure key.
+    /// `restartPolicy` is `.never` for the reason `peerAgentSurfaceSpec` gives.
+    @MainActor
+    static func claudeSurfaceSpec(
+        teamName: String,
+        agentInstanceId: String,
+        claudePath: String,
+        model: String,
+        effort: String,
+        instructions: String,
+        extraArgs: [String],
+        workingDirectory: String
+    ) -> PeerRunnerSurfaceSpec {
+        let launch = AgentSession.claudeLaunch(
+            claudePath: claudePath.isEmpty ? "claude" : claudePath,
+            model: model,
+            effort: effort,
+            instructions: instructions,
+            extraArgs: extraArgs,
+            workingDirectory: workingDirectory
+        )
+        let command = ([launch.executable] + launch.arguments)
+            .map(TeamOrchestrator.shellQuoted)
+            .joined(separator: " ")
+        // One key per launch, so a hard restart or a recycle under the same
+        // member gets a new process instead of EnsureSurface handing back the
+        // old one (or refusing a changed recipe as a spec conflict). The member
+        // keeps the surface id; nothing looks the agent up by key.
+        let launchID = UUID().uuidString.prefix(8).lowercased()
+        return PeerRunnerSurfaceSpec(
+            key: TeamOrchestrator.peerAgentEnsureKey(teamName: teamName, agentInstanceId: agentInstanceId)
+                + "/\(launchID)",
+            cwd: workingDirectory,
+            executable: "/bin/sh",
+            args: ["-c", "exec \(command)", "--cli", "claude"],
+            restartPolicy: .never,
+            kind: SessionHostPanes.agentSurfaceType
+        )
+    }
+
+    /// What the agent is told about the app. The marker makes the daemon keep
+    /// the app socket as `TERMMESH_SOCKET` instead of its own, so `tm-agent`
+    /// inside reaches the team. A value the daemon would refuse is left out,
+    /// as `DaemonOwnedPanes.shellEnvironment` does.
+    static func environment(paneEnvironment: [String: String]) -> [String: String] {
+        var env = paneEnvironment.filter {
+            $0.value.utf8.count <= PeerEnsureEnvironment.maximumValueUTF8Bytes
+        }
+        env["TERMMESH_VIEWED_ON_THIS_MACHINE"] = "1"
+        return env
+    }
+
+    /// Stop a member's daemon agent. Idempotent: the daemon answers
+    /// `notFound` for one that already ended.
+    static func terminate(surfaceID: Data) {
+        guard let sockPath = peerSocketPath() else { return }
+        Task {
+            _ = await TeamOrchestrator.terminatePeerAgentSurfaceConfirmed(
+                hostSockPath: sockPath, surfaceID: surfaceID
+            )
+        }
+    }
+}
+
+/// Turns a native pane writes before its daemon attach is bound wait here, in
+/// order, instead of failing as `notRunning`: the pane exists the moment the
+/// member is created, the attach a moment later.
+actor LocalDaemonAgentLink {
+    private var relay: PeerRelaySession?
+    private var failure: Error?
+    private var waiters: [CheckedContinuation<PeerRelaySession, Error>] = []
+
+    func bind(_ relay: PeerRelaySession) {
+        self.relay = relay
+        let waiting = waiters
+        waiters = []
+        for waiter in waiting { waiter.resume(returning: relay) }
+    }
+
+    func fail(_ error: Error) {
+        failure = error
+        let waiting = waiters
+        waiters = []
+        for waiter in waiting { waiter.resume(throwing: error) }
+    }
+
+    func send(_ line: Data) async throws {
+        let relay = try await boundRelay()
+        guard try await relay.sendRemoteKeys(line) else {
+            throw Workspace.RemoteAgentPaneError.transportClosed
+        }
+    }
+
+    private func boundRelay() async throws -> PeerRelaySession {
+        if let relay { return relay }
+        if let failure { throw failure }
+        return try await withCheckedThrowingContinuation { waiters.append($0) }
+    }
+}
+
+extension TeamOrchestrator {
+    /// Ensure the member's agent on this Mac's daemon and bind it to the pane
+    /// already holding its place. A pane closed meanwhile (the member was
+    /// removed) takes the surface down with it.
+    @MainActor
+    static func attachLocalDaemonAgent(
+        spec: PeerRunnerSurfaceSpec,
+        environment: [String: String],
+        agentName: String,
+        panelID: UUID,
+        workspace: Workspace,
+        link: LocalDaemonAgentLink,
+        sockPath: String
+    ) async {
+        let hostSpec = PeerPaneHostSpec.direct(sockPath: sockPath)
+        let registry = PeerPaneHostRegistry.shared
+        let ensured: (session: PeerPaneSession, outcome: PeerEnsureSurfaceOutcome)
+        do {
+            let lease = try await registry.acquire(hostSpec)
+            defer { registry.release(lease) }
+            ensured = try await PeerPaneSession.ensureAndAttach(
+                lease: lease,
+                surfaceSpec: spec,
+                attachment: PeerRunnerAttachment(title: agentName, lifetime: .keepAlive),
+                hostSpec: hostSpec,
+                agentCli: "claude",
+                environment: environment
+            )
+        } catch {
+            RemoteWorkLog.info("\(agentName) could not start on this Mac's daemon: \(error)")
+            await link.fail(error)
+            LocalDaemonAgents.terminate(surfaceID: LocalDaemonAgents.surfaceID(forKey: spec.key))
+            return
+        }
+        guard let panel = workspace.agentPanel(for: panelID) else {
+            ensured.session.teardown()
+            await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+            LocalDaemonAgents.terminate(surfaceID: ensured.outcome.surfaceID)
+            return
+        }
+        workspace.bindRemoteAgentPane(session: ensured.session, to: panel, preStartedLink: link)
+        await link.bind(ensured.session.relaySession)
     }
 }

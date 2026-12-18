@@ -4656,7 +4656,11 @@ final class Workspace: Identifiable {
         session: PeerPaneSession,
         to panel: AgentPanel,
         rebuildCarry: PeerAgentCorrelationCarryStore.Entry? = nil,
-        bindingRole: PaneBindingRole = .owned
+        bindingRole: PaneBindingRole = .owned,
+        /// Set when the pane's session already started with this link as its
+        /// sink (`TeamOrchestrator.attachLocalDaemonAgent`); the caller binds
+        /// the link to this session's relay.
+        preStartedLink: LocalDaemonAgentLink? = nil
     ) {
         let relay = session.relaySession
         let agentSession = panel.session
@@ -4691,16 +4695,18 @@ final class Workspace: Identifiable {
         // turns, interrupts) goes out as one Input.keys frame. Weak relay:
         // when it is gone the send must fail visibly — the session leaves
         // a notice — instead of vanishing into a released closure.
-        panel.startRemote(
-            interruptible: Self.remoteAgentInterruptible(agentCli: session.originSurface.agentCli),
-            cli: session.originSurface.agentCli,
-            sink: { [weak relay] line in
-                guard let relay else { throw RemoteAgentPaneError.transportClosed }
-                guard try await relay.sendRemoteKeys(line) else {
-                    throw RemoteAgentPaneError.transportClosed
+        if preStartedLink == nil {
+            panel.startRemote(
+                interruptible: Self.remoteAgentInterruptible(agentCli: session.originSurface.agentCli),
+                cli: session.originSurface.agentCli,
+                sink: { [weak relay] line in
+                    guard let relay else { throw RemoteAgentPaneError.transportClosed }
+                    guard try await relay.sendRemoteKeys(line) else {
+                        throw RemoteAgentPaneError.transportClosed
+                    }
                 }
-            }
-        )
+            )
+        }
 
         // Output: the pump delivers chunks off-main in arrival order,
         // straight into the session's receive pipeline — `consume` decodes

@@ -2781,14 +2781,9 @@ impl PtySurface {
 
         let shell = agent_login_shell();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let (launch_script, saved_env) = agent_launch_script(
-            &shell,
-            command,
-            args,
-            requested_env,
-            &identity_environment(&surface_id),
-            &nonce,
-        )?;
+        let (requested_env, identity) = agent_identity_environment(&surface_id, requested_env);
+        let (launch_script, saved_env) =
+            agent_launch_script(&shell, command, args, &requested_env, &identity, &nonce)?;
         // Preserve the child's real stdout/stderr on fd 3/4, but hide output
         // from the shell's automatic login profile. The inner script restores
         // them before loading the explicit fallback files and launching the
@@ -4256,6 +4251,31 @@ fn ensure_spawn_env(key: &str, env: &[(String, String)]) -> Vec<(String, String)
         env.push((VIEWED_ON_THIS_MACHINE_ENV.to_string(), "1".to_string()));
     }
     env
+}
+
+/// The identity an agent surface is launched with, and the requested values
+/// left after the marker is taken out. An agent the app on this machine shows
+/// (it passes `TERMMESH_VIEWED_ON_THIS_MACHINE=1`) keeps the app socket it was
+/// given as `TERMMESH_SOCKET`, so its `tm-agent` reaches the app's team
+/// methods; the daemon answers none. Every other agent gets the daemon socket,
+/// the first hop of a remote leader's reverse route.
+fn agent_identity_environment(
+    surface_id: &[u8],
+    requested_env: &[(String, String)],
+) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let viewed_on_this_machine = requested_env
+        .iter()
+        .any(|(name, value)| name == VIEWED_ON_THIS_MACHINE_ENV && value == "1");
+    let requested = requested_env
+        .iter()
+        .filter(|(name, _)| name != VIEWED_ON_THIS_MACHINE_ENV)
+        .cloned()
+        .collect();
+    let mut identity = identity_environment(surface_id);
+    if viewed_on_this_machine {
+        identity.retain(|(name, _)| name != "TERMMESH_SOCKET");
+    }
+    (requested, identity)
 }
 
 fn pane_environment(surface_id: &[u8], viewed_on_this_machine: bool) -> Vec<(String, String)> {
@@ -7809,6 +7829,30 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(text, "0\n");
+    }
+
+    #[test]
+    fn an_agent_viewed_on_this_machine_keeps_the_app_socket() {
+        let socket = |env: &[(String, String)]| {
+            env.iter()
+                .find(|(name, _)| name == "TERMMESH_SOCKET")
+                .map(|(_, value)| value.clone())
+        };
+        let requested = vec![
+            ("TERMMESH_SOCKET".to_string(), "/tmp/app.sock".to_string()),
+            (VIEWED_ON_THIS_MACHINE_ENV.to_string(), "1".to_string()),
+        ];
+        let (requested, identity) = agent_identity_environment(&[0xab], &requested);
+        assert_eq!(socket(&identity), None);
+        assert_eq!(socket(&requested).as_deref(), Some("/tmp/app.sock"));
+        assert!(!requested
+            .iter()
+            .any(|(name, _)| name == VIEWED_ON_THIS_MACHINE_ENV));
+        assert!(identity.iter().any(|(name, _)| name == "TERMMESH_PANEL_ID"));
+
+        let remote = vec![("TERMMESH_SOCKET".to_string(), "/tmp/app.sock".to_string())];
+        let (_, identity) = agent_identity_environment(&[0xab], &remote);
+        assert!(socket(&identity).is_some_and(|value| value != "/tmp/app.sock"));
     }
 
     #[test]

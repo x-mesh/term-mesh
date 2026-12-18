@@ -528,6 +528,11 @@ final class TeamOrchestrator: ObservableObject {
         /// the worktree path or the team's working directory). Hard restart feeds
         /// it back into `addAgentPaneToWorkspace` so cwd is preserved.
         var originalAgentWorkDir: String?
+        /// This Mac's daemon surface running this member's native agent
+        /// (`LocalDaemonAgents`), or nil when the app runs it as its child.
+        /// Kept apart from `remoteAgentSurface`, whose readers all expect a
+        /// peer host.
+        var localDaemonAgentSurfaceID: Data?
         /// Auto-recycle threshold: recycle this agent every N completed tasks.
         /// nil = inherit team default; 0 = explicitly disabled for this agent.
         var autoRecycleEvery: Int? = nil
@@ -2549,6 +2554,7 @@ final class TeamOrchestrator: ObservableObject {
             // usage tick for a confirmed one. So every native agent reported
             // no tokens and no context at all, and the pane header, which
             // hides rather than showing a blank, showed nothing.
+            var localDaemonSurfaceID: Data?
             var nativeEnvironment = ProcessInfo.processInfo.environment
                 .merging(paneEnv) { _, paneValue in paneValue }
             nativeEnvironment["TERMMESH_PANEL_ID"] = agentPanel.id.uuidString
@@ -2585,6 +2591,48 @@ final class TeamOrchestrator: ObservableObject {
                         + "Do no work now: reply with exactly "
                         + "\"Agent \(agentName) ready.\" and wait."
                     _ = try? agentPanel.session.send(briefing, from: .leader)
+                }
+            } else if LocalDaemonAgents.isEnabled(), let sockPath = LocalDaemonAgents.peerSocketPath() {
+                let spec = LocalDaemonAgents.claudeSurfaceSpec(
+                    teamName: teamName,
+                    agentInstanceId: agentInstanceId,
+                    claudePath: cliPath,
+                    model: Self.resolveClaudeModelArg(agentModel),
+                    effort: agentEffort,
+                    instructions: agentInstructions,
+                    extraArgs: Self.nativeClaudeArguments(
+                        extraArgs: extraArgs, resumeSessionId: resumeSessionId
+                    ),
+                    workingDirectory: agentWorkDir
+                )
+                localDaemonSurfaceID = LocalDaemonAgents.surfaceID(forKey: spec.key)
+                let link = LocalDaemonAgentLink()
+                agentPanel.startRemote(
+                    interruptible: Workspace.remoteAgentInterruptible(agentCli: agentCli),
+                    cli: agentCli,
+                    sink: { line in try await link.send(line) }
+                )
+                let panelID = agentPanel.id
+                let environment = LocalDaemonAgents.environment(paneEnvironment: paneEnv)
+                Task { @MainActor [weak workspace] in
+                    guard let workspace else {
+                        await link.fail(Workspace.RemoteAgentPaneError.transportClosed)
+                        return
+                    }
+                    await Self.attachLocalDaemonAgent(
+                        spec: spec,
+                        environment: environment,
+                        agentName: agentName,
+                        panelID: panelID,
+                        workspace: workspace,
+                        link: link,
+                        sockPath: sockPath
+                    )
+                }
+                agentPanel.session.onSessionId = { [teamName, agentName] sid in
+                    TeamOrchestrator.shared.applyClaudeSessionId(
+                        teamName: teamName, agentName: agentName, sid: sid
+                    )
                 }
             } else {
                 agentPanel.start(
@@ -2642,7 +2690,8 @@ final class TeamOrchestrator: ObservableObject {
                 worktreePath: worktreePath,
                 worktreeBranch: worktreeBranch,
                 originalSpawnCommand: agentCommand,
-                originalAgentWorkDir: agentWorkDir
+                originalAgentWorkDir: agentWorkDir,
+                localDaemonAgentSurfaceID: localDaemonSurfaceID
             )
         }
 
@@ -9271,6 +9320,10 @@ final class TeamOrchestrator: ObservableObject {
         // Now close the dead panel. bonsplit collapses the outer parent split,
         // promoting the inner (new, sibling) split into the slot it occupied.
         let closed = workspace.closePanel(oldPid, force: true)
+        if let oldSurfaceID = old.localDaemonAgentSurfaceID,
+           oldSurfaceID != newMember.localDaemonAgentSurfaceID {
+            LocalDaemonAgents.terminate(surfaceID: oldSurfaceID)
+        }
         #if DEBUG
         dlog("[team.restart] mode=hard closed=\(closed) oldPanel=\(oldPid.uuidString.prefix(8))")
         if !closed {
@@ -10320,6 +10373,13 @@ final class TeamOrchestrator: ObservableObject {
         if mayTerminateRemotePresentation {
             for agent in team.agents where agent.remoteAgentSurface {
                 Self.releasePeerOwnedAgentSurface(agent)
+            }
+        }
+        // An agent this Mac's daemon runs outlives its pane, and destroy is the
+        // last moment its surface id is known.
+        for agent in team.agents {
+            if let surfaceID = agent.localDaemonAgentSurfaceID {
+                LocalDaemonAgents.terminate(surfaceID: surfaceID)
             }
         }
 
