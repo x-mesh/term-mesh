@@ -4967,7 +4967,6 @@ final class Workspace: Identifiable {
         session.teardown()
         let surfaceID = session.originSurface.surfaceID
         let isLocalDaemonSession = Self.isLocalSessionHost(session.originSpec)
-        _ = closePanel(panelId, force: true)
         // Reopen promptly when the daemon still holds the session — the
         // poller would get there on its own schedule, this just asks now.
         // "Promptly" is for the healthy cases (a rewind is one or two
@@ -4976,6 +4975,27 @@ final class Workspace: Identifiable {
         // governor withholds it and the reopen falls back to the poller's
         // own cadence.
         let mayReopenNow = SessionHostPanes.noteAgentPaneDropped(surfaceID: surfaceID)
+        // A team member whose agent this Mac's daemon runs is not a Project
+        // surface, so the poller below never reopens it. The team rebuilds the
+        // pane in place against the same surface; the old pane stays until the
+        // new one is up, which keeps the layout.
+        if isLocalDaemonSession,
+           let member = TeamOrchestrator.shared.localDaemonAgentMember(panelID: panelId, surfaceID: surfaceID) {
+            Task { @MainActor in
+                if !mayReopenNow { try? await Task.sleep(for: SessionHostPanes.pollInterval) }
+                let result = await TeamOrchestrator.shared.restartAgentPaneHard(
+                    teamName: member.teamName,
+                    agentName: member.agentName,
+                    disambiguatePanelId: panelId,
+                    keepDaemonAgent: true
+                )
+                if case .failure(let error) = result {
+                    RemoteWorkLog.info("\(member.agentName)'s pane could not be reopened: \(error)")
+                }
+            }
+            return
+        }
+        _ = closePanel(panelId, force: true)
         // WHICH daemon holds it decides who can bring it back, and only one
         // of the two answers is the poller's. `SessionHostPanes.reconcile()`
         // lists this Mac's own daemon socket and nothing else, so a surface

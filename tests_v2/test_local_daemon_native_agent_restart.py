@@ -21,7 +21,8 @@ shows the whole picture: whether the original pid survived the stop, which
 claude processes run after the app returned, and what the snapshot or archive
 kept. Then it checks that the original pid survived, that exactly one claude
 serves the member afterwards and that it is the original one, and that
-destroying the team leaves none.
+destroying the team leaves none. Last it replaces the daemon under the
+attached pane and checks that the same agent takes a turn again.
 
 The test Mac must have a logged-in `claude`.
 """
@@ -31,6 +32,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,9 +42,10 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from termmesh import termmesh, termmeshError
+from termmesh import termmesh, termmeshError, daemon_call
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
+DAEMON_SOCKET = os.environ.get("TERMMESH_DAEMON_UNIX_PATH", "")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 FEATURE_KEY = "localProjectDaemonAgents"
 DAEMON_PANES_KEY = "terminal.daemonOwnedPanes.enabled"
@@ -146,6 +149,27 @@ def reply_mtime(team_name: str, agent: str) -> float:
     """Newest write to the member's reply file (`TeamOrchestrator.fileReport`)."""
     files = glob.glob(str(RESULTS_ROOT / team_name / f"{agent}*reply.md"))
     return max((os.path.getmtime(f) for f in files), default=0.0)
+
+
+def dcall(method: str, params=None, timeout: float = 10.0):
+    return daemon_call(method, params or {}, timeout=timeout, daemon_socket=DAEMON_SOCKET)
+
+
+def daemon_image(pid: int) -> str:
+    out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+                         capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        if line.startswith("n") and "term-meshd" in line:
+            return os.path.realpath(line[1:])
+    return ""
+
+
+def member_panel(client: termmesh, team_name: str, agent: str):
+    team = team_row(client, team_name) or {}
+    for row in team.get("agents") or []:
+        if row.get("name") == agent:
+            return row.get("panel_id") or row.get("panelId")
+    return None
 
 
 def kept(record: dict) -> dict:
@@ -267,7 +291,43 @@ def main() -> int:
                 fail(f"the new turn ran outside pid {first_pid}: {native_claude(work)}")
             print(f"turn after reattach: reported at {answered_at}")
 
-            # 6. Destroying the team ends the agent.
+            # 6. Replacing the daemon under an attached pane keeps the agent,
+            # and the member's pane takes a turn again without help.
+            if not DAEMON_SOCKET or not os.path.exists(DAEMON_SOCKET):
+                fail(f"E2E daemon socket missing: {DAEMON_SOCKET!r}")
+            daemon_pid = int(dcall("daemon.status")["pid"])
+            image = daemon_image(daemon_pid)
+            if not image:
+                fail(f"cannot read the image of daemon pid {daemon_pid}")
+            copy = Path(temp_dir) / "term-meshd"
+            shutil.copy2(image, copy)
+            panel_before = member_panel(client, team_name, agent)
+            try:
+                dcall("daemon.replace", {"binary": str(copy)}, timeout=120)
+            except termmeshError as exc:
+                if "daemon RPC error" in str(exc):
+                    fail(f"daemon refused the replacement: {exc}")
+            wait_for(lambda: dcall("daemon.status").get("adopted_surfaces") is not None, 30, "the new daemon image")
+            if native_claude(work) != [first_pid]:
+                fail(f"daemon.replace changed the agent: {native_claude(work)} (was {first_pid})")
+            time.sleep(SETTLE_S)
+            panel_after = member_panel(client, team_name, agent)
+            print(f"replace: daemon pid={daemon_pid} panel {panel_before} -> {panel_after}")
+            before_turn = reply_mtime(team_name, agent)
+            client._call("team.send", {
+                "team_name": team_name, "agent_name": agent,
+                "text": "Reply with exactly the word REPLACED and do nothing else.",
+            }, timeout_s=30)
+            wait_for(lambda: reply_mtime(team_name, agent) != before_turn, 180,
+                     "the agent to report a turn after daemon.replace", 2)
+            replies = [Path(f).read_text() for f in glob.glob(str(RESULTS_ROOT / team_name / f"{agent}*reply.md"))]
+            if not any("REPLACED" in r for r in replies):
+                fail(f"the turn after daemon.replace did not answer REPLACED: {replies!r}")
+            if native_claude(work) != [first_pid]:
+                fail(f"after daemon.replace claude is {native_claude(work)}, expected [{first_pid}]")
+            print("replace: the same agent took a turn after the daemon was replaced")
+
+            # 7. Destroying the team ends the agent.
             if team_row(client, team_name):
                 client._call("team.destroy", {"team_name": team_name}, timeout_s=30)
             try:

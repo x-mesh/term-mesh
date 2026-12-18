@@ -9137,7 +9137,11 @@ final class TeamOrchestrator: ObservableObject {
         teamName: String,
         agentName: String,
         disambiguatePanelId: UUID? = nil,
-        tabManager preferred: TabManager? = nil
+        tabManager preferred: TabManager? = nil,
+        /// Rebuild only the pane of a member whose agent this Mac's daemon
+        /// runs: the new pane reattaches to the same surface, and the agent
+        /// keeps its process. Used when the pane's connection dropped.
+        keepDaemonAgent: Bool = false
     ) async -> Result<(old: UUID, new: UUID), RestartHardError> {
         // When `disambiguatePanelId` is provided, match by (name, panelId) so
         // duplicate-named agents resolve to the correct pane. Falls back to
@@ -9323,6 +9327,8 @@ final class TeamOrchestrator: ObservableObject {
             splitFrom: splitFrom,
             orientation: orientation,
             insertFirst: insertFirst,
+            resumeSessionId: keepDaemonAgent ? old.claudeSessionId : nil,
+            restoredDaemonSurfaceID: keepDaemonAgent ? old.localDaemonAgentSurfaceID : nil,
             agentInstanceId: old.agentInstanceId,
             extraArgs: restartExtraArgs,
             extraEnv: restartExtraEnv,
@@ -9364,7 +9370,15 @@ final class TeamOrchestrator: ObservableObject {
         // Both single (recycleAgent) and bulk (recycleAllAgents) paths go through here,
         // so no external post-restart reset is needed or correct.
         var memberToSwap = newMember
-        memberToSwap.completedTaskCount = 0
+        if keepDaemonAgent {
+            // Same agent, same conversation: only the pane is new.
+            memberToSwap.completedTaskCount = old.completedTaskCount
+            memberToSwap.claudeSessionId = memberToSwap.claudeSessionId ?? old.claudeSessionId
+            memberToSwap.claudeSessionIdCapturedAt = memberToSwap.claudeSessionIdCapturedAt
+                ?? old.claudeSessionIdCapturedAt
+        } else {
+            memberToSwap.completedTaskCount = 0
+        }
         team.agents[idx] = memberToSwap
         teams[teamName] = team
         TeamDataStore.shared.registerTeam(teamName, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
@@ -10937,6 +10951,19 @@ final class TeamOrchestrator: ObservableObject {
     /// restore.
     nonisolated static func isLiveTeamUuid(_ uuid: String, among live: [String]) -> Bool {
         live.contains { $0.caseInsensitiveCompare(uuid) == .orderedSame }
+    }
+
+    /// The team member whose pane `panelID` shows the agent this Mac's daemon
+    /// runs in `surfaceID`.
+    func localDaemonAgentMember(panelID: UUID, surfaceID: Data) -> (teamName: String, agentName: String)? {
+        for (teamName, team) in teams {
+            if let agent = team.agents.first(where: {
+                $0.panelId == panelID && $0.localDaemonAgentSurfaceID == surfaceID
+            }) {
+                return (teamName, agent.name)
+            }
+        }
+        return nil
     }
 
     /// The daemon surface a member's agent runs in changed: a restored member
