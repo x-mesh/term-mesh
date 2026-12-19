@@ -449,6 +449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// `ensureFocus` must not make the window key for that request. Cleared
     /// when the window becomes key by any other route.
     var windowIDsAwaitingKey: Set<UUID> = []
+    /// Makes the saved active window key again once the app becomes active,
+    /// after a restore that ran while it was inactive.
+    var restoredWindowActivationObserver: NSObjectProtocol?
     var shortcutMonitor: Any?
     var shortcutDefaultsObserver: NSObjectProtocol?
     private var terminalSettingsDefaultsObserver: NSObjectProtocol?
@@ -2263,15 +2266,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard !NSApp.isActive else { return }
         // Activating the app makes AppKit pick a key window of its own,
         // regardless of the one made key while the app was still inactive.
-        var observer: NSObjectProtocol?
-        observer = NotificationCenter.default.addObserver(
+        if let stale = restoredWindowActivationObserver {
+            NotificationCenter.default.removeObserver(stale)
+        }
+        restoredWindowActivationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self, weak active] _ in
-            if let observer { NotificationCenter.default.removeObserver(observer) }
             MainActor.assumeIsolated {
-                guard let self, let active else { return }
+                guard let self else { return }
+                if let observer = self.restoredWindowActivationObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    self.restoredWindowActivationObserver = nil
+                }
+                guard let active else { return }
                 self.makeRestoredWindowKey(active)
             }
         }
