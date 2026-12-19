@@ -301,6 +301,23 @@ def relaunch_and_check(
     return restored
 
 
+def rewrite_window_indexes(indexes: dict) -> None:
+    """Give each workspace set in `indexes` that window index in the saved
+    session, keeping the saved windows array as it is."""
+    path = session_path()
+    session = json.loads(path.read_text())
+    found = set()
+    for ws in session.get("workspaces") or []:
+        wid = str(ws.get("id", "")).lower()
+        for held, index in indexes.items():
+            if wid in held:
+                ws["windowIndex"] = index
+                found.add(held)
+    if found != set(indexes):
+        fail(f"the saved session lacks workspaces {[sorted(h) for h in set(indexes) - found]}")
+    path.write_text(json.dumps(session))
+
+
 def close_window_holding(client: termmesh, held: frozenset) -> None:
     for row in client.list_windows():
         if workspaces_of(client, str(row["id"])) == held:
@@ -414,6 +431,22 @@ def main() -> int:
             if gone:
                 fail(f"the closed window's workspaces came back: {sorted(gone)}")
             print("relaunch 6: the two windows left came back under indexes 0 and 1, without the closed one's workspaces")
+
+            # 7. The saved window indexes are integers outside the saved
+            # windows array.
+            client.relaunch(while_stopped=lambda: rewrite_window_indexes({launch: -1, last: 99}))
+            restored = wait_for(
+                lambda: (lambda found: found if set(found) == {launch, last} else None)(windows_by_workspaces(client)),
+                30, f"windows holding {sorted(launch)} and {sorted(last)} after indexes -1 and 99",
+            )
+            wait_for_terminals(client, restored)
+            activate_like_a_user(client)
+            check_active_window(client, last)
+            print("relaunch 7: windows saved under indexes -1 and 99 came back on their own; the active window stayed active")
+
+            # 8. The next save numbers them 0 and 1 again.
+            rows = relaunch_and_check(client, restored, last)
+            print("relaunch 8: the next save numbered the windows 0 and 1 again")
     finally:
         if extra_windows:
             try:

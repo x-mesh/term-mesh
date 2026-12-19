@@ -2250,10 +2250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let id = createMainWindow(restoring: (session, index))
             windowsByIndex[index] = windowForMainWindowId(id)
         }
-        let activeIndex = session.windows?.firstIndex {
-            $0.selectedWorkspaceID != nil && $0.selectedWorkspaceID == session.selectedWorkspaceID
+        let activeIndex = session.selectedWorkspaceID.flatMap { id in
+            session.workspaces.first { $0.id == id }.map { $0.windowIndex ?? 0 }
         } ?? pending.launchIndex
-        guard let active = windowsByIndex[activeIndex] else { return }
+        guard let active = windowsByIndex[activeIndex] ?? windowsByIndex[pending.launchIndex] else { return }
         for (_, window) in windowsByIndex where window !== active {
             if let windowId = contextForMainWindow(window)?.windowId {
                 windowIDsAwaitingKey.insert(windowId)
