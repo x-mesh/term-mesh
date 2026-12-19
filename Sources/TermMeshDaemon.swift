@@ -707,10 +707,10 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     static let watchdogFailureThreshold = 3
     static let watchdogRespawnIntervalNanos: UInt64 = 30 * 1_000_000_000
 
-    /// Size past which the next spawn moves the daemon log to `<log>.1`. The
-    /// daemon writes without a limit while it runs (about 71 MB in 20 hours
-    /// at the default filter), so this bounds the number of generations, not
-    /// the size of one.
+    /// Size past which the next spawn moves the daemon log to `<log>.1`. A
+    /// running daemon rotates its own log at the same size every 15 seconds
+    /// (`MAX_BYTES` in daemon/term-meshd/src/log_rotation.rs); keep the two
+    /// equal so a log is capped the same way whichever side rotates it.
     static let daemonLogMaxBytes: Int64 = 50 * 1024 * 1024
 
     /// How a spawned daemon ended, in the unified log rather than the daemon's
