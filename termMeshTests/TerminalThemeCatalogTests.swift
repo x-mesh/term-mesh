@@ -101,8 +101,8 @@ final class TerminalThemeCatalogTests: XCTestCase {
         let colors = try XCTUnwrap(TerminalThemeColors(contents: String(contentsOf: url, encoding: .utf8)))
         let checks = colors.contrastChecks(for: .diff)
 
-        XCTAssertEqual(checks.map(\.slot), [.palette(8), .palette(1), .palette(3), .palette(6), .palette(2), .foreground])
-        let expected = [2.62, 3.21, 4.31, 4.56, 7.59, 8.99]
+        XCTAssertEqual(checks.map(\.slot), [.palette(8), .palette(1), .palette(3), .palette(6), .cursor, .palette(2), .foreground])
+        let expected = [2.62, 3.21, 4.31, 4.56, 4.79, 7.59, 8.99]
         for (check, ratio) in zip(checks, expected) {
             XCTAssertEqual(check.ratio, ratio, accuracy: 0.01)
         }
@@ -116,16 +116,44 @@ final class TerminalThemeCatalogTests: XCTestCase {
         XCTAssertEqual(ThemeContrastGrade(ratio: 4.5), .good)
     }
 
-    func testEverySampleUsesOnlyTheSlotsItChecks() {
+    func testEverySampleChecksEveryColourItDraws() {
         for sample in TerminalThemeSample.allCases {
             var drawn = Set<ThemeColorSlot>()
             for span in sample.lines.joined() {
-                if case .text(let slot) = span.ink {
-                    drawn.insert(slot)
+                switch span.ink {
+                case .text(let slot): drawn.insert(slot)
+                // Background-coloured text on a palette colour has that colour's contrast with the background.
+                case .inverse(let index): drawn.insert(.palette(index))
+                case .cursor: drawn.insert(.cursor)
                 }
             }
             XCTAssertEqual(drawn, Set(sample.usedSlots), "\(sample)")
         }
+    }
+
+    func testTheContrastCheckCoversTheCursor() throws {
+        let colors = try XCTUnwrap(TerminalThemeColors(contents: """
+            background = #000000
+            foreground = #ffffff
+            cursor-color = #111111
+            \((0..<16).map { "palette = \($0)=#ffffff" }.joined(separator: "\n"))
+            """))
+        let cursor = try XCTUnwrap(colors.contrastChecks(for: .shell).first { $0.slot == .cursor })
+        XCTAssertLessThan(cursor.ratio, ThemeContrastGrade.poorLimit)
+        XCTAssertEqual(colors.hardToReadCount(for: .shell), 1, "a cursor lost in the background counts as hard to read")
+    }
+
+    func testTheSelectionStaysInsideTheVisibleRows() {
+        XCTAssertEqual(TerminalThemePickerRows.visibleSelection("Nord", in: ["Dracula", "Dracula+"]), "Dracula", "a search that hides the selection moves it to the first result")
+        XCTAssertEqual(TerminalThemePickerRows.visibleSelection("Dracula+", in: ["Dracula", "Dracula+"]), "Dracula+")
+        XCTAssertEqual(TerminalThemePickerRows.visibleSelection(nil, in: ["Dracula"]), "Dracula")
+        XCTAssertNil(TerminalThemePickerRows.visibleSelection("Nord", in: []))
+    }
+
+    func testOnlyAssignableNamesCanBeApplied() {
+        XCTAssertTrue(TerminalThemePickerRows.canApply("Nord"))
+        XCTAssertTrue(TerminalThemePickerRows.canApply(""), "clearing a slot is always allowed")
+        XCTAssertFalse(TerminalThemePickerRows.canApply("Analog Heartbeat: Phosphor"))
     }
 
     func testAnEmptySlotUsesTheOtherSlotsTheme() {

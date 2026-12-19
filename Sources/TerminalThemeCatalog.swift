@@ -58,6 +58,7 @@ struct ThemeRGB: Hashable {
 enum ThemeColorSlot: Hashable {
     case foreground
     case palette(Int)
+    case cursor
 }
 
 /// The colours of one Ghostty theme.
@@ -91,6 +92,7 @@ struct TerminalThemeColors: Equatable {
         switch slot {
         case .foreground: return foreground
         case .palette(let index): return palette[index]
+        case .cursor: return cursor
         }
     }
 
@@ -169,10 +171,10 @@ enum TerminalThemeSample: String, CaseIterable, Identifiable {
     /// The colours the sample relies on; the contrast check covers exactly these.
     var usedSlots: [ThemeColorSlot] {
         switch self {
-        case .shell: return [.palette(1), .palette(2), .palette(3), .palette(4), .palette(5), .palette(6), .palette(8), .foreground]
-        case .diff: return [.palette(1), .palette(2), .palette(3), .palette(6), .palette(8), .foreground]
+        case .shell: return [.palette(1), .palette(2), .palette(3), .palette(4), .palette(5), .palette(6), .palette(8), .foreground, .cursor]
+        case .diff: return [.palette(1), .palette(2), .palette(3), .palette(6), .palette(8), .foreground, .cursor]
         case .code: return [.palette(2), .palette(3), .palette(4), .palette(5), .palette(6), .palette(8), .foreground]
-        case .claude: return [.palette(1), .palette(2), .palette(3), .palette(4), .palette(5), .palette(8), .foreground]
+        case .claude: return [.palette(1), .palette(2), .palette(3), .palette(4), .palette(5), .palette(8), .foreground, .cursor]
         case .htop: return [.palette(1), .palette(2), .palette(3), .palette(4), .palette(6), .palette(8), .foreground]
         }
     }

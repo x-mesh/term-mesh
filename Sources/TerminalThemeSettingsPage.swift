@@ -29,6 +29,19 @@ enum TerminalThemePickerRows {
         return Array(([name] + recent.filter { $0 != name }).prefix(recentLimit))
     }
 
+    /// The row Enter and the preview act on: the selection while the list shows it, else the first row,
+    /// so a search never leaves Enter pointing at a theme the list hides.
+    static func visibleSelection(_ selection: String?, in rows: [String]) -> String? {
+        if let selection, rows.contains(selection) { return selection }
+        return rows.first
+    }
+
+    /// A name with a pair separator stays listed while a slot holds it, but writing it anywhere would
+    /// store a value Ghostty cannot read as one theme.
+    static func canApply(_ name: String) -> Bool {
+        name.isEmpty || TerminalThemeCatalog.isAssignable(name)
+    }
+
     /// The theme a slot really uses: an empty slot takes the other slot's theme, the way
     /// `TerminalSettingsOverride.themeLine` writes it.
     static func effectiveTheme(_ value: String, companion: String) -> String {
@@ -148,7 +161,14 @@ struct TerminalThemeSettingsPage: View {
         recentRaw.split(separator: "\n").map(String.init)
     }
 
-    private var selectedName: String { selection ?? slotValue(slotInUse) }
+    private var selectedName: String {
+        let current = selection ?? slotValue(slotInUse)
+        return TerminalThemePickerRows.visibleSelection(current, in: rows) ?? current
+    }
+
+    private var canApplySelection: Bool {
+        rows.contains(selectedName) && TerminalThemePickerRows.canApply(selectedName)
+    }
 
     private var selectedColors: TerminalThemeColors? {
         colors(for: selectedName)
@@ -180,7 +200,7 @@ struct TerminalThemeSettingsPage: View {
                     .textFieldStyle(.roundedBorder)
                     .onKeyPress(.downArrow) { move(by: 1, proxy: proxy) }
                     .onKeyPress(.upArrow) { move(by: -1, proxy: proxy) }
-                    .onSubmit { assign(selectedName, to: slotInUse) }
+                    .onSubmit { applySelection(to: slotInUse) }
                 Picker("", selection: $brightness) {
                     Text("All").tag(TerminalThemePickerRows.Brightness.all)
                     Text("Dark").tag(TerminalThemePickerRows.Brightness.dark)
@@ -216,7 +236,7 @@ struct TerminalThemeSettingsPage: View {
                 .onKeyPress(.downArrow) { move(by: 1, proxy: proxy) }
                 .onKeyPress(.upArrow) { move(by: -1, proxy: proxy) }
                 .onKeyPress(.return) {
-                    assign(selectedName, to: slotInUse)
+                    applySelection(to: slotInUse)
                     return .handled
                 }
                 .onAppear {
@@ -249,7 +269,7 @@ struct TerminalThemeSettingsPage: View {
     }
 
     private func move(by delta: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
-        guard let next = FontFamilySearch.moved(from: selection, by: delta, in: rows) else { return .ignored }
+        guard let next = FontFamilySearch.moved(from: selectedName, by: delta, in: rows) else { return .ignored }
         selection = next
         proxy.scrollTo(next, anchor: nil)
         return .handled
@@ -445,13 +465,21 @@ struct TerminalThemeSettingsPage: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if selectedName.isEmpty, current != selectedName {
+                        // Clearing a slot hands it the other slot's theme, which the shared preview may not show.
+                        Text("Becomes \(displayName(TerminalThemePickerRows.effectiveTheme("", companion: slotValue(other(slot)))))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 Spacer(minLength: 4)
                 Button("Apply") {
-                    assign(selectedName, to: slot)
+                    applySelection(to: slot)
                 }
                 .accessibilityLabel(Text(slot == .light ? "Apply to Light" : "Apply to Dark"))
-                .disabled(current == selectedName)
+                .disabled(current == selectedName || !canApplySelection)
             }
         }
         .padding(8)
@@ -488,6 +516,11 @@ struct TerminalThemeSettingsPage: View {
         let config = slotInUse == .light ? TerminalThemeOverride.lightConfig : TerminalThemeOverride.darkConfig
         // Both built-in configs carry a full palette; `testTheDefaultPalettesParse` checks it.
         return TerminalThemeColors(contents: config)!
+    }
+
+    private func applySelection(to slot: Slot) {
+        guard canApplySelection else { return }
+        assign(selectedName, to: slot)
     }
 
     private func assign(_ name: String, to slot: Slot) {
@@ -743,6 +776,7 @@ struct ThemeContrastTable: View {
         case .palette(6): return "Cyan"
         case .palette(8): return "Bright Black"
         case .palette(let index): return "Color \(index)"
+        case .cursor: return "Cursor"
         }
     }
 
@@ -757,6 +791,7 @@ struct ThemeContrastTable: View {
         case .palette(6): return "Prompt, numbers"
         case .palette(8): return "Comments, dim text"
         case .palette: return ""
+        case .cursor: return "Cursor position"
         }
     }
 }
