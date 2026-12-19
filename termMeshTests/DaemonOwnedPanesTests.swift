@@ -36,6 +36,23 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(first.kind, "")
     }
 
+    func test_onlyThisMacsOwnDaemonPaneGetsANewShellWhenItsShellEndedWithTheDaemon() {
+        func replaces(owned: Bool = true, mirror: Bool = false, quitting: Bool = false, replacing: Bool = false) -> Bool {
+            DaemonOwnedPanes.replacesShellEndedWithDaemon(
+                isDaemonOwned: owned, isMirror: mirror, appIsQuitting: quitting, alreadyReplacing: replacing
+            )
+        }
+        XCTAssertTrue(replaces())
+        // A pane showing another machine's shell keeps its banner.
+        XCTAssertFalse(replaces(owned: false))
+        // A mirror follows the layout its host serves.
+        XCTAssertFalse(replaces(mirror: true))
+        // A pane the app is leaving keeps its spec for the saved session.
+        XCTAssertFalse(replaces(quitting: true))
+        // One new shell per pane.
+        XCTAssertFalse(replaces(replacing: true))
+    }
+
     func test_theLoginShellIsAPath() {
         XCTAssertEqual(DaemonOwnedPanes.loginShell(environment: ["SHELL": "/opt/bin/fish"]), "/opt/bin/fish")
         // A name the daemon would have to search for is not what it is given.
