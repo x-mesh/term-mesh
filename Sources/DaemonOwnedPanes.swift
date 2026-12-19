@@ -1377,28 +1377,82 @@ enum DaemonOwnedPanes {
         RemoteWorkLog.info("A shell ended with the background service; starting a new one in \(spec.cwd)")
         Task { @MainActor [weak workspace] in
             defer { replacingPanelIDs.remove(panelID) }
-            do {
-                let (session, spec) = try await retryingUntilDaemonIsUp(spec) { spec in
-                    try await attach(spec, workspaceID: workspaceID, manualIO: RelayManualIO.isEnabled)
+            await finishShellReplacement(
+                attach: {
+                    try await retryingUntilDaemonIsUp(spec) { spec in
+                        try await attach(spec, workspaceID: workspaceID, manualIO: RelayManualIO.isEnabled)
+                    }
+                },
+                appIsQuitting: { appIsQuitting },
+                replace: { attached in
+                    let (session, spec) = attached
+                    guard let workspace,
+                          let replacement = workspace.replaceTerminalPaneWithRemote(
+                              panelId: panelID,
+                              session: session,
+                              lifetime: .keepAlive
+                          )
+                    else { return false }
+                    adopt(replacement, spec: spec, session: session, in: workspace)
+                    return true
+                },
+                // Closed while the shell started: nothing else would show it.
+                discard: { discard($0.0) },
+                end: { attached in
+                    let session = attached.0
+                    let surfaceID = session.originSurface.surfaceID
+                    session.teardown()
+                    remember(surfaceID: surfaceID, shownBy: nil)
+                    let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
+                    Task { await end(surfaceID: surfaceID, hostSockPath: sockPath) }
+                },
+                onFailure: { error in
+                    RemoteWorkLog.error("Could not start a new shell after the background service restarted: \(error)")
+                    onFailure(error)
                 }
-                guard let workspace,
-                      let replacement = workspace.replaceTerminalPaneWithRemote(
-                          panelId: panelID,
-                          session: session,
-                          lifetime: .keepAlive
-                      )
-                else {
-                    // Closed while the shell started: nothing else would show it.
-                    discard(session)
-                    return
-                }
-                adopt(replacement, spec: spec, session: session, in: workspace)
-            } catch {
-                RemoteWorkLog.error("Could not start a new shell after the background service restarted: \(error)")
-                onFailure(error)
-            }
+            )
         }
         return true
+    }
+
+    enum ShellReplacementOutcome: Equatable {
+        case replaced
+        case paneGone
+        case appQuit
+        case failed
+    }
+
+    /// What `replaceShellEndedWithDaemon` does once the new shell is asked
+    /// for, with the daemon and the workspace passed in. The wait can be long,
+    /// since it waits for a daemon that is still starting, and the app may
+    /// start to quit during it. A pane the app is leaving keeps the spec it
+    /// is saved with, so the new shell is ended rather than shown or left
+    /// running where no pane leads to it.
+    @discardableResult
+    static func finishShellReplacement<Attached>(
+        attach: () async throws -> Attached,
+        appIsQuitting: () -> Bool,
+        replace: (Attached) -> Bool,
+        discard: (Attached) -> Void,
+        end: (Attached) -> Void,
+        onFailure: (Error) -> Void
+    ) async -> ShellReplacementOutcome {
+        let attached: Attached
+        do {
+            attached = try await attach()
+        } catch {
+            onFailure(error)
+            return .failed
+        }
+        if appIsQuitting() {
+            end(attached)
+            return .appQuit
+        }
+        guard replace(attached) else {
+            discard(attached)
+            return .paneGone
+        }
+        return .replaced
     }
 
     private static func reattach(_ saved: PeerRunnerSurfaceSpec, replacing placeholderID: UUID, in workspace: Workspace) async {
