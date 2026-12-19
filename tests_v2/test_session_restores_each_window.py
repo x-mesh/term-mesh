@@ -39,7 +39,9 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 FRAME_TOLERANCE = 2.0
 # New windows can all open at the same frame, as they do on the test Macs,
 # so the test writes a frame of its own for each window: the first saved
-# frame moved this far per window index, still on the screen and no smaller.
+# frame moved this far once per window, the launch window's included, so no
+# window's written frame is where it would open anyway. Still on the screen
+# and no smaller.
 PLACED_FRAME_STEP = 40.0
 # The key steal arrived about 100 ms after the restore made the saved window
 # key; watching a few seconds past the terminals attaching covers it.
@@ -146,7 +148,7 @@ def check_saved_session(expected: dict, active: frozenset, place_frames: bool, o
     if place_frames:
         x, y, width, height = saved_frame(windows[0])
         for index, entry in enumerate(windows):
-            shift = PLACED_FRAME_STEP * index
+            shift = PLACED_FRAME_STEP * (index + 1)
             frame = [x + shift, y - shift, width, height]
             entry["frame"] = dict(zip(("x", "y", "width", "height"), frame))
             placed.append(frame)
