@@ -4426,6 +4426,12 @@ final class Workspace: Identifiable {
             if session?.relaySession.endedOnWedgedPump == true {
                 self?.peerMirror?.replacePaneWhoseRelayEnded(panelID: panelId)
             }
+            // The layout this Mac serves stops listing a daemon surface
+            // the daemon no longer has; nothing else would re-announce it,
+            // since the bonsplit tree itself did not change.
+            if session?.relaySession.hostNoLongerOffersSurface == true {
+                self?.postPeerLayoutChange()
+            }
             // A pane the host refused stays on its banner; the banner's
             // Reconnect searches for its surface again when someone asks.
             if session?.relaySession.hostRestartEndedSurface == true {

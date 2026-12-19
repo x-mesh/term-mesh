@@ -3782,15 +3782,36 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     /// it cannot loop back to another Mac. A client attaches it on the
     /// session-owner daemon (`WorkspacePane.session_owner_surface_id`).
     static func sessionOwnerSurfaceID(of terminal: TerminalPanel, advertised: Bool) -> Data? {
-        // Without an advertised session-owner socket no client can reach
-        // the daemon, so the pane stays out of the roster as before.
-        guard advertised,
-              terminal.daemonOwnedSurfaceSpec != nil,
-              let session = terminal.peerPaneSession,
-              Workspace.isLocalSessionHost(session.originSpec)
+        guard let session = terminal.peerPaneSession else { return nil }
+        return sessionOwnerSurfaceID(
+            advertised: advertised,
+            daemonOwned: terminal.daemonOwnedSurfaceSpec != nil,
+            localSessionHost: Workspace.isLocalSessionHost(session.originSpec),
+            daemonNoLongerOffersSurface: session.relaySession.hostNoLongerOffersSurface,
+            surfaceID: session.originSurface.surfaceID
+        )
+    }
+
+    /// Without an advertised session-owner socket no client can reach the
+    /// daemon, so the pane stays out of the roster as before.
+    ///
+    /// A surface the daemon no longer has (its shell ended with a previous
+    /// daemon process) stays out too. After the 2026-12-18 daemon exit the
+    /// host kept listing three such surfaces; a viewer mirroring the
+    /// workspace retried them every second, the daemon refused each attach
+    /// ("surface not found"), and the mirror stayed degraded with a split
+    /// tree that could not take a divider drag.
+    nonisolated static func sessionOwnerSurfaceID(
+        advertised: Bool,
+        daemonOwned: Bool,
+        localSessionHost: Bool,
+        daemonNoLongerOffersSurface: Bool,
+        surfaceID: Data
+    ) -> Data? {
+        guard advertised, daemonOwned, localSessionHost,
+              !daemonNoLongerOffersSurface, !surfaceID.isEmpty
         else { return nil }
-        let surfaceID = session.originSurface.surfaceID
-        return surfaceID.isEmpty ? nil : surfaceID
+        return surfaceID
     }
 
     /// Whether `terminal` is listed as a relay leaf: a pane another machine

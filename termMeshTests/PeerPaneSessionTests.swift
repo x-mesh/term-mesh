@@ -16308,6 +16308,37 @@ final class RelayLeafPredicateTests: XCTestCase {
         )
     }
 
+    private func sessionOwnerSurface(
+        advertised: Bool = true,
+        daemonOwned: Bool = true,
+        localSessionHost: Bool = true,
+        daemonNoLongerOffersSurface: Bool = false,
+        surfaceID: Data = Data([0x2A, 0x2B])
+    ) -> Data? {
+        GhosttyPaneSurfaceProvider.sessionOwnerSurfaceID(
+            advertised: advertised,
+            daemonOwned: daemonOwned,
+            localSessionHost: localSessionHost,
+            daemonNoLongerOffersSurface: daemonNoLongerOffersSurface,
+            surfaceID: surfaceID
+        )
+    }
+
+    func testALiveDaemonPaneIsListedUnderItsDaemonSurface() {
+        XCTAssertEqual(sessionOwnerSurface(), Data([0x2A, 0x2B]))
+        XCTAssertNil(sessionOwnerSurface(advertised: false))
+        XCTAssertNil(sessionOwnerSurface(daemonOwned: false))
+        XCTAssertNil(sessionOwnerSurface(localSessionHost: false))
+        XCTAssertNil(sessionOwnerSurface(surfaceID: Data()))
+    }
+
+    func testADaemonSurfaceGoneWithARestartedDaemonIsNotListed() {
+        XCTAssertNil(
+            sessionOwnerSurface(daemonNoLongerOffersSurface: true),
+            "a viewer that tries to attach it fails and holds its mirror in a shape the host never had"
+        )
+    }
+
     func testOwnerIsThisMacIsCarriedFromTheSession() {
         let facts = PaneOriginFacts(
             machineKey: Data(repeating: 1, count: 32),
