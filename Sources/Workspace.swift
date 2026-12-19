@@ -2102,22 +2102,22 @@ final class Workspace: Identifiable {
 
     // MARK: - Split Equalization
 
-    /// Equalize divider positions so all leaf panes in same-orientation split
-    /// chains get equal space (e.g., 3 horizontal panes → 33:33:33).
+    /// Equalize divider positions so the panes that line up in a row or a
+    /// column get equal space (e.g., 3 horizontal panes → 33:33:33).
     private func equalizeSplitDividers() {
         let tree = bonsplitController.treeSnapshot()
-        let updates = computeEqualizedDividers(tree)
+        let updates = Self.equalizedDividerPositions(tree)
         for (splitId, position) in updates {
             bonsplitController.setDividerPosition(position, forSplit: splitId)
         }
     }
 
-    private func computeEqualizedDividers(_ node: ExternalTreeNode) -> [(UUID, CGFloat)] {
+    nonisolated static func equalizedDividerPositions(_ node: ExternalTreeNode) -> [(UUID, CGFloat)] {
         guard case .split(let split) = node else { return [] }
         var updates: [(UUID, CGFloat)] = []
 
-        let firstLeaves = countLeavesInOrientationChain(split.first, orientation: split.orientation)
-        let secondLeaves = countLeavesInOrientationChain(split.second, orientation: split.orientation)
+        let firstLeaves = paneSpan(split.first, orientation: split.orientation)
+        let secondLeaves = paneSpan(split.second, orientation: split.orientation)
         let total = firstLeaves + secondLeaves
 
         if total > 1, let splitId = UUID(uuidString: split.id) {
@@ -2125,24 +2125,22 @@ final class Workspace: Identifiable {
             updates.append((splitId, newPosition))
         }
 
-        updates += computeEqualizedDividers(split.first)
-        updates += computeEqualizedDividers(split.second)
+        updates += equalizedDividerPositions(split.first)
+        updates += equalizedDividerPositions(split.second)
         return updates
     }
 
-    /// Count leaf panes reachable through same-orientation splits.
-    /// A split with a different orientation is treated as a single unit.
-    private func countLeavesInOrientationChain(_ node: ExternalTreeNode, orientation: String) -> Int {
+    /// How many panes `node` lines up along `orientation`. A split the other
+    /// way counts as its wider side, so A | (B C over D E) gives B and C the
+    /// same width as A instead of half of it.
+    private nonisolated static func paneSpan(_ node: ExternalTreeNode, orientation: String) -> Int {
         switch node {
         case .pane:
             return 1
         case .split(let split):
-            if split.orientation == orientation {
-                return countLeavesInOrientationChain(split.first, orientation: orientation)
-                     + countLeavesInOrientationChain(split.second, orientation: orientation)
-            } else {
-                return 1
-            }
+            let first = paneSpan(split.first, orientation: orientation)
+            let second = paneSpan(split.second, orientation: orientation)
+            return split.orientation == orientation ? first + second : max(first, second)
         }
     }
 
