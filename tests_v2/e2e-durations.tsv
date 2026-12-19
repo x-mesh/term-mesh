@@ -150,7 +150,7 @@
 2	tests_v2/test_rename_window_workspace_parity.py
 0	tests_v2/test_runner_skip_accounting.py
 13	tests_v2/test_send_text_enter.py
-38	tests_v2/test_session_restores_each_window.py
+50	tests_v2/test_session_restores_each_window.py
 4	tests_v2/test_shortcut_window_scope.py
 6	tests_v2/test_sidebar_cwd_git.py
 15	tests_v2/test_sidebar_ports.py
