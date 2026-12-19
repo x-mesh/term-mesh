@@ -1236,7 +1236,7 @@ pub(crate) fn detect_daemon_socket() -> Option<PathBuf> {
 /// answer: discovery would skip it for the next live candidate, and on a host
 /// with a second daemon that replaces a daemon nobody asked to replace.
 pub(crate) fn replace_target_socket(
-    explicit: Option<String>,
+    explicit: Option<std::ffi::OsString>,
     detect: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     match explicit {
@@ -2161,6 +2161,8 @@ pub(crate) fn cmd_doctor(verbose: bool, json_output: bool) {
 #[cfg(test)]
 mod replace_target_socket_tests {
     use super::replace_target_socket;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
     use std::path::PathBuf;
 
     #[test]
@@ -2179,9 +2181,18 @@ mod replace_target_socket_tests {
         let found = Some(PathBuf::from("/tmp/term-meshd.sock"));
         assert_eq!(replace_target_socket(None, || found.clone()), found);
         assert_eq!(
-            replace_target_socket(Some(String::new()), || found.clone()),
+            replace_target_socket(Some(OsString::new()), || found.clone()),
             found
         );
+    }
+
+    #[test]
+    fn a_socket_path_that_is_not_utf8_is_still_explicit() {
+        let raw = OsString::from_vec(b"/tmp/sock-\xff".to_vec());
+        let target = replace_target_socket(Some(raw.clone()), || {
+            panic!("discovery must not run for an explicit socket")
+        });
+        assert_eq!(target, Some(PathBuf::from(raw)));
     }
 }
 

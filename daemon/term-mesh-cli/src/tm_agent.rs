@@ -5432,7 +5432,7 @@ fn main() {
                 return;
             }
             DaemonCommand::Replace { binary } => {
-                let explicit = std::env::var("TERMMESH_DAEMON_SOCKET").ok();
+                let explicit = std::env::var_os("TERMMESH_DAEMON_SOCKET");
                 let sock = replace_target_socket(explicit, || {
                     detect_daemon_socket().or_else(detect_socket)
                 })
