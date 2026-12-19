@@ -36,6 +36,11 @@ The command prints the process ID, the two versions, and the number of
 surfaces that the new image holds. If the daemon refuses, the command prints
 the reason, and the daemon continues without change.
 
+The command finds the daemon in the same way as other `tm-agent` commands.
+If `TERMMESH_DAEMON_SOCKET` names a socket, the command uses only that socket.
+If that daemon does not answer, the command fails. It does not try a
+different daemon.
+
 The control-socket method is `daemon.replace` with `{"binary": "<path>"}`.
 The daemon answers only when it refuses. After a replacement,
 `daemon.status` reports `adopted_surfaces` and a new `image_started_at_ms`.
@@ -142,6 +147,32 @@ The daemon card in Settings shows one update row:
 | Update Not Applied | The update failed. The row shows the reason if the daemon gave one. |
 
 Each row except Updating Background Service has a Restart Now button.
+
+## When the Linux installer updates the daemon
+
+`scripts/install-linux.sh` replaces a running daemon in place before it uses
+`systemctl restart`. It calls `tm-agent daemon replace` with the new binary.
+The daemon keeps its process ID, so systemd records no restart.
+
+The installer restarts the service instead when one of these conditions is
+true. It prints the reason.
+
+- The service does not run.
+- The release archive has no `tm-agent`.
+- The unit file or `peer.env` changed. The new image keeps the environment
+  and the unit settings of the old process, so only a restart applies them.
+- The service runs a binary at a different path.
+- The control socket of the service is not there.
+- The daemon refuses, or it is older than `daemon.replace`.
+- The replacement does not finish in 60 seconds. The app runs the installer
+  over SSH with a limit of 180 seconds.
+
+The installer gives the control socket of the service to `tm-agent` in
+`TERMMESH_DAEMON_SOCKET`, so the command cannot replace a different daemon.
+
+A daemon older than `daemon.replace` refuses with
+`unknown method: daemon.replace`, so the first update from such a daemon is a
+restart.
 
 ## Features that an older daemon turns off
 

@@ -77,8 +77,12 @@ sudo $EDITOR /etc/term-mesh/peer.env
 sudo systemctl restart term-meshd
 ```
 
-Re-running the install command is safe — it updates the binary, replaces the
-unit file, and restarts the service. Existing `peer.env` choices are preserved;
+Re-running the install command is safe — it updates the binary and replaces
+the unit file. If the service runs and only the binary changed, the daemon
+becomes the new binary in place and keeps its shells
+([`daemon-live-replace.md`](daemon-live-replace.md)). In other cases, the
+installer restarts the service, and it prints the reason. A restart ends the
+running shells. Existing `peer.env` choices are preserved;
 an older config missing `TERMMESH_DAEMON_UNIX_PATH` gains the scope's reachable
 default during upgrade. Supports both `x86_64` and `aarch64`; the script detects the
 architecture and fetches the matching release asset. Requires systemd (most

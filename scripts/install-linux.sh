@@ -15,9 +15,11 @@
 # systemd such as RHEL/CentOS 7's 219 — take the root/system path; a
 # non-root run there stops with instructions instead of half-installing.
 #
-# Re-running this script is safe: it replaces the binary and unit file,
-# restarts the service, and preserves existing peer.env choices. Missing
-# installer-owned socket defaults are added during upgrade.
+# Re-running this script is safe: it replaces the binary and unit file and
+# preserves existing peer.env choices. A running daemon becomes the new binary
+# in place and keeps its shells when only the binary changed; otherwise the
+# service restarts. Missing installer-owned socket defaults are added during
+# upgrade.
 #
 # Env overrides:
 #   TERMMESH_INSTALL_TAG   Release tag to install (default: latest)
@@ -304,6 +306,41 @@ if [[ "$SERVICE_SCOPE" == system ]]; then
     || die "could not resolve home directory for service account ${SERVICE_USER}"
 fi
 
+# What the running service looks like before this script changes anything.
+# A restart ends every shell the daemon holds; replace_in_place below uses
+# these to decide whether the daemon can become the new binary instead.
+# `show --value` is absent on systemd 219 (RHEL/CentOS 7), so strip the key.
+service_main_pid() {
+  local line
+  line=$(systemctl_scoped show -p MainPID "${BIN_NAME}.service" 2>/dev/null || true)
+  line=${line#MainPID=}
+  [[ "$line" =~ ^[1-9][0-9]*$ ]] && echo "$line" || echo 0
+}
+RUNNING_PID=0
+RUNNING_EXE=
+RUNNING_SOCKET=
+if systemctl_scoped is-active --quiet "${BIN_NAME}.service" 2>/dev/null; then
+  RUNNING_PID=$(service_main_pid)
+fi
+if [[ "$RUNNING_PID" != 0 ]]; then
+  # The installer below unlinks the old file, so the link then reads
+  # "<path> (deleted)"; read it now.
+  RUNNING_EXE=$(readlink "/proc/${RUNNING_PID}/exe" 2>/dev/null || true)
+  if running_env=$(tr '\0' '\n' < "/proc/${RUNNING_PID}/environ" 2>/dev/null); then
+    running_var() { printf '%s\n' "$running_env" | sed -n "s/^$1=//p" | tail -n 1; }
+    # The daemon's own default_socket_path: the configured path, else the
+    # runtime dir, else TMPDIR, else /tmp.
+    RUNNING_SOCKET=$(running_var TERMMESH_DAEMON_UNIX_PATH)
+    if [[ -z "$RUNNING_SOCKET" ]]; then
+      socket_dir=$(running_var XDG_RUNTIME_DIR)
+      [[ -n "$socket_dir" ]] || socket_dir=$(running_var TMPDIR)
+      RUNNING_SOCKET="${socket_dir:-/tmp}/term-meshd.sock"
+    fi
+  fi
+fi
+UNIT_BEFORE=$(cat "$UNIT_PATH" 2>/dev/null || true)
+ENV_BEFORE=$(cat "$ENV_FILE" 2>/dev/null || true)
+
 mkdir -p "$PREFIX"
 install -m 0755 "${WORK_DIR}/${BIN_NAME}" "${PREFIX}/${BIN_NAME}"
 log "installed ${PREFIX}/${BIN_NAME}"
@@ -487,12 +524,52 @@ EOF
 fi
 log "wrote ${UNIT_PATH}"
 
+# Have the running daemon become the just-installed binary in place
+# (`daemon.replace`, docs/daemon-live-replace.md). It keeps its pid, so systemd
+# sees no restart, and its shells keep running. Returns 1, after saying why,
+# whenever a restart has to do the job instead.
+replace_in_place() {
+  [[ "$RUNNING_PID" != 0 ]] || return 1
+  local cli="${PREFIX}/${CLI_NAME}"
+  local reason=
+  # tm-agent waits up to 150s; the app runs this script under a 180s ssh
+  # limit, and a cut there would leave the old image running beside the new
+  # file. A replacement takes seconds, so give up early and restart.
+  local bound=()
+  command -v timeout >/dev/null 2>&1 && bound=(timeout 60)
+  if [[ "$CLI_PRESENT" != 1 ]]; then
+    reason="this release carries no ${CLI_NAME}"
+  elif [[ "$UNIT_BEFORE" != "$(cat "$UNIT_PATH")" || "$ENV_BEFORE" != "$(cat "$ENV_FILE")" ]]; then
+    # The new image keeps the old process's environment and unit settings.
+    reason="the unit or ${ENV_FILE} changed, and only a restart applies them"
+  elif [[ "${RUNNING_EXE% (deleted)}" != "${PREFIX}/${BIN_NAME}" ]]; then
+    reason="the service runs ${RUNNING_EXE:-an unreadable binary}, not ${PREFIX}/${BIN_NAME}"
+  elif [[ ! -S "$RUNNING_SOCKET" ]]; then
+    # tm-agent would fall back to another daemon's socket.
+    reason="its control socket ${RUNNING_SOCKET:-(unknown)} is not there"
+  fi
+  if [[ -z "$reason" ]]; then
+    local out
+    if out=$(TERMMESH_DAEMON_SOCKET="$RUNNING_SOCKET" ${bound[@]+"${bound[@]}"} "$cli" daemon replace "${PREFIX}/${BIN_NAME}" 2>&1) \
+      && [[ "$out" == *"pid ${RUNNING_PID},"* ]] \
+      && [[ "$(service_main_pid)" == "$RUNNING_PID" ]]; then
+      log "updated ${BIN_NAME}.service in place, keeping its shells: ${out}"
+      return 0
+    fi
+    reason="the daemon was not replaced: ${out:-no output}"
+  fi
+  log "restarting ${BIN_NAME}.service; its running shells will end (${reason})"
+  return 1
+}
+
 systemctl_scoped daemon-reload
 systemctl_scoped enable "${BIN_NAME}.service" >/dev/null
-# `restart` (not start) so a re-run always picks up the just-installed
-# binary; on a stopped/first-install unit it simply starts it.
-systemctl_scoped restart "${BIN_NAME}.service"
-log "started ${BIN_NAME}.service"
+if ! replace_in_place; then
+  # `restart` (not start) so a re-run always picks up the just-installed
+  # binary; on a stopped/first-install unit it simply starts it.
+  systemctl_scoped restart "${BIN_NAME}.service"
+  log "started ${BIN_NAME}.service"
+fi
 
 # Lingering only applies to a --user service: it keeps the user's systemd
 # instance (and this service) alive across logout / before any interactive
