@@ -45,9 +45,25 @@ if [[ -z "$SRC" ]] || [[ -z "$(ls -A "$SRC")" ]]; then
   exit 1
 fi
 
-mkdir -p "$DEST"
+# Build the new set beside $DEST and swap it in, so a failed copy leaves the
+# committed themes untouched. The stamp is written only after the swap: it
+# claims $DEST holds the whole archive, and the build trusts that claim.
+PARENT="$(dirname "$DEST")"
+mkdir -p "$PARENT"
+STAGE="$(mktemp -d "$PARENT/.themes-new.XXXXXX")"
+OLD="$PARENT/.themes-old.$$"
+trap 'rm -rf "$TMP" "$STAGE" "$OLD"' EXIT
 # Ghostty's own install step excludes .md files; match it.
-rsync -a --delete --exclude='*.md' "$SRC/" "$DEST/"
+rsync -a --exclude='*.md' "$SRC/" "$STAGE/"
+chmod 755 "$STAGE"
+if [[ -d "$DEST" ]]; then
+  mv "$DEST" "$OLD"
+fi
+if ! mv "$STAGE" "$DEST"; then
+  [[ -d "$OLD" ]] && mv "$OLD" "$DEST"
+  echo "Error: could not move the new themes into $DEST" >&2
+  exit 1
+fi
 printf '%s\nsha256 %s\n' "$URL" "$SHA" > "$STAMP"
 
 echo "==> $(find "$DEST" -type f | wc -l | tr -d ' ') themes in $DEST"
