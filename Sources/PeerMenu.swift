@@ -1876,27 +1876,49 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         if Self.firstLeafPane(resolved.layout) == nil {
             resolved = await Self.seedEmptyWorkspace(chosen, lease: lease) ?? chosen
         }
-        guard let firstLeaf = Self.firstLeafPane(resolved.layout) else {
+        guard var firstLeaf = Self.firstLeafPane(resolved.layout) else {
             registry.release(lease)
             reportFailure("Empty Workspace", "The chosen workspace has no panes.")
             return
         }
 
+        // A leaf whose shell ended with the host's daemon is refused as not
+        // found, and a host that predates leaving such leaves out still lists
+        // them. Seed the workspace with the next leaf instead of failing the
+        // whole open on one of them.
+        var refusedSurfaceIDs = Set<Data>()
         let firstSession: PeerPaneSession
-        do {
-            firstSession = try await PeerPaneSession.attachRosterLeaf(
-                lease: lease,
-                surface: Self.surfaceInfo(fromLeaf: firstLeaf),
-                sessionOwnerSurfaceID: firstLeaf.sessionOwnerSurfaceID,
-                sessionHostSockPath: conn.sessionHostSockPath,
-                title: firstLeaf.title,
-                spec: spec,
-                manualIO: RelayManualIO.isEnabled
+        while true {
+            do {
+                firstSession = try await PeerPaneSession.attachRosterLeaf(
+                    lease: lease,
+                    surface: Self.surfaceInfo(fromLeaf: firstLeaf),
+                    sessionOwnerSurfaceID: firstLeaf.sessionOwnerSurfaceID,
+                    sessionHostSockPath: conn.sessionHostSockPath,
+                    title: firstLeaf.title,
+                    spec: spec,
+                    manualIO: RelayManualIO.isEnabled
+                )
+                break
+            } catch {
+                if PaneOriginBlockReason.attachFailure(error) == .surfaceGone {
+                    refusedSurfaceIDs.insert(firstLeaf.surfaceID)
+                    if let rest = PeerWorkspaceMirrorController.withoutSurfaces(refusedSurfaceIDs, in: resolved.layout),
+                       let next = Self.firstLeafPane(rest) {
+                        resolved.layout = rest
+                        firstLeaf = next
+                        continue
+                    }
+                }
+                registry.release(lease)
+                reportFailure("Attach Failed", String(describing: error))
+                return
+            }
+        }
+        if !refusedSurfaceIDs.isEmpty {
+            RemoteWorkLog.info(
+                "Opened the mirror without \(refusedSurfaceIDs.count) pane(s) the host no longer has"
             )
-        } catch {
-            registry.release(lease)
-            reportFailure("Attach Failed", String(describing: error))
-            return
         }
 
         let firstIO = firstSession.makePaneIO()
@@ -1938,6 +1960,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 hostWorkspaceTitle: chosen.title
             )
             mirror.panelBySurfaceID[firstLeaf.surfaceID] = firstPanel.id
+            mirror.hostRefusedSurfaceIDs = refusedSurfaceIDs
             workspace.peerMirror = mirror
             registerWorkspaceMirror(mirror)
             do {
@@ -2377,6 +2400,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                     "layout_recovery_generation": mirror.layoutRecoveryGeneration,
                     "applying": mirror.isApplyingRemoteLayout,
                     "leaf_count": mirror.panelBySurfaceID.count,
+                    "host_refused_surface_count": mirror.hostRefusedSurfaceIDs.count,
                     "split_map_count": mirror.hostSplitToLocal.count,
                     "torn_down": mirror.isTornDown,
                     "origins": mirror.debugOrigins(),

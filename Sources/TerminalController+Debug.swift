@@ -3087,6 +3087,43 @@ extension TerminalController {
         return .ok(["ok": true, "dropped": true, "hold_reconnect_s": hold])
     }
 
+    /// Put a daemon pane no daemon has first in a workspace's served layout,
+    /// as a host from before #1421 listed one whose shell had ended, or take
+    /// it away (no `workspace_id`). Each workspace it enters or leaves pushes
+    /// its layout again.
+    func v2DebugPeerPhantomDaemonPane(params: [String: Any]) -> V2CallResult {
+        let workspaceID = v2UUID(params, "workspace_id")
+        let surfaceID = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let ownerSurfaceID = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let ok = v2MainExec(timeout: 5) {
+            MainActor.assumeIsolated {
+                let previous = GhosttyPaneSurfaceProvider.debugPhantomDaemonPane?.workspaceID
+                GhosttyPaneSurfaceProvider.debugPhantomDaemonPane = workspaceID.map {
+                    GhosttyPaneSurfaceProvider.PhantomDaemonPane(
+                        workspaceID: $0, surfaceID: surfaceID, sessionOwnerSurfaceID: ownerSurfaceID
+                    )
+                }
+                // The workspace that lost the pane re-announces its layout too,
+                // so its subscribers stop seeing it.
+                for changed in Set([previous, workspaceID].compactMap { $0 }) {
+                    NotificationCenter.default.post(
+                        name: .peerWorkspaceLayoutDidChange, object: nil,
+                        userInfo: ["workspaceID": changed]
+                    )
+                }
+            }
+        }
+        guard ok else {
+            return .err(code: "internal_error", message: "set phantom_daemon_pane timed out", data: nil)
+        }
+        guard workspaceID != nil else { return .ok(["ok": true, "cleared": true]) }
+        return .ok([
+            "ok": true,
+            "surface_id": surfaceID.base64EncodedString(),
+            "session_owner_surface_id": ownerSurfaceID.map { String(format: "%02x", $0) }.joined(),
+        ])
+    }
+
     func v2DebugPeerMirrorReconcileAttachDelay(params: [String: Any]) -> V2CallResult {
         let seconds = max(0, (params["seconds"] as? NSNumber)?.doubleValue ?? 0)
         var respawned = false

@@ -53,7 +53,11 @@ extension PeerWorkspaceMirrorController {
         guard let workspace, !isTornDown else { return }
         // Nil when every leaf is daemon-owned and unreachable here. Apply it
         // as an empty layout, so panes the host closed do not stay behind.
-        let target = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath)
+        let attachable = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath)
+            ?? Termmesh_Peer_V1_WorkspaceLayout()
+        // A refused surface the host stopped listing needs no more memory.
+        hostRefusedSurfaceIDs.formIntersection(Self.mirroredSurfaceIDs(attachable))
+        let target = Self.withoutSurfaces(hostRefusedSurfaceIDs, in: attachable)
             ?? Termmesh_Peer_V1_WorkspaceLayout()
         reconcilePassesInFlight += 1
         reconcilePassesInFlightPeak = max(reconcilePassesInFlightPeak, reconcilePassesInFlight)
@@ -221,6 +225,7 @@ extension PeerWorkspaceMirrorController {
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
         var spawnedOriginCells: [Data] = []
+        var newlyRefused = Set<Data>()
         if missing.contains(where: { $0.origin != nil }), thisMachineKey.isEmpty,
            let key = await MeshHostMachineKeyCache.shared.cachedValue() {
             thisMachineKey = key
@@ -244,10 +249,27 @@ extension PeerWorkspaceMirrorController {
                     manualIO: RelayManualIO.isEnabled
                 )
                 newSessions[tab.surfaceID] = session
+            } catch where PaneOriginBlockReason.attachFailure(error) == .surfaceGone {
+                newlyRefused.insert(tab.surfaceID)
             } catch {
                 NSLog("[peer-mirror] leaf attach failed (bounded autonomous retry armed): %@",
                       String(describing: error))
             }
+        }
+        // Another attach, or the recovery's retries, cannot bring these back,
+        // and a host that predates leaving them out lists them on every push.
+        // Build this pass on the layout without them, as the host would.
+        if !newlyRefused.isEmpty {
+            for (_, session) in newSessions { session.teardown() }
+            hostRefusedSurfaceIDs.formUnion(newlyRefused)
+            RemoteWorkLog.infoOffMain(
+                "Host no longer has \(newlyRefused.count) mirrored surface(s): "
+                    + newlyRefused.map(Self.surfaceMarker).sorted().joined(separator: ", ")
+                    + " — left out of the mirror until it reconnects"
+            )
+            try Task.checkCancellation()
+            try await reconcile(target: pushed)
+            return
         }
         do {
             try Task.checkCancellation()
@@ -749,6 +771,50 @@ extension PeerWorkspaceMirrorController {
         }
         add(pane.surfaceID, pane.title, pane.sessionOwnerSurfaceID, paneOrigin)
         return out
+    }
+
+    /// `layout` without the tabs in `surfaceIDs`, folded the way the host
+    /// folds a side with nothing left. A pane whose active tab goes keeps its
+    /// other tabs under the first of them, as the host serves such a pane.
+    /// Nil when nothing is left.
+    nonisolated static func withoutSurfaces(
+        _ surfaceIDs: Set<Data>,
+        in layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> Termmesh_Peer_V1_WorkspaceLayout? {
+        guard !surfaceIDs.isEmpty else { return layout }
+        switch layout.node {
+        case .pane(let pane)?:
+            var kept = pane
+            kept.tabs = pane.tabs.filter { !surfaceIDs.contains($0.surfaceID) }
+            if surfaceIDs.contains(pane.surfaceID) {
+                guard let next = kept.tabs.first else { return nil }
+                kept.surfaceID = next.surfaceID
+                kept.title = next.title
+                kept.sessionOwnerSurfaceID = next.sessionOwnerSurfaceID
+                if next.hasOrigin { kept.origin = next.origin } else { kept.clearOrigin() }
+            }
+            var result = Termmesh_Peer_V1_WorkspaceLayout()
+            result.pane = kept
+            return result
+        case .split(let split)?:
+            let first = split.hasFirst ? withoutSurfaces(surfaceIDs, in: split.first) : nil
+            let second = split.hasSecond ? withoutSurfaces(surfaceIDs, in: split.second) : nil
+            switch (first, second) {
+            case (nil, nil):
+                return nil
+            case (let only?, nil), (nil, let only?):
+                return only
+            case (let first?, let second?):
+                var kept = split
+                kept.first = first
+                kept.second = second
+                var result = Termmesh_Peer_V1_WorkspaceLayout()
+                result.split = kept
+                return result
+            }
+        case nil:
+            return layout
+        }
     }
 
     /// Every surface the mirror must map for `layout`.

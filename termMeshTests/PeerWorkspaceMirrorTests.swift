@@ -394,6 +394,30 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         )
     }
 
+    func test_withoutSurfaces_foldsASplitWhoseOnlyLeafTheHostRefused() {
+        // A | (B / D), D refused: the split under it folds into B.
+        let layout = split("horizontal", 0.5, id: 9, leaf(1), split("vertical", 0.5, id: 8, leaf(2), leaf(3)))
+        let kept = PeerWorkspaceMirrorController.withoutSurfaces([Data([3])], in: layout)
+        XCTAssertEqual(kept.map(PeerWorkspaceMirrorController.mirroredSurfaceIDs), [Data([1]), Data([2])])
+        XCTAssertEqual(kept?.split.splitID, Data([9]))
+        XCTAssertEqual(kept?.split.second.pane.surfaceID, Data([2]))
+    }
+
+    func test_withoutSurfaces_keepsAPaneUnderItsLiveTabWhenItsActiveTabIsRefused() {
+        let kept = PeerWorkspaceMirrorController.withoutSurfaces([Data([2])], in: tabbedLeaf(active: 2, tabs: [1, 2, 3]))
+        XCTAssertEqual(kept?.pane.surfaceID, Data([1]))
+        XCTAssertEqual(kept?.pane.title, "tab 1")
+        XCTAssertEqual(kept?.pane.tabs.map(\.surfaceID), [Data([1]), Data([3])])
+    }
+
+    func test_withoutSurfaces_dropsAPaneWithNothingLeftAndKeepsAnUnrefusedLayout() {
+        XCTAssertNil(PeerWorkspaceMirrorController.withoutSurfaces([Data([7])], in: leaf(7)))
+        XCTAssertNil(PeerWorkspaceMirrorController.withoutSurfaces([Data([1]), Data([2])], in: tabbedLeaf(active: 1, tabs: [1, 2])))
+        let layout = split("horizontal", 0.5, id: 9, leaf(1), leaf(2))
+        XCTAssertEqual(PeerWorkspaceMirrorController.withoutSurfaces([], in: layout), layout)
+        XCTAssertEqual(PeerWorkspaceMirrorController.withoutSurfaces([Data([5])], in: layout), layout)
+    }
+
     func test_allTargetLeavesMapped_requiresInactiveTabs() {
         let leaves = PeerWorkspaceMirrorController.preorderLeaves(tabbedLeaf(active: 1, tabs: [1, 4]))
         XCTAssertFalse(
