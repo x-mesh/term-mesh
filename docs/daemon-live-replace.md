@@ -166,6 +166,7 @@ true. It prints the reason.
 - The daemon refuses, or it is older than `daemon.replace`.
 - The replacement does not finish in 60 seconds. The app runs the installer
   over SSH with a limit of 180 seconds.
+- The host has no `timeout` command, so the installer cannot set that limit.
 
 The installer gives the control socket of the service to `tm-agent` in
 `TERMMESH_DAEMON_SOCKET`, so the command cannot replace a different daemon.

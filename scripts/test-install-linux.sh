@@ -396,6 +396,19 @@ fi
 grep -qx 'systemctl restart term-meshd.service' "$CALLS"
 grep -q 'only a restart applies them' /tmp/replace-unit.log
 
+echo '==> a peer.env the installer amends is applied with a restart'
+# An older config without the control socket gains it during the upgrade.
+sed -i '/^TERMMESH_DAEMON_UNIX_PATH=/d' /etc/term-mesh/peer.env
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \
+  bash "$INSTALLER" > /tmp/replace-env.log 2>&1
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'an amended peer.env must not be replaced in place' >&2
+  exit 1
+fi
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q 'only a restart applies them' /tmp/replace-env.log
+
 echo '==> a service running another binary is restarted'
 : > "$CALLS"
 MOCK_ACTIVE=1 MOCK_MAIN_PID=$SOCKET_HOLDER TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \

@@ -532,11 +532,6 @@ replace_in_place() {
   [[ "$RUNNING_PID" != 0 ]] || return 1
   local cli="${PREFIX}/${CLI_NAME}"
   local reason=
-  # tm-agent waits up to 150s; the app runs this script under a 180s ssh
-  # limit, and a cut there would leave the old image running beside the new
-  # file. A replacement takes seconds, so give up early and restart.
-  local bound=()
-  command -v timeout >/dev/null 2>&1 && bound=(timeout 60)
   if [[ "$CLI_PRESENT" != 1 ]]; then
     reason="this release carries no ${CLI_NAME}"
   elif [[ "$UNIT_BEFORE" != "$(cat "$UNIT_PATH")" || "$ENV_BEFORE" != "$(cat "$ENV_FILE")" ]]; then
@@ -545,12 +540,16 @@ replace_in_place() {
   elif [[ "${RUNNING_EXE% (deleted)}" != "${PREFIX}/${BIN_NAME}" ]]; then
     reason="the service runs ${RUNNING_EXE:-an unreadable binary}, not ${PREFIX}/${BIN_NAME}"
   elif [[ ! -S "$RUNNING_SOCKET" ]]; then
-    # tm-agent would fall back to another daemon's socket.
     reason="its control socket ${RUNNING_SOCKET:-(unknown)} is not there"
+  elif ! command -v timeout >/dev/null 2>&1; then
+    # tm-agent waits up to 150s; the app runs this script under a 180s ssh
+    # limit, and a cut there would leave the old image running beside the
+    # new file. Without a bound, restart instead.
+    reason="timeout is not installed to bound the replacement"
   fi
   if [[ -z "$reason" ]]; then
     local out
-    if out=$(TERMMESH_DAEMON_SOCKET="$RUNNING_SOCKET" ${bound[@]+"${bound[@]}"} "$cli" daemon replace "${PREFIX}/${BIN_NAME}" 2>&1) \
+    if out=$(TERMMESH_DAEMON_SOCKET="$RUNNING_SOCKET" timeout 60 "$cli" daemon replace "${PREFIX}/${BIN_NAME}" 2>&1) \
       && [[ "$out" == *"pid ${RUNNING_PID},"* ]] \
       && [[ "$(service_main_pid)" == "$RUNNING_PID" ]]; then
       log "updated ${BIN_NAME}.service in place, keeping its shells: ${out}"
