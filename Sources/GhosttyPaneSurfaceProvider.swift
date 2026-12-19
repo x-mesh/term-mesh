@@ -3768,6 +3768,11 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 ws.workspaceID = withUnsafeBytes(of: workspace.id.uuid) { Data($0) }
                 ws.title = workspace.customTitle ?? workspace.title
                 ws.layout = layout
+                #if DEBUG
+                if let phantom = Self.debugPhantomDaemonPane, phantom.workspaceID == workspace.id {
+                    ws.layout = Self.layout(firstListing: phantom, then: layout)
+                }
+                #endif
                 ws.windowID = windowIDBytes
                 ws.windowTitle = ctx.windowTitle
                 result.append(ws)
@@ -3775,6 +3780,42 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
         return result
     }
+
+    #if DEBUG
+    /// A daemon pane put first in one workspace's layout, naming a surface the
+    /// daemon does not have: what a host from before #1421 listed for a pane
+    /// whose shell ended with an earlier daemon. Tests only.
+    struct PhantomDaemonPane {
+        let workspaceID: UUID
+        let surfaceID: Data
+        let sessionOwnerSurfaceID: Data
+    }
+
+    static var debugPhantomDaemonPane: PhantomDaemonPane?
+
+    static func layout(
+        firstListing phantom: PhantomDaemonPane,
+        then layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> Termmesh_Peer_V1_WorkspaceLayout {
+        var pane = Termmesh_Peer_V1_WorkspacePane()
+        pane.surfaceID = phantom.surfaceID
+        pane.sessionOwnerSurfaceID = phantom.sessionOwnerSurfaceID
+        pane.title = "Terminal"
+        pane.cols = 80
+        pane.rows = 24
+        var leaf = Termmesh_Peer_V1_WorkspaceLayout()
+        leaf.pane = pane
+        var split = Termmesh_Peer_V1_WorkspaceSplit()
+        split.orientation = "horizontal"
+        split.dividerPosition = 0.5
+        split.splitID = phantom.surfaceID
+        split.first = leaf
+        split.second = layout
+        var result = Termmesh_Peer_V1_WorkspaceLayout()
+        result.split = split
+        return result
+    }
+    #endif
 
     /// The surface id on this Mac's own daemon for a daemon-owned pane, nil
     /// for any other pane. Such a pane renders through a relay like a remote

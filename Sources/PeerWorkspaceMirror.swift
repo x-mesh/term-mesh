@@ -165,6 +165,12 @@ final class PeerWorkspaceMirrorController {
     /// focus, so without this the reconcile puts focus back on `source`
     /// instead of the pane the user just opened. Read by `reconcile`.
     var pendingSplitFocus: [PendingSplitFocus] = []
+    /// Layout surface ids whose attach the host refused as not found: a shell
+    /// that ended with the daemon before it, which no attach brings back.
+    /// They stay out of the mirrored layout while the host lists them, so a
+    /// host that predates leaving them out itself is not asked for them on
+    /// every push. Cleared when the mirror reconnects or resyncs.
+    var hostRefusedSurfaceIDs: Set<Data> = []
     /// Layout surface id → a leaf whose terminal runs on another machine.
     var originCells: [Data: PaneOriginEntry] = [:]
     /// This Mac's own machine key, read before origins are first resolved.
@@ -547,7 +553,7 @@ final class PeerWorkspaceMirrorController {
             expectedGeneration: generation, currentGeneration: layoutRecoveryGeneration,
             isCancelled: Task.isCancelled, isTornDown: isTornDown
         ) else { return }
-        let required = Self.mirroredSurfaceIDs(target)
+        let required = Self.mirroredSurfaceIDs(target).subtracting(hostRefusedSurfaceIDs)
         let missing = PeerMirrorLayoutRecoveryPolicy.missingSurfaceIDs(
             required: required, spawned: Set(panelBySurfaceID.keys)
         )
@@ -837,6 +843,8 @@ final class PeerWorkspaceMirrorController {
     }
 
     func markAllPanesStale() {
+        // A reconnect or a resync asks the host again.
+        hostRefusedSurfaceIDs.removeAll()
         // Leaving panelBySurfaceID intact but flagging respawn is more
         // complex than it's worth: dropping the map makes every target
         // leaf "missing" (fresh spawn) and every mapped panel unmatched
@@ -928,6 +936,7 @@ final class PeerWorkspaceMirrorController {
     /// `resumeAfterHostReconnect` moves panes onto the new lease instead
     /// (`retargetPanes(onto:)`).
     func markPanesStaleKeepingRecovered() {
+        hostRefusedSurfaceIDs.removeAll()
         guard let workspace else {
             markAllPanesStale()
             return
