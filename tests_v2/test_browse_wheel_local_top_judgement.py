@@ -7,6 +7,8 @@ This feeds `_app_host_failures` in `test_peer_browse_wheel_local_top.py`
 recorded receipts at 9,999 and 10,000 local rows.
 """
 
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
