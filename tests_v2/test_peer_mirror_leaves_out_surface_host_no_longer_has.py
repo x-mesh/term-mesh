@@ -16,8 +16,9 @@ and A an app pane:
 - opening the live mirror succeeds, seeded with A instead of failing on P;
 - the mirror settles layout_recovery "ready" with no missing pane, maps A only,
   and counts one refused surface;
-- across five more layout pushes, the daemon refuses P's surface at most once
-  in all: the mirror does not ask for it again.
+- across five splits of A and their closes, each of which the mirror applies,
+  the daemon refuses P's surface at most once in all: the mirror does not ask
+  for it again.
 
 Loopback: the app mirrors its own workspace through the in-app peer server,
 and the mirror attaches P on the runner's daemon, the session owner.
@@ -133,11 +134,14 @@ def main() -> int:
                     lambda: next((sid for _, sid, _ in c.list_surfaces(host_ws) if sid not in before), None),
                     15, "a split to appear",
                 )
-                time.sleep(1.0)
+                a_and_extra = {pane_a.replace("-", "").lower(), extra.replace("-", "").lower()}
+                wait_for(lambda: mapped() == a_and_extra, 30,
+                         "the mirror to apply the push that adds the split")
                 c.close_surface(extra)
                 wait_for(lambda: extra not in {sid for _, sid, _ in c.list_surfaces(host_ws)},
                          15, "the split to close")
-                time.sleep(1.0)
+                wait_for(lambda: mapped() == {pane_a.replace("-", "").lower()}, 30,
+                         "the mirror to apply the push that removes the split")
             wait_for(settled, 45, "the mirror to settle ready on A alone again")
             # Wait out the recovery retries (0.5 s, 1 s, 2 s) a re-attach would arm.
             time.sleep(5.0)
