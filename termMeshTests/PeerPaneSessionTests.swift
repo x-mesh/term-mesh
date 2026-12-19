@@ -16308,6 +16308,61 @@ final class RelayLeafPredicateTests: XCTestCase {
         )
     }
 
+    private func sessionOwnerSurface(
+        advertised: Bool = true,
+        daemonOwned: Bool = true,
+        localSessionHost: Bool = true,
+        daemonNoLongerOffersSurface: Bool = false,
+        surfaceID: Data = Data([0x2A, 0x2B])
+    ) -> Data? {
+        GhosttyPaneSurfaceProvider.sessionOwnerSurfaceID(
+            advertised: advertised,
+            daemonOwned: daemonOwned,
+            localSessionHost: localSessionHost,
+            daemonNoLongerOffersSurface: daemonNoLongerOffersSurface,
+            surfaceID: surfaceID
+        )
+    }
+
+    func testALiveDaemonPaneIsListedUnderItsDaemonSurface() {
+        XCTAssertEqual(sessionOwnerSurface(), Data([0x2A, 0x2B]))
+        XCTAssertNil(sessionOwnerSurface(advertised: false))
+        XCTAssertNil(sessionOwnerSurface(daemonOwned: false))
+        XCTAssertNil(sessionOwnerSurface(localSessionHost: false))
+        XCTAssertNil(sessionOwnerSurface(surfaceID: Data()))
+    }
+
+    func testADaemonSurfaceGoneWithARestartedDaemonIsNotListed() {
+        XCTAssertNil(
+            sessionOwnerSurface(daemonNoLongerOffersSurface: true),
+            "a viewer that tries to attach it fails and holds its mirror in a shape the host never had"
+        )
+    }
+
+    private func representative(selected: Int?, servable: Set<Int>, count: Int = 3) -> Int? {
+        GhosttyPaneSurfaceProvider.representativeTabIndex(
+            selectedIndex: selected, tabCount: count, isServable: { servable.contains($0) }
+        )
+    }
+
+    func testAPaneIsServedUnderItsSelectedTabWhenThatTabCanBeServed() {
+        XCTAssertEqual(representative(selected: 2, servable: [0, 1, 2]), 2)
+        XCTAssertEqual(representative(selected: nil, servable: [0, 1, 2]), 0)
+    }
+
+    func testAPaneWhoseSelectedTabEndedIsServedUnderALiveTab() {
+        XCTAssertEqual(
+            representative(selected: 0, servable: [2]), 2,
+            "dropping the pane with its dead selected tab took its live tabs out of the viewer's tree"
+        )
+        XCTAssertEqual(representative(selected: 5, servable: [1, 2]), 1)
+    }
+
+    func testAPaneWithNoServableTabIsNotServed() {
+        XCTAssertNil(representative(selected: 1, servable: []))
+        XCTAssertNil(representative(selected: nil, servable: [], count: 0))
+    }
+
     func testOwnerIsThisMacIsCarriedFromTheSession() {
         let facts = PaneOriginFacts(
             machineKey: Data(repeating: 1, count: 32),

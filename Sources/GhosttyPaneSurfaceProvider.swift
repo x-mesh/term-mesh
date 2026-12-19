@@ -3782,15 +3782,36 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
     /// it cannot loop back to another Mac. A client attaches it on the
     /// session-owner daemon (`WorkspacePane.session_owner_surface_id`).
     static func sessionOwnerSurfaceID(of terminal: TerminalPanel, advertised: Bool) -> Data? {
-        // Without an advertised session-owner socket no client can reach
-        // the daemon, so the pane stays out of the roster as before.
-        guard advertised,
-              terminal.daemonOwnedSurfaceSpec != nil,
-              let session = terminal.peerPaneSession,
-              Workspace.isLocalSessionHost(session.originSpec)
+        guard let session = terminal.peerPaneSession else { return nil }
+        return sessionOwnerSurfaceID(
+            advertised: advertised,
+            daemonOwned: terminal.daemonOwnedSurfaceSpec != nil,
+            localSessionHost: Workspace.isLocalSessionHost(session.originSpec),
+            daemonNoLongerOffersSurface: session.relaySession.hostNoLongerOffersSurface,
+            surfaceID: session.originSurface.surfaceID
+        )
+    }
+
+    /// Without an advertised session-owner socket no client can reach the
+    /// daemon, so the pane stays out of the roster as before.
+    ///
+    /// A surface the daemon no longer has (its shell ended with a previous
+    /// daemon process) stays out too. After the 2026-12-18 daemon exit the
+    /// host kept listing three such surfaces; a viewer mirroring the
+    /// workspace retried them every second, the daemon refused each attach
+    /// ("surface not found"), and the mirror stayed degraded with a split
+    /// tree that could not take a divider drag.
+    nonisolated static func sessionOwnerSurfaceID(
+        advertised: Bool,
+        daemonOwned: Bool,
+        localSessionHost: Bool,
+        daemonNoLongerOffersSurface: Bool,
+        surfaceID: Data
+    ) -> Data? {
+        guard advertised, daemonOwned, localSessionHost,
+              !daemonNoLongerOffersSurface, !surfaceID.isEmpty
         else { return nil }
-        let surfaceID = session.originSurface.surfaceID
-        return surfaceID.isEmpty ? nil : surfaceID
+        return surfaceID
     }
 
     /// Whether `terminal` is listed as a relay leaf: a pane another machine
@@ -3852,6 +3873,18 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         !isRemoteOrigin
     }
 
+    /// The tab a pane is served under: the selected one, or else the first tab
+    /// that can be served. A selected tab whose daemon shell ended with an
+    /// earlier daemon is not served, and taking the pane's live tabs out of
+    /// the layout with it left a viewer's split tree short of a pane.
+    nonisolated static func representativeTabIndex(
+        selectedIndex: Int?, tabCount: Int, isServable: (Int) -> Bool
+    ) -> Int? {
+        let preferred = selectedIndex.flatMap { (0..<tabCount).contains($0) ? $0 : nil }
+        if let preferred, isServable(preferred) { return preferred }
+        return (0..<tabCount).first { $0 != preferred && isServable($0) }
+    }
+
     /// Walk a bonsplit `ExternalTreeNode` and produce the corresponding
     /// `WorkspaceLayout` proto. Pane leaves are dereferenced via
     /// `workspace.surfaceIdToPanelId` to find the underlying
@@ -3882,19 +3915,30 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         }
         switch node {
         case .pane(let pane):
-            guard let selectedTabIDStr = pane.selectedTabId ?? pane.tabs.first?.id,
-                  let tabUUID = UUID(uuidString: selectedTabIDStr),
-                  let panelUUID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)],
-                  let terminal = workspace.panels[panelUUID] as? TerminalPanel,
-                  listable(terminal),
-                  let grid = Self.layoutGridSize(of: terminal, isRelayLeaf: origin(terminal) != nil)
-            else {
+            func tabTerminal(_ id: String) -> TerminalPanel? {
+                guard let tabUUID = UUID(uuidString: id),
+                      let panelUUID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)]
+                else { return nil }
+                return workspace.panels[panelUUID] as? TerminalPanel
+            }
+            var representative: (terminal: TerminalPanel, grid: (cols: UInt32, rows: UInt32))?
+            let selectedIndex = pane.selectedTabId.flatMap { id in pane.tabs.firstIndex { $0.id == id } }
+            _ = Self.representativeTabIndex(selectedIndex: selectedIndex, tabCount: pane.tabs.count) { index in
+                guard let candidate = tabTerminal(pane.tabs[index].id),
+                      listable(candidate),
+                      let grid = Self.layoutGridSize(of: candidate, isRelayLeaf: origin(candidate) != nil)
+                else { return false }
+                representative = (candidate, grid)
+                return true
+            }
+            guard let representative else {
                 // An unrealized pane is dropped here, which is why a workspace
                 // nobody has mounted reads as empty from the other end. That is
                 // the whole reason peer-created workspaces get a realization
                 // pin — see `TabManager.surfaceRealizationPins`.
                 return nil
             }
+            let (terminal, grid) = representative
             let ts = terminal.surface
             var paneMsg = Termmesh_Peer_V1_WorkspacePane()
             paneMsg.surfaceID = surfaceIDBytes(ts.id)
