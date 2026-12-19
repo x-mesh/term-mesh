@@ -336,6 +336,7 @@ struct SettingsView: View {
     @State private var terminalFontSmoothingStrengthDraft = TerminalSettingsOverride.defaultFontSmoothingStrength
     @AppStorage(TerminalSettingsOverride.themeLightKey) private var terminalThemeLight = ""
     @AppStorage(TerminalSettingsOverride.themeDarkKey) private var terminalThemeDark = ""
+    @State private var terminalThemePickerSlot: TerminalThemePickerSheet.Slot?
     @AppStorage(TerminalSettingsOverride.backgroundOpacityKey) private var terminalBgOpacity: Double = -1
     @AppStorage(TerminalSettingsOverride.cursorColorKey) private var terminalCursorColor = ""
     @AppStorage(TerminalSettingsOverride.cursorStyleKey) private var terminalCursorStyle = ""
@@ -1373,15 +1374,7 @@ struct SettingsView: View {
                     ),
                     controlWidth: pickerColumnWidth
                 ) {
-                    Picker("", selection: $terminalThemeLight) {
-                        Text("Default (from config)").tag("")
-                        Divider()
-                        ForEach(TerminalThemeList.bundledThemeNames(for: .light), id: \.self) { theme in
-                            Text(theme).tag(theme)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                    TerminalThemeChooseButton(theme: terminalThemeLight) { terminalThemePickerSlot = .light }
                 }
             }
 
@@ -1407,17 +1400,12 @@ struct SettingsView: View {
                     ),
                     controlWidth: pickerColumnWidth
                 ) {
-                    Picker("", selection: $terminalThemeDark) {
-                        Text("Default (from config)").tag("")
-                        Divider()
-                        ForEach(TerminalThemeList.bundledThemeNames(for: .dark), id: \.self) { theme in
-                            Text(theme).tag(theme)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                    TerminalThemeChooseButton(theme: terminalThemeDark) { terminalThemePickerSlot = .dark }
                 }
             }
+        }
+        .sheet(item: $terminalThemePickerSlot) { slot in
+            TerminalThemePickerSheet(initialSlot: slot)
         }
         }
 
