@@ -54,6 +54,9 @@ OFF_SCREEN_SHIFT = 100_000.0
 # The key steal arrived about 100 ms after the restore made the saved window
 # key; watching a few seconds past the terminals attaching covers it.
 ACTIVE_WINDOW_WATCH_S = 3.0
+# Closing a window saves the session at once; the next periodic save is up
+# to 30 s away, so a save inside this window can only be the close's own.
+CLOSE_SAVE_TIMEOUT_S = 3.0
 
 
 def fail(msg: str) -> None:
@@ -304,6 +307,27 @@ def close_window_holding(client: termmesh, held: frozenset) -> None:
             return
 
 
+def wait_for_session_without(held: frozenset, windows_left: int) -> None:
+    """While the app still runs, the session file drops the closed window's
+    workspaces and keeps one window entry per window left."""
+    def saved():
+        try:
+            session = json.loads(session_path().read_text())
+        except (OSError, ValueError):
+            return None
+        ids = {str(ws.get("id", "")).lower() for ws in session.get("workspaces") or []}
+        windows = session.get("windows")
+        if held & ids or not isinstance(windows, list) or len(windows) != windows_left:
+            return None
+        return session
+
+    wait_for(
+        saved, CLOSE_SAVE_TIMEOUT_S,
+        f"the session file to drop the closed window's workspaces {sorted(held)} and keep {windows_left} windows",
+        step_s=0.1,
+    )
+
+
 def add_window(client: termmesh) -> frozenset:
     window_id = client.new_window()
     first = wait_for(lambda: workspaces_of(client, window_id), 15, "the new window's first workspace")
@@ -368,6 +392,8 @@ def main() -> int:
             rows = windows_by_workspaces(client)
             if set(rows) != {launch, last}:
                 fail(f"closing the middle window left {[sorted(h) for h in rows]}")
+            wait_for_session_without(middle, windows_left=2)
+            print("close: the running app saved the session without the closed window's workspaces")
             focus_window_holding(client, rows, last)
             rows = relaunch_and_check(client, rows, last)
             gone = middle & frozenset().union(*windows_by_workspaces(client))

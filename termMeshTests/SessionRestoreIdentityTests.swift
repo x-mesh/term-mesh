@@ -513,6 +513,39 @@ final class SessionRestoreIdentityTests: XCTestCase {
         XCTAssertNil(decoded.workspaces[0].windowIndex)
     }
 
+    /// A `windowIndex` that decodes as an `Int` but names no saved window,
+    /// negative or past the end, still restores its workspaces in a window of
+    /// their own; only the saved frame is lost, and nothing reads past
+    /// `windows`.
+    func test_aWindowIndexOutsideTheSavedWindowsCostsOnlyTheFrame() {
+        let negative = UUID()
+        let first = UUID()
+        let far = UUID()
+        let saved = SavedSessionState(
+            version: 2,
+            workspaces: [
+                savedWorkspace(id: negative).placed(inWindow: -1),
+                savedWorkspace(id: first, title: "Terminal 2").placed(inWindow: 0),
+                savedWorkspace(id: far, title: "Terminal 3").placed(inWindow: 99),
+            ],
+            selectedIndex: 0,
+            windowFrame: nil,
+            selectedWorkspaceID: first,
+            windows: [SavedWindowState(frame: SavedWindowFrame(x: 10, y: 20, width: 800, height: 600), selectedWorkspaceID: first)]
+        )
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: saved), [-1, 0, 99])
+
+        let launch = manager()
+        let pending = launch.restoreLaunchSessionForTests(saved)
+        XCTAssertEqual(launch.tabs.map(\.id), [negative])
+        XCTAssertNil(launch.takeLaunchWindowFrame(), "index -1 names no saved window, so it has no frame")
+        XCTAssertEqual(pending?.launchIndex, -1)
+        XCTAssertEqual(pending?.windows, [0, 99])
+
+        let farWindow = TabManager(restoringWindow: (saved, 99), persistsSessionState: false)
+        XCTAssertEqual(farWindow.tabs.map(\.id), [far])
+    }
+
     func test_theSavedStateNamesTheSelectedWorkspace() {
         let tabs = manager()
         let selected = tabs.tabs.first { $0.id == tabs.selectedTabId }
