@@ -1484,6 +1484,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             mainWindowContexts[key] = context
         }
+        // Idempotent: rejoins a manager that left when an earlier window it
+        // backed was closed.
+        tabManager.joinSessionWriters()
+        if let saved = tabManager.takeLaunchWindowFrame(), let frame = Self.onScreenFrame(saved) {
+            window.setFrame(frame, display: false)
+        }
+        if let pending = tabManager.takePendingWindowRestore() {
+            DispatchQueue.main.async { [weak self, weak tabManager] in
+                self?.openRestoredWindows(pending, launchWindow: window)
+                tabManager?.finishWindowRestore()
+            }
+        }
         commandPaletteVisibilityByWindowId[windowId] = false
         commandPaletteSelectionByWindowId[windowId] = 0
         commandPaletteSnapshotByWindowId[windowId] = .empty
@@ -2126,13 +2138,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @discardableResult
-    func createMainWindow(initialWorkingDirectory: String? = nil) -> UUID {
+    func createMainWindow(
+        initialWorkingDirectory: String? = nil,
+        restoring: (session: SavedSessionState, index: Int)? = nil
+    ) -> UUID {
         let windowId = UUID()
         let existingCount = mainWindowContexts.count
         #if DEBUG
         dlog("mainWindow.CREATE windowId=\(windowId.uuidString.prefix(8)) existingWindows=\(existingCount) cwd=\(initialWorkingDirectory ?? "nil") caller=\(Thread.callStackSymbols.prefix(5).joined(separator: " → "))")
         #endif
-        let tabManager = TabManager(initialWorkingDirectory: initialWorkingDirectory)
+        let tabManager = TabManager(
+            initialWorkingDirectory: initialWorkingDirectory,
+            restoringWindow: restoring,
+            persistsSessionState: TabManager.sessionPersistenceEnabled
+        )
         let sidebarState = SidebarState()
         let sidebarSelectionState = SidebarSelectionState()
         let notificationStore = self.notificationStore ?? TerminalNotificationStore.shared
@@ -2168,6 +2187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         window.contentView = hostingView
         window.minSize = NSSize(width: 800, height: 600)
+        if let restoring,
+           let frame = Self.savedFrame(in: restoring.session, window: restoring.index) {
+            window.setFrame(frame, display: false)
+        }
 
         // Apply shared window styling (skip titlebar accessory for flush layout).
         applyWindowDecorations(to: window)
@@ -2189,7 +2212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             sidebarSelectionState: sidebarSelectionState
         )
         installFileDropOverlay(on: window, tabManager: tabManager)
-        if TerminalController.shouldSuppressSocketCommandActivation() {
+        if restoring != nil {
+            // `openRestoredWindows` makes the saved active window key once
+            // every window is back.
+            window.orderFront(nil)
+        } else if TerminalController.shouldSuppressSocketCommandActivation() {
             window.orderFront(nil)
             socketOpenedWindowIDsAwaitingKey.insert(windowId)
             if TerminalController.socketCommandAllowsInAppFocusMutations() {
@@ -2201,6 +2228,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NSApp.activate(ignoringOtherApps: true)
         }
         return windowId
+    }
+
+    /// Reopen the windows a saved session spread its workspaces over, after
+    /// the launch window restored its own, then make key the window that was
+    /// active when the session was saved. When that is the launch window, a
+    /// restored window still takes key afterwards; the cause is not known.
+    private func openRestoredWindows(_ pending: TabManager.PendingWindowRestore, launchWindow: NSWindow) {
+        let session = pending.session
+        var windowsByIndex: [Int: NSWindow] = [pending.launchIndex: launchWindow]
+        for index in pending.windows {
+            let id = createMainWindow(restoring: (session, index))
+            windowsByIndex[index] = windowForMainWindowId(id)
+        }
+        let activeIndex = session.windows?.firstIndex {
+            $0.selectedWorkspaceID != nil && $0.selectedWorkspaceID == session.selectedWorkspaceID
+        } ?? pending.launchIndex
+        guard let active = windowsByIndex[activeIndex] else { return }
+        active.makeKeyAndOrderFront(nil)
+        setActiveMainWindow(active)
+    }
+
+    func savedWindowFrame(for tabManager: TabManager) -> SavedWindowFrame? {
+        guard let window = mainWindowContexts.values.first(where: { $0.tabManager === tabManager })?.window
+        else { return nil }
+        let frame = window.frame
+        return SavedWindowFrame(x: frame.origin.x, y: frame.origin.y, width: frame.width, height: frame.height)
+    }
+
+    /// `nil` when the saved frame no longer touches a screen, as after a
+    /// display was unplugged: the window keeps its default frame.
+    static func savedFrame(in session: SavedSessionState, window index: Int) -> NSRect? {
+        guard let windows = session.windows, windows.indices.contains(index),
+              let saved = windows[index].frame
+        else { return nil }
+        return onScreenFrame(saved)
+    }
+
+    static func onScreenFrame(_ saved: SavedWindowFrame) -> NSRect? {
+        let frame = NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height)
+        guard frame.width > 0, frame.height > 0,
+              NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) })
+        else { return nil }
+        return frame
     }
 
     @objc func checkForUpdates(_ sender: Any?) {
