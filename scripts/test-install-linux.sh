@@ -19,6 +19,10 @@ elif [[ "$*" == "disable --now term-meshd.service" ]]; then
   [[ "${MOCK_FAIL_SYSTEM_CLEANUP:-0}" != 1 ]]
 elif [[ "$*" == "--user disable --now term-meshd.service" ]]; then
   [[ "${MOCK_FAIL_USER_CLEANUP:-0}" != 1 ]]
+elif [[ "$*" == *"is-active --quiet term-meshd.service" ]]; then
+  [[ "${MOCK_ACTIVE:-0}" == 1 ]]
+elif [[ "$*" == *"show -p MainPID term-meshd.service" ]]; then
+  echo "MainPID=${MOCK_MAIN_PID:-0}"
 fi
 EOF
 cat > "$MOCK_BIN/curl" <<'EOF'
@@ -41,6 +45,15 @@ members=term-meshd
 if [[ "${MOCK_ARCHIVE_HAS_CLI:-1}" == 1 ]]; then
   cat > "$stage/tm-agent" <<'BIN'
 #!/usr/bin/env bash
+if [[ "${1:-}" == daemon && "${2:-}" == replace ]]; then
+  printf 'tm-agent daemon replace %s socket=%s\n' "$3" "$TERMMESH_DAEMON_SOCKET" >> /tmp/term-mesh-installer-calls
+  if [[ "${MOCK_REPLACE:-ok}" == ok ]]; then
+    echo "replaced in place: pid ${MOCK_MAIN_PID}, version \"old\" -> \"new\", 1 surface(s) kept"
+    exit 0
+  fi
+  echo "Not replaced: ${MOCK_REPLACE}" >&2
+  exit 1
+fi
 echo 'tm-agent test'
 BIN
   chmod +x "$stage/tm-agent"
@@ -316,5 +329,109 @@ MOCK_ARCHIVE_HAS_BRIDGE=0 TERMMESH_INSTALL_PREFIX=/opt/term-mesh-nobridge \
 [[ -x /opt/term-mesh-nobridge/term-meshd ]]
 [[ ! -e /opt/term-mesh-nobridge/tm-agent-bridge ]]
 grep -q 'carries no tm-agent-bridge' /tmp/nobridge-install.log
+
+# A restart ends every shell the daemon holds, so a running service is
+# replaced in place when nothing but the binary changed. The stand-in daemon
+# is a copy of sleep at the installed path, so /proc reports the exe and the
+# environment the installer reads, and a perl listener provides its socket.
+REPLACE_PREFIX=/opt/term-mesh-replace
+FAKE_SOCKET=/tmp/term-mesh-fake-daemon.sock
+echo '==> a stopped service is started with a restart'
+: > "$CALLS"
+TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX bash "$INSTALLER" > /tmp/replace-first.log 2>&1
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'a stopped service must not be asked to replace itself' >&2
+  exit 1
+fi
+
+rm -f "$FAKE_SOCKET"
+# Minimal images carry one of perl (Debian, Ubuntu) or python (CentOS 7).
+if command -v perl >/dev/null 2>&1; then
+  perl -MIO::Socket::UNIX -e \
+    'IO::Socket::UNIX->new(Type => SOCK_STREAM(), Local => $ARGV[0], Listen => 1) or die "$!"; sleep 600' \
+    "$FAKE_SOCKET" &
+else
+  python -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(600)' \
+    "$FAKE_SOCKET" &
+fi
+SOCKET_HOLDER=$!
+cp /bin/sleep "$REPLACE_PREFIX/term-meshd"
+env TERMMESH_DAEMON_UNIX_PATH="$FAKE_SOCKET" "$REPLACE_PREFIX/term-meshd" 600 &
+FAKE_DAEMON=$!
+trap 'kill "$FAKE_DAEMON" "$SOCKET_HOLDER" 2>/dev/null || true' EXIT
+for _ in $(seq 1 50); do [[ -S "$FAKE_SOCKET" ]] && break; sleep 0.1; done
+[[ -S "$FAKE_SOCKET" ]] || { echo 'fixture invalid: the fake socket never appeared' >&2; exit 1; }
+
+echo '==> a running service with an unchanged unit is replaced in place'
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \
+  bash "$INSTALLER" > /tmp/replace-ok.log 2>&1
+grep -qx "tm-agent daemon replace ${REPLACE_PREFIX}/term-meshd socket=${FAKE_SOCKET}" "$CALLS"
+if grep -q 'systemctl restart' "$CALLS"; then
+  echo 'a replaced daemon must not also be restarted' >&2
+  exit 1
+fi
+grep -q 'updated term-meshd.service in place, keeping its shells' /tmp/replace-ok.log
+
+echo '==> a refused replacement falls back to a restart and says why'
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON MOCK_REPLACE='a headless agent is in a turn' \
+  TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX bash "$INSTALLER" > /tmp/replace-refused.log 2>&1
+grep -q 'daemon replace' "$CALLS"
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q 'running shells will end (the daemon was not replaced: Not replaced: a headless agent is in a turn)' \
+  /tmp/replace-refused.log
+
+echo '==> a changed unit is applied with a restart, not a replacement'
+recorded_harden=$(sed -n 's/^TERMMESH_INSTALL_HARDEN=//p' /etc/term-mesh/peer.env | tail -n 1)
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON TERMMESH_INSTALL_HARDEN=$((1 - recorded_harden)) \
+  TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX bash "$INSTALLER" > /tmp/replace-unit.log 2>&1
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'a changed unit must not be replaced in place' >&2
+  exit 1
+fi
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q 'only a restart applies them' /tmp/replace-unit.log
+
+echo '==> a peer.env the installer amends is applied with a restart'
+# An older config without the control socket gains it during the upgrade.
+sed -i '/^TERMMESH_DAEMON_UNIX_PATH=/d' /etc/term-mesh/peer.env
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \
+  bash "$INSTALLER" > /tmp/replace-env.log 2>&1
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'an amended peer.env must not be replaced in place' >&2
+  exit 1
+fi
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q 'only a restart applies them' /tmp/replace-env.log
+
+echo '==> a service running another binary is restarted'
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$SOCKET_HOLDER TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \
+  bash "$INSTALLER" > /tmp/replace-exe.log 2>&1
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'a service running another binary must not be replaced in place' >&2
+  exit 1
+fi
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q "not ${REPLACE_PREFIX}/term-meshd" /tmp/replace-exe.log
+
+echo '==> a missing control socket is restarted rather than sent to another daemon'
+kill "$SOCKET_HOLDER"
+wait "$SOCKET_HOLDER" 2>/dev/null || true
+rm -f "$FAKE_SOCKET"
+: > "$CALLS"
+MOCK_ACTIVE=1 MOCK_MAIN_PID=$FAKE_DAEMON TERMMESH_INSTALL_PREFIX=$REPLACE_PREFIX \
+  bash "$INSTALLER" > /tmp/replace-socket.log 2>&1
+if grep -q 'daemon replace' "$CALLS"; then
+  echo 'a missing socket must not reach tm-agent' >&2
+  exit 1
+fi
+grep -qx 'systemctl restart term-meshd.service' "$CALLS"
+grep -q "control socket ${FAKE_SOCKET} is not there" /tmp/replace-socket.log
 
 echo '==> installer scope simulations passed'
