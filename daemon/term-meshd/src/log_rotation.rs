@@ -143,15 +143,12 @@ pub fn spawn() {
     let Some(path) = regular.then(|| fd_path(libc::STDOUT_FILENO)).flatten() else {
         return;
     };
+    let fds = fds_on_same_file(libc::STDOUT_FILENO, libc::STDERR_FILENO);
     let spawned = std::thread::Builder::new()
         .name("log-rotation".to_string())
         .spawn(move || loop {
             std::thread::sleep(CHECK_INTERVAL);
-            match rotate_if_over(
-                &[libc::STDOUT_FILENO, libc::STDERR_FILENO],
-                &path,
-                MAX_BYTES,
-            ) {
+            match rotate_if_over(&fds, &path, MAX_BYTES) {
                 Outcome::Rotated(bytes) => {
                     tracing::info!(
                         "daemon log rotated: kept {bytes} bytes in the previous generation"
@@ -166,6 +163,20 @@ pub fn spawn() {
         });
     if let Err(error) = spawned {
         tracing::warn!("daemon log rotation thread did not start: {error}");
+    }
+}
+
+/// `primary`, plus `other` only when it writes to the same file. A stderr
+/// sent to a terminal, pipe or separate log keeps its own destination.
+fn fds_on_same_file(primary: libc::c_int, other: libc::c_int) -> Vec<libc::c_int> {
+    let same = match (fstat(primary), fstat(other)) {
+        (Some(a), Some(b)) => a.st_dev == b.st_dev && a.st_ino == b.st_ino,
+        _ => false,
+    };
+    if same {
+        vec![primary, other]
+    } else {
+        vec![primary]
     }
 }
 
@@ -223,6 +234,31 @@ mod tests {
             matches!(&outcome, Outcome::Failed(message) if message.starts_with("dup2 fd -1")),
             "{outcome:?}"
         );
+    }
+
+    #[test]
+    fn stderr_follows_the_log_only_when_it_shares_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = std::fs::File::create(dir.path().join("daemon.log")).unwrap();
+        let shared = log.try_clone().unwrap();
+        let separate = std::fs::File::create(dir.path().join("errors.log")).unwrap();
+        let mut pipe = [0; 2];
+        // SAFETY: pipe fills two fds that the test closes below.
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+
+        let fd = log.as_raw_fd();
+        assert_eq!(
+            fds_on_same_file(fd, shared.as_raw_fd()),
+            vec![fd, shared.as_raw_fd()]
+        );
+        assert_eq!(fds_on_same_file(fd, separate.as_raw_fd()), vec![fd]);
+        assert_eq!(fds_on_same_file(fd, pipe[1]), vec![fd]);
+
+        // SAFETY: closes the pipe fds opened above.
+        unsafe {
+            libc::close(pipe[0]);
+            libc::close(pipe[1]);
+        }
     }
 
     #[test]
