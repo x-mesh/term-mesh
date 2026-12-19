@@ -2112,6 +2112,23 @@ final class Workspace: Identifiable {
         }
     }
 
+    /// Even out a plain workspace again after a pane closes, so the panes left
+    /// in that row or column share it. A team or a Project lays out its own
+    /// panes (the leader keeps half), and a mirror shows the host's dividers.
+    func equalizeSplitsAfterPaneClose() {
+        let teamNames = TeamOrchestrator.shared.teams.values
+            .filter { $0.workspaceId == id || $0.leaderWorkspaceId == id }
+            .map(\.id)
+        guard Self.equalizesAfterPaneClose(isPeerMirror: isPeerMirror, teamNames: teamNames) else { return }
+        equalizeSplitDividers()
+    }
+
+    /// The workspace team switch (`ws-` teams) adopts the panes as they are,
+    /// so it does not count as a team that owns the layout.
+    nonisolated static func equalizesAfterPaneClose(isPeerMirror: Bool, teamNames: [String]) -> Bool {
+        !isPeerMirror && teamNames.allSatisfy { $0.hasPrefix("ws-") }
+    }
+
     nonisolated static func equalizedDividerPositions(_ node: ExternalTreeNode) -> [(UUID, CGFloat)] {
         guard case .split(let split) = node else { return [] }
         var updates: [(UUID, CGFloat)] = []
