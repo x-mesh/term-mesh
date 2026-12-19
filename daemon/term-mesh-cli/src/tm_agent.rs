@@ -2728,6 +2728,7 @@ enum DaemonCommand {
     /// keeping its shells, their history and their screens (`daemon.replace`
     /// RPC). The daemon refuses, and stays as it is, when the binary cannot
     /// read its state or when it runs something a replacement would lose.
+    /// A socket in TERMMESH_DAEMON_SOCKET is the only daemon it tries.
     Replace {
         /// Absolute path of the term-meshd binary to become.
         #[arg(value_name = "BINARY")]
@@ -5431,12 +5432,14 @@ fn main() {
                 return;
             }
             DaemonCommand::Replace { binary } => {
-                let sock = detect_daemon_socket()
-                    .or_else(detect_socket)
-                    .unwrap_or_else(|| {
-                        eprintln!("Error: no daemon socket found");
-                        process::exit(1);
-                    });
+                let explicit = std::env::var("TERMMESH_DAEMON_SOCKET").ok();
+                let sock = replace_target_socket(explicit, || {
+                    detect_daemon_socket().or_else(detect_socket)
+                })
+                .unwrap_or_else(|| {
+                    eprintln!("Error: no daemon socket found");
+                    process::exit(1);
+                });
                 cmd_daemon_replace(&sock, binary);
                 return;
             }

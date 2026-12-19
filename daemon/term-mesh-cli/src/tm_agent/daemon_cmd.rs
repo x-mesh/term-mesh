@@ -1231,6 +1231,20 @@ pub(crate) fn detect_daemon_socket() -> Option<PathBuf> {
     daemon_socket_candidates().into_iter().find(is_socket_alive)
 }
 
+/// The daemon `tm-agent daemon replace` turns into another binary. A socket
+/// named in `TERMMESH_DAEMON_SOCKET` is used as given, even when it does not
+/// answer: discovery would skip it for the next live candidate, and on a host
+/// with a second daemon that replaces a daemon nobody asked to replace.
+pub(crate) fn replace_target_socket(
+    explicit: Option<String>,
+    detect: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    match explicit {
+        Some(path) if !path.is_empty() => Some(PathBuf::from(path)),
+        _ => detect(),
+    }
+}
+
 /// The daemon whose headless agents are members of this process's team. A
 /// remote leader's team lives on the owning host, so a same-name headless team
 /// on this host's daemon is unrelated and must never be resolved.
@@ -2142,6 +2156,33 @@ pub(crate) fn cmd_doctor(verbose: bool, json_output: bool) {
             "no live sockets found"
         }
     );
+}
+
+#[cfg(test)]
+mod replace_target_socket_tests {
+    use super::replace_target_socket;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_explicit_socket_is_used_without_discovery() {
+        let target = replace_target_socket(Some("/run/term-mesh/term-meshd.sock".into()), || {
+            panic!("discovery must not run for an explicit socket")
+        });
+        assert_eq!(
+            target,
+            Some(PathBuf::from("/run/term-mesh/term-meshd.sock"))
+        );
+    }
+
+    #[test]
+    fn without_an_explicit_socket_discovery_decides() {
+        let found = Some(PathBuf::from("/tmp/term-meshd.sock"));
+        assert_eq!(replace_target_socket(None, || found.clone()), found);
+        assert_eq!(
+            replace_target_socket(Some(String::new()), || found.clone()),
+            found
+        );
+    }
 }
 
 #[cfg(test)]
