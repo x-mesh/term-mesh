@@ -56,7 +56,11 @@ OLD="$PARENT/.themes-old.$$"
 # themes sit in $OLD: put them back before deleting anything.
 cleanup() {
   if [[ ! -d "$DEST" && -d "$OLD" ]]; then
-    mv "$OLD" "$DEST"
+    if ! mv "$OLD" "$DEST"; then
+      echo "Error: could not restore $DEST; the previous themes are in $OLD" >&2
+      rm -rf "$TMP" "$STAGE"
+      return
+    fi
   fi
   rm -rf "$TMP" "$STAGE" "$OLD"
 }
