@@ -20,6 +20,8 @@ lives in the daemon:
 
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
+from __future__ import annotations
+
 import base64
 import os
 import signal
