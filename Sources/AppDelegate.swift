@@ -443,11 +443,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     weak var sidebarSelectionState: SidebarSelectionState?
     var workspaceObserver: NSObjectProtocol?
     var windowKeyObserver: NSObjectProtocol?
-    /// Main windows a socket command opened. Their first surface still asks for
-    /// focus after the command has returned, outside the socket policy, and
-    /// `ensureFocus` must not make the window key for that request. Cleared when
-    /// the window becomes key by any other route.
-    var socketOpenedWindowIDsAwaitingKey: Set<UUID> = []
+    /// Main windows a socket command opened, and windows a session restore
+    /// reopened. Their first surface still asks for focus after the command
+    /// returned, or after the restore made the saved active window key, and
+    /// `ensureFocus` must not make the window key for that request. Cleared
+    /// when the window becomes key by any other route.
+    var windowIDsAwaitingKey: Set<UUID> = []
     var shortcutMonitor: Any?
     var shortcutDefaultsObserver: NSObjectProtocol?
     private var terminalSettingsDefaultsObserver: NSObjectProtocol?
@@ -1840,9 +1841,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return mainWindowContexts[ObjectIdentifier(window)]
     }
 
-    func isSocketOpenedWindowAwaitingKey(_ window: NSWindow) -> Bool {
+    func isWindowAwaitingKey(_ window: NSWindow) -> Bool {
         guard let windowId = contextForMainWindow(window)?.windowId else { return false }
-        return socketOpenedWindowIDsAwaitingKey.contains(windowId)
+        return windowIDsAwaitingKey.contains(windowId)
     }
 
 #if DEBUG
@@ -2216,9 +2217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // `openRestoredWindows` makes the saved active window key once
             // every window is back.
             window.orderFront(nil)
+            windowIDsAwaitingKey.insert(windowId)
         } else if TerminalController.shouldSuppressSocketCommandActivation() {
             window.orderFront(nil)
-            socketOpenedWindowIDsAwaitingKey.insert(windowId)
+            windowIDsAwaitingKey.insert(windowId)
             if TerminalController.socketCommandAllowsInAppFocusMutations() {
                 setActiveMainWindow(window)
             }
@@ -2232,8 +2234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Reopen the windows a saved session spread its workspaces over, after
     /// the launch window restored its own, then make key the window that was
-    /// active when the session was saved. When that is the launch window, a
-    /// restored window still takes key afterwards; the cause is not known.
+    /// active when the session was saved.
     private func openRestoredWindows(_ pending: TabManager.PendingWindowRestore, launchWindow: NSWindow) {
         let session = pending.session
         var windowsByIndex: [Int: NSWindow] = [pending.launchIndex: launchWindow]
@@ -2245,8 +2246,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             $0.selectedWorkspaceID != nil && $0.selectedWorkspaceID == session.selectedWorkspaceID
         } ?? pending.launchIndex
         guard let active = windowsByIndex[activeIndex] else { return }
-        active.makeKeyAndOrderFront(nil)
-        setActiveMainWindow(active)
+        for (_, window) in windowsByIndex where window !== active {
+            if let windowId = contextForMainWindow(window)?.windowId {
+                windowIDsAwaitingKey.insert(windowId)
+            }
+        }
+        makeRestoredWindowKey(active)
+        guard !NSApp.isActive else { return }
+        // Activating the app makes AppKit pick a key window of its own,
+        // regardless of the one made key while the app was still inactive.
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self, weak active] _ in
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            MainActor.assumeIsolated {
+                guard let self, let active else { return }
+                self.makeRestoredWindowKey(active)
+            }
+        }
+    }
+
+    private func makeRestoredWindowKey(_ window: NSWindow) {
+        window.makeKeyAndOrderFront(nil)
+        setActiveMainWindow(window)
     }
 
     func savedWindowFrame(for tabManager: TabManager) -> SavedWindowFrame? {

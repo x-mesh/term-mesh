@@ -167,7 +167,7 @@ extension AppDelegate {
 
     func mainWindowDidBecomeKey(_ window: NSWindow) {
         if let windowId = contextForMainWindow(window)?.windowId {
-            socketOpenedWindowIDsAwaitingKey.remove(windowId)
+            windowIDsAwaitingKey.remove(windowId)
         }
         setActiveMainWindow(window)
     }
