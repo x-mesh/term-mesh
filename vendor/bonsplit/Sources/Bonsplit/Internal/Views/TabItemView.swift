@@ -85,6 +85,48 @@ enum TabItemStyling {
     }
 }
 
+/// The pill behind a tab and its host fill.
+struct TabItemFill: View {
+    let isSelected: Bool
+    let isHovered: Bool
+    let appearance: BonsplitConfiguration.Appearance
+    let saturation: Double
+    let hostBadge: TabHostBadge?
+
+    var body: some View {
+        background
+            .saturation(saturation)
+            .overlay { hostTint }
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        let pill = RoundedRectangle(cornerRadius: BonsplitCardMetrics.tabPillCornerRadius, style: .continuous)
+        Group {
+            if isSelected {
+                pill.fill(TabBarColors.activeTabBackground(for: appearance))
+            } else if TabItemStyling.shouldShowHoverBackground(isHovered: isHovered, isSelected: isSelected) {
+                pill.fill(TabBarColors.hoveredTabBackground(for: appearance))
+            } else {
+                Color.clear
+            }
+        }
+        .frame(height: BonsplitCardMetrics.tabPillHeight)
+    }
+
+    /// Kept out of the tab bar's saturation: an unfocused pane draws its tabs
+    /// in grayscale, and the host fill is what tells its remote tabs apart.
+    @ViewBuilder
+    private var hostTint: some View {
+        if let hostBadge,
+           let opacity = TabHostBadgeStyle.tabTintOpacity(badge: hostBadge, isSelected: isSelected) {
+            RoundedRectangle(cornerRadius: BonsplitCardMetrics.tabPillCornerRadius, style: .continuous)
+                .fill(Color(.sRGB, red: hostBadge.red, green: hostBadge.green, blue: hostBadge.blue, opacity: opacity))
+                .frame(height: BonsplitCardMetrics.tabPillHeight)
+        }
+    }
+}
+
 /// Individual tab view with icon, title, close button, and dirty indicator
 struct TabItemView: View {
     let tab: TabItem
@@ -220,7 +262,15 @@ struct TabItemView: View {
             minHeight: TabBarMetrics.tabHeight,
             maxHeight: TabBarMetrics.tabHeight
         )
-        .background(tabBackground.saturation(saturation))
+        .background(
+            TabItemFill(
+                isSelected: isSelected,
+                isHovered: isHovered,
+                appearance: appearance,
+                saturation: saturation,
+                hostBadge: tab.hostBadge
+            )
+        )
         .animation(.easeInOut(duration: 0.14), value: showsShortcutHint)
         .contentShape(Rectangle())
         // Middle click to close (macOS convention).
@@ -579,29 +629,6 @@ struct TabItemView: View {
             Bundle.module.localizedString(forKey: titleKey, value: defaultValue, table: nil),
             action: action
         )
-    }
-
-    // MARK: - Tab Background
-
-    @ViewBuilder
-    private var tabBackground: some View {
-        let pill = RoundedRectangle(cornerRadius: BonsplitCardMetrics.tabPillCornerRadius, style: .continuous)
-        Group {
-            if isSelected {
-                pill.fill(TabBarColors.activeTabBackground(for: appearance))
-            } else if TabItemStyling.shouldShowHoverBackground(isHovered: isHovered, isSelected: isSelected) {
-                pill.fill(TabBarColors.hoveredTabBackground(for: appearance))
-            } else {
-                Color.clear
-            }
-        }
-        .overlay {
-            if let badge = tab.hostBadge,
-               let opacity = TabHostBadgeStyle.tabTintOpacity(badge: badge, isSelected: isSelected) {
-                pill.fill(Color(.sRGB, red: badge.red, green: badge.green, blue: badge.blue, opacity: opacity))
-            }
-        }
-        .frame(height: BonsplitCardMetrics.tabPillHeight)
     }
 
     // MARK: - Close Button / Dirty Indicator
