@@ -131,3 +131,69 @@ final class WorkspaceEqualizeAfterPaneCloseTests: XCTestCase {
         XCTAssertFalse(Workspace.equalizesAfterPaneClose(isPeerMirror: true, teamNames: []))
     }
 }
+
+/// Closing a pane in a real workspace evens out the panes left behind. These
+/// go through Bonsplit itself: closing a pane's last tab removes the pane but
+/// reports only `didCloseTab`, while `closePane` reports `didClosePane`.
+@MainActor
+final class WorkspaceEqualizeAfterPaneCloseIntegrationTests: XCTestCase {
+
+    /// Each pane's share of the workspace width, keyed by panel id.
+    private func widths(_ workspace: Workspace, _ panels: [UUID]) -> [UUID: Double] {
+        var byPane: [String: Double] = [:]
+        func walk(_ node: ExternalTreeNode, width: Double) {
+            switch node {
+            case .pane(let pane):
+                byPane[pane.id] = width
+            case .split(let split):
+                let first = split.orientation == "horizontal" ? width * split.dividerPosition : width
+                let second = split.orientation == "horizontal" ? width * (1 - split.dividerPosition) : width
+                walk(split.first, width: first)
+                walk(split.second, width: second)
+            }
+        }
+        walk(workspace.bonsplitController.treeSnapshot(), width: 1)
+        var result: [UUID: Double] = [:]
+        for panel in panels {
+            if let pane = workspace.paneId(forPanelId: panel) {
+                result[panel] = byPane[pane.id.uuidString]
+            }
+        }
+        return result
+    }
+
+    /// A | B | C, then the middle pane goes away.
+    private func threeColumns() throws -> (Workspace, UUID, UUID, UUID) {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let a = try XCTUnwrap(workspace.panels.keys.first)
+        let b = try XCTUnwrap(workspace.newTerminalSplit(from: a, orientation: .horizontal)).id
+        let c = try XCTUnwrap(workspace.newTerminalSplit(from: b, orientation: .horizontal)).id
+        let before = widths(workspace, [a, b, c])
+        for panel in [a, b, c] {
+            XCTAssertEqual(before[panel] ?? 0, 1.0 / 3, accuracy: 1e-6)
+        }
+        return (workspace, a, b, c)
+    }
+
+    func testClosingAPanesLastTabEvensOutTheRow() throws {
+        let (workspace, a, b, c) = try threeColumns()
+        XCTAssertTrue(workspace.closePanel(b, force: true))
+        XCTAssertNil(workspace.paneId(forPanelId: b))
+        let after = widths(workspace, [a, c])
+        XCTAssertEqual(after[a] ?? 0, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(after[c] ?? 0, 0.5, accuracy: 1e-6)
+    }
+
+    func testClosingThePaneEvensOutTheRow() throws {
+        let (workspace, a, b, c) = try threeColumns()
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: b))
+        XCTAssertTrue(workspace.bonsplitController.closePane(pane))
+        XCTAssertFalse(workspace.bonsplitController.allPaneIds.contains(pane))
+        XCTAssertEqual(workspace.bonsplitController.allPaneIds.count, 2)
+        XCTAssertNil(workspace.paneId(forPanelId: b))
+        let after = widths(workspace, [a, c])
+        XCTAssertEqual(after[a] ?? 0, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(after[c] ?? 0, 0.5, accuracy: 1e-6)
+    }
+}
