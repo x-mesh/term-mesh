@@ -225,12 +225,78 @@ class HomebrewCaskTests(unittest.TestCase):
         self.assertEqual(self.cask("0.316.0-preview.1", "preview").returncode, 0)
         for token in ("term-mesh", "term-mesh@preview"):
             body = (self.tap / f"Casks/{token}.rb").read_text()
-            self.assertIn('uninstall quit: "com.termmesh.app"\n', body)
+            self.assertIn('quit:         "com.termmesh.app"\n', body)
             self.assertIn('args:         ["-x", "term-mesh"]', body)
             code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
             self.assertNotIn("term-meshd", code)
             proc = subprocess.run(("ruby", "-c", str(self.tap / f"Casks/{token}.rb")), capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def run_cask_hooks(self, token, home, running, marker_age):
+        """Load the rendered cask in a stub DSL, then run its early_script and postflight."""
+        harness = r'''
+require "fileutils"
+require "json"
+class Result
+  def success?; true; end
+end
+class Dsl
+  attr_reader :uninstall_args, :postflight_block, :calls
+  def initialize; @calls = []; end
+  def appdir; "/Apps"; end
+  def uninstall(**args); @uninstall_args = args; end
+  def postflight(&blk); @postflight_block = blk; end
+  def system_command(cmd, args: [], **_opts); @calls << [cmd, *args]; Result.new; end
+  def method_missing(*_args); nil; end
+  def respond_to_missing?(*_args); true; end
+end
+HOMEBREW_PREFIX = "/opt/homebrew"
+$dsl = Dsl.new
+def cask(_token, &blk); $dsl.instance_eval(&blk); end
+load ARGV[0]
+script = $dsl.uninstall_args.fetch(:early_script)
+shell = script[:args][1].sub("/usr/bin/pgrep -xq term-mesh", ARGV[1] == "1" ? "true" : "false")
+system(script[:executable], "-c", shell) or abort "early_script failed"
+marker = File.expand_path("~/Library/Caches/term-mesh/brew-cask-upgrade")
+written = File.exist?(marker)
+age = Float(ARGV[2])
+if age >= 0
+  FileUtils.mkdir_p(File.dirname(marker))
+  FileUtils.touch(marker, mtime: Time.now - age)
+end
+$dsl.instance_eval(&$dsl.postflight_block)
+puts JSON.dump({"quit" => $dsl.uninstall_args[:quit], "written" => written,
+                "left" => File.exist?(marker), "calls" => $dsl.calls})
+'''
+        proc = subprocess.run(
+            ("ruby", "-e", harness, str(self.tap / f"Casks/{token}.rb"), "1" if running else "0", str(marker_age)),
+            env={**os.environ, "HOME": str(home)}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_an_upgrade_relaunches_only_an_app_it_quit(self):
+        # Same marker path the app reads: BrewSelfUpdater.caskUpgradeMarkerPath.
+        swift = (ROOT / "Sources/BrewUpdate/BrewSelfUpdater.swift").read_text()
+        self.assertIn('"/Library/Caches/term-mesh/brew-cask-upgrade"', swift)
+        self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)
+        self.assertEqual(self.cask("0.316.0-preview.1", "preview").returncode, 0)
+        xattr = ["/usr/bin/xattr", "-dr", "com.apple.quarantine", "/Apps/term-mesh.app"]
+        relaunch = ["/usr/bin/open", "/Apps/term-mesh.app"]
+        for token in ("term-mesh", "term-mesh@preview"):
+            with self.subTest(token=token):
+                home = self.root / f"home-{token}"
+                quit = self.run_cask_hooks(token, home / "running", running=True, marker_age=-1)
+                self.assertEqual(quit["quit"], "com.termmesh.app")
+                self.assertTrue(quit["written"])
+                self.assertFalse(quit["left"])
+                self.assertEqual(quit["calls"], [xattr, relaunch])
+                idle = self.run_cask_hooks(token, home / "idle", running=False, marker_age=-1)
+                self.assertFalse(idle["written"])
+                self.assertEqual(idle["calls"], [xattr])
+                stale = self.run_cask_hooks(token, home / "stale", running=False, marker_age=3600)
+                self.assertFalse(stale["left"])
+                self.assertEqual(stale["calls"], [xattr])
 
     def test_stable_does_not_create_a_preview_cask(self):
         self.assertEqual(self.cask("0.315.0", "stable").returncode, 0)

@@ -57,6 +57,7 @@ final class SessionRestoreIdentityTests: XCTestCase {
         enum Failure: Error { case preparation, launch }
         var failure: Failure?
         var confirmed = true
+        var caskUpgradeQuit = false
         var events: [String] = []
 
         func prepareForUpdate() throws {
@@ -85,7 +86,8 @@ final class SessionRestoreIdentityTests: XCTestCase {
                     XCTAssertEqual(process.arguments?.first, "/test/upgrade.sh")
                     if self.failure == .launch { throw Failure.launch }
                 },
-                terminate: { self.events.append($0 ? "delayed quit" : "quit") }
+                terminate: { self.events.append($0 ? "delayed quit" : "quit") },
+                caskUpgradeIsQuittingApp: { self.caskUpgradeQuit }
             )
             return BrewSelfUpdater(testingRestart: actions, state: .readyToInstall(installed: "1", latest: "2"))
         }
@@ -121,7 +123,37 @@ final class SessionRestoreIdentityTests: XCTestCase {
         XCTAssertFalse(updater.triggerInstallAndRestart())
         XCTAssertEqual(probe.events, ["quit"])
     }
+
+    /// `brew upgrade` run outside the app quits it and relaunches it, as the
+    /// in-app update does, so that quit keeps Projects for the relaunch too.
+    func testCaskUpgradeQuitCountsAsRestartForUpdate() {
+        let probe = RestartProbe()
+        let updater = probe.updater()
+        XCTAssertFalse(updater.isRestartingForUpdate)
+        probe.caskUpgradeQuit = true
+        XCTAssertTrue(updater.isRestartingForUpdate)
+        XCTAssertEqual(probe.events, [])
+    }
 #endif
+
+    func testCaskUpgradeMarkerCountsOnlyWhileFresh() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let marker = dir.appendingPathComponent("brew-cask-upgrade").path
+        let now = Date()
+        XCTAssertFalse(BrewSelfUpdater.caskUpgradeIsQuittingApp(markerPath: marker, now: now))
+        XCTAssertTrue(FileManager.default.createFile(atPath: marker, contents: Data()))
+        for (age, fresh) in [(0.0, true), (60, true), (119, true), (121, false), (3600, false)] {
+            try FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: marker
+            )
+            XCTAssertEqual(
+                BrewSelfUpdater.caskUpgradeIsQuittingApp(markerPath: marker, now: now), fresh, "age \(age)"
+            )
+        }
+        XCTAssertTrue(BrewSelfUpdater.caskUpgradeMarkerPath.hasSuffix("/Library/Caches/term-mesh/brew-cask-upgrade"))
+    }
 
     func testUpdateCheckpointSurvivesLaterAutosaves() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

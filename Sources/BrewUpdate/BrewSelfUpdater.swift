@@ -110,6 +110,7 @@ final class BrewSelfUpdater {
         let showAlert: (NSAlert) -> NSApplication.ModalResponse
         let launch: (Process) throws -> Void
         let terminate: (Bool) -> Void
+        let caskUpgradeIsQuittingApp: () -> Bool
 
         static var live: Self {
             Self(
@@ -124,9 +125,29 @@ final class BrewSelfUpdater {
                     } else {
                         NSApp.terminate(nil)
                     }
-                }
+                },
+                caskUpgradeIsQuittingApp: { BrewSelfUpdater.caskUpgradeIsQuittingApp() }
             )
         }
+    }
+
+    /// Written by the cask's `uninstall early_script` when `brew upgrade` or
+    /// `brew reinstall` is about to quit a running app, and removed by the new
+    /// cask's postflight when it relaunches the app. Keep the path in step with
+    /// `render_cask` in scripts/update-homebrew-cask.sh.
+    nonisolated static let caskUpgradeMarkerPath =
+        NSHomeDirectory() + "/Library/Caches/term-mesh/brew-cask-upgrade"
+    /// The script runs just before brew quits the app. An older marker was left
+    /// by `brew uninstall` or a failed upgrade, not by the quit happening now.
+    nonisolated static let caskUpgradeMarkerLifetime: TimeInterval = 120
+
+    nonisolated static func caskUpgradeIsQuittingApp(
+        markerPath: String = caskUpgradeMarkerPath, now: Date = Date()
+    ) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: markerPath),
+              let modified = attributes[.modificationDate] as? Date else { return false }
+        let age = now.timeIntervalSince(modified)
+        return age > -caskUpgradeMarkerLifetime && age < caskUpgradeMarkerLifetime
     }
 
     private let restart: RestartActions
@@ -167,12 +188,14 @@ final class BrewSelfUpdater {
     /// Caskroom, and the two remove each other's install.
     private var helperSpawned = false
 
+    /// True for the in-app update and for a `brew upgrade` run outside the
+    /// app: both relaunch the app, so both keep its Projects for the relaunch.
     var isRestartingForUpdate: Bool {
 #if DEBUG
         if let directory = SessionRestoreSettings.stateDirectoryOverride(),
            FileManager.default.fileExists(atPath: directory + "/simulate-update-quit") { return true }
 #endif
-        return helperSpawned
+        return helperSpawned || restart.caskUpgradeIsQuittingApp()
     }
     /// Set while the ready-to-install pill stands for a channel switch rather
     /// than an upgrade of the installed cask.
