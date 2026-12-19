@@ -546,6 +546,49 @@ final class SessionRestoreIdentityTests: XCTestCase {
         XCTAssertEqual(farWindow.tabs.map(\.id), [far])
     }
 
+    /// The same out-of-range indexes, read back from a session file: an
+    /// `Int` that names no saved window decodes as written rather than being
+    /// dropped, restores its workspaces in a window of their own, and finds
+    /// no saved frame instead of reading outside `windows`.
+    func test_aDecodedWindowIndexOutsideTheSavedWindowsCostsOnlyTheFrame() throws {
+        let negative = UUID()
+        let first = UUID()
+        let far = UUID()
+        let json = Data("""
+        {
+          "version": 2,
+          "selectedIndex": 1,
+          "selectedWorkspaceID": "\(first.uuidString)",
+          "writerBundleID": "\(Bundle.main.bundleIdentifier ?? "")",
+          "windows": [
+            {"frame": {"x": 10, "y": 20, "width": 800, "height": 600}, "selectedWorkspaceID": "\(first.uuidString)"}
+          ],
+          "workspaces": [
+            {"id": "\(negative.uuidString)", "title": "Terminal 1", "directory": "/tmp", "isPinned": false, "windowIndex": -1},
+            {"id": "\(first.uuidString)", "title": "Terminal 2", "directory": "/tmp", "isPinned": false, "windowIndex": 0},
+            {"id": "\(far.uuidString)", "title": "Terminal 3", "directory": "/tmp", "isPinned": false, "windowIndex": 99}
+          ]
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(SavedSessionState.self, from: json)
+        XCTAssertEqual(decoded.workspaces.map(\.windowIndex), [-1, 0, 99])
+        XCTAssertEqual(decoded.windows?.count, 1)
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: decoded), [-1, 0, 99])
+
+        XCTAssertNil(AppDelegate.savedFrame(in: decoded, window: -1))
+        XCTAssertNil(AppDelegate.savedFrame(in: decoded, window: 99))
+
+        let launch = manager()
+        let pending = launch.restoreLaunchSessionForTests(decoded)
+        XCTAssertEqual(launch.tabs.map(\.id), [negative])
+        XCTAssertNil(launch.takeLaunchWindowFrame())
+        XCTAssertEqual(pending?.launchIndex, -1)
+        XCTAssertEqual(pending?.windows, [0, 99])
+
+        let farWindow = TabManager(restoringWindow: (decoded, 99), persistsSessionState: false)
+        XCTAssertEqual(farWindow.tabs.map(\.id), [far])
+    }
+
     func test_theSavedStateNamesTheSelectedWorkspace() {
         let tabs = manager()
         let selected = tabs.tabs.first { $0.id == tabs.selectedTabId }

@@ -24,8 +24,11 @@ With three windows, each holding two workspaces:
    relaunch both are on a screen, not where AppKit pulls the written frame
    (against the nearest screen edge), and the middle window is at the frame
    written for it.
-6. The middle window is closed. The session saves the other two under
-   window indexes 0 and 1, and the closed window's workspaces stay gone.
+6. The middle window is closed. The running app saves the session at once
+   without the closed window's workspaces and with every workspace of the
+   other two, each window's under its own index; after a relaunch those two
+   come back under window indexes 0 and 1, and the closed window's
+   workspaces stay gone.
 """
 
 from __future__ import annotations
@@ -307,23 +310,31 @@ def close_window_holding(client: termmesh, held: frozenset) -> None:
             return
 
 
-def wait_for_session_without(held: frozenset, windows_left: int) -> None:
+def wait_for_session_without(held: frozenset, kept: list) -> None:
     """While the app still runs, the session file drops the closed window's
-    workspaces and keeps one window entry per window left."""
+    workspaces, keeps one window entry per window left, and still holds
+    every workspace of those windows, each window's under an index of its
+    own."""
     def saved():
         try:
             session = json.loads(session_path().read_text())
         except (OSError, ValueError):
             return None
-        ids = {str(ws.get("id", "")).lower() for ws in session.get("workspaces") or []}
+        by_index: dict = {}
+        for ws in session.get("workspaces") or []:
+            by_index.setdefault(ws.get("windowIndex"), set()).add(str(ws.get("id", "")).lower())
+        ids = frozenset().union(*by_index.values()) if by_index else frozenset()
         windows = session.get("windows")
-        if held & ids or not isinstance(windows, list) or len(windows) != windows_left:
+        if held & ids or not isinstance(windows, list) or len(windows) != len(kept):
+            return None
+        if sorted(map(sorted, by_index.values())) != sorted(map(sorted, kept)):
             return None
         return session
 
     wait_for(
         saved, CLOSE_SAVE_TIMEOUT_S,
-        f"the session file to drop the closed window's workspaces {sorted(held)} and keep {windows_left} windows",
+        f"the session file to drop the closed window's workspaces {sorted(held)} "
+        f"and keep the {len(kept)} windows left, each with all its workspaces: {[sorted(k) for k in kept]}",
         step_s=0.1,
     )
 
@@ -392,7 +403,7 @@ def main() -> int:
             rows = windows_by_workspaces(client)
             if set(rows) != {launch, last}:
                 fail(f"closing the middle window left {[sorted(h) for h in rows]}")
-            wait_for_session_without(middle, windows_left=2)
+            wait_for_session_without(middle, kept=[launch, last])
             print("close: the running app saved the session without the closed window's workspaces")
             focus_window_holding(client, rows, last)
             rows = relaunch_and_check(client, rows, last)
