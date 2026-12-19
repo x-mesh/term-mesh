@@ -314,7 +314,7 @@ def wait_for_session_without(held: frozenset, kept: list) -> None:
     """While the app still runs, the session file drops the closed window's
     workspaces, keeps one window entry per window left, and still holds
     every workspace of those windows, each window's under an index of its
-    own."""
+    own, numbered 0..n-1 with no gap where the closed window was."""
     def saved():
         try:
             session = json.loads(session_path().read_text())
@@ -327,6 +327,8 @@ def wait_for_session_without(held: frozenset, kept: list) -> None:
         windows = session.get("windows")
         if held & ids or not isinstance(windows, list) or len(windows) != len(kept):
             return None
+        if set(by_index) != set(range(len(kept))):
+            return None
         if sorted(map(sorted, by_index.values())) != sorted(map(sorted, kept)):
             return None
         return session
@@ -334,7 +336,8 @@ def wait_for_session_without(held: frozenset, kept: list) -> None:
     wait_for(
         saved, CLOSE_SAVE_TIMEOUT_S,
         f"the session file to drop the closed window's workspaces {sorted(held)} "
-        f"and keep the {len(kept)} windows left, each with all its workspaces: {[sorted(k) for k in kept]}",
+        f"and keep the {len(kept)} windows left as windowIndex 0..{len(kept) - 1}, "
+        f"each with all its workspaces: {[sorted(k) for k in kept]}",
         step_s=0.1,
     )
 
