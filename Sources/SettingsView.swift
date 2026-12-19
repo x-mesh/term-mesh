@@ -135,6 +135,7 @@ func paneTransitionSpeedDetail(for duration: Double) -> String {
 enum SettingsSection: String, CaseIterable, Identifiable {
     case app = "app"
     case terminal = "terminal"
+    case terminalThemes = "terminalThemes"
     case workspaceColors = "workspaceColors"
     case automation = "automation"
     case agentTeams = "agentTeams"
@@ -158,6 +159,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .app: return "App"
         case .terminal: return "Terminal"
+        case .terminalThemes: return "Terminal Themes"
         case .workspaceColors: return "Workspace Colors"
         case .automation: return "Automation"
         case .agentTeams: return "Agent Teams"
@@ -181,6 +183,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .app: return "gear"
         case .terminal: return "character.cursor.ibeam"
+        case .terminalThemes: return "paintbrush"
         case .workspaceColors: return "paintpalette"
         case .automation: return "bolt.horizontal"
         case .agentTeams: return "person.3"
@@ -202,7 +205,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var category: SettingsSectionCategory {
         switch self {
-        case .app, .terminal, .workspaceColors: return .general
+        case .app, .terminal, .terminalThemes, .workspaceColors: return .general
         case .automation, .agentTeams, .agentRunbooks, .agentCLIPaths, .agentModels, .worktrees: return .agents
         case .dashboard, .mobileRemoteControl, .services, .peerFederation, .projectSync: return .network
         case .browser: return .browser
@@ -214,7 +217,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var searchKeywords: [String] {
         switch self {
         case .app: return ["app", "update", "channel", "preview", "stable", "homebrew", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
-        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
+        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
+        case .terminalThemes: return ["theme", "terminal", "light", "dark", "color", "palette", "contrast", "preview", "ghostty"]
         case .workspaceColors: return ["workspace", "color", "indicator", "palette", "custom"]
         case .automation: return ["automation", "socket", "claude", "port", "integration", "password"]
         case .agentTeams: return ["agent", "team", "leader", "model", "directory", "rendering", "interval", "refresh", "recycle", "auto", "delegation", "distribution", "worker", "participation", "canary", "shadow", "overlap"]
@@ -835,7 +839,21 @@ struct SettingsView: View {
 
     // MARK: - Content Panel
 
+    @ViewBuilder
     private var settingsContentPanel: some View {
+        if selectedSection == .terminalThemes {
+            // The page scrolls its own theme list and sizes its preview to the window, so it
+            // cannot sit inside the shared ScrollView.
+            TerminalThemeSettingsPage()
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+                .padding(.top, 52)
+        } else {
+            scrollingContentPanel
+        }
+    }
+
+    private var scrollingContentPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 sectionContent(for: selectedSection)
@@ -868,6 +886,8 @@ struct SettingsView: View {
             sectionApp
         case .terminal:
             sectionTerminal
+        case .terminalThemes:
+            TerminalThemeSettingsPage()
         case .workspaceColors:
             sectionWorkspaceColors
         case .automation:
@@ -1169,8 +1189,6 @@ struct SettingsView: View {
         let showsFontSize = settingsMatch("font", "size", "terminal")
         let showsFontSmoothing = settingsMatch("font", "smoothing", "thicken", "terminal")
         let showsFontSettings = showsFontFamily || showsFallbackFont || showsFontSize || showsFontSmoothing
-        let showsLightTheme = settingsMatch("theme", "light", "terminal")
-        let showsDarkTheme = settingsMatch("theme", "dark", "terminal")
         let showsCursorStyle = settingsMatch("cursor", "style", "block", "bar", "underline", "terminal")
         let showsCursorColor = settingsMatch("cursor", "color", "terminal")
         let showsCursorEffect = settingsMatch("cursor", "effect", "trail", "pulse", "warp", "sweep", "tail", "ripple", "boom", "animation", "shader", "terminal")
@@ -1187,12 +1205,11 @@ struct SettingsView: View {
         let showsMotion = settingsMatch(
             "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
         )
-        let showsTerminalAppearance = showsFontSettings || showsLightTheme || showsDarkTheme
         let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump
             || showsScrollback || showsKeepShells
         let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
-        if showsTerminalAppearance {
+        if showsFontSettings {
         SettingsCard {
             if !isSearching && showsFontSettings {
                 SettingsSectionHeader(title: "Font")
@@ -1350,72 +1367,6 @@ struct SettingsView: View {
                                 .frame(width: 28, alignment: .trailing)
                         }
                     }
-                }
-            }
-
-            if showsLightTheme {
-                if showsFontSettings {
-                    SettingsCardDivider()
-                }
-                if !isSearching {
-                    SettingsSectionHeader(title: "Themes")
-                }
-
-                SettingsCardRow(
-                    "Light Theme",
-                    verbatimSubtitle: settingsStatusSubtitle(
-                        terminalThemeSettingSource(theme: terminalThemeLight, companion: terminalThemeDark),
-                        detail: terminalThemeSettingDetail(
-                            theme: terminalThemeLight,
-                            companion: terminalThemeDark,
-                            companionLabel: "Dark Theme"
-                        )
-                    ),
-                    controlWidth: pickerColumnWidth
-                ) {
-                    Picker("", selection: $terminalThemeLight) {
-                        Text("Default (from config)").tag("")
-                        Divider()
-                        ForEach(TerminalThemeList.bundledThemeNames(for: .light), id: \.self) { theme in
-                            Text(theme).tag(theme)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                }
-            }
-
-            if showsDarkTheme {
-                if showsLightTheme {
-                    SettingsCardDivider()
-                } else if showsFontSettings {
-                    SettingsCardDivider()
-                }
-                if !isSearching && !showsLightTheme {
-                    SettingsSectionHeader(title: "Themes")
-                }
-
-                SettingsCardRow(
-                    "Dark Theme",
-                    verbatimSubtitle: settingsStatusSubtitle(
-                        terminalThemeSettingSource(theme: terminalThemeDark, companion: terminalThemeLight),
-                        detail: terminalThemeSettingDetail(
-                            theme: terminalThemeDark,
-                            companion: terminalThemeLight,
-                            companionLabel: "Light Theme"
-                        )
-                    ),
-                    controlWidth: pickerColumnWidth
-                ) {
-                    Picker("", selection: $terminalThemeDark) {
-                        Text("Default (from config)").tag("")
-                        Divider()
-                        ForEach(TerminalThemeList.bundledThemeNames(for: .dark), id: \.self) { theme in
-                            Text(theme).tag(theme)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
                 }
             }
         }
@@ -1812,7 +1763,7 @@ struct SettingsView: View {
             }
         }
 
-        if showsTerminalAppearance || showsTerminalBehavior {
+        if showsFontSettings || showsTerminalBehavior {
             SettingsCardNote("These settings override your ghostty config file. Select \"Default\" or \"Reset\" to use the config file value.")
         }
     }

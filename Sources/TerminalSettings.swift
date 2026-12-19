@@ -342,96 +342,8 @@ enum CursorEffect: String, CaseIterable {
 
 // MARK: - Bundled Theme List
 
-enum ThemeBrightness {
-    case light
-    case dark
-}
-
 enum TerminalThemeList {
-    private static var cachedNames: [String]?
-    private static var cachedLight: [String]?
-    private static var cachedDark: [String]?
-
-    /// Returns sorted list of bundled ghostty theme names.
-    static func bundledThemeNames() -> [String] {
-        if let cached = cachedNames { return cached }
-
-        let names = loadThemeNames()
-        cachedNames = names
-        return names
-    }
-
-    /// Returns bundled theme names filtered by brightness.
-    static func bundledThemeNames(for brightness: ThemeBrightness) -> [String] {
-        switch brightness {
-        case .light:
-            if let cached = cachedLight { return cached }
-        case .dark:
-            if let cached = cachedDark { return cached }
-        }
-
-        classifyThemes()
-
-        switch brightness {
-        case .light: return cachedLight ?? []
-        case .dark: return cachedDark ?? []
-        }
-    }
-
-    private static func classifyThemes() {
-        guard let dir = findThemesDirectory() else {
-            cachedLight = []
-            cachedDark = []
-            return
-        }
-
-        var light: [String] = []
-        var dark: [String] = []
-
-        for name in bundledThemeNames() {
-            let fileURL = dir.appendingPathComponent(name)
-            let isLight = isLightTheme(at: fileURL)
-            if isLight {
-                light.append(name)
-            } else {
-                dark.append(name)
-            }
-        }
-
-        cachedLight = light
-        cachedDark = dark
-    }
-
-    /// Parses the theme file's background color and returns true if luminance > 0.5.
-    private static func isLightTheme(at url: URL) -> Bool {
-        guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return false }
-
-        for line in contents.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("background") else { continue }
-            let parts = trimmed.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let key = parts[0].trimmingCharacters(in: .whitespaces)
-            guard key == "background" else { continue }
-            let hex = parts[1].trimmingCharacters(in: .whitespaces)
-            return hexLuminance(hex) > 0.5
-        }
-
-        return false // no background line → assume dark
-    }
-
-    /// Computes perceived luminance (0–1) from a hex color string like "#0d1117".
-    private static func hexLuminance(_ hex: String) -> Double {
-        var h = hex
-        if h.hasPrefix("#") { h = String(h.dropFirst()) }
-        guard h.count == 6, let rgb = UInt32(h, radix: 16) else { return 0 }
-        let r = Double((rgb >> 16) & 0xFF) / 255.0
-        let g = Double((rgb >> 8) & 0xFF) / 255.0
-        let b = Double(rgb & 0xFF) / 255.0
-        return 0.299 * r + 0.587 * g + 0.114 * b
-    }
-
-    private static func findThemesDirectory() -> URL? {
+    static func findThemesDirectory() -> URL? {
         let bundle = Bundle.main
         let fm = FileManager.default
 
@@ -458,24 +370,6 @@ enum TerminalThemeList {
         }
 
         return nil
-    }
-
-    private static func loadThemeNames() -> [String] {
-        guard let dir = findThemesDirectory() else { return [] }
-
-        do {
-            let contents = try FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            )
-            return contents
-                .map { $0.lastPathComponent }
-                .filter { !$0.hasPrefix(".") }
-                .sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
-        } catch {
-            return []
-        }
     }
 }
 

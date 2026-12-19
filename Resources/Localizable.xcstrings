@@ -1,6 +1,406 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Becomes %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "적용하면 %@"
+          }
+        }
+      }
+    },
+    "Cursor position": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커서 위치"
+          }
+        }
+      }
+    },
+    "By Name": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름순"
+          }
+        }
+      }
+    },
+    "Most Readable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 쉬운 순"
+          }
+        }
+      }
+    },
+    "Darkest First": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "어두운 순"
+          }
+        }
+      }
+    },
+    "Recently Used": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최근 사용순"
+          }
+        }
+      }
+    },
+    "Sort": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정렬"
+          }
+        }
+      }
+    },
+    "Terminal Themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널 테마"
+          }
+        }
+      }
+    },
+    "Search themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테마 검색"
+          }
+        }
+      }
+    },
+    "No preview for this theme": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 테마는 미리보기가 없습니다."
+          }
+        }
+      }
+    },
+    "Hide themes with hard-to-read colors": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 어려운 색이 있는 테마 숨기기"
+          }
+        }
+      }
+    },
+    "No matching themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 테마 없음"
+          }
+        }
+      }
+    },
+    "%lld themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테마 %lld개"
+          }
+        }
+      }
+    },
+    "%lld hard-to-read colors": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 어려운 색 %lld개"
+          }
+        }
+      }
+    },
+    "Shell": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸"
+          }
+        }
+      }
+    },
+    "Code": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "코드"
+          }
+        }
+      }
+    },
+    "Apply to Light": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트에 적용"
+          }
+        }
+      }
+    },
+    "Apply to Dark": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크에 적용"
+          }
+        }
+      }
+    },
+    "Every color in this sample is readable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 견본의 색은 모두 읽기 쉽습니다."
+          }
+        }
+      }
+    },
+    "Hard-to-read colors in this sample: %lld": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 견본에서 읽기 어려운 색: %lld개"
+          }
+        }
+      }
+    },
+    "Hard to read": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 어려움"
+          }
+        }
+      }
+    },
+    "Fair": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보통"
+          }
+        }
+      }
+    },
+    "Good": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "좋음"
+          }
+        }
+      }
+    },
+    "Foreground": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본 글자"
+          }
+        }
+      }
+    },
+    "Red": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빨강"
+          }
+        }
+      }
+    },
+    "Green": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "초록"
+          }
+        }
+      }
+    },
+    "Yellow": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "노랑"
+          }
+        }
+      }
+    },
+    "Blue": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파랑"
+          }
+        }
+      }
+    },
+    "Magenta": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자주"
+          }
+        }
+      }
+    },
+    "Cyan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "청록"
+          }
+        }
+      }
+    },
+    "Bright Black": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "밝은 검정"
+          }
+        }
+      }
+    },
+    "Color %lld": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "색 %lld"
+          }
+        }
+      }
+    },
+    "Body text": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "본문"
+          }
+        }
+      }
+    },
+    "Errors, deletions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오류·삭제"
+          }
+        }
+      }
+    },
+    "Success, additions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "성공·추가"
+          }
+        }
+      }
+    },
+    "Warnings": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "경고"
+          }
+        }
+      }
+    },
+    "Directories, functions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "디렉터리·함수"
+          }
+        }
+      }
+    },
+    "Keywords": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키워드"
+          }
+        }
+      }
+    },
+    "Prompt, numbers": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프롬프트·숫자"
+          }
+        }
+      }
+    },
+    "Comments, dim text": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주석·흐린 글자"
+          }
+        }
+      }
+    },
     "Let other Macs add remote panes here": {
       "localizations": {
         "ko": {

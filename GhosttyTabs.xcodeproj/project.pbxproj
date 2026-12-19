@@ -123,6 +123,8 @@
 		5A57E1F90000000000000007 /* PasteShelfOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A57E1F90000000000000008 /* PasteShelfOverlay.swift */; };
 			CVB00010 /* AppearanceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00010 /* AppearanceSettings.swift */; };
 			CVB00039 /* TerminalSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00039 /* TerminalSettings.swift */; };
+			TTC00002 /* TerminalThemeCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00001 /* TerminalThemeCatalog.swift */; };
+			TTC00006 /* TerminalThemeSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00005 /* TerminalThemeSettingsPage.swift */; };
 			CVB00011 /* Logging.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00011 /* Logging.swift */; };
 			CVB00012 /* AppDelegateHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00012 /* AppDelegateHelpers.swift */; };
 			CVB00013 /* SettingsDebugViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00013 /* SettingsDebugViews.swift */; };
@@ -370,6 +372,7 @@
 			4704CF490000000000000002 /* RenderTokenProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4704CF490000000000000001 /* RenderTokenProbeTests.swift */; };
 				F5000000A1B2C3D4E5F60718 /* IMEArrowKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5000001A1B2C3D4E5F60718 /* IMEArrowKeyTests.swift */; };
 				F6000000A1B2C3D4E5F60799 /* WorkspaceSplitEqualizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6000001A1B2C3D4E5F60799 /* WorkspaceSplitEqualizationTests.swift */; };
+				TTC00004 /* TerminalThemeCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00003 /* TerminalThemeCatalogTests.swift */; };
 				F6000000A1B2C3D4E5F60718 /* SplitNodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6000001A1B2C3D4E5F60718 /* SplitNodeTests.swift */; };
 				F7000000A1B2C3D4E5F60718 /* IMEHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7000001A1B2C3D4E5F60718 /* IMEHistoryTests.swift */; };
 				F8000000A1B2C3D4E5F60718 /* IMESendKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8000001A1B2C3D4E5F60718 /* IMESendKeyTests.swift */; };
@@ -628,6 +631,8 @@
 			A15100000000000000000008 /* WorkspaceRetrievalStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRetrievalStoreTests.swift; sourceTree = "<group>"; };
 			CVS00010 /* AppearanceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettings.swift; sourceTree = "<group>"; };
 			CVS00039 /* TerminalSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettings.swift; sourceTree = "<group>"; };
+			TTC00001 /* TerminalThemeCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeCatalog.swift; sourceTree = "<group>"; };
+			TTC00005 /* TerminalThemeSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeSettingsPage.swift; sourceTree = "<group>"; };
 			CVS00011 /* Logging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logging.swift; sourceTree = "<group>"; };
 			CVS00012 /* AppDelegateHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegateHelpers.swift; sourceTree = "<group>"; };
 			CVS00013 /* SettingsDebugViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDebugViews.swift; sourceTree = "<group>"; };
@@ -877,6 +882,7 @@
 			4704CF490000000000000001 /* RenderTokenProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderTokenProbeTests.swift; sourceTree = "<group>"; };
 			F5000001A1B2C3D4E5F60718 /* IMEArrowKeyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMEArrowKeyTests.swift; sourceTree = "<group>"; };
 			F6000001A1B2C3D4E5F60799 /* WorkspaceSplitEqualizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitEqualizationTests.swift; sourceTree = "<group>"; };
+			TTC00003 /* TerminalThemeCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeCatalogTests.swift; sourceTree = "<group>"; };
 			F6000001A1B2C3D4E5F60718 /* SplitNodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitNodeTests.swift; sourceTree = "<group>"; };
 			F7000001A1B2C3D4E5F60718 /* IMEHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMEHistoryTests.swift; sourceTree = "<group>"; };
 			F8000001A1B2C3D4E5F60718 /* IMESendKeyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMESendKeyTests.swift; sourceTree = "<group>"; };
@@ -1153,6 +1159,8 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					A151000000000000000000D7 /* DiagnosticsActivityViews.swift */,
 					CVS00010 /* AppearanceSettings.swift */,
 					CVS00039 /* TerminalSettings.swift */,
+					TTC00001 /* TerminalThemeCatalog.swift */,
+					TTC00005 /* TerminalThemeSettingsPage.swift */,
 					CVS00011 /* Logging.swift */,
 					CVS00012 /* AppDelegateHelpers.swift */,
 					CVS00013 /* SettingsDebugViews.swift */,
@@ -1433,6 +1441,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F5000001A1B2C3D4E5F60718 /* IMEArrowKeyTests.swift */,
 				F6000001A1B2C3D4E5F60718 /* SplitNodeTests.swift */,
 				F6000001A1B2C3D4E5F60799 /* WorkspaceSplitEqualizationTests.swift */,
+				TTC00003 /* TerminalThemeCatalogTests.swift */,
 				F7000001A1B2C3D4E5F60718 /* IMEHistoryTests.swift */,
 				F8000001A1B2C3D4E5F60718 /* IMESendKeyTests.swift */,
 				F9000001A1B2C3D4E5F60718 /* AutoReplyDetectorTests.swift */,
@@ -1773,6 +1782,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					A151000000000000000000D3 /* DiagnosticsActivityViews.swift in Sources */,
 					CVB00010 /* AppearanceSettings.swift in Sources */,
 					CVB00039 /* TerminalSettings.swift in Sources */,
+					TTC00002 /* TerminalThemeCatalog.swift in Sources */,
+					TTC00006 /* TerminalThemeSettingsPage.swift in Sources */,
 					CVB00011 /* Logging.swift in Sources */,
 					CVB00012 /* AppDelegateHelpers.swift in Sources */,
 					CVB00013 /* SettingsDebugViews.swift in Sources */,
@@ -2026,6 +2037,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F5000000A1B2C3D4E5F60718 /* IMEArrowKeyTests.swift in Sources */,
 				F6000000A1B2C3D4E5F60718 /* SplitNodeTests.swift in Sources */,
 				F6000000A1B2C3D4E5F60799 /* WorkspaceSplitEqualizationTests.swift in Sources */,
+				TTC00004 /* TerminalThemeCatalogTests.swift in Sources */,
 				F7000000A1B2C3D4E5F60718 /* IMEHistoryTests.swift in Sources */,
 				F8000000A1B2C3D4E5F60718 /* IMESendKeyTests.swift in Sources */,
 				F9000000A1B2C3D4E5F60718 /* AutoReplyDetectorTests.swift in Sources */,
