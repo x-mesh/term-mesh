@@ -191,6 +191,7 @@ final class WorkspaceEqualizeAfterPaneCloseIntegrationTests: XCTestCase {
         XCTAssertTrue(workspace.bonsplitController.closePane(pane))
         XCTAssertFalse(workspace.bonsplitController.allPaneIds.contains(pane))
         XCTAssertEqual(workspace.bonsplitController.allPaneIds.count, 2)
+        XCTAssertNil(workspace.paneId(forPanelId: b))
         let after = widths(workspace, [a, c])
         XCTAssertEqual(after[a] ?? 0, 0.5, accuracy: 1e-6)
         XCTAssertEqual(after[c] ?? 0, 0.5, accuracy: 1e-6)
