@@ -36,6 +36,82 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(first.kind, "")
     }
 
+    func test_onlyThisMacsOwnDaemonPaneGetsANewShellWhenItsShellEndedWithTheDaemon() {
+        func replaces(owned: Bool = true, mirror: Bool = false, quitting: Bool = false, replacing: Bool = false) -> Bool {
+            DaemonOwnedPanes.replacesShellEndedWithDaemon(
+                isDaemonOwned: owned, isMirror: mirror, appIsQuitting: quitting, alreadyReplacing: replacing
+            )
+        }
+        XCTAssertTrue(replaces())
+        // A pane showing another machine's shell keeps its banner.
+        XCTAssertFalse(replaces(owned: false))
+        // A mirror follows the layout its host serves.
+        XCTAssertFalse(replaces(mirror: true))
+        // A pane the app is leaving keeps its spec for the saved session.
+        XCTAssertFalse(replaces(quitting: true))
+        // One new shell per pane.
+        XCTAssertFalse(replaces(replacing: true))
+    }
+
+    private struct ReplacementRecorder {
+        var replaced: [Int] = []
+        var discarded: [Int] = []
+        var ended: [Int] = []
+        var failures: [String] = []
+    }
+
+    private struct StartFailed: Error {}
+
+    private func finishReplacement(
+        attach: () async throws -> Int,
+        quitting: Bool = false,
+        paneThere: Bool = true
+    ) async -> (DaemonOwnedPanes.ShellReplacementOutcome, ReplacementRecorder) {
+        var recorder = ReplacementRecorder()
+        let outcome = await DaemonOwnedPanes.finishShellReplacement(
+            attach: attach,
+            appIsQuitting: { quitting },
+            replace: { shell in
+                guard paneThere else { return false }
+                recorder.replaced.append(shell)
+                return true
+            },
+            discard: { recorder.discarded.append($0) },
+            end: { recorder.ended.append($0) },
+            onFailure: { recorder.failures.append(String(describing: $0)) }
+        )
+        return (outcome, recorder)
+    }
+
+    func test_aNewShellTakesThePaneWhoseShellEndedWithTheDaemon() async {
+        let (outcome, recorder) = await finishReplacement(attach: { 7 })
+        XCTAssertEqual(outcome, .replaced)
+        XCTAssertEqual(recorder.replaced, [7])
+        XCTAssertEqual(recorder.discarded + recorder.ended, [])
+        XCTAssertEqual(recorder.failures, [])
+    }
+
+    func test_aPaneWhoseNewShellDoesNotComeGoesBackToItsBanner() async {
+        let (outcome, recorder) = await finishReplacement(attach: { throw StartFailed() })
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(recorder.failures.count, 1)
+        XCTAssertEqual(recorder.replaced + recorder.discarded + recorder.ended, [])
+    }
+
+    func test_aNewShellThatComesAfterTheAppStartedToQuitIsEndedAndThePaneKept() async {
+        let (outcome, recorder) = await finishReplacement(attach: { 7 }, quitting: true)
+        XCTAssertEqual(outcome, .appQuit)
+        XCTAssertEqual(recorder.ended, [7])
+        XCTAssertEqual(recorder.replaced + recorder.discarded, [])
+    }
+
+    func test_aNewShellForAPaneClosedMeanwhileIsDiscarded() async {
+        let (outcome, recorder) = await finishReplacement(attach: { 7 }, paneThere: false)
+        XCTAssertEqual(outcome, .paneGone)
+        XCTAssertEqual(recorder.discarded, [7])
+        XCTAssertEqual(recorder.replaced + recorder.ended, [])
+    }
+
     func test_theLoginShellIsAPath() {
         XCTAssertEqual(DaemonOwnedPanes.loginShell(environment: ["SHELL": "/opt/bin/fish"]), "/opt/bin/fish")
         // A name the daemon would have to search for is not what it is given.

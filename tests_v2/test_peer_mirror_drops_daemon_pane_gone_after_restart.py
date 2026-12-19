@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""A mirror settles once the host's daemon restarts and a daemon pane's shell is gone.
+"""A daemon pane gets a new shell once the host's daemon restarts, and a mirror settles.
 
 On 2026-12-18 the host's term-meshd exited and the app started a new one. The
-host's daemon panes then ended on "restarted — the shell ended", but the host
-kept listing them in its workspace layout with session_owner_surface_id. A
-viewer mirroring that workspace tried to attach each one every second, the new
-daemon refused every attach ("surface not found"), and the mirror stayed
-degraded with a split tree it could not take a divider drag in.
+host's daemon panes then ended on "restarted — the shell ended" and stayed so
+for as long as the app ran: the daemon cannot run a shell whose spec says never
+to restart it again, and the app never asked for another. The host also kept
+listing those panes in its workspace layout, so a viewer mirroring the
+workspace tried to attach each one every second, the new daemon refused every
+attach ("surface not found"), and the mirror stayed degraded.
 
-The host now leaves such a pane out of the layout it serves and re-announces
-the layout when the pane ends.
+The host now starts a new shell in such a pane, where the old one last was,
+and serves the new surface in its place.
 
 Asserted, on a workspace A | (B / D) where A and B are app panes and D's shell
 lives in the daemon:
-- after the daemon is killed and restarted, the host's D shows the restart
-  banner and stays in the host's own workspace;
+- after the daemon is killed and restarted, D leaves the host's workspace and
+  one new daemon-owned surface D' takes its place, with a shell that runs a
+  command;
 - the live mirror reaches layout_recovery "ready" with no missing pane, and
-  maps exactly A and B.
+  maps exactly A, B and D'.
 
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
@@ -37,7 +39,6 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 DAEMON_SOCKET = os.environ.get("TERMMESH_DAEMON_UNIX_PATH", "")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
-RESTART_BANNER = "restarted — the shell ended"
 
 
 def fail(msg: str) -> None:
@@ -105,18 +106,31 @@ def start_daemon(image: str) -> subprocess.Popen:
     return subprocess.Popen([image], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
 
 
-def restart_banner_on(c, panel_id: str) -> bool:
-    """Whether this panel's own relay session shows the restart banner.
+def wait_for_new_shell(c, ws: str, ended: str, known: set[str], what: str) -> str:
+    """The surface that replaced `ended`, once it runs a daemon shell.
 
-    Other rows can end on the same banner: a viewer's mirror of the pane
-    attaches the same daemon surface. Only the panel's own row is proof.
+    The host swaps the pane's panel, so the new shell has a new surface id:
+    `ended` leaves the workspace and exactly one surface outside `known`
+    takes its place.
     """
-    rows = c.peer_pane_status().get("pane_sessions") or []
-    return any(
-        (r.get("panel_id") or "").lower() == panel_id.lower()
-        and RESTART_BANNER in ((r.get("banner") or {}).get("text") or "")
-        for r in rows
-    )
+    def replaced():
+        now = {s for _, s, _ in c.list_surfaces(ws)}
+        if ended in now:
+            return None
+        fresh = now - known
+        return next(iter(fresh)) if len(fresh) == 1 else None
+
+    new = wait_for(replaced, 60, what)
+    state = c._call("debug.daemon_fallback_banner", {"surface_id": new}) or {}
+    if not state.get("daemon_owned"):
+        fail(f"the replacement pane does not run a daemon shell: {state!r}")
+    if state.get("showing"):
+        fail(f"the replacement pane fell back to an app shell: {state!r}")
+    # Typed as an expression so the echoed command line cannot match.
+    c.send_surface(new, "echo tm-e2e-new-shell-$((40+2))\n")
+    wait_for(lambda: "tm-e2e-new-shell-42" in c.read_terminal_text(new), 20,
+             "the replacement shell to run a command")
+    return new
 
 
 def new_surface(c, ws: str, before: set[str], direction: str, what: str) -> str:
@@ -192,21 +206,21 @@ def main() -> int:
                     30, "the replacement daemon to listen",
                 )
 
-                wait_for(lambda: restart_banner_on(c, pane_d), 60,
-                         "the host's daemon pane to end on the restart banner")
-
-                if pane_d not in {s for _, s, _ in c.list_surfaces(host_ws)}:
-                    fail("the host closed its own ended daemon pane; it must stay on its banner")
+                pane_d2 = wait_for_new_shell(
+                    c, host_ws, pane_d, {pane_a, pane_b, pane_d},
+                    "a new daemon shell to take D's place",
+                )
 
                 def settled():
                     status = c.peer_mirror_status()
                     recovery = status.get("layout_recovery") or {}
                     if recovery.get("state") != "ready" or recovery.get("missing_pane_count"):
                         return None
-                    return status if mapped() == {hex_id(pane_a), hex_id(pane_b)} else None
+                    want = {hex_id(pane_a), hex_id(pane_b), hex_id(pane_d2)}
+                    return status if mapped() == want else None
 
-                wait_for(settled, 45, "the mirror to settle ready on A and B")
-                print("PASS: the mirror dropped the daemon pane whose shell ended with the old daemon")
+                wait_for(settled, 45, "the mirror to settle ready on A, B and D'")
+                print("PASS: the daemon pane got a new shell after the daemon restarted, and the mirror settled")
             finally:
                 try:
                     mirror = c.peer_mirror_status().get("workspace_id")

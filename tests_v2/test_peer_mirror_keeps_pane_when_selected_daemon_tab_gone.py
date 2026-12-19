@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""A pane whose selected tab is a daemon tab that ended stays in the mirror.
+"""A selected daemon tab gets a new shell in its own tab once the daemon restarts.
 
-The host serves a pane under one of its tabs. It used to take the selected tab
-only, so when the selected tab was a daemon tab whose shell ended with an
-earlier daemon, the whole pane left the layout, live tabs included, and a
-viewer lost that pane.
+The host serves a pane under one of its tabs. When the selected tab was a
+daemon tab whose shell ended with an earlier daemon, the whole pane left the
+layout, live tabs included, and a viewer lost that pane. The host now starts a
+new shell in that tab, so the pane keeps its tabs and its selection.
 
 Asserted, on a workspace A | B where pane B holds an app tab and a selected
 daemon tab D:
-- after the daemon is killed and restarted, D still shows the restart banner
-  on the host and is still pane B's selected tab;
+- after the daemon is killed and restarted, one new daemon-owned surface D'
+  replaces D in pane B, which still holds two tabs with D' selected;
 - the live mirror reaches layout_recovery "ready" with no missing pane, maps
-  A and B's live tab, and no longer maps D.
+  A and pane B under D', and no longer maps D.
 
 Loopback: the app mirrors its own workspace through the in-app peer server.
 """
@@ -36,10 +36,10 @@ from test_peer_mirror_drops_daemon_pane_gone_after_restart import (
     fail,
     hex_id,
     new_surface,
-    restart_banner_on,
     set_enabled,
     start_daemon,
     wait_for,
+    wait_for_new_shell,
 )
 
 
@@ -123,9 +123,15 @@ def main() -> int:
                     30, "the replacement daemon to listen",
                 )
 
-                wait_for(lambda: restart_banner_on(c, tab_d), 60, "D to end on the restart banner")
-                if selected_in_b() != tab_d:
-                    fail("the host moved pane B off its ended daemon tab; it must stay on its banner")
+                tab_d2 = wait_for_new_shell(
+                    c, host_ws, tab_d, {pane_a, tab_b, tab_d},
+                    "a new daemon shell to take D's tab",
+                )
+                tabs = {str(t.get("id")) for t in tabs_in_b()}
+                if tabs != {tab_b, tab_d2}:
+                    fail(f"pane B should hold B and D', holds {tabs}")
+                if selected_in_b() != tab_d2:
+                    fail(f"pane B should keep D's tab selected as D', selects {selected_in_b()}")
 
                 def settled():
                     status = c.peer_mirror_status()
@@ -133,12 +139,12 @@ def main() -> int:
                     if recovery.get("state") != "ready" or recovery.get("missing_pane_count"):
                         return None
                     now = mapped()
-                    if {hex_id(pane_a), hex_id(tab_b)} <= now and hex_id(tab_d) not in now:
+                    if {hex_id(pane_a), hex_id(tab_d2)} <= now and hex_id(tab_d) not in now:
                         return status
                     return None
 
-                wait_for(settled, 45, "the mirror to settle ready on A and B's live tab")
-                print("PASS: the mirror kept pane B under its live tab after its selected daemon tab ended")
+                wait_for(settled, 45, "the mirror to settle ready on A and pane B under D'")
+                print("PASS: the selected daemon tab got a new shell in its own tab, and the mirror settled")
             finally:
                 try:
                     mirror = c.peer_mirror_status().get("workspace_id")

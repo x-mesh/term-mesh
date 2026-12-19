@@ -4447,10 +4447,19 @@ final class Workspace: Identifiable {
             if session?.relaySession.hostNoLongerOffersSurface == true {
                 self?.postPeerLayoutChange()
             }
-            // A pane the host refused stays on its banner; the banner's
+            // A shell this Mac's daemon ran is replaced with a new one. Any
+            // other pane the host refused stays on its banner; the banner's
             // Reconnect searches for its surface again when someone asks.
             if session?.relaySession.hostRestartEndedSurface == true {
-                showBanner("\(hostLabel) restarted — the shell ended")
+                let endedBanner = "\(hostLabel) restarted — the shell ended"
+                if let self, DaemonOwnedPanes.replaceShellEndedWithDaemon(
+                    panelID: panelId,
+                    in: self,
+                    onFailure: { _ in showBanner(endedBanner) }
+                ) {
+                    return
+                }
+                showBanner(endedBanner)
                 return
             }
             if session?.relaySession.retargetedSurfaceWasRejected == true {
