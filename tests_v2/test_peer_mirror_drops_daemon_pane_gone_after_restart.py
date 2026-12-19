@@ -105,6 +105,20 @@ def start_daemon(image: str) -> subprocess.Popen:
     return subprocess.Popen([image], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
 
 
+def restart_banner_on(c, panel_id: str) -> bool:
+    """Whether this panel's own relay session shows the restart banner.
+
+    Other rows can end on the same banner: a viewer's mirror of the pane
+    attaches the same daemon surface. Only the panel's own row is proof.
+    """
+    rows = c.peer_pane_status().get("pane_sessions") or []
+    return any(
+        (r.get("panel_id") or "").lower() == panel_id.lower()
+        and RESTART_BANNER in ((r.get("banner") or {}).get("text") or "")
+        for r in rows
+    )
+
+
 def new_surface(c, ws: str, before: set[str], direction: str, what: str) -> str:
     c.new_split(direction)
     return wait_for(
@@ -178,14 +192,7 @@ def main() -> int:
                     30, "the replacement daemon to listen",
                 )
 
-                def restart_banner_shown() -> bool:
-                    rows = c.peer_pane_status().get("pane_sessions") or []
-                    return any(
-                        RESTART_BANNER in ((r.get("banner") or {}).get("text") or "")
-                        for r in rows
-                    )
-
-                wait_for(restart_banner_shown, 60,
+                wait_for(lambda: restart_banner_on(c, pane_d), 60,
                          "the host's daemon pane to end on the restart banner")
 
                 if pane_d not in {s for _, s, _ in c.list_surfaces(host_ws)}:
