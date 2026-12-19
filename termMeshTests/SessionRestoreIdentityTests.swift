@@ -381,6 +381,214 @@ final class SessionRestoreIdentityTests: XCTestCase {
         XCTAssertEqual(tabs.selectedTabId, second)
     }
 
+    // MARK: - Several windows, one session file
+
+    /// Each window saved only its own workspaces, so the window that saved
+    /// last erased every other window's panes from the file.
+    func test_theSessionHoldsEveryWindowsWorkspaces() {
+        let front = manager()
+        let back = manager()
+        let combined = TabManager.combinedSessionState(of: [front, back], selectingFrom: front)
+        XCTAssertEqual(
+            combined.workspaces.compactMap(\.id),
+            front.tabs.map(\.id) + back.tabs.map(\.id)
+        )
+    }
+
+    func test_theSessionSelectsTheActiveWindowsWorkspace() {
+        let front = manager()
+        let back = manager()
+        let combined = TabManager.combinedSessionState(of: [front, back], selectingFrom: back)
+        XCTAssertEqual(combined.selectedWorkspaceID, back.selectedTabId)
+        XCTAssertEqual(
+            combined.selectedIndex.flatMap { combined.workspaces[$0].id },
+            back.selectedTabId
+        )
+    }
+
+    func test_eachWorkspaceRemembersItsWindow() {
+        let front = manager()
+        let back = manager()
+        let frame = SavedWindowFrame(x: 10, y: 20, width: 900, height: 700)
+        let combined = TabManager.combinedSessionState(
+            of: [front, back],
+            selectingFrom: front,
+            windowFrame: { $0 === back ? frame : nil }
+        )
+        XCTAssertEqual(
+            combined.workspaces.map(\.windowIndex),
+            front.tabs.map { _ in 0 } + back.tabs.map { _ in 1 }
+        )
+        XCTAssertEqual(combined.windows?.count, 2)
+        XCTAssertEqual(combined.windows?[1].selectedWorkspaceID, back.selectedTabId)
+        XCTAssertEqual(combined.windows?[1].frame?.width, 900)
+        XCTAssertNil(combined.windows?[0].frame)
+    }
+
+    func test_eachWindowRestoresOnlyItsOwnWorkspaces() throws {
+        let first = UUID()
+        let second = UUID()
+        let third = UUID()
+        let saved = SavedSessionState(
+            version: 2,
+            workspaces: [
+                savedWorkspace(id: first).placed(inWindow: 0),
+                savedWorkspace(id: second, title: "Terminal 2").placed(inWindow: 1),
+                savedWorkspace(id: third, title: "Terminal 3").placed(inWindow: 1),
+            ],
+            selectedIndex: 0,
+            windowFrame: nil,
+            selectedWorkspaceID: first,
+            windows: [
+                SavedWindowState(frame: nil, selectedWorkspaceID: first),
+                SavedWindowState(frame: nil, selectedWorkspaceID: third),
+            ]
+        )
+        let encoded = try JSONEncoder().encode(saved)
+        let decoded = try JSONDecoder().decode(SavedSessionState.self, from: encoded)
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: decoded), [0, 1])
+
+        let launch = manager()
+        launch.restoreSessionForTests(decoded)
+        XCTAssertEqual(launch.tabs.map(\.id), [first])
+
+        let other = TabManager(restoringWindow: (decoded, 1), persistsSessionState: false)
+        XCTAssertEqual(other.tabs.map(\.id), [second, third])
+        XCTAssertEqual(other.selectedTabId, third, "each window keeps its own selection")
+    }
+
+    /// A window that saved no workspace is not a window to restore: the
+    /// launch window takes the first one that has any, rather than opening
+    /// empty beside it.
+    func test_theLaunchWindowTakesTheFirstWindowWithWorkspaces() {
+        let only = UUID()
+        let other = UUID()
+        let saved = SavedSessionState(
+            version: 2,
+            workspaces: [
+                savedWorkspace(id: only).placed(inWindow: 1),
+                savedWorkspace(id: other, title: "Terminal 2").placed(inWindow: 3),
+            ],
+            selectedIndex: 0,
+            windowFrame: nil
+        )
+        let launch = manager()
+        let pending = launch.restoreLaunchSessionForTests(saved)
+        XCTAssertEqual(launch.tabs.map(\.id), [only])
+        XCTAssertEqual(pending?.launchIndex, 1)
+        XCTAssertEqual(pending?.windows, [3])
+    }
+
+    func test_oneWindowLeavesNothingToReopen() {
+        let saved = session([savedWorkspace(id: UUID())])
+        XCTAssertNil(manager().restoreLaunchSessionForTests(saved))
+    }
+
+    /// A session written before windows were saved puts everything in the
+    /// launch window, as it always did.
+    func test_aSessionWithoutWindowsRestoresIntoOneWindow() {
+        let first = UUID()
+        let second = UUID()
+        let saved = session([savedWorkspace(id: first), savedWorkspace(id: second, title: "Terminal 2")])
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: saved), [0])
+        let tabs = manager()
+        tabs.restoreSessionForTests(saved)
+        XCTAssertEqual(tabs.tabs.map(\.id), [first, second])
+    }
+
+    func test_malformedWindowFieldsCostOnlyThePlacement() throws {
+        let corrupt = Data("""
+        {
+          "version": 2,
+          "selectedIndex": 0,
+          "windows": "nope",
+          "workspaces": [
+            {"title": "Terminal 1", "directory": "/tmp", "isPinned": false, "windowIndex": "x"}
+          ]
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(SavedSessionState.self, from: corrupt)
+        XCTAssertNil(decoded.windows)
+        XCTAssertEqual(decoded.workspaces.count, 1)
+        XCTAssertNil(decoded.workspaces[0].windowIndex)
+    }
+
+    /// A `windowIndex` that decodes as an `Int` but names no saved window,
+    /// negative or past the end, still restores its workspaces in a window of
+    /// their own; only the saved frame is lost, and nothing reads past
+    /// `windows`.
+    func test_aWindowIndexOutsideTheSavedWindowsCostsOnlyTheFrame() {
+        let negative = UUID()
+        let first = UUID()
+        let far = UUID()
+        let saved = SavedSessionState(
+            version: 2,
+            workspaces: [
+                savedWorkspace(id: negative).placed(inWindow: -1),
+                savedWorkspace(id: first, title: "Terminal 2").placed(inWindow: 0),
+                savedWorkspace(id: far, title: "Terminal 3").placed(inWindow: 99),
+            ],
+            selectedIndex: 0,
+            windowFrame: nil,
+            selectedWorkspaceID: first,
+            windows: [SavedWindowState(frame: SavedWindowFrame(x: 10, y: 20, width: 800, height: 600), selectedWorkspaceID: first)]
+        )
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: saved), [-1, 0, 99])
+
+        let launch = manager()
+        let pending = launch.restoreLaunchSessionForTests(saved)
+        XCTAssertEqual(launch.tabs.map(\.id), [negative])
+        XCTAssertNil(launch.takeLaunchWindowFrame(), "index -1 names no saved window, so it has no frame")
+        XCTAssertEqual(pending?.launchIndex, -1)
+        XCTAssertEqual(pending?.windows, [0, 99])
+
+        let farWindow = TabManager(restoringWindow: (saved, 99), persistsSessionState: false)
+        XCTAssertEqual(farWindow.tabs.map(\.id), [far])
+    }
+
+    /// The same out-of-range indexes, read back from a session file: an
+    /// `Int` that names no saved window decodes as written rather than being
+    /// dropped, restores its workspaces in a window of their own, and finds
+    /// no saved frame instead of reading outside `windows`.
+    func test_aDecodedWindowIndexOutsideTheSavedWindowsCostsOnlyTheFrame() throws {
+        let negative = UUID()
+        let first = UUID()
+        let far = UUID()
+        let json = Data("""
+        {
+          "version": 2,
+          "selectedIndex": 1,
+          "selectedWorkspaceID": "\(first.uuidString)",
+          "writerBundleID": "\(Bundle.main.bundleIdentifier ?? "")",
+          "windows": [
+            {"frame": {"x": 10, "y": 20, "width": 800, "height": 600}, "selectedWorkspaceID": "\(first.uuidString)"}
+          ],
+          "workspaces": [
+            {"id": "\(negative.uuidString)", "title": "Terminal 1", "directory": "/tmp", "isPinned": false, "windowIndex": -1},
+            {"id": "\(first.uuidString)", "title": "Terminal 2", "directory": "/tmp", "isPinned": false, "windowIndex": 0},
+            {"id": "\(far.uuidString)", "title": "Terminal 3", "directory": "/tmp", "isPinned": false, "windowIndex": 99}
+          ]
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(SavedSessionState.self, from: json)
+        XCTAssertEqual(decoded.workspaces.map(\.windowIndex), [-1, 0, 99])
+        XCTAssertEqual(decoded.windows?.count, 1)
+        XCTAssertEqual(TabManager.windowIndexes(restoredFrom: decoded), [-1, 0, 99])
+
+        XCTAssertNil(AppDelegate.savedFrame(in: decoded, window: -1))
+        XCTAssertNil(AppDelegate.savedFrame(in: decoded, window: 99))
+
+        let launch = manager()
+        let pending = launch.restoreLaunchSessionForTests(decoded)
+        XCTAssertEqual(launch.tabs.map(\.id), [negative])
+        XCTAssertNil(launch.takeLaunchWindowFrame())
+        XCTAssertEqual(pending?.launchIndex, -1)
+        XCTAssertEqual(pending?.windows, [0, 99])
+
+        let farWindow = TabManager(restoringWindow: (decoded, 99), persistsSessionState: false)
+        XCTAssertEqual(farWindow.tabs.map(\.id), [far])
+    }
+
     func test_theSavedStateNamesTheSelectedWorkspace() {
         let tabs = manager()
         let selected = tabs.tabs.first { $0.id == tabs.selectedTabId }

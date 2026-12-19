@@ -104,6 +104,10 @@ struct SavedWorkspaceState: Codable {
     let splitTree: Data?
     /// v2: Focused pane UUID string.
     let focusedPaneId: String?
+    /// Position of the main window this workspace was in, indexing
+    /// `SavedSessionState.windows`. `nil` reads as the first window, which is
+    /// where every workspace went before windows were saved.
+    let windowIndex: Int?
 
     /// Decoded by hand for `id` alone, so a malformed one costs an identity
     /// rather than the session.
@@ -136,6 +140,7 @@ struct SavedWorkspaceState: Codable {
         appShellTabs = try? container.decodeIfPresent([String].self, forKey: .appShellTabs)
         splitTree = try container.decodeIfPresent(Data.self, forKey: .splitTree)
         focusedPaneId = try container.decodeIfPresent(String.self, forKey: .focusedPaneId)
+        windowIndex = try? container.decodeIfPresent(Int.self, forKey: .windowIndex)
     }
 
     init(
@@ -153,7 +158,8 @@ struct SavedWorkspaceState: Codable {
         remotePanes: [String: SavedRemotePane]? = nil,
         appShellTabs: [String]? = nil,
         splitTree: Data?,
-        focusedPaneId: String?
+        focusedPaneId: String?,
+        windowIndex: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -170,6 +176,47 @@ struct SavedWorkspaceState: Codable {
         self.appShellTabs = appShellTabs
         self.splitTree = splitTree
         self.focusedPaneId = focusedPaneId
+        self.windowIndex = windowIndex
+    }
+
+    func placed(inWindow index: Int) -> SavedWorkspaceState {
+        SavedWorkspaceState(
+            id: id,
+            title: title,
+            customTitle: customTitle,
+            agentTitle: agentTitle,
+            claudeAutoNameEnabled: claudeAutoNameEnabled,
+            claudeAutoNameAttempted: claudeAutoNameAttempted,
+            directory: directory,
+            isPinned: isPinned,
+            customColor: customColor,
+            paneDirectories: paneDirectories,
+            daemonPanes: daemonPanes,
+            remotePanes: remotePanes,
+            appShellTabs: appShellTabs,
+            splitTree: splitTree,
+            focusedPaneId: focusedPaneId,
+            windowIndex: index
+        )
+    }
+}
+
+/// One main window of a saved session, in window order.
+struct SavedWindowState: Codable {
+    let frame: SavedWindowFrame?
+    let selectedWorkspaceID: UUID?
+
+    init(frame: SavedWindowFrame?, selectedWorkspaceID: UUID?) {
+        self.frame = frame
+        self.selectedWorkspaceID = selectedWorkspaceID
+    }
+
+    /// Lenient for the reason `SavedWorkspaceState` is: a bad frame costs the
+    /// window its position, not the session.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        frame = try? container.decodeIfPresent(SavedWindowFrame.self, forKey: .frame)
+        selectedWorkspaceID = try? container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceID)
     }
 }
 
@@ -198,6 +245,10 @@ struct SavedSessionState: Codable {
     /// workspace the moment a restore produces a different order. It stays as
     /// the fallback for sessions written before this field existed.
     let selectedWorkspaceID: UUID?
+    /// The main windows the workspaces were spread over. Additive and optional
+    /// like `SavedWorkspaceState.id`: a build that does not know it restores
+    /// every workspace into one window. `nil` for sessions written before it.
+    let windows: [SavedWindowState]?
 
     init(
         version: Int,
@@ -205,7 +256,8 @@ struct SavedSessionState: Codable {
         selectedIndex: Int?,
         windowFrame: SavedWindowFrame?,
         writerBundleID: String? = Bundle.main.bundleIdentifier,
-        selectedWorkspaceID: UUID? = nil
+        selectedWorkspaceID: UUID? = nil,
+        windows: [SavedWindowState]? = nil
     ) {
         self.version = version
         self.workspaces = workspaces
@@ -213,6 +265,18 @@ struct SavedSessionState: Codable {
         self.windowFrame = windowFrame
         self.writerBundleID = writerBundleID
         self.selectedWorkspaceID = selectedWorkspaceID
+        self.windows = windows
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        workspaces = try container.decode([SavedWorkspaceState].self, forKey: .workspaces)
+        selectedIndex = try container.decodeIfPresent(Int.self, forKey: .selectedIndex)
+        windowFrame = try container.decodeIfPresent(SavedWindowFrame.self, forKey: .windowFrame)
+        writerBundleID = try container.decodeIfPresent(String.self, forKey: .writerBundleID)
+        selectedWorkspaceID = try container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceID)
+        windows = try? container.decodeIfPresent([SavedWindowState].self, forKey: .windows)
     }
 
     /// Whether this session's saved workspace identities belong to the running

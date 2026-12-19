@@ -167,7 +167,7 @@ extension AppDelegate {
 
     func mainWindowDidBecomeKey(_ window: NSWindow) {
         if let windowId = contextForMainWindow(window)?.windowId {
-            socketOpenedWindowIDsAwaitingKey.remove(windowId)
+            windowIDsAwaitingKey.remove(windowId)
         }
         setActiveMainWindow(window)
     }
@@ -246,6 +246,12 @@ extension AppDelegate {
         commandPaletteVisibilityByWindowId.removeValue(forKey: removed.windowId)
         commandPaletteSelectionByWindowId.removeValue(forKey: removed.windowId)
         commandPaletteSnapshotByWindowId.removeValue(forKey: removed.windowId)
+        // Quitting closes every window, and the quit save must still hold
+        // all of them for the next launch.
+        if !DaemonOwnedPanes.appIsQuitting,
+           !mainWindowContexts.values.contains(where: { $0.tabManager === removed.tabManager }) {
+            removed.tabManager.leaveSessionWriters()
+        }
 
         // A main window is a viewer, not the owner of a live project. Move
         // project workspaces out before this context is released so native

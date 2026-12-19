@@ -133,6 +133,7 @@ class TabManager {
     /// process the sheet is asking about.
     @ObservationIgnored private var closeConfirmationsInFlight: Set<CloseConfirmationKey> = []
     @ObservationIgnored private let persistsSessionState: Bool
+    @ObservationIgnored private let isLaunchWindow: Bool
 #if DEBUG
     @ObservationIgnored private var debugWorkspaceSwitchCounter: UInt64 = 0
     @ObservationIgnored private var debugWorkspaceSwitchId: UInt64 = 0
@@ -150,11 +151,13 @@ class TabManager {
     init(
         initialWorkingDirectory: String? = nil,
         restoreSavedSession: Bool = false,
+        restoringWindow: (session: SavedSessionState, index: Int)? = nil,
         persistsSessionState: Bool = true,
         daemon: (any DaemonService)? = nil,
         notifications: (any NotificationService)? = nil
     ) {
         self.persistsSessionState = persistsSessionState
+        self.isLaunchWindow = restoreSavedSession
         self.daemon = daemon ?? TermMeshDaemon.shared
         self.notifications = notifications ?? TerminalNotificationStore.shared
         // Session restore: only the primary window (created by TermMeshApp at launch)
@@ -166,11 +169,14 @@ class TabManager {
         // silently skipped the restore would pass without asserting anything.
         let restoresSession = SessionRestoreSettings.mode() == .always
             || SessionRestoreSettings.stateDirectoryOverride() != nil
-        if initialWorkingDirectory == nil,
+        if let restoringWindow {
+            restoreSession(restoringWindow.session, window: restoringWindow.index, isLaunch: false)
+            if tabs.isEmpty { addUserWorkspace(workingDirectory: initialWorkingDirectory) }
+        } else if initialWorkingDirectory == nil,
            restoreSavedSession,
            restoresSession,
            let saved = Self.loadSavedSession() {
-            restoreSession(saved)
+            restoreLaunchSession(saved)
         } else {
             addUserWorkspace(workingDirectory: initialWorkingDirectory)
         }
@@ -243,28 +249,123 @@ class TabManager {
         // Periodic session save for crash-safety (every 30s). XCTest app hosts
         // opt out so their blank workspace cannot replace the user's session.
         if persistsSessionState {
-            startPeriodicSessionSave()
+            joinSessionWriters()
         }
     }
 
     deinit {
         selectionSideEffectWorkItem?.cancel()
         workspaceCycleCooldownTask?.cancel()
-        periodicSessionSaveTimer?.cancel()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    @ObservationIgnored private var periodicSessionSaveTimer: DispatchSourceTimer?
+    private struct SessionWriter {
+        weak var manager: TabManager?
+    }
 
-    private func startPeriodicSessionSave() {
-        periodicSessionSaveTimer?.cancel()
+    /// Every main window has its own manager, and all of them share one
+    /// session file. Each used to save only its own workspaces on its own 30s
+    /// timer, so whichever window saved last erased the others: across an
+    /// update, a background window's autosave landed 155ms after the update
+    /// checkpoint, and the relaunch restored that window's 3 panes instead of
+    /// the 5 the checkpoint held. Every save now writes all live windows.
+    private static var sessionWriters: [SessionWriter] = []
+    private static var periodicSessionSaveTimer: DispatchSourceTimer?
+    /// Set once the launch window joins. Until then no other manager joins:
+    /// an XCTest host's launch window opts out, and the managers its tests
+    /// build must not write the user's session file either.
+    private(set) static var sessionPersistenceEnabled = false
+
+    static var liveSessionWriters: [TabManager] {
+        sessionWriters.removeAll { $0.manager == nil }
+        return sessionWriters.compactMap(\.manager)
+    }
+
+    var isSessionWriter: Bool {
+        Self.liveSessionWriters.contains { $0 === self }
+    }
+
+    func joinSessionWriters() {
+        guard persistsSessionState,
+              isLaunchWindow || Self.sessionPersistenceEnabled,
+              !isSessionWriter
+        else { return }
+        Self.sessionWriters.append(SessionWriter(manager: self))
+        Self.sessionPersistenceEnabled = true
+        Self.startPeriodicSessionSave()
+    }
+
+    /// A closed window's workspaces leave the session with the next save of
+    /// a window still open, made here at once. Closing the last window
+    /// leaves the file as it was.
+    func leaveSessionWriters() {
+        guard isSessionWriter else { return }
+        sessionSaveWorkItem?.cancel()
+        Self.sessionWriters.removeAll { $0.manager == nil || $0.manager === self }
+        Self.liveSessionWriters.first?.saveSessionState()
+    }
+
+    private static func startPeriodicSessionSave() {
+        guard periodicSessionSaveTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 30, repeating: 30)
-        timer.setEventHandler { [weak self] in
-            self?.saveSessionState()
+        timer.setEventHandler {
+            MainActor.assumeIsolated {
+                liveSessionWriters.first?.saveSessionState()
+            }
         }
         timer.resume()
         periodicSessionSaveTimer = timer
+    }
+
+    static func combinedSessionState(
+        of writers: [TabManager],
+        selectingFrom active: TabManager?,
+        windowFrame: (TabManager) -> SavedWindowFrame? = { _ in nil }
+    ) -> SavedSessionState {
+        let parts = writers.map { $0.savedSessionState() }
+        var seen = Set<UUID>()
+        let workspaces = parts.enumerated().flatMap { index, part in
+            part.workspaces.map { $0.placed(inWindow: index) }
+        }.filter { saved in
+            guard let id = saved.id else { return true }
+            return seen.insert(id).inserted
+        }
+        let windows = zip(writers, parts).map { writer, part in
+            SavedWindowState(frame: windowFrame(writer), selectedWorkspaceID: part.selectedWorkspaceID)
+        }
+        let activePart = active.flatMap { active in
+            writers.firstIndex { $0 === active }.map { parts[$0] }
+        }
+        let selectedID = activePart?.selectedWorkspaceID
+            ?? parts.lazy.compactMap(\.selectedWorkspaceID).first
+        let selectedIndex = selectedID.flatMap { id in
+            workspaces.firstIndex { $0.id == id }
+        }
+        return SavedSessionState(
+            version: 2,
+            workspaces: workspaces,
+            selectedIndex: selectedIndex,
+            windowFrame: nil,
+            selectedWorkspaceID: selectedIndex.flatMap { workspaces[$0].id },
+            windows: windows
+        )
+    }
+
+    /// `nil` when no window persists, so nothing replaces the file with an
+    /// empty session, and while the launch window still holds windows to
+    /// reopen: a save then would write only the launch window's workspaces.
+    private static func persistedSessionState() -> SavedSessionState? {
+        let writers = liveSessionWriters
+        guard !writers.isEmpty,
+              !writers.contains(where: \.holdsSavesForWindowRestore)
+        else { return nil }
+        let app = AppDelegate.shared
+        return combinedSessionState(
+            of: writers,
+            selectingFrom: app?.tabManager,
+            windowFrame: { app?.savedWindowFrame(for: $0) }
+        )
     }
 
     private func wireClosedBrowserTracking(for workspace: Workspace) {
@@ -625,21 +726,19 @@ class TabManager {
     }
 
     func finishSessionSaveForQuit(updating: Bool) {
-        guard persistsSessionState else { return }
-        sessionSaveWorkItem?.cancel()
-        enqueueSessionSave(backup: updating)
+        Self.cancelPendingSessionSaves()
+        Self.enqueueSessionSave(backup: updating)
         Self.sessionSaveQueue.sync {}
     }
 
     func saveSessionState() {
-        guard persistsSessionState else { return }
-        enqueueSessionSave(backup: false)
+        guard isSessionWriter else { return }
+        Self.enqueueSessionSave(backup: false)
     }
 
     func prepareSessionForUpdate() throws {
-        guard persistsSessionState else { return }
-        sessionSaveWorkItem?.cancel()
-        let session = savedSessionState()
+        Self.cancelPendingSessionSaves()
+        guard let session = Self.persistedSessionState() else { return }
         let url = URL(fileURLWithPath: SessionRestoreSettings.sessionFilePath)
         try Self.sessionSaveQueue.sync {
             try Self.writeSession(session, to: url, backup: true)
@@ -654,8 +753,14 @@ class TabManager {
         try data.write(to: url, options: .atomic)
     }
 
-    private func enqueueSessionSave(backup: Bool) {
-        let session = savedSessionState()
+    private static func cancelPendingSessionSaves() {
+        for writer in liveSessionWriters {
+            writer.sessionSaveWorkItem?.cancel()
+        }
+    }
+
+    private static func enqueueSessionSave(backup: Bool) {
+        guard let session = persistedSessionState() else { return }
         let sessionFilePath = SessionRestoreSettings.sessionFilePath
 
         // Off-main JSON encode + atomicWrite. atomicWrite does a rename that
@@ -748,6 +853,24 @@ class TabManager {
         restoreSession(session)
     }
 
+    func restoreLaunchSessionForTests(_ session: SavedSessionState) -> PendingWindowRestore? {
+        restoreLaunchSession(session)
+        return takePendingWindowRestore()
+    }
+
+    private func restoreLaunchSession(_ saved: SavedSessionState) {
+        let windows = Self.windowIndexes(restoredFrom: saved)
+        let launchIndex = windows.first ?? 0
+        restoreSession(saved, window: launchIndex, isLaunch: true)
+        if let savedWindows = saved.windows, savedWindows.indices.contains(launchIndex) {
+            launchWindowFrame = savedWindows[launchIndex].frame
+        }
+        if windows.count > 1 {
+            pendingWindowRestore = (saved, launchIndex, Array(windows.dropFirst()))
+            holdsSavesForWindowRestore = true
+        }
+    }
+
     /// Bring shells the daemon still runs back as one workspace, the way a
     /// session restore lays them out: each leaf of `tree` shows the shell its
     /// tab id names in `specs`. `id` is the workspace the shells used to be
@@ -777,15 +900,43 @@ class TabManager {
         return workspace
     }
 
-    private func restoreSession(_ session: SavedSessionState) {
-        // Remove the default workspace created by init
-        tabs.removeAll()
-        selectedTabId = nil
+    typealias PendingWindowRestore = (session: SavedSessionState, launchIndex: Int, windows: [Int])
 
-        let adoptsSavedIdentities = session.identitiesBelongToThisBuild
-        appendsInOrder = true
-        defer { appendsInOrder = false }
-        let fm = FileManager.default
+    /// The other windows the launch window's restore left for
+    /// `AppDelegate` to open, taken once.
+    @ObservationIgnored private var pendingWindowRestore: PendingWindowRestore?
+    /// Saves wait until `finishWindowRestore`, which runs after the other
+    /// windows are open, not when they are handed out.
+    @ObservationIgnored private var holdsSavesForWindowRestore = false
+
+    func takePendingWindowRestore() -> PendingWindowRestore? {
+        defer { pendingWindowRestore = nil }
+        return pendingWindowRestore
+    }
+
+    func finishWindowRestore() {
+        holdsSavesForWindowRestore = false
+    }
+
+    /// The saved frame of the window the launch window restored, taken once.
+    @ObservationIgnored private var launchWindowFrame: SavedWindowFrame?
+
+    func takeLaunchWindowFrame() -> SavedWindowFrame? {
+        defer { launchWindowFrame = nil }
+        return launchWindowFrame
+    }
+
+    /// The windows a restore of `session` fills, in order. Only windows that
+    /// get a workspace count, so a window whose workspaces are all rebuilt
+    /// elsewhere (peer projects, host sessions) is not reopened empty, and
+    /// the launch window takes the first one that has any.
+    static func windowIndexes(restoredFrom session: SavedSessionState) -> [Int] {
+        Array(Set(restorableWorkspaces(in: session).map { $0.element.windowIndex ?? 0 })).sorted()
+    }
+
+    private static func restorableWorkspaces(
+        in session: SavedSessionState
+    ) -> [(offset: Int, element: SavedWorkspaceState)] {
         let durableProjectNames = Set(session.workspaces.compactMap { saved -> String? in
             guard let id = saved.id,
                   WorkspaceProjectNames.shared.projectID(for: id) != nil
@@ -793,7 +944,7 @@ class TabManager {
             return WorkspaceProjectNames.shared.projectName(for: id)?.lowercased()
                 ?? SessionHostPanes.projectName(fromWorkspaceTitle: saved.customTitle)?.lowercased()
         })
-        let restorable = session.workspaces.enumerated().filter { _, saved in
+        return session.workspaces.enumerated().filter { _, saved in
             guard saved.customTitle != "Host Sessions" else { return false }
             guard let id = saved.id else { return true }
             if WorkspaceProjectNames.shared.projectID(for: id) != nil { return false }
@@ -802,7 +953,21 @@ class TabManager {
             ) else { return true }
             if WorkspaceProjectNames.shared.projectName(for: id) != nil { return false }
             return !durableProjectNames.contains(titleProject.lowercased())
-        }
+        }.map { (offset: $0.offset, element: $0.element) }
+    }
+
+    /// Restore the workspaces saved in main window `window`.
+    private func restoreSession(_ session: SavedSessionState, window: Int = 0, isLaunch: Bool = true) {
+        // Remove the default workspace created by init
+        tabs.removeAll()
+        selectedTabId = nil
+
+        let adoptsSavedIdentities = session.identitiesBelongToThisBuild
+        appendsInOrder = true
+        defer { appendsInOrder = false }
+        let fm = FileManager.default
+        let allRestorable = Self.restorableWorkspaces(in: session)
+        let restorable = allRestorable.filter { ($0.element.windowIndex ?? 0) == window }
         for (_, saved) in restorable {
             let fallbackDir = fm.fileExists(atPath: saved.directory)
                 ? saved.directory
@@ -888,7 +1053,14 @@ class TabManager {
         // saved array, so anything that reorders during restore selects the
         // wrong workspace. The index remains the fallback for sessions written
         // before the ID was saved.
+        let windowSelectedID = session.windows?.indices.contains(window) == true
+            ? session.windows?[window].selectedWorkspaceID
+            : nil
         if adoptsSavedIdentities,
+           let savedID = windowSelectedID,
+           tabs.contains(where: { $0.id == savedID }) {
+            selectedTabId = savedID
+        } else if adoptsSavedIdentities,
            let savedID = session.selectedWorkspaceID,
            tabs.contains(where: { $0.id == savedID }) {
             selectedTabId = savedID
@@ -903,13 +1075,20 @@ class TabManager {
         }
         // Launch is the one moment the live workspaces are exactly the restored
         // ones, so it is the only place a declaration for a workspace that no
-        // longer exists can be told apart from one still in use.
-        WorkspaceProjectNames.shared.retain(
-            ids: Set(tabs.map(\.id)),
-            protecting: Set(TeamOrchestrator.shared.teams.values.map(\.workspaceId))
-        )
+        // longer exists can be told apart from one still in use. The launch
+        // window decides for every window: the others restore after it, under
+        // the saved ids when this build adopts them.
+        if isLaunch {
+            let otherWindowIDs = adoptsSavedIdentities
+                ? Set(allRestorable.filter { ($0.element.windowIndex ?? 0) != window }.compactMap(\.element.id))
+                : []
+            WorkspaceProjectNames.shared.retain(
+                ids: Set(tabs.map(\.id)).union(otherWindowIDs),
+                protecting: Set(TeamOrchestrator.shared.teams.values.map(\.workspaceId))
+            )
+        }
         let version = session.version
-        Logger.app.info("session-restore: restored \(self.tabs.count, privacy: .public) workspace(s) (v\(version, privacy: .public))")
+        Logger.app.info("session-restore: restored \(self.tabs.count, privacy: .public) workspace(s) in window \(window, privacy: .public) (v\(version, privacy: .public))")
     }
 
     /// Rebuild bonsplit split tree from a deserialized ExternalTreeNode.
