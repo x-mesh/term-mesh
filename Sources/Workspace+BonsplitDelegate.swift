@@ -526,6 +526,9 @@ extension Workspace: BonsplitDelegate {
 
         if bonsplitController.allPaneIds.contains(pane) {
             normalizePinnedTabs(in: pane)
+        } else {
+            // Closing a pane's last tab removes the pane without didClosePane.
+            equalizeSplitsAfterPaneClose()
         }
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
@@ -640,6 +643,7 @@ extension Workspace: BonsplitDelegate {
             }
         }
 
+        equalizeSplitsAfterPaneClose()
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
         // A mirror reconcile collapses and rebuilds the whole tree; it glows

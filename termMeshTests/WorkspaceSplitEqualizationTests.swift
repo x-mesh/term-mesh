@@ -106,3 +106,28 @@ final class WorkspaceSplitEqualizationTests: XCTestCase {
         }
     }
 }
+
+/// Which workspaces even out their panes again after one closes.
+final class WorkspaceEqualizeAfterPaneCloseTests: XCTestCase {
+
+    func testPlainWorkspaceEqualizes() {
+        XCTAssertTrue(Workspace.equalizesAfterPaneClose(isPeerMirror: false, teamNames: []))
+    }
+
+    /// Turning the workspace team switch on keeps the panes where the person
+    /// put them, so that team does not stop the evening out.
+    func testWorkspaceSwitchTeamStillEqualizes() {
+        XCTAssertTrue(Workspace.equalizesAfterPaneClose(isPeerMirror: false, teamNames: ["ws-1a2b3c4d"]))
+    }
+
+    /// An agent team or a Project keeps its leader at half the width.
+    func testAgentTeamKeepsItsLayout() {
+        XCTAssertFalse(Workspace.equalizesAfterPaneClose(isPeerMirror: false, teamNames: ["live-team"]))
+        XCTAssertFalse(Workspace.equalizesAfterPaneClose(isPeerMirror: false, teamNames: ["ws-1a2b3c4d", "live-team"]))
+    }
+
+    /// A mirror shows the host's dividers.
+    func testMirrorKeepsTheHostsDividers() {
+        XCTAssertFalse(Workspace.equalizesAfterPaneClose(isPeerMirror: true, teamNames: []))
+    }
+}
