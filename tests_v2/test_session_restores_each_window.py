@@ -8,15 +8,19 @@ their own windows then let a restored window take key from the one that was
 active when the session was saved: its first terminal asked for focus after
 the restore had made the saved window key.
 
-With two windows, each holding two workspaces:
+With three windows, each holding two workspaces:
 
-1. The launch window is active. The saved session holds both windows'
-   workspaces under distinct window indexes and selects the active window's
-   workspace. The test swaps the two saved frames. After the relaunch, each
-   window holds exactly its own workspaces, selects the same one, has the
-   other's old frame, and the launch window stays the active one.
+1. The launch window is active. The saved session holds each window's
+   workspaces under a window index of its own and selects the active
+   window's workspace. The test writes a different frame for each window
+   into the session. After the relaunch, each window holds exactly its own
+   workspaces, selects the same one, has the frame written for it, and the
+   launch window stays the active one.
 2. A relaunch with no focus change saves the launch window as active again.
-3. The other window is active; after a relaunch it stays the active one.
+3. The last window is active; after a relaunch it stays the active one.
+4. The middle window is active; after a relaunch it stays the active one.
+5. The middle window is closed. The session saves the other two under
+   window indexes 0 and 1, and the closed window's workspaces stay gone.
 """
 
 from __future__ import annotations
@@ -33,6 +37,10 @@ from termmesh import termmesh, termmeshError
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 FRAME_TOLERANCE = 2.0
+# New windows can all open at the same frame, as they do on the test Macs,
+# so the test writes a frame of its own for each window: the first saved
+# frame moved this far per window index, still on the screen and no smaller.
+PLACED_FRAME_STEP = 40.0
 # The key steal arrived about 100 ms after the restore made the saved window
 # key; watching a few seconds past the terminals attaching covers it.
 ACTIVE_WINDOW_WATCH_S = 3.0
@@ -96,10 +104,12 @@ def saved_frame(entry: dict) -> list:
         fail(f"saved window has no frame: {entry!r}")
 
 
-def check_saved_session(expected: dict, active: frozenset, swap_frames: bool) -> None:
+def check_saved_session(expected: dict, active: frozenset, place_frames: bool, order: list, placed: list) -> None:
     """`expected` maps each window's workspace set to its frame before the
     quit. The saved session must place each set under one window index of
-    its own and select a workspace of `active`."""
+    its own, with no index left empty, and select a workspace of `active`.
+    `order` receives the workspace sets in window index order, and `placed`
+    the frames written for them."""
     path = session_path()
     session = json.loads(path.read_text())
     windows = session.get("windows")
@@ -119,8 +129,13 @@ def check_saved_session(expected: dict, active: frozenset, swap_frames: bool) ->
     if len(by_index) != len(expected):
         fail(f"the session used window indexes {sorted(by_index)} for {len(expected)} windows")
 
-    for index, ids in by_index.items():
+    if sorted(by_index) != list(range(len(expected))):
+        fail(f"the session used window indexes {sorted(by_index)}, expected 0..{len(expected) - 1}")
+    for index, ids in sorted(by_index.items()):
         held = next(h for h in expected if h <= ids)
+        if ids != set(held):
+            fail(f"window {index} saved workspaces {sorted(ids)}, the window held {sorted(held)}")
+        order.append(held)
         if not same_frame(saved_frame(windows[index]), expected[held]):
             fail(f"window {index} saved frame {saved_frame(windows[index])}, the window had {expected[held]}")
 
@@ -128,9 +143,13 @@ def check_saved_session(expected: dict, active: frozenset, swap_frames: bool) ->
     if selected not in active:
         fail(f"the session selected workspace {selected!r}, not one of the active window's {sorted(active)}")
 
-    if swap_frames:
-        first, second = windows[0]["frame"], windows[1]["frame"]
-        windows[0]["frame"], windows[1]["frame"] = second, first
+    if place_frames:
+        x, y, width, height = saved_frame(windows[0])
+        for index, entry in enumerate(windows):
+            shift = PLACED_FRAME_STEP * index
+            frame = [x + shift, y - shift, width, height]
+            entry["frame"] = dict(zip(("x", "y", "width", "height"), frame))
+            placed.append(frame)
         path.write_text(json.dumps(session))
 
 
@@ -181,10 +200,12 @@ def check_active_window(client: termmesh, expected: frozenset) -> None:
         time.sleep(0.2)
 
 
-def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, swap_frames: bool) -> dict:
+def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, place_frames: bool = False) -> dict:
     frames = {held: frame_of(row) for held, row in rows.items()}
     selections = {held: str(row.get("selected_workspace_id") or "").lower() for held, row in rows.items()}
-    client.relaunch(while_stopped=lambda: check_saved_session(frames, active, swap_frames))
+    order: list = []
+    placed: list = []
+    client.relaunch(while_stopped=lambda: check_saved_session(frames, active, place_frames, order, placed))
 
     restored = wait_for(
         lambda: (lambda found: found if set(found) == set(rows) else None)(windows_by_workspaces(client)),
@@ -194,9 +215,8 @@ def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, swap_fra
         selected = str(row.get("selected_workspace_id") or "").lower()
         if selected != selections[held]:
             fail(f"window holding {sorted(held)} selects {selected!r}, saved {selections[held]!r}")
-    if swap_frames:
-        (first, second) = list(rows)
-        expected = {first: frames[second], second: frames[first]}
+    if place_frames:
+        expected = dict(zip(order, placed))
     else:
         expected = frames
     for held, row in restored.items():
@@ -212,53 +232,83 @@ def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, swap_fra
 def close_window_holding(client: termmesh, held: frozenset) -> None:
     for row in client.list_windows():
         if workspaces_of(client, str(row["id"])) == held:
+            count = len(client.list_windows())
             client.close_window(str(row["id"]))
-            wait_for(lambda: len(client.list_windows()) == 1, 15, "the second window to close")
+            wait_for(lambda: len(client.list_windows()) == count - 1, 15, f"the window holding {sorted(held)} to close")
             return
 
 
+def add_window(client: termmesh) -> frozenset:
+    window_id = client.new_window()
+    first = wait_for(lambda: workspaces_of(client, window_id), 15, "the new window's first workspace")
+    client.new_workspace(window_id=window_id, select=False)
+    client._call("workspace.select", {"workspace_id": sorted(first)[0], "window_id": window_id})
+    return workspaces_of(client, window_id)
+
+
+def focus_window_holding(client: termmesh, rows: dict, held: frozenset) -> None:
+    window_id = str(rows[held]["id"])
+    client.focus_window(window_id)
+    wait_for(lambda: client.current_window() == window_id, 10, f"the window holding {sorted(held)} to be active")
+
+
 def main() -> int:
-    other_held = None
+    extra_windows: list = []
     try:
         with termmesh(SOCKET_PATH) as client:
             if len(client.list_windows()) != 1:
                 fail(f"expected the runner's single window, found {client.list_windows()!r}")
             launch_window = client.current_window()
             first_extra = client.new_workspace(window_id=launch_window)
-            second_window = client.new_window()
-            other_held = wait_for(lambda: workspaces_of(client, second_window), 15, "the new window's first workspace")
-            other_selected = sorted(other_held)[0]
-            client.new_workspace(window_id=second_window, select=False)
-            client._call("workspace.select", {"workspace_id": other_selected, "window_id": second_window})
+            extra_windows.append(add_window(client))
+            extra_windows.append(add_window(client))
+            middle, last = extra_windows
 
             rows = windows_by_workspaces(client)
-            launch_held = workspaces_of(client, launch_window)
-            other_held = workspaces_of(client, second_window)
-            if len(rows) != 2 or first_extra.lower() not in launch_held or len(launch_held) != 2 or len(other_held) != 2:
-                fail(f"arrange gave launch={sorted(launch_held)} other={sorted(other_held)} windows={rows!r}")
-            print(f"windows: launch={sorted(launch_held)} other={sorted(other_held)}")
+            launch = workspaces_of(client, launch_window)
+            windows = [launch, middle, last]
+            if (len(rows) != 3 or first_extra.lower() not in launch
+                    or any(len(held) != 2 for held in windows)):
+                fail(f"arrange gave {[sorted(h) for h in windows]} windows={rows!r}")
+            print(f"windows: {[sorted(h) for h in windows]}")
 
             # 1. The launch window is active.
-            client.focus_window(launch_window)
-            wait_for(lambda: client.current_window() == launch_window, 10, "the launch window to be active")
-            rows = relaunch_and_check(client, rows, launch_held, swap_frames=True)
-            print("relaunch 1: each window restored on its own; frames swapped; the launch window stayed active")
+            focus_window_holding(client, rows, launch)
+            rows = relaunch_and_check(client, rows, launch, place_frames=True)
+            print("relaunch 1: each window restored on its own at the frame written for it; the launch window stayed active")
 
             # 2. No focus change: the launch window is saved as active again.
-            rows = relaunch_and_check(client, rows, launch_held, swap_frames=False)
+            rows = relaunch_and_check(client, rows, launch)
             print("relaunch 2: the launch window was saved and restored as active again")
 
-            # 3. The other window is active.
-            other_id = str(rows[other_held]["id"])
-            client.focus_window(other_id)
-            wait_for(lambda: client.current_window() == other_id, 10, "the other window to be active")
-            relaunch_and_check(client, rows, other_held, swap_frames=False)
-            print("relaunch 3: the other window stayed active")
+            # 3. The last window is active.
+            focus_window_holding(client, rows, last)
+            rows = relaunch_and_check(client, rows, last)
+            print("relaunch 3: the last window stayed active")
+
+            # 4. The middle window is active.
+            focus_window_holding(client, rows, middle)
+            rows = relaunch_and_check(client, rows, middle)
+            print("relaunch 4: the middle window stayed active")
+
+            # 5. The middle window is closed.
+            close_window_holding(client, middle)
+            extra_windows.remove(middle)
+            rows = windows_by_workspaces(client)
+            if set(rows) != {launch, last}:
+                fail(f"closing the middle window left {[sorted(h) for h in rows]}")
+            focus_window_holding(client, rows, last)
+            rows = relaunch_and_check(client, rows, last)
+            gone = middle & frozenset().union(*windows_by_workspaces(client))
+            if gone:
+                fail(f"the closed window's workspaces came back: {sorted(gone)}")
+            print("relaunch 5: the two windows left came back under indexes 0 and 1, without the closed one's workspaces")
     finally:
-        if other_held:
+        if extra_windows:
             try:
                 with termmesh(SOCKET_PATH) as client:
-                    close_window_holding(client, other_held)
+                    for held in extra_windows:
+                        close_window_holding(client, held)
             except termmeshError:
                 pass
 
