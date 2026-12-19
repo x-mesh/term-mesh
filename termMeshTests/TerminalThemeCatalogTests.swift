@@ -171,6 +171,44 @@ final class TerminalThemeCatalogTests: XCTestCase {
         XCTAssertFalse(readable.contains("Solarized Dark Higher Contrast"))
         XCTAssertTrue(readable.allSatisfy { name in entries.first { $0.name == name }!.colors.hardToReadCount(for: .diff) == 0 })
     }
+
+    func testPickerRowsSortByNameReadabilityBrightnessAndRecentUse() {
+        let entries = TerminalThemeCatalog.loadEntries(in: bundledThemes)
+        let colors = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.colors) })
+        func rows(_ sort: TerminalThemePickerRows.Sort, query: String = "", recent: [String] = []) -> [String] {
+            TerminalThemePickerRows.rows(
+                entries: entries, query: query, brightness: .all, hideHardToRead: false, sample: .diff,
+                defaultIsLight: false, sort: sort, recent: recent
+            )
+        }
+
+        XCTAssertEqual(rows(.name), [""] + entries.map(\.name))
+        for sort in TerminalThemePickerRows.Sort.allCases {
+            XCTAssertEqual(rows(sort).first, "", "the default row stays on top for \(sort)")
+            XCTAssertEqual(Set(rows(sort)), Set(rows(.name)), "\(sort) only reorders")
+        }
+
+        let weakest = rows(.readability).dropFirst().map { colors[$0]!.contrastChecks(for: .diff).first!.ratio }
+        XCTAssertEqual(weakest, weakest.sorted(by: >), "the theme whose weakest colour reads best comes first")
+
+        let brightness = rows(.brightness).dropFirst().map { colors[$0]!.background.perceivedBrightness }
+        XCTAssertEqual(brightness, brightness.sorted(), "darkest background first")
+
+        let recent = rows(.recent, recent: ["Nord", "Dracula", "No Such Theme"])
+        XCTAssertEqual(Array(recent.prefix(3)), ["", "Nord", "Dracula"])
+        XCTAssertEqual(Array(recent.dropFirst(3)), entries.map(\.name).filter { $0 != "Nord" && $0 != "Dracula" })
+        XCTAssertEqual(rows(.recent, query: "dra", recent: ["Nord", "Dracula"]).first, "Dracula", "sorting keeps the search filter")
+    }
+
+    func testRecordingARecentThemeMovesItToTheFrontAndCapsTheList() {
+        XCTAssertEqual(TerminalThemePickerRows.recordingRecent("Nord", in: ["Dracula", "Nord"]), ["Nord", "Dracula"])
+        XCTAssertEqual(TerminalThemePickerRows.recordingRecent("", in: ["Dracula"]), ["Dracula"], "clearing a slot is not a theme")
+        let full = (0..<TerminalThemePickerRows.recentLimit).map { "Theme \($0)" }
+        let next = TerminalThemePickerRows.recordingRecent("Nord", in: full)
+        XCTAssertEqual(next.count, TerminalThemePickerRows.recentLimit)
+        XCTAssertEqual(next.first, "Nord")
+        XCTAssertFalse(next.contains(full.last!))
+    }
 }
 
 /// Draws the picker sheet into an off-screen window so it can be looked at without
@@ -178,7 +216,7 @@ final class TerminalThemeCatalogTests: XCTestCase {
 /// (pass it as `TEST_RUNNER_THEME_PICKER_SNAPSHOT_DIR` to xcodebuild).
 @MainActor
 final class TerminalThemePickerSnapshotTests: XCTestCase {
-    func testRenderPickerSheet() throws {
+    func testRenderThemeSettingsPage() throws {
         guard let dir = ProcessInfo.processInfo.environment["THEME_PICKER_SNAPSHOT_DIR"] else {
             throw XCTSkip("THEME_PICKER_SNAPSHOT_DIR is not set")
         }
@@ -190,14 +228,14 @@ final class TerminalThemePickerSnapshotTests: XCTestCase {
         }
         XCTAssertTrue(catalog.isLoaded)
 
+        // The real Settings window at its default and minimum content sizes, so the page is
+        // checked inside the sidebar, top bar and padding it actually gets.
         for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-            let sheet = TerminalThemePickerSheet(initialSlot: name == "light" ? .light : .dark)
-            try render(sheet, size: TerminalThemePickerSheet.size, appearance: appearance, to: dir, name: "theme-picker-\(name)")
+            for height in [600, 560] {
+                SettingsNavigationRequests.shared.pendingSection = .terminalThemes
+                try render(SettingsView(), size: NSSize(width: 820, height: height), appearance: appearance, to: dir, name: "settings-themes-\(name)-\(height)")
+            }
         }
-        try render(
-            TerminalThemeChooseButton(theme: "Builtin Solarized Dark Higher Contrast") {}.padding(4),
-            size: NSSize(width: 204, height: 32), appearance: .darkAqua, to: dir, name: "choose-button"
-        )
         let mocha = try XCTUnwrap(catalog.entry(named: "Catppuccin Mocha")?.colors)
         let latte = try XCTUnwrap(catalog.entry(named: "Catppuccin Latte")?.colors)
         try render(ThemeWorkspacePreview(colors: mocha, sample: .shell), size: NSSize(width: 600, height: 262), appearance: .darkAqua, to: dir, name: "workspace-mocha")

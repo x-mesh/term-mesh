@@ -124,7 +124,7 @@
 			CVB00010 /* AppearanceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00010 /* AppearanceSettings.swift */; };
 			CVB00039 /* TerminalSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00039 /* TerminalSettings.swift */; };
 			TTC00002 /* TerminalThemeCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00001 /* TerminalThemeCatalog.swift */; };
-			TTC00006 /* TerminalThemePickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00005 /* TerminalThemePickerSheet.swift */; };
+			TTC00006 /* TerminalThemeSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = TTC00005 /* TerminalThemeSettingsPage.swift */; };
 			CVB00011 /* Logging.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00011 /* Logging.swift */; };
 			CVB00012 /* AppDelegateHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00012 /* AppDelegateHelpers.swift */; };
 			CVB00013 /* SettingsDebugViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00013 /* SettingsDebugViews.swift */; };
@@ -632,7 +632,7 @@
 			CVS00010 /* AppearanceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettings.swift; sourceTree = "<group>"; };
 			CVS00039 /* TerminalSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSettings.swift; sourceTree = "<group>"; };
 			TTC00001 /* TerminalThemeCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeCatalog.swift; sourceTree = "<group>"; };
-			TTC00005 /* TerminalThemePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemePickerSheet.swift; sourceTree = "<group>"; };
+			TTC00005 /* TerminalThemeSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeSettingsPage.swift; sourceTree = "<group>"; };
 			CVS00011 /* Logging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logging.swift; sourceTree = "<group>"; };
 			CVS00012 /* AppDelegateHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegateHelpers.swift; sourceTree = "<group>"; };
 			CVS00013 /* SettingsDebugViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDebugViews.swift; sourceTree = "<group>"; };
@@ -1160,7 +1160,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 					CVS00010 /* AppearanceSettings.swift */,
 					CVS00039 /* TerminalSettings.swift */,
 					TTC00001 /* TerminalThemeCatalog.swift */,
-					TTC00005 /* TerminalThemePickerSheet.swift */,
+					TTC00005 /* TerminalThemeSettingsPage.swift */,
 					CVS00011 /* Logging.swift */,
 					CVS00012 /* AppDelegateHelpers.swift */,
 					CVS00013 /* SettingsDebugViews.swift */,
@@ -1783,7 +1783,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 					CVB00010 /* AppearanceSettings.swift in Sources */,
 					CVB00039 /* TerminalSettings.swift in Sources */,
 					TTC00002 /* TerminalThemeCatalog.swift in Sources */,
-					TTC00006 /* TerminalThemePickerSheet.swift in Sources */,
+					TTC00006 /* TerminalThemeSettingsPage.swift in Sources */,
 					CVB00011 /* Logging.swift in Sources */,
 					CVB00012 /* AppDelegateHelpers.swift in Sources */,
 					CVB00013 /* SettingsDebugViews.swift in Sources */,

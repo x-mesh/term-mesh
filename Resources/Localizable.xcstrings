@@ -1,6 +1,76 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "By Name": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름순"
+          }
+        }
+      }
+    },
+    "Most Readable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 쉬운 순"
+          }
+        }
+      }
+    },
+    "Darkest First": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "어두운 순"
+          }
+        }
+      }
+    },
+    "Recently Used": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최근 사용순"
+          }
+        }
+      }
+    },
+    "Sort": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정렬"
+          }
+        }
+      }
+    },
+    "Terminal Themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널 테마"
+          }
+        }
+      }
+    },
+    "Search themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테마 검색"
+          }
+        }
+      }
+    },
     "No preview for this theme": {
       "localizations": {
         "ko": {

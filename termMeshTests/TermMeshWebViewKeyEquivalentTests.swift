@@ -867,13 +867,18 @@ final class PeerRelayWorkspaceShortcutActionTests: XCTestCase {
 final class TermMeshWebViewKeyEquivalentTests: XCTestCase {
     func testGeneralSettingsSections_keepTerminalBetweenAppAndWorkspaceColors() {
         let general = SettingsSection.allCases.filter { $0.category == .general }
-        XCTAssertEqual(general, [.app, .terminal, .workspaceColors])
+        XCTAssertEqual(general, [.app, .terminal, .terminalThemes, .workspaceColors])
+    }
+
+    func testSettingsSearchKeywords_findTerminalThemes() {
+        let keywords = Set(SettingsSection.terminalThemes.searchKeywords)
+        XCTAssertTrue(["theme", "light", "dark", "palette", "contrast"].allSatisfy(keywords.contains))
     }
 
     func testSettingsSearchKeywords_coverTerminalControls() {
         let terminalKeywords = Set(SettingsSection.terminal.searchKeywords)
         XCTAssertTrue([
-            "font", "fallback", "cjk", "size", "smoothing", "thicken", "theme", "cursor",
+            "font", "fallback", "cjk", "size", "smoothing", "thicken", "cursor",
             "scrollback", "history", "buffer", "monospace", "family", "pane", "split",
             "divider", "opacity", "focus", "spacing", "gap", "padding", "inset", "animation",
             "transition", "motion", "duration", "speed",
