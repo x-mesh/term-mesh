@@ -1541,6 +1541,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let workspaceCount: Int
         let selectedWorkspaceId: UUID?
         let frame: NSRect?
+        let screenFrame: NSRect?
+        let isOnScreen: Bool
     }
 
     func listMainWindowSummaries() -> [MainWindowSummary] {
@@ -1553,7 +1555,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 isVisible: window?.isVisible ?? false,
                 workspaceCount: ctx.tabManager.tabs.count,
                 selectedWorkspaceId: ctx.tabManager.selectedTabId,
-                frame: window?.frame
+                frame: window?.frame,
+                screenFrame: window?.screen?.visibleFrame,
+                isOnScreen: window.map { window in
+                    NSScreen.screens.contains { $0.visibleFrame.intersects(window.frame) }
+                } ?? false
             )
         }
     }

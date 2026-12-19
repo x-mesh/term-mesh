@@ -19,7 +19,12 @@ With three windows, each holding two workspaces:
 2. A relaunch with no focus change saves the launch window as active again.
 3. The last window is active; after a relaunch it stays the active one.
 4. The middle window is active; after a relaunch it stays the active one.
-5. The middle window is closed. The session saves the other two under
+5. The launch window and the last window were saved on a display that is
+   gone: the test writes frames past every screen for them. After the
+   relaunch both are on a screen, not where AppKit pulls the written frame
+   (against the nearest screen edge), and the middle window is at the frame
+   written for it.
+6. The middle window is closed. The session saves the other two under
    window indexes 0 and 1, and the closed window's workspaces stay gone.
 """
 
@@ -38,11 +43,14 @@ from termmesh import termmesh, termmeshError
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 FRAME_TOLERANCE = 2.0
 # New windows can all open at the same frame, as they do on the test Macs,
-# so the test writes a frame of its own for each window: the first saved
-# frame moved this far once per window, the launch window's included, so no
-# window's written frame is where it would open anyway. Still on the screen
-# and no smaller.
+# so the test writes a frame of its own for each window, inside the screen
+# area so AppKit does not move it, in steps of this far in from the screen's
+# top left corner. Where a window starts carries over between runs, so each
+# window takes the first step that is not where it already is.
 PLACED_FRAME_STEP = 40.0
+# Far past every screen, as a window's saved frame is once its display is
+# unplugged.
+OFF_SCREEN_SHIFT = 100_000.0
 # The key steal arrived about 100 ms after the restore made the saved window
 # key; watching a few seconds past the terminals attaching covers it.
 ACTIVE_WINDOW_WATCH_S = 3.0
@@ -94,6 +102,13 @@ def frame_of(row: dict) -> list:
     return [float(v) for v in frame]
 
 
+def screen_of(row: dict) -> list:
+    frame = row.get("screen_frame")
+    if not isinstance(frame, list) or len(frame) != 4:
+        fail(f"window.list gave no screen area for window {row.get('id')}: {row!r}")
+    return [float(v) for v in frame]
+
+
 def same_frame(a: list, b: list) -> bool:
     return all(abs(x - y) <= FRAME_TOLERANCE for x, y in zip(a, b))
 
@@ -106,12 +121,47 @@ def saved_frame(entry: dict) -> list:
         fail(f"saved window has no frame: {entry!r}")
 
 
-def check_saved_session(expected: dict, active: frozenset, place_frames: bool, order: list, placed: list) -> None:
+def free_frame(screen: list, current: list, taken: list) -> list:
+    """A frame inside `screen` for a window now at `current`: neither where
+    it already is, which would prove nothing, nor one written for another
+    window."""
+    left, bottom, screen_width, screen_height = screen
+    width, height = min(current[2], screen_width), min(current[3], screen_height)
+    for step in range(1, 40):
+        shift = PLACED_FRAME_STEP * step
+        frame = [
+            left + min(shift, screen_width - width),
+            bottom + max(screen_height - height - shift, 0.0),
+            width, height,
+        ]
+        if not same_frame(frame, current) and not any(same_frame(frame, other) for other in taken):
+            return frame
+    fail(f"no free frame on screen {screen} for a window at {current}")
+
+
+def edge_clamped(frame: list, screen: list) -> list:
+    """Where AppKit puts a window shown with `frame` past every screen:
+    against the nearest edge of `screen`, as measured on the test Macs. The
+    app is meant to drop such a saved frame and keep the window's default."""
+    left, bottom, screen_width, screen_height = screen
+    x, y, width, height = frame
+    return [
+        min(max(x, left), left + screen_width - width),
+        min(max(y, bottom), bottom + screen_height - height),
+        width, height,
+    ]
+
+
+def check_saved_session(
+    expected: dict, active: frozenset, place_frames: bool, off_screen: tuple, order: list, placed: list,
+    screen: list,
+) -> None:
     """`expected` maps each window's workspace set to its frame before the
     quit. The saved session must place each set under one window index of
     its own, with no index left empty, and select a workspace of `active`.
     `order` receives the workspace sets in window index order, and `placed`
-    the frames written for them."""
+    the frames written for them; a window index in `off_screen` gets a frame
+    past every screen."""
     path = session_path()
     session = json.loads(path.read_text())
     windows = session.get("windows")
@@ -146,10 +196,10 @@ def check_saved_session(expected: dict, active: frozenset, place_frames: bool, o
         fail(f"the session selected workspace {selected!r}, not one of the active window's {sorted(active)}")
 
     if place_frames:
-        x, y, width, height = saved_frame(windows[0])
         for index, entry in enumerate(windows):
-            shift = PLACED_FRAME_STEP * (index + 1)
-            frame = [x + shift, y - shift, width, height]
+            frame = free_frame(screen, saved_frame(entry), placed)
+            if index in off_screen:
+                frame[0] += OFF_SCREEN_SHIFT
             entry["frame"] = dict(zip(("x", "y", "width", "height"), frame))
             placed.append(frame)
         path.write_text(json.dumps(session))
@@ -202,12 +252,17 @@ def check_active_window(client: termmesh, expected: frozenset) -> None:
         time.sleep(0.2)
 
 
-def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, place_frames: bool = False) -> dict:
+def relaunch_and_check(
+    client: termmesh, rows: dict, active: frozenset, place_frames: bool = False, off_screen: tuple = (),
+) -> dict:
     frames = {held: frame_of(row) for held, row in rows.items()}
     selections = {held: str(row.get("selected_workspace_id") or "").lower() for held, row in rows.items()}
     order: list = []
     placed: list = []
-    client.relaunch(while_stopped=lambda: check_saved_session(frames, active, place_frames, order, placed))
+    screen = screen_of(next(iter(rows.values()))) if place_frames else []
+    client.relaunch(
+        while_stopped=lambda: check_saved_session(frames, active, place_frames, off_screen, order, placed, screen)
+    )
 
     restored = wait_for(
         lambda: (lambda found: found if set(found) == set(rows) else None)(windows_by_workspaces(client)),
@@ -221,8 +276,17 @@ def relaunch_and_check(client: termmesh, rows: dict, active: frozenset, place_fr
         expected = dict(zip(order, placed))
     else:
         expected = frames
+    gone = {order[index] for index in off_screen}
+    for index, held in enumerate(order):
+        if place_frames and held not in gone and same_frame(placed[index], frames[held]):
+            fail(f"the frame written for window {index} is where it already was, so it proves nothing: {placed[index]}")
     for held, row in restored.items():
-        if not same_frame(frame_of(row), expected[held]):
+        if held in gone:
+            clamped = edge_clamped(expected[held], screen)
+            if not row.get("on_screen") or same_frame(frame_of(row), clamped):
+                fail(f"window holding {sorted(held)} saved off every screen came back at {frame_of(row)}, "
+                     f"on_screen={row.get('on_screen')!r}; AppKit's edge clamp of the saved frame is {clamped}")
+        elif not same_frame(frame_of(row), expected[held]):
             fail(f"window holding {sorted(held)} came back at {frame_of(row)}, expected {expected[held]}")
 
     wait_for_terminals(client, restored)
@@ -293,7 +357,12 @@ def main() -> int:
             rows = relaunch_and_check(client, rows, middle)
             print("relaunch 4: the middle window stayed active")
 
-            # 5. The middle window is closed.
+            # 5. The launch window and the last window were on a display
+            # that is gone.
+            rows = relaunch_and_check(client, rows, middle, place_frames=True, off_screen=(0, 2))
+            print("relaunch 5: windows saved off every screen came back on one; the middle window kept its frame")
+
+            # 6. The middle window is closed.
             close_window_holding(client, middle)
             extra_windows.remove(middle)
             rows = windows_by_workspaces(client)
@@ -304,7 +373,7 @@ def main() -> int:
             gone = middle & frozenset().union(*windows_by_workspaces(client))
             if gone:
                 fail(f"the closed window's workspaces came back: {sorted(gone)}")
-            print("relaunch 5: the two windows left came back under indexes 0 and 1, without the closed one's workspaces")
+            print("relaunch 6: the two windows left came back under indexes 0 and 1, without the closed one's workspaces")
     finally:
         if extra_windows:
             try:

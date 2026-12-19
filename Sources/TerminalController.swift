@@ -2531,7 +2531,11 @@ class TerminalController {
                 "selected_workspace_ref": v2Ref(kind: .workspace, uuid: item.selectedWorkspaceId),
                 "frame": v2OrNull(item.frame.map { frame in
                     [frame.origin.x, frame.origin.y, frame.width, frame.height]
-                })
+                }),
+                "screen_frame": v2OrNull(item.screenFrame.map { frame in
+                    [frame.origin.x, frame.origin.y, frame.width, frame.height]
+                }),
+                "on_screen": item.isOnScreen
             ]
         }
         return .ok(["windows": payload])
