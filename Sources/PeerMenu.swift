@@ -2558,6 +2558,10 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 // How the host said the shell ended, and what the pane shows
                 // for it (terminal relay panes; see `Workspace.remotePaneExits`).
                 let pane = Self.debugTerminalPane(for: session)
+                // A host pane and a viewer's mirror of it attach the same
+                // daemon surface, so only the panel tells their rows apart.
+                row["panel_id"] = pane?.1.id.uuidString ?? NSNull()
+                row["workspace_id"] = pane?.0.id.uuidString ?? NSNull()
                 // The disconnect or exit banner the pane shows: its text and
                 // buttons, or null when none shows.
                 if let banner = pane?.1.hostedView.peerDisconnectBannerState {

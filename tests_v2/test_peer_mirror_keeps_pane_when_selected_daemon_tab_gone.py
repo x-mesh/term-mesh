@@ -29,7 +29,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from termmesh import termmesh, termmeshError
 from test_peer_mirror_drops_daemon_pane_gone_after_restart import (
     DAEMON_SOCKET,
-    RESTART_BANNER,
     SOCKET_PATH,
     daemon_pids,
     defaults_read,
@@ -37,6 +36,7 @@ from test_peer_mirror_drops_daemon_pane_gone_after_restart import (
     fail,
     hex_id,
     new_surface,
+    restart_banner_on,
     set_enabled,
     start_daemon,
     wait_for,
@@ -123,14 +123,7 @@ def main() -> int:
                     30, "the replacement daemon to listen",
                 )
 
-                def restart_banner_shown() -> bool:
-                    rows = c.peer_pane_status().get("pane_sessions") or []
-                    return any(
-                        RESTART_BANNER in ((r.get("banner") or {}).get("text") or "")
-                        for r in rows
-                    )
-
-                wait_for(restart_banner_shown, 60, "D to end on the restart banner")
+                wait_for(lambda: restart_banner_on(c, tab_d), 60, "D to end on the restart banner")
                 if selected_in_b() != tab_d:
                     fail("the host moved pane B off its ended daemon tab; it must stay on its banner")
 
