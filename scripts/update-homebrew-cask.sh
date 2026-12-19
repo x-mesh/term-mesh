@@ -165,10 +165,25 @@ ${livecheck_block}
     end
   end
 
+  # Relaunch the app when the uninstall stanza below quit it for this upgrade,
+  # as the in-app update does. Its early_script leaves the marker only when
+  # the app was running, and the app keeps its Projects for the relaunch when
+  # it finds the marker at quit (BrewSelfUpdater.caskUpgradeMarkerPath). Older
+  # markers were left by \`brew uninstall\` or a failed upgrade.
   postflight do
     system_command "/usr/bin/xattr",
                    args: ["-dr", "com.apple.quarantine", "#{appdir}/term-mesh.app"],
                    sudo: false
+    marker = File.expand_path("~/Library/Caches/term-mesh/brew-cask-upgrade")
+    if File.exist?(marker)
+      fresh = Time.now - File.mtime(marker) < 600
+      File.delete(marker)
+      if fresh
+        system_command "/usr/bin/open",
+                       args:         ["#{appdir}/term-mesh.app"],
+                       must_succeed: false
+      end
+    end
   end
 
   # Quit a running term-mesh before brew replaces the bundle. macOS
@@ -190,8 +205,18 @@ ${livecheck_block}
   #
   # brew runs this stanza from the cask that is already installed, so a
   # daemon kill here outlives its removal by one upgrade. Do not add one back:
-  # see the preflight comment.
-  uninstall quit: "com.termmesh.app"
+  # see the preflight comment. For the same reason the relaunch marker below
+  # starts working one upgrade after the release that adds it.
+  #
+  # early_script runs before quit. It marks that brew is quitting a running
+  # app, so the app saves for a relaunch and the postflight above relaunches
+  # it. \`brew uninstall\` writes the marker too; nothing relaunches then.
+  uninstall early_script: {
+              executable:   "/bin/sh",
+              args:         ["-c", 'if /usr/bin/pgrep -xq term-mesh; then /bin/mkdir -p "\$HOME/Library/Caches/term-mesh" && /usr/bin/touch "\$HOME/Library/Caches/term-mesh/brew-cask-upgrade"; fi; exit 0'],
+              must_succeed: false,
+            },
+            quit:         "com.termmesh.app"
 
   zap trash: [
     "~/.term-mesh",
