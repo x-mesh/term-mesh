@@ -6645,11 +6645,11 @@ mod tests {
         assert_eq!(host.live_user_shell_count(), 0);
     }
 
-    /// The count an app reads before it stops this daemon for an update. Each
-    /// row is one way a live surface comes to exist here; a stop ends all of
-    /// them, so each must raise the count. Before the fix only the ensure
-    /// under `local-pane-` did, and an update stopped a daemon whose 27 shells
-    /// came from workspace seeds and splits.
+    /// `live_surfaces`, which Settings shows before a restart: each row is
+    /// one way a live surface comes to exist here, and a stop ends all of
+    /// them, so each must raise the count. The origin count it replaces took
+    /// in only Project shells and `local-pane-` ensures; an update that read
+    /// that 0 stopped a daemon whose 27 shells came from seeds and splits.
     #[tokio::test]
     async fn every_surface_a_stop_ends_counts_whatever_made_it() {
         let manager = Arc::new(PtyManager::new());

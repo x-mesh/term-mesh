@@ -1214,7 +1214,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let to = appMarketingVersion ?? "unknown"
         switch outcome {
         case .replaced:
-            let kept = (before.liveSurfaces ?? before.liveProjectSurfaces).map(String.init) ?? "its"
+            // An older daemon's own count leaves out splits and workspace seeds.
+            let kept = before.liveSurfaces.map(String.init) ?? "its"
             Logger.daemon.info(
                 "replaced daemon \(from, privacy: .public) with \(to, privacy: .public) in place; \(kept, privacy: .public) live surface(s) kept"
             )
