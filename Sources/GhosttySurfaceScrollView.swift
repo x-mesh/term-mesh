@@ -1227,6 +1227,22 @@ final class GhosttySurfaceScrollView: NSView {
         transitionHeldTerminalSize = scrollView.bounds.size
     }
 
+    /// Keeps the terminal grid at the size it will have once this view is
+    /// `hostedSize`, for a slide that ends there. The grid takes that size now
+    /// and stays at it while the frame slides toward it.
+    func holdTerminalSize(forHostedSize hostedSize: NSSize) {
+        let imeBarHeight = imeInputBarHostingView == nil ? 0 : max(0, imeBarCurrentHeight)
+        let terminalBounds = NSRect(
+            x: 0, y: 0,
+            width: hostedSize.width,
+            height: max(0, hostedSize.height - imeBarHeight)
+        )
+        let terminalSize = paddedTerminalFrame(in: terminalBounds).size
+        guard terminalSize.width > 1, terminalSize.height > 1 else { return }
+        transitionHeldTerminalSize = terminalSize
+        synchronizeGeometryAndContent()
+    }
+
     func releaseTerminalSizeHold() {
         guard transitionHeldTerminalSize != nil else { return }
         transitionHeldTerminalSize = nil
