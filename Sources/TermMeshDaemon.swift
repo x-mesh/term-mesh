@@ -534,6 +534,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
 
     enum AutomaticUpgradeDecision: Equatable {
         case replace
+        /// `daemon.replace`: the running daemon becomes the bundled binary and
+        /// keeps every shell it runs, however many it reports.
+        case replaceInPlace
         case preserveLiveSurfaces(Int)
         case preserveUnknownInventory
         case preserveLiveOwner(Int32)
@@ -563,6 +566,10 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         /// daemon older than the field says nothing either way.
         var replaceBlocker: String? = nil
         var reportsReplaceBlocker = false
+        /// `live_surfaces`: every surface a stop ends. Nil from a daemon that
+        /// predates it, whose `liveProjectSurfaces` leaves out splits and
+        /// workspace seeds.
+        var liveSurfaces: Int? = nil
     }
 
     /// One `daemon.status` answer, read once so the owner that authorizes a
@@ -577,7 +584,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             pid: (response?["pid"] as? NSNumber)?.intValue,
             imageStartedAtMs: (response?["image_started_at_ms"] as? NSNumber)?.int64Value,
             replaceBlocker: response?["replace_blocker"] as? String,
-            reportsReplaceBlocker: response?.keys.contains("replace_blocker") == true
+            reportsReplaceBlocker: response?.keys.contains("replace_blocker") == true,
+            liveSurfaces: (response?["live_surfaces"] as? NSNumber)?.intValue
         )
     }
 
@@ -671,9 +679,16 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// nobody owns it, this process owns it, or its owner is gone. A live
     /// foreign owner blocks it in either version direction — the production
     /// daemon was the older one when a unit-test host replaced it.
+    ///
+    /// A daemon that can become the bundled binary in place always does, so
+    /// its inventory decides nothing: daemons up to 0.316.0-preview.21 count
+    /// only Project shells and `local-pane-` ensures, and one that reported 0
+    /// was stopped with 27 split and workspace-seed shells in it. Only a daemon
+    /// too old for `daemon.replace` is stopped, and only on an empty inventory.
     static func automaticUpgradeDecision(
         requiresUpgrade: Bool,
         replacementReady: Bool,
+        canReplaceInPlace: Bool = false,
         owner: DaemonOwner,
         selfPID: Int32,
         isProcessAlive: (Int32) -> Bool,
@@ -688,7 +703,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         case .nobody, .pid:
             break
         }
+        // No inventory means no peer host, which `daemon.replace` refuses.
         guard let liveProjectSurfaces else { return .preserveUnknownInventory }
+        if canReplaceInPlace { return .replaceInPlace }
         return liveProjectSurfaces == 0 ? .replace : .preserveLiveSurfaces(liveProjectSurfaces)
     }
 
@@ -881,6 +898,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                 var upgradeDecision = Self.automaticUpgradeDecision(
                     requiresUpgrade: requiresUpgrade,
                     replacementReady: replacementReady,
+                    canReplaceInPlace: Self.supportsInPlaceReplacement(status),
                     owner: status.owner,
                     selfPID: ProcessInfo.processInfo.processIdentifier,
                     isProcessAlive: Self.processIsAlive,
@@ -895,14 +913,12 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                    ) {
                     upgradeDecision = .preserveLiveOwner(ownerPID)
                 }
-                // Shells would keep the old daemon running. One that can
-                // become the bundled binary in place keeps them and still
-                // updates; claimed first for the same reason as a stop. The
-                // replacement itself runs after the adopt, off this queue.
+                // A daemon that can become the bundled binary in place keeps
+                // its shells and still updates; claimed first for the same
+                // reason as a stop. The replacement itself runs after the
+                // adopt, off this queue.
                 var replaceInPlaceAfterAdopt = false
-                if case .preserveLiveSurfaces = upgradeDecision,
-                   Self.supportsInPlaceReplacement(status),
-                   self.daemonBinaryPath() != nil {
+                if upgradeDecision == .replaceInPlace {
                     switch Self.replacementClaim(errorMessage: self.claimDaemonForReplacement()) {
                     case .ownedBy(let ownerPID):
                         upgradeDecision = .preserveLiveOwner(ownerPID)
@@ -1198,7 +1214,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         let to = appMarketingVersion ?? "unknown"
         switch outcome {
         case .replaced:
-            let kept = before.liveProjectSurfaces.map(String.init) ?? "its"
+            let kept = (before.liveSurfaces ?? before.liveProjectSurfaces).map(String.init) ?? "its"
             Logger.daemon.info(
                 "replaced daemon \(from, privacy: .public) with \(to, privacy: .public) in place; \(kept, privacy: .public) live surface(s) kept"
             )
@@ -1502,7 +1518,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         var status = base(true, pid, uptime, subs)
         let snapshot = Self.daemonStatusSnapshot(from: response)
         status.version = snapshot.version
-        status.liveSurfaces = snapshot.liveProjectSurfaces
+        // Nil from a daemon that predates the field: its own count misses
+        // splits and workspace seeds, so a restart asks without a number.
+        status.liveSurfaces = snapshot.liveSurfaces
         status.unavailableFeatures = DaemonCompatibility.unavailable(status: snapshot)
         status.peerSocketPath = daemonPeerSocketPath
         return status
