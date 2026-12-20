@@ -57,6 +57,7 @@ final class SplitViewController {
     @ObservationIgnored var onFileDrop: ((_ urls: [URL], _ paneId: PaneID) -> Bool)?
 
     @ObservationIgnored var onZoomSlideSettled: (() -> Void)?
+    @ObservationIgnored var onZoomSlideTarget: ((PaneID, CGSize, CGSize) -> Void)?
 
     /// Zoom slides in flight, one per nested split view that moves. Emptied on
     /// each zoom toggle, so a slide whose split view was torn down mid-flight

@@ -1169,6 +1169,95 @@ final class BonsplitTests: XCTestCase {
         XCTAssertEqual(settles, before)
     }
 
+    /// A host that keeps its content at the slide's end size needs that size
+    /// when the slide starts. The report gives the pane's size at both ends,
+    /// and the content lands exactly that much bigger or smaller.
+    @MainActor
+    func testZoomSlideReportsThePaneSizeItEndsAt() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Reduce Motion turns the slide off")
+        let controller = BonsplitController()
+        controller.configuration.appearance.enableAnimations = false
+        let pane = try XCTUnwrap(controller.focusedPaneId)
+        let second = try XCTUnwrap(controller.splitPane(pane, orientation: .horizontal))
+        let nested = try XCTUnwrap(controller.splitPane(second, orientation: .vertical))
+        controller.configuration.appearance.enableAnimations = true
+        controller.configuration.appearance.animationDuration = 0.2
+        let probe = ZoomMountProbe()
+        struct Report {
+            let pane: PaneID
+            let start: CGSize
+            let end: CGSize
+            let contentAtReport: CGSize
+        }
+        var reports: [Report] = []
+        controller.onZoomSlideTarget = { paneId, start, end in
+            let content = probe.views[paneId]?.bounds.size ?? .zero
+            reports.append(Report(pane: paneId, start: start, end: end, contentAtReport: content))
+        }
+        let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        } emptyPane: { pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func settle(_ seconds: TimeInterval = 0.5) {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+            host.layoutSubtreeIfNeeded()
+        }
+        func assertLanded(_ target: PaneID, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+            guard let report = reports.last else { return XCTFail("no report: \(message)", file: file, line: line) }
+            XCTAssertEqual(report.pane, target, message, file: file, line: line)
+            let landed = probe.views[target]?.bounds.size ?? .zero
+            let expectedWidth = report.contentAtReport.width + report.end.width - report.start.width
+            let expectedHeight = report.contentAtReport.height + report.end.height - report.start.height
+            XCTAssertEqual(landed.width, expectedWidth, accuracy: 1, message, file: file, line: line)
+            XCTAssertEqual(landed.height, expectedHeight, accuracy: 1, message, file: file, line: line)
+        }
+        settle()
+
+        for target in [nested, pane] {
+            // Only the level whose child is the pane reports, once per toggle.
+            reports.removeAll()
+            XCTAssertTrue(controller.togglePaneZoom(inPane: target))
+            settle()
+            XCTAssertEqual(reports.count, 1, "zoom in")
+            assertLanded(target, "zoom in")
+
+            reports.removeAll()
+            XCTAssertTrue(controller.togglePaneZoom(inPane: target))
+            settle()
+            XCTAssertEqual(reports.count, 1, "zoom out")
+            assertLanded(target, "zoom out")
+
+            // A reversal reports from where the pane was cut off.
+            reports.removeAll()
+            XCTAssertTrue(controller.togglePaneZoom(inPane: target))
+            settle(0.06)
+            XCTAssertTrue(controller.togglePaneZoom(inPane: target))
+            settle()
+            XCTAssertEqual(reports.count, 2, "reversal")
+            assertLanded(target, "reversal")
+        }
+
+        // With animations off nothing slides, so nothing is reported.
+        reports.removeAll()
+        controller.configuration.appearance.enableAnimations = false
+        settle(0.05)
+        XCTAssertTrue(controller.togglePaneZoom(inPane: nested))
+        settle()
+        XCTAssertTrue(controller.togglePaneZoom(inPane: nested))
+        settle()
+        XCTAssertTrue(reports.isEmpty)
+    }
+
     @MainActor
     func testSplitClearsExistingPaneZoom() {
         let controller = BonsplitController()

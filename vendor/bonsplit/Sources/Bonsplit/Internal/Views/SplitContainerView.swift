@@ -35,6 +35,11 @@ private class ThemedSplitView: NSSplitView {
     /// reversal, so the controller can tell when all levels have settled.
     var onZoomSlideBegan: ((UUID) -> Void)?
     var onZoomSlideStopped: ((UUID) -> Void)?
+    /// The pane a child holds, or nil when the child is a nested split. Set
+    /// by the owner before each `setZoomedChild`.
+    var zoomChildPane: (Int) -> PaneID? = { _ in nil }
+    /// Reports a sliding pane's size at the start and the end of its slide.
+    var onZoomSlideTarget: ((PaneID, NSSize, NSSize) -> Void)?
 
     /// True while zoom, or a zoom slide, decides the children's frames rather
     /// than the divider.
@@ -56,6 +61,7 @@ private class ThemedSplitView: NSSplitView {
         endZoomSlide(reveal: false)
         let previous = zoomedChildIndex
         let startFrame = index.flatMap { arrangedSubviews.indices.contains($0) ? arrangedSubviews[$0].frame : nil }
+        let previousFrame = previous.flatMap { arrangedSubviews.indices.contains($0) ? arrangedSubviews[$0].frame : nil }
         splitContainerProgrammaticSyncDepth += 1
         defer { splitContainerProgrammaticSyncDepth -= 1 }
         zoomedChildIndex = index
@@ -68,8 +74,16 @@ private class ThemedSplitView: NSSplitView {
 
         guard let slideDuration else { return }
         if let index, let startFrame, startFrame != bounds {
+            if let pane = zoomChildPane(index) {
+                // Every split level on the way down zooms its child to its
+                // bounds, so the pane ends at the outermost level's size.
+                onZoomSlideTarget?(pane, (interruptedFrame ?? startFrame).size, outermostZoomSplit.bounds.size)
+            }
             startZoomSlide(child: index, zoomingIn: true, interruptedFrame: interruptedFrame, duration: slideDuration)
         } else if index == nil, let previous, arrangedSubviews.indices.contains(previous) {
+            if let pane = zoomChildPane(previous), let start = interruptedFrame ?? previousFrame {
+                onZoomSlideTarget?(pane, start.size, unzoomedFrame(of: previous, inBoundsOf: unzoomedBoundsSize).size)
+            }
             // The siblings stay hidden until the zoomed pane is back in place,
             // so the pane shrinks into empty space instead of under them.
             for (childIndex, child) in arrangedSubviews.enumerated() where childIndex != previous {
@@ -83,13 +97,43 @@ private class ThemedSplitView: NSSplitView {
     /// position within the current bounds. This view is flipped, so the first
     /// child is the top one of a vertical stack.
     private func unzoomedFrame(of child: Int) -> NSRect {
-        let extent = isVertical ? bounds.width : bounds.height
+        unzoomedFrame(of: child, inBoundsOf: bounds.size)
+    }
+
+    private func unzoomedFrame(of child: Int, inBoundsOf size: NSSize) -> NSRect {
+        let extent = isVertical ? size.width : size.height
         let first = (max(extent - cardGap, 0) * min(max(zoomDividerFraction, 0), 1)).rounded()
         let start = child == 0 ? 0 : first + cardGap
         let length = child == 0 ? first : max(extent - first - cardGap, 0)
         return isVertical
-            ? NSRect(x: start, y: 0, width: length, height: bounds.height)
-            : NSRect(x: 0, y: start, width: bounds.width, height: length)
+            ? NSRect(x: start, y: 0, width: length, height: size.height)
+            : NSRect(x: 0, y: start, width: size.width, height: length)
+    }
+
+    /// The nearest split view this one is nested in.
+    private var enclosingZoomSplit: ThemedSplitView? {
+        var view = superview
+        while let current = view {
+            if let split = current as? ThemedSplitView { return split }
+            view = current.superview
+        }
+        return nil
+    }
+
+    private var outermostZoomSplit: ThemedSplitView {
+        var split = self
+        while let parent = split.enclosingZoomSplit { split = parent }
+        return split
+    }
+
+    /// This view's size once no pane is zoomed. The levels above may still be
+    /// zoomed or sliding, so it comes from their divider positions rather
+    /// than from the current bounds.
+    private var unzoomedBoundsSize: NSSize {
+        guard let parent = enclosingZoomSplit,
+              let child = parent.arrangedSubviews.firstIndex(where: { isDescendant(of: $0) })
+        else { return bounds.size }
+        return parent.unzoomedFrame(of: child, inBoundsOf: parent.unzoomedBoundsSize).size
     }
 
     private func startZoomSlide(child: Int, zoomingIn: Bool, interruptedFrame: NSRect?, duration: CFTimeInterval) {
@@ -560,6 +604,13 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
         themedSplit?.zoomDividerFraction = splitState.dividerPosition
         themedSplit?.onZoomSlideBegan = { [weak controller] id in controller?.zoomSlideBegan(id) }
         themedSplit?.onZoomSlideStopped = { [weak controller] id in controller?.zoomSlideEnded(id) }
+        themedSplit?.zoomChildPane = { [splitState] index in
+            if case .pane(let pane) = index == 0 ? splitState.first : splitState.second { return pane.id }
+            return nil
+        }
+        themedSplit?.onZoomSlideTarget = { [weak controller] pane, start, end in
+            controller?.onZoomSlideTarget?(pane, start, end)
+        }
         themedSplit?.setZoomedChild(zoomedChild, slideDuration: slidesZoom ? animationDuration : nil)
         if restoringZoom {
             // An ancestor's layout suppresses nested divider sync during zoom restoration.

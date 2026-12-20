@@ -101,6 +101,15 @@ public final class BonsplitController {
         didSet { internalController.onZoomSlideSettled = onZoomSlideSettled }
     }
 
+    /// Called when a zoom slide starts moving a pane, with the pane's size
+    /// where the slide starts and where it ends. A host that keeps the pane's
+    /// content at its final size during the slide can size it here, before
+    /// any frame draws. Called once per toggle, by the split level whose
+    /// child is the pane itself; not called when the toggle slides nothing.
+    @ObservationIgnored public var onZoomSlideTarget: ((PaneID, CGSize, CGSize) -> Void)? {
+        didSet { internalController.onZoomSlideTarget = onZoomSlideTarget }
+    }
+
     /// Asked when a split entry slide is about to start. Returning `true`
     /// makes the split lay out at the slide's end first and call
     /// `onSplitEntryTargetLaidOut`, so the host can record each pane's final
