@@ -182,6 +182,8 @@ final class Workspace: Identifiable {
     /// Keeps relay panes from sending the host every size a zoom slide passes
     /// through; released when the slide settles.
     @ObservationIgnored private var zoomRelayResizeHold: RelayResizeHold.Token?
+    /// Terminals a zoom slide keeps at its end size until it settles.
+    @ObservationIgnored private var zoomHeldTerminalIds: Set<UUID> = []
 
     /// The pane a sliding zoom-out is shrinking back into place. Its siblings'
     /// cards stay hidden until it lands, so their terminals do too.
@@ -466,8 +468,9 @@ final class Workspace: Identifiable {
     private static let zoomSettleTimeout: TimeInterval = 2.0
 
     /// Glows the pane in `paneId` once bonsplit reports every level of its zoom
-    /// slide stopped. The terminal is resized with the pane on every frame of
-    /// the slide, so its columns grow and shrink along with it.
+    /// slide stopped. With `once`, the terminal already has its end size
+    /// (`holdZoomedTerminals`); with `everyFrame` it is resized with the pane
+    /// on every frame of the slide.
     private func startZoomTransition(in paneId: PaneID) {
         guard zoomSlidesAnimate else {
             playPaneTransitionGlow(in: paneId, afterSlide: false)
@@ -505,6 +508,29 @@ final class Workspace: Identifiable {
             guard let terminal = panel as? TerminalPanel else { continue }
             terminal.hostedView.setVisibleInUI(true)
         }
+    }
+
+    /// Gives the sliding pane's terminals the size the slide ends at, so the
+    /// text re-wraps once and the program in it gets one SIGWINCH instead of
+    /// one per frame. Resizing on every frame dropped about one frame in six
+    /// at 120 Hz in a nested pane, and a program that draws its own screen,
+    /// such as Claude Code, could not keep up and changed all at once at the
+    /// end. `zoomSlideDidSettle` lets go.
+    private func holdZoomedTerminals(in paneId: PaneID, from start: CGSize, to end: CGSize) {
+        guard PaneTransitionAnimationSettings.terminalContent == .once else { return }
+        let panelIds = Set(bonsplitController.tabs(inPane: paneId).compactMap { panelIdFromSurfaceId($0.id) })
+        for case let terminal as TerminalPanel in panels.values
+        where panelIds.contains(terminal.id) && terminal.hostedView.window != nil {
+            let current = terminal.hostedView.bounds.size
+            terminal.hostedView.holdTerminalSize(forHostedSize: NSSize(
+                width: current.width + end.width - start.width,
+                height: current.height + end.height - start.height
+            ))
+            zoomHeldTerminalIds.insert(terminal.id)
+        }
+#if DEBUG
+        dlog("zoom.hold pane=\(paneId.id.uuidString.prefix(5)) terminals=\(zoomHeldTerminalIds.count)")
+#endif
     }
 
     /// Runs while bonsplit has the split laid out at the end of its entry
@@ -560,6 +586,19 @@ final class Workspace: Identifiable {
         zoomTransitionGeneration &+= 1
         zoomRelayResizeHold?.release()
         zoomRelayResizeHold = nil
+        if !zoomHeldTerminalIds.isEmpty {
+            let held = panels.values.compactMap { $0 as? TerminalPanel }.filter { zoomHeldTerminalIds.contains($0.id) }
+            // The portal follows the card a turn late. Released against a
+            // frame the slide already left, a terminal took that stale size
+            // for one frame and then the real one: two SIGWINCHes.
+            if let window = held.lazy.compactMap({ $0.hostedView.window }).first {
+                TerminalWindowPortalRegistry.synchronizeAllHostedViewsNow(in: window)
+            }
+            for terminal in held {
+                terminal.hostedView.releaseTerminalSizeHold()
+            }
+            zoomHeldTerminalIds.removeAll()
+        }
         if zoomOutLandingPaneId != nil {
             zoomOutLandingPaneId = nil
             // A toggle back into zoom before landing already re-hid the siblings.
@@ -706,6 +745,9 @@ final class Workspace: Identifiable {
         }
         bonsplitController.onZoomSlideSettled = { [weak self] in
             self?.zoomSlideDidSettle()
+        }
+        bonsplitController.onZoomSlideTarget = { [weak self] paneId, start, end in
+            self?.holdZoomedTerminals(in: paneId, from: start, to: end)
         }
         bonsplitController.shouldHoldContentDuringSplitEntry = {
             PaneTransitionAnimationSettings.terminalContent == .once

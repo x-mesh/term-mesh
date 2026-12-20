@@ -79,7 +79,8 @@ enum PaneTransitionAnimationSettings {
     }
 }
 
-/// How a terminal follows its pane while a split slides open.
+/// How a terminal follows its pane while a split slides open or a pane zoom
+/// slides.
 ///
 /// A terminal grid changes in whole cells, so resizing it on every frame
 /// re-wraps its text and signals the running program on every frame.
