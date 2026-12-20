@@ -5585,6 +5585,10 @@ fn passwd_login_shell() -> Option<String> {
 /// pane is (see [`PtySurface::current_cwd`]) would read the wrapper and always
 /// answer with the spawn directory.
 pub(crate) fn login_shell_cmd() -> String {
+    #[cfg(test)]
+    if let Some(command) = TEST_SHELL_CMD.with(|command| command.borrow().clone()) {
+        return command;
+    }
     let passwd_shell = passwd_login_shell();
     let shell = resolve_login_shell(
         std::env::var("SHELL").ok().as_deref(),
@@ -5595,6 +5599,33 @@ pub(crate) fn login_shell_cmd() -> String {
 
 fn default_shell_cmd() -> String {
     login_shell_cmd()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHELL_CMD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes panes this thread spawns run `command` instead of the developer's
+/// login shell until dropped. A login shell runs the user's startup files,
+/// whose prompt hooks briefly hold the terminal's foreground and make
+/// busy/idle checks on a fresh pane depend on the machine running the test.
+#[cfg(test)]
+pub(crate) struct TestShellCmd(Option<String>);
+
+#[cfg(test)]
+impl TestShellCmd {
+    pub(crate) fn set(command: &str) -> Self {
+        Self(TEST_SHELL_CMD.with(|slot| slot.replace(Some(command.to_string()))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestShellCmd {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        TEST_SHELL_CMD.with(|slot| *slot.borrow_mut() = previous);
+    }
 }
 
 impl PtyManager {

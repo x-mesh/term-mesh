@@ -1525,10 +1525,20 @@ fn corrupt_truncated_and_wrong_key_cas_objects_never_publish_a_temp() {
                 .set_len(110)
                 .unwrap(),
             1 => {
-                use std::io::{Seek, SeekFrom, Write};
-                let mut file = std::fs::OpenOptions::new().write(true).open(&live).unwrap();
+                use std::io::{Read, Seek, SeekFrom, Write};
+                // Byte 120 is in the chunk's random nonce: writing a fixed
+                // value left the object intact whenever the nonce already
+                // held it, one run in 256.
+                let mut file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&live)
+                    .unwrap();
+                let mut byte = [0];
                 file.seek(SeekFrom::Start(120)).unwrap();
-                file.write_all(&[0xff]).unwrap();
+                file.read_exact(&mut byte).unwrap();
+                file.seek(SeekFrom::Start(120)).unwrap();
+                file.write_all(&[!byte[0]]).unwrap();
                 file.sync_all().unwrap();
             }
             _ => {
