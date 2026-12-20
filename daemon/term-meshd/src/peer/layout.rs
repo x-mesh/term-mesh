@@ -5448,6 +5448,7 @@ mod tests {
     // readers must keep running meanwhile.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_gc_sweep_ends_only_the_idle_shell_nothing_holds() {
+        let _shell = crate::peer::surface::TestShellCmd::set("exec /bin/sh");
         let manager = Arc::new(PtyManager::new());
         let base = PtySurface::spawn(sid("base"), "cat".into(), "/bin/cat", &[], 80, 24, None)
             .expect("spawn /bin/cat");
