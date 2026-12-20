@@ -125,7 +125,7 @@ def workspace_surfaces(client: PeerClient, workspace_id: bytes) -> list[bytes]:
         10.0,
     )
     for ws in env.workspace_list.workspaces:
-        if bytes(ws.id) == workspace_id and ws.HasField("layout"):
+        if bytes(ws.workspace_id) == workspace_id and ws.HasField("layout"):
             return sorted(set(leaves(ws.layout)))
     return []
 
@@ -151,7 +151,11 @@ def make_split_shells() -> tuple[bytes, list[bytes]]:
             )
         )
         wait_for(lambda: len(workspace_surfaces(client, workspace_id)) == 2, 10, "the split")
-        client.new_workspace_tab(workspace_id)
+        client._send(
+            workspace_control=pb.WorkspaceControl(
+                new_tab=pb.NewTabRequest(pane_id=seed[0], workspace_id=workspace_id)
+            )
+        )
         surfaces = wait_for(
             lambda: (lambda s: s if len(s) == 3 else None)(workspace_surfaces(client, workspace_id)),
             10, "the new tab",
