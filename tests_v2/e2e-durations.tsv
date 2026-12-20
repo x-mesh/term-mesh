@@ -57,6 +57,7 @@
 10	tests_v2/test_ctrl_socket.py
 23	tests_v2/test_daemon_live_replace_owned_pane.py
 2	tests_v2/test_daemon_surface_memory.py
+7	tests_v2/test_daemon_update_keeps_split_shells.py
 2	tests_v2/test_daemon_xk_run_events.py
 8	tests_v2/test_diagnostics_window.py
 5	tests_v2/test_file_copy.py
