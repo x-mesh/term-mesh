@@ -2226,9 +2226,12 @@ impl PeerHost {
             .count()
     }
 
+    /// A viewer that left is remembered by its detach time, which outlives
+    /// the attach count; like the input time it starts again with each image.
     fn is_untouched_declared(&self, surface: &PtySurface) -> bool {
         self.pty.lifetime(&surface.surface_id) == Some(SurfaceLifetime::Declared)
             && self.pty.attacher_count(&surface.surface_id) == 0
+            && self.pty.detached_at_ms(&surface.surface_id).is_none()
             && surface.last_input_unix_ms().is_none()
     }
 
@@ -6663,20 +6666,18 @@ mod tests {
             kind: SurfaceKind::Pty,
             agent_cli: String::new(),
         };
+        let declared = |title: &str| SpawnSpec {
+            title: title.into(),
+            command: "/bin/cat".into(),
+            args: Vec::new(),
+            cols: 80,
+            rows: 24,
+            cwd: Some("/tmp".into()),
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
         let seed = surface_id_from_name("boot-seed");
-        manager.register_and_spawn(
-            seed.clone(),
-            SpawnSpec {
-                title: "shell".into(),
-                command: "/bin/cat".into(),
-                args: Vec::new(),
-                cols: 80,
-                rows: 24,
-                cwd: Some("/tmp".into()),
-                kind: SurfaceKind::Pty,
-                agent_cli: String::new(),
-            },
-        );
+        manager.register_and_spawn(seed.clone(), declared("shell"));
         assert_eq!(
             host.live_surfaces_a_stop_ends(),
             0,
@@ -6753,16 +6754,29 @@ mod tests {
             "a viewer on the seed counts it"
         );
         manager.note_detached(&seed);
-        manager
-            .list()
-            .into_iter()
-            .find(|s| s.surface_id == seed)
-            .expect("seed")
-            .note_interactive_input();
         assert_eq!(
             host.live_surfaces_a_stop_ends(),
             expected + 1,
-            "a seed someone typed into counts"
+            "a seed a viewer opened and left still counts"
+        );
+
+        let typed = surface_id_from_name("typed-seed");
+        manager.register_and_spawn(typed.clone(), declared("typed"));
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 1,
+            "a second unused declared shell is left out too"
+        );
+        manager
+            .list()
+            .into_iter()
+            .find(|s| s.surface_id == typed)
+            .expect("typed seed")
+            .note_interactive_input();
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 2,
+            "a declared shell someone typed into counts without ever a viewer"
         );
     }
 
