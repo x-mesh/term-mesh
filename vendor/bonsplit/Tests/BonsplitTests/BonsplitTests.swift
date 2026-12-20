@@ -1212,6 +1212,11 @@ final class BonsplitTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
             host.layoutSubtreeIfNeeded()
         }
+        // A card's border runs around its content, and its tab bar sits on top.
+        let paneChrome = CGSize(
+            width: 2 * BonsplitCardMetrics.borderWidth,
+            height: BonsplitCardMetrics.tabBarHeight + BonsplitCardMetrics.borderWidth
+        )
         func assertLanded(_ target: PaneID, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
             guard let report = reports.last else { return XCTFail("no report: \(message)", file: file, line: line) }
             XCTAssertEqual(report.pane, target, message, file: file, line: line)
@@ -1220,6 +1225,12 @@ final class BonsplitTests: XCTestCase {
             let expectedHeight = report.contentAtReport.height + report.end.height - report.start.height
             XCTAssertEqual(landed.width, expectedWidth, accuracy: 1, message, file: file, line: line)
             XCTAssertEqual(landed.height, expectedHeight, accuracy: 1, message, file: file, line: line)
+            // The sizes themselves, not only their difference: each is the
+            // pane's content at that moment plus the card chrome around it.
+            XCTAssertEqual(report.start.width - report.contentAtReport.width, paneChrome.width, accuracy: 0.5, message, file: file, line: line)
+            XCTAssertEqual(report.start.height - report.contentAtReport.height, paneChrome.height, accuracy: 0.5, message, file: file, line: line)
+            XCTAssertEqual(report.end.width - landed.width, paneChrome.width, accuracy: 0.5, message, file: file, line: line)
+            XCTAssertEqual(report.end.height - landed.height, paneChrome.height, accuracy: 0.5, message, file: file, line: line)
         }
         settle()
 
