@@ -109,18 +109,45 @@ enum TerminalThemePickerRows {
     }
 }
 
-/// The Terminal Themes settings page: previews Ghostty themes and assigns one to the light or the dark slot.
+/// The Terminal Themes settings page. Choosing a family sets the light and the dark slot together;
+/// a slot's Change button lists only themes of that slot's brightness, so a light theme never ends
+/// up in the dark slot.
 struct TerminalThemeSettingsPage: View {
     enum Slot: String, Identifiable {
         case light
         case dark
         var id: String { rawValue }
+
+        var brightness: TerminalThemePickerRows.Brightness {
+            self == .light ? .light : .dark
+        }
     }
 
     enum PreviewMode: String, CaseIterable, Identifiable {
         case terminal
         case workspace
         var id: String { rawValue }
+    }
+
+    struct PickerRow: Identifiable {
+        enum Kind {
+            case family(TerminalThemeFamily)
+            case theme(String, Slot)
+        }
+
+        let kind: Kind
+
+        var id: String {
+            switch kind {
+            case .family(let family): return Self.familyID(family.name)
+            case .theme(let name, _): return name
+            }
+        }
+
+        /// An assignable theme name never contains a colon, so this id cannot match a theme row.
+        static func familyID(_ name: String) -> String {
+            "family:\(name)"
+        }
     }
 
     @AppStorage(TerminalSettingsOverride.themeLightKey) private var lightTheme = ""
@@ -131,27 +158,13 @@ struct TerminalThemeSettingsPage: View {
     @ObservedObject private var catalog = TerminalThemeCatalog.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var selection: String?
+    @State private var picking: Slot?
+    @State private var highlight: String?
     @State private var query = ""
-    @State private var brightness: TerminalThemePickerRows.Brightness = .all
     @State private var hideHardToRead = false
     @State private var sample: TerminalThemeSample = .shell
     @State private var previewMode: PreviewMode = .terminal
     @FocusState private var listFocused: Bool
-
-    private var rows: [String] {
-        TerminalThemePickerRows.rows(
-            entries: catalog.entries,
-            query: query,
-            brightness: brightness,
-            hideHardToRead: hideHardToRead,
-            sample: sample,
-            defaultIsLight: colors(for: "")?.isLight ?? (slotInUse == .light),
-            pinned: [lightTheme, darkTheme],
-            sort: sort,
-            recent: recent
-        )
-    }
 
     private var sort: TerminalThemePickerRows.Sort {
         TerminalThemePickerRows.Sort(rawValue: sortRaw) ?? .name
@@ -161,62 +174,128 @@ struct TerminalThemeSettingsPage: View {
         recentRaw.split(separator: "\n").map(String.init)
     }
 
-    private var selectedName: String {
-        let current = selection ?? slotValue(slotInUse)
-        return TerminalThemePickerRows.visibleSelection(current, in: rows) ?? current
-    }
-
-    private var canApplySelection: Bool {
-        rows.contains(selectedName) && TerminalThemePickerRows.canApply(selectedName)
-    }
-
-    private var selectedColors: TerminalThemeColors? {
-        colors(for: selectedName)
-    }
-
     private var slotInUse: Slot { colorScheme == .dark ? .dark : .light }
+
+    private var slotOrder: [Slot] { slotInUse == .dark ? [.dark, .light] : [.light, .dark] }
+
+    private var focusedSlot: Slot { picking ?? slotInUse }
 
     var body: some View {
         HStack(spacing: 0) {
             themeList
-                .frame(width: 210)
+                .frame(width: 230)
             Divider()
             detail
         }
         .onAppear {
             catalog.loadIfNeeded()
-            if selection == nil {
-                selection = slotValue(slotInUse)
-            }
         }
+    }
+
+    // MARK: Rows
+
+    private var familyRows: [PickerRow] {
+        catalog.families
+            .filter { family in
+                !FontFamilySearch.filtered([family.name] + family.lights + family.darks, query: query).isEmpty
+                    && (!hideHardToRead || (isReadable(family.light) && isReadable(family.dark)))
+            }
+            .map { PickerRow(kind: .family($0)) }
+    }
+
+    private var soloRows: [PickerRow] {
+        let paired = Set(catalog.families.flatMap { $0.lights + $0.darks })
+        let entries = catalog.entries.filter { !paired.contains($0.name) }
+        let lightNames = Set(entries.filter(\.colors.isLight).map(\.name))
+        return TerminalThemePickerRows.rows(
+            entries: entries,
+            query: query,
+            brightness: .all,
+            hideHardToRead: hideHardToRead,
+            sample: sample,
+            defaultIsLight: true,
+            sort: sort,
+            recent: recent
+        )
+        .filter { !$0.isEmpty }
+        .map { PickerRow(kind: .theme($0, lightNames.contains($0) ? .light : .dark)) }
+    }
+
+    private func modeRows(_ slot: Slot) -> [PickerRow] {
+        TerminalThemePickerRows.rows(
+            entries: catalog.entries,
+            query: query,
+            brightness: slot.brightness,
+            hideHardToRead: hideHardToRead,
+            sample: sample,
+            defaultIsLight: slot == .light,
+            pinned: [slotValue(slot)],
+            sort: sort,
+            recent: recent
+        )
+        .map { PickerRow(kind: .theme($0, slot)) }
+    }
+
+    private var listRows: [PickerRow] {
+        if let picking {
+            return modeRows(picking)
+        }
+        return familyRows + soloRows
+    }
+
+    private var highlightedRow: PickerRow? {
+        guard let highlight else { return nil }
+        return listRows.first { $0.id == highlight }
+    }
+
+    private var appliedFamilyName: String? {
+        catalog.family(containingLight: lightTheme, dark: darkTheme)?.name
+    }
+
+    private func isReadable(_ name: String) -> Bool {
+        (catalog.entry(named: name)?.colors.hardToReadCount(for: sample) ?? 0) == 0
     }
 
     // MARK: List
 
     private var themeList: some View {
-        ScrollViewReader { proxy in
+        let pairs = picking == nil ? familyRows : []
+        let solos = picking == nil ? soloRows : []
+        let modeList = picking.map(modeRows) ?? []
+        let isEmpty = picking == nil ? pairs.isEmpty && solos.isEmpty : modeList.isEmpty
+        return ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 8) {
-                TextField("Search themes", text: $query)
+                if let picking {
+                    pickerHeader(picking)
+                }
+                TextField(searchPrompt, text: $query)
                     .textFieldStyle(.roundedBorder)
                     .onKeyPress(.downArrow) { move(by: 1, proxy: proxy) }
                     .onKeyPress(.upArrow) { move(by: -1, proxy: proxy) }
-                    .onSubmit { applySelection(to: slotInUse) }
-                Picker("", selection: $brightness) {
-                    Text("All").tag(TerminalThemePickerRows.Brightness.all)
-                    Text("Dark").tag(TerminalThemePickerRows.Brightness.dark)
-                    Text("Light").tag(TerminalThemePickerRows.Brightness.light)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                    .onSubmit { applyHighlight() }
                 Toggle("Hide themes with hard-to-read colors", isOn: $hideHardToRead)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11))
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(rows, id: \.self) { name in
-                            row(name)
-                                .id(name)
+                        if picking != nil {
+                            ForEach(modeList) { row in
+                                rowView(row).id(row.id)
+                            }
+                        } else {
+                            if !pairs.isEmpty {
+                                sectionHeader(Text("Light and Dark Pairs"), count: pairs.count)
+                                ForEach(pairs) { row in
+                                    rowView(row).id(row.id)
+                                }
+                            }
+                            if !solos.isEmpty {
+                                sectionHeader(Text("Light or Dark Only"), count: solos.count)
+                                ForEach(solos) { row in
+                                    rowView(row).id(row.id)
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, 2)
@@ -224,7 +303,7 @@ struct TerminalThemeSettingsPage: View {
                 .overlay {
                     if !catalog.isLoaded {
                         ProgressView().controlSize(.small)
-                    } else if rows.isEmpty {
+                    } else if isEmpty {
                         Text("No matching themes")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
@@ -236,19 +315,29 @@ struct TerminalThemeSettingsPage: View {
                 .onKeyPress(.downArrow) { move(by: 1, proxy: proxy) }
                 .onKeyPress(.upArrow) { move(by: -1, proxy: proxy) }
                 .onKeyPress(.return) {
-                    applySelection(to: slotInUse)
+                    applyHighlight()
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    guard picking != nil else { return .ignored }
+                    setPicking(nil)
                     return .handled
                 }
                 .onAppear {
-                    proxy.scrollTo(selectedName, anchor: .center)
+                    scrollToApplied(proxy)
                 }
                 .onChange(of: catalog.isLoaded) { _, _ in
-                    proxy.scrollTo(selectedName, anchor: .center)
+                    scrollToApplied(proxy)
+                }
+                .onChange(of: picking) { _, _ in
+                    scrollToApplied(proxy)
                 }
                 HStack(spacing: 6) {
-                    Text("\(rows.filter { !$0.isEmpty }.count) themes")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    if picking != nil {
+                        Text("\(modeList.filter { !$0.id.isEmpty }.count) themes")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer(minLength: 4)
                     Picker("Sort", selection: $sortRaw) {
                         Text("By Name").tag(TerminalThemePickerRows.Sort.name.rawValue)
@@ -268,44 +357,113 @@ struct TerminalThemeSettingsPage: View {
         }
     }
 
+    private var searchPrompt: LocalizedStringKey {
+        switch picking {
+        case .light: return "Search light themes"
+        case .dark: return "Search dark themes"
+        case nil: return "Search themes"
+        }
+    }
+
+    private func pickerHeader(_ slot: Slot) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: slotSymbol(slot))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(slot == .light ? LocalizedStringKey("Choose a Light Theme") : LocalizedStringKey("Choose a Dark Theme"))
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Back to Pairs") {
+                setPicking(nil)
+            }
+            .buttonStyle(.link)
+            .font(.system(size: 11))
+        }
+    }
+
+    private func sectionHeader(_ title: Text, count: Int) -> some View {
+        HStack(spacing: 4) {
+            title
+            Text(verbatim: "\(count)")
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
+    }
+
     private func move(by delta: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
-        guard let next = FontFamilySearch.moved(from: selectedName, by: delta, in: rows) else { return .ignored }
-        selection = next
+        let ids = listRows.map(\.id)
+        guard let next = FontFamilySearch.moved(from: highlight ?? appliedRowID, by: delta, in: ids) else { return .ignored }
+        highlight = next
         proxy.scrollTo(next, anchor: nil)
         return .handled
     }
 
-    private func row(_ name: String) -> some View {
-        let colors = colors(for: name)
-        let isSelected = name == selectedName
-        let warnings = colors?.hardToReadCount(for: sample) ?? 0
+    /// The row that holds what is applied now, so the list opens on it and arrow keys start there.
+    private var appliedRowID: String? {
+        if let picking {
+            return slotValue(picking)
+        }
+        if let appliedFamilyName {
+            return PickerRow.familyID(appliedFamilyName)
+        }
+        return slotValue(slotInUse)
+    }
+
+    private func scrollToApplied(_ proxy: ScrollViewProxy) {
+        guard let id = highlight ?? appliedRowID else { return }
+        proxy.scrollTo(id, anchor: .center)
+    }
+
+    private func rowView(_ row: PickerRow) -> some View {
+        let isHighlighted = row.id == highlight
         return Button {
-            selection = name
+            highlight = row.id
             listFocused = true
+            apply(row)
         } label: {
             HStack(spacing: 8) {
-                if let colors {
-                    ThemeChip(colors: colors)
+                switch row.kind {
+                case .family(let family):
+                    HStack(spacing: 3) {
+                        chip(family.light, in: .light)
+                        chip(family.dark, in: .dark)
+                    }
+                    Text(verbatim: family.name)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if appliedFamilyName == family.name {
+                        checkmark
+                    }
+                case .theme(let name, let slot):
+                    chip(name, in: slot)
+                    Text(displayName(name))
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    warningBadge(name, in: slot)
+                    if picking == nil {
+                        Text(slot == .light ? LocalizedStringKey("Light only") : LocalizedStringKey("Dark only"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    if slotValue(slot) == name {
+                        checkmark
+                    }
                 }
-                Text(displayName(name))
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                if warnings > 0 {
-                    Text("⚠\(warnings)")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.orange)
-                        .accessibilityLabel(Text("\(warnings) hard-to-read colors"))
-                }
-                slotMarks(name)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                    .fill(isHighlighted ? Color.accentColor.opacity(0.18) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -313,17 +471,27 @@ struct TerminalThemeSettingsPage: View {
     }
 
     @ViewBuilder
-    private func slotMarks(_ name: String) -> some View {
-        HStack(spacing: 2) {
-            if lightTheme == name {
-                SlotMark(label: "L")
-                    .help(Text("Light Theme"))
-            }
-            if darkTheme == name {
-                SlotMark(label: "D")
-                    .help(Text("Dark Theme"))
-            }
+    private func chip(_ name: String, in slot: Slot) -> some View {
+        if let colors = colors(for: name, in: slot) {
+            ThemeChip(colors: colors)
         }
+    }
+
+    @ViewBuilder
+    private func warningBadge(_ name: String, in slot: Slot) -> some View {
+        let warnings = colors(for: name, in: slot)?.hardToReadCount(for: sample) ?? 0
+        if warnings > 0 {
+            Text("⚠\(warnings)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.orange)
+                .accessibilityLabel(Text("\(warnings) hard-to-read colors"))
+        }
+    }
+
+    private var checkmark: some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.tint)
     }
 
     // MARK: Detail
@@ -337,10 +505,12 @@ struct TerminalThemeSettingsPage: View {
                 }
                 Spacer()
             }
-            stage
-                .frame(minHeight: 130, maxHeight: .infinity)
-            checkTable
-            slotCards
+            ForEach(slotOrder) { slot in
+                slotSection(slot, isPrimary: slot == slotOrder.first)
+            }
+            if let colors = colors(for: shownTheme(for: focusedSlot), in: focusedSlot) {
+                ThemeContrastTable(colors: colors, sample: sample)
+            }
         }
         .padding(.leading, 14)
         .padding(.bottom, 4)
@@ -349,14 +519,13 @@ struct TerminalThemeSettingsPage: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(displayName(selectedName))
+                Text(verbatim: headerTitle)
                     .font(.system(size: 17, weight: .semibold))
                     .lineLimit(1)
-                if let colors = selectedColors {
-                    Text(verbatim: metaLine(colors))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                Text(headerSubtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer()
             Picker("", selection: $previewMode) {
@@ -369,13 +538,40 @@ struct TerminalThemeSettingsPage: View {
         }
     }
 
-    private func metaLine(_ colors: TerminalThemeColors) -> String {
-        let kind = colors.isLight ? String(localized: "Light") : String(localized: "Dark")
-        return "\(kind) · \(colors.background.hex) · \(colors.foreground.hex)"
+    private var shownFamilyName: String? {
+        let light = shownTheme(for: .light)
+        let dark = shownTheme(for: .dark)
+        return catalog.family(
+            containingLight: TerminalThemePickerRows.effectiveTheme(light, companion: dark),
+            dark: TerminalThemePickerRows.effectiveTheme(dark, companion: light)
+        )?.name
+    }
+
+    private var headerTitle: String {
+        if let shownFamilyName {
+            return shownFamilyName
+        }
+        if shownTheme(for: .light).isEmpty, shownTheme(for: .dark).isEmpty {
+            return displayName("")
+        }
+        return String(localized: "Custom Pair")
+    }
+
+    private var headerSubtitle: LocalizedStringKey {
+        if [Slot.light, .dark].contains(where: { shownTheme(for: $0) != slotValue($0) }) {
+            return "Preview · Click or press Return to apply"
+        }
+        if shownFamilyName != nil {
+            return "Applied as a pair"
+        }
+        if shownTheme(for: .light).isEmpty, shownTheme(for: .dark).isEmpty {
+            return "Choose a pair, or change one side"
+        }
+        return "Light and dark chosen separately"
     }
 
     private func sampleTab(_ item: TerminalThemeSample) -> some View {
-        let warnings = selectedColors?.hardToReadCount(for: item) ?? 0
+        let warnings = colors(for: shownTheme(for: focusedSlot), in: focusedSlot)?.hardToReadCount(for: item) ?? 0
         let isOn = item == sample
         return Button {
             sample = item
@@ -399,20 +595,63 @@ struct TerminalThemeSettingsPage: View {
         .buttonStyle(.plain)
     }
 
+    private func slotSection(_ slot: Slot, isPrimary: Bool) -> some View {
+        let name = shownTheme(for: slot)
+        let isPicking = picking == slot
+        let isMarked = isPicking || (picking == nil && isPrimary)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: slotSymbol(slot))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text(slot == .light ? LocalizedStringKey("Light") : LocalizedStringKey("Dark"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(displayName(name))
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if slot == slotInUse {
+                    Text("In use")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                }
+                Spacer(minLength: 4)
+                Button(isPicking ? LocalizedStringKey("Done") : LocalizedStringKey("Change")) {
+                    setPicking(isPicking ? nil : slot)
+                }
+                .controlSize(.small)
+                .accessibilityLabel(Text(slot == .light ? LocalizedStringKey("Change Light Theme") : LocalizedStringKey("Change Dark Theme")))
+            }
+            preview(colors(for: name, in: slot), isPrimary: isPrimary)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(isMarked ? Color.accentColor.opacity(isPicking ? 0.6 : 1) : Color.primary.opacity(0.12), lineWidth: isMarked ? 2 : 1)
+                )
+        }
+    }
+
     @ViewBuilder
-    private var stage: some View {
-        if let colors = selectedColors {
-            switch previewMode {
-            case .terminal:
+    private func preview(_ colors: TerminalThemeColors?, isPrimary: Bool) -> some View {
+        if let colors {
+            if isPrimary, previewMode == .workspace {
+                ThemeWorkspacePreview(colors: colors, sample: sample)
+                    .frame(minHeight: 110, maxHeight: .infinity)
+            } else if isPrimary {
                 TerminalThemePreview(colors: colors, lines: sample.lines, fontSize: 12)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
-            case .workspace:
-                ThemeWorkspacePreview(colors: colors, sample: sample)
+                    .frame(minHeight: 110, maxHeight: .infinity)
+            } else {
+                TerminalThemePreview(colors: colors, lines: Array(sample.lines.prefix(3)), fontSize: 11)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 70)
             }
         } else {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.primary.opacity(0.05))
+                .frame(minHeight: isPrimary ? 110 : 70, maxHeight: isPrimary ? .infinity : 70)
                 .overlay {
                     if catalog.isLoaded {
                         Text("No preview for this theme")
@@ -425,82 +664,6 @@ struct TerminalThemeSettingsPage: View {
         }
     }
 
-    @ViewBuilder
-    private var checkTable: some View {
-        if let colors = selectedColors {
-            ThemeContrastTable(colors: colors, sample: sample)
-        }
-    }
-
-    private var slotCards: some View {
-        HStack(alignment: .top, spacing: 8) {
-            slotCard(.light)
-            slotCard(.dark)
-        }
-    }
-
-    private func slotCard(_ slot: Slot) -> some View {
-        let current = slotValue(slot)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(slot == .light ? "Light Theme" : "Dark Theme")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                if slot == slotInUse {
-                    Text("In use")
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.18)))
-                }
-            }
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(displayName(current))
-                        .font(.system(size: 12))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(verbatim: slotSubtitle(slot))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if selectedName.isEmpty, current != selectedName {
-                        // Clearing a slot hands it the other slot's theme, which the shared preview may not show.
-                        Text("Becomes \(displayName(TerminalThemePickerRows.effectiveTheme("", companion: slotValue(other(slot)))))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                Spacer(minLength: 4)
-                Button("Apply") {
-                    applySelection(to: slot)
-                }
-                .accessibilityLabel(Text(slot == .light ? "Apply to Light" : "Apply to Dark"))
-                .disabled(current == selectedName || !canApplySelection)
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-    }
-
-    /// Where the slot's value comes from, as the Terminal rows used to show it.
-    private func slotSubtitle(_ slot: Slot) -> String {
-        let current = slotValue(slot)
-        let companion = slotValue(other(slot))
-        return settingsStatusSubtitle(
-            terminalThemeSettingSource(theme: current, companion: companion),
-            detail: terminalThemeSettingDetail(
-                theme: current,
-                companion: companion,
-                companionLabel: other(slot) == .light ? "Light Theme" : "Dark Theme"
-            )
-        )
-    }
-
     // MARK: Model access
 
     private func slotValue(_ slot: Slot) -> String {
@@ -511,16 +674,41 @@ struct TerminalThemeSettingsPage: View {
         slot == .light ? .dark : .light
     }
 
-    /// The palette term-mesh writes when neither slot has a theme.
-    private var defaultColors: TerminalThemeColors {
-        let config = slotInUse == .light ? TerminalThemeOverride.lightConfig : TerminalThemeOverride.darkConfig
-        // Both built-in configs carry a full palette; `testTheDefaultPalettesParse` checks it.
-        return TerminalThemeColors(contents: config)!
+    private func slotSymbol(_ slot: Slot) -> String {
+        slot == .light ? "sun.max" : "moon"
     }
 
-    private func applySelection(to slot: Slot) {
-        guard canApplySelection else { return }
-        assign(selectedName, to: slot)
+    /// What a slot shows: the highlighted row's theme for that slot while one is highlighted.
+    private func shownTheme(for slot: Slot) -> String {
+        guard let row = highlightedRow else { return slotValue(slot) }
+        switch row.kind {
+        case .family(let family):
+            return slot == .light ? family.light : family.dark
+        case .theme(let name, let rowSlot):
+            return rowSlot == slot ? name : slotValue(slot)
+        }
+    }
+
+    private func setPicking(_ slot: Slot?) {
+        picking = slot
+        query = ""
+        highlight = nil
+    }
+
+    private func applyHighlight() {
+        guard let row = highlightedRow else { return }
+        apply(row)
+    }
+
+    private func apply(_ row: PickerRow) {
+        switch row.kind {
+        case .family(let family):
+            assign(family.light, to: .light)
+            assign(family.dark, to: .dark)
+        case .theme(let name, let slot):
+            guard TerminalThemePickerRows.canApply(name) else { return }
+            assign(name, to: slot)
+        }
     }
 
     private func assign(_ name: String, to slot: Slot) {
@@ -535,13 +723,18 @@ struct TerminalThemeSettingsPage: View {
         name.isEmpty ? String(localized: "Default (from config)") : name
     }
 
+    /// The palette term-mesh writes for a slot when neither slot has a theme.
+    private func defaultColors(for slot: Slot) -> TerminalThemeColors {
+        let config = slot == .light ? TerminalThemeOverride.lightConfig : TerminalThemeOverride.darkConfig
+        // Both built-in configs carry a full palette; `testTheDefaultPalettesParse` checks it.
+        return TerminalThemeColors(contents: config)!
+    }
+
     /// `""` previews what clearing the slot gives: the other slot's theme, or the built-in palette.
-    private func colors(for name: String) -> TerminalThemeColors? {
-        let resolved = name.isEmpty
-            ? TerminalThemePickerRows.effectiveTheme("", companion: slotValue(other(slotInUse)))
-            : name
+    private func colors(for name: String, in slot: Slot) -> TerminalThemeColors? {
+        let resolved = TerminalThemePickerRows.effectiveTheme(name, companion: slotValue(other(slot)))
         if resolved.isEmpty {
-            return defaultColors
+            return defaultColors(for: slot)
         }
         return catalog.entry(named: resolved)?.colors
     }
@@ -579,17 +772,6 @@ private struct ThemeChip: View {
         .background(colors.background.color)
         .clipShape(RoundedRectangle(cornerRadius: 3))
         .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.primary.opacity(0.15)))
-    }
-}
-
-private struct SlotMark: View {
-    let label: String
-
-    var body: some View {
-        Text(verbatim: label)
-            .font(.system(size: 9, weight: .bold))
-            .frame(width: 14, height: 14)
-            .background(RoundedRectangle(cornerRadius: 3).fill(Color.accentColor.opacity(0.22)))
     }
 }
 
