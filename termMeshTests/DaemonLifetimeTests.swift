@@ -131,6 +131,7 @@ final class DaemonLifetimeTests: XCTestCase {
         runningVersion: String = "0.258.1",
         appVersion: String = "0.259.0",
         replacementReady: Bool = true,
+        canReplaceInPlace: Bool = false,
         owner: TermMeshDaemon.DaemonOwner,
         aliveOwners: Set<Int32> = [],
         liveProjectSurfaces: Int?
@@ -140,6 +141,7 @@ final class DaemonLifetimeTests: XCTestCase {
                 runningVersion: runningVersion, appVersion: appVersion
             ),
             replacementReady: replacementReady,
+            canReplaceInPlace: canReplaceInPlace,
             owner: owner,
             selfPID: selfPID,
             isProcessAlive: { aliveOwners.contains($0) },
@@ -201,6 +203,90 @@ final class DaemonLifetimeTests: XCTestCase {
             upgradeDecision(owner: .pid(foreignPID), aliveOwners: [], liveProjectSurfaces: 0),
             .replace,
             "the previous app died without releasing it"
+        )
+    }
+
+    /// 2026-12-20: a preview.14 daemon running 27 split and workspace-seed
+    /// shells answered `live_project_surfaces: 0`, and the updated app
+    /// stopped it. A daemon that can replace itself in place keeps whatever
+    /// it runs, so its count must not choose a stop.
+    func test_aDaemonThatCanReplaceItselfIsNeverStoppedWhateverItCounts() {
+        for count in [0, 1, 27] {
+            XCTAssertEqual(
+                upgradeDecision(canReplaceInPlace: true, owner: .nobody, liveProjectSurfaces: count),
+                .replaceInPlace,
+                "count \(count)"
+            )
+        }
+        XCTAssertEqual(
+            upgradeDecision(canReplaceInPlace: true, owner: .pid(foreignPID), aliveOwners: [], liveProjectSurfaces: 0),
+            .replaceInPlace,
+            "the previous app died without releasing it"
+        )
+    }
+
+    func test_inPlaceStillNeedsTheOwnerAndAPeerHost() {
+        XCTAssertEqual(
+            upgradeDecision(canReplaceInPlace: true, owner: .pid(foreignPID), aliveOwners: [foreignPID], liveProjectSurfaces: 0),
+            .preserveLiveOwner(foreignPID)
+        )
+        XCTAssertEqual(
+            upgradeDecision(canReplaceInPlace: true, owner: .unreported, liveProjectSurfaces: 0),
+            .preserveUnreportedOwner
+        )
+        XCTAssertEqual(
+            upgradeDecision(canReplaceInPlace: true, owner: .nobody, liveProjectSurfaces: nil),
+            .preserveUnknownInventory,
+            "no inventory means no peer host, which daemon.replace refuses"
+        )
+        XCTAssertEqual(
+            upgradeDecision(replacementReady: false, canReplaceInPlace: true, owner: .nobody, liveProjectSurfaces: 0),
+            .preserveUnknownInventory,
+            "no bundled binary to become"
+        )
+        XCTAssertEqual(
+            upgradeDecision(runningVersion: "0.259.0", canReplaceInPlace: true, owner: .nobody, liveProjectSurfaces: 0),
+            .preserveUnknownInventory,
+            "nothing to update"
+        )
+    }
+
+    /// The whole read the start makes, from the status the incident's daemon
+    /// sent: a stop needs a daemon too old to replace itself.
+    func test_theIncidentStatusUpdatesInPlace() throws {
+        let json = #"{"pid": 25400, "version": "0.316.0-preview.14", "owner_pid": null, "live_project_surfaces": 0, "image_started_at_ms": 1766068979000, "replace_blocker": null}"#
+        let status = TermMeshDaemon.daemonStatusSnapshot(
+            from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        )
+        let decide = { (status: TermMeshDaemon.DaemonStatusSnapshot) in
+            TermMeshDaemon.automaticUpgradeDecision(
+                requiresUpgrade: TermMeshDaemon.daemonRequiresUpgrade(
+                    runningVersion: status.version, appVersion: "0.316.0-preview.22"
+                ),
+                replacementReady: true,
+                canReplaceInPlace: TermMeshDaemon.supportsInPlaceReplacement(status),
+                owner: status.owner,
+                selfPID: self.selfPID,
+                isProcessAlive: { _ in false },
+                liveProjectSurfaces: status.liveProjectSurfaces
+            )
+        }
+        XCTAssertEqual(decide(status), .replaceInPlace)
+        var tooOld = status
+        tooOld.imageStartedAtMs = nil
+        XCTAssertEqual(decide(tooOld), .replace, "a daemon without daemon.replace is still stopped when empty")
+    }
+
+    func test_statusSnapshotReadsTheCountOfEverythingAStopEnds() throws {
+        let json = #"{"version": "0.316.0", "owner_pid": null, "live_project_surfaces": 15, "live_surfaces": 40}"#
+        let status = TermMeshDaemon.daemonStatusSnapshot(
+            from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        )
+        XCTAssertEqual(status.liveSurfaces, 40)
+        XCTAssertEqual(status.liveProjectSurfaces, 15)
+        XCTAssertNil(
+            TermMeshDaemon.daemonStatusSnapshot(from: ["version": "0.316.0", "live_project_surfaces": 0]).liveSurfaces,
+            "an older daemon's origin count is not taken for everything a stop ends"
         )
     }
 

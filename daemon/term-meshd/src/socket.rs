@@ -3268,6 +3268,11 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             // no Project, and a replaced daemon ends them just the same.
             let live_project_surfaces = crate::peer::layout::PeerHost::active_host()
                 .map(|host| host.live_project_surface_count() + host.live_user_shell_count());
+            // Everything a stop ends, splits and workspace seeds included.
+            // A separate field: an app reads `live_project_surfaces` from
+            // daemons that never counted those, and must tell the two apart.
+            let live_surfaces = crate::peer::layout::PeerHost::active_host()
+                .map(|host| host.live_surfaces_a_stop_ends());
 
             let http_disabled = std::env::var("TERM_MESH_HTTP_DISABLED")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -3280,6 +3285,7 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 "owner_pid": ctx.runtime_owner.owner_pid(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "live_project_surfaces": live_project_surfaces,
+                "live_surfaces": live_surfaces,
                 // Set when this image took over from a previous one in place.
                 "adopted_surfaces": crate::live_upgrade::adopted_surfaces(),
                 "image_started_at_ms": crate::IMAGE_STARTED_AT_MS.get(),

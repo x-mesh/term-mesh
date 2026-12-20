@@ -2210,6 +2210,31 @@ impl PeerHost {
             .count()
     }
 
+    /// Every live surface a stop of this daemon ends, whatever made it: an
+    /// ensure under any key, a split, a new tab, a workspace seed, an agent.
+    /// Counting by origin missed the splits, and an update that read 0 stopped
+    /// a daemon running 27 shells (2026-12-20). Left out is only a declared
+    /// surface nobody has attached to or typed into, such as the shell every
+    /// daemon starts with: a stop loses nothing of it and the next start
+    /// declares it again.
+    pub(crate) fn live_surfaces_a_stop_ends(&self) -> usize {
+        self.pty
+            .list()
+            .into_iter()
+            .filter(|surface| surface.is_live())
+            .filter(|surface| !self.is_untouched_declared(surface))
+            .count()
+    }
+
+    /// A viewer that left is remembered by its detach time, which outlives
+    /// the attach count; like the input time it starts again with each image.
+    fn is_untouched_declared(&self, surface: &PtySurface) -> bool {
+        self.pty.lifetime(&surface.surface_id) == Some(SurfaceLifetime::Declared)
+            && self.pty.attacher_count(&surface.surface_id) == 0
+            && self.pty.detached_at_ms(&surface.surface_id).is_none()
+            && surface.last_input_unix_ms().is_none()
+    }
+
     /// Every PTY surface with who watches it, what refers to it and when it
     /// was last used: `peer.surfaces.activity` and the `peer_surfaces` GC
     /// category.
@@ -6621,6 +6646,138 @@ mod tests {
             Err(EnsureError::Closing)
         ));
         assert_eq!(host.live_user_shell_count(), 0);
+    }
+
+    /// `live_surfaces`, which Settings shows before a restart: each row is
+    /// one way a live surface comes to exist here, and a stop ends all of
+    /// them, so each must raise the count. The origin count it replaces took
+    /// in only Project shells and `local-pane-` ensures; an update that read
+    /// that 0 stopped a daemon whose 27 shells came from seeds and splits.
+    #[tokio::test]
+    async fn every_surface_a_stop_ends_counts_whatever_made_it() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        use super::super::surface::EnsureRestartPolicy;
+        let shell = |restart_policy| SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: "/bin/cat".into(),
+            args: Vec::new(),
+            restart_policy,
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let declared = |title: &str| SpawnSpec {
+            title: title.into(),
+            command: "/bin/cat".into(),
+            args: Vec::new(),
+            cols: 80,
+            rows: 24,
+            cwd: Some("/tmp".into()),
+            kind: SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let seed = surface_id_from_name("boot-seed");
+        manager.register_and_spawn(seed.clone(), declared("shell"));
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            0,
+            "a declared shell nobody used is declared again by the next start"
+        );
+
+        let durable = host.create_workspace_with_lifetime("durable".into(), true);
+        let first = host
+            .with_store(&durable, |store| store.surface_ids())
+            .and_then(|ids| ids.first().cloned())
+            .expect("a durable workspace starts with a pane");
+        let mut expected = 0;
+        let mut counts = |row: &str, surface: Option<Vec<u8>>| {
+            assert!(surface.is_some(), "{row}: no surface was made");
+            expected += 1;
+            assert_eq!(
+                host.live_surfaces_a_stop_ends(),
+                expected,
+                "{row} did not count"
+            );
+        };
+        counts("durable workspace seed", Some(first.clone()));
+        let temporary = host.create_workspace("temporary".into());
+        counts(
+            "temporary workspace seed",
+            host.with_store(&temporary, |store| store.surface_ids().first().cloned())
+                .flatten(),
+        );
+        counts("durable split", host.split_pane(&first, "horizontal", true));
+        counts(
+            "temporary split",
+            host.split_pane(&first, "vertical", false),
+        );
+        counts("new tab", host.new_tab(&first, &durable, true));
+        counts(
+            "ensure under the app's user-shell key",
+            host.ensure_surface(
+                &format!("{USER_SHELL_KEY_PREFIX}one"),
+                &shell(EnsureRestartPolicy::Never),
+            )
+            .ok()
+            .map(|outcome| outcome.surface_id),
+        );
+        counts(
+            "ensure under another key",
+            host.ensure_surface(
+                "workspace-runner",
+                &shell(EnsureRestartPolicy::OnDaemonRestart),
+            )
+            .ok()
+            .map(|outcome| outcome.surface_id),
+        );
+        counts(
+            "agent",
+            host.ensure_surface("agent-one", &agent_spec("codex"))
+                .ok()
+                .map(|outcome| outcome.surface_id),
+        );
+        let live = manager.list().into_iter().filter(|s| s.is_live()).count();
+        assert_eq!(
+            expected,
+            live - 1,
+            "every live surface but the unused seed counts"
+        );
+        assert!(
+            host.live_project_surface_count() + host.live_user_shell_count() < expected,
+            "the origin count this replaces misses the splits and seeds"
+        );
+
+        manager.note_attached(&seed);
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 1,
+            "a viewer on the seed counts it"
+        );
+        manager.note_detached(&seed);
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 1,
+            "a seed a viewer opened and left still counts"
+        );
+
+        let typed = surface_id_from_name("typed-seed");
+        manager.register_and_spawn(typed.clone(), declared("typed"));
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 1,
+            "a second unused declared shell is left out too"
+        );
+        manager
+            .list()
+            .into_iter()
+            .find(|s| s.surface_id == typed)
+            .expect("typed seed")
+            .note_interactive_input();
+        assert_eq!(
+            host.live_surfaces_a_stop_ends(),
+            expected + 2,
+            "a declared shell someone typed into counts without ever a viewer"
+        );
     }
 
     #[tokio::test]
