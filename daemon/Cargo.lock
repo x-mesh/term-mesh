@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "term-mesh-cli"
-version = "0.315.0"
+version = "0.316.0-preview.23"
 dependencies = [
  "anyhow",
  "clap",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "term-meshd"
-version = "0.315.0"
+version = "0.316.0-preview.23"
 dependencies = [
  "anyhow",
  "axum",
