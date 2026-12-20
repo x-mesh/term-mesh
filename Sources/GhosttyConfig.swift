@@ -46,8 +46,6 @@ struct GhosttyConfig {
     }
 
     static func load() -> GhosttyConfig {
-        var config = GhosttyConfig()
-
         // Match Ghostty's default load order on macOS.
         let configPaths = [
             "~/.config/ghostty/config",
@@ -56,27 +54,34 @@ struct GhosttyConfig {
             "~/Library/Application Support/com.mitchellh.ghostty/config.ghostty",
         ].map { NSString(string: $0).expandingTildeInPath }
 
-        for path in configPaths {
-            if let contents = readConfigFile(at: path) {
-                config.parse(contents)
-            }
-        }
+        // Same order as GhosttyApp.loadDefaultConfigFilesWithLegacyFallback.
+        let overridePaths = [
+            TerminalThemeOverride.overrideURL()?.path,
+            TerminalSettingsOverride.overrideURL()?.path,
+        ].compactMap { $0 }
 
-        // Load theme if specified
-        if let themeName = config.theme {
+        let layers = (configPaths + overridePaths).compactMap { readConfigFile(at: $0) }
+        return resolved(fromLayers: layers) { config, themeName in
             config.loadTheme(themeName)
         }
+    }
 
-        // Load term-mesh override files (same order as GhosttyApp.loadDefaultConfigFilesWithLegacyFallback)
-        if let themeOverrideURL = TerminalThemeOverride.overrideURL(),
-           let contents = readConfigFile(at: themeOverrideURL.path) {
-            config.parse(contents)
-        }
-        if let settingsOverrideURL = TerminalSettingsOverride.overrideURL(),
-           let contents = readConfigFile(at: settingsOverrideURL.path) {
-            config.parse(contents)
-        }
+    /// Settings > Terminal Themes writes its `theme` into the last layer, so
+    /// the theme is chosen only after every layer is read; loading it after the
+    /// user's own config ignored the Settings choice. As in libghostty, the
+    /// theme sits under the layers, and a color a layer sets wins over it.
+    static func resolved(
+        fromLayers layers: [String],
+        applyTheme: (inout GhosttyConfig, String) -> Void
+    ) -> GhosttyConfig {
+        var themeProbe = GhosttyConfig()
+        layers.forEach { themeProbe.parse($0) }
 
+        var config = GhosttyConfig()
+        if let themeName = themeProbe.theme {
+            applyTheme(&config, themeName)
+        }
+        layers.forEach { config.parse($0) }
         return config
     }
 

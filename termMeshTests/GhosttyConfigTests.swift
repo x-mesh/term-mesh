@@ -200,6 +200,72 @@ final class GhosttyConfigTests: XCTestCase {
         XCTAssertEqual(rgb255(config.backgroundColor), RGB(red: 253, green: 246, blue: 227))
     }
 
+    func testResolvedLoadsThemeNamedByTheLastLayer() {
+        var appliedThemes: [String] = []
+        let config = GhosttyConfig.resolved(fromLayers: [
+            "theme = User Theme",
+            "theme = Settings Theme",
+        ]) { config, themeName in
+            appliedThemes.append(themeName)
+            config.parse("background = #0d1117")
+        }
+
+        XCTAssertEqual(appliedThemes, ["Settings Theme"])
+        XCTAssertEqual(config.theme, "Settings Theme")
+        XCTAssertEqual(rgb255(config.backgroundColor), RGB(red: 13, green: 17, blue: 23))
+    }
+
+    func testResolvedLetsALayerColorWinOverTheTheme() {
+        let config = GhosttyConfig.resolved(fromLayers: [
+            "background = #123456",
+            "theme = Some Theme",
+        ]) { config, _ in
+            config.parse("background = #0d1117\nforeground = #e6edf3")
+        }
+
+        XCTAssertEqual(rgb255(config.backgroundColor), RGB(red: 18, green: 52, blue: 86))
+        XCTAssertEqual(rgb255(config.foregroundColor), RGB(red: 230, green: 237, blue: 243))
+    }
+
+    func testResourcesDirectoryPrefersBundledThemesOverInheritedDirectory() {
+        let bundled = "/App.app/Contents/Resources/ghostty"
+        let existing: Set<String> = [bundled, bundled + "/themes", GhosttyEnvironment.ghosttyAppResourcesDirectory]
+
+        XCTAssertEqual(
+            GhosttyEnvironment.resourcesDirectory(
+                inherited: GhosttyEnvironment.ghosttyAppResourcesDirectory,
+                bundled: bundled,
+                fileExists: existing.contains
+            ),
+            bundled
+        )
+    }
+
+    func testResourcesDirectoryFallsBackWhenBundleHasNoThemes() {
+        let bundled = "/App.app/Contents/Resources/ghostty"
+        let inherited = "/custom/ghostty"
+
+        XCTAssertEqual(
+            GhosttyEnvironment.resourcesDirectory(inherited: inherited, bundled: bundled, fileExists: { _ in false }),
+            inherited
+        )
+        XCTAssertEqual(
+            GhosttyEnvironment.resourcesDirectory(
+                inherited: nil,
+                bundled: bundled,
+                fileExists: { $0 == GhosttyEnvironment.ghosttyAppResourcesDirectory || $0 == bundled }
+            ),
+            GhosttyEnvironment.ghosttyAppResourcesDirectory
+        )
+        XCTAssertEqual(
+            GhosttyEnvironment.resourcesDirectory(inherited: "", bundled: bundled, fileExists: { $0 == bundled }),
+            bundled
+        )
+        XCTAssertNil(
+            GhosttyEnvironment.resourcesDirectory(inherited: nil, bundled: nil, fileExists: { _ in false })
+        )
+    }
+
     func testLegacyConfigFallbackUsesLegacyFileWhenConfigGhosttyIsEmpty() {
         XCTAssertTrue(
             GhosttyApp.shouldLoadLegacyGhosttyConfig(
