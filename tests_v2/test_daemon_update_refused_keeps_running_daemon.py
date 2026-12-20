@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -138,6 +139,32 @@ def pids(surfaces: list) -> dict:
             for s in surfaces}
 
 
+def shell_answers(surface: bytes, timeout_s: float = 15.0) -> bool:
+    """Whether the shell runs a command typed into it now. The token is new
+    for every call, so output replayed from before cannot match."""
+    token = uuid.uuid4().hex[:8]
+    want = f"PEER-{token}-42".encode()
+    seen = bytearray()
+    with closing(PeerClient(peer_socket(), display_name="e2e-update-refused-io")) as client:
+        client.connect()
+        client.handshake()
+        client.attach_surface(surface)
+        client._send(input=pb.Input(surface_id=surface, keys=f"echo PEER-{token}-$((40+2))\n".encode()))
+
+        def answered(env) -> bool:
+            if env.WhichOneof("payload") == "pty_data" and bytes(env.pty_data.surface_id) == surface:
+                seen.extend(env.pty_data.payload)
+            return want in seen
+
+        try:
+            client._read_until(answered, timeout_s)
+        except pc.PeerClientError:
+            return False
+        finally:
+            client.detach_surface(surface)
+    return True
+
+
 def make_split_shells() -> tuple:
     with closing(PeerClient(peer_socket(), display_name="e2e-update-refused")) as client:
         client.connect()
@@ -188,10 +215,11 @@ def main() -> int:
     shutil.copyfile("/usr/bin/true", refused_binary)
     refused_binary.chmod(0o755)
     workspace_id = None
-    relaunched_with_override = False
+    relaunched = False
     try:
         subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "false"], check=True)
         with termmesh(SOCKET_PATH) as c:
+            relaunched = True
             c.relaunch()
             workspace_id, surfaces = make_split_shells()
             before = pids(surfaces)
@@ -206,7 +234,6 @@ def main() -> int:
 
             log_offset = REMOTE_WORK_LOG.stat().st_size if REMOTE_WORK_LOG.exists() else 0
             os.environ[BINARY_ENV] = str(refused_binary)
-            relaunched_with_override = True
             c.relaunch(while_stopped=lambda: write_version(plist, SPOOFED_VERSION))
 
             deadline = time.time() + KEEP_WATCH_S
@@ -234,6 +261,9 @@ def main() -> int:
             after = pids(surfaces)
             if after != before:
                 fail(f"peer shells changed across a refused replacement: {before} -> {after}")
+            for surface in surfaces:
+                if not shell_answers(surface):
+                    fail(f"peer shell {surface.hex()} kept its pid but does not run a command after the refusal")
 
             ws = c.new_workspace()
             sid = c.list_surfaces(ws)[0][1]
@@ -250,15 +280,16 @@ def main() -> int:
             os.environ[BINARY_ENV] = old_binary_env
         if workspace_id is not None:
             delete_workspace(workspace_id)
-        if relaunched_with_override:
-            # The app keeps the environment it started with; the next test
-            # must not get an app whose daemon binary is /usr/bin/true.
+        defaults_restore(old_setting)
+        if relaunched:
+            # The app reads the setting and its environment at launch; the
+            # next test must not get an app with daemon-owned panes forced
+            # off or a daemon binary of /usr/bin/true.
             try:
                 with termmesh(SOCKET_PATH) as c:
                     c.relaunch()
             except termmeshError as exc:
-                print(f"cleanup: relaunch without the override failed: {exc}")
-        defaults_restore(old_setting)
+                print(f"cleanup: relaunch with the restored settings failed: {exc}")
         shutil.rmtree(scratch, ignore_errors=True)
 
     print("PASS: a refused in-place replacement keeps the running daemon and its shells")

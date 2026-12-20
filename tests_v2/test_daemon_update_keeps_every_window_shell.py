@@ -28,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -46,7 +47,6 @@ TERMINALS_PER_WORKSPACE = 8
 # image starts (live_upgrade.rs, E2E runs only).
 HANDOFF_HOLD_MS = 5000
 NO_RESTART_WATCH_S = 15
-ANSWER = re.compile(r"\bSID=([0-9a-f]{32}) PID=(\d+) ANSWER=42\b")
 FAILURE_TEXTS = (
     "Could not reattach a shell kept in the background service",
     "백그라운드 서비스에 남아 있던 셸에 다시 연결하지 못했습니다",
@@ -160,6 +160,10 @@ def shells(c, ws: str, count: int, timeout_s: float) -> list:
     c.select_workspace(ws)
     asked = set()
     state = {}
+    # New for every call: the screen a relaunch restores still shows the
+    # answers from before, and they must not count as answers now.
+    token = uuid.uuid4().hex[:8]
+    answer = re.compile(rf"\bSID=([0-9a-f]{{32}}) PID=(\d+) T={token} ANSWER=42\b")
 
     def answered():
         sids = terminals(c, ws)
@@ -175,15 +179,16 @@ def shells(c, ws: str, count: int, timeout_s: float) -> list:
                 c._call_surface(
                     "surface.send_text",
                     {"workspace_id": ws, "surface_id": sid,
-                     "text": "echo SID=$TERMMESH_SURFACE_ID PID=$$ ANSWER=$((40+2))\n"},
+                     "text": f"echo SID=$TERMMESH_SURFACE_ID PID=$$ T={token} ANSWER=$((40+2))\n"},
                 )
                 asked.add(sid)
-            match = ANSWER.search(text)
+            match = answer.search(text)
             if not match:
                 state["waiting"] = (sid, text[-300:])
                 return None
             found.append((match.group(1), int(match.group(2))))
-        return sorted(found)
+        # In pane order, so two panes trading shells is a change.
+        return found
 
     try:
         return wait_for(answered, timeout_s, f"every terminal of {ws} to answer from a daemon shell", step_s=0.5)
@@ -243,6 +248,7 @@ def main() -> int:
     old_setting = defaults_read()
     plist = info_plist()
     real_version = read_version(plist)
+    hold = hold_file()
     workspaces: list = []
     try:
         # Terminals a socket opens run in the app; with the setting on, a
@@ -285,7 +291,7 @@ def main() -> int:
 
             def spoof_version() -> None:
                 write_version(plist, SPOOFED_VERSION)
-                hold_file().write_text(f"{HANDOFF_HOLD_MS}\n")
+                hold.write_text(f"{HANDOFF_HOLD_MS}\n")
 
             started = time.time()
             c.relaunch(while_stopped=spoof_version)
@@ -321,7 +327,7 @@ def main() -> int:
             close_ours(c, workspaces)
             workspaces = []
     finally:
-        hold_file().unlink(missing_ok=True)
+        hold.unlink(missing_ok=True)
         write_version(plist, real_version)
         if workspaces:
             try:
