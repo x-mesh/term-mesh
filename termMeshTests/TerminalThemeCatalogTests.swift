@@ -237,6 +237,62 @@ final class TerminalThemeCatalogTests: XCTestCase {
         XCTAssertEqual(next.first, "Nord")
         XCTAssertFalse(next.contains(full.last!))
     }
+
+    func testFamilyKeyDropsVariantWordsOnly() {
+        XCTAssertEqual(TerminalThemeFamily.familyKey("Catppuccin Latte"), "catppuccin")
+        XCTAssertEqual(TerminalThemeFamily.familyKey("Catppuccin Mocha"), "catppuccin")
+        XCTAssertEqual(TerminalThemeFamily.familyKey("GitHub Dark High Contrast"), "github")
+        XCTAssertEqual(TerminalThemeFamily.familyKey("datum (light)"), "datum")
+        XCTAssertEqual(TerminalThemeFamily.familyKey("Sequoia Moonlight Dark"), "sequoia moonlight")
+    }
+
+    func testDisplayNameKeepsWordsBothVariantsShare() {
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "Catppuccin Latte", dark: "Catppuccin Mocha"), "Catppuccin")
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "One Dark Classic - Light", dark: "One Dark Classic - Dark"), "One Dark Classic")
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "Penumbra Light (Semantic 6)", dark: "Penumbra Dark (Semantic 6)"), "Penumbra (Semantic 6)")
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "Light Owl", dark: "owl"), "Owl")
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "Dayfox", dark: "Nightfox"), "Dayfox")
+        XCTAssertEqual(TerminalThemeFamily.displayName(light: "Everforest Light Med", dark: "Everforest Dark Med"), "Everforest")
+    }
+
+    func testFamiliesNeedALightAndADarkMember() throws {
+        let latte = try XCTUnwrap(TerminalThemeColors(contents: Self.palette(background: "#eff1f5")))
+        let mocha = try XCTUnwrap(TerminalThemeColors(contents: Self.palette(background: "#1e1e2e")))
+        let families = TerminalThemeFamily.families(from: [
+            .init(name: "Catppuccin Latte", colors: latte),
+            .init(name: "Catppuccin Mocha", colors: mocha),
+            .init(name: "Catppuccin Mocha High Contrast", colors: mocha),
+            .init(name: "Dracula", colors: mocha),
+            .init(name: "Nord Dark", colors: mocha),
+            .init(name: "Nord", colors: mocha),
+        ])
+
+        XCTAssertEqual(families.map(\.name), ["Catppuccin"])
+        XCTAssertEqual(families.first?.light, "Catppuccin Latte")
+        XCTAssertEqual(families.first?.dark, "Catppuccin Mocha")
+        XCTAssertEqual(families.first?.darks.sorted(), ["Catppuccin Mocha", "Catppuccin Mocha High Contrast"])
+    }
+
+    func testBundledFamiliesAreSortedByNameAndSplitByBrightness() throws {
+        let entries = TerminalThemeCatalog.loadEntries(in: bundledThemes)
+        let isLight = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.colors.isLight) })
+        let families = TerminalThemeFamily.families(from: entries)
+
+        XCTAssertGreaterThan(families.count, 50)
+        XCTAssertEqual(families.map(\.name), families.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        XCTAssertNotEqual(families.first?.name, "Merino")
+        for family in families {
+            XCTAssertTrue(family.lights.allSatisfy { isLight[$0] == true }, family.name)
+            XCTAssertTrue(family.darks.allSatisfy { isLight[$0] == false }, family.name)
+        }
+        let github = try XCTUnwrap(families.first { $0.name == "GitHub" })
+        XCTAssertEqual(github.dark, "GitHub Dark")
+    }
+
+    private static func palette(background: String) -> String {
+        (["background = \(background)", "foreground = #888888"] + (0..<16).map { "palette = \($0)=#808080" })
+            .joined(separator: "\n")
+    }
 }
 
 /// Draws the picker sheet into an off-screen window so it can be looked at without

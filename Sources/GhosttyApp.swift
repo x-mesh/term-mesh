@@ -559,26 +559,43 @@ enum GhosttyEnvironment {
         }
     }
 
+    static let ghosttyAppResourcesDirectory = "/Applications/Ghostty.app/Contents/Resources/ghostty"
+
+    /// The bundled directory wins over an inherited one. libghostty looks up
+    /// `theme = <name>` only there, and themes that ship with term-mesh, such
+    /// as Merino Dark, exist in no other copy. A term-mesh launched from a
+    /// Ghostty shell inherits Ghostty.app's directory, so every such theme was
+    /// dropped and panes drew Ghostty's default colors while the Settings
+    /// preview, which searches the bundle itself, showed the theme.
+    static func resourcesDirectory(
+        inherited: String?,
+        bundled: String?,
+        ghosttyAppResources: String = ghosttyAppResourcesDirectory,
+        fileExists: (String) -> Bool
+    ) -> String? {
+        if let bundled, fileExists((bundled as NSString).appendingPathComponent("themes")) {
+            return bundled
+        }
+        if let inherited, !inherited.isEmpty {
+            return inherited
+        }
+        if fileExists(ghosttyAppResources) {
+            return ghosttyAppResources
+        }
+        if let bundled, fileExists(bundled) {
+            return bundled
+        }
+        return nil
+    }
+
     private static func configure() {
-        let fileManager = FileManager.default
-        let ghosttyAppResources = "/Applications/Ghostty.app/Contents/Resources/ghostty"
-        let bundledGhosttyURL = Bundle.main.resourceURL?.appendingPathComponent("ghostty")
-        var resolvedResourcesDir: String?
-
-        if getenv("GHOSTTY_RESOURCES_DIR") == nil {
-            if let bundledGhosttyURL,
-               fileManager.fileExists(atPath: bundledGhosttyURL.path),
-               fileManager.fileExists(atPath: bundledGhosttyURL.appendingPathComponent("themes").path) {
-                resolvedResourcesDir = bundledGhosttyURL.path
-            } else if fileManager.fileExists(atPath: ghosttyAppResources) {
-                resolvedResourcesDir = ghosttyAppResources
-            } else if let bundledGhosttyURL, fileManager.fileExists(atPath: bundledGhosttyURL.path) {
-                resolvedResourcesDir = bundledGhosttyURL.path
-            }
-
-            if let resolvedResourcesDir {
-                setValue(resolvedResourcesDir, forName: "GHOSTTY_RESOURCES_DIR")
-            }
+        let inheritedResourcesDir = getenv("GHOSTTY_RESOURCES_DIR").map { String(cString: $0) }
+        if let resolvedResourcesDir = resourcesDirectory(
+            inherited: inheritedResourcesDir,
+            bundled: Bundle.main.resourceURL?.appendingPathComponent("ghostty").path,
+            fileExists: { FileManager.default.fileExists(atPath: $0) }
+        ), resolvedResourcesDir != inheritedResourcesDir {
+            setValue(resolvedResourcesDir, forName: "GHOSTTY_RESOURCES_DIR")
         }
 
         if getenv("TERM") == nil {

@@ -1,6 +1,176 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Choose a pair, or change one side": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "짝을 고르거나 한쪽만 바꾸기"
+          }
+        }
+      }
+    },
+    "Light and Dark Pairs": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트·다크 짝"
+          }
+        }
+      }
+    },
+    "Light or Dark Only": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "한쪽만 있는 테마"
+          }
+        }
+      }
+    },
+    "Light only": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트만"
+          }
+        }
+      }
+    },
+    "Dark only": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크만"
+          }
+        }
+      }
+    },
+    "Choose a Light Theme": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트 테마 고르기"
+          }
+        }
+      }
+    },
+    "Choose a Dark Theme": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크 테마 고르기"
+          }
+        }
+      }
+    },
+    "Back to Pairs": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "짝 목록으로"
+          }
+        }
+      }
+    },
+    "Search light themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트 테마 검색"
+          }
+        }
+      }
+    },
+    "Search dark themes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크 테마 검색"
+          }
+        }
+      }
+    },
+    "Custom Pair": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직접 고른 조합"
+          }
+        }
+      }
+    },
+    "Applied as a pair": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "짝으로 적용됨"
+          }
+        }
+      }
+    },
+    "Light and dark chosen separately": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트·다크 따로 선택"
+          }
+        }
+      }
+    },
+    "Preview · Click or press Return to apply": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미리보기 · 클릭하거나 Return 키로 적용"
+          }
+        }
+      }
+    },
+    "Change": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "바꾸기"
+          }
+        }
+      }
+    },
+    "Change Light Theme": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라이트 테마 바꾸기"
+          }
+        }
+      }
+    },
+    "Change Dark Theme": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크 테마 바꾸기"
+          }
+        }
+      }
+    },
     "Becomes %@": {
       "localizations": {
         "ko": {

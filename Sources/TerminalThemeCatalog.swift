@@ -264,6 +264,7 @@ final class TerminalThemeCatalog: ObservableObject {
     static let shared = TerminalThemeCatalog()
 
     @Published private(set) var entries: [Entry] = []
+    @Published private(set) var families: [TerminalThemeFamily] = []
     @Published private(set) var isLoaded = false
     private var isLoading = false
 
@@ -273,8 +274,10 @@ final class TerminalThemeCatalog: ObservableObject {
         let directory = TerminalThemeList.findThemesDirectory()
         Task.detached(priority: .userInitiated) {
             let entries = directory.map(Self.loadEntries(in:)) ?? []
+            let families = TerminalThemeFamily.families(from: entries)
             await MainActor.run {
                 self.entries = entries
+                self.families = families
                 self.isLoaded = true
                 self.isLoading = false
             }
@@ -283,6 +286,14 @@ final class TerminalThemeCatalog: ObservableObject {
 
     func entry(named name: String) -> Entry? {
         entries.first { $0.name == name }
+    }
+
+    func family(containingLight light: String, dark: String) -> TerminalThemeFamily? {
+        families.first { $0.lights.contains(light) && $0.darks.contains(dark) }
+    }
+
+    func family(containing name: String) -> TerminalThemeFamily? {
+        families.first { $0.lights.contains(name) || $0.darks.contains(name) }
     }
 
     nonisolated static func loadEntries(in directory: URL) -> [Entry] {
@@ -302,5 +313,102 @@ final class TerminalThemeCatalog: ObservableObject {
     /// so a theme whose name contains one cannot be selected by name.
     nonisolated static func isAssignable(_ name: String) -> Bool {
         !name.contains(",") && !name.contains(":") && !name.contains("=")
+    }
+}
+
+/// Themes published as light and dark variants of one design, such as Catppuccin Latte and Mocha.
+/// The bundle has no family data, so families come from the names: what is left once the variant
+/// words are taken out must match, and the family needs at least one light and one dark member.
+struct TerminalThemeFamily: Identifiable, Equatable {
+    let name: String
+    let lights: [String]
+    let darks: [String]
+    let light: String
+    let dark: String
+    var id: String { name }
+
+    static let variantWords: Set<String> = [
+        "light", "dark", "day", "night", "dawn", "dusk", "latte", "mocha", "frappe", "frappé", "macchiato",
+        "lotus", "wave", "dragon", "moon", "storm", "mirage", "default", "dimmed", "hard", "medium", "med",
+        "soft", "high", "higher", "contrast", "colorblind", "bright", "dim", "black", "white",
+    ]
+
+    static func familyKey(_ name: String) -> String {
+        words(name, separators: " -_()")
+            .map { $0.lowercased() }
+            .filter { !variantWords.contains($0) }
+            .joined(separator: " ")
+    }
+
+    static func families(from entries: [TerminalThemeCatalog.Entry]) -> [TerminalThemeFamily] {
+        var groups: [String: (lights: [String], darks: [String])] = [:]
+        for entry in entries {
+            let key = familyKey(entry.name)
+            guard !key.isEmpty else { continue }
+            if entry.colors.isLight {
+                groups[key, default: ([], [])].lights.append(entry.name)
+            } else {
+                groups[key, default: ([], [])].darks.append(entry.name)
+            }
+        }
+        return groups.values
+            .compactMap { group -> TerminalThemeFamily? in
+                guard let light = representative(group.lights), let dark = representative(group.darks) else { return nil }
+                return TerminalThemeFamily(
+                    name: displayName(light: light, dark: dark),
+                    lights: group.lights,
+                    darks: group.darks,
+                    light: light,
+                    dark: dark
+                )
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The plainest variant stands for its side: the shortest name, so GitHub Dark over GitHub
+    /// Dark High Contrast.
+    static func representative(_ names: [String]) -> String? {
+        names.min { lhs, rhs in
+            lhs.count != rhs.count ? lhs.count < rhs.count : lhs.localizedStandardCompare(rhs) == .orderedAscending
+        }
+    }
+
+    /// The words both names share, in order, less trailing variant words such as Everforest's
+    /// "Med". Taking every variant word out instead would cut "Dark" from One Dark Classic, where
+    /// it is part of the design's name.
+    static func displayName(light: String, dark: String) -> String {
+        let lightWords = words(light, separators: " ")
+        let darkWords = words(dark, separators: " ").map { $0.lowercased() }
+        var lengths = Array(repeating: Array(repeating: 0, count: darkWords.count + 1), count: lightWords.count + 1)
+        for i in stride(from: lightWords.count - 1, through: 0, by: -1) {
+            for j in stride(from: darkWords.count - 1, through: 0, by: -1) {
+                lengths[i][j] = lightWords[i].lowercased() == darkWords[j]
+                    ? lengths[i + 1][j + 1] + 1
+                    : max(lengths[i + 1][j], lengths[i][j + 1])
+            }
+        }
+        var shared: [String] = []
+        var i = 0
+        var j = 0
+        while i < lightWords.count, j < darkWords.count {
+            if lightWords[i].lowercased() == darkWords[j] {
+                shared.append(lightWords[i])
+                i += 1
+                j += 1
+            } else if lengths[i + 1][j] >= lengths[i][j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+        while shared.count > 1, let last = shared.last, variantWords.contains(last.lowercased()) {
+            shared.removeLast()
+        }
+        let name = shared.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " -–"))
+        return name.isEmpty ? light : name
+    }
+
+    private static func words(_ name: String, separators: String) -> [String] {
+        name.split { separators.contains($0) }.map(String.init)
     }
 }
