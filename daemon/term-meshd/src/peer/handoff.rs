@@ -22,11 +22,12 @@ use super::surface::{SpawnSpec, SurfaceKind, SurfaceLifetime};
 const MAGIC: &[u8; 8] = b"TMHNDOFF";
 /// Bump on any change to the layout below, and whenever the screen engine's
 /// own state format changes under it.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The oldest version [`decode`] still reads. Version 1 is what an image
 /// from before agent surfaces could be handed over writes; it is the same
-/// layout without the agent section at the end.
+/// layout without the agent section at the end. Version 2 is version 3
+/// without the surface activity section after that.
 pub const OLDEST_READABLE: u32 = 1;
 
 /// What `term-meshd --check-handoff` prints when it could read the file,
@@ -102,6 +103,11 @@ pub struct ManagerHandoff {
     pub ensured: Vec<EnsuredHandoff>,
     /// Live agent surfaces. Empty in a version 1 file.
     pub agents: Vec<AgentSurfaceHandoff>,
+    /// When the last viewer left and when a viewer last typed, for the
+    /// surfaces that have either. Without them a used declared shell reads
+    /// as untouched in the next image, and `daemon.status` stops counting it
+    /// among the shells a stop ends. Empty in a file older than version 3.
+    pub activity: Vec<SurfaceActivityHandoff>,
 }
 
 impl ManagerHandoff {
@@ -179,6 +185,13 @@ pub struct SurfaceHandoff {
 pub struct ScreenHandoff {
     pub state: Vec<u8>,
     pub fed_through: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceActivityHandoff {
+    pub surface_id: Vec<u8>,
+    pub detached_at_ms: Option<u64>,
+    pub last_input_unix_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -533,6 +546,13 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
         w.opt(a.spec.as_ref(), put_spec);
         w.opt(a.lifetime.as_ref(), put_lifetime);
     }
+    // Version 3: surface activity, after the agents for the same reason.
+    w.u64(handoff.activity.len() as u64);
+    for a in &handoff.activity {
+        w.bytes(&a.surface_id);
+        w.opt(a.detached_at_ms.as_ref(), |w, v| w.u64(*v));
+        w.opt(a.last_input_unix_ms.as_ref(), |w, v| w.u64(*v));
+    }
     w.0
 }
 
@@ -702,6 +722,16 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             agents.push(get_agent(&mut r)?);
         }
     }
+    let mut activity = Vec::new();
+    if version >= 3 {
+        for _ in 0..r.count()? {
+            activity.push(SurfaceActivityHandoff {
+                surface_id: r.bytes()?,
+                detached_at_ms: r.opt(|r| r.u64())?,
+                last_input_unix_ms: r.opt(|r| r.u64())?,
+            });
+        }
+    }
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
     }
@@ -712,6 +742,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             exited,
             ensured,
             agents,
+            activity,
         },
         workspaces,
         ephemeral_counter,
@@ -855,6 +886,18 @@ mod tests {
                 }),
                 lifetime: Some(SurfaceLifetime::Temporary),
             }],
+            activity: vec![
+                SurfaceActivityHandoff {
+                    surface_id: vec![1; 16],
+                    detached_at_ms: Some(1_797_000_000_000),
+                    last_input_unix_ms: None,
+                },
+                SurfaceActivityHandoff {
+                    surface_id: vec![6; 16],
+                    detached_at_ms: None,
+                    last_input_unix_ms: Some(1_797_000_000_500),
+                },
+            ],
         }
     }
 
@@ -919,6 +962,7 @@ mod tests {
                     restored: true,
                 }],
                 agents: vec![],
+                activity: vec![],
             },
             workspaces: vec![WorkspaceHandoff {
                 id: vec![4; 16],
@@ -951,10 +995,29 @@ mod tests {
         assert_eq!(decode(&bytes), Err(DecodeError::Invalid("trailing bytes")));
     }
 
+    /// `tests/fixtures/handoff-v2.bin` was written by the version 2 encoder
+    /// from `sample()` as it was then, before version 3 existed, and is never
+    /// regenerated: every image up to 0.316.0-preview.21 writes version 2.
+    #[test]
+    fn a_version_2_file_still_reads_without_activity() {
+        let bytes = include_bytes!("../../tests/fixtures/handoff-v2.bin");
+        assert_eq!(version_of(bytes), Ok(2));
+        let mut expected = sample();
+        expected.manager.activity.clear();
+        assert_eq!(decode(bytes), Ok(expected));
+    }
+
+    #[test]
+    fn a_version_2_file_has_no_activity_section_to_read() {
+        let mut bytes = include_bytes!("../../tests/fixtures/handoff-v2.bin").to_vec();
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode(&bytes), Err(DecodeError::Invalid("trailing bytes")));
+    }
+
     #[test]
     fn this_daemon_writes_the_newest_version() {
         assert_eq!(version_of(&encode(&sample())), Ok(VERSION));
-        assert_eq!(VERSION, 2);
+        assert_eq!(VERSION, 3);
     }
 
     #[test]
@@ -1002,6 +1065,7 @@ mod tests {
                 exited: vec![],
                 ensured: vec![],
                 agents: vec![],
+                activity: vec![],
             },
             workspaces: vec![],
             ephemeral_counter: 0,

@@ -3778,9 +3778,14 @@ impl PtySurface {
     }
 
     /// Wall clock of the last input a viewer typed, `None` when there was
-    /// none since this image started.
+    /// none since this image started or since the handoff it came in.
     pub fn last_input_unix_ms(&self) -> Option<u64> {
         Some(self.last_input_unix_ms.load(Ordering::Relaxed)).filter(|ms| *ms != 0)
+    }
+
+    /// Carry the previous image's last input over a handoff.
+    pub(crate) fn restore_last_input_unix_ms(&self, ms: u64) {
+        self.last_input_unix_ms.store(ms, Ordering::Relaxed);
     }
 
     fn has_recent_interactive_input(&self) -> bool {
@@ -4954,12 +4959,29 @@ impl PtyManager {
                 restored: record.restored,
             })
             .collect();
+        let activity = self
+            .list()
+            .into_iter()
+            .filter(|surface| carried.contains(&surface.surface_id))
+            .filter_map(|surface| {
+                let detached_at_ms = self.detached_at_ms(&surface.surface_id);
+                let last_input_unix_ms = surface.last_input_unix_ms();
+                (detached_at_ms.is_some() || last_input_unix_ms.is_some()).then(|| {
+                    super::handoff::SurfaceActivityHandoff {
+                        surface_id: surface.surface_id.clone(),
+                        detached_at_ms,
+                        last_input_unix_ms,
+                    }
+                })
+            })
+            .collect();
         Ok(super::handoff::ManagerHandoff {
             instance_id: self.instance_id.clone(),
             surfaces,
             exited,
             ensured,
             agents,
+            activity,
         })
     }
 
@@ -5120,6 +5142,27 @@ impl PtyManager {
             );
         }
         drop(ensured);
+        // Only for a surface adopted above: a time for one that is gone
+        // would make a later surface under the same id read as used.
+        for record in handoff.activity {
+            let Some(surface) = manager
+                .surfaces
+                .read()
+                .unwrap()
+                .get(&record.surface_id)
+                .cloned()
+            else {
+                continue;
+            };
+            if let Some(ms) = record.last_input_unix_ms {
+                surface.restore_last_input_unix_ms(ms);
+            }
+            if let Some(ms) = record.detached_at_ms {
+                if let Ok(mut detached) = manager.detached_at_ms.lock() {
+                    detached.insert(record.surface_id, ms);
+                }
+            }
+        }
         manager
     }
 }
@@ -11305,6 +11348,62 @@ mod tests {
         assert_eq!(surface.exit_info().exit_code, 7);
     }
 
+    /// A viewer that left and input a viewer typed are what make a declared
+    /// shell count among the shells a stop ends. The next image has to know
+    /// both, and nothing for a surface nobody touched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handoff_keeps_when_a_viewer_left_and_last_typed() {
+        if engine_refuses_handoff() {
+            return;
+        }
+        let (manager, used) = handoff_manager("handoff-activity-used", "read code; exit $code");
+        let untouched_id = surface_id_from_name("handoff-activity-untouched");
+        manager.register_and_spawn_managed(
+            untouched_id.clone(),
+            SpawnSpec {
+                title: "untouched".into(),
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "read code; exit $code".into()],
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                kind: SurfaceKind::Pty,
+                agent_cli: String::new(),
+            },
+            SurfaceLifetime::Session,
+        );
+        manager.note_attached(&used.surface_id);
+        manager.note_detached(&used.surface_id);
+        used.note_interactive_input();
+        let left = manager.detached_at_ms(&used.surface_id);
+        let typed = used.last_input_unix_ms();
+        assert!(left.is_some() && typed.is_some());
+
+        let decoded = through_a_file(manager.park_for_handoff().await.expect("handoff"));
+        let used_id = used.surface_id.clone();
+        drop(used);
+        std::mem::forget(manager);
+        let adopted = PtyManager::adopt(decoded);
+
+        let surface = |id: &[u8]| {
+            adopted
+                .list()
+                .into_iter()
+                .find(|surface| surface.surface_id == id)
+                .expect("adopted surface")
+        };
+        assert_eq!(adopted.detached_at_ms(&used_id), left);
+        assert_eq!(surface(&used_id).last_input_unix_ms(), typed);
+        assert_eq!(adopted.detached_at_ms(&untouched_id), None);
+        assert_eq!(surface(&untouched_id).last_input_unix_ms(), None);
+
+        for id in [&used_id, &untouched_id] {
+            let shell = surface(id);
+            shell.write_all(b"0\n").expect("answer the read");
+            handoff_wait("the child's exit", || !shell.is_live()).await;
+        }
+    }
+
     /// The new image restores the screen uncompressed. A surface that prints
     /// nothing after the handoff has no output to schedule a pass with, so
     /// its reader has to compress it on its own.
@@ -11656,6 +11755,7 @@ mod tests {
             exited: vec![],
             ensured: vec![],
             agents: vec![],
+            activity: vec![],
         };
         let adopted = PtyManager::adopt(handoff);
         assert!(adopted.list().is_empty());
