@@ -110,6 +110,8 @@ def main() -> int:
     status = dcall("daemon.status")
     counted_before = status.get("live_surfaces")
     print(f"before: declared={surface_hex} pid={pid_before} row={used} live_surfaces={counted_before}")
+    if not isinstance(pid_before, int):
+        fail(f"peer.surface_probe reports no live pid for declared shell {surface_hex}")
     if not isinstance(counted_before, int) or counted_before < 1:
         fail(f"live_surfaces does not count a declared shell a viewer used: {status}")
 
