@@ -930,6 +930,81 @@ final class CreationBlockerTests: XCTestCase {
     }
 }
 
+/// The blockers the sheet shows, computed from its inputs the way the sheet
+/// does rather than built by hand.
+final class CreationBlockerCollectionTests: XCTestCase {
+    private func inputs(
+        sourceKind: ProjectSourceKind = .clone,
+        branch: String = "",
+        presence: RepositoryBranchLookup.Presence = .unknown
+    ) -> CreationBlocker.Inputs {
+        CreationBlocker.Inputs(
+            sourceKind: sourceKind, branch: branch, branchPresence: presence,
+            gitURL: "https://example.com/o/r.git", directory: "/p/r", projectName: "r"
+        )
+    }
+
+    func test_a_filled_form_has_no_blocker() {
+        XCTAssertEqual(CreationBlocker.collect(inputs()), [])
+    }
+
+    func test_a_branch_the_repository_lacks_warns_on_the_project_step_and_leaves_create_on() {
+        let presence = RepositoryBranchLookup.presence(of: "relase", in: ["main", "release"], loading: false)
+        XCTAssertEqual(presence, .missing)
+
+        let blockers = CreationBlocker.collect(inputs(branch: "relase", presence: presence))
+
+        XCTAssertEqual(blockers, [CreationBlocker(
+            step: .project, message: "relase is not a branch of this repository.", kind: .warning
+        )])
+        XCTAssertFalse(blockers.contains(where: \.blocksCreate))
+        XCTAssertEqual(CreationBlocker.flaggedSteps(blockers), [.project])
+    }
+
+    func test_the_branch_check_only_speaks_when_it_can_answer() {
+        XCTAssertEqual(RepositoryBranchLookup.presence(of: "MAIN", in: ["main"], loading: false), .exists)
+        XCTAssertEqual(RepositoryBranchLookup.presence(of: "x", in: ["main"], loading: true), .unknown)
+        XCTAssertEqual(RepositoryBranchLookup.presence(of: "x", in: [], loading: false), .unknown)
+        XCTAssertEqual(RepositoryBranchLookup.presence(of: "  ", in: ["main"], loading: false), .unknown)
+        // A missing branch matters only to a clone: other sources check none out.
+        XCTAssertEqual(
+            CreationBlocker.collect(inputs(sourceKind: .existingFolder, branch: "x", presence: .missing)), []
+        )
+    }
+
+    func test_a_taken_name_blocks_on_the_project_step_and_brings_the_sheet_there() {
+        var input = inputs()
+        input.projectConflict = "A Project named r is already open."
+
+        let blockers = CreationBlocker.collect(input)
+
+        XCTAssertEqual(blockers.map(\.step), [.project])
+        XCTAssertTrue(blockers[0].blocksCreate)
+        XCTAssertEqual(NewProjectStep.review.afterNameConflictChange(blocks: true), .project)
+        XCTAssertEqual(NewProjectStep.team.afterNameConflictChange(blocks: true), .project)
+        XCTAssertEqual(NewProjectStep.review.afterNameConflictChange(blocks: false), .review)
+    }
+
+    func test_only_a_folder_that_looks_like_a_repository_warns_about_sharing() {
+        var nested = inputs(sourceKind: .existingFolder)
+        nested.sharedFolderReason = "Agents share this folder: it is inside the repository at /p."
+        nested.folderState = .insideRepository(root: "/p")
+        var plain = nested
+        plain.folderState = .notRepository
+
+        XCTAssertEqual(CreationBlocker.collect(nested).map(\.kind), [.warning])
+        XCTAssertEqual(CreationBlocker.collect(plain), [])
+    }
+
+    func test_a_placement_problem_is_shown_on_the_step_that_fixes_it() {
+        var input = inputs()
+        input.placement = (.team, "mac-sub is not connected yet.")
+        input.remoteMemberCannotStayRunning = true
+
+        XCTAssertEqual(CreationBlocker.collect(input).map(\.step), [.team, .team])
+    }
+}
+
 final class ProjectBootStepGroupingTests: XCTestCase {
     private func step(_ id: String, _ order: Int, _ status: ProjectBootStep.Status = .pending) -> ProjectBootStep {
         ProjectBootStep(id: id, order: order, title: id, detail: "", command: nil, status: status)

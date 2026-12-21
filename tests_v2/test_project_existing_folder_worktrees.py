@@ -54,6 +54,16 @@ def main() -> int:
     git("init", "-q", repository)
     git("-C", repository, "-c", "user.name=t", "-c", "user.email=t@t",
         "commit", "-q", "--allow-empty", "-m", "init")
+    # A folder inside a repository with a commit: worktrees cut from the
+    # outer repository would put the agents at its root, not in this folder.
+    outer = os.path.join(root, "outer")
+    os.makedirs(outer)
+    git("init", "-q", outer)
+    git("-C", outer, "-c", "user.name=t", "-c", "user.email=t@t",
+        "commit", "-q", "--allow-empty", "-m", "init")
+    nested = os.path.join(outer, "nested")
+    os.makedirs(nested)
+    Path(nested, "notes.md").write_text("mine\n")
 
     # (folder, isolate, expected state, text the error must contain)
     cases = [
@@ -61,6 +71,7 @@ def main() -> int:
         (plain_isolated, True, "failed", "is not a Git repository"),
         (unborn, True, "failed", "could not be made"),
         (repository, True, "created", None),
+        (nested, True, "failed", "inside the repository"),
     ]
     failures: list[str] = []
     try:

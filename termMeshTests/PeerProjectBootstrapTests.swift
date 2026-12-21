@@ -2791,9 +2791,21 @@ final class ProjectFolderVerdictTests: XCTestCase {
         XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(main))").status, 0)
         XCTAssertEqual(shell("git -C \(q(main)) worktree add -q \(q(linked)) -b side").status, 0)
 
+        try write("mine", to: linked + "/notes.md")
+
         let run = shell(try cloneScript(primary: linked, url: upstream))
 
         XCTAssertEqual(run.status, 0, run.stderr)
+        // Reused, not cloned again: still the same worktree of `main`, on its
+        // own branch, with the untracked file the user left there.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: linked + "/notes.md"))
+        XCTAssertEqual(shell("git -C \(q(linked)) rev-parse --abbrev-ref HEAD").stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines), "side")
+        XCTAssertEqual(
+            shell("cd \(q(linked)) && cd \"$(git rev-parse --git-common-dir)\" && pwd -P").stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            shell("cd \(q(main))/.git && pwd -P").stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
     func test_clone_onto_a_file_names_the_problem() throws {
@@ -3153,6 +3165,54 @@ extension ProjectFolderVerdictTests {
             [reported[0], "leader"] + rows.map { "agent:\($0.id.uuidString)" }
         )
         XCTAssertTrue(planned.steps.allSatisfy { $0.status == .pending && $0.attention == nil })
+    }
+
+    /// `create` reports an agent's outcome by name and finds the row through
+    /// this map; a planned agent row it cannot reach stays pending.
+    @MainActor
+    func test_every_planned_agent_row_is_reachable_from_the_name_the_run_reports() throws {
+        let primary = path("demo")
+        let rows = [planRow("executor"), planRow("reviewer", hostKey: "host-a", directory: "/srv/p/demo")]
+        let planned = try ProjectCreationFlow.plannedRun(
+            directory: primary, rows: rows,
+            source: ProjectSource(
+                hostKey: nil, projectPath: primary, gitURL: upstream, gitBranch: "",
+                isolateAgents: true, kind: .clone
+            ),
+            leader: ProjectLeader(mode: "repl", model: "")
+        )
+
+        let byName = ProjectCreationFlow.agentStepIDsByName(rows)
+
+        XCTAssertEqual(Set(byName.keys), ["executor", "reviewer"])
+        XCTAssertEqual(
+            Set(byName.values),
+            Set(planned.steps.map(\.id).filter { $0.hasPrefix("agent:") })
+        )
+        XCTAssertTrue(planned.steps.contains { $0.id == ProjectBootStep.leaderID })
+    }
+
+    /// A request that skips the sheet still must not cut agent worktrees from
+    /// the repository around the chosen folder.
+    func test_local_worktrees_are_refused_only_for_a_folder_inside_another_repository() async throws {
+        let outer = path("outer")
+        XCTAssertEqual(shell("git init -q \(q(outer)) && git -C \(q(outer)) -c user.name=t -c user.email=t@t commit -q --allow-empty -m i").status, 0)
+        let nested = outer + "/project"
+        try FileManager.default.createDirectory(atPath: nested, withIntermediateDirectories: true)
+        let plain = path("plain")
+        try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
+
+        let nestedState = await RemoteDirectoryLookup.localGitFolderState(at: nested)
+        let outerState = await RemoteDirectoryLookup.localGitFolderState(at: outer)
+        let plainState = await RemoteDirectoryLookup.localGitFolderState(at: plain)
+
+        let refusal = try XCTUnwrap(nestedState?.localWorktreeRefusal(for: nested))
+        XCTAssertTrue(refusal.contains("inside the repository"), refusal)
+        XCTAssertEqual(outerState, .repository)
+        XCTAssertNil(outerState?.localWorktreeRefusal(for: outer))
+        // createTeam refuses a folder with no repository itself, with its reason.
+        XCTAssertEqual(plainState, .notRepository)
+        XCTAssertNil(plainState?.localWorktreeRefusal(for: plain))
     }
 
     @MainActor
