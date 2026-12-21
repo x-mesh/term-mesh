@@ -561,6 +561,7 @@ struct NewProjectView: View {
             applyDerivedDestination()
             focusedField = .repositoryURL
             #if DEBUG
+            applyDebugPrefillIfAsked()
             showDebugProgressPreviewIfAsked()
             #endif
         }
@@ -3763,6 +3764,23 @@ struct NewProjectView: View {
     #if DEBUG
     /// Opens the progress view on a run partway through, so a screenshot can
     /// show it without pressing Create (which no socket command can do).
+    /// Lets a socket test open the sheet with a source already chosen, so the
+    /// folder verdict and the shared-folder warning can be captured without
+    /// typing into the sheet. Keys: `source` (clone/existingFolder/empty),
+    /// `directory`, `isolate`, `advanced`.
+    private func applyDebugPrefillIfAsked() {
+        guard let prefill = UserDefaults.standard.dictionary(forKey: "termMesh.debug.newProjectPrefill")
+        else { return }
+        // Switching to an existing folder clears the field and then takes the
+        // pending path, as "Open as Existing folder" does.
+        if let value = prefill["directory"] as? String { pendingExistingFolderPath = value }
+        if let raw = prefill["source"] as? String, let kind = ProjectSourceKind(rawValue: raw) {
+            sourceKind = kind
+        }
+        if let value = prefill["isolate"] as? Bool { isolateAgents = value }
+        if let value = prefill["advanced"] as? Bool { showsAdvancedOptions = value }
+    }
+
     private func showDebugProgressPreviewIfAsked() {
         guard UserDefaults.standard.bool(forKey: "termMesh.debug.newProjectProgressPreview"),
               var steps = try? ProjectCreationFlow.plannedRun(
