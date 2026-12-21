@@ -9,12 +9,12 @@ update must still land. This compares the scroll view's own geometry
 
 - after a fast burst, the view is at the bottom;
 - during a stream, it trails by no more than a few rows and catches up;
-- after `scroll_page_up`, it shows the same rows Ghostty does, also after more
-  output arrives while scrolled up;
+- after `scroll_page_up`, it shows the same rows Ghostty does, also when
+  output arrives while it is scrolled up;
 - after `scroll_to_bottom`, it is at the bottom again.
 
-Each settled state also saves a window screenshot (`debug.window.screenshot`)
-so the scroller can be checked by eye.
+Each settled state also flashes the overlay scroller and saves a window
+screenshot (`debug.window.screenshot`), so the knob can be checked by eye.
 
 Needs a Debug build. Run with TERMMESH_SOCKET_PATH pointing at a tagged app.
 """
@@ -78,6 +78,10 @@ def _settle(c, sid, label):
     m, err = _mismatch(_scroll(c, sid))
     if err:
         raise termmeshError(f"{label}: {err}")
+    # The overlay scroller is hidden unless it is moving; flash it so the
+    # screenshot shows the knob.
+    c._call("debug.terminal.scroll", {"surface_id": sid, "flash_scroller": True})
+    time.sleep(0.3)
     shot = c._call("debug.window.screenshot", {"label": f"scrollbar-{label}"}) or {}
     print(f"  {label}: bar={m['bar']} dy={m['dy']:.2f} ddoc={m['ddoc']:.2f} "
           f"dprop={m['dprop']:.4f} knob={m['knob_value']:.4f} pending={m['pending']} shot={shot.get('path')}")
@@ -124,14 +128,28 @@ def main() -> int:
             raise termmeshError(f"during-stream: the view trailed {worst:.1f} rows")
         _settle(c, sid, "after-stream")
 
-        # 3. Scrolled up, the view shows the rows Ghostty shows, also after more output.
+        # 3. Scrolled up, the view shows the rows Ghostty shows. Typing would
+        #    return Ghostty to the bottom, so the output that arrives while
+        #    scrolled up is started before scrolling.
         _scroll(c, sid, "scroll_page_up")
         _scroll(c, sid, "scroll_page_up")
         up = _settle(c, sid, "scrolled-up")
         if up["bar"]["offset"] + up["bar"]["len"] >= up["bar"]["total"]:
             raise termmeshError(f"scrolled-up: Ghostty did not scroll up: {up['bar']}")
-        c.send_surface(sid, "seq 1 500\n")
-        _settle(c, sid, "scrolled-up-after-output")
+        _scroll(c, sid, "scroll_to_bottom")
+        c.send_surface(sid, "sleep 2; seq 1 500\n")
+        time.sleep(0.5)
+        _scroll(c, sid, "scroll_page_up")
+        _scroll(c, sid, "scroll_page_up")
+        before = _scroll(c, sid)["scrollbar"]["total"]
+        deadline = time.time() + 10
+        while _scroll(c, sid)["scrollbar"]["total"] < before + 400:
+            if time.time() > deadline:
+                raise termmeshError("the delayed output never arrived")
+            time.sleep(0.05)
+        late = _settle(c, sid, "scrolled-up-during-output")
+        if late["bar"]["offset"] + late["bar"]["len"] >= late["bar"]["total"]:
+            raise termmeshError(f"scrolled-up-during-output: Ghostty went back to the bottom: {late['bar']}")
 
         # 4. Back to the bottom.
         _scroll(c, sid, "scroll_to_bottom")

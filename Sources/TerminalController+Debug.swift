@@ -2334,6 +2334,7 @@ extension TerminalController {
             result = MainActor.assumeIsolated {
                 let view = surface.hostedView
                 let performed = action.map { view.debugPerformScrollBinding($0) }
+                if (params["flash_scroller"] as? Bool) == true { view.debugFlashScroller() }
                 var payload: [String: Any] = [
                     "ok": true,
                     "at_local_top": view.isAtLocalScrollbackTop,

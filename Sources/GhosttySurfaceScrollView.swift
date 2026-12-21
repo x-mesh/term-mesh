@@ -445,6 +445,11 @@ final class GhosttySurfaceScrollView: NSView {
     }
     /// Test-only: the scrollbar Ghostty last reported for this pane.
     var debugScrollbar: GhosttyScrollbar? { surfaceView.scrollbar }
+    /// Test-only: show the overlay scroller for a moment, so a screenshot
+    /// taken right after it has the knob in it.
+    func debugFlashScroller() {
+        scrollView.flashScrollers()
+    }
     /// Test-only: what the scroll view itself shows, to compare against
     /// `debugScrollbar`.
     var debugScrollGeometry: [String: Any] {
