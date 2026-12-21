@@ -858,3 +858,42 @@ final class PredictedProjectPathTests: XCTestCase {
             && RemoteDirectoryLookup.isGitWorkTree(String(data: data, encoding: .utf8) ?? "")
     }
 }
+
+final class CreationBlockerTests: XCTestCase {
+    func test_only_problems_mark_a_step_and_an_unfilled_field_does_not() {
+        let blockers = [
+            CreationBlocker(step: .project, message: "Enter a repository URL.", kind: .incomplete),
+            CreationBlocker(step: .team, message: "mac-sub is not connected yet."),
+        ]
+
+        XCTAssertEqual(CreationBlocker.flaggedSteps(blockers), [.team])
+    }
+
+    func test_a_branch_warning_marks_its_step_but_leaves_create_on() {
+        let warning = CreationBlocker(
+            step: .project, message: "relase is not a branch of this repository.", kind: .warning
+        )
+
+        XCTAssertFalse(warning.blocksCreate)
+        XCTAssertEqual(CreationBlocker.flaggedSteps([warning]), [.project])
+        XCTAssertNil(CreationBlocker.footerMessage(error: nil, blockers: [warning]))
+    }
+
+    func test_footer_names_the_error_first_then_the_first_problem_never_an_unfilled_field() {
+        let blockers = [
+            CreationBlocker(step: .project, message: "Choose a folder.", kind: .incomplete),
+            CreationBlocker(step: .project, message: "This folder holds another repository."),
+            CreationBlocker(step: .team, message: "mac-sub is not connected yet."),
+        ]
+
+        XCTAssertEqual(
+            CreationBlocker.footerMessage(error: "Clone failed.", blockers: blockers),
+            "Clone failed."
+        )
+        XCTAssertEqual(
+            CreationBlocker.footerMessage(error: nil, blockers: blockers),
+            "This folder holds another repository."
+        )
+        XCTAssertNil(CreationBlocker.footerMessage(error: nil, blockers: [blockers[0]]))
+    }
+}

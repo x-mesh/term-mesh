@@ -1,7 +1,7 @@
 # 설계 — New Project 흐름 개선 (단계형 시트)
 
 작성일: 2026-12-21
-상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict` 브랜치에서 구현했다.
+상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict`(#1446), 2단계는 `feat/new-project-step-tabs` 브랜치에서 구현했다.
 관련 코드: `Sources/NewProjectView.swift`, `Sources/PeerProjectBootstrap.swift`, `Sources/TeamAgentComposer.swift`, `Sources/TerminalController+Debug.swift`(`project.create`), `Sources/TeamOrchestrator+RemoteAgent.swift`(원격 에이전트 추가)
 시안: `.jstyle/new-project-flow/board2/e/` (로컬 전용, Git 제외)
 
@@ -31,7 +31,7 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 
 ## 2. 방향
 
-시트를 세 단계 탭으로 나눈다. 단계는 순서와 관계없이 열 수 있고, 막는 문제가 없으면 어느 단계에서든 ⌘↩로 시작한다.
+시트를 세 단계 탭으로 나눈다. 단계는 순서와 관계없이 열 수 있고, 막는 문제가 없으면 어느 단계에서든 Return으로 시작한다. 지금 시트가 Create에 Return을 쓰므로 단축키는 바꾸지 않았다.
 
 1. **Project**: 출처, 저장소, 브랜치, 이름, 실행 머신, 폴더. 폴더 아래에 판정 카드를 둔다.
 2. **Team**: 프리셋, 리더(CLI·모델·effort·위임 수준·배치), `TeamAgentComposer`를 시트 전 폭으로 사용.
@@ -59,7 +59,7 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 
 ## 4. 구현 단계 (PR 단위)
 
-각 PR은 develop에서 브랜치를 내어 develop으로 PR한다. 1단계만으로 중단·오용 문제가 고쳐져야 한다.
+각 PR은 develop으로 PR한다. 앞 단계가 머지되기 전이면 그 브랜치 위에 쌓는다. 1단계만으로 중단·오용 문제가 고쳐져야 한다.
 
 ### 1단계 — 폴더 판정과 스크립트 가드 (버그 수정, 화면 구조 유지)
 
@@ -83,6 +83,7 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
   - Review: 기존 `preflightSection`의 행과 요약 카드
 - `teamSummaryRow`와 `showsTeamEditor` 펼침을 없앤다. 테스트 코드에서 `newProject.teamEditorToggle`을 쓰는 곳은 없음을 확인했다.
 - 시트 크기는 1060×680을 유지한다.
+- 구현 결과: 입력하지 않은 항목(URL, 폴더, 이름)은 Create만 끄고 배지나 경고는 띄우지 않는다. 저장소에 없는 브랜치는 배지와 Review 목록에 경고로 보이지만 Create를 막지 않는다. 브랜치 목록 조회가 틀릴 수 있고, 지금도 막지 않기 때문이다. 제출할 때 이름 충돌이 생기면 Project 단계로 돌아간다. DEBUG 빌드는 `termMesh.debug.newProjectStep`(0~2) 기본값으로 시작 단계를 정할 수 있다.
 
 ### 3단계 — Review 계획과 진행 목록 통합
 
