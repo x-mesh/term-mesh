@@ -237,7 +237,9 @@ final class RemoteLiveProject {
             TeamOrchestrator.shared.finalizeRestoredProjectLayout(
                 projectID: "gui:\(key)", workspace: workspace,
                 anchorPanelID: anchor, leaderPanelID: leader,
-                agentPanelIDs: project.members.compactMap { workspace.panelID(forPeerSurfaceID: $0.surfaceID) },
+                agentPanelIDs: attachTargets(for: project).dropFirst().compactMap {
+                    workspace.panelID(forPeerSurfaceID: $0.surfaceID)
+                },
                 restoreFocus: false
             )
         }
@@ -246,6 +248,86 @@ final class RemoteLiveProject {
             ReviewBoardSettings.setVisible(true)
         }
         return result
+    }
+
+    struct AttachTarget: Equatable {
+        let surfaceID: Data
+        let title: String
+        /// nil for the leader, which is not an agent member.
+        let agentName: String?
+        let color: String
+        /// nil for a surface on the publishing Mac; otherwise the mesh host
+        /// key fingerprint of the third host that runs it.
+        let hostFingerprint: String?
+        let hostDisplayName: String
+    }
+
+    /// The surfaces this viewer must attach for the Project to count as open.
+    ///
+    /// The publishing Mac gives a member's surface ID only for a pane it runs
+    /// itself. A member whose pane runs on a third host, such as an executor
+    /// placed on mac-sub, comes with that host's fingerprint and its surface
+    /// there instead, or with neither from an app that predates those fields;
+    /// a member with neither has nothing to attach and must not make the open
+    /// report failure. The leader always stays a target, because the Project
+    /// cannot open without it.
+    static func attachTargets(for project: RemoteTeamSummary) -> [AttachTarget] {
+        var targets = [AttachTarget(surfaceID: project.leaderSurfaceID, title: "Leader", agentName: nil, color: "",
+                                    hostFingerprint: nil, hostDisplayName: "")]
+        for member in project.members {
+            if !member.surfaceID.isEmpty {
+                targets.append(AttachTarget(surfaceID: member.surfaceID, title: member.name, agentName: member.name, color: member.color,
+                                            hostFingerprint: nil, hostDisplayName: ""))
+            } else if !member.hostFingerprint.isEmpty, !member.hostSurfaceID.isEmpty {
+                targets.append(AttachTarget(surfaceID: member.hostSurfaceID, title: member.name,
+                                            agentName: member.name, color: member.color, hostFingerprint: member.hostFingerprint,
+                                            hostDisplayName: member.hostDisplayName))
+            }
+        }
+        return targets
+    }
+
+    /// Attaches each target missing from `workspace` through `lease`. Returns
+    /// false only when the workspace left its window, which ends the update.
+    private func attach(
+        _ targets: [AttachTarget], lease: PeerPaneHostLease, surfaces: [Termmesh_Peer_V1_SurfaceInfo],
+        spec: PeerPaneHostSpec, workspace: Workspace, owner: TabManager, complete: inout Bool
+    ) async -> Bool {
+        for target in targets {
+            let surfaceID = target.surfaceID
+            guard !surfaceID.isEmpty,
+                  let surface = surfaces.first(where: { $0.surfaceID == surfaceID && $0.attachable }) else {
+                complete = false
+                continue
+            }
+            guard AppDelegate.shared?.tabManagerFor(tabId: workspace.id) === owner,
+                  owner.tabs.contains(where: { $0 === workspace }) else { return false }
+            if let id = workspace.panelID(forPeerSurfaceID: surfaceID) {
+                let session = workspace.remoteAgentPaneSessions[id]
+                if session == nil || (session?.isTorndown == false && session?.relayStartupState != .failed
+                                      && session?.isRelayEnded == false) { continue }
+            }
+            let previous = workspace.panelID(forPeerSurfaceID: surfaceID)
+            guard let session = try? await PeerPaneSession.attach(
+                lease: lease, surface: surface, title: target.title, spec: spec,
+                manualIO: RelayManualIO.isEnabled
+            ) else { complete = false; continue }
+            guard AppDelegate.shared?.tabManagerFor(tabId: workspace.id) === owner,
+                  owner.tabs.contains(where: { $0 === workspace }) else {
+                session.teardown()
+                return false
+            }
+            let panelID: UUID?
+            if surface.surfaceType == "agent" {
+                panelID = workspace.openRemoteAgentPane(session: session, focus: false,
+                    agentName: target.agentName, color: target.color)?.id
+            } else {
+                panelID = workspace.openRemotePane(session: session, focus: false, lifetime: .keepAlive)?.id
+            }
+            guard panelID != nil else { session.teardown(); complete = false; continue }
+            if let previous { _ = workspace.closePanel(previous, force: true) }
+        }
+        return true
     }
 
     /// Source freshness is independent: a failed daemon poll cannot remove GUI panes.
@@ -307,48 +389,39 @@ final class RemoteLiveProject {
             $0.surfaceID == project.leaderSurfaceID && $0.attachable
         }) else { return false }
         updateBoardContext(host: host, project: project, allowIncarnationChange: true)
-        var wanted = [(project.leaderSurfaceID, "Leader")]
-        wanted += project.members.map { ($0.surfaceID, $0.name) }
-        let desiredIDs = Set(wanted.map(\.0).filter { !$0.isEmpty })
+        let wanted = Self.attachTargets(for: project)
+        let desiredIDs = Set(wanted.map(\.surfaceID).filter { !$0.isEmpty })
         for old in lastSurfaceIDs.subtracting(desiredIDs) {
             if let id = workspace.panelID(forPeerSurfaceID: old) {
                 _ = workspace.closePanel(id, force: true)
             }
         }
         var complete = true
-        for (surfaceID, title) in wanted {
-            guard !surfaceID.isEmpty,
-                  let surface = surfaces.first(where: { $0.surfaceID == surfaceID && $0.attachable }) else {
+        let local = wanted.filter { $0.hostFingerprint == nil }
+        guard await attach(local, lease: lease, surfaces: surfaces, spec: host.paneHostSpec,
+                           workspace: workspace, owner: owner, complete: &complete) else { return false }
+        let elsewhere = Dictionary(grouping: wanted.filter { $0.hostFingerprint != nil },
+                                   by: { $0.hostFingerprint ?? "" })
+        for (fingerprint, targets) in elsewhere.sorted(by: { $0.key < $1.key }) {
+            let names = targets.map(\.title).joined(separator: ", ")
+            // A host this Mac has not registered, or is not connected to, is
+            // not a failure of this Project: the pane is reachable only from
+            // a Mac that registered that host.
+            guard let hostKey = RemoteHostStore.shared.meshRouteHostKey(forFingerprint: fingerprint),
+                  let thirdHost = RemoteHostStore.shared.hosts[hostKey], thirdHost.isConnected,
+                  let spec = thirdHost.teamHostSpec else {
+                RemoteWorkLog.debug("Project \(project.name): \(names) run on "
+                    + "\(targets.first?.hostDisplayName ?? "another host"), which this Mac is not connected to")
+                continue
+            }
+            guard let thirdLease = try? await registry.acquire(spec) else { complete = false; continue }
+            defer { registry.release(thirdLease) }
+            guard let thirdSurfaces = try? await PeerPaneSession.listSurfaces(on: thirdLease) else {
                 complete = false
                 continue
             }
-            guard AppDelegate.shared?.tabManagerFor(tabId: workspace.id) === owner,
-                  owner.tabs.contains(where: { $0 === workspace }) else { return false }
-            if let id = workspace.panelID(forPeerSurfaceID: surfaceID) {
-                let session = workspace.remoteAgentPaneSessions[id]
-                if session == nil || (session?.isTorndown == false && session?.relayStartupState != .failed
-                                      && session?.isRelayEnded == false) { continue }
-            }
-            let previous = workspace.panelID(forPeerSurfaceID: surfaceID)
-            guard let session = try? await PeerPaneSession.attach(
-                lease: lease, surface: surface, title: title, spec: host.paneHostSpec,
-                manualIO: RelayManualIO.isEnabled
-            ) else { complete = false; continue }
-            guard AppDelegate.shared?.tabManagerFor(tabId: workspace.id) === owner,
-                  owner.tabs.contains(where: { $0 === workspace }) else {
-                session.teardown()
-                return false
-            }
-            let panelID: UUID?
-            if surface.surfaceType == "agent" {
-                let member = project.members.first { $0.surfaceID == surfaceID }
-                panelID = workspace.openRemoteAgentPane(session: session, focus: false,
-                    agentName: member?.name, color: member?.color ?? "")?.id
-            } else {
-                panelID = workspace.openRemotePane(session: session, focus: false, lifetime: .keepAlive)?.id
-            }
-            guard panelID != nil else { session.teardown(); complete = false; continue }
-            if let previous { _ = workspace.closePanel(previous, force: true) }
+            guard await attach(targets, lease: thirdLease, surfaces: thirdSurfaces, spec: spec,
+                               workspace: workspace, owner: owner, complete: &complete) else { return false }
         }
         lastSurfaceIDs = desiredIDs
         workspace.setCustomTitle("[\(project.name)] · \(host.displayName)"
