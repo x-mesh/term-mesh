@@ -230,7 +230,7 @@ enum DaemonOwnedPanes {
         remember(surfaceID: session.originSurface.surfaceID, shownBy: panel.id)
         // A resumed Claude can report its session before its pane is
         // adopted; the report waits under the shell's handle until now.
-        ClaudeResumeStore.shared.claimPending(
+        ClaudeResumeStore.shared.bind(
             handle: session.originSurface.surfaceID.map { String(format: "%02x", $0) }.joined(),
             key: spec.key
         )

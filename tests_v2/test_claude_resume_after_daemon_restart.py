@@ -378,6 +378,7 @@ def main() -> int:
                 record = wait_for(lambda: recorded(c, SID_1), 20, "the session to be recorded")
                 if record.get("flags") != options or record.get("command") != fake:
                     fail(f"recorded the wrong command: {record!r}")
+                first_key = record.get("key")
                 daemon.restart()
                 pane = replacement_surface(c, ws, pane, known, "a new shell in D after the daemon died")
                 known.add(pane)
@@ -391,7 +392,12 @@ def main() -> int:
                 print("PASS round 1: the session came back with its options and without the prompt")
 
                 # Round 2: the reopened Claude reported again, so it comes back again.
-                wait_for(lambda: recorded(c, SID_1), 20, "the reopened session to be recorded again")
+                # Filed under the new shell's key by the reopened Claude's own
+                # report: the restore removed the record it used.
+                wait_for(
+                    lambda: (lambda r: r if r and r.get("key") != first_key else None)(recorded(c, SID_1)),
+                    20, "the reopened session to be recorded again under its new shell",
+                )
                 daemon.restart()
                 pane = replacement_surface(c, ws, pane, known, "a new shell in D after the second death")
                 known.add(pane)

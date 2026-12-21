@@ -161,6 +161,11 @@ final class ClaudeResumeTests: XCTestCase {
         XCTAssertEqual(ClaudeResume.record(from: params(["cwd": "work"]), image: image).failureValue, .relativeDirectory)
         XCTAssertEqual(ClaudeResume.record(from: params(["claude_pid": "0"]), image: image).failureValue, .missing("claude_pid"))
         XCTAssertEqual(
+            ClaudeResume.record(from: params(["claude_pid": "2147483648"]), image: image).failureValue,
+            .missing("claude_pid"),
+            "a pid pid_t cannot hold is refused, not converted"
+        )
+        XCTAssertEqual(
             ClaudeResume.record(from: params(), image: { _ in nil }).failureValue,
             .processUnreadable
         )
@@ -240,7 +245,7 @@ final class ClaudeResumeTests: XCTestCase {
         )
         XCTAssertEqual(ClaudeResume.shellArguments(for: record, shell: "/bin/zsh"), [
             "-l", "-i", "-c",
-            "cd '/work/it'\\''s' 2>/dev/null; 'claude' '--resume' '\(sessionId)' '--append-system-prompt' 'a b; c'; exec '/bin/zsh' -l",
+            "cd '/work/it'\\''s' 2>/dev/null && 'claude' '--resume' '\(sessionId)' '--append-system-prompt' 'a b; c'; exec '/bin/zsh' -l",
         ])
     }
 
@@ -260,19 +265,37 @@ final class ClaudeResumeTests: XCTestCase {
 
     func testAReportBeforeThePaneIsAdoptedWaitsForIt() {
         let store = ClaudeResumeStore()
-        store.hold(record(), forHandle: handle)
+        XCTAssertFalse(store.accept(record(), handle: handle))
         XCTAssertNil(store.record(forKey: "local-pane-new"))
-        XCTAssertTrue(store.claimPending(handle: handle, key: "local-pane-new"))
+        XCTAssertTrue(store.bind(handle: handle, key: "local-pane-new"))
         XCTAssertEqual(store.record(forKey: "local-pane-new"), record())
-        XCTAssertFalse(store.claimPending(handle: handle, key: "local-pane-new"))
+        XCTAssertFalse(store.bind(handle: handle, key: "local-pane-new"))
+    }
+
+    func testAReportForAnAdoptedPaneIsRecordedAtOnce() {
+        // Recorded before the hook is answered, so a quit right after it
+        // saves the record.
+        let store = ClaudeResumeStore()
+        store.bind(handle: handle, key: "k")
+        XCTAssertTrue(store.accept(record(), handle: handle))
+        XCTAssertEqual(store.record(forKey: "k"), record())
     }
 
     func testEndingForgetsOnlyThatSession() {
         let store = ClaudeResumeStore()
-        store.set(record(), forKey: "k")
-        XCTAssertFalse(store.end(sessionId: "00000000-0000-0000-0000-000000000000", handle: handle, key: "k"))
+        store.bind(handle: handle, key: "k")
+        store.accept(record(), handle: handle)
+        XCTAssertFalse(store.end(sessionId: "00000000-0000-0000-0000-000000000000", handle: handle))
         XCTAssertNotNil(store.record(forKey: "k"))
-        XCTAssertTrue(store.end(sessionId: sessionId, handle: handle, key: "k"))
+        XCTAssertTrue(store.end(sessionId: sessionId, handle: handle))
+        XCTAssertNil(store.record(forKey: "k"))
+    }
+
+    func testEndingForgetsAReportStillWaitingForItsPane() {
+        let store = ClaudeResumeStore()
+        store.accept(record(), handle: handle)
+        XCTAssertTrue(store.end(sessionId: sessionId, handle: handle))
+        XCTAssertFalse(store.bind(handle: handle, key: "k"), "nothing is left to move")
         XCTAssertNil(store.record(forKey: "k"))
     }
 

@@ -2143,8 +2143,8 @@ class TerminalController {
     }
 
     /// SessionStart of a Claude session in a daemon shell. The process is
-    /// read here, off the main thread; only the record lands on the main
-    /// actor, where the pane the handle belongs to is known.
+    /// read and the record changed here, off the main thread, before the
+    /// hook is answered; only the save is scheduled on the main actor.
     private func v2ClaudeResumeReport(params: [String: Any], id: Any?) -> String {
         guard ClaudeResume.isEnabled() else {
             return v2Ok(id: id, result: ["recorded": false, "reason": "disabled"])
@@ -2157,8 +2157,8 @@ class TerminalController {
         }
         switch ClaudeResume.record(from: params) {
         case .success(let report):
-            DispatchQueue.main.async {
-                ClaudeResumeStore.shared.accept(report.record, handle: report.handle)
+            if ClaudeResumeStore.shared.accept(report.record, handle: report.handle) {
+                DispatchQueue.main.async { ClaudeResumeStore.saveSoon(forHandle: report.handle) }
             }
             return v2Ok(id: id, result: ["recorded": true, "flags_complete": report.record.flagsComplete])
         case .failure(let error):
@@ -2175,8 +2175,8 @@ class TerminalController {
         guard ClaudeResume.endsRecord(reason: reason) else {
             return v2Ok(id: id, result: ["ended": false, "reason": reason])
         }
-        DispatchQueue.main.async {
-            ClaudeResumeStore.shared.end(sessionId: sessionId, handle: handle)
+        if ClaudeResumeStore.shared.end(sessionId: sessionId, handle: handle) {
+            DispatchQueue.main.async { ClaudeResumeStore.saveSoon(forHandle: handle) }
         }
         return v2Ok(id: id, result: ["ended": true, "reason": reason])
     }

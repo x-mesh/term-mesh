@@ -184,8 +184,11 @@ enum ClaudeResume {
         guard let cwd = params["cwd"] as? String else { return .failure(.missing("cwd")) }
         guard cwd.hasPrefix("/") else { return .failure(.relativeDirectory) }
         let pidValue = (params["claude_pid"] as? Int) ?? (params["claude_pid"] as? String).flatMap { Int($0) }
-        guard let pidValue, pidValue > 0 else { return .failure(.missing("claude_pid")) }
-        guard let process = image(pid_t(pidValue)) else { return .failure(.processUnreadable) }
+        // A value pid_t cannot hold would trap in the conversion.
+        guard let pidValue, pidValue > 0, let pid = pid_t(exactly: pidValue) else {
+            return .failure(.missing("claude_pid"))
+        }
+        guard let process = image(pid) else { return .failure(.processUnreadable) }
         guard process.environment["TERMMESH_SURFACE_ID"]?.lowercased() == handle else {
             return .failure(.wrongPane)
         }
@@ -250,7 +253,9 @@ enum ClaudeResume {
     static func shellArguments(for record: Record, shell: String) -> [String] {
         let words = [record.command, "--resume", record.sessionId] + record.flags
         let line = words.map(quoted).joined(separator: " ")
-        return ["-l", "-i", "-c", "cd \(quoted(record.cwd)) 2>/dev/null; \(line); exec \(quoted(shell)) -l"]
+        // Without the session's directory Claude would reopen it elsewhere;
+        // then the pane keeps only the shell.
+        return ["-l", "-i", "-c", "cd \(quoted(record.cwd)) 2>/dev/null && \(line); exec \(quoted(shell)) -l"]
     }
 
     /// `spec` as the daemon gets it: the resume replaces the bare shell. The
@@ -317,9 +322,9 @@ enum ClaudeResume {
 }
 
 /// Recorded Claude sessions, keyed by the daemon shell's key, and what the
-/// last restore did per pane. Reports arrive on the socket thread, so the
-/// maps sit behind a lock; finding the pane a handle belongs to is left to
-/// the main actor.
+/// last restore did per pane. Reports arrive on the socket thread and change
+/// the record there, before the hook gets its answer, so a save or a quit
+/// right after it cannot miss the change; the maps sit behind a lock.
 final class ClaudeResumeStore: @unchecked Sendable {
     static let shared = ClaudeResumeStore()
 
@@ -328,6 +333,8 @@ final class ClaudeResumeStore: @unchecked Sendable {
     /// Reports from a shell whose pane is not mapped yet: the resumed Claude
     /// can report before the restore adopts its pane.
     private var pendingByHandle: [String: ClaudeResume.Record] = [:]
+    /// The shell key each adopted pane's handle stands for.
+    private var keyByHandle: [String: String] = [:]
     private var outcomes: [UUID: ClaudeResume.Outcome] = [:]
 
     func record(forKey key: String) -> ClaudeResume.Record? {
@@ -340,29 +347,40 @@ final class ClaudeResumeStore: @unchecked Sendable {
         records[key] = record
     }
 
-    func hold(_ record: ClaudeResume.Record, forHandle handle: String) {
+    /// File a SessionStart report under the shell `handle` shows. True when
+    /// that shell is known; otherwise the report waits for `bind`.
+    @discardableResult
+    func accept(_ record: ClaudeResume.Record, handle: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        pendingByHandle[handle] = record
+        guard let key = keyByHandle[handle] else {
+            pendingByHandle[handle] = record
+            return false
+        }
+        records[key] = record
+        return true
     }
 
-    /// Move a report held for `handle` to the shell `key` names.
+    /// Note that `handle` shows the shell `key`, and move a report held for
+    /// it there. True when a report was held.
     @discardableResult
-    func claimPending(handle: String, key: String) -> Bool {
+    func bind(handle: String, key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        keyByHandle[handle] = key
         guard let record = pendingByHandle.removeValue(forKey: handle) else { return false }
         records[key] = record
         return true
     }
 
-    /// Forget `sessionId` wherever it is recorded for `handle` or `key`.
-    func end(sessionId: String, handle: String, key: String?) -> Bool {
+    /// Forget `sessionId` wherever it is recorded for `handle`.
+    @discardableResult
+    func end(sessionId: String, handle: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         var removed = false
         if pendingByHandle[handle]?.sessionId == sessionId {
             pendingByHandle[handle] = nil
             removed = true
         }
-        if let key, records[key]?.sessionId == sessionId {
+        if let key = keyByHandle[handle], records[key]?.sessionId == sessionId {
             records[key] = nil
             removed = true
         }
@@ -399,37 +417,15 @@ final class ClaudeResumeStore: @unchecked Sendable {
 }
 
 extension ClaudeResumeStore {
-    /// File a SessionStart report under the shell its handle shows, or hold
-    /// it until the restore adopts that shell's pane.
+    /// Save the session soon after a record of the shell `handle` shows
+    /// changed: the record matters exactly when the app does not get to save
+    /// again — a reboot or a crash.
     @MainActor
-    func accept(_ record: ClaudeResume.Record, handle: String) {
-        guard let located = Self.daemonPane(forHandle: handle),
-              let key = located.panel.daemonOwnedSurfaceSpec?.key else {
-            hold(record, forHandle: handle)
-            return
-        }
-        set(record, forKey: key)
-        // Saved now: the record matters exactly when the app does not get
-        // to save again — a reboot or a crash.
-        located.workspace.onCurrentDirectoryChange?()
-    }
-
-    /// Forget a session the user left.
-    @MainActor
-    func end(sessionId: String, handle: String) {
-        let located = Self.daemonPane(forHandle: handle)
-        guard end(sessionId: sessionId, handle: handle, key: located?.panel.daemonOwnedSurfaceSpec?.key) else { return }
-        located?.workspace.onCurrentDirectoryChange?()
-    }
-
-    @MainActor
-    private static func daemonPane(forHandle handle: String) -> (panel: TerminalPanel, workspace: Workspace)? {
+    static func saveSoon(forHandle handle: String) {
         guard let panelID = DaemonOwnedPanes.panelID(forSurfaceHandle: handle),
               let located = AppDelegate.shared?.locateSurface(surfaceId: panelID),
-              let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId }),
-              let panel = workspace.panels[panelID] as? TerminalPanel,
-              panel.daemonOwnedSurfaceSpec != nil
-        else { return nil }
-        return (panel, workspace)
+              let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId })
+        else { return }
+        workspace.onCurrentDirectoryChange?()
     }
 }
