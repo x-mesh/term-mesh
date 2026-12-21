@@ -384,6 +384,8 @@ struct NewProjectView: View {
     @State private var existingFolderGit: (id: String, state: RemoteDirectoryLookup.GitFolderState)?
     /// What each remote machine answered about its agent CLIs, by host key.
     /// Kept per machine, so switching back to one does not ask it again.
+    /// Keyed by `remoteCLICacheKey`, so a reconnect that reports other bin
+    /// dirs is asked again.
     @State private var remoteCLIAvailability: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
     /// What is at the clone or empty-project destination, read on the
     /// machine that will hold it. nil while unread or when the read failed.
@@ -502,6 +504,7 @@ struct NewProjectView: View {
                             projectFields
                             remoteCollisionDetails
                         case .team:
+                            remoteCLINotices
                             teamPresetRow
                             teamRuntimeRow
                             TeamAgentComposer(
@@ -1053,6 +1056,31 @@ struct NewProjectView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    /// Said where the CLI is chosen: a warning only marks the Team step, and
+    /// the mark alone does not say which agent or machine.
+    @ViewBuilder
+    private var remoteCLINotices: some View {
+        let missing = missingRemoteCLIs
+        if !missing.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(missing.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(item.message)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("newProject.team.remoteCLIs")
+        }
     }
 
     /// Everything the run will do, and everything still in its way, on one
@@ -2133,29 +2161,43 @@ struct NewProjectView: View {
         return "\(runsOnHostKey ?? "")\u{0}\(trimmedDirectory)"
     }
 
-    /// Connected remote machines the leader or an agent will run on.
-    private var remoteCLIHostKeys: [String] {
+    /// Remote machines the leader or an agent will run on, once launchable:
+    /// a host is connected before it reports its bin dirs, and asking in
+    /// between misses a CLI installed in one of them.
+    private var remoteCLIHosts: [HostEntry] {
         let keys = Set(([runsOnHostKey] + agents.map(\.hostKey)).compactMap { $0 })
-        return placeableHosts.filter { keys.contains($0.id) && $0.isConnected }.map(\.id).sorted()
+        return placeableHosts.filter { keys.contains($0.id) && $0.isLaunchable }
     }
 
-    private var remoteCLILookupID: String { remoteCLIHostKeys.joined(separator: "\u{0}") }
+    private static func remoteCLICacheKey(_ host: HostEntry) -> String {
+        ([host.id] + host.hostCLIBinDirs).joined(separator: "\u{0}")
+    }
+
+    private var remoteCLILookupID: String {
+        remoteCLIHosts.map(Self.remoteCLICacheKey).sorted().joined(separator: "\u{1}")
+    }
 
     private func loadRemoteCLIAvailability() async {
-        for hostKey in remoteCLIHostKeys where remoteCLIAvailability[hostKey] == nil {
-            guard let host = placeableHosts.first(where: { $0.id == hostKey }) else { continue }
-            guard let answer = await TeamOrchestrator.remoteCLIAvailability(host: host),
-                  !Task.isCancelled else { continue }
-            remoteCLIAvailability[hostKey] = answer
+        for host in remoteCLIHosts {
+            let key = Self.remoteCLICacheKey(host)
+            guard remoteCLIAvailability[key] == nil,
+                  let answer = await TeamOrchestrator.remoteCLIAvailability(host: host)
+            else { continue }
+            // Kept even if the lookup moved on: it is this host's answer.
+            remoteCLIAvailability[key] = answer
         }
     }
 
     private var missingRemoteCLIs: [RemoteCLICheck.Missing] {
-        RemoteCLICheck.missing(
+        var byHost: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
+        for host in remoteCLIHosts {
+            byHost[host.id] = remoteCLIAvailability[Self.remoteCLICacheKey(host)]
+        }
+        return RemoteCLICheck.missing(
             leaderCLI: leaderCli,
             leaderHostKey: runsOnHostKey,
             rows: agents,
-            availability: remoteCLIAvailability,
+            availability: byHost,
             hostName: { machineLabel($0) }
         )
     }

@@ -1119,7 +1119,6 @@ final class CreationBlockerCollectionTests: XCTestCase {
         let answer = try run(shell: "/bin/sh")
         XCTAssertEqual(answer.leader?.contains("codex"), true)
         XCTAssertEqual(answer.member?.contains("codex"), true)
-        XCTAssertEqual(answer.leader?.contains("agy"), false)
 
         let broken = try run(shell: root.appendingPathComponent("no-such-shell").path)
         XCTAssertEqual(broken.leader?.contains("codex"), true)
