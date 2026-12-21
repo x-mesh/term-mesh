@@ -3046,3 +3046,80 @@ final class ProjectFolderVerdictTests: XCTestCase {
         )
     }
 }
+
+// MARK: - Review plan matches the run
+
+extension ProjectFolderVerdictTests {
+    private func planRow(_ name: String, hostKey: String? = nil, directory: String = "") -> TeamAgentRow {
+        TeamAgentRow(
+            preset: AgentRolePreset(
+                id: UUID(), name: name, displayName: name.capitalized,
+                cli: "claude", model: "sonnet", color: "blue",
+                instructions: "", isBuiltIn: false
+            ),
+            customInstructions: "",
+            hostKey: hostKey,
+            hostDirectory: directory
+        )
+    }
+
+    /// Review draws the plan; Start hands the same list to the progress view,
+    /// and the run updates it by id. A plan row the run never reports stays
+    /// pending forever and makes "N of M steps" wrong.
+    @MainActor
+    func test_the_planned_checkout_is_the_step_the_run_reports() async throws {
+        let primary = path("demo")
+        let rows = [planRow("executor"), planRow("reviewer")]
+        let source = ProjectSource(
+            hostKey: nil, projectPath: primary, gitURL: upstream, gitBranch: "",
+            isolateAgents: true, kind: .clone
+        )
+        let leader = ProjectLeader(mode: "repl", model: "")
+
+        let planned = try ProjectCreationFlow.plannedRun(
+            directory: primary, rows: rows, source: source, leader: leader
+        )
+        var reported: [String] = []
+        _ = try await ProjectCreationFlow.prepareCheckouts(
+            name: "demo", rows: rows, source: source, leaderHostKey: nil,
+            progress: { event in
+                if case .started(let step) = event { reported.append(step.id) }
+            }
+        )
+        PeerProjectBootstrap.finishTransaction(
+            PeerProjectBootstrap.transactionKey(name: "demo", sourcePath: primary)
+        )
+
+        XCTAssertEqual(reported, [try XCTUnwrap(planned.sourceCheckoutStepID)])
+        XCTAssertEqual(
+            planned.steps.map(\.id),
+            [reported[0], "leader"] + rows.map { "agent:\($0.id.uuidString)" }
+        )
+        XCTAssertTrue(planned.steps.allSatisfy { $0.status == .pending && $0.attention == nil })
+    }
+
+    @MainActor
+    func test_a_remote_agent_gets_its_own_checkout_step_on_its_machine() throws {
+        let primary = path("demo")
+        let remote = planRow("reviewer", hostKey: "host-a", directory: "/srv/p/demo")
+        let rows = [planRow("executor"), remote]
+        let source = ProjectSource(
+            hostKey: nil, projectPath: primary, gitURL: upstream, gitBranch: "",
+            isolateAgents: true, kind: .clone
+        )
+
+        let planned = try ProjectCreationFlow.plannedRun(
+            directory: primary, rows: rows,
+            source: source, leader: ProjectLeader(mode: "repl", model: "")
+        )
+
+        let localID = try XCTUnwrap(planned.checkoutStepIDsByHost[nil])
+        let remoteID = try XCTUnwrap(planned.checkoutStepIDsByHost["host-a"])
+        XCTAssertEqual(planned.sourceCheckoutStepID, localID)
+        XCTAssertEqual(remoteID, "checkout:host-a:/srv/p/demo")
+        let remoteStep = try XCTUnwrap(planned.steps.first { $0.id == remoteID })
+        XCTAssertEqual(remoteStep.title, "Clone repository", "other machines always clone the URL")
+        let agentStep = try XCTUnwrap(planned.steps.first { $0.id == "agent:\(remote.id.uuidString)" })
+        XCTAssertTrue(agentStep.detail.contains("/srv/p/demo-reviewer"), agentStep.detail)
+    }
+}
