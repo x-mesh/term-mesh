@@ -457,6 +457,39 @@ enum PeerProjectBootstrap {
             ?? false
     }
 
+    /// The text a setup step prints before refusing, so the sheet can show
+    /// that sentence instead of the whole stderr of the run.
+    static let guardMessagePrefix = "term-mesh: "
+
+    /// The refusal a setup step printed, without its prefix, or nil when the
+    /// run failed some other way (git, ssh, a timeout).
+    static func guardMessage(in output: String) -> String? {
+        output
+            .split(whereSeparator: \.isNewline)
+            .last { $0.hasPrefix(guardMessagePrefix) }
+            .map { String($0.dropFirst(guardMessagePrefix.count)) }
+    }
+
+    /// Functions every setup script defines before its first step.
+    ///
+    /// `tm_norm_url` must stay in step with `RepositoryIdentity.normalized`:
+    /// the sheet judges a folder with the Swift one and the script checks it
+    /// again with this one, and the two have to agree on what "the same
+    /// repository" means. `PeerProjectBootstrapTests` runs both on the same
+    /// inputs.
+    static let shellHelpers =
+        "tm_fail() { printf '\(guardMessagePrefix)%s\\n' \"$1\" >&2; exit 1; }; "
+        + "tm_norm_url() { printf '%s\\n' \"$1\" | sed "
+        + "-e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' "
+        + "-e 's#^[^@/]*@##' "
+        + "-e 's#^\\([^/:]*\\):[0-9][0-9]*/#\\1/#' "
+        + "-e 's#^\\([^/:]*\\):#\\1/#' "
+        + "-e 's#/*$##' "
+        + "-e 's#\\.git$##' "
+        + "| tr '[:upper:]' '[:lower:]' | sed -e '/^\\//!s#^[^/]*/##'; }; "
+        + "tm_is_repo_root() { tm_top=$(git -C \"$1\" rev-parse --show-toplevel 2>/dev/null) || return 1; "
+        + "[ \"$(cd \"$1\" && pwd -P)\" = \"$(cd \"$tm_top\" && pwd -P)\" ]; }"
+
     static func script(
         for plan: Plan,
         gitURL: String?,
@@ -479,11 +512,21 @@ enum PeerProjectBootstrap {
                     + "find \(primary) -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; "
                     + "else rm -rf -- \(primary); fi; fi"
             )
+            // An existing checkout is reused only when it is this repository.
+            // `test -d .git` alone reused any repository sitting at the path,
+            // so a fork or an unrelated project became the team's checkout
+            // without a word.
             steps.append(
-                "if test -d \(primary)/.git; then :; else "
-                    + "if test -e \(primary); then tm_primary_existed=1; "
-                    + "test -d \(primary) "
-                    + "&& test -z \"$(find \(primary) -mindepth 1 -maxdepth 1 -print -quit)\"; "
+                "if tm_is_repo_root \(primary); then "
+                    + "tm_origin=$(git -C \(primary) config --get remote.origin.url || true); "
+                    + "if [ \"$(tm_norm_url \"$tm_origin\")\" != \"$(tm_norm_url \(quote(gitURL)))\" ]; then "
+                    + "tm_fail \"$(printf '%s already holds another repository (origin: %s). Move it, or choose another folder.' \(primary) \"${tm_origin:-none}\")\"; fi; "
+                    + "else "
+                    + "if test -e \(primary); then "
+                    + "test -d \(primary) || tm_fail \"$(printf '%s is a file, not a folder.' \(primary))\"; "
+                    + "test -z \"$(find \(primary) -mindepth 1 -maxdepth 1 -print -quit)\" "
+                    + "|| tm_fail \"$(printf '%s is not empty and is not a clone of this repository. Choose an empty folder.' \(primary))\"; "
+                    + "tm_primary_existed=1; "
                     + "fi; tm_primary_owned=1; "
                     + "GIT_SSH_COMMAND=\(quote(nonInteractiveGitSSHCommand)) "
                     + "git clone\(branchArgument) \(quote(gitURL)) \(primary); fi"
@@ -500,7 +543,7 @@ enum PeerProjectBootstrap {
                     "if [ \"$tm_primary_owned\" -eq 1 ]; then rm -rf -- \(primary); fi"
                 )
                 steps.append(
-                    "if test -e \(primary); then test -d \(primary); "
+                    "if test -e \(primary); then test -d \(primary) || tm_fail \"$(printf '%s is a file, not a folder.' \(primary))\"; "
                         + "else tm_primary_owned=1; mkdir -p \(primary); fi"
                 )
             }
@@ -509,9 +552,18 @@ enum PeerProjectBootstrap {
                 rollbackSteps.append(
                     "if [ \"$tm_git_owned\" -eq 1 ]; then rm -rf -- \(primary)/.git; fi"
                 )
+                // `rev-parse --git-dir` also succeeds in any folder below
+                // another repository, which made that outer repository the
+                // project. A folder with files gets `git init` and none of
+                // them tracked, so agent worktrees came up without them.
                 steps.append(
-                    "if git -C \(primary) rev-parse --git-dir >/dev/null 2>&1; then :; "
-                        + "else tm_git_owned=1; git -C \(primary) init; fi"
+                    "if tm_is_repo_root \(primary); then :; "
+                        + "else tm_outer=$(git -C \(primary) rev-parse --show-toplevel 2>/dev/null || true); "
+                        + "test -z \"$tm_outer\" "
+                        + "|| tm_fail \"$(printf '%s is inside the Git repository %s. Choose a folder outside it.' \(primary) \"$tm_outer\")\"; "
+                        + "test -z \"$(find \(primary) -mindepth 1 -maxdepth 1 -print -quit)\" "
+                        + "|| tm_fail \"$(printf '%s already has files. Use Existing folder to open it, or choose an empty folder.' \(primary))\"; "
+                        + "tm_git_owned=1; git -C \(primary) init; fi"
                 )
                 rollbackVariables.append("tm_initial_commit_owned=0")
                 rollbackSteps.append(
@@ -541,7 +593,9 @@ enum PeerProjectBootstrap {
                 steps.append(
                     "if git -C \(primary) rev-parse --git-dir >/dev/null 2>&1; then :; "
                         + "else test -z \"$(find \(primary) -mindepth 1 -maxdepth 1 "
-                        + "-print -quit)\"; tm_git_owned=1; git -C \(primary) init; fi"
+                        + "-print -quit)\" "
+                        + "|| tm_fail \"$(printf '%s is not a Git repository, so agents cannot get their own worktrees. Choose Shared primary checkout, or run git init there first.' \(primary))\"; "
+                        + "tm_git_owned=1; git -C \(primary) init; fi"
                 )
             }
         }
@@ -573,9 +627,11 @@ enum PeerProjectBootstrap {
             )
             steps.append(
                 "if git -C \(path) rev-parse --git-dir >/dev/null 2>&1; then :; else "
-                    + "if test -e \(path); then \(worktreeExisted)=1; "
-                    + "test -d \(path) "
-                    + "&& test -z \"$(find \(path) -mindepth 1 -maxdepth 1 -print -quit)\"; fi; "
+                    + "if test -e \(path); then "
+                    + "test -d \(path) || tm_fail \"$(printf '%s is a file, not a folder.' \(path))\"; "
+                    + "test -z \"$(find \(path) -mindepth 1 -maxdepth 1 -print -quit)\" "
+                    + "|| tm_fail \"$(printf '%s is not empty, so an agent worktree cannot be made there.' \(path))\"; "
+                    + "\(worktreeExisted)=1; fi; "
                     + "\(worktreeOwned)=1; "
                     + "if git -C \(primary) show-ref --verify --quiet refs/heads/\(branch); "
                     + "then git -C \(primary) worktree add \(path) \(branch); "
@@ -613,9 +669,11 @@ enum PeerProjectBootstrap {
         let setup = steps.joined(separator: " && ")
         // No trap means no `set -e` either, so ending the chain with the report
         // keeps a failing step's status and skips the report, as it must.
+        // Only steps that can roll back call the helpers, so a script without
+        // a trap has no use for them.
         guard !rollbackSteps.isEmpty else { return "\(setup) && \(report)" }
         let rollback = rollbackSteps.reversed().joined(separator: "; ")
-        return "set -e; \(rollbackVariables.joined(separator: "; ")); "
+        return "\(shellHelpers); set -e; \(rollbackVariables.joined(separator: "; ")); "
             + "tm_rollback() { tm_status=$?; trap - EXIT; "
             + "if [ \"$tm_status\" -ne 0 ]; then set +e; \(rollback); "
             + "else \(report); fi; "
@@ -868,6 +926,9 @@ enum PeerProjectBootstrap {
             case .timedOut:
                 return "Project setup timed out."
             case .commandFailed(let message):
+                if let refusal = PeerProjectBootstrap.guardMessage(in: message) {
+                    return refusal
+                }
                 return "Project setup failed: \(message)"
             }
         }
@@ -878,6 +939,9 @@ enum PeerProjectBootstrap {
     static func remoteFailureDescription(_ error: Error, gitURL: String?) -> String {
         let detail = error.localizedDescription
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let refusal = guardMessage(in: detail) {
+            return refusal
+        }
         let lowercased = detail.lowercased()
         let repository = gitURL?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1024,6 +1088,241 @@ enum PeerProjectBootstrap {
 
 /// Where a project comes from and how its members are laid out, as the
 /// creation form describes it.
+/// What a repository URL names, without the spellings git treats as equal.
+///
+/// `git@github.com:o/r.git`, `ssh://git@github.com:22/o/r`,
+/// `git@github-work:o/r` and `https://github.com/o/r/` all become `o/r`. The setup script's
+/// `tm_norm_url` applies the same rules on the machine that holds the folder.
+enum RepositoryIdentity {
+    static func normalized(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        func strip(_ pattern: String) {
+            if let range = value.range(of: pattern, options: .regularExpression) {
+                value.removeSubrange(range)
+            }
+        }
+        strip("^[A-Za-z][A-Za-z0-9+.-]*://")
+        strip("^[^@/]*@")
+        if let range = value.range(of: "^[^/:]*:[0-9]+/", options: .regularExpression) {
+            let host = value[range].prefix { $0 != ":" }
+            value.replaceSubrange(range, with: host + "/")
+        } else if let range = value.range(of: "^[^/:]*:", options: .regularExpression) {
+            value.replaceSubrange(range, with: value[range].dropLast() + "/")
+        }
+        while value.hasSuffix("/") { value.removeLast() }
+        if value.hasSuffix(".git") { value.removeLast(4) }
+        value = value.lowercased()
+        // The host is dropped: an ssh alias (`git@github-work:o/r`) or an
+        // `insteadOf` rewrite names the same repository with another host.
+        if !value.hasPrefix("/"), let slash = value.firstIndex(of: "/") {
+            value = String(value[value.index(after: slash)...])
+        }
+        return value
+    }
+
+    static func same(_ lhs: String, _ rhs: String) -> Bool {
+        normalized(lhs) == normalized(rhs)
+    }
+}
+
+/// What is at a project folder before setup runs, read on the machine that
+/// will hold it.
+///
+/// The sheet uses this to say what will happen to the folder while the
+/// settings can still change. The setup script checks the same things again
+/// when it runs, because the folder can change in between.
+struct ProjectFolderInspection: Equatable {
+    var exists = false
+    var isDirectory = false
+    var entryCount = 0
+    var sampleEntries: [String] = []
+    /// The folder with symlinks resolved, when it exists.
+    var resolvedPath: String?
+    /// The top of the Git work tree the folder (or, when it does not exist
+    /// yet, its nearest existing parent) belongs to.
+    var repositoryRoot: String?
+    var origin: String?
+    var branch: String?
+    var hasChanges = false
+    /// The first `<folder>-N` sibling that is missing or empty.
+    var freeSibling: String?
+
+    var isRepositoryRoot: Bool {
+        guard let repositoryRoot, let resolvedPath else { return false }
+        return repositoryRoot == resolvedPath
+    }
+
+    /// The repository the folder sits inside without being its top.
+    var outerRepository: String? {
+        guard let repositoryRoot, !isRepositoryRoot else { return nil }
+        return repositoryRoot
+    }
+
+    static func script(for rawPath: String) -> String {
+        let path = RemoteDirectoryLookup.singleLine(rawPath)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "p=\(quoted); "
+            + "case \"$p\" in '~') p=\"$HOME\" ;; '~/'*) p=\"$HOME/${p#??}\" ;; esac; "
+            + "tm_free() { for tm_i in 2 3 4 5 6 7 8 9; do tm_c=\"$p-$tm_i\"; "
+            + "if [ ! -e \"$tm_c\" ] || { [ -d \"$tm_c\" ] && [ -z \"$(find \"$tm_c\" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)\" ]; }; "
+            + "then printf 'free=%s\\n' \"$tm_c\"; return; fi; done; }; "
+            + "if [ ! -e \"$p\" ]; then echo exists=0; tm_a=\"$p\"; "
+            + "while [ ! -e \"$tm_a\" ] && [ \"$tm_a\" != / ]; do tm_a=$(dirname \"$tm_a\"); done; "
+            + "if tm_top=$(git -C \"$tm_a\" rev-parse --show-toplevel 2>/dev/null); then "
+            + "printf 'root=%s\\n' \"$(cd \"$tm_top\" && pwd -P)\"; fi; exit 0; fi; "
+            + "echo exists=1; "
+            + "if [ ! -d \"$p\" ]; then echo dir=0; tm_free; exit 0; fi; "
+            + "echo dir=1; "
+            + "printf 'entries=%s\\n' \"$(find \"$p\" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')\"; "
+            + "find \"$p\" -mindepth 1 -maxdepth 1 2>/dev/null | head -3 "
+            + "| while IFS= read -r tm_e; do printf 'sample=%s\\n' \"${tm_e##*/}\"; done; "
+            + "printf 'path=%s\\n' \"$(cd \"$p\" && pwd -P)\"; "
+            + "if tm_top=$(git -C \"$p\" rev-parse --show-toplevel 2>/dev/null); then "
+            + "printf 'root=%s\\n' \"$(cd \"$tm_top\" && pwd -P)\"; "
+            + "printf 'origin=%s\\n' \"$(git -C \"$p\" config --get remote.origin.url)\"; "
+            + "printf 'branch=%s\\n' \"$(git -C \"$p\" symbolic-ref --short -q HEAD)\"; "
+            + "[ -z \"$(git -C \"$p\" status --porcelain --untracked-files=no 2>/dev/null | head -1)\" ] "
+            + "|| echo changes=1; fi; "
+            + "tm_free"
+    }
+
+    static func parse(_ output: String) -> ProjectFolderInspection {
+        var result = ProjectFolderInspection()
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equals]
+            let value = String(line[line.index(after: equals)...])
+            switch key {
+            case "exists": result.exists = value == "1"
+            case "dir": result.isDirectory = value == "1"
+            case "entries": result.entryCount = Int(value) ?? 0
+            case "sample": result.sampleEntries.append(value)
+            case "path": result.resolvedPath = value
+            case "root": result.repositoryRoot = value
+            case "origin": result.origin = value.isEmpty ? nil : value
+            case "branch": result.branch = value.isEmpty ? nil : value
+            case "changes": result.hasChanges = value == "1"
+            case "free": result.freeSibling = value
+            default: continue
+            }
+        }
+        return result
+    }
+
+    /// Read the folder on this Mac (`host == nil`) or over ssh. nil when the
+    /// read itself failed; setup still checks the folder when it runs.
+    static func load(path: String, host: HostEntry?) async -> ProjectFolderInspection? {
+        let script = script(for: path)
+        let output: String
+        do {
+            if let host {
+                guard let sshTarget = host.sshTarget, !sshTarget.isEmpty else { return nil }
+                output = try await PeerHostReadinessChecker.runScript(
+                    sshTarget: sshTarget,
+                    port: host.sshPort,
+                    identityFile: host.identityFile,
+                    script: script,
+                    timeoutSeconds: 15
+                )
+            } else {
+                output = try await PeerProjectBootstrap.runLocalScript(script, timeoutSeconds: 10)
+            }
+        } catch {
+            return nil
+        }
+        return parse(output)
+    }
+
+    enum Verdict: Equatable {
+        /// Missing or empty: setup creates the project here.
+        case willCreate
+        /// Already the project's repository: setup uses it as it is.
+        /// `requestedBranch` is set when the form asked for a branch other
+        /// than the one checked out; setup does not switch it.
+        case reuse(branch: String?, hasChanges: Bool, requestedBranch: String? = nil)
+        /// Setup would refuse this folder. `canOpenAsExisting` is true when
+        /// the folder is worth keeping as the project instead.
+        case blocked(reason: String, freeSibling: String?, canOpenAsExisting: Bool)
+
+        var isBlocked: Bool {
+            if case .blocked = self { return true }
+            return false
+        }
+    }
+
+    /// What setup will do with this folder, in the same order of checks as
+    /// `PeerProjectBootstrap.script`. nil for an existing folder, which is
+    /// the user's own and judged elsewhere.
+    func verdict(sourceKind: ProjectSourceKind, gitURL: String, gitBranch: String = "") -> Verdict? {
+        guard sourceKind != .existingFolder else { return nil }
+        let url = gitURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Without a URL there is nothing to compare the folder with yet.
+        if sourceKind == .clone, url.isEmpty { return nil }
+        func count(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
+        let samples = sampleEntries.isEmpty
+            ? ""
+            : " (\(sampleEntries.joined(separator: ", "))\(entryCount > sampleEntries.count ? ", …" : ""))"
+        if exists, !isDirectory {
+            return .blocked(
+                reason: "This path is a file, not a folder.",
+                freeSibling: freeSibling,
+                canOpenAsExisting: false
+            )
+        }
+        switch sourceKind {
+        case .clone:
+            if isRepositoryRoot {
+                let origin = origin ?? ""
+                if RepositoryIdentity.same(origin, url) {
+                    let requested = gitBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return .reuse(
+                        branch: branch,
+                        hasChanges: hasChanges,
+                        requestedBranch: requested.isEmpty || requested == branch ? nil : requested
+                    )
+                }
+                return .blocked(
+                    reason: origin.isEmpty
+                        ? "This folder is a Git repository with no origin, not a clone of this repository."
+                        : "This folder holds another repository (origin: \(origin)).",
+                    freeSibling: freeSibling,
+                    canOpenAsExisting: true
+                )
+            }
+            if exists, entryCount > 0 {
+                return .blocked(
+                    reason: "This folder has \(count(entryCount))\(samples) and is not a clone of this repository.",
+                    freeSibling: freeSibling,
+                    canOpenAsExisting: true
+                )
+            }
+            return .willCreate
+        case .empty:
+            if isRepositoryRoot {
+                return .reuse(branch: branch, hasChanges: hasChanges)
+            }
+            if let outer = outerRepository ?? (exists ? nil : repositoryRoot) {
+                return .blocked(
+                    reason: "This folder is inside the Git repository \(outer).",
+                    freeSibling: nil,
+                    canOpenAsExisting: false
+                )
+            }
+            if exists, entryCount > 0 {
+                return .blocked(
+                    reason: "This folder already has \(count(entryCount))\(samples).",
+                    freeSibling: freeSibling,
+                    canOpenAsExisting: true
+                )
+            }
+            return .willCreate
+        case .existingFolder:
+            return nil
+        }
+    }
+}
+
 struct ProjectSource: Equatable {
     var kind: ProjectSourceKind
     /// The peer it lives on, or nil for this machine.
