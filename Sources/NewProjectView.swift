@@ -10,12 +10,22 @@ struct ProjectBootStep: Identifiable, Equatable {
         case failed(String)
     }
 
+    /// What is already known about a step before the run starts. Shown on
+    /// Review only; the run itself reports through `status`.
+    enum Attention: Equatable {
+        /// Worth knowing; nothing to fix.
+        case note(String)
+        case warning(String)
+        case blocked(String)
+    }
+
     let id: String
     let order: Int
     var title: String
     var detail: String
     var command: String?
     var status: Status
+    var attention: Attention? = nil
 }
 
 /// The New Project sheet's steps. Any step can be opened at any time; the
@@ -62,6 +72,15 @@ struct CreationBlocker: Equatable {
     /// The sentence the footer shows in place of the summary, if any.
     static func footerMessage(error: String?, blockers: [CreationBlocker]) -> String? {
         error ?? blockers.first(where: { $0.kind == .blocking })?.message
+    }
+}
+
+private extension Optional where Wrapped == ProjectBootStep.Attention {
+    var isNilOrNote: Bool {
+        switch self {
+        case nil, .note?: true
+        default: false
+        }
     }
 }
 
@@ -704,17 +723,23 @@ struct NewProjectView: View {
     private func bootStepRow(_ step: ProjectBootStep) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Group {
-                switch step.status {
-                case .pending:
+                switch (step.status, step.attention) {
+                case (.pending, .blocked?):
+                    Image(systemName: "xmark.octagon.fill")
+                        .foregroundStyle(.orange)
+                case (.pending, .warning?):
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                case (.pending, .note?), (.pending, nil):
                     Image(systemName: "circle")
                         .foregroundStyle(.tertiary)
-                case .running:
+                case (.running, _):
                     ProgressView()
                         .controlSize(.small)
-                case .completed:
+                case (.completed, _):
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                case .failed:
+                case (.failed, _):
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                 }
@@ -728,6 +753,15 @@ struct NewProjectView: View {
                     .font(.caption)
                     .foregroundStyle(stepFailure(step) == nil ? Color.secondary : Color.red)
                     .fixedSize(horizontal: false, vertical: true)
+                if step.status == .pending, let attention = step.attention {
+                    Text(Self.attentionText(attention))
+                        .font(.caption)
+                        .foregroundStyle({
+                            if case .note = attention { return Color.secondary }
+                            return Color.orange
+                        }())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if showsBootCommands, let command = step.command, !command.isEmpty {
                     Text("› \(command)")
                         .font(.system(.caption, design: .monospaced))
@@ -741,6 +775,12 @@ struct NewProjectView: View {
             Spacer()
         }
         .padding(.vertical, 11)
+    }
+
+    private static func attentionText(_ attention: ProjectBootStep.Attention) -> String {
+        switch attention {
+        case .note(let text), .warning(let text), .blocked(let text): text
+        }
     }
 
     private func stepDetail(_ step: ProjectBootStep) -> String {
@@ -839,22 +879,10 @@ struct NewProjectView: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 reviewRow("Source", reviewSourceText, step: .project)
-                reviewRow("Folder", trimmedDirectory.isEmpty ? "Not chosen" : trimmedDirectory, step: .project)
                 reviewRow("Team", teamSummaryTitle, step: .team)
-                reviewRow(
-                    "Machines",
-                    "Leader on \(machineLabel(runsOnHostKey)) · \(agentPlacementCompactSummary)",
-                    step: .team
-                )
-                reviewRow(
-                    "Checkout",
-                    effectiveIsolation
-                        ? "\(agents.count) agent worktree\(agents.count == 1 ? "" : "s")"
-                        : "Shared checkout",
-                    step: .team
-                )
             }
             .accessibilityIdentifier("newProject.review.summary")
+            reviewPlanList
             let unfilled = creationBlockers.filter { $0.kind == .incomplete }
             if !unfilled.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -872,6 +900,30 @@ struct NewProjectView: View {
             }
             preflightSection
         }
+    }
+
+    @ViewBuilder
+    private var reviewPlanList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("What will happen")
+                .font(.subheadline.bold())
+                .padding(.bottom, 2)
+            switch reviewPlan {
+            case .success(let steps):
+                ForEach(steps) { step in
+                    bootStepRow(step)
+                    if step.id != steps.last?.id {
+                        Divider().padding(.leading, 30)
+                    }
+                }
+            case .failure(let error):
+                Text(error.localizedDescription)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+            }
+        }
+        .accessibilityIdentifier("newProject.review.plan")
     }
 
     private func reviewRow(_ title: String, _ value: String, step: NewProjectStep) -> some View {
@@ -2907,31 +2959,6 @@ struct NewProjectView: View {
     private var preflightRows: [PreflightRow] {
         var rows: [PreflightRow] = []
 
-        if let hostKey = runsOnHostKey {
-            let host = hostStore.sortedHosts.first { $0.id == hostKey }
-            if let host, host.isLaunchable {
-                rows.append(.init(
-                    id: "machine", title: "Machine",
-                    detail: host.versionedDisplayName, state: .ok
-                ))
-            } else if let host, host.isConnected {
-                rows.append(.init(
-                    id: "machine", title: "Machine",
-                    detail: "\(host.displayName) · preparing remote tools", state: .working
-                ))
-            } else {
-                rows.append(.init(
-                    id: "machine", title: "Machine",
-                    detail: "\(host?.displayName ?? machineLabel(hostKey)) is not connected",
-                    state: .failed
-                ))
-            }
-        } else {
-            rows.append(.init(
-                id: "machine", title: "Machine", detail: "This Mac", state: .ok
-            ))
-        }
-
         let connected = hostStore.sortedHosts.filter(\.isConnected)
         if let stale = connected.first(where: { !$0.teamRosterIsVerified }) {
             rows.append(.init(
@@ -2947,55 +2974,6 @@ struct NewProjectView: View {
                     : "confirmed on \(connected.count) machines",
                 state: .ok
             ))
-        }
-
-        if sourceKind == .clone {
-            let branch = RepositoryBranchLookup.singleLine(gitBranch)
-            switch branchPresence {
-            case .exists:
-                rows.append(.init(
-                    id: "branch", title: "Branch",
-                    detail: "\(branch) exists in this repository", state: .ok
-                ))
-            case .missing:
-                rows.append(.init(
-                    id: "branch", title: "Branch",
-                    detail: "\(branch) is not in this repository", state: .failed
-                ))
-            case .unknown where isLoadingRepositoryBranches:
-                rows.append(.init(
-                    id: "branch", title: "Branch", detail: "checking…", state: .working
-                ))
-            case .unknown:
-                break
-            }
-        }
-
-        if sourceKind != .existingFolder, !trimmedDirectory.isEmpty {
-            if isInspectingFolder {
-                rows.append(.init(id: "destination", title: "Folder", detail: "checking…", state: .working))
-            } else if let verdict = folderVerdict {
-                switch verdict {
-                case .willCreate:
-                    rows.append(.init(
-                        id: "destination", title: "Folder",
-                        detail: sourceKind == .clone ? "empty; the repository is cloned here" : "empty; a new repository is made here",
-                        state: .ok
-                    ))
-                case let .reuse(_, _, requestedBranch):
-                    rows.append(.init(
-                        id: "destination", title: "Folder",
-                        detail: requestedBranch == nil
-                            ? "already set up; used as it is"
-                            : "already set up on another branch; used as it is",
-                        state: requestedBranch == nil ? .ok : .warning
-                    ))
-                case .blocked:
-                    rows.append(.init(id: "destination", title: "Folder", detail: "cannot be used as it is", state: .failed))
-                }
-            } else if folderInspection == nil, !folderInspectionID.isEmpty {
-                rows.append(.init(id: "destination", title: "Folder", detail: "could not be read; setup checks it", state: .warning))
-            }
         }
 
         let conflict = projectNameConflict
@@ -3551,21 +3529,8 @@ struct NewProjectView: View {
         let localDirectory = runsOnHostKey == nil
             ? trimmedDirectory
             : FileManager.default.homeDirectoryForCurrentUser.path
-        let source = ProjectSource(
-            hostKey: runsOnHostKey,
-            projectPath: trimmedDirectory,
-            gitURL: gitURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            gitBranch: gitBranch.trimmingCharacters(in: .whitespacesAndNewlines),
-            isolateAgents: effectiveIsolation,
-            kind: sourceKind
-        )
-        let leader = ProjectLeader(
-            mode: leaderCli,
-            model: leaderModel,
-            effort: leaderCli == "repl" ? "" : AgentRolePreset.normalizeEffort(leaderEffort, for: leaderCli),
-            endpoint: runsOnHostKey.map { .peer(hostKey: $0) } ?? .local,
-            delegationLevel: delegationLevel
-        )
+        let source = currentSource
+        let leader = currentLeader
 
         showsCreationProgress = true
         creationStartedAt = Date()
@@ -3574,7 +3539,11 @@ struct NewProjectView: View {
         // opened detail have to go with it — otherwise the second run reads as
         // the first one still failing.
         showsFailureDetail = false
-        bootSteps = plannedLaunchSteps(source: source, leader: leader)
+        // The same list Review showed. A plan that cannot be made fails the
+        // same way inside `create`, which then names the reason.
+        bootSteps = (try? ProjectCreationFlow.plannedRun(
+            directory: localDirectory, rows: agents, source: source, leader: leader
+        ).steps) ?? []
 
         Task { @MainActor in
             do {
@@ -3617,52 +3586,90 @@ struct NewProjectView: View {
         }
     }
 
-    private func plannedLaunchSteps(
-        source: ProjectSource,
-        leader: ProjectLeader
-    ) -> [ProjectBootStep] {
-        let leaderHost = machineLabel(leader.endpoint.hostKey)
-        let leaderPath = source.projectPath
-        var steps = [
-            ProjectBootStep(
-                id: "leader",
-                order: 1_000,
-                title: "Start leader",
-                detail: "\(leader.mode.capitalized) · \(AgentRolePreset.modelDisplayLabel(leader.model, for: leader.mode)) · \(leaderHost) · \(leaderPath)",
-                command: ProjectCreationFlow.launchCommandPreview(
-                    cli: leader.mode,
-                    model: leader.model,
-                    directory: leaderPath
-                ),
-                status: .pending
+    private var currentSource: ProjectSource {
+        ProjectSource(
+            hostKey: runsOnHostKey,
+            projectPath: trimmedDirectory,
+            gitURL: gitURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            gitBranch: gitBranch.trimmingCharacters(in: .whitespacesAndNewlines),
+            isolateAgents: effectiveIsolation,
+            kind: sourceKind
+        )
+    }
+
+    private var currentLeader: ProjectLeader {
+        ProjectLeader(
+            mode: leaderCli,
+            model: leaderModel,
+            effort: leaderCli == "repl" ? "" : AgentRolePreset.normalizeEffort(leaderEffort, for: leaderCli),
+            endpoint: runsOnHostKey.map { .peer(hostKey: $0) } ?? .local,
+            delegationLevel: delegationLevel
+        )
+    }
+
+    /// The run as Review shows it: the steps `create` will report, marked
+    /// with what the form already knows about each.
+    private var reviewPlan: Result<[ProjectBootStep], Error> {
+        let localDirectory = runsOnHostKey == nil
+            ? trimmedDirectory
+            : FileManager.default.homeDirectoryForCurrentUser.path
+        do {
+            let run = try ProjectCreationFlow.plannedRun(
+                directory: localDirectory, rows: agents, source: currentSource, leader: currentLeader
             )
-        ]
-        steps += agents.enumerated().map { index, agent in
-            let hostKey = Self.resolvedAgentHostKey(
-                mode: agentPlacementMode,
-                leaderHostKey: runsOnHostKey,
-                allAgentsHostKey: allAgentsHostKey,
-                explicitHostKey: agent.hostKey,
-                inheritsDefault: inheritedAgentIDs.contains(agent.id)
-            )
-            let path = hostKey == nil
-                ? (effectiveIsolation ? "Git worktree from \(trimmedDirectory)" : trimmedDirectory)
-                : (agent.hostDirectory.isEmpty ? defaultAgentHostDirectory : agent.hostDirectory)
-            let cli = agent.preset.cli.isEmpty ? "claude" : agent.preset.cli
-            return ProjectBootStep(
-                id: "agent:\(agent.id.uuidString)",
-                order: 2_000 + index,
-                title: "Start \(agent.preset.displayName)",
-                detail: "\(cli.capitalized) · \(AgentRolePreset.modelDisplayLabel(agent.preset.model, for: cli)) · \(machineLabel(hostKey)) · \(path)",
-                command: ProjectCreationFlow.launchCommandPreview(
-                    cli: cli,
-                    model: agent.preset.model,
-                    directory: path
-                ),
-                status: .pending
+            return .success(Self.annotated(run, notes: planNotes(for: run)))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func planNotes(
+        for run: ProjectCreationFlow.PlannedRun
+    ) -> [String: ProjectBootStep.Attention] {
+        var notes: [String: ProjectBootStep.Attention] = [:]
+        for (hostKey, stepID) in run.checkoutStepIDsByHost {
+            guard let hostKey else { continue }
+            let host = hostStore.sortedHosts.first { $0.id == hostKey }
+            guard host?.isLaunchable != true else { continue }
+            notes[stepID] = .blocked(
+                host?.isConnected == true
+                    ? "\(host?.displayName ?? machineLabel(hostKey)) is still preparing remote tools."
+                    : "\(host?.displayName ?? machineLabel(hostKey)) is not connected."
             )
         }
-        return steps
+        guard let sourceID = run.sourceCheckoutStepID, notes[sourceID] == nil else { return notes }
+        switch folderVerdict {
+        case let .blocked(reason, _, _)?:
+            notes[sourceID] = .blocked(reason)
+        case let .reuse(branch, hasChanges, requestedBranch)?:
+            let text = Self.reuseDescription(
+                sourceKind: sourceKind, branch: branch,
+                hasChanges: hasChanges, requestedBranch: requestedBranch
+            )
+            notes[sourceID] = requestedBranch == nil ? .note(text) : .warning(text)
+        case .willCreate?, nil:
+            break
+        }
+        if notes[sourceID].isNilOrNote, sourceKind == .clone, branchPresence == .missing {
+            notes[sourceID] = .warning(
+                "\(RepositoryBranchLookup.singleLine(gitBranch)) is not a branch of this repository."
+            )
+        }
+        if notes[sourceID] == nil, folderInspection == nil, !folderInspectionID.isEmpty, !isInspectingFolder {
+            notes[sourceID] = .warning("The folder could not be read; setup checks it.")
+        }
+        return notes
+    }
+
+    static func annotated(
+        _ run: ProjectCreationFlow.PlannedRun,
+        notes: [String: ProjectBootStep.Attention]
+    ) -> [ProjectBootStep] {
+        run.steps.map { step in
+            var step = step
+            step.attention = notes[step.id]
+            return step
+        }
     }
 
     private func handleCreationEvent(_ event: ProjectCreationEvent) {
@@ -5262,35 +5269,12 @@ enum ProjectCreationFlow {
         let leaderPath = prepared.leaderProjectPath
             ?? prepared.localProjectPath
             ?? directory
-        progress(.started(ProjectBootStep(
-            id: "leader",
-            order: 1_000,
-            title: "Start leader",
-            detail: "\(leader.mode.capitalized) · \(hostDisplayName(leader.endpoint.hostKey)) · \(leaderPath)",
-            command: launchCommandPreview(
-                cli: leader.mode,
-                model: leader.model,
-                directory: leaderPath
-            ),
-            status: .running
-        )))
+        progress(.started(leaderBootStep(leader: leader, path: leaderPath, status: .running)))
         for (index, row) in prepared.rows.enumerated() {
-            let cli = row.preset.cli.isEmpty ? "claude" : row.preset.cli
             let path = row.hostDirectory.isEmpty
-                ? (source.isolateAgents ? "Git worktree from \(prepared.localProjectPath ?? directory)" : (prepared.localProjectPath ?? directory))
+                ? localAgentPath(isolate: source.isolateAgents, localPath: prepared.localProjectPath ?? directory)
                 : row.hostDirectory
-            progress(.started(ProjectBootStep(
-                id: "agent:\(row.id.uuidString)",
-                order: 2_000 + index,
-                title: "Start \(row.preset.displayName)",
-                detail: "\(cli.capitalized) · \(hostDisplayName(row.hostKey)) · \(path)",
-                command: launchCommandPreview(
-                    cli: cli,
-                    model: row.preset.model,
-                    directory: path
-                ),
-                status: .running
-            )))
+            progress(.started(agentBootStep(row: row, index: index, path: path, status: .running)))
         }
         await Task.yield()
 
@@ -5538,21 +5522,9 @@ enum ProjectCreationFlow {
         leaderHostKey: String?,
         progress: @escaping @MainActor (ProjectCreationEvent) -> Void = { _ in }
     ) async throws -> PreparedCheckouts {
-        let placements = try PeerProjectBootstrap.placements(
-            source: source,
-            rows: rows,
-            leaderHostKey: leaderHostKey,
-            localProjectsRoot: ProjectLocationSettings.expandedLocalProjectsRoot()
-        ) { hostKey in
-            PeerHostProfileStore.shared.profiles
-                .first(where: { $0.stableKey == hostKey })?
-                .predictedProjectPath(
-                    forProjectNamed: URL(fileURLWithPath: source.projectPath).lastPathComponent
-                )
-                ?? RemoteProjectPaths.shared.path(
-                    host: hostKey, localRoot: source.projectPath
-                )
-        }
+        let placements = try checkoutPlacements(
+            source: source, rows: rows, leaderHostKey: leaderHostKey
+        )
 
         var prepared = rows
         // Filled from each setup script's own report, never inferred from the
@@ -5599,33 +5571,15 @@ enum ProjectCreationFlow {
         do {
             for (placementIndex, placement) in placements.enumerated() {
                 let placedRows = placement.agentIndices.map { rows[$0] }
-                let plan = PeerProjectBootstrap.plan(
-                    projectRoot: (placement.projectPath as NSString).deletingLastPathComponent,
-                    projectName: (placement.projectPath as NSString).lastPathComponent,
-                    agents: placedRows.map(\.preset.name),
-                    isolateAgents: source.isolateAgents,
-                    instanceTag: instanceTag
+                let plan = checkoutPlan(
+                    placement: placement, rows: rows, source: source, instanceTag: instanceTag
                 )
-                let kind: ProjectSourceKind = placement.isSource
-                    ? source.kind
-                    : (gitURL.isEmpty ? source.kind : .clone)
-                let stepID = checkoutStepID(
-                    hostKey: placement.hostKey,
-                    path: plan.primaryPath
+                let kind = checkoutKind(placement: placement, source: source, gitURL: gitURL)
+                let checkoutStep = checkoutBootStep(
+                    order: placementIndex, placement: placement, plan: plan,
+                    kind: kind, gitURL: gitURL, gitBranch: source.gitBranch, status: .running
                 )
-                let checkoutStep = ProjectBootStep(
-                    id: stepID,
-                    order: placementIndex,
-                    title: checkoutTitle(kind: kind),
-                    detail: "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)",
-                    command: checkoutCommandPreview(
-                        plan: plan,
-                        gitURL: gitURL.isEmpty ? nil : gitURL,
-                        gitBranch: source.gitBranch,
-                        sourceKind: kind
-                    ),
-                    status: .running
-                )
+                let stepID = checkoutStep.id
                 progress(.started(checkoutStep))
 
                 if let hostKey = placement.hostKey {
@@ -5788,6 +5742,179 @@ enum ProjectCreationFlow {
 
     private static func checkoutStepID(hostKey: String?, path: String) -> String {
         "checkout:\(hostKey ?? "local"):\(path)"
+    }
+
+    /// A run's steps before it starts, as `create` will report them.
+    struct PlannedRun: Equatable {
+        var steps: [ProjectBootStep]
+        /// The checkout made from the form's own folder.
+        var sourceCheckoutStepID: String?
+        /// Each machine's checkout step, keyed by host (nil is this Mac).
+        var checkoutStepIDsByHost: [String?: String]
+    }
+
+    /// What Create will do, step by step, before it does it: the same ids,
+    /// order and titles `create` reports, so the Review list becomes the
+    /// progress list with no row left pending. Reads only; nothing is
+    /// reserved or written.
+    @MainActor
+    static func plannedRun(
+        directory: String,
+        rows: [TeamAgentRow],
+        source: ProjectSource,
+        leader: ProjectLeader
+    ) throws -> PlannedRun {
+        let placements = try checkoutPlacements(
+            source: source, rows: rows, leaderHostKey: leader.endpoint.hostKey
+        )
+        let gitURL = source.gitURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var run = PlannedRun(steps: [], sourceCheckoutStepID: nil, checkoutStepIDsByHost: [:])
+        var leaderPath: String?
+        var localPath: String?
+        var remoteAgentPaths: [Int: String] = [:]
+        for (index, placement) in placements.enumerated() {
+            // The run tags agent worktrees per attempt; the checkout itself,
+            // and so the step id, does not depend on the tag.
+            let plan = checkoutPlan(placement: placement, rows: rows, source: source, instanceTag: nil)
+            let step = checkoutBootStep(
+                order: index, placement: placement, plan: plan,
+                kind: checkoutKind(placement: placement, source: source, gitURL: gitURL),
+                gitURL: gitURL, gitBranch: source.gitBranch, status: .pending
+            )
+            run.steps.append(step)
+            if placement.isSource { run.sourceCheckoutStepID = step.id }
+            run.checkoutStepIDsByHost[placement.hostKey] = step.id
+            if placement.includesLeader { leaderPath = plan.primaryPath }
+            if placement.hostKey == nil {
+                localPath = plan.primaryPath
+            } else {
+                for (offset, rowIndex) in placement.agentIndices.enumerated()
+                where offset < plan.agentCheckouts.count {
+                    remoteAgentPaths[rowIndex] = plan.agentCheckouts[offset].path
+                }
+            }
+        }
+        run.steps.append(leaderBootStep(
+            leader: leader, path: leaderPath ?? localPath ?? directory, status: .pending
+        ))
+        for (index, row) in rows.enumerated() {
+            let path = remoteAgentPaths[index]
+                ?? localAgentPath(isolate: source.isolateAgents, localPath: localPath ?? directory)
+            run.steps.append(agentBootStep(row: row, index: index, path: path, status: .pending))
+        }
+        return run
+    }
+
+    @MainActor
+    private static func checkoutPlacements(
+        source: ProjectSource,
+        rows: [TeamAgentRow],
+        leaderHostKey: String?
+    ) throws -> [PeerProjectBootstrap.Placement] {
+        try PeerProjectBootstrap.placements(
+            source: source,
+            rows: rows,
+            leaderHostKey: leaderHostKey,
+            localProjectsRoot: ProjectLocationSettings.expandedLocalProjectsRoot()
+        ) { hostKey in
+            PeerHostProfileStore.shared.profiles
+                .first(where: { $0.stableKey == hostKey })?
+                .predictedProjectPath(
+                    forProjectNamed: URL(fileURLWithPath: source.projectPath).lastPathComponent
+                )
+                ?? RemoteProjectPaths.shared.path(
+                    host: hostKey, localRoot: source.projectPath
+                )
+        }
+    }
+
+    private static func checkoutPlan(
+        placement: PeerProjectBootstrap.Placement,
+        rows: [TeamAgentRow],
+        source: ProjectSource,
+        instanceTag: String?
+    ) -> PeerProjectBootstrap.Plan {
+        PeerProjectBootstrap.plan(
+            projectRoot: (placement.projectPath as NSString).deletingLastPathComponent,
+            projectName: (placement.projectPath as NSString).lastPathComponent,
+            agents: placement.agentIndices.map { rows[$0].preset.name },
+            isolateAgents: source.isolateAgents,
+            instanceTag: instanceTag
+        )
+    }
+
+    private static func checkoutKind(
+        placement: PeerProjectBootstrap.Placement,
+        source: ProjectSource,
+        gitURL: String
+    ) -> ProjectSourceKind {
+        placement.isSource ? source.kind : (gitURL.isEmpty ? source.kind : .clone)
+    }
+
+    @MainActor
+    private static func checkoutBootStep(
+        order: Int,
+        placement: PeerProjectBootstrap.Placement,
+        plan: PeerProjectBootstrap.Plan,
+        kind: ProjectSourceKind,
+        gitURL: String,
+        gitBranch: String?,
+        status: ProjectBootStep.Status
+    ) -> ProjectBootStep {
+        ProjectBootStep(
+            id: checkoutStepID(hostKey: placement.hostKey, path: plan.primaryPath),
+            order: order,
+            title: checkoutTitle(kind: kind),
+            detail: "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)",
+            command: checkoutCommandPreview(
+                plan: plan,
+                gitURL: gitURL.isEmpty ? nil : gitURL,
+                gitBranch: gitBranch,
+                sourceKind: kind
+            ),
+            status: status
+        )
+    }
+
+    @MainActor
+    private static func leaderBootStep(
+        leader: ProjectLeader,
+        path: String,
+        status: ProjectBootStep.Status
+    ) -> ProjectBootStep {
+        let model = leader.mode == "repl"
+            ? ""
+            : " · \(AgentRolePreset.modelDisplayLabel(leader.model, for: leader.mode))"
+        return ProjectBootStep(
+            id: "leader",
+            order: 1_000,
+            title: "Start leader",
+            detail: "\(leader.mode.capitalized)\(model) · \(hostDisplayName(leader.endpoint.hostKey)) · \(path)",
+            command: launchCommandPreview(cli: leader.mode, model: leader.model, directory: path),
+            status: status
+        )
+    }
+
+    @MainActor
+    private static func agentBootStep(
+        row: TeamAgentRow,
+        index: Int,
+        path: String,
+        status: ProjectBootStep.Status
+    ) -> ProjectBootStep {
+        let cli = row.preset.cli.isEmpty ? "claude" : row.preset.cli
+        return ProjectBootStep(
+            id: "agent:\(row.id.uuidString)",
+            order: 2_000 + index,
+            title: "Start \(row.preset.displayName)",
+            detail: "\(cli.capitalized) · \(AgentRolePreset.modelDisplayLabel(row.preset.model, for: cli)) · \(hostDisplayName(row.hostKey)) · \(path)",
+            command: launchCommandPreview(cli: cli, model: row.preset.model, directory: path),
+            status: status
+        )
+    }
+
+    private static func localAgentPath(isolate: Bool, localPath: String) -> String {
+        isolate ? "Git worktree from \(localPath)" : localPath
     }
 
     private static func checkoutTitle(kind: ProjectSourceKind) -> String {
