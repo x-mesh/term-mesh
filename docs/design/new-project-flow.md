@@ -141,6 +141,7 @@ mac-sub에서 `debug.project.creation_attempt`로 폴더 상태별 생성을 실
   - bootstrap 스크립트의 existing 경로에도 같은 판정을 넣었다. 시트를 거치지 않는 실행(다른 머신의 checkout, 소켓 요청)에서 커밋 없는 저장소는 git 원문 오류로 중단했고, 하위 폴더는 상위 저장소에서 worktree를 만들었다. 이제 둘 다 이유 문구와 함께 중단한다.
   - Git이 아닌 일반 폴더는 경고 배지를 붙이지 않는다. 공유하는 것이 정상 사용이므로 이유는 Advanced options에만 보인다.
 - 회귀 테스트: `tests_v2/test_project_existing_folder_worktrees.py`(시트를 거치지 않는 경로에서 이유 문구와 파일 보존 확인), 단위 테스트(판정 상태 4가지를 실제 `sh`로 확인).
+- #1451 뒤에도 로컬 생성 경로는 막혀 있지 않았다. 시트를 거치지 않는 요청(소켓 `project.create`)으로 다른 저장소의 하위 폴더에 isolated Project를 만들면, `TeamOrchestrator.createTeam`이 `findGitRoot`로 상위 저장소를 찾아 그곳에서 worktree를 만들었다. 후속 PR에서 생성 흐름이 `createTeam`을 부르기 전에 같은 판정(`RemoteDirectoryLookup.localGitFolderState`)으로 거부한다. `createTeam` 자체는 고치지 않았다. 일반 팀 생성 등 다른 호출자 8곳이 하위 폴더에서 상위 저장소를 쓰는 동작에 기댈 수 있기 때문이다.
 - 남은 것:
   - worktree 생성 실패 때 orchestrator가 띄우는 별도 경고창은 그대로 두었다. 시트와 같은 이유를 두 번 보여 줄 수 있으나 화면으로 확인하지 않았다.
   - 시트의 판정 결과가 공유 강제와 경고로 이어지는 부분은 화면으로 확인하지 않았다. 출처와 폴더를 미리 채우는 방법이 없어 태그 앱에서 입력 없이 열 수 없다.

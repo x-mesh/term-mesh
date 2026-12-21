@@ -41,9 +41,14 @@ struct ProjectBootStep: Identifiable, Equatable {
         }
     }
 
+    /// The plan and the run must name a step the same way, or its row stays
+    /// pending: both build these ids here.
+    static let leaderID = "leader"
+    static func agentID(rowID: UUID) -> String { "agent:\(rowID.uuidString)" }
+
     var phase: Phase {
         if id.hasPrefix("checkout:") { return .folders }
-        if id == "leader" || id.hasPrefix("agent:") { return .team }
+        if id == Self.leaderID || id.hasPrefix("agent:") { return .team }
         return .cleanup
     }
 
@@ -86,6 +91,13 @@ enum NewProjectStep: Int, CaseIterable, Identifiable {
 
     var id: Int { rawValue }
 
+    /// A taken name is fixed on the Project step, so a sheet opened or left on
+    /// another step goes there; clearing the conflict leaves the user where
+    /// they are.
+    func afterNameConflictChange(blocks: Bool) -> NewProjectStep {
+        blocks ? .project : self
+    }
+
     var title: String {
         switch self {
         case .project: "Project"
@@ -110,6 +122,63 @@ struct CreationBlocker: Equatable {
 
     /// Whether this one keeps Create off.
     var blocksCreate: Bool { kind != .warning }
+
+    /// What the sheet knows when it decides what keeps Create off.
+    struct Inputs {
+        var projectConflict: String?
+        var placement: (step: NewProjectStep, message: String)?
+        var folder: String?
+        var remoteMemberCannotStayRunning = false
+        var sharedFolderReason: String?
+        var folderState: RemoteDirectoryLookup.GitFolderState?
+        var sourceKind: ProjectSourceKind
+        var branch: String
+        var branchPresence: RepositoryBranchLookup.Presence
+        var gitURL: String
+        var directory: String
+        var projectName: String
+    }
+
+    static func collect(_ input: Inputs) -> [CreationBlocker] {
+        var blockers: [CreationBlocker] = []
+        if let message = input.projectConflict {
+            blockers.append(.init(step: .project, message: message))
+        }
+        if let placement = input.placement {
+            blockers.append(.init(step: placement.step, message: placement.message))
+        }
+        if let message = input.folder {
+            blockers.append(.init(step: .project, message: message))
+        }
+        if input.remoteMemberCannotStayRunning {
+            blockers.append(.init(
+                step: .team,
+                message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
+            ))
+        }
+        // A plain folder shared by its agents is ordinary use; only a folder
+        // that looks like a repository but cannot give worktrees is a surprise.
+        if let reason = input.sharedFolderReason, input.folderState != .notRepository {
+            blockers.append(.init(step: .project, message: reason, kind: .warning))
+        }
+        if input.sourceKind == .clone, input.branchPresence == .missing {
+            blockers.append(.init(
+                step: .project,
+                message: "\(RepositoryBranchLookup.singleLine(input.branch)) is not a branch of this repository.",
+                kind: .warning
+            ))
+        }
+        if input.sourceKind == .clone, input.gitURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            blockers.append(.init(step: .project, message: "Enter a repository URL.", kind: .incomplete))
+        }
+        if input.directory.isEmpty {
+            blockers.append(.init(step: .project, message: "Choose a folder.", kind: .incomplete))
+        }
+        if input.projectName.isEmpty {
+            blockers.append(.init(step: .project, message: "Enter a Project name.", kind: .incomplete))
+        }
+        return blockers
+    }
 
     let step: NewProjectStep
     let message: String
@@ -484,7 +553,7 @@ struct NewProjectView: View {
         // A name conflict found on submit is shown with the name field; a
         // Review page that still offers Create would hide it.
         .onChange(of: projectNameConflict.blocksCreate, initial: true) { _, blocks in
-            if blocks { currentStep = .project }
+            currentStep = currentStep.afterNameConflictChange(blocks: blocks)
         }
         .onAppear {
             applyInitialTeamPreset()
@@ -2231,7 +2300,7 @@ struct NewProjectView: View {
         if let host {
             state = await RemoteDirectoryLookup.gitFolderState(host: host, path: path)
         } else {
-            state = await Self.localGitFolderState(at: path)
+            state = await RemoteDirectoryLookup.localGitFolderState(at: path)
         }
         guard !Task.isCancelled, existingFolderGitLookupID == requestID else { return }
         existingFolderGit = state.map { (requestID, $0) }
@@ -3705,7 +3774,7 @@ struct NewProjectView: View {
             switch steps[index].phase {
             case .folders, .cleanup:
                 steps[index].status = .completed
-            case .team where steps[index].id == "leader":
+            case .team where steps[index].id == ProjectBootStep.leaderID:
                 steps[index].status = .completed
             case .team:
                 steps[index].status = steps[..<index].contains { $0.status == .running } ? .pending : .running
@@ -3849,46 +3918,22 @@ struct NewProjectView: View {
     /// footer, the Create button and the step marks all read this one list,
     /// so none of them can disagree about whether the run can start.
     private var creationBlockers: [CreationBlocker] {
-        var blockers: [CreationBlocker] = []
-        if let message = projectConflictMessage {
-            blockers.append(.init(step: .project, message: message))
-        }
-        if let message = placementBlockerMessage {
-            blockers.append(.init(step: placementBlockerStep, message: message))
-        }
-        if let message = folderBlockerMessage {
-            blockers.append(.init(step: .project, message: message))
-        }
-        if TeamAgentComposer.blocksRemoteTeamCreation(
-            agents: agents, hosts: hostStore.sortedHosts, requiresDurableProject: true
-        ) {
-            blockers.append(.init(
-                step: .team,
-                message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
-            ))
-        }
-        // A plain folder shared by its agents is ordinary use; only a folder
-        // that looks like a repository but cannot give worktrees is a surprise.
-        if let sharedFolderReason, existingFolderGitState != .notRepository {
-            blockers.append(.init(step: .project, message: sharedFolderReason, kind: .warning))
-        }
-        if sourceKind == .clone, branchPresence == .missing {
-            blockers.append(.init(
-                step: .project,
-                message: "\(RepositoryBranchLookup.singleLine(gitBranch)) is not a branch of this repository.",
-                kind: .warning
-            ))
-        }
-        if sourceKind == .clone, gitURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            blockers.append(.init(step: .project, message: "Enter a repository URL.", kind: .incomplete))
-        }
-        if trimmedDirectory.isEmpty {
-            blockers.append(.init(step: .project, message: "Choose a folder.", kind: .incomplete))
-        }
-        if effectiveName.isEmpty {
-            blockers.append(.init(step: .project, message: "Enter a Project name.", kind: .incomplete))
-        }
-        return blockers
+        CreationBlocker.collect(.init(
+            projectConflict: projectConflictMessage,
+            placement: placementBlockerMessage.map { (placementBlockerStep, $0) },
+            folder: folderBlockerMessage,
+            remoteMemberCannotStayRunning: TeamAgentComposer.blocksRemoteTeamCreation(
+                agents: agents, hosts: hostStore.sortedHosts, requiresDurableProject: true
+            ),
+            sharedFolderReason: sharedFolderReason,
+            folderState: existingFolderGitState,
+            sourceKind: sourceKind,
+            branch: gitBranch,
+            branchPresence: branchPresence,
+            gitURL: gitURL,
+            directory: trimmedDirectory,
+            projectName: effectiveName
+        ))
     }
 
     /// Where a placement problem is fixed: the leader's machine is chosen on
@@ -3987,19 +4032,10 @@ struct NewProjectView: View {
 
     /// Whether the branch typed here is one the remote actually has.
     ///
-    /// Worth saying before the run rather than after: a name with no branch
-    /// behind it fails inside `git clone`, several seconds in, as a message
-    /// from git — long after the sheet has closed on it.
-    private enum BranchPresence { case unknown, exists, missing }
-
-    private var branchPresence: BranchPresence {
-        let branch = RepositoryBranchLookup.singleLine(gitBranch)
-        // An empty field means "the default branch", which is always fine, and
-        // an unlisted repository is a question this cannot answer.
-        guard !branch.isEmpty, !isLoadingRepositoryBranches, !repositoryBranches.isEmpty else {
-            return .unknown
-        }
-        return RepositoryBranchLookup.contains(branch, in: repositoryBranches) ? .exists : .missing
+    private var branchPresence: RepositoryBranchLookup.Presence {
+        RepositoryBranchLookup.presence(
+            of: gitBranch, in: repositoryBranches, loading: isLoadingRepositoryBranches
+        )
     }
 
     @ViewBuilder
@@ -4354,15 +4390,6 @@ struct NewProjectView: View {
         }
     }
 
-    private static func localGitFolderState(at path: String) async -> RemoteDirectoryLookup.GitFolderState? {
-        guard let output = try? await ProcessRun.capture(
-            executable: "/bin/sh",
-            arguments: ["-c", RemoteDirectoryLookup.gitFolderStateScript(for: path)],
-            timeout: 10
-        ), !output.timedOut, output.status == 0 else { return nil }
-        return RemoteDirectoryLookup.gitFolderState(output.stdoutText)
-    }
-
     private static func localGitOrigin(at path: String) async -> String? {
         await Task.detached(priority: .utility) {
             let process = Process()
@@ -4523,6 +4550,15 @@ enum RemoteDirectoryLookup {
         case insideRepository(root: String)
         case notRepository
 
+        /// Why local agent worktrees must not be cut for this folder, or nil.
+        /// `createTeam` walks up to the nearest repository; from a folder
+        /// inside another one that is the outer repository, and every agent
+        /// would work at its root instead of in this folder.
+        func localWorktreeRefusal(for path: String) -> String? {
+            guard case .insideRepository(let root) = self else { return nil }
+            return "\(path) is inside the repository at \(root), so agents cannot get their own worktrees there. Choose that folder, or let the agents share this one."
+        }
+
         var sharedFolderReason: String? {
             switch self {
             case .repository:
@@ -4539,6 +4575,15 @@ enum RemoteDirectoryLookup {
 
     /// Prints `top=`, `here=` and `head=` lines for a folder inside a Git work
     /// tree, linked worktrees included, and nothing for any other path.
+    static func localGitFolderState(at path: String) async -> GitFolderState? {
+        guard let output = try? await ProcessRun.capture(
+            executable: "/bin/sh",
+            arguments: ["-c", gitFolderStateScript(for: path)],
+            timeout: 10
+        ), !output.timedOut, output.status == 0 else { return nil }
+        return gitFolderState(output.stdoutText)
+    }
+
     static func gitFolderStateScript(for rawPath: String) -> String {
         let path = singleLine(rawPath).trimmingCharacters(in: .whitespacesAndNewlines)
         return "p=\(shellQuote(path)); "
@@ -4940,6 +4985,19 @@ enum RepositoryBranchLookup {
             if shared.isEmpty { return nil }
         }
         return shared.count > query.count ? shared : nil
+    }
+
+    /// Worth saying before the run rather than after: a name with no branch
+    /// behind it fails inside `git clone`, several seconds in, as a message
+    /// from git, long after the sheet has closed on it.
+    enum Presence { case unknown, exists, missing }
+
+    static func presence(of rawBranch: String, in branches: [String], loading: Bool) -> Presence {
+        let branch = singleLine(rawBranch)
+        // An empty field means "the default branch", which is always fine, and
+        // an unlisted repository is a question this cannot answer.
+        guard !branch.isEmpty, !loading, !branches.isEmpty else { return .unknown }
+        return contains(branch, in: branches) ? .exists : .missing
     }
 
     /// Whether a branch this repository actually has was named.
@@ -5349,11 +5407,11 @@ enum ProjectCreationFlow {
     ) -> [(stepID: String, label: String)] {
         var participants: [(stepID: String, label: String)] = []
         if case .peer = leaderEndpoint {
-            participants.append((stepID: "leader", label: "leader"))
+            participants.append((stepID: ProjectBootStep.leaderID, label: "leader"))
         }
         for row in rows where row.hostKey != nil {
             participants.append((
-                stepID: "agent:\(row.id.uuidString)",
+                stepID: ProjectBootStep.agentID(rowID: row.id),
                 label: row.preset.displayName
             ))
         }
@@ -5400,6 +5458,16 @@ enum ProjectCreationFlow {
     /// request (`NewProjectView.startCreation`), not the folder the user
     /// actually typed. The leader's own resolved path is correct whenever
     /// one exists, so it is the fallback before `requestedDirectory`.
+    /// The outcome callback names an agent; the sheet's rows are keyed by the
+    /// row's id, so this is the way back to the row the plan showed.
+    nonisolated static func agentStepIDsByName(_ rows: [TeamAgentRow]) -> [String: String] {
+        var ids: [String: String] = [:]
+        for row in rows {
+            ids[row.preset.name] = ProjectBootStep.agentID(rowID: row.id)
+        }
+        return ids
+    }
+
     nonisolated static func resolvedTeamWorkingDirectory(
         leaderProjectPath: String?,
         localProjectPath: String?,
@@ -5453,12 +5521,7 @@ enum ProjectCreationFlow {
         }
         await Task.yield()
 
-        // The outcome callback names an agent; the sheet's rows are keyed by
-        // the row's id, so keep the way back.
-        var stepIDsByAgentName: [String: String] = [:]
-        for row in prepared.rows {
-            stepIDsByAgentName[row.preset.name] = "agent:\(row.id.uuidString)"
-        }
+        let stepIDsByAgentName = agentStepIDsByName(prepared.rows)
         let remoteParticipants = Self.remoteParticipantLabels(
             leaderEndpoint: leader.endpoint,
             rows: prepared.rows
@@ -5472,15 +5535,15 @@ enum ProjectCreationFlow {
         let onAttach: (TeamOrchestrator.RemoteAttachOutcome) -> Void = { outcome in
             switch outcome {
             case .leaderAttached(let host):
-                reported.insert("leader")
+                reported.insert(ProjectBootStep.leaderID)
                 progress(.completed(
-                    id: "leader",
+                    id: ProjectBootStep.leaderID,
                     detail: "\(leader.mode.capitalized) started on \(hostDisplayName(host))"
                 ))
             case .leaderFailed(_, let message):
-                reported.insert("leader")
+                reported.insert(ProjectBootStep.leaderID)
                 failures.append(message)
-                progress(.failed(id: "leader", message: message))
+                progress(.failed(id: ProjectBootStep.leaderID, message: message))
             case .agentAttached(let agentName, let host):
                 guard let id = stepIDsByAgentName[agentName] else { break }
                 reported.insert(id)
@@ -5500,23 +5563,34 @@ enum ProjectCreationFlow {
             }
         }
 
+        let teamWorkingDirectory = Self.resolvedTeamWorkingDirectory(
+            leaderProjectPath: prepared.leaderProjectPath,
+            localProjectPath: prepared.localProjectPath,
+            requestedDirectory: directory
+        )
+        let localWorktrees = source.isolateAgents && prepared.rows.contains(where: { $0.hostKey == nil })
+        // The sheet already shares a folder inside another repository; a
+        // request that reaches here another way (a socket call) must not cut
+        // the agents' worktrees from that outer repository. A failed lookup
+        // goes on, as in the sheet: createTeam still refuses with a reason.
+        if localWorktrees,
+           let refusal = await RemoteDirectoryLookup.localGitFolderState(at: teamWorkingDirectory)?
+               .localWorktreeRefusal(for: teamWorkingDirectory) {
+            await prepared.rollBackIfUnclaimed?()
+            progress(.failed(id: ProjectBootStep.leaderID, message: refusal))
+            throw CreationError.teamCreationFailed(reason: refusal)
+        }
+
         guard let createdTeam = orchestrator.createTeam(
             named: name,
             rows: prepared.rows,
-            workingDirectory: Self.resolvedTeamWorkingDirectory(
-                leaderProjectPath: prepared.leaderProjectPath,
-                localProjectPath: prepared.localProjectPath,
-                requestedDirectory: directory
-            ),
+            workingDirectory: teamWorkingDirectory,
             leaderMode: leader.mode,
             leaderModel: leader.model,
             leaderEffort: leader.effort,
             leaderEndpoint: leader.endpoint,
             leaderWorkingDirectory: prepared.leaderProjectPath,
-            worktreeMode: source.isolateAgents
-                && prepared.rows.contains(where: { $0.hostKey == nil })
-                ? "isolated"
-                : "off",
+            worktreeMode: localWorktrees ? "isolated" : "off",
             // Only for a roster with peer members: `worktreeMode` above is
             // about LOCAL git worktrees and reads "off" for a peer roster the
             // bootstrap fully isolated. An all-local team is already described
@@ -5541,11 +5615,11 @@ enum ProjectCreationFlow {
                 name: name, identity: identity, currentTabManager: tabManager
             )
             guard conflict != .none else {
-                progress(.failed(id: "leader", message: reason ?? "Could not create the project team."))
+                progress(.failed(id: ProjectBootStep.leaderID, message: reason ?? "Could not create the project team."))
                 throw CreationError.teamCreationFailed(reason: reason)
             }
             let message = conflictDescription(conflict)
-            progress(.failed(id: "leader", message: message))
+            progress(.failed(id: ProjectBootStep.leaderID, message: message))
             throw CreationError.nameConflict(conflict)
         }
         guard orchestrator.commitProjectCreationReservation(reservation, teamName: name) else {
@@ -5581,14 +5655,14 @@ enum ProjectCreationFlow {
         }
 
         // Anything that never reported is running locally, so it is up.
-        if !reported.contains("leader") {
+        if !reported.contains(ProjectBootStep.leaderID) {
             progress(.completed(
-                id: "leader",
+                id: ProjectBootStep.leaderID,
                 detail: "\(leader.mode.capitalized) launched on \(hostDisplayName(leader.endpoint.hostKey)) · \(leaderPath)"
             ))
         }
         for row in prepared.rows {
-            let id = "agent:\(row.id.uuidString)"
+            let id = ProjectBootStep.agentID(rowID: row.id)
             guard !reported.contains(id) else { continue }
             progress(.completed(
                 id: id,
@@ -6064,7 +6138,7 @@ enum ProjectCreationFlow {
             ? ""
             : " · \(AgentRolePreset.modelDisplayLabel(leader.model, for: leader.mode))"
         return ProjectBootStep(
-            id: "leader",
+            id: ProjectBootStep.leaderID,
             order: 1_000,
             title: "Start leader",
             detail: "\(leader.mode.capitalized)\(model) · \(hostDisplayName(leader.endpoint.hostKey)) · \(path)",
@@ -6082,7 +6156,7 @@ enum ProjectCreationFlow {
     ) -> ProjectBootStep {
         let cli = row.preset.cli.isEmpty ? "claude" : row.preset.cli
         return ProjectBootStep(
-            id: "agent:\(row.id.uuidString)",
+            id: ProjectBootStep.agentID(rowID: row.id),
             order: 2_000 + index,
             title: "Start \(row.preset.displayName)",
             detail: "\(cli.capitalized) · \(AgentRolePreset.modelDisplayLabel(row.preset.model, for: cli)) · \(hostDisplayName(row.hostKey)) · \(path)",
