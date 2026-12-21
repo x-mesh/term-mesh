@@ -832,16 +832,10 @@ final class PredictedProjectPathTests: XCTestCase {
         let unborn = root.appendingPathComponent("unborn")
         try FileManager.default.createDirectory(at: unborn, withIntermediateDirectories: true)
         try runGit(["init", "-q"], in: unborn)
-        // `git rev-parse --show-toplevel` answers with the physical path
-        // (/private/var/...); NSString's resolver strips /private instead.
-        let repositoryRoot = try XCTUnwrap(realpath(repository.path, nil).map { pointer in
-            defer { free(pointer) }
-            return String(cString: pointer)
-        })
-
         XCTAssertEqual(try gitFolderLookup(repository.path), .repository)
         XCTAssertEqual(try gitFolderLookup(linkedWorktree.path), .repository)
-        XCTAssertEqual(try gitFolderLookup(nested.path), .insideRepository(root: repositoryRoot))
+        XCTAssertEqual(try gitFolderLookup(nested.path), .insideRepository(root: repository.path),
+                       "the outer repository in the spelling the folder was entered with")
         XCTAssertEqual(try gitFolderLookup(unborn.path), .noCommits)
         XCTAssertEqual(try gitFolderLookup(plain.path), .notRepository)
         XCTAssertEqual(try gitFolderLookup(root.appendingPathComponent("missing").path), .notRepository)
@@ -863,6 +857,17 @@ final class PredictedProjectPathTests: XCTestCase {
         XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\nhere=/a/b\nhead=yes\n"),
                        .insideRepository(root: "/a"))
         XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\n"), .notRepository)
+    }
+
+    func testTheOuterRepositoryIsShownAsTheUserTypedIt() {
+        let state = { RemoteDirectoryLookup.gitFolderState($0) }
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b/c\nhead=yes\nasked=/tmp/a/b/c/\n"),
+                       .insideRepository(root: "/tmp/a"))
+        // A typed path that does not end like the resolved one (a symlink
+        // inside the repository) keeps git's answer.
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nasked=/tmp/link\n"),
+                       .insideRepository(root: "/private/tmp/a"))
+        XCTAssertEqual(state("top=/a\nhere=/a/b\nhead=yes\n"), .insideRepository(root: "/a"))
     }
 
     private func runGit(_ arguments: [String], in directory: URL) throws {
