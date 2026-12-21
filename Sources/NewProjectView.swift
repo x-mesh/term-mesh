@@ -26,6 +26,57 @@ struct ProjectBootStep: Identifiable, Equatable {
     var command: String?
     var status: Status
     var attention: Attention? = nil
+
+    /// The part of the run a step belongs to, read from the ids `create`
+    /// reports: checkouts, then the leader with its agents, then cleanup.
+    enum Phase: Int, CaseIterable {
+        case folders, team, cleanup
+
+        var title: String {
+            switch self {
+            case .folders: "Prepare folders"
+            case .team: "Start the team"
+            case .cleanup: "Clean up"
+            }
+        }
+    }
+
+    var phase: Phase {
+        if id.hasPrefix("checkout:") { return .folders }
+        if id == "leader" || id.hasPrefix("agent:") { return .team }
+        return .cleanup
+    }
+
+    /// Agents start under their leader, so their rows sit one level in.
+    var isSubstep: Bool { id.hasPrefix("agent:") }
+
+    struct Section: Equatable {
+        let phase: Phase
+        let steps: [ProjectBootStep]
+        var completedCount: Int { steps.filter { $0.status == .completed }.count }
+    }
+
+    static func sections(_ steps: [ProjectBootStep]) -> [Section] {
+        let sorted = steps.sorted { $0.order < $1.order }
+        return Phase.allCases.compactMap { phase in
+            let members = sorted.filter { $0.phase == phase }
+            return members.isEmpty ? nil : Section(phase: phase, steps: members)
+        }
+    }
+
+    /// How far the run is, for the progress bar: a running step counts half,
+    /// so the bar moves when a long step starts and not only when it ends.
+    static func progressFraction(_ steps: [ProjectBootStep]) -> Double {
+        guard !steps.isEmpty else { return 0 }
+        let done = steps.reduce(0.0) { total, step in
+            switch step.status {
+            case .completed, .failed: total + 1
+            case .running: total + 0.5
+            case .pending: total
+            }
+        }
+        return done / Double(steps.count)
+    }
 }
 
 /// The New Project sheet's steps. Any step can be opened at any time; the
@@ -440,6 +491,9 @@ struct NewProjectView: View {
             adoptProjectMachineForNewRows()
             applyDerivedDestination()
             focusedField = .repositoryURL
+            #if DEBUG
+            showDebugProgressPreviewIfAsked()
+            #endif
         }
         .task(id: repositoryDiscoveryID) {
             let directories = repositoryDirectories
@@ -644,22 +698,22 @@ struct NewProjectView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
+
+            ProgressView(value: ProjectBootStep.progressFraction(bootSteps))
+                .progressViewStyle(.linear)
+                .tint(creationError == nil ? Color.accentColor : Color.red)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 14)
+                .accessibilityIdentifier("newProject.bootProgress.bar")
 
             Divider()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(bootSteps.sorted(by: { $0.order < $1.order })) { step in
-                        bootStepRow(step)
-                        if step.id != bootSteps.sorted(by: { $0.order < $1.order }).last?.id {
-                            Divider()
-                                .padding(.leading, 46)
-                        }
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 8)
+                bootStepList(bootSteps)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 8)
             }
 
             Divider()
@@ -718,6 +772,40 @@ struct NewProjectView: View {
             messages = [creationError]
         }
         return messages
+    }
+
+    /// The run's steps grouped by phase, as Review shows them before Start and
+    /// the progress view shows them after.
+    private func bootStepList(_ steps: [ProjectBootStep]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(ProjectBootStep.sections(steps), id: \.phase) { section in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(section.phase.title.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    // Before the run every count is "0 of N", which says nothing.
+                    if section.steps.contains(where: { $0.status != .pending }) {
+                        // Verbatim: as a localized key, "%lld of %lld" picks up
+                        // an unrelated Korean translation ("N줄 중 N줄").
+                        Text(verbatim: "\(section.completedCount) of \(section.steps.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.top, section.phase == ProjectBootStep.sections(steps).first?.phase ? 4 : 14)
+                .padding(.bottom, 2)
+                .accessibilityIdentifier("newProject.bootSection.\(section.phase)")
+                ForEach(section.steps) { step in
+                    bootStepRow(step)
+                        .padding(.leading, step.isSubstep ? 26 : 0)
+                    if step.id != section.steps.last?.id {
+                        Divider()
+                            .padding(.leading, step.isSubstep ? 56 : 30)
+                    }
+                }
+            }
+        }
     }
 
     private func bootStepRow(_ step: ProjectBootStep) -> some View {
@@ -910,12 +998,7 @@ struct NewProjectView: View {
                 .padding(.bottom, 2)
             switch reviewPlan {
             case .success(let steps):
-                ForEach(steps) { step in
-                    bootStepRow(step)
-                    if step.id != steps.last?.id {
-                        Divider().padding(.leading, 30)
-                    }
-                }
+                bootStepList(steps)
             case .failure(let error):
                 Text(error.localizedDescription)
                     .font(.callout)
@@ -3585,6 +3668,32 @@ struct NewProjectView: View {
             }
         }
     }
+
+    #if DEBUG
+    /// Opens the progress view on a run partway through, so a screenshot can
+    /// show it without pressing Create (which no socket command can do).
+    private func showDebugProgressPreviewIfAsked() {
+        guard UserDefaults.standard.bool(forKey: "termMesh.debug.newProjectProgressPreview"),
+              var steps = try? ProjectCreationFlow.plannedRun(
+                  directory: trimmedDirectory, rows: agents,
+                  source: currentSource, leader: currentLeader
+              ).steps
+        else { return }
+        for index in steps.indices {
+            switch steps[index].phase {
+            case .folders, .cleanup:
+                steps[index].status = .completed
+            case .team where steps[index].id == "leader":
+                steps[index].status = .completed
+            case .team:
+                steps[index].status = steps[..<index].contains { $0.status == .running } ? .pending : .running
+            }
+        }
+        bootSteps = steps
+        creationStartedAt = Date().addingTimeInterval(-12)
+        showsCreationProgress = true
+    }
+    #endif
 
     private var currentSource: ProjectSource {
         ProjectSource(

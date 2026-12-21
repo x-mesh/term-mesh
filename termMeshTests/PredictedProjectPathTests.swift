@@ -897,3 +897,50 @@ final class CreationBlockerTests: XCTestCase {
         XCTAssertNil(CreationBlocker.footerMessage(error: nil, blockers: [blockers[0]]))
     }
 }
+
+final class ProjectBootStepGroupingTests: XCTestCase {
+    private func step(_ id: String, _ order: Int, _ status: ProjectBootStep.Status = .pending) -> ProjectBootStep {
+        ProjectBootStep(id: id, order: order, title: id, detail: "", command: nil, status: status)
+    }
+
+    func test_steps_group_into_folders_team_and_cleanup_in_run_order() {
+        let steps = [
+            step("rollback:t1", 9_000),
+            step("agent:b", 2_001),
+            step("leader", 1_000),
+            step("checkout:host-a:/srv/demo", 1),
+            step("agent:a", 2_000),
+            step("checkout:local:/tmp/demo", 0),
+        ]
+
+        let sections = ProjectBootStep.sections(steps)
+
+        XCTAssertEqual(sections.map(\.phase), [.folders, .team, .cleanup])
+        XCTAssertEqual(sections[0].steps.map(\.id), ["checkout:local:/tmp/demo", "checkout:host-a:/srv/demo"])
+        XCTAssertEqual(sections[1].steps.map(\.id), ["leader", "agent:a", "agent:b"])
+        XCTAssertEqual(sections[1].steps.map(\.isSubstep), [false, true, true])
+    }
+
+    func test_a_phase_with_no_steps_is_left_out() {
+        XCTAssertEqual(ProjectBootStep.sections([step("leader", 1_000)]).map(\.phase), [.team])
+        XCTAssertTrue(ProjectBootStep.sections([]).isEmpty)
+    }
+
+    func test_progress_counts_running_steps_as_half_and_failures_as_done() {
+        XCTAssertEqual(ProjectBootStep.progressFraction([]), 0)
+        XCTAssertEqual(ProjectBootStep.progressFraction([
+            step("checkout:local:/x", 0, .completed),
+            step("leader", 1_000, .running),
+            step("agent:a", 2_000, .failed("no")),
+            step("agent:b", 2_001),
+        ]), 2.5 / 4)
+    }
+
+    func test_section_counts_only_completed_steps() {
+        let section = ProjectBootStep.sections([
+            step("leader", 1_000, .completed),
+            step("agent:a", 2_000, .running),
+        ])[0]
+        XCTAssertEqual(section.completedCount, 1)
+    }
+}
