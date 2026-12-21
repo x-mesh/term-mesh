@@ -3294,6 +3294,10 @@ final class TeamOrchestrator: ObservableObject {
                 )
                 lastTeamCreationFailure = "A worktree for \(failure.agentName) could not be made: \(failure.underlying)"
                 tabManager.closeWorkspace(workspace)
+                // A Project creation reports this reason itself, in the
+                // sheet's progress or the socket's status; an alert would only
+                // say it again over the window.
+                guard projectCreationReservation == nil else { return nil }
                 let alert = NSAlert()
                 alert.messageText = "Isolated Worktree Creation Failed"
                 alert.informativeText = "Agent '\(failure.agentName)' (\(failure.agentInstanceId)) could not start.\nBranch: \(failure.branch)\n\(failure.underlying)"
