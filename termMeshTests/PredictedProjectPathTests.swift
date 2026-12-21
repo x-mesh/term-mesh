@@ -832,19 +832,26 @@ final class PredictedProjectPathTests: XCTestCase {
         let unborn = root.appendingPathComponent("unborn")
         try FileManager.default.createDirectory(at: unborn, withIntermediateDirectories: true)
         try runGit(["init", "-q"], in: unborn)
-        // `git rev-parse --show-toplevel` answers with the physical path
-        // (/private/var/...); NSString's resolver strips /private instead.
-        let repositoryRoot = try XCTUnwrap(realpath(repository.path, nil).map { pointer in
-            defer { free(pointer) }
-            return String(cString: pointer)
-        })
-
         XCTAssertEqual(try gitFolderLookup(repository.path), .repository)
         XCTAssertEqual(try gitFolderLookup(linkedWorktree.path), .repository)
-        XCTAssertEqual(try gitFolderLookup(nested.path), .insideRepository(root: repositoryRoot))
+        XCTAssertEqual(try gitFolderLookup(nested.path), .insideRepository(root: repository.path),
+                       "the outer repository in the spelling the folder was entered with")
         XCTAssertEqual(try gitFolderLookup(unborn.path), .noCommits)
         XCTAssertEqual(try gitFolderLookup(plain.path), .notRepository)
         XCTAssertEqual(try gitFolderLookup(root.appendingPathComponent("missing").path), .notRepository)
+
+        // `elsewhere/Sources` is a link to `repo/Sources`: the typed path ends
+        // like the resolved one, but `elsewhere` is not the repository.
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: elsewhere.appendingPathComponent("Sources"), withDestinationURL: nested
+        )
+        guard case .insideRepository(let shown)? = try gitFolderLookup(
+            elsewhere.appendingPathComponent("Sources").path
+        ) else { return XCTFail("a link into the repository is inside it") }
+        XCTAssertNotEqual(shown, elsewhere.path, "a folder that is not the repository")
+        XCTAssertEqual(shown.hasSuffix("/repo"), true, shown)
     }
 
     func testOnlyARepositoryTopLevelHasNoSharedFolderReason() {
@@ -863,6 +870,15 @@ final class PredictedProjectPathTests: XCTestCase {
         XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\nhere=/a/b\nhead=yes\n"),
                        .insideRepository(root: "/a"))
         XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\n"), .notRepository)
+    }
+
+    func testTheOuterRepositoryUsesTheLookupsSpellingWhenItHasOne() {
+        let state = { RemoteDirectoryLookup.gitFolderState($0) }
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nshown=/tmp/a\n"),
+                       .insideRepository(root: "/tmp/a"))
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nshown=\n"),
+                       .insideRepository(root: "/private/tmp/a"))
+        XCTAssertEqual(state("top=/a\nhere=/a/b\nhead=yes\n"), .insideRepository(root: "/a"))
     }
 
     private func runGit(_ arguments: [String], in directory: URL) throws {

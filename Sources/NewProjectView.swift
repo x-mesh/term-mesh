@@ -4609,7 +4609,15 @@ enum RemoteDirectoryLookup {
             + "cd \"$p\" 2>/dev/null || exit 0; "
             + "top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; "
             + "head=no; git rev-parse --verify -q HEAD >/dev/null 2>&1 && head=yes; "
-            + "printf 'top=%s\\nhere=%s\\nhead=%s\\n' \"$top\" \"$(pwd -P)\" \"$head\""
+            + "here=$(pwd -P); shown=$top; "
+            // The outer repository in the spelling the user typed (`/tmp/a`
+            // for `/tmp/a/b`, not git's `/private/tmp/a`), kept only when
+            // that spelling leads to the same repository: a typed path whose
+            // last folder is a link elsewhere ends the same way but is not it.
+            + "q=$p; while [ \"$q\" != / ] && [ \"${q%/}\" != \"$q\" ]; do q=${q%/}; done; "
+            + "rel=${here#\"$top\"}; c=${q%\"$rel\"}; "
+            + "case \"$c\" in /?*) [ \"$c\" != \"$q\" ] && [ \"$(cd \"$c\" 2>/dev/null && pwd -P)\" = \"$top\" ] && shown=$c ;; esac; "
+            + "printf 'top=%s\\nhere=%s\\nhead=%s\\nshown=%s\\n' \"$top\" \"$here\" \"$head\" \"$shown\""
     }
 
     static func gitFolderState(_ scriptOutput: String) -> GitFolderState {
@@ -4623,7 +4631,10 @@ enum RemoteDirectoryLookup {
         }
         // `--show-toplevel` and `pwd -P` both resolve symlinks (/tmp is
         // /private/tmp on macOS), so the two compare as written.
-        guard top == here else { return .insideRepository(root: top) }
+        guard top == here else {
+            let shown = fields["shown"] ?? ""
+            return .insideRepository(root: shown.isEmpty ? top : shown)
+        }
         return fields["head"] == "yes" ? .repository : .noCommits
     }
 
