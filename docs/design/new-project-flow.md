@@ -1,0 +1,109 @@
+# 설계 — New Project 흐름 개선 (단계형 시트)
+
+작성일: 2026-12-21
+상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict` 브랜치에서 구현했다.
+관련 코드: `Sources/NewProjectView.swift`, `Sources/PeerProjectBootstrap.swift`, `Sources/TeamAgentComposer.swift`, `Sources/TerminalController+Debug.swift`(`project.create`), `Sources/TeamOrchestrator+RemoteAgent.swift`(원격 에이전트 추가)
+시안: `.jstyle/new-project-flow/board2/e/` (로컬 전용, Git 제외)
+
+---
+
+## 1. 문제
+
+New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않는다. 판정은 부트스트랩 셸 스크립트(`PeerProjectBootstrap.script`)가 실행 중에 하고, 실패하면 `exit` 코드와 함께 멈춘다. 로컬(`runLocal`)과 원격(`run`), 소켓 `project.create`가 모두 같은 스크립트를 쓴다.
+
+2026-12-21에 스크립트의 clone·empty·existing 단계를 임시 폴더에서 그대로 실행해 재현했다(앱 빌드 없이 셸 조각만 실행). 실제 실행처럼 clone 단계 뒤에 mem-mesh 단계를 붙이고 EXIT trap 롤백을 함께 실행했다.
+
+| 출처 | 대상 폴더 | 지금 동작 | 판정 |
+|---|---|---|---|
+| clone | 없음 / 빈 폴더 | clone | 정상 |
+| clone | 파일 있음, Git 아님 | clone이 실패해 중단하고, 롤백이 폴더 안의 사용자 파일을 모두 지움 | 사용자 보고 증상. 데이터 손실 |
+| clone | `.git`이 파일(linked worktree, submodule) | 위와 같이 중단하고 폴더 내용을 지움 | 같은 저장소인데 데이터 손실 |
+| clone | 폴더가 아닌 파일 | 중단 | 원인 문구 없음 |
+| clone | 같은 origin 저장소 | clone 건너뛰고 재사용 | 정상이지만 브랜치·변경 여부를 알리지 않음 |
+| clone | 다른 origin 저장소 | clone 건너뛰고 그 저장소로 팀 시작 | 잘못된 저장소를 조용히 사용 |
+| empty | 파일 있음, Git 아님 | `git init` 후 빈 커밋. 파일은 추적되지 않음 | 에이전트 worktree에 사용자 파일이 없음 |
+| empty | 다른 저장소의 하위 폴더 | 이미 저장소로 보고 init 생략 | 상위 저장소에서 worktree를 만듦 |
+| existing | 파일 있음, Git 아님 + worktree per agent | `test -z` 실패로 중단 | 시트의 `agentsMustShareFolder` 판정이 늦거나 실패하면 발생(추정) |
+
+파일이 지워지는 원인은 `set -e`의 예외 규칙이다. `&&`로 이은 목록에서 마지막이 아닌 명령이 실패하면 `set -e`가 셸을 멈추지 않는다. 그래서 `test -z` 실패를 지나 `tm_primary_owned=1`이 설정되고, 뒤이은 `git clone` 실패가 롤백을 부른다. 롤백은 이 실행이 폴더를 만들었다고 보고 내용을 지운다. 에이전트 worktree 단계도 같은 구조였다.
+
+`detectExistingFolderGitWorkTree`는 `git rev-parse --is-inside-work-tree`만 보므로 상위 저장소 안의 일반 폴더도 저장소로 판정한다. 폴더 판정에 그대로 쓸 수 없다.
+
+## 2. 방향
+
+시트를 세 단계 탭으로 나눈다. 단계는 순서와 관계없이 열 수 있고, 막는 문제가 없으면 어느 단계에서든 ⌘↩로 시작한다.
+
+1. **Project**: 출처, 저장소, 브랜치, 이름, 실행 머신, 폴더. 폴더 아래에 판정 카드를 둔다.
+2. **Team**: 프리셋, 리더(CLI·모델·effort·위임 수준·배치), `TeamAgentComposer`를 시트 전 폭으로 사용.
+3. **Review**: 실행 계획(머신 연결 → 폴더 처리 → worktree → 리더·에이전트 시작 → 브리핑)과 요약. Start를 누르면 같은 목록이 진행 화면이 된다.
+
+판정 원칙:
+
+- 시작 전 판정은 안내용이다. 판정 후 폴더가 바뀔 수 있으므로 스크립트도 같은 조건을 다시 검사하고, 다르면 읽을 수 있는 문구로 실패한다.
+- 기존 폴더는 수정하거나 삭제하지 않는다. 충돌하면 기본 선택지로 빈 새 폴더(`<name>-2`, `-3` …)를 미리 고른다.
+- 미리 고른 안전한 선택지는 "해결됨"으로 본다. Review에서 ✓로 표시하고 Start를 막지 않는다.
+- Start를 막는 것은 사용자가 정해야만 풀리는 것뿐이다: 이름 충돌, 연결할 수 없는 머신, 존재하지 않는 브랜치, 판정 실패.
+
+## 3. 기본값으로 정한 결정
+
+사용자가 다르게 정하면 바꾼다.
+
+| 질문 | 기본값 |
+|---|---|
+| 같은 origin인데 다른 브랜치가 체크아웃되어 있을 때 | 재사용하고 브랜치를 바꾸지 않는다. Review에 "develop 요청, feature/x 체크아웃됨"을 경고로 표시한다. |
+| 같은 origin인데 커밋하지 않은 변경이 있을 때 | 재사용한다. 에이전트 worktree는 HEAD에서 갈라진다는 안내를 표시한다. |
+| 새 폴더 이름을 바꾸면 Project 이름도 바꾸는지 | 바꾸지 않는다. 이름 충돌 검사는 지금처럼 이름 기준으로 한다. |
+| 프리셋 CLI가 없을 때 | 지금처럼 설치된 CLI로 자동 대체하고 배지로 알린다(`ProviderBadge.fallback`). 막지 않는다. |
+| 시작 중에 시트를 닫을 수 있는지 | 지금 동작을 유지한다("Keep this window open…"). 이번 범위에서 바꾸지 않는다. |
+| 진행 화면의 에이전트별 로그 창 | 이번 범위에서 제외한다. `ProjectCreationEvent`에 출력 이벤트가 없어 새 경로가 필요하다. |
+
+## 4. 구현 단계 (PR 단위)
+
+각 PR은 develop에서 브랜치를 내어 develop으로 PR한다. 1단계만으로 중단·오용 문제가 고쳐져야 한다.
+
+### 1단계 — 폴더 판정과 스크립트 가드 (버그 수정, 화면 구조 유지)
+
+- `ProjectFolderInspection`: 한 셸 스크립트로 존재 여부, 종류, 항목 수와 이름 몇 개, `git rev-parse --show-toplevel`, `.git` 종류, origin URL, 현재 브랜치, 변경 여부를 출력한다. 로컬은 `PeerProjectBootstrap.runLocalScript`, 원격은 `PeerHostReadinessChecker.runScript`로 실행해 같은 판정을 얻는다. 출력 파싱은 순수 함수로 둔다.
+- 판정 열거형: `absent`, `emptyDirectory`, `sameRepository(branch, dirty)`, `otherRepository(origin)`, `nonGitFiles(count, sample)`, `insideParentRepository(toplevel)`, `notADirectory`, `unknown(error)`.
+- 저장소 URL 비교 함수: `git@host:o/r.git`, `ssh://git@host/o/r`, `https://host/o/r` 를 같은 값으로 본다. 저장소에 같은 일을 하는 함수가 없음을 확인했다(2026-12-21 검색).
+- `PeerProjectBootstrap.script` 수정:
+  - clone: `.git`이 있으면 origin을 비교하고 다르면 실패한다. `.git` 파일은 `--show-toplevel`이 대상 경로와 같을 때 저장소로 본다.
+  - empty: 파일이 있는 비 Git 폴더와 상위 저장소의 하위 폴더를 거부한다.
+  - 실패 문구를 `ProjectBootstrapError`의 읽을 수 있는 메시지로 바꾼다.
+- 현재 시트에 판정 카드(Destination 아래)와 readiness 행 "Folder"를 더한다. 충돌하면 Start를 막고 `Use <name>-2`(비어 있거나 없는 첫 형제 폴더)와 `Open as Existing folder` 버튼을 보여 준다. 선택지를 미리 골라 두는 방식은 2절의 원칙대로 Review 단계와 함께 넣는다.
+- 테스트: URL 비교, 판정 파싱 단위 테스트와, 1절 표의 각 행을 임시 폴더에서 실제 스크립트로 실행하는 `PeerProjectBootstrapTests` 확장.
+
+### 2단계 — 3단계 탭 틀
+
+- `NewProjectStep` 열거형과 단계 헤더. 단계 배지는 공통 차단 목록에서 계산한다.
+- 차단 목록 통합: `projectConflictMessage`, `placementBlockerMessage`, 폴더 판정, 브랜치 존재 여부를 `[CreationBlocker(step, message)]` 하나로 모은다. footer 문구와 Start 활성화가 이 목록 하나를 본다.
+- 배치:
+  - Project: `projectFields`, `remoteCollisionDetails`, Agent environment 행
+  - Team: `teamPresetRow`, `teamRuntimeRow`, `TeamAgentComposer`
+  - Review: 기존 `preflightSection`의 행과 요약 카드
+- `teamSummaryRow`와 `showsTeamEditor` 펼침을 없앤다. 테스트 코드에서 `newProject.teamEditorToggle`을 쓰는 곳은 없음을 확인했다.
+- 시트 크기는 1060×680을 유지한다.
+
+### 3단계 — Review 계획과 진행 목록 통합
+
+- `plannedLaunchSteps`는 이미 리더와 에이전트별 단계를 만든다. 여기에 머신 연결, 폴더 처리, worktree 단계를 더하고, 시작 전 상태(준비됨, 경고, 차단)를 `ProjectBootStep`에 표시한다.
+- Review 목록과 진행 목록이 같은 `bootSteps`를 그린다. 실패 footer(Troubleshoot, Back to settings, Check Host, Keep as is, Retry)는 진행 화면에 그대로 둔다.
+
+### 4단계 — 진행 화면 다듬기
+
+- 전체 진행 막대와 단계 수 표시. 에이전트별 하위 행.
+- 로그 창은 3절 결정에 따라 제외한다.
+
+## 5. 검증
+
+- 단위 테스트: `term-mesh-unit` 스킴. 새 테스트 파일은 `project.pbxproj`에 등록하고 실제로 실행된 테스트 수를 확인한다.
+- 앱 동작: mac-sub에서 `scripts/e2e-remote.sh run mac-sub`로 `tests_v2` 소켓 E2E를 실행한다. 1절 표의 clone·empty·existing 행을 `project.create`로 만든다.
+- 화면: 태그 앱(`./scripts/reload.sh --tag new-project-flow`)으로 단계별 전체 화면 스크린샷을 확인한다.
+- 릴리스 전 `-configuration Release` 빌드를 한 번 실행한다.
+
+## 6. 남은 확인
+
+- `tm_norm_url`은 POSIX BRE만 쓰지만, GNU sed(Linux 원격 머신)에서는 실행해 보지 않았다.
+
+- existing 폴더 중단 사례가 `agentsMustShareFolder` 판정 지연 때문인지는 추정이다. 1단계 테스트에서 확인한다.
+- 원격 머신별 CLI 설치 여부는 확인하지 않는다(`ProviderDetector`는 이 Mac만 본다). Team 단계의 배지는 로컬 기준임을 표시하거나 별도 작업으로 둔다.
