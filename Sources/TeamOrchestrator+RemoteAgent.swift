@@ -6665,6 +6665,80 @@ extension TeamOrchestrator {
         return result
     }
 
+    /// Which agent CLIs a host has, asked the two ways a run asks.
+    ///
+    /// `prepareRemoteLeader` checks with `command -v` in the plain ssh shell,
+    /// `ensureRemoteCLIAvailable` in a login shell, and a CLI can be on one
+    /// PATH and not the other. The New Project sheet asks before a run, so it
+    /// asks both, in one round trip.
+    struct RemoteCLIAvailability: Equatable, Sendable {
+        /// Found where a leader would be checked; nil when that check did not
+        /// finish, so an empty answer is never read as "nothing installed".
+        var leader: Set<String>?
+        /// Found where an agent would be checked, likewise nil when the login
+        /// shell did not get to the end.
+        var member: Set<String>?
+    }
+
+    private static let remoteLeaderCLIMarker = "__TERMMESH_LEADER_CLI__="
+    private static let remoteMemberCLIMarker = "__TERMMESH_MEMBER_CLI__="
+    private static let remoteLeaderCLIDone = "__TERMMESH_LEADER_CLI_DONE__"
+    private static let remoteMemberCLIDone = "__TERMMESH_MEMBER_CLI_DONE__"
+
+    static func remoteCLIAvailabilityProbe(hostBinDirs: [String]) -> String {
+        func checks(_ marker: String, done: String) -> String {
+            AgentRolePreset.knownCLIs.map { cli in
+                "command -v \(shellQuoted(cli)) >/dev/null 2>&1 "
+                    + "&& printf '%s%s\\n' \(shellQuoted(marker)) \(shellQuoted(cli))"
+            }.joined(separator: "; ") + "; printf '\\n%s\\n' \(shellQuoted(done))"
+        }
+        let prologue = RemoteShellPath.prologue(hostBinDirs: hostBinDirs)
+        // `exec` last: the login shell replaces this one, after the plain
+        // shell's answers are already printed.
+        return prologue + checks(remoteLeaderCLIMarker, done: remoteLeaderCLIDone) + "; "
+            + "exec \"${SHELL:-/bin/sh}\" -lc "
+            + shellQuoted(prologue + checks(remoteMemberCLIMarker, done: remoteMemberCLIDone))
+    }
+
+    static func parseRemoteCLIAvailability(_ output: String) -> RemoteCLIAvailability {
+        let known = Set(AgentRolePreset.knownCLIs)
+        var leader: Set<String> = [], member: Set<String> = []
+        var leaderDone = false, memberDone = false
+        for line in output.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text == remoteLeaderCLIDone {
+                leaderDone = true
+            } else if text == remoteMemberCLIDone {
+                memberDone = true
+            } else if let range = text.range(of: remoteLeaderCLIMarker) {
+                let cli = String(text[range.upperBound...])
+                if known.contains(cli) { leader.insert(cli) }
+            } else if let range = text.range(of: remoteMemberCLIMarker) {
+                let cli = String(text[range.upperBound...])
+                if known.contains(cli) { member.insert(cli) }
+            }
+        }
+        return RemoteCLIAvailability(
+            leader: leaderDone ? leader : nil,
+            member: memberDone ? member : nil
+        )
+    }
+
+    /// nil when the host could not be asked: no ssh target, or ssh failed.
+    /// The sheet then says nothing about it, as a run would find out itself.
+    static func remoteCLIAvailability(host: HostEntry) async -> RemoteCLIAvailability? {
+        guard let sshTarget = host.sshTarget, !sshTarget.isEmpty,
+              let output = try? await PeerHostReadinessChecker.runScript(
+                sshTarget: sshTarget,
+                port: host.sshPort,
+                identityFile: host.identityFile,
+                script: remoteCLIAvailabilityProbe(hostBinDirs: host.hostCLIBinDirs),
+                timeoutSeconds: 20
+              )
+        else { return nil }
+        return parseRemoteCLIAvailability(output)
+    }
+
     /// Fail before opening a pane when the CLI is not on the host, and report
     /// back what the same probe found — the CLI's absolute path and the
     /// bridge's, which is what the peer-owned agent factory needs.
