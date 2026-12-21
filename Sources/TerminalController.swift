@@ -5268,7 +5268,8 @@ class TerminalController {
             "checkout_mode": TeamOrchestrator.effectiveCheckoutMode(
                 checkoutMode: teamInfo.checkoutMode,
                 worktreeMode: teamInfo.worktreeMode,
-                hasPeerMembers: teamInfo.agents.contains { $0.hostKey != nil }
+                hasPeerMembers: teamInfo.agents.contains { $0.hostKey != nil },
+                workerBranches: teamInfo.agents.map(\.worktreeBranch)
             ),
             "agent_count": teamInfo.agents.count,
             "agents": agents,

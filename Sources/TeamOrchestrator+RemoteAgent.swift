@@ -6099,7 +6099,8 @@ extension TeamOrchestrator {
                 checkoutMode: Self.effectiveCheckoutMode(
                     checkoutMode: team.checkoutMode,
                     worktreeMode: team.worktreeMode,
-                    hasPeerMembers: team.agents.contains { $0.hostKey != nil }
+                    hasPeerMembers: team.agents.contains { $0.hostKey != nil },
+                    workerBranches: team.agents.map(\.worktreeBranch)
                 ),
                 remoteWorkingDirectory: workingDirectory,
                 remoteSocketPath: host.remoteSockPath ?? "inherited from TERMMESH_SOCKET",
@@ -6114,7 +6115,8 @@ extension TeamOrchestrator {
                 checkoutMode: Self.effectiveCheckoutMode(
                     checkoutMode: team.checkoutMode,
                     worktreeMode: team.worktreeMode,
-                    hasPeerMembers: team.agents.contains { $0.hostKey != nil }
+                    hasPeerMembers: team.agents.contains { $0.hostKey != nil },
+                    workerBranches: team.agents.map(\.worktreeBranch)
                 ),
                 remoteWorkingDirectory: workingDirectory,
                 remoteSocketPath: host.remoteSockPath ?? "inherited from TERMMESH_SOCKET",
@@ -10743,7 +10745,8 @@ extension TeamOrchestrator {
                     checkoutMode: Self.effectiveCheckoutMode(
                         checkoutMode: checkoutMode,
                         worktreeMode: worktreeMode,
-                        hasPeerMembers: rows.contains { $0.hostKey != nil }
+                        hasPeerMembers: rows.contains { $0.hostKey != nil },
+                        workerBranches: []
                     ),
                     remoteWorkingDirectory: resolvedRemoteLeaderWorkingDirectory,
                     remoteSocketPath: remoteSocketPath,
@@ -10763,7 +10766,8 @@ extension TeamOrchestrator {
                     checkoutMode: Self.effectiveCheckoutMode(
                         checkoutMode: checkoutMode,
                         worktreeMode: worktreeMode,
-                        hasPeerMembers: rows.contains { $0.hostKey != nil }
+                        hasPeerMembers: rows.contains { $0.hostKey != nil },
+                        workerBranches: []
                     ),
                     remoteWorkingDirectory: resolvedRemoteLeaderWorkingDirectory,
                     remoteSocketPath: remoteSocketPath,
