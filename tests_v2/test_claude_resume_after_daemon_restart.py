@@ -20,6 +20,11 @@ new one:
    restore starts a bare shell: `new_shell`, and Claude does not start.
 4. A session without a transcript (no prompt was ever sent) is not reopened:
    `shell_only` with reason `no_transcript`.
+
+With TERMMESH_E2E_REAL_CLAUDE=1, a fifth round runs the installed Claude Code
+(`--model haiku`), sends it one prompt, kills the daemon, and checks that the
+new pane runs `claude --resume <id> --model haiku` showing the earlier answer.
+It needs a logged-in `claude` on the test Mac and spends one short prompt.
 """
 from __future__ import annotations
 
@@ -41,6 +46,7 @@ DAEMON_PANES_KEY = "terminal.daemonOwnedPanes.enabled"
 RESUME_KEY = "claudeResumeAfterRestart"
 SID_1 = "8f1c2a4e-1111-4b2c-9d3e-0a1b2c3d4e5f"
 SID_2 = "8f1c2a4e-2222-4b2c-9d3e-0a1b2c3d4e5f"
+REAL_CLAUDE = os.environ.get("TERMMESH_E2E_REAL_CLAUDE") == "1"
 
 FAKE_CLAUDE_C = r"""
 #include <limits.h>
@@ -58,6 +64,15 @@ static void read_line(const char *path, char *out, size_t size) {
     FILE *f = fopen(path, "r");
     if (!f) return;
     if (fgets(out, (int)size, f)) out[strcspn(out, "\n")] = 0;
+    fclose(f);
+}
+
+static char events_path[PATH_MAX];
+
+static void note(const char *what, const char *sid, int value) {
+    FILE *f = fopen(events_path, "a");
+    if (!f) return;
+    fprintf(f, "%d %s %s %d\n", (int)getpid(), what, sid, value);
     fclose(f);
 }
 
@@ -79,11 +94,15 @@ static int hook(const char *event, const char *json) {
 }
 
 int main(int argc, char **argv) {
+    /* Before anything else: the test signals once the app has the record,
+       which can be while the SessionStart hook still runs. */
+    signal(SIGUSR1, on_usr1);
     char dir[PATH_MAX], path[PATH_MAX], sid[128] = "", cwd[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", argv[0]);
     char *slash = strrchr(dir, '/');
     if (!slash) return 2;
     *slash = 0;
+    snprintf(events_path, sizeof events_path, "%s/events.log", dir);
 
     snprintf(path, sizeof path, "%s/argv.log", dir);
     FILE *log = fopen(path, "a");
@@ -120,14 +139,16 @@ int main(int argc, char **argv) {
              "{\"session_id\":\"%s\",\"cwd\":\"%s\",\"transcript_path\":\"%s\",\"source\":\"%s\"}",
              sid, cwd, transcript, resumed ? "resume" : "startup");
     int status = hook("session-start", json);
+    note("session-start", sid, status);
     printf("FAKE-CLAUDE-READY %s hook=%d\n", sid, status);
     fflush(stdout);
 
-    signal(SIGUSR1, on_usr1);
     while (!leave) pause();
+    note("usr1", sid, 0);
     snprintf(json, sizeof json, "{\"session_id\":\"%s\",\"reason\":\"prompt_input_exit\"}", sid);
-    hook("session-end", json);
-    printf("FAKE-CLAUDE-LEFT %s\n", sid);
+    status = hook("session-end", json);
+    note("session-end", sid, status);
+    printf("FAKE-CLAUDE-LEFT %s hook=%d\n", sid, status);
     return 0;
 }
 """
@@ -254,6 +275,62 @@ def replacement_surface(c, ws: str, ended: str, known: set[str], what: str) -> s
     return wait_for(replaced, 60, what)
 
 
+def real_claude_round(c, ws: str, pane: str, known: set[str], daemon: "Daemon") -> None:
+    work = Path(tempfile.mkdtemp(prefix="tm-e2e-realclaude-", dir="/tmp")).resolve()
+    sid = None
+    try:
+        c.send_surface(pane, f"cd {work} && claude --model haiku\n")
+
+        def ready():
+            text = c.read_terminal_text(pane)
+            if "Trust this folder" in text or "trust this folder" in text:
+                # "Yes, I trust this folder" is the second choice.
+                c.send_surface(pane, "\x1b[B")
+                time.sleep(0.3)
+                c.send_surface(pane, "\r")
+                time.sleep(1.0)
+                return None
+            return next(
+                (r for r in status(c).get("records") or [] if os.path.realpath(r.get("cwd", "")) == str(work)),
+                None,
+            )
+
+        record = wait_for(ready, 90, "the real Claude session to be recorded", step_s=1.0)
+        sid = record["session_id"]
+        if record.get("flags") != ["--model", "haiku"]:
+            fail(f"real Claude recorded the wrong flags: {record!r}")
+        c.send_surface(pane, "What is 6*7? Reply with only the number.")
+        time.sleep(0.5)
+        c.send_surface(pane, "\r")
+        wait_for(lambda: "42" in c.read_terminal_text(pane), 120, "the real Claude to answer", step_s=1.0)
+
+        daemon.restart()
+        pane = replacement_surface(c, ws, pane, known, "a new shell after the real Claude's daemon died")
+        got = wait_for(lambda: outcome_for(c, pane), 15, "the real Claude restore outcome")
+        if got.get("state") != "resumed" or got.get("session_id") != sid:
+            fail(f"real Claude outcome: {got!r}")
+
+        def running():
+            out = subprocess.run(["pgrep", "-fl", f"--resume {sid}"], capture_output=True, text=True).stdout
+            return out if "--model haiku" in out else None
+
+        wait_for(running, 30, "the resumed real Claude process")
+        # Ends the resumed Claude by its pid in `finally`; the first one died
+        # with the daemon.
+        wait_for(lambda: "42" in c.read_terminal_text(pane), 60, "the resumed session to show the earlier answer", step_s=1.0)
+        print("PASS round 5: the real Claude session came back with its option and its conversation")
+    finally:
+        if sid:
+            # Only the processes this round started: the session id is new.
+            out = subprocess.run(["pgrep", "-f", f"--resume {sid}"], capture_output=True, text=True).stdout
+            for pid in out.split():
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+        subprocess.run(["rm", "-rf", str(work)], check=False)
+
+
 def main() -> int:
     if not DAEMON_SOCKET or not os.path.exists(DAEMON_SOCKET):
         fail(f"E2E daemon socket missing: {DAEMON_SOCKET!r}")
@@ -329,7 +406,12 @@ def main() -> int:
                 # Round 3: the user leaves Claude; the next restore is a bare shell.
                 fake_pid = int((fake_dir / "pid").read_text())
                 os.kill(fake_pid, signal.SIGUSR1)
-                wait_for(lambda: recorded(c, SID_1) is None, 20, "the session the user left to be forgotten")
+                try:
+                    wait_for(lambda: recorded(c, SID_1) is None, 20, "the session the user left to be forgotten")
+                except termmeshError:
+                    events = (fake_dir / "events.log").read_text() if (fake_dir / "events.log").exists() else ""
+                    print(f"fake pid {fake_pid} events:\n{events}records: {status(c).get('records')!r}")
+                    raise
                 daemon.restart()
                 pane = replacement_surface(c, ws, pane, known, "a new shell in D after the third death")
                 known.add(pane)
@@ -355,6 +437,10 @@ def main() -> int:
                 if any("--resume" in line and SID_2 in line for line in argv_lines(fake_dir)):
                     fail(f"an empty session was resumed: {argv_lines(fake_dir)!r}")
                 print("PASS round 4: a session without a transcript is not reopened")
+
+                if REAL_CLAUDE:
+                    known.add(pane)
+                    real_claude_round(c, ws, pane, known, daemon)
             finally:
                 for ws_id in created:
                     try:

@@ -3921,12 +3921,13 @@ struct TermMeshCLI {
             """
         case "claude-hook":
             return """
-            Usage: term-mesh claude-hook <session-start|stop|notification|inbox-register> [flags]
+            Usage: term-mesh claude-hook <session-start|session-end|stop|notification|inbox-register> [flags]
 
             Hook for Claude Code integration. Reads JSON from stdin.
 
             Subcommands:
               session-start   Signal that a Claude session has started
+              session-end     Signal that a Claude session has ended
               stop            Signal that a Claude session has stopped
               notification    Forward a Claude notification
               inbox-register  Report the session's cross-session inbox only
