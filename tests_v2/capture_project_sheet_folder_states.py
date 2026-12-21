@@ -69,11 +69,15 @@ def main() -> int:
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline and not c.sheet_state(window).get("attached_sheet"):
                     time.sleep(0.2)
+                if not c.sheet_state(window).get("attached_sheet"):
+                    raise termmeshError(f"{label}: the Project sheet did not attach")
                 time.sleep(3)  # the folder lookup runs after the sheet appears
                 shot = c._call("debug.window.screenshot", {
                     "label": f"sheet-{label}", "window_identifier": "attached-sheet",
                 }) or {}
-                path = shot.get("path") or shot.get("file") or str(shot)
+                path = shot.get("path")
+                if not path or not os.path.isfile(path):
+                    raise termmeshError(f"{label}: no screenshot file in {shot!r}")
                 shots.append(f"{label}: {path}")
                 c.dismiss_sheet(window)
                 time.sleep(1)
