@@ -3435,7 +3435,8 @@ final class TeamOrchestrator: ObservableObject {
                     let topologySection = Self.checkoutTopologySection(
                         worktreeMode: Self.effectiveCheckoutMode(
                             checkoutMode: checkoutMode, worktreeMode: worktreeMode,
-                            hasPeerMembers: hasPeerMembers
+                            hasPeerMembers: hasPeerMembers,
+                            workerBranches: []
                         ),
                         leaderPath: leaderWorkDir,
                         integrationTargetPath: workingDirectory,
@@ -3987,7 +3988,8 @@ final class TeamOrchestrator: ObservableObject {
                 worktreeMode: worktreeMode,
                 topologyMode: Self.effectiveCheckoutMode(
                     checkoutMode: checkoutMode, worktreeMode: worktreeMode,
-                    hasPeerMembers: hasPeerMembers
+                    hasPeerMembers: hasPeerMembers,
+                    workerBranches: []
                 ),
                 sharedWorktreeBranch: sharedWtBranch,
                 sharedWorktreePath: sharedWtPath
@@ -6156,9 +6158,23 @@ final class TeamOrchestrator: ObservableObject {
     /// What to brief an agent with. The recorded layout wins; a team that
     /// predates the record, or a resumed headless one, keeps answering from
     /// `worktreeMode` exactly as before.
+    ///
+    /// Except where the members say otherwise: workers that each hold their
+    /// own branch are isolated whatever was recorded. A peer member joining a
+    /// project checkout gets an instance worktree regardless of the creation
+    /// sheet's isolation choice, and briefing it "Workers share one checkout"
+    /// told a worker on another machine that its leader could read its branch.
     nonisolated static func effectiveCheckoutMode(
-        checkoutMode: String, worktreeMode: String, hasPeerMembers: Bool
+        checkoutMode: String, worktreeMode: String, hasPeerMembers: Bool,
+        workerBranches: [String?]
     ) -> String {
+        let branches = workerBranches.compactMap {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
+        }
+        if !branches.isEmpty, branches.count == workerBranches.count,
+           Set(branches).count == branches.count {
+            return "isolated"
+        }
         let recorded = checkoutMode.trimmingCharacters(in: .whitespacesAndNewlines)
         if !recorded.isEmpty, recorded != "unknown" { return recorded }
         // Nothing recorded. `worktreeMode` describes local git worktrees, so it
@@ -6186,7 +6202,15 @@ final class TeamOrchestrator: ObservableObject {
     private func workerCheckoutTopologyLines(teamName: String, target: AgentMember) -> [String] {
         guard let team = teams[teamName] else { return [] }
         let leaderPath = team.sharedWorktreePath ?? team.workingDirectory
-        let workers = Self.recoveryWorkers(team.agents)
+        let hosts = Dictionary(
+            team.agents.map { ($0.agentInstanceId, $0.hostKey) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let workers = Self.recoveryWorkers(team.agents).map {
+            (name: $0.name, instance: $0.instance, branch: $0.branch, path: $0.path,
+             host: hosts[$0.instance] ?? nil)
+        }
+        let leaderHost: String? = if case let .peer(key) = team.leaderEndpoint { key } else { nil }
         // The same answer the leader's prompt carries. A worker briefed off
         // `team.worktreeMode` while its leader was briefed off the recorded
         // layout would be told not to write where the leader just sent it.
@@ -6194,19 +6218,44 @@ final class TeamOrchestrator: ObservableObject {
             worktreeMode: Self.effectiveCheckoutMode(
                 checkoutMode: team.checkoutMode,
                 worktreeMode: team.worktreeMode,
-                hasPeerMembers: team.agents.contains { $0.hostKey != nil }
+                hasPeerMembers: team.agents.contains { $0.hostKey != nil },
+                workerBranches: team.agents.map(\.worktreeBranch)
             ),
             leaderPath: leaderPath,
             integrationTargetPath: team.workingDirectory,
+            leaderHost: leaderHost,
             targetInstance: target.agentInstanceId,
+            targetHost: target.hostKey,
             workers: workers
         )
     }
 
+    /// How a briefing names a machine: the host key, or `local` for the
+    /// machine the app runs on.
+    nonisolated static func checkoutHostLabel(_ hostKey: String?) -> String {
+        hostKey?.nilIfBlank ?? "local"
+    }
+
+    /// Said only to a worker on another machine than its leader's checkout:
+    /// the two repositories share no refs, so neither side can read a commit
+    /// the other has not put on a shared remote.
+    nonisolated static func crossMachineCheckoutLine(
+        targetHost: String?, leaderHost: String?
+    ) -> String? {
+        let target = checkoutHostLabel(targetHost)
+        let leader = checkoutHostLabel(leaderHost)
+        guard target != leader else { return nil }
+        return "CHECKOUT_MACHINE: This checkout is on \(target); LEADER_CHECKOUT_PATH is on \(leader). "
+            + "The two repositories share no refs: the leader cannot read a commit made here, "
+            + "and this checkout cannot read the leader's, until it is on a shared remote such as origin."
+    }
+
     nonisolated static func workerCheckoutTopologyLines(
         worktreeMode: String, leaderPath: String, integrationTargetPath: String,
+        leaderHost: String?,
         targetInstance: String,
-        workers: [(name: String, instance: String, branch: String?, path: String?)]
+        targetHost: String?,
+        workers: [(name: String, instance: String, branch: String?, path: String?, host: String?)]
     ) -> [String] {
         var lines = [
             "", "## Team Checkout Topology",
@@ -6216,7 +6265,10 @@ final class TeamOrchestrator: ObservableObject {
             "INTEGRATION_TARGET_PATH: \(integrationTargetPath)",
         ]
         for peer in workers where peer.instance != targetInstance {
-            lines.append("PEER_CHECKOUT: name=\(peer.name) instance=\(peer.instance) branch=\(peer.branch ?? "shared-or-unknown") path=\(peer.path ?? "unknown")")
+            lines.append("PEER_CHECKOUT: name=\(peer.name) instance=\(peer.instance) host=\(checkoutHostLabel(peer.host)) branch=\(peer.branch ?? "shared-or-unknown") path=\(peer.path ?? "unknown")")
+        }
+        if let crossMachine = crossMachineCheckoutLine(targetHost: targetHost, leaderHost: leaderHost) {
+            lines.append(crossMachine)
         }
         lines.append(checkoutTopologyRule(worktreeMode: worktreeMode))
         return lines
@@ -10273,7 +10325,8 @@ final class TeamOrchestrator: ObservableObject {
             "checkout_mode": Self.effectiveCheckoutMode(
                 checkoutMode: team.checkoutMode,
                 worktreeMode: team.worktreeMode,
-                hasPeerMembers: team.agents.contains { $0.hostKey != nil }
+                hasPeerMembers: team.agents.contains { $0.hostKey != nil },
+                workerBranches: team.agents.map(\.worktreeBranch)
             ),
             "remote_project_id": Self.effectiveRemotePresentationProjectID(
                 storedProjectID: team.remotePresentationProjectID,

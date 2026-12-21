@@ -332,14 +332,27 @@ pub(crate) fn team_checkout_topology_lines(result: &Value, task: &Value) -> Vec<
         "LEADER_CHECKOUT_ROLE: integration-owner".to_string(),
         format!("INTEGRATION_TARGET_PATH: {integration_target}"),
     ];
+    // Host keys as the app publishes them: `parallel_telemetry.host` per
+    // member, `remote_project_host` for a leader that is not on this Mac.
+    let host_of = |agent: &Value| -> String {
+        checkout_host_label(agent["parallel_telemetry"]["host"].as_str())
+    };
+    let leader_host = checkout_host_label(result["remote_project_host"].as_str());
+    let target_host = agents
+        .iter()
+        .find(|agent| {
+            target_instance.is_some() && agent["agent_instance_id"].as_str() == target_instance
+        })
+        .map(host_of);
     for agent in agents {
         if target_instance.is_some() && agent["agent_instance_id"].as_str() == target_instance {
             continue;
         }
         lines.push(format!(
-            "PEER_CHECKOUT: name={} instance={} branch={} path={}",
+            "PEER_CHECKOUT: name={} instance={} host={} branch={} path={}",
             agent["name"].as_str().unwrap_or("unknown"),
             agent["agent_instance_id"].as_str().unwrap_or("unknown"),
+            host_of(agent),
             agent["worktree_branch"]
                 .as_str()
                 .unwrap_or("shared-or-unknown"),
@@ -349,6 +362,13 @@ pub(crate) fn team_checkout_topology_lines(result: &Value, task: &Value) -> Vec<
                 .unwrap_or("unknown"),
         ));
     }
+    if let Some(target_host) = target_host.filter(|host| *host != leader_host) {
+        lines.push(format!(
+            "CHECKOUT_MACHINE: This checkout is on {target_host}; LEADER_CHECKOUT_PATH is on {leader_host}. \
+             The two repositories share no refs: the leader cannot read a commit made here, \
+             and this checkout cannot read the leader's, until it is on a shared remote such as origin."
+        ));
+    }
     lines.push(match mode {
         "isolated" => "TOPOLOGY_RULE: Isolated. Each worker writes in its own checkout, which satisfies ownership separation: owned and forbidden path lists are optional, and concurrent write tasks may touch the same paths. Give each task a goal, done criteria, and one verification command. If a task needs a shared-code change, make it there instead of duplicating code or deferring the connection to another worker. The leader merges each task branch serially with git merge and resolves conflicts inside that merge; never copy files out of a task branch instead of merging it.",
         "shared" => "TOPOLOGY_RULE: Workers share one checkout. Serialize writes unless the paths are proven disjoint.",
@@ -356,6 +376,15 @@ pub(crate) fn team_checkout_topology_lines(result: &Value, task: &Value) -> Vec<
         _ => "TOPOLOGY_RULE: Checkout isolation is unknown. Query team.status before concurrent writes.",
     }.to_string());
     lines
+}
+
+/// How a briefing names a machine: the host key, or `local` for the machine
+/// the app runs on. Matches `TeamOrchestrator.checkoutHostLabel`.
+fn checkout_host_label(host: Option<&str>) -> String {
+    host.map(str::trim)
+        .filter(|host| !host.is_empty())
+        .unwrap_or("local")
+        .to_string()
 }
 
 pub(crate) fn append_checkout_contract(lines: &mut Vec<String>) {
@@ -406,10 +435,44 @@ mod checkout_contract_tests {
         let rendered =
             team_checkout_topology_lines(&status, &json!({"agent_instance_id":"a"})).join("\n");
         assert!(rendered.contains("TEAM_CHECKOUT_MODE: isolated"));
-        assert!(
-            rendered.contains("PEER_CHECKOUT: name=reviewer instance=b branch=team/b path=/wt/b")
-        );
+        assert!(rendered.contains(
+            "PEER_CHECKOUT: name=reviewer instance=b host=local branch=team/b path=/wt/b"
+        ));
         assert!(!rendered.contains("PEER_CHECKOUT: name=executor instance=a"));
+        assert!(
+            !rendered.contains("CHECKOUT_MACHINE"),
+            "same machine as the leader"
+        );
+    }
+
+    /// The incident: a worker on mac-sub2 was briefed beside a leader path on
+    /// this Mac with nothing saying the two repositories share no refs.
+    #[test]
+    fn a_worker_on_another_machine_is_told_its_refs_do_not_reach_the_leader() {
+        let status = json!({"checkout_mode":"isolated","working_directory":"/Users/me/repo",
+            "remote_project_host": null, "agents": [
+            {"name":"executor","agent_instance_id":"exec","worktree_branch":"agent/executor-1",
+             "worktree_path":"/w/exec","parallel_telemetry":{"host":"ssh:mac-sub"}},
+            {"name":"architect","agent_instance_id":"arch","worktree_branch":"agent/architect-1",
+             "worktree_path":"/w/arch","parallel_telemetry":{"host":"ssh:mac-sub2"}}
+        ]});
+        let rendered =
+            team_checkout_topology_lines(&status, &json!({"agent_instance_id":"arch"})).join("\n");
+        assert!(rendered.contains(
+            "PEER_CHECKOUT: name=executor instance=exec host=ssh:mac-sub branch=agent/executor-1"
+        ));
+        assert!(rendered.contains(
+            "CHECKOUT_MACHINE: This checkout is on ssh:mac-sub2; LEADER_CHECKOUT_PATH is on local."
+        ));
+        let same = json!({"checkout_mode":"isolated","working_directory":"/r",
+            "remote_project_host":"ssh:mac-sub2","agents":[
+            {"name":"architect","agent_instance_id":"arch","parallel_telemetry":{"host":"ssh:mac-sub2"}}
+        ]});
+        assert!(
+            !team_checkout_topology_lines(&same, &json!({"agent_instance_id":"arch"}))
+                .join("\n")
+                .contains("CHECKOUT_MACHINE")
+        );
     }
 
     #[test]

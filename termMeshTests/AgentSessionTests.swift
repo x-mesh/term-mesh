@@ -656,6 +656,40 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(contract.contains("Do not checkout, reset, merge, or rebase"))
     }
 
+    /// The incident: a worker on mac-sub2 in its own worktree was briefed
+    /// "Workers share one checkout" beside a leader path on this Mac, and
+    /// could take it that the leader read its branch.
+    func testAWorkerOnAnotherMachineIsToldItsRefsDoNotReachTheLeader() {
+        let worker = TeamOrchestrator.workerCheckoutTopologyLines(
+            worktreeMode: "isolated", leaderPath: "/Users/me/repo",
+            integrationTargetPath: "/Users/me/repo", leaderHost: nil,
+            targetInstance: "arch", targetHost: "ssh:mac-sub2",
+            workers: [
+                ("executor", "exec", "agent/executor-1", "/w/exec", "ssh:mac-sub"),
+                ("architect", "arch", "agent/architect-1", "/w/arch", "ssh:mac-sub2"),
+            ]
+        ).joined(separator: "\n")
+        XCTAssertTrue(worker.contains("PEER_CHECKOUT: name=executor instance=exec host=ssh:mac-sub branch=agent/executor-1"))
+        XCTAssertTrue(worker.contains("CHECKOUT_MACHINE: This checkout is on ssh:mac-sub2; LEADER_CHECKOUT_PATH is on local."))
+        XCTAssertNil(TeamOrchestrator.crossMachineCheckoutLine(targetHost: "ssh:a", leaderHost: "ssh:a"))
+        XCTAssertNotNil(TeamOrchestrator.crossMachineCheckoutLine(targetHost: nil, leaderHost: "ssh:a"),
+                        "a local worker under a remote leader is just as far away")
+    }
+
+    func testWorkersOnTheirOwnBranchesAreIsolatedWhateverWasRecorded() {
+        func mode(_ recorded: String, _ branches: [String?]) -> String {
+            TeamOrchestrator.effectiveCheckoutMode(
+                checkoutMode: recorded, worktreeMode: "off", hasPeerMembers: true,
+                workerBranches: branches)
+        }
+        XCTAssertEqual(mode("shared", ["agent/executor-1", "agent/architect-1"]), "isolated")
+        XCTAssertEqual(mode("shared", ["team/shared", "team/shared"]), "shared",
+                       "one branch between them is a shared checkout")
+        XCTAssertEqual(mode("shared", ["agent/executor-1", nil]), "shared",
+                       "a worker without its own branch may be in the primary")
+        XCTAssertEqual(mode("unknown", []), "unknown", "no members yet: the record answers")
+    }
+
     func testCheckoutTopologyMakesLeaderAndPeerIsolationExplicit() {
         let workers: [(name: String, instance: String, branch: String?, path: String?)] = [
             ("executor", "instance-a", "team/t/executor/a", "/wt/a"),
@@ -675,10 +709,12 @@ final class AgentSessionTests: XCTestCase {
 
         let worker = TeamOrchestrator.workerCheckoutTopologyLines(
             worktreeMode: "isolated", leaderPath: "/repo",
-            integrationTargetPath: "/repo", targetInstance: "instance-a",
-            workers: workers
+            integrationTargetPath: "/repo", leaderHost: nil,
+            targetInstance: "instance-a", targetHost: nil,
+            workers: workers.map { ($0.name, $0.instance, $0.branch, $0.path, nil) }
         ).joined(separator: "\n")
-        XCTAssertTrue(worker.contains("PEER_CHECKOUT: name=reviewer instance=instance-b"))
+        XCTAssertTrue(worker.contains("PEER_CHECKOUT: name=reviewer instance=instance-b host=local"))
+        XCTAssertFalse(worker.contains("CHECKOUT_MACHINE"), "same machine as the leader")
         XCTAssertFalse(worker.contains("PEER_CHECKOUT: name=executor instance=instance-a"))
         XCTAssertTrue(worker.contains("owned and forbidden path lists are optional"))
         XCTAssertTrue(worker.contains("instead of duplicating code"))
@@ -696,7 +732,8 @@ final class AgentSessionTests: XCTestCase {
     func testEffectiveCheckoutModePrefersTheRecordedLayout() {
         func mode(_ checkout: String, _ worktree: String) -> String {
             TeamOrchestrator.effectiveCheckoutMode(
-                checkoutMode: checkout, worktreeMode: worktree, hasPeerMembers: false
+                checkoutMode: checkout, worktreeMode: worktree, hasPeerMembers: false,
+                workerBranches: []
             )
         }
         // The all-peer project this exists for.
@@ -715,13 +752,15 @@ final class AgentSessionTests: XCTestCase {
         // worktrees.
         XCTAssertEqual(
             TeamOrchestrator.effectiveCheckoutMode(
-                checkoutMode: "unknown", worktreeMode: "off", hasPeerMembers: true
+                checkoutMode: "unknown", worktreeMode: "off", hasPeerMembers: true,
+                workerBranches: []
             ),
             "unknown"
         )
         XCTAssertEqual(
             TeamOrchestrator.effectiveCheckoutMode(
-                checkoutMode: "isolated", worktreeMode: "off", hasPeerMembers: true
+                checkoutMode: "isolated", worktreeMode: "off", hasPeerMembers: true,
+                workerBranches: []
             ),
             "isolated"
         )
@@ -3931,6 +3970,41 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(lost.first?.1, .noStatusDeadline(0.05))
         XCTAssertEqual(s.pendingTaskIdForTesting, "quiet",
                        "a late explicit STATUS can still close it")
+    }
+
+    /// The incident: the worker's first turn ended in an error (a login that
+    /// had expired) before it said anything about the task. Waiting the full
+    /// deadline left the task open until the next dispatch, and that task's
+    /// own reply then failed as ambiguous.
+    func testATurnThatFailsBeforeAStatusSettlesItsTaskAtOnce() {
+        var lost: [(String, AgentSession.TaskCorrelationLoss)] = []
+        let s = AgentSession(pendingTaskStatusDeadline: 600)
+        s.onTaskCorrelationLost = { task, loss in lost.append((task, loss)) }
+        s.startRemote { _ in }
+        try? s.send("TASK_ID: authfail\nwork", from: .leader)
+        s.ingestForTesting(event([
+            "type": "result", "is_error": true, "subtype": "error_during_execution",
+            "result": "Failed to authenticate: this login reached its time limit",
+        ]))
+
+        XCTAssertEqual(lost.map(\.0), ["authfail"])
+        XCTAssertEqual(lost.first?.1, .turnFailed("Failed to authenticate: this login reached its time limit"))
+        XCTAssertNil(s.pendingTaskIdForTesting)
+        XCTAssertEqual(
+            AgentSession.TaskCorrelationLoss.turnFailed("boom").reason,
+            "The turn failed before an explicit STATUS: boom")
+    }
+
+    func testAFailedTurnThatStatesAStatusIsNotOverruled() {
+        var lost: [String] = []
+        let s = AgentSession(pendingTaskStatusDeadline: 600)
+        s.onTaskCorrelationLost = { task, _ in lost.append(task) }
+        s.startRemote { _ in }
+        try? s.send("TASK_ID: stated2\nwork", from: .leader)
+        s.ingestForTesting(event([
+            "type": "result", "is_error": true, "result": "STATUS: BLOCKED\nNEXT: need a key",
+        ]))
+        XCTAssertTrue(lost.isEmpty, "the worker's own verdict settles it")
     }
 
     func testTheStatusDeadlineNeverFiresAfterAnExplicitStatus() async throws {
