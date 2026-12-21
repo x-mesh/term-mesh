@@ -453,9 +453,14 @@ extension TerminalController {
         // Capture the main window on main thread
         var captureError: String?
         _ = v2MainExec(timeout: 5) {
-            let target = windowIdentifier.map { id in
-                NSApp.windows.first { $0.identifier?.rawValue == id }
-            } ?? (NSApp.mainWindow ?? NSApp.windows.first)
+            let mainTarget = NSApp.mainWindow ?? NSApp.windows.first
+            // Sheets are separate windows without an identifier, and the main
+            // window's image does not include them.
+            let target = windowIdentifier == "attached-sheet"
+                ? NSApp.windows.lazy.compactMap(\.attachedSheet).first
+                : windowIdentifier.map { id in
+                    NSApp.windows.first { $0.identifier?.rawValue == id }
+                } ?? mainTarget
             guard let window = target else {
                 captureError = windowIdentifier.map { "No window with identifier \($0)" } ?? "No window available"
                 return

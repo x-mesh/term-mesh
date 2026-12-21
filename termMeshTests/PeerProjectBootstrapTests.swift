@@ -298,7 +298,7 @@ final class PeerProjectBootstrapTests: XCTestCase {
         )
         let text = try! XCTUnwrap(PeerProjectBootstrap.script(for: plan, gitURL: "u"))
         // Every step is guarded on its own result already existing.
-        XCTAssertTrue(text.contains("if test -d '/app/p/x'/.git; then :; else"))
+        XCTAssertTrue(text.contains("if tm_is_repo_root '/app/p/x'; then"))
         XCTAssertTrue(text.contains("git -C '/app/p/x-a' rev-parse --git-dir"))
         // A branch left over from a previous run is the normal second visit.
         XCTAssertTrue(text.contains("show-ref --verify --quiet refs/heads/'agent/a'"))
@@ -830,6 +830,21 @@ final class PeerProjectBootstrapTests: XCTestCase {
                 "expected \(path) to be refused"
             )
         }
+    }
+
+    func test_remote_setup_refusal_is_shown_as_its_own_sentence() {
+        // ssh joins the script's stdout and stderr into one detail.
+        let error = PeerHostReadinessError.sshFailed(
+            """
+            tm-primary-owned=0
+            term-mesh: /app/tm-projects/bloom already has files. Use Existing folder to open it, or choose an empty folder.
+            """
+        )
+
+        XCTAssertEqual(
+            PeerProjectBootstrap.remoteFailureDescription(error, gitURL: nil),
+            "/app/tm-projects/bloom already has files. Use Existing folder to open it, or choose an empty folder."
+        )
     }
 
     func test_remote_git_ssh_auth_failure_has_an_actionable_message() {
@@ -2635,9 +2650,13 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: root) }
         let source = root + "/source"
         try await seedRepository(at: source)
-        // The user's own checkout, sitting exactly where the placement points.
+        // The user's own checkout of the same repository, sitting exactly
+        // where the placement points. It has to be a clone of `source`: setup
+        // refuses to reuse a repository whose origin is something else.
         let theirs = root + "/theirs"
-        try await seedRepository(at: theirs)
+        try await PeerProjectBootstrap.runLocalScript(
+            "git clone -q '\(source)' '\(theirs)'", timeoutSeconds: 60
+        )
 
         let owned = try await PeerProjectBootstrap.runLocal(
             plan: PeerProjectBootstrap.Plan(primaryPath: theirs, agentCheckouts: []),
@@ -2654,6 +2673,376 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: theirs + "/file.txt"),
             "the user's checkout must be left exactly as it was"
+        )
+    }
+}
+
+/// The folder a clone or an empty project lands in, judged before setup by the
+/// sheet and again by the setup script. Each case is one shape a destination
+/// folder really had when New Project stopped halfway or used the wrong
+/// repository (2026-12-21).
+final class ProjectFolderVerdictTests: XCTestCase {
+    private var root = ""
+    private var upstream = ""
+    private var otherUpstream = ""
+
+    override func setUpWithError() throws {
+        root = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("tm-folder-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        upstream = try makeUpstream("up")
+        otherUpstream = try makeUpstream("other")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(atPath: root)
+    }
+
+    // MARK: setup script
+
+    func test_clone_into_a_folder_with_files_stops_with_a_readable_reason_and_keeps_the_files() throws {
+        let primary = path("project")
+        try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: true)
+        try write("notes", to: primary + "/notes.md")
+
+        let run = shell(try cloneScript(primary: primary, url: upstream))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("is not empty"), reason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary + "/notes.md"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary + "/.git"))
+    }
+
+    func test_clone_into_another_repository_stops_instead_of_using_it() throws {
+        let primary = path("project")
+        XCTAssertEqual(shell("git clone -q \(q(otherUpstream)) \(q(primary))").status, 0)
+
+        let run = shell(try cloneScript(primary: primary, url: upstream))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("another repository"), reason)
+        XCTAssertTrue(reason.contains(otherUpstream), reason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary + "/.git"),
+                      "the other repository must be left as it was")
+    }
+
+    func test_clone_reuses_the_same_repository_spelled_another_way() throws {
+        let primary = path("project")
+        XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(primary))").status, 0)
+
+        let run = shell(try cloneScript(primary: primary, url: "file://\(upstream)/"))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertFalse(PeerProjectBootstrap.primaryOwned(inScriptOutput: run.stdout),
+                       "a reused checkout is not this run's to delete")
+    }
+
+    func test_clone_reuses_a_linked_worktree_of_the_same_repository() throws {
+        let main = path("main")
+        let linked = path("linked")
+        XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(main))").status, 0)
+        XCTAssertEqual(shell("git -C \(q(main)) worktree add -q \(q(linked)) -b side").status, 0)
+
+        let run = shell(try cloneScript(primary: linked, url: upstream))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+    }
+
+    func test_clone_onto_a_file_names_the_problem() throws {
+        let primary = path("project")
+        try write("x", to: primary)
+
+        let run = shell(try cloneScript(primary: primary, url: upstream))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("is a file"), reason)
+    }
+
+    func test_empty_project_refuses_a_folder_with_files() throws {
+        let primary = path("project")
+        try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: true)
+        try write("hi", to: primary + "/a.txt")
+
+        let run = shell(try emptyScript(primary: primary))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("already has files"), reason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary + "/.git"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary + "/a.txt"))
+    }
+
+    func test_empty_project_refuses_a_folder_inside_another_repository() throws {
+        let outer = path("outer")
+        XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(outer))").status, 0)
+        let primary = outer + "/sub"
+
+        let run = shell(try emptyScript(primary: primary))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("inside the Git repository"), reason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary),
+                       "the folder this run made is rolled back")
+    }
+
+    func test_empty_project_still_creates_a_repository_in_a_new_folder() throws {
+        let primary = path("project")
+
+        let run = shell(try emptyScript(primary: primary))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(shell("git -C \(q(primary)) rev-parse --verify HEAD").status, 0)
+    }
+
+    func test_existing_folder_without_git_explains_why_agents_cannot_get_worktrees() throws {
+        let primary = path("project")
+        try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: true)
+        try write("x", to: primary + "/f")
+        let plan = PeerProjectBootstrap.Plan(
+            primaryPath: primary,
+            agentCheckouts: [(agent: "a", path: path("project-a"), branch: "agent/a")]
+        )
+        let script = try XCTUnwrap(
+            PeerProjectBootstrap.script(for: plan, gitURL: nil, sourceKind: .existingFolder)
+        )
+
+        let run = shell(script)
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("Shared primary checkout"), reason)
+    }
+
+    func test_bootstrap_error_shows_only_the_refusal() {
+        let error = PeerProjectBootstrap.ProjectBootstrapError.commandFailed(
+            "Cloning…\nterm-mesh: /x is a file, not a folder.\n"
+        )
+        XCTAssertEqual(error.errorDescription, "/x is a file, not a folder.")
+        XCTAssertEqual(
+            PeerProjectBootstrap.remoteFailureDescription(error, gitURL: "u"),
+            "/x is a file, not a folder."
+        )
+    }
+
+    func test_an_agent_worktree_folder_with_files_stops_setup_and_keeps_the_files() throws {
+        let primary = path("project")
+        let taken = primary + "-a"
+        try FileManager.default.createDirectory(atPath: taken, withIntermediateDirectories: true)
+        try write("mine", to: taken + "/mine.txt")
+        let plan = PeerProjectBootstrap.Plan(
+            primaryPath: primary,
+            agentCheckouts: [
+                (agent: "a", path: taken, branch: "agent/a"),
+                (agent: "b", path: primary + "-b", branch: "agent/b"),
+            ]
+        )
+        let script = try XCTUnwrap(
+            PeerProjectBootstrap.script(
+                for: plan, gitURL: upstream, sourceKind: .clone, memMeshProjectID: "demo"
+            )
+        )
+
+        let run = shell(script)
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr))
+        XCTAssertTrue(reason.contains("agent worktree"), reason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: taken + "/mine.txt"),
+                      "rollback must not delete a folder the user had filled")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary),
+                       "the clone this run made is rolled back")
+    }
+
+    func test_clone_reuses_a_checkout_whose_origin_uses_an_ssh_alias() throws {
+        let primary = path("project")
+        XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(primary))").status, 0)
+        XCTAssertEqual(
+            shell("git -C \(q(primary)) remote set-url origin git@github-work:x-mesh/term-mesh.git").status,
+            0
+        )
+
+        let run = shell(try cloneScript(primary: primary, url: "https://github.com/x-mesh/term-mesh"))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+    }
+
+    // MARK: URL identity
+
+    func test_swift_and_shell_agree_on_what_the_same_repository_is() {
+        let urls = [
+            "git@github.com:X-Mesh/term-mesh.git",
+            "ssh://git@github.com:22/x-mesh/term-mesh",
+            "ssh://git@github.com/x-mesh/term-mesh.git/",
+            "https://github.com/x-mesh/term-mesh",
+            "https://user:token@github.com/x-mesh/term-mesh.git",
+            "file:///tmp/up.git",
+            "/tmp/up.git/",
+            "git@github-work:x-mesh/term-mesh",
+            "",
+        ]
+        for url in urls {
+            let shellValue = shell(
+                PeerProjectBootstrap.shellHelpers + "; tm_norm_url \(q(url))"
+            ).stdout.trimmingCharacters(in: .newlines)
+            XCTAssertEqual(RepositoryIdentity.normalized(url), shellValue, url)
+        }
+        XCTAssertTrue(RepositoryIdentity.same(urls[0], urls[1]))
+        XCTAssertTrue(RepositoryIdentity.same(urls[0], urls[3]))
+        XCTAssertTrue(RepositoryIdentity.same(urls[3], urls[4]))
+        XCTAssertTrue(RepositoryIdentity.same(urls[5], urls[6]))
+        XCTAssertTrue(RepositoryIdentity.same(urls[0], urls[7]))
+        XCTAssertFalse(RepositoryIdentity.same(urls[0], "git@github.com:x-mesh/term-mesh-fork.git"))
+        XCTAssertFalse(RepositoryIdentity.same(urls[0], "git@github.com:jinwoo/term-mesh.git"))
+    }
+
+    // MARK: sheet inspection
+
+    func test_inspection_judges_each_destination_like_the_script_does() async throws {
+        let missing = path("missing")
+        let empty = path("empty")
+        let files = path("files")
+        let same = path("same")
+        let other = path("other")
+        try FileManager.default.createDirectory(atPath: empty, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: files, withIntermediateDirectories: true)
+        try write("n", to: files + "/notes.md")
+        XCTAssertEqual(shell("git clone -q \(q(upstream)) \(q(same))").status, 0)
+        XCTAssertEqual(shell("git clone -q \(q(otherUpstream)) \(q(other))").status, 0)
+
+        func verdict(_ folder: String, _ kind: ProjectSourceKind = .clone) async throws
+            -> ProjectFolderInspection.Verdict? {
+            let loaded = await ProjectFolderInspection.load(path: folder, host: nil)
+            let inspection = try XCTUnwrap(loaded, "could not read \(folder)")
+            return inspection.verdict(sourceKind: kind, gitURL: upstream)
+        }
+
+        let missingVerdict = try await verdict(missing)
+        XCTAssertEqual(missingVerdict, .willCreate)
+        let emptyVerdict = try await verdict(empty)
+        XCTAssertEqual(emptyVerdict, .willCreate)
+        let sameVerdict = try await verdict(same)
+        XCTAssertEqual(sameVerdict, .reuse(branch: "main", hasChanges: false))
+
+        let otherVerdict = try await verdict(other)
+        guard case let .blocked(reason, free, canOpen)? = otherVerdict else {
+            return XCTFail("another repository must block: \(String(describing: otherVerdict))")
+        }
+        XCTAssertTrue(reason.contains("another repository"))
+        XCTAssertEqual(free.map { ($0 as NSString).lastPathComponent }, "other-2")
+        XCTAssertTrue(canOpen)
+
+        let filesVerdict = try await verdict(files)
+        guard case let .blocked(filesReason, _, _)? = filesVerdict else {
+            return XCTFail("a folder with files must block a clone")
+        }
+        XCTAssertTrue(filesReason.contains("notes.md"), filesReason)
+
+        let emptyInsideRepo = try await verdict(same + "/new", .empty)
+        guard case .blocked? = emptyInsideRepo else {
+            return XCTFail("an empty project inside another repository must block")
+        }
+        let cloneInsideRepo = try await verdict(same + "/new", .clone)
+        XCTAssertEqual(cloneInsideRepo, .willCreate)
+
+        let loaded = await ProjectFolderInspection.load(path: same, host: nil)
+        let sameInspection = try XCTUnwrap(loaded)
+        XCTAssertNil(
+            sameInspection.verdict(sourceKind: .clone, gitURL: "  "),
+            "with no URL yet there is nothing to compare the folder with"
+        )
+        XCTAssertEqual(
+            sameInspection.verdict(sourceKind: .clone, gitURL: upstream, gitBranch: "release"),
+            .reuse(branch: "main", hasChanges: false, requestedBranch: "release")
+        )
+        XCTAssertEqual(
+            sameInspection.verdict(sourceKind: .clone, gitURL: upstream, gitBranch: "main"),
+            .reuse(branch: "main", hasChanges: false)
+        )
+    }
+
+    // MARK: helpers
+
+    private func path(_ name: String) -> String {
+        (root as NSString).appendingPathComponent(name)
+    }
+
+    private func q(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private func write(_ text: String, to path: String) throws {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+    }
+
+    private func makeUpstream(_ name: String) throws -> String {
+        let bare = path("\(name).git")
+        let seed = path("\(name)-seed")
+        let commands = [
+            "git init -q --bare -b main \(q(bare))",
+            "git init -q -b main \(q(seed))",
+            "git -C \(q(seed)) -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init",
+            "git -C \(q(seed)) push -q \(q(bare)) main",
+        ]
+        for command in commands {
+            let run = shell(command)
+            XCTAssertEqual(run.status, 0, "\(command): \(run.stderr)")
+        }
+        return bare
+    }
+
+    /// Built the way a real creation builds it: an agent checkout and the
+    /// mem-mesh step come after the primary step. A guard that relies on
+    /// `set -e` does nothing there, because `set -e` does not apply inside
+    /// any but the last element of an `&&` chain.
+    private func cloneScript(primary: String, url: String) throws -> String {
+        try XCTUnwrap(
+            PeerProjectBootstrap.script(
+                for: realisticPlan(primary: primary),
+                gitURL: url,
+                sourceKind: .clone,
+                memMeshProjectID: "demo"
+            )
+        )
+    }
+
+    private func emptyScript(primary: String) throws -> String {
+        try XCTUnwrap(
+            PeerProjectBootstrap.script(
+                for: realisticPlan(primary: primary),
+                gitURL: nil,
+                sourceKind: .empty,
+                memMeshProjectID: "demo"
+            )
+        )
+    }
+
+    private func realisticPlan(primary: String) -> PeerProjectBootstrap.Plan {
+        PeerProjectBootstrap.Plan(
+            primaryPath: primary,
+            agentCheckouts: [(agent: "a", path: primary + "-a", branch: "agent/a")]
+        )
+    }
+
+    private func shell(_ script: String) -> (status: Int32, stdout: String, stderr: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do { try process.run() } catch { return (-1, "", "\(error)") }
+        let stdout = out.fileHandleForReading.readDataToEndOfFile()
+        let stderr = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (
+            process.terminationStatus,
+            String(decoding: stdout, as: UTF8.self),
+            String(decoding: stderr, as: UTF8.self)
         )
     }
 }
