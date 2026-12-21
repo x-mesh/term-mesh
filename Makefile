@@ -362,7 +362,7 @@ dmg-package:
 		echo "==> Bundled binaries:" && \
 		ls -la "$$STAGING/term-mesh.app/Contents/Resources/bin/" && \
 		"$(PROJECT_DIR)/scripts/check-bundle-binaries.sh" "$$STAGING/term-mesh.app" && \
-		create-dmg \
+		"$(PROJECT_DIR)/scripts/create-dmg-with-retry.sh" \
 			--volname "term-mesh" \
 			--window-pos 200 120 \
 			--window-size 600 400 \
