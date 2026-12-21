@@ -38,12 +38,17 @@ EOF
 # `hdiutil info` lists each read-write image a refused run left in out/ as
 # mounted on /dev/disk9<n>, next to an unrelated create-dmg image elsewhere
 # (/dev/disk42) and one in out/ made for another output name (/dev/disk43).
-# `hdiutil detach` records the device it was given.
+# `hdiutil detach` records the device it was given. $DMG_TEST_DIR/fail names
+# a command to fail instead: "info", or "detach" (fails after recording).
 cat > "$fakes/hdiutil" <<'EOF'
 #!/usr/bin/env bash
 out="$(cd "$DMG_TEST_DIR/out" && pwd -P)"
+fail=$(cat "$DMG_TEST_DIR/fail" 2>/dev/null)
 case "$1" in
   info)
+    if [[ "$fail" == info ]]; then
+      echo "hdiutil: info failed - Resource busy" >&2; exit 1
+    fi
     block() { printf '%s\n' "================================================" \
       "image-path      : $1" "writeable       : TRUE" \
       "/dev/$2	GUID_partition_scheme	" "/dev/${2}s1	Apple_HFS	/Volumes/$3"; }
@@ -54,7 +59,11 @@ case "$1" in
       n=$(basename "$rw" | cut -d. -f2)
       block "$rw" "disk9$n" "dmg.own$n"
     done ;;
-  detach) echo "detach $2" >> "$DMG_TEST_DIR/hdiutil.log" ;;
+  detach)
+    echo "detach $2" >> "$DMG_TEST_DIR/hdiutil.log"
+    if [[ "$fail" == detach ]]; then
+      echo "hdiutil: couldn't unmount \"$2\" - Resource busy" >&2; exit 16
+    fi ;;
 esac
 EOF
 chmod +x "$fakes/create-dmg" "$fakes/hdiutil"
@@ -65,6 +74,7 @@ run() { # name expected_status expected_calls plan...
   printf '%s\n' "$@" > "$work/plan"
   echo 0 > "$work/calls"
   rm -rf "$work/out" "$work/hdiutil.log"; mkdir -p "$work/out" "$work/src"
+  printf '%s' "${HDIUTIL_FAIL-}" > "$work/fail"
   touch "$work/hdiutil.log"
   local -a env=(DMG_TEST_DIR="$work" PATH="$fakes:$PATH" CREATE_DMG_RETRY_DELAY=0)
   [[ -n ${ATTEMPTS+x} ]] && env+=(CREATE_DMG_ATTEMPTS="$ATTEMPTS")
@@ -101,6 +111,12 @@ run "gives up after three refusals with create-dmg's status" 64 3 applescript ap
 run "returns another failure at once" 1 1 other ok
 
 run "returns another failure after a refusal" 1 2 applescript other ok
+
+HDIUTIL_FAIL=info run "stops when hdiutil cannot list the refused run's image" 64 1 applescript ok &&
+  check "says why it stopped" grep -q "hdiutil info failed" "$work/output"
+
+HDIUTIL_FAIL=detach run "stops when the refused run's image cannot be detached" 64 1 applescript ok &&
+  check "names the device it could not detach" grep -q "could not detach /dev/disk91" "$work/output"
 
 ATTEMPTS=1 run "CREATE_DMG_ATTEMPTS=1 does not retry" 64 1 applescript ok &&
   check "nothing is detached without a retry" test ! -s "$work/hdiutil.log"
