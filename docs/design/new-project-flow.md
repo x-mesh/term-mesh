@@ -23,7 +23,8 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 | clone | 다른 origin 저장소 | clone 건너뛰고 그 저장소로 팀 시작 | 잘못된 저장소를 조용히 사용 |
 | empty | 파일 있음, Git 아님 | `git init` 후 빈 커밋. 파일은 추적되지 않음 | 에이전트 worktree에 사용자 파일이 없음 |
 | empty | 다른 저장소의 하위 폴더 | 이미 저장소로 보고 init 생략 | 상위 저장소에서 worktree를 만듦 |
-| existing | 파일 있음, Git 아님 + worktree per agent | `test -z` 실패로 중단 | 시트의 `agentsMustShareFolder` 판정이 늦거나 실패하면 발생(추정) |
+| existing | 커밋 없는 저장소(`git init`만) + worktree per agent | "Could not create the project team."로 중단 | 시트가 Git 폴더로 판정해 worktree를 허용하고, HEAD가 없어 worktree 생성이 실패한다(5단계에서 확인·수정) |
+| existing | 다른 저장소의 하위 폴더 + worktree per agent | 상위 저장소 전체로 worktree를 만듦 | 에이전트가 고른 폴더가 아닌 상위 저장소 루트에서 일한다(5단계에서 수정) |
 
 파일이 지워지는 원인은 `set -e`의 예외 규칙이다. `&&`로 이은 목록에서 마지막이 아닌 명령이 실패하면 `set -e`가 셸을 멈추지 않는다. 그래서 `test -z` 실패를 지나 `tm_primary_owned=1`이 설정되고, 뒤이은 `git clone` 실패가 롤백을 부른다. 롤백은 이 실행이 폴더를 만들었다고 보고 내용을 지운다. 에이전트 worktree 단계도 같은 구조였다.
 
@@ -117,5 +118,25 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 
 - `tm_norm_url`은 POSIX BRE만 쓰지만, GNU sed(Linux 원격 머신)에서는 실행해 보지 않았다.
 
-- existing 폴더 중단 사례가 `agentsMustShareFolder` 판정 지연 때문인지는 추정이다. 1단계 테스트에서 확인한다.
+- existing 폴더 중단의 원인은 판정 지연이 아니었다. 시트는 판정 전에 공유 폴더로 두므로 지연만으로는 중단되지 않는다. 5단계에서 mac-sub로 재현해 원인을 확정했다.
 - 원격 머신별 CLI 설치 여부는 확인하지 않는다(`ProviderDetector`는 이 Mac만 본다). Team 단계의 배지는 로컬 기준임을 표시하거나 별도 작업으로 둔다.
+
+### 5단계 — existing 폴더의 에이전트 worktree
+
+mac-sub에서 `debug.project.creation_attempt`로 폴더 상태별 생성을 실행해 재현했다.
+
+| 폴더 상태 | worktree | 이전 결과 |
+|---|---|---|
+| 파일 있음, Git 아님 | 공유 | 생성됨 |
+| 파일 있음, Git 아님 | 에이전트별 | "Could not create the project team."으로 중단 |
+| `git init`만 하고 커밋 없음 | 에이전트별 | 같은 문구로 중단. 실제 원인은 `cannot resolve HEAD` |
+| 정상 저장소 | 에이전트별 | 생성됨 |
+| 다른 저장소의 하위 폴더 | 에이전트별 | 생성되지만 worktree가 상위 저장소 전체이고, 에이전트는 그 루트에서 일함 |
+
+- 원인 1: 시트의 판정이 `git rev-parse --is-inside-work-tree`라서 커밋 없는 저장소와 하위 폴더도 Git 폴더로 봤다.
+- 원인 2: 로컬 에이전트 worktree는 bootstrap 스크립트가 아니라 `TeamOrchestrator.createTeam`이 만든다. 실패하면 이유 없이 nil을 돌려줘서 시트가 원인을 보여 줄 수 없었다. 1단계의 스크립트 가드는 이 경로를 지나지 않는다.
+- 수정:
+  - 시트 판정을 `RemoteDirectoryLookup.GitFolderState`(repository, noCommits, insideRepository, notRepository)로 바꿨다. `--show-toplevel`이 폴더 자신이고 HEAD가 있을 때만 에이전트별 worktree를 허용한다. 나머지는 공유 폴더로 강제하고 이유를 Advanced options와 Project 단계 경고에 보여 준다. 판정 명령 자체가 실패하면 이유 없이 공유로 둔다.
+  - `TeamOrchestrator.lastTeamCreationFailure`에 실패 이유를 남기고, 생성 흐름이 그 이유를 오류 문구로 쓴다.
+- 회귀 테스트: `tests_v2/test_project_existing_folder_worktrees.py`(시트를 거치지 않는 경로에서 이유 문구와 파일 보존 확인), 단위 테스트(판정 상태 4가지를 실제 `sh`로 확인).
+- 남은 것: worktree 생성 실패 때 orchestrator가 띄우는 별도 경고창은 그대로 두었다. 생성 후 삭제한 프로젝트의 에이전트 worktree가 `~/.term-mesh/worktrees/`에 남는 경우를 재현 중에 봤지만 조사하지 않았다.
