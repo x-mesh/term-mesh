@@ -1026,6 +1026,47 @@ final class CreationBlockerCollectionTests: XCTestCase {
         return row
     }
 
+    private func remoteHost(_ id: String, binDirs: [String] = [], launchable: Bool) -> HostEntry {
+        let endpoint = PeerHostEndpointProvenance(
+            sshTarget: "root@\(id)", port: nil, identityFile: nil, remoteSocket: "/tmp/peer.sock"
+        )
+        var host = HostEntry(
+            id: id, displayName: id, connectionState: .connected, workspaces: [],
+            activeSockPath: "/tmp/active.sock", sshTarget: "root@\(id)",
+            remoteSockPath: "/tmp/peer.sock", sshPort: nil, identityFile: nil,
+            profileID: nil, configuredEndpoint: endpoint
+        )
+        if launchable {
+            XCTAssertTrue(host.acceptAuthenticatedHostCLIBinDirs(binDirs, provenance: endpoint))
+        }
+        return host
+    }
+
+    func test_the_cli_check_asks_only_machines_in_use_once_they_are_launchable() {
+        let ready = remoteHost("box", launchable: true)
+        let preparing = remoteHost("slow", launchable: false)
+        let unused = remoteHost("idle", launchable: true)
+        XCTAssertTrue(preparing.isConnected, "connected before its bin dirs land")
+
+        let asked = RemoteCLICheck.hostsToAsk(
+            leaderHostKey: "slow",
+            rows: [row("reviewer", cli: "codex", on: "box"), row("executor", cli: "claude", on: nil)],
+            hosts: [ready, preparing, unused]
+        )
+        XCTAssertEqual(asked.map(\.id), ["box"])
+    }
+
+    func test_the_cli_answer_is_asked_again_when_the_machine_reports_other_bin_dirs() {
+        let before = remoteHost("box", binDirs: ["/opt/a/bin"], launchable: true)
+        let after = remoteHost("box", binDirs: ["/opt/b/bin"], launchable: true)
+        let same = remoteHost("box", binDirs: ["/opt/a/bin"], launchable: true)
+        let other = remoteHost("box2", binDirs: ["/opt/a/bin"], launchable: true)
+
+        XCTAssertNotEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(after))
+        XCTAssertNotEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(other))
+        XCTAssertEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(same))
+    }
+
     func test_a_cli_a_remote_machine_lacks_warns_on_the_team_step_against_its_plan_row() {
         let reviewer = row("reviewer", cli: "codex", on: "box")
         let local = row("executor", cli: "gemini", on: nil)

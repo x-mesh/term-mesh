@@ -118,6 +118,24 @@ enum RemoteCLICheck {
         let message: String
     }
 
+    /// Remote machines the leader or an agent will run on, once launchable:
+    /// a host is connected before it reports its bin dirs, and asking in
+    /// between misses a CLI installed in one of them.
+    static func hostsToAsk(
+        leaderHostKey: String?,
+        rows: [TeamAgentRow],
+        hosts: [HostEntry]
+    ) -> [HostEntry] {
+        let keys = Set(([leaderHostKey] + rows.map(\.hostKey)).compactMap { $0 })
+        return hosts.filter { keys.contains($0.id) && $0.isLaunchable }
+    }
+
+    /// Host and the bin dirs it reported, so a reconnect that reports
+    /// other dirs is asked again.
+    static func cacheKey(_ host: HostEntry) -> String {
+        ([host.id] + host.hostCLIBinDirs).joined(separator: "\u{0}")
+    }
+
     static func missing(
         leaderCLI: String,
         leaderHostKey: String?,
@@ -384,7 +402,7 @@ struct NewProjectView: View {
     @State private var existingFolderGit: (id: String, state: RemoteDirectoryLookup.GitFolderState)?
     /// What each remote machine answered about its agent CLIs, by host key.
     /// Kept per machine, so switching back to one does not ask it again.
-    /// Keyed by `remoteCLICacheKey`, so a reconnect that reports other bin
+    /// Keyed by `RemoteCLICheck.cacheKey`, so a reconnect that reports other bin
     /// dirs is asked again.
     @State private var remoteCLIAvailability: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
     /// What is at the clone or empty-project destination, read on the
@@ -2161,25 +2179,17 @@ struct NewProjectView: View {
         return "\(runsOnHostKey ?? "")\u{0}\(trimmedDirectory)"
     }
 
-    /// Remote machines the leader or an agent will run on, once launchable:
-    /// a host is connected before it reports its bin dirs, and asking in
-    /// between misses a CLI installed in one of them.
     private var remoteCLIHosts: [HostEntry] {
-        let keys = Set(([runsOnHostKey] + agents.map(\.hostKey)).compactMap { $0 })
-        return placeableHosts.filter { keys.contains($0.id) && $0.isLaunchable }
-    }
-
-    private static func remoteCLICacheKey(_ host: HostEntry) -> String {
-        ([host.id] + host.hostCLIBinDirs).joined(separator: "\u{0}")
+        RemoteCLICheck.hostsToAsk(leaderHostKey: runsOnHostKey, rows: agents, hosts: placeableHosts)
     }
 
     private var remoteCLILookupID: String {
-        remoteCLIHosts.map(Self.remoteCLICacheKey).sorted().joined(separator: "\u{1}")
+        remoteCLIHosts.map(RemoteCLICheck.cacheKey).sorted().joined(separator: "\u{1}")
     }
 
     private func loadRemoteCLIAvailability() async {
         for host in remoteCLIHosts {
-            let key = Self.remoteCLICacheKey(host)
+            let key = RemoteCLICheck.cacheKey(host)
             guard remoteCLIAvailability[key] == nil,
                   let answer = await TeamOrchestrator.remoteCLIAvailability(host: host)
             else { continue }
@@ -2191,7 +2201,7 @@ struct NewProjectView: View {
     private var missingRemoteCLIs: [RemoteCLICheck.Missing] {
         var byHost: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
         for host in remoteCLIHosts {
-            byHost[host.id] = remoteCLIAvailability[Self.remoteCLICacheKey(host)]
+            byHost[host.id] = remoteCLIAvailability[RemoteCLICheck.cacheKey(host)]
         }
         return RemoteCLICheck.missing(
             leaderCLI: leaderCli,
