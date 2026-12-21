@@ -1,7 +1,7 @@
 # 설계 — New Project 흐름 개선 (단계형 시트)
 
 작성일: 2026-12-21
-상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict`(#1446), 2단계는 `feat/new-project-step-tabs`(#1448), 3단계는 `feat/new-project-review-plan` 브랜치에서 구현했다.
+상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict`(#1446), 2단계는 `feat/new-project-step-tabs`(#1448), 3단계는 `feat/new-project-review-plan`(#1449), 4단계는 `feat/new-project-progress` 브랜치에서 구현했다.
 관련 코드: `Sources/NewProjectView.swift`, `Sources/PeerProjectBootstrap.swift`, `Sources/TeamAgentComposer.swift`, `Sources/TerminalController+Debug.swift`(`project.create`), `Sources/TeamOrchestrator+RemoteAgent.swift`(원격 에이전트 추가)
 시안: `.jstyle/new-project-flow/board2/e/` (로컬 전용, Git 제외)
 
@@ -99,6 +99,12 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 
 - 전체 진행 막대와 단계 수 표시. 에이전트별 하위 행.
 - 로그 창은 3절 결정에 따라 제외한다.
+- 구현 결과:
+  - 제목 아래에 진행 막대를 둔다. 실행 중인 단계는 절반으로 센다. 단계가 오래 걸려도 시작하는 순간 막대가 움직이게 하기 위해서다. 실패하면 막대가 빨간색이 된다.
+  - 단계를 "Prepare folders", "Start the team", "Clean up" 세 묶음으로 나눈다. 묶음은 `create`가 보고하는 id 접두사로 정한다. 묶음 제목 옆에 완료 수를 보이되, 시작 전(Review)에는 모두 0이므로 숨긴다.
+  - 에이전트 행은 리더 아래 하위 행으로 들여 쓴다. Review와 진행 화면이 같은 묶음 뷰를 쓴다.
+  - 시안의 "STATUS 대기" 표시는 넣지 않았다. 에이전트가 STATUS를 보냈는지 시트에 알리는 이벤트가 없다.
+  - DEBUG 빌드에서 `termMesh.debug.newProjectProgressPreview`를 켜면 시트가 진행 중인 예시 상태로 열린다. Create를 누르는 소켓 명령이 없어서, 진행 화면 캡처에 쓴다.
 
 ## 5. 검증
 
