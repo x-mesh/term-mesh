@@ -84,6 +84,15 @@ def main() -> int:
                 if state == "created":
                     deleted = c.debug_project_delete(name)
                     wait(c.debug_project_delete_status, str(deleted["operation_id"]), 30)
+                    # Agent worktrees go away after the delete settles; the
+                    # source repository has to outlive that, or they stay.
+                    paths = [item["path"] for item in status.get("checkouts") or []
+                             if item.get("path") and item["path"] != directory]
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline and any(os.path.exists(x) for x in paths):
+                        time.sleep(0.5)
+                    for leftover in [x for x in paths if os.path.exists(x)]:
+                        print(f"WARN: {label}: agent worktree left after delete: {leftover}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

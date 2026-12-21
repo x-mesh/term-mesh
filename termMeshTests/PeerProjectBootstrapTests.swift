@@ -2700,6 +2700,52 @@ final class ProjectFolderVerdictTests: XCTestCase {
 
     // MARK: setup script
 
+    /// The sheet lets agents share these folders; a run that reaches the
+    /// script anyway (another machine's checkout, a socket request) must stop
+    /// with the reason rather than fail inside `git worktree add` or cut the
+    /// agent's worktree from the repository around the folder.
+    func test_existing_repository_with_no_commit_stops_before_agent_worktrees() throws {
+        let primary = path("project")
+        XCTAssertEqual(shell("git init -q \(q(primary))").status, 0)
+        try write("notes", to: primary + "/notes.md")
+
+        let run = shell(try existingScript(primary: primary))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr), run.stderr)
+        XCTAssertTrue(reason.contains("no commit"), reason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary + "/notes.md"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary + "-a"))
+    }
+
+    func test_existing_folder_inside_another_repository_stops_before_agent_worktrees() throws {
+        let outer = path("outer")
+        XCTAssertEqual(shell("git init -q \(q(outer)) && git -C \(q(outer)) -c user.name=t -c user.email=t@t commit -q --allow-empty -m i").status, 0)
+        let primary = outer + "/project"
+        try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: true)
+        try write("notes", to: primary + "/notes.md")
+
+        let run = shell(try existingScript(primary: primary))
+
+        XCTAssertNotEqual(run.status, 0)
+        let reason = try XCTUnwrap(PeerProjectBootstrap.guardMessage(in: run.stderr), run.stderr)
+        XCTAssertTrue(reason.contains("inside the repository"), reason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primary + "-a"))
+        XCTAssertEqual(shell("git -C \(q(outer)) worktree list | wc -l").stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines), "1",
+            "no worktree may be cut from the outer repository")
+    }
+
+    func test_existing_repository_with_a_commit_gets_agent_worktrees() throws {
+        let primary = path("project")
+        XCTAssertEqual(shell("git init -q \(q(primary)) && git -C \(q(primary)) -c user.name=t -c user.email=t@t commit -q --allow-empty -m i").status, 0)
+
+        let run = shell(try existingScript(primary: primary))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary + "-a/.git"))
+    }
+
     func test_clone_into_a_folder_with_files_stops_with_a_readable_reason_and_keeps_the_files() throws {
         let primary = path("project")
         try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: true)
@@ -3004,6 +3050,17 @@ final class ProjectFolderVerdictTests: XCTestCase {
                 for: realisticPlan(primary: primary),
                 gitURL: url,
                 sourceKind: .clone,
+                memMeshProjectID: "demo"
+            )
+        )
+    }
+
+    private func existingScript(primary: String) throws -> String {
+        try XCTUnwrap(
+            PeerProjectBootstrap.script(
+                for: realisticPlan(primary: primary),
+                gitURL: nil,
+                sourceKind: .existingFolder,
                 memMeshProjectID: "demo"
             )
         )

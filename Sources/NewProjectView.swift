@@ -3867,7 +3867,9 @@ struct NewProjectView: View {
                 message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
             ))
         }
-        if let sharedFolderReason {
+        // A plain folder shared by its agents is ordinary use; only a folder
+        // that looks like a repository but cannot give worktrees is a surprise.
+        if let sharedFolderReason, existingFolderGitState != .notRepository {
             blockers.append(.init(step: .project, message: sharedFolderReason, kind: .warning))
         }
         if sourceKind == .clone, branchPresence == .missing {
@@ -5531,12 +5533,14 @@ enum ProjectCreationFlow {
             projectCreationIdentity: identity,
             tabManager: tabManager
         ) else {
+            // Read before the await: another creation entering createTeam
+            // meanwhile would replace it.
+            let reason = orchestrator.lastTeamCreationFailure
             await prepared.rollBackIfUnclaimed?()
             let conflict = orchestrator.projectNameConflict(
                 name: name, identity: identity, currentTabManager: tabManager
             )
             guard conflict != .none else {
-                let reason = orchestrator.lastTeamCreationFailure
                 progress(.failed(id: "leader", message: reason ?? "Could not create the project team."))
                 throw CreationError.teamCreationFailed(reason: reason)
             }

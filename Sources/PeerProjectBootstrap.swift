@@ -590,8 +590,17 @@ enum PeerProjectBootstrap {
                 rollbackSteps.append(
                     "if [ \"$tm_git_owned\" -eq 1 ]; then rm -rf -- \(primary)/.git; fi"
                 )
+                // Worktrees are cut from the folder's own repository at HEAD.
+                // `rev-parse --git-dir` also succeeds in a folder inside
+                // another repository, which cut the agents' worktrees from
+                // that outer repository, and in one with no commit, where
+                // `worktree add` then failed with only Git's own message.
                 steps.append(
-                    "if git -C \(primary) rev-parse --git-dir >/dev/null 2>&1; then :; "
+                    "if tm_is_repo_root \(primary); then "
+                        + "git -C \(primary) rev-parse --verify -q HEAD >/dev/null 2>&1 "
+                        + "|| tm_fail \"$(printf '%s is a Git repository with no commit yet, so agents cannot get their own worktrees. Commit once there, or choose Shared primary checkout.' \(primary))\"; "
+                        + "elif tm_top=$(git -C \(primary) rev-parse --show-toplevel 2>/dev/null); then "
+                        + "tm_fail \"$(printf '%s is inside the repository at %s, so agents cannot get their own worktrees there. Choose that folder, or Shared primary checkout.' \(primary) \"$tm_top\")\"; "
                         + "else test -z \"$(find \(primary) -mindepth 1 -maxdepth 1 "
                         + "-print -quit)\" "
                         + "|| tm_fail \"$(printf '%s is not a Git repository, so agents cannot get their own worktrees. Choose Shared primary checkout, or run git init there first.' \(primary))\"; "
