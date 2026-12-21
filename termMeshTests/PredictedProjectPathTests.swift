@@ -799,13 +799,16 @@ final class PredictedProjectPathTests: XCTestCase {
         }
     }
 
-    func testGitWorkTreeLookupQuotesThePath() {
-        let script = RemoteDirectoryLookup.gitWorkTreeScript(for: "/srv/team's app")
+    func testGitFolderLookupQuotesThePath() {
+        let script = RemoteDirectoryLookup.gitFolderStateScript(for: "/srv/team's app")
         XCTAssertTrue(script.contains("p='/srv/team'\\''s app'"))
-        XCTAssertTrue(script.contains("git rev-parse --is-inside-work-tree"))
+        XCTAssertTrue(script.contains("git rev-parse --show-toplevel"))
     }
 
-    func testGitWorkTreeLookupFindsRepositoriesAndLinkedWorktreesInSh() throws {
+    /// Only a repository's own top level with a commit can give agents
+    /// worktrees; the sheet used to accept anything inside a work tree, and
+    /// creation then stopped on a repository with no commit.
+    func testGitFolderLookupTellsRepositoriesFromFoldersThatCannotHaveWorktreesInSh() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("term-mesh git lookup-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -826,11 +829,40 @@ final class PredictedProjectPathTests: XCTestCase {
         ], in: repository)
         try runGit(["worktree", "add", "-q", "--detach", linkedWorktree.path], in: repository)
 
-        XCTAssertTrue(try gitWorkTreeLookup(repository.path))
-        XCTAssertTrue(try gitWorkTreeLookup(nested.path))
-        XCTAssertTrue(try gitWorkTreeLookup(linkedWorktree.path))
-        XCTAssertFalse(try gitWorkTreeLookup(plain.path))
-        XCTAssertFalse(try gitWorkTreeLookup(root.appendingPathComponent("missing").path))
+        let unborn = root.appendingPathComponent("unborn")
+        try FileManager.default.createDirectory(at: unborn, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: unborn)
+        // `git rev-parse --show-toplevel` answers with the physical path
+        // (/private/var/...); NSString's resolver strips /private instead.
+        let repositoryRoot = try XCTUnwrap(realpath(repository.path, nil).map { pointer in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+
+        XCTAssertEqual(try gitFolderLookup(repository.path), .repository)
+        XCTAssertEqual(try gitFolderLookup(linkedWorktree.path), .repository)
+        XCTAssertEqual(try gitFolderLookup(nested.path), .insideRepository(root: repositoryRoot))
+        XCTAssertEqual(try gitFolderLookup(unborn.path), .noCommits)
+        XCTAssertEqual(try gitFolderLookup(plain.path), .notRepository)
+        XCTAssertEqual(try gitFolderLookup(root.appendingPathComponent("missing").path), .notRepository)
+    }
+
+    func testOnlyARepositoryTopLevelHasNoSharedFolderReason() {
+        XCTAssertNil(RemoteDirectoryLookup.GitFolderState.repository.sharedFolderReason)
+        for state: RemoteDirectoryLookup.GitFolderState in [
+            .noCommits, .insideRepository(root: "/srv/app"), .notRepository,
+        ] {
+            XCTAssertNotNil(state.sharedFolderReason, "\(state)")
+        }
+    }
+
+    func testGitFolderStateParsingNeedsEveryField() {
+        XCTAssertEqual(RemoteDirectoryLookup.gitFolderState(""), .notRepository)
+        XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\nhere=/a\nhead=yes\n"), .repository)
+        XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\nhere=/a\nhead=no\n"), .noCommits)
+        XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\nhere=/a/b\nhead=yes\n"),
+                       .insideRepository(root: "/a"))
+        XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\n"), .notRepository)
     }
 
     private func runGit(_ arguments: [String], in directory: URL) throws {
@@ -844,18 +876,18 @@ final class PredictedProjectPathTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
-    private func gitWorkTreeLookup(_ path: String) throws -> Bool {
+    private func gitFolderLookup(_ path: String) throws -> RemoteDirectoryLookup.GitFolderState? {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", RemoteDirectoryLookup.gitWorkTreeScript(for: path)]
+        process.arguments = ["-c", RemoteDirectoryLookup.gitFolderStateScript(for: path)]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return process.terminationStatus == 0
-            && RemoteDirectoryLookup.isGitWorkTree(String(data: data, encoding: .utf8) ?? "")
+        guard process.terminationStatus == 0 else { return nil }
+        return RemoteDirectoryLookup.gitFolderState(String(data: data, encoding: .utf8) ?? "")
     }
 }
 
