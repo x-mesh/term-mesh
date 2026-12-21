@@ -2885,6 +2885,11 @@ final class TeamOrchestrator: ObservableObject {
         return retained
     }
 
+    /// Why the last `createTeam` returned nil, when the reason is known. The
+    /// New Project sheet showed only "Could not create the project team." for
+    /// an isolated team whose folder had no repository or no commit yet.
+    private(set) var lastTeamCreationFailure: String?
+
     /// Create a team of Claude agents in split panes within a single workspace.
     /// Layout: leader console on left, agents stacked vertically on right.
     /// Returns the team info on success.
@@ -2944,6 +2949,7 @@ final class TeamOrchestrator: ObservableObject {
         projectCreationIdentity: ProjectCreationIdentity? = nil,
         tabManager: TabManager
     ) -> Team? {
+        lastTeamCreationFailure = nil
         let resumedWorkingDirectories: [String]? = {
             guard let candidates = agentWorkingDirectories, candidates.count == agents.count else {
                 return nil
@@ -3254,6 +3260,7 @@ final class TeamOrchestrator: ObservableObject {
            isolatedResumeDecision == .provisionFresh {
             guard let repoRoot = gitRepoRoot else {
                 Logger.team.error("isolated worktrees require a Git repository")
+                lastTeamCreationFailure = "\(workingDirectory) is not a Git repository, so agents cannot get their own worktrees."
                 tabManager.closeWorkspace(workspace)
                 return nil
             }
@@ -3285,6 +3292,7 @@ final class TeamOrchestrator: ObservableObject {
                 WorktreeLog.log(
                     "team.isolated.REFUSED team=\(name) agent=\(failure.agentName) instance=\(failure.agentInstanceId) branch=\(failure.branch) error=\(failure.underlying)"
                 )
+                lastTeamCreationFailure = "A worktree for \(failure.agentName) could not be made: \(failure.underlying)"
                 tabManager.closeWorkspace(workspace)
                 let alert = NSAlert()
                 alert.messageText = "Isolated Worktree Creation Failed"

@@ -267,9 +267,9 @@ struct NewProjectView: View {
     /// dependency tree with several writers — and the collision is quiet until
     /// it is expensive.
     @State private var isolateAgents = true
-    /// The `existingFolderGitLookupID` last confirmed to be inside a Git work
-    /// tree. Keyed by host and path so a result never outlives its folder.
-    @State private var gitWorkTreeFolderID: String?
+    /// What the existing folder is to Git, keyed by host and path so a result
+    /// never outlives its folder. nil while unread.
+    @State private var existingFolderGit: (id: String, state: RemoteDirectoryLookup.GitFolderState)?
     /// What is at the clone or empty-project destination, read on the
     /// machine that will hold it. nil while unread or when the read failed.
     @State private var folderInspection: ProjectFolderInspection?
@@ -1593,8 +1593,16 @@ struct NewProjectView: View {
                     GridRow {
                         Text("Agent checkouts")
                         if agentsMustShareFolder {
-                            Text("Shared folder")
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Shared folder")
+                                    .foregroundStyle(.secondary)
+                                if let sharedFolderReason {
+                                    Text(sharedFolderReason)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         } else {
                             Picker("", selection: $isolateAgents) {
                                 Text("Git worktree per agent").tag(true)
@@ -2207,7 +2215,7 @@ struct NewProjectView: View {
             placeableHosts.first(where: { $0.id == hostKey })
         }
         if runsOnHostKey != nil, host == nil {
-            gitWorkTreeFolderID = nil
+            existingFolderGit = nil
             return
         }
 
@@ -2217,14 +2225,16 @@ struct NewProjectView: View {
             return
         }
         guard existingFolderGitLookupID == requestID else { return }
-        let isGitWorkTree: Bool
+        // nil when the folder could not be read; agents then share it, with
+        // no reason shown rather than a wrong one.
+        let state: RemoteDirectoryLookup.GitFolderState?
         if let host {
-            isGitWorkTree = await RemoteDirectoryLookup.isGitWorkTree(host: host, path: path)
+            state = await RemoteDirectoryLookup.gitFolderState(host: host, path: path)
         } else {
-            isGitWorkTree = await Self.isLocalGitWorkTree(at: path)
+            state = await Self.localGitFolderState(at: path)
         }
         guard !Task.isCancelled, existingFolderGitLookupID == requestID else { return }
-        gitWorkTreeFolderID = isGitWorkTree ? requestID : nil
+        existingFolderGit = state.map { (requestID, $0) }
     }
 
     private func presentRemoteDirectoryBrowser() {
@@ -3379,9 +3389,21 @@ struct NewProjectView: View {
         Self.agentsMustShareFolder(
             sourceKind: sourceKind,
             gitURL: gitURL,
-            folderIsGitWorkTree: !existingFolderGitLookupID.isEmpty
-                && gitWorkTreeFolderID == existingFolderGitLookupID
+            folderIsGitWorkTree: existingFolderGitState == .repository
         )
+    }
+
+    private var existingFolderGitState: RemoteDirectoryLookup.GitFolderState? {
+        guard let existingFolderGit, !existingFolderGitLookupID.isEmpty,
+              existingFolderGit.id == existingFolderGitLookupID else { return nil }
+        return existingFolderGit.state
+    }
+
+    /// Why agents share an existing folder although worktrees were asked for.
+    private var sharedFolderReason: String? {
+        guard sourceKind == .existingFolder, isolateAgents, agentsMustShareFolder,
+              let state = existingFolderGitState else { return nil }
+        return state.sharedFolderReason
     }
 
     /// An existing folder gets agent worktrees only once it is known to be a
@@ -3844,6 +3866,11 @@ struct NewProjectView: View {
                 step: .team,
                 message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
             ))
+        }
+        // A plain folder shared by its agents is ordinary use; only a folder
+        // that looks like a repository but cannot give worktrees is a surprise.
+        if let sharedFolderReason, existingFolderGitState != .notRepository {
+            blockers.append(.init(step: .project, message: sharedFolderReason, kind: .warning))
         }
         if sourceKind == .clone, branchPresence == .missing {
             blockers.append(.init(
@@ -4327,13 +4354,13 @@ struct NewProjectView: View {
         }
     }
 
-    private static func isLocalGitWorkTree(at path: String) async -> Bool {
+    private static func localGitFolderState(at path: String) async -> RemoteDirectoryLookup.GitFolderState? {
         guard let output = try? await ProcessRun.capture(
             executable: "/bin/sh",
-            arguments: ["-c", RemoteDirectoryLookup.gitWorkTreeScript(for: path)],
+            arguments: ["-c", RemoteDirectoryLookup.gitFolderStateScript(for: path)],
             timeout: 10
-        ), !output.timedOut, output.status == 0 else { return false }
-        return RemoteDirectoryLookup.isGitWorkTree(output.stdoutText)
+        ), !output.timedOut, output.status == 0 else { return nil }
+        return RemoteDirectoryLookup.gitFolderState(output.stdoutText)
     }
 
     private static func localGitOrigin(at path: String) async -> String? {
@@ -4485,30 +4512,69 @@ enum RemoteDirectoryLookup {
         return try parse(output)
     }
 
-    /// Prints `true` inside a Git work tree, linked worktrees included. A
-    /// plain folder, a bare repository or a missing path prints anything else.
-    static func gitWorkTreeScript(for rawPath: String) -> String {
+    /// What an existing folder is to Git. Agent worktrees are cut from the
+    /// folder's own repository at HEAD, so only `.repository` can give them:
+    /// a repository with no commit has no HEAD to cut from, and a folder
+    /// inside another repository would hand agents that whole repository with
+    /// its root, not this folder, as their working directory.
+    enum GitFolderState: Equatable {
+        case repository
+        case noCommits
+        case insideRepository(root: String)
+        case notRepository
+
+        var sharedFolderReason: String? {
+            switch self {
+            case .repository:
+                nil
+            case .noCommits:
+                "Agents share this folder: its repository has no commit yet, so there is nothing to make worktrees from. Commit once to give each agent its own."
+            case .insideRepository(let root):
+                "Agents share this folder: it is inside the repository at \(root). Choose that folder to give each agent its own worktree."
+            case .notRepository:
+                "Agents share this folder: it is not a Git repository."
+            }
+        }
+    }
+
+    /// Prints `top=`, `here=` and `head=` lines for a folder inside a Git work
+    /// tree, linked worktrees included, and nothing for any other path.
+    static func gitFolderStateScript(for rawPath: String) -> String {
         let path = singleLine(rawPath).trimmingCharacters(in: .whitespacesAndNewlines)
         return "p=\(shellQuote(path)); "
             + "case \"$p\" in '~') p=\"$HOME\" ;; '~/'*) p=\"$HOME/${p#??}\" ;; esac; "
-            + "cd \"$p\" && git rev-parse --is-inside-work-tree"
+            + "cd \"$p\" 2>/dev/null || exit 0; "
+            + "top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; "
+            + "head=no; git rev-parse --verify -q HEAD >/dev/null 2>&1 && head=yes; "
+            + "printf 'top=%s\\nhere=%s\\nhead=%s\\n' \"$top\" \"$(pwd -P)\" \"$head\""
     }
 
-    static func isGitWorkTree(_ scriptOutput: String) -> Bool {
-        scriptOutput.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+    static func gitFolderState(_ scriptOutput: String) -> GitFolderState {
+        var fields: [String: String] = [:]
+        for line in scriptOutput.split(separator: "\n") {
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            fields[String(line[..<equals])] = String(line[line.index(after: equals)...])
+        }
+        guard let top = fields["top"], !top.isEmpty, let here = fields["here"] else {
+            return .notRepository
+        }
+        // `--show-toplevel` and `pwd -P` both resolve symlinks (/tmp is
+        // /private/tmp on macOS), so the two compare as written.
+        guard top == here else { return .insideRepository(root: top) }
+        return fields["head"] == "yes" ? .repository : .noCommits
     }
 
-    static func isGitWorkTree(host: HostEntry, path: String) async -> Bool {
+    static func gitFolderState(host: HostEntry, path: String) async -> GitFolderState? {
         guard let sshTarget = host.sshTarget, !sshTarget.isEmpty,
               let output = try? await PeerHostReadinessChecker.runScript(
                 sshTarget: sshTarget,
                 port: host.sshPort,
                 identityFile: host.identityFile,
-                script: gitWorkTreeScript(for: path),
+                script: gitFolderStateScript(for: path),
                 timeoutSeconds: 15
               )
-        else { return false }
-        return isGitWorkTree(output)
+        else { return nil }
+        return gitFolderState(output)
     }
 
     private static func shellQuote(_ value: String) -> String {
@@ -5152,7 +5218,7 @@ enum ProjectCreationFlow {
     }
 
     enum CreationError: LocalizedError {
-        case teamCreationFailed
+        case teamCreationFailed(reason: String?)
         case nameConflict(TeamOrchestrator.ProjectNameConflict)
         case remoteHostUnavailable
         case remotePathMissing
@@ -5182,8 +5248,8 @@ enum ProjectCreationFlow {
 
         var errorDescription: String? {
             switch self {
-            case .teamCreationFailed:
-                "Could not create the project team."
+            case .teamCreationFailed(let reason):
+                reason ?? "Could not create the project team."
             case .nameConflict(let conflict):
                 ProjectCreationFlow.conflictDescription(conflict)
             case .remoteHostUnavailable:
@@ -5467,13 +5533,16 @@ enum ProjectCreationFlow {
             projectCreationIdentity: identity,
             tabManager: tabManager
         ) else {
+            // Read before the await: another creation entering createTeam
+            // meanwhile would replace it.
+            let reason = orchestrator.lastTeamCreationFailure
             await prepared.rollBackIfUnclaimed?()
             let conflict = orchestrator.projectNameConflict(
                 name: name, identity: identity, currentTabManager: tabManager
             )
             guard conflict != .none else {
-                progress(.failed(id: "leader", message: "Could not create the project team."))
-                throw CreationError.teamCreationFailed
+                progress(.failed(id: "leader", message: reason ?? "Could not create the project team."))
+                throw CreationError.teamCreationFailed(reason: reason)
             }
             let message = conflictDescription(conflict)
             progress(.failed(id: "leader", message: message))
