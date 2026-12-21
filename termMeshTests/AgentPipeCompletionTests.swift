@@ -260,6 +260,25 @@ final class AgentPipeCompletionTests: XCTestCase {
         }
     }
 
+    /// A turn that fails before the worker starts leaves the task assigned;
+    /// it is as unsettled as one in progress.
+    func testATaskThatNeverStartedIsBlockedToo() throws {
+        let (team, store) = nativeTeam("block-unstarted")
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try XCTUnwrap(store.createTask(teamName: team, title: "work", assignee: "executor"))
+        XCTAssertEqual(task.status, "assigned")
+
+        XCTAssertTrue(AutoReplyEmit.blockUnsettledTask(
+            teamName: team, agentName: "executor", agentInstanceId: nil,
+            taskId: task.id, reason: "The turn failed before an explicit STATUS: boom", store: store))
+        let blocked = try XCTUnwrap(store.getTask(teamName: team, taskId: task.id))
+        XCTAssertEqual(blocked.status, "blocked")
+        XCTAssertEqual(blocked.blockedReason, "The turn failed before an explicit STATUS: boom")
+        XCTAssertNotNil(store.unblockTask(teamName: team, taskId: task.id))
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "assigned",
+                       "unblocking returns it to where it was")
+    }
+
     func testAReassignedTaskIsNotBlockedByItsFormerWorker() throws {
         let (team, store) = nativeTeam("block-reassigned", agents: [
             .init(name: "executor", instanceId: nil), .init(name: "other", instanceId: nil),

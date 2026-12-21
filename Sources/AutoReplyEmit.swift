@@ -260,6 +260,8 @@ enum AutoReplyEmit {
         ) != nil
     }
 
+    static let unsettledStatuses: Set<String> = ["assigned", "in_progress"]
+
     /// Move a task its worker never settled to `blocked`.
     ///
     /// `review_ready` stays reserved for an agent that said NEEDS_REVIEW;
@@ -275,8 +277,11 @@ enum AutoReplyEmit {
         reason: String,
         store: TeamDataStore = .shared
     ) -> Bool {
+        // A worker whose turn failed before it started leaves the task
+        // assigned; that is as unsettled as in progress.
         guard let task = store.getTask(teamName: teamName, taskId: taskId),
               task.assignee == agentName,
+              unsettledStatuses.contains(task.status),
               store.agentIdentityMatches(
                   teamName: teamName, agentName: agentName,
                   expectedInstanceId: task.assigneeInstanceId,
@@ -286,13 +291,13 @@ enum AutoReplyEmit {
             teamName: teamName, taskId: taskId,
             status: "blocked",
             blockedReason: reason,
-            expectedStatus: "in_progress",
+            expectedStatus: task.status,
             expectedAssignee: agentName,
             expectedAssigneeInstanceId: task.assigneeInstanceId
         ) else { return false }
         publishTaskStatus(
             teamName: teamName, agentName: updated.assignee ?? agentName,
-            taskId: updated.id, status: "blocked", prevStatus: "in_progress"
+            taskId: updated.id, status: "blocked", prevStatus: task.status
         )
         return true
     }

@@ -1587,6 +1587,9 @@ final class AgentSession {
         case noStatusDeadline(TimeInterval, statedOutsideTask: Bool = false)
         case noStatusWithBackgroundWork(TimeInterval, statedOutsideTask: Bool = false)
         case sessionEnded(String)
+        /// The turn ended in an error before stating a verdict: the worker
+        /// may never have started, and no later turn is coming to settle it.
+        case turnFailed(String)
 
         var reason: String {
             switch self {
@@ -1600,6 +1603,8 @@ final class AgentSession {
                     + Self.outsideTaskNote(statedOutsideTask)
             case .sessionEnded(let why):
                 return why
+            case .turnFailed(let detail):
+                return "The turn failed before an explicit STATUS: \(detail)"
             }
         }
 
@@ -3905,10 +3910,12 @@ final class AgentSession {
         } else {
             final = spoken
         }
+        var failureText: String?
         if failed {
             let activityDetail = final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? (reason.isEmpty ? "the agent reported a failed turn" : "the agent reported: \(reason)")
                 : final
+            failureText = activityDetail
             if let detail = Self.failureDetail(
                 final: final,
                 alreadyShown: spoken,
@@ -3934,6 +3941,11 @@ final class AgentSession {
         var reportedTaskId = answered?.taskId
         if replayingHistory {
             // A replayed result answered the retired pane, never this one.
+        } else if let answered, pendingTask == answered, !stated, let failureText {
+            // No later turn is coming to settle it: the next dispatch would
+            // find it still open and make that task's own reply ambiguous.
+            pendingTask = nil
+            loseTaskCorrelation(answered, .turnFailed(Self.failureSummary(failureText)))
         } else if let answered, pendingTask == answered, stated {
             pendingTask = nil
             parkedTask = verdict == "DONE" ? nil : answered
@@ -3975,6 +3987,15 @@ final class AgentSession {
     /// drawn from assistant events. Bridges put provider errors in
     /// `result.result`; treating that field as callback-only left a red
     /// `failed` footer with the actual cause invisible.
+    /// The failure as it goes into a task's blocked reason: its first line,
+    /// short enough for a board row.
+    nonisolated static func failureSummary(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? text
+        return line.count > 300 ? String(line.prefix(300)) + "…" : line
+    }
+
     nonisolated static func failureDetail(
         final: String,
         alreadyShown: String,

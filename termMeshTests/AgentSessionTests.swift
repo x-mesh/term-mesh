@@ -3881,6 +3881,41 @@ final class AgentSessionTests: XCTestCase {
                        "a late explicit STATUS can still close it")
     }
 
+    /// The incident: the worker's first turn ended in an error (a login that
+    /// had expired) before it said anything about the task. Waiting the full
+    /// deadline left the task open until the next dispatch, and that task's
+    /// own reply then failed as ambiguous.
+    func testATurnThatFailsBeforeAStatusSettlesItsTaskAtOnce() {
+        var lost: [(String, AgentSession.TaskCorrelationLoss)] = []
+        let s = AgentSession(pendingTaskStatusDeadline: 600)
+        s.onTaskCorrelationLost = { task, loss in lost.append((task, loss)) }
+        s.startRemote { _ in }
+        try? s.send("TASK_ID: authfail\nwork", from: .leader)
+        s.ingestForTesting(event([
+            "type": "result", "is_error": true, "subtype": "error_during_execution",
+            "result": "Failed to authenticate: this login reached its time limit",
+        ]))
+
+        XCTAssertEqual(lost.map(\.0), ["authfail"])
+        XCTAssertEqual(lost.first?.1, .turnFailed("Failed to authenticate: this login reached its time limit"))
+        XCTAssertNil(s.pendingTaskIdForTesting)
+        XCTAssertEqual(
+            AgentSession.TaskCorrelationLoss.turnFailed("boom").reason,
+            "The turn failed before an explicit STATUS: boom")
+    }
+
+    func testAFailedTurnThatStatesAStatusIsNotOverruled() {
+        var lost: [String] = []
+        let s = AgentSession(pendingTaskStatusDeadline: 600)
+        s.onTaskCorrelationLost = { task, _ in lost.append(task) }
+        s.startRemote { _ in }
+        try? s.send("TASK_ID: stated2\nwork", from: .leader)
+        s.ingestForTesting(event([
+            "type": "result", "is_error": true, "result": "STATUS: BLOCKED\nNEXT: need a key",
+        ]))
+        XCTAssertTrue(lost.isEmpty, "the worker's own verdict settles it")
+    }
+
     func testTheStatusDeadlineNeverFiresAfterAnExplicitStatus() async throws {
         var lost: [String] = []
         let s = AgentSession(pendingTaskStatusDeadline: 0.05)
