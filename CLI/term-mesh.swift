@@ -4564,6 +4564,16 @@ struct TermMeshCLI {
         let parsedInput = parseClaudeHookInput(rawInput: rawInput)
         let sessionStore = ClaudeHookSessionStore()
 
+        // Sent before the workspace lookup below, which gives up quietly: a
+        // missed report leaves a daemon shell's session unreopenable.
+        if subcommand == "session-start" {
+            reportClaudeResume(method: "claude.resume.report", parsedInput: parsedInput, client: client)
+        } else if subcommand == "session-end" {
+            reportClaudeResume(method: "claude.resume.end", parsedInput: parsedInput, client: client)
+            print("OK")
+            return
+        }
+
         // These are auto-injected telemetry from the bundled Claude Code plugin
         // and must never surface errors to Claude Code's hook log. Common
         // failure modes are stale session mappings (tab closed/renamed) that bubble
@@ -4766,6 +4776,28 @@ struct TermMeshCLI {
     /// The token is sent to the app and never written to the on-disk session store.
     /// Only a surface the hook names is used: the focused-surface fallback the
     /// other hooks accept would bind this session's inbox to someone else's pane.
+    /// Tell the app which Claude session runs in this pane, or that the user
+    /// left it, so a daemon shell that has to start anew reopens it. The
+    /// pane's own id is sent as the shell has it; the app maps it.
+    private func reportClaudeResume(method: String, parsedInput: ClaudeHookParsedInput, client: SocketClient) {
+        let env = ProcessInfo.processInfo.environment
+        guard let surface = env["TERMMESH_SURFACE_ID"], !surface.isEmpty,
+              let sessionId = parsedInput.sessionId else { return }
+        var params: [String: Any] = ["surface_id": surface, "session_id": sessionId]
+        if method == "claude.resume.end" {
+            params["reason"] = parsedInput.object.flatMap { firstString(in: $0, keys: ["reason"]) } ?? ""
+        } else {
+            guard let cwd = parsedInput.cwd, let pid = env["CLAUDE_PID"], !pid.isEmpty else { return }
+            params["cwd"] = cwd
+            params["claude_pid"] = pid
+            if let transcriptPath = parsedInput.transcriptPath { params["transcript_path"] = transcriptPath }
+            if let source = parsedInput.object.flatMap({ firstString(in: $0, keys: ["source"]) }) {
+                params["source"] = source
+            }
+        }
+        _ = try? client.sendV2(method: method, params: params)
+    }
+
     private func reportClaudeInbox(surfaceArg: String?, workspaceId: String, parsedInput: ClaudeHookParsedInput, client: SocketClient) {
         let env = ProcessInfo.processInfo.environment
         guard let surfaceArg, !surfaceArg.isEmpty,

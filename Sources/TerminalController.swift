@@ -985,6 +985,12 @@ class TerminalController {
             return v2Ok(id: id, result: v2Identify(params: params))
         case "claude.inbox.register":
             return v2ClaudeInboxRegister(params: params, id: id)
+        case "claude.resume.report":
+            return v2ClaudeResumeReport(params: params, id: id)
+        case "claude.resume.end":
+            return v2ClaudeResumeEnd(params: params, id: id)
+        case "claude.resume.status":
+            return v2ClaudeResumeStatus(id: id)
         case "claude.inbox.status":
             // Asked before a session's token is sent, so an app with the
             // options off never receives one.
@@ -1718,6 +1724,9 @@ class TerminalController {
             "system.identify",
             "claude.inbox.register",
             "claude.inbox.status",
+            "claude.resume.report",
+            "claude.resume.end",
+            "claude.resume.status",
             "auth.login",
             "fleet.state",
             "window.list",
@@ -2131,6 +2140,73 @@ class TerminalController {
             #endif
             return v2Error(id: id, code: "invalid_params", message: "claude.inbox.register: \(error)")
         }
+    }
+
+    /// SessionStart of a Claude session in a daemon shell. The process is
+    /// read here, off the main thread; only the record lands on the main
+    /// actor, where the pane the handle belongs to is known.
+    private func v2ClaudeResumeReport(params: [String: Any], id: Any?) -> String {
+        guard ClaudeResume.isEnabled() else {
+            return v2Ok(id: id, result: ["recorded": false, "reason": "disabled"])
+        }
+        guard let handle = (params["surface_id"] as? String)?.lowercased(),
+              DaemonOwnedPanes.isSurfaceHandle(handle) else {
+            // A shell the app runs itself ends with the app; only a daemon
+            // shell can come back without its Claude.
+            return v2Ok(id: id, result: ["recorded": false, "reason": "not_daemon_pane"])
+        }
+        switch ClaudeResume.record(from: params) {
+        case .success(let report):
+            DispatchQueue.main.async {
+                ClaudeResumeStore.shared.accept(report.record, handle: report.handle)
+            }
+            return v2Ok(id: id, result: ["recorded": true, "flags_complete": report.record.flagsComplete])
+        case .failure(let error):
+            return v2Error(id: id, code: "invalid_params", message: "claude.resume.report: \(error)")
+        }
+    }
+
+    private func v2ClaudeResumeEnd(params: [String: Any], id: Any?) -> String {
+        guard let handle = (params["surface_id"] as? String)?.lowercased(),
+              let sessionId = (params["session_id"] as? String)?.lowercased(),
+              let reason = params["reason"] as? String else {
+            return v2Error(id: id, code: "invalid_params", message: "claude.resume.end: missing surface_id, session_id or reason")
+        }
+        guard ClaudeResume.endsRecord(reason: reason) else {
+            return v2Ok(id: id, result: ["ended": false, "reason": reason])
+        }
+        DispatchQueue.main.async {
+            ClaudeResumeStore.shared.end(sessionId: sessionId, handle: handle)
+        }
+        return v2Ok(id: id, result: ["ended": true, "reason": reason])
+    }
+
+    private func v2ClaudeResumeStatus(id: Any?) -> String {
+        let snapshot = ClaudeResumeStore.shared.snapshot()
+        let records: [[String: Any]] = snapshot.records.keys.sorted().compactMap { key in
+            guard let record = snapshot.records[key] else { return nil }
+            return [
+                "key": key,
+                "session_id": record.sessionId,
+                "cwd": record.cwd,
+                "command": record.command,
+                "flags": record.flags,
+                "flags_complete": record.flagsComplete,
+            ]
+        }
+        let outcomes: [[String: Any]] = snapshot.outcomes.keys.sorted { $0.uuidString < $1.uuidString }.compactMap { panelID in
+            guard let outcome = snapshot.outcomes[panelID] else { return nil }
+            var entry: [String: Any] = ["panel_id": panelID.uuidString, "state": outcome.state.rawValue]
+            if let reason = outcome.reason { entry["reason"] = reason }
+            if let sessionId = outcome.sessionId { entry["session_id"] = sessionId }
+            return entry
+        }
+        return v2Ok(id: id, result: [
+            "enabled": ClaudeResume.isEnabled(),
+            "records": records,
+            "pending": snapshot.pending,
+            "outcomes": outcomes,
+        ])
     }
 
     func v2Ok(id: Any?, result: Any) -> String {

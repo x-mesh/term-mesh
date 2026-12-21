@@ -6868,6 +6868,37 @@ mod tests {
         ));
     }
 
+    /// A restore asks for a user's shell with the command that would reopen
+    /// the Claude session it ran. A shell that still runs is handed back as
+    /// it is; spawning the command would start a second Claude.
+    #[tokio::test]
+    async fn a_running_user_shell_is_reused_whatever_command_the_spec_names() {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spec = |executable: &str, args: &[&str]| SurfaceSpec {
+            cwd: "/tmp".into(),
+            executable: executable.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            restart_policy: super::super::surface::EnsureRestartPolicy::Never,
+            kind: super::super::surface::SurfaceKind::Pty,
+            agent_cli: String::new(),
+        };
+        let key = format!("{USER_SHELL_KEY_PREFIX}resume");
+        let shell = host
+            .ensure_surface(&key, &spec("/bin/cat", &[]))
+            .expect("ensure");
+        let again = host
+            .ensure_surface(&key, &spec("/bin/sh", &["-c", "exit 7"]))
+            .expect("the running shell is found by its key");
+        assert_eq!(
+            again.disposition,
+            super::super::surface::EnsureDisposition::Reused
+        );
+        assert_eq!(again.pid, shell.pid);
+        assert!(again.surface.is_live());
+        assert!(host.terminate_surface(&shell.surface_id).unwrap());
+    }
+
     /// The recovery list names what a lost shell runs, so a pane with an
     /// agent in it can be told from an idle prompt.
     #[tokio::test]

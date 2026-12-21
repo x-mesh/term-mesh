@@ -351,6 +351,7 @@ struct SettingsView: View {
     @AppStorage(PaneFocusEmphasisSettings.titleKey) private var paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
     @StableAppStorage(DaemonOwnedPaneSettings.enabledKey)
     private var daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
+    @AppStorage(ClaudeResume.enabledKey) private var claudeResumeAfterRestart = ClaudeResume.defaultEnabled
     @AppStorage(PaneFocusEmphasisSettings.topHighlightKey)
     private var paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
     @AppStorage(PaneTransitionAnimationSettings.key) private var paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
@@ -1525,6 +1526,23 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                 }
                 .onAppear { refreshUnshownShells() }
+
+                SettingsCardDivider()
+
+                SettingsCardRow(
+                    "Reopen Claude Sessions After a Restart",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        appSettingSource(isCustom: claudeResumeAfterRestart != ClaudeResume.defaultEnabled),
+                        detail: LanguageSettings.localized(
+                            "When a kept shell is gone after a reboot or a background service restart, its pane reopens the Claude session it ran, with the same options."
+                        )
+                    )
+                ) {
+                    Toggle("", isOn: $claudeResumeAfterRestart)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(!daemonOwnedPanes)
+                }
 
                 if !unshownShells.isEmpty {
                     SettingsCardDivider()
@@ -3981,6 +3999,7 @@ struct SettingsView: View {
         paneCardGap = PaneGapSettings.defaultValue
         paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
         daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
+        claudeResumeAfterRestart = ClaudeResume.defaultEnabled
         paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
         paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
         paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration

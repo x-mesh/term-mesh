@@ -100,19 +100,30 @@ enum DaemonOwnedPanes {
     /// Have the daemon run `spec`, or find the shell it already runs under
     /// that key, and attach to it.
     static func attach(_ spec: PeerRunnerSurfaceSpec, workspaceID: UUID, manualIO: Bool = false) async throws -> PeerPaneSession {
+        try await attachNotingFreshness(spec, workspaceID: workspaceID, manualIO: manualIO).session
+    }
+
+    /// `attach`, saying whether the daemon started the shell for this call
+    /// rather than handing over one that was already running.
+    static func attachNotingFreshness(
+        _ spec: PeerRunnerSurfaceSpec,
+        workspaceID: UUID,
+        manualIO: Bool = false
+    ) async throws -> (session: PeerPaneSession, fresh: Bool) {
         let sockPath = TermMeshDaemon.shared.daemonPeerSocketPath
         let hostSpec = PeerPaneHostSpec.direct(sockPath: sockPath)
         let registry = PeerPaneHostRegistry.shared
         let lease = try await registry.acquire(hostSpec)
         defer { registry.release(lease) }
-        return try await PeerPaneSession.ensureAndAttach(
+        let ensured = try await PeerPaneSession.ensureAndAttach(
             lease: lease,
             surfaceSpec: spec,
             attachment: PeerRunnerAttachment(title: "Terminal", lifetime: .keepAlive),
             hostSpec: hostSpec,
             environment: shellEnvironment(workspaceID: workspaceID),
             manualIO: manualIO
-        ).session
+        )
+        return (ensured.session, ensured.outcome.result == .created || ensured.outcome.result == .recreated)
     }
 
     /// What a pane the app runs itself tells its shell about the app, so
@@ -217,6 +228,12 @@ enum DaemonOwnedPanes {
         panel.daemonOwnedSurfaceSpec = spec
         workspace.syncHostBadgeForPanel(panel.id)
         remember(surfaceID: session.originSurface.surfaceID, shownBy: panel.id)
+        // A resumed Claude can report its session before its pane is
+        // adopted; the report waits under the shell's handle until now.
+        ClaudeResumeStore.shared.claimPending(
+            handle: session.originSurface.surfaceID.map { String(format: "%02x", $0) }.joined(),
+            key: spec.key
+        )
         // Saved now, not at the next periodic save: the shell outlives a
         // crash of the app, and only the saved session says where it goes.
         workspace.onCurrentDirectoryChange?()
@@ -845,13 +862,15 @@ enum DaemonOwnedPanes {
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
             do {
-                let session = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID, manualIO: manualIO).session
+                let attached = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID, manualIO: manualIO)
+                let session = attached.session
                 guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
                     // The user closed the pane before the shell arrived.
                     discard(session)
                     return
                 }
                 wait.connect(session, to: waiting, spec: spec, in: workspace)
+                noteResumeOutcome(attached.resume, on: waiting)
             } catch {
                 waiting?.daemonOwnedSurfaceSpec = nil
                 RemoteWorkLog.error("Could not start a shell in the background service: \(error)")
@@ -1217,15 +1236,52 @@ enum DaemonOwnedPanes {
     /// from a daemon that is going away (`isClosingRefusal`) is retried like
     /// a daemon that does not answer. Any other refusal is the daemon's
     /// answer and is thrown at once.
+    ///
+    /// When the shell has to start anew and it ran a recorded Claude
+    /// session, it starts `claude --resume` instead (`ClaudeResume`). The
+    /// daemon does not compare the rest of the spec for a user's shell key,
+    /// so a shell that is still running is handed over untouched. The spec
+    /// returned is the bare one the pane keeps.
     static func attachWhenDaemonIsUp(
         _ saved: PeerRunnerSurfaceSpec,
         workspaceID: UUID,
         manualIO: Bool = false
-    ) async throws -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec) {
-        let (session, spec) = try await retryingUntilDaemonIsUp(saved) { spec in
-            try await attach(spec, workspaceID: workspaceID, manualIO: manualIO)
+    ) async throws -> (session: PeerPaneSession, spec: PeerRunnerSurfaceSpec, resume: ClaudeResume.Outcome) {
+        let plan = ClaudeResume.plan(
+            record: ClaudeResumeStore.shared.record(forKey: saved.key),
+            enabled: ClaudeResume.isEnabled()
+        )
+        let (attached, spec) = try await retryingUntilDaemonIsUp(saved) { spec in
+            try await attachNotingFreshness(
+                ClaudeResume.prepared(spec, plan: plan), workspaceID: workspaceID, manualIO: manualIO
+            )
         }
-        return (session, spec)
+        // Tried once: a Claude that came back reports its session again.
+        if attached.fresh, plan != .none {
+            ClaudeResumeStore.shared.set(nil, forKey: saved.key)
+        }
+        return (attached.session, spec, ClaudeResume.outcome(plan: plan, fresh: attached.fresh))
+    }
+
+    /// Record what a restore did to `panel`'s shell and say it in the pane
+    /// when Claude came back, or should have and did not.
+    static func noteResumeOutcome(_ outcome: ClaudeResume.Outcome, on panel: TerminalPanel) {
+        ClaudeResumeStore.shared.setOutcome(outcome, forPanel: panel.id)
+        switch outcome.state {
+        case .resumed:
+            RemoteWorkLog.info("Reopened the Claude session a restored shell ran")
+        case .shellOnly:
+            RemoteWorkLog.info("Restored a shell without its Claude session: \(outcome.reason ?? "unknown")")
+        case .reattached, .newShell:
+            break
+        }
+        guard let text = ClaudeResume.bannerText(for: outcome) else { return }
+        let view = panel.hostedView
+        view.showClaudeResumeBanner(
+            state: outcome.state.rawValue,
+            text: text,
+            dismissAfter: outcome.state == .resumed ? .seconds(8) : nil
+        )
     }
 
     /// The retry loop of `attachWhenDaemonIsUp`, with the attach and the
@@ -1312,7 +1368,7 @@ enum DaemonOwnedPanes {
                 continue
             }
             do {
-                let (session, spec) = try await attachWhenDaemonIsUp(
+                let (session, spec, resume) = try await attachWhenDaemonIsUp(
                     saved, workspaceID: workspace.id, manualIO: wait.manualIO != nil
                 )
                 guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
@@ -1321,6 +1377,7 @@ enum DaemonOwnedPanes {
                     continue
                 }
                 wait.connect(session, to: waiting, spec: spec, in: workspace)
+                noteResumeOutcome(resume, on: waiting)
             } catch {
                 RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
                 // The pane keeps the shell's spec, like `showFailure`, so a
@@ -1374,18 +1431,29 @@ enum DaemonOwnedPanes {
         replacingPanelIDs.insert(panelID)
         let spec = newSurfaceSpec(startingIn: startDirectory(in: workspace, nextTo: panelID))
         let workspaceID = workspace.id
+        // The Claude the old shell ran ended with it; the new shell reopens
+        // that session (`ClaudeResume`).
+        let endedKey = panel?.daemonOwnedSurfaceSpec?.key
+        let plan = ClaudeResume.plan(
+            record: endedKey.flatMap { ClaudeResumeStore.shared.record(forKey: $0) },
+            enabled: ClaudeResume.isEnabled()
+        )
         RemoteWorkLog.info("A shell ended with the background service; starting a new one in \(spec.cwd)")
         Task { @MainActor [weak workspace] in
             defer { replacingPanelIDs.remove(panelID) }
             await finishShellReplacement(
                 attach: {
                     try await retryingUntilDaemonIsUp(spec) { spec in
-                        try await attach(spec, workspaceID: workspaceID, manualIO: RelayManualIO.isEnabled)
+                        try await attachNotingFreshness(
+                            ClaudeResume.prepared(spec, plan: plan),
+                            workspaceID: workspaceID,
+                            manualIO: RelayManualIO.isEnabled
+                        )
                     }
                 },
                 appIsQuitting: { appIsQuitting },
                 replace: { attached in
-                    let (session, spec) = attached
+                    let ((session, fresh), spec) = attached
                     guard let workspace,
                           let replacement = workspace.replaceTerminalPaneWithRemote(
                               panelId: panelID,
@@ -1394,12 +1462,16 @@ enum DaemonOwnedPanes {
                           )
                     else { return false }
                     adopt(replacement, spec: spec, session: session, in: workspace)
+                    if fresh, plan != .none, let endedKey {
+                        ClaudeResumeStore.shared.set(nil, forKey: endedKey)
+                    }
+                    noteResumeOutcome(ClaudeResume.outcome(plan: plan, fresh: fresh), on: replacement)
                     return true
                 },
                 // Closed while the shell started: nothing else would show it.
-                discard: { discard($0.0) },
+                discard: { discard($0.0.session) },
                 end: { attached in
-                    let session = attached.0
+                    let session = attached.0.session
                     let surfaceID = session.originSurface.surfaceID
                     session.teardown()
                     remember(surfaceID: surfaceID, shownBy: nil)
@@ -1459,7 +1531,7 @@ enum DaemonOwnedPanes {
         do {
             // The placeholder is replaced either way, so the new pane can use
             // manual IO whenever it is on.
-            let (session, spec) = try await attachWhenDaemonIsUp(
+            let (session, spec, resume) = try await attachWhenDaemonIsUp(
                 saved, workspaceID: workspace.id, manualIO: RelayManualIO.isEnabled
             )
             if let panel = workspace.replaceTerminalPaneWithRemote(
@@ -1468,6 +1540,7 @@ enum DaemonOwnedPanes {
                 lifetime: .keepAlive
             ) {
                 adopt(panel, spec: spec, session: session, in: workspace)
+                noteResumeOutcome(resume, on: panel)
             } else {
                 // The pane was closed while the daemon was coming up. Leave
                 // the shell: nobody asked for it to end.

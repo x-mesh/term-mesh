@@ -21,16 +21,24 @@ if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ] && [ "$CLAUDE_CODE_ENTRYPOINT" != "cli" 
     exit 0
 fi
 
+# The app names its own CLI. A PATH lookup can reach another installed build
+# that talks to a different socket, and a shell started with -c — the one a
+# restore reopens a Claude session in — never moves the app's bin to the front.
+term_mesh="term-mesh"
+if [ -n "${TERMMESH_APP_BIN:-}" ] && [ -x "$TERMMESH_APP_BIN/term-mesh" ]; then
+    term_mesh="$TERMMESH_APP_BIN/term-mesh"
+fi
+
 case "$event" in
     session-start)
         payload="$(cat)"
         # A compacted, cleared or resumed session may have lost the team
         # notice; the next prompt repeats it.
         printf '%s' "$payload" | tm-agent claude-team-notice --forget 2>/dev/null
-        printf '%s' "$payload" | term-mesh claude-hook session-start --workspace-name-hint
+        printf '%s' "$payload" | "$term_mesh" claude-hook session-start --workspace-name-hint
         exit $? ;;
-    stop|notification)
-        exec term-mesh claude-hook "$event" ;;
+    stop|notification|session-end)
+        exec "$term_mesh" claude-hook "$event" ;;
     question-capture|question-answered|question-cancelled)
         exec tm-agent claude-question "${event#question-}" ;;
     turn-start)
