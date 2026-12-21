@@ -507,6 +507,10 @@ final class GhosttySurfaceScrollView: NSView {
 	    private var windowObservers: [NSObjectProtocol] = []
 	    private var isLiveScrolling = false
     private var lastSentRow: Int?
+    /// When the scrollbar last moved the scroll view's geometry, and whether
+    /// a trailing move is already scheduled. See `scheduleScrollbarSync`.
+    private var lastScrollbarSyncTime: CFTimeInterval = -.infinity
+    private var scrollbarSyncPending = false
     private var isActive = true
     /// A focus request made before the view had a window or a usable frame.
     /// A split slides its new pane open from zero width, so `ensureFocus`
@@ -3035,20 +3039,74 @@ final class GhosttySurfaceScrollView: NSView {
         layer.path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
-    private func synchronizeScrollView() {
-        documentView.frame.size.height = documentHeight()
+    /// `onlyIfChanged` is for the scrollbar path, which runs once per line of
+    /// output: setting the document height or the clip origin to the value it
+    /// already has still makes AppKit recompute every tracking area in the
+    /// window on the next display cycle.
+    private func synchronizeScrollView(onlyIfChanged: Bool = false) {
+        var changed = false
+        let height = documentHeight()
+        if !onlyIfChanged || documentView.frame.size.height != height {
+            documentView.frame.size.height = height
+            changed = true
+        }
 
         if !isLiveScrolling {
             let cellHeight = surfaceView.cellSize.height
             if cellHeight > 0, let scrollbar = surfaceView.scrollbar {
                 let offsetY =
                     CGFloat(scrollbar.total - scrollbar.offset - scrollbar.len) * cellHeight
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: offsetY))
+                let target = CGPoint(x: 0, y: offsetY)
+                if !onlyIfChanged || scrollView.contentView.bounds.origin != target {
+                    scrollView.contentView.scroll(to: target)
+                    changed = true
+                }
                 lastSentRow = Int(scrollbar.offset)
             }
         }
 
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        if changed {
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    /// The fewest seconds between two scrollbar-driven geometry updates.
+    ///
+    /// The scroll view only draws the scroller: ghostty renders the viewport
+    /// itself, so a scroll view that trails the scrollbar by a frame or two
+    /// shows the same terminal. Each update costs a window-wide tracking-area
+    /// pass, and streaming output sends one per line.
+    static let scrollbarSyncInterval: CFTimeInterval = 1.0 / 30.0
+
+    /// Seconds to wait before applying a scrollbar update that arrives at
+    /// `now`: 0 when the last update is at least `interval` old, so an
+    /// isolated update (a keystroke's echo, a single scroll) is not delayed.
+    static func scrollbarSyncDelay(
+        now: CFTimeInterval, lastSync: CFTimeInterval, interval: CFTimeInterval = scrollbarSyncInterval
+    ) -> CFTimeInterval {
+        max(0, lastSync + interval - now)
+    }
+
+    /// Apply the latest scrollbar at most once per `scrollbarSyncInterval`.
+    /// A burst ends with a trailing update, so the final state always lands.
+    private func scheduleScrollbarSync() {
+        guard !scrollbarSyncPending else { return }
+        let delay = Self.scrollbarSyncDelay(now: CACurrentMediaTime(), lastSync: lastScrollbarSyncTime)
+        guard delay > 0 else {
+            applyScrollbarSync()
+            return
+        }
+        scrollbarSyncPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.scrollbarSyncPending = false
+            self.applyScrollbarSync()
+        }
+    }
+
+    private func applyScrollbarSync() {
+        lastScrollbarSyncTime = CACurrentMediaTime()
+        synchronizeScrollView(onlyIfChanged: true)
     }
 
     private func handleScrollChange() {
@@ -3075,7 +3133,7 @@ final class GhosttySurfaceScrollView: NSView {
         }
         surfaceView.scrollbar = scrollbar
         publishScrollToBottomVisibility(for: scrollbar)
-        synchronizeScrollView()
+        scheduleScrollbarSync()
     }
 
     /// Rows still below the viewport before a scroll-to-bottom button appears.
