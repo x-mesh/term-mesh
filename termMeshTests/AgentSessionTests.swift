@@ -47,6 +47,58 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertFalse(viewer.canInterrupt)
     }
 
+    func testLiveProjectAttachTargetsReachMembersOnOtherHosts() {
+        func member(_ name: String, _ surfaceID: Data, fingerprint: String = "",
+                    hostSurfaceID: Data = Data()) -> RemoteTeamSummary.Member {
+            .init(name: name, agentInstanceID: "\(name)-id", cli: "claude", model: "sonnet",
+                  agentType: name, color: "blue", workingDirectory: "/work/term-mesh",
+                  surfaceID: surfaceID, surfaceType: "agent", hostFingerprint: fingerprint,
+                  hostDisplayName: fingerprint.isEmpty ? "" : "mac-sub", hostSurfaceID: hostSurfaceID)
+        }
+        let leader = Data(repeating: 1, count: 16)
+        let local = Data(repeating: 2, count: 16)
+        let onSub = Data(repeating: 3, count: 16)
+        let project = RemoteTeamSummary(
+            name: "term-mesh", teamUUID: "uuid", workingDirectory: "/work/term-mesh",
+            projectRootPath: nil, agentNames: ["executor", "reviewer", "architect"],
+            projectID: "team:uuid", leaderSurfaceID: leader,
+            members: [
+                member("executor", Data(), fingerprint: "SHA256:sub", hostSurfaceID: onSub),
+                member("reviewer", local),
+                // From an app that predates the host fields: nothing to attach.
+                member("architect", Data()),
+            ],
+            presentationOwnedByRequester: false
+        )
+        let targets = RemoteLiveProject.attachTargets(for: project)
+        XCTAssertEqual(targets.map(\.surfaceID), [leader, onSub, local])
+        XCTAssertEqual(targets.map(\.hostFingerprint), [nil, "SHA256:sub", nil])
+        XCTAssertEqual(targets.map(\.agentName), [nil, "executor", "reviewer"])
+
+        let leaderless = RemoteTeamSummary(
+            name: "term-mesh", teamUUID: "uuid", workingDirectory: "/work/term-mesh",
+            projectRootPath: nil, agentNames: [], projectID: "team:uuid",
+            leaderSurfaceID: Data(), presentationOwnedByRequester: false
+        )
+        XCTAssertEqual(RemoteLiveProject.attachTargets(for: leaderless).map(\.surfaceID), [Data()],
+                       "a missing leader stays a target, so the open still fails")
+    }
+
+    func testThirdHostMemberLocationNeedsAKnownHostKey() {
+        let surface = Data(repeating: 4, count: 16)
+        let location = GhosttyPaneSurfaceProvider.thirdHostMemberLocation(
+            hostKey: "ssh:mac-sub", remoteSurfaceID: surface, fingerprints: ["ssh:mac-sub": "SHA256:sub"])
+        XCTAssertEqual(location?.fingerprint, "SHA256:sub")
+        XCTAssertEqual(location?.surfaceID, surface)
+        XCTAssertNil(GhosttyPaneSurfaceProvider.thirdHostMemberLocation(
+            hostKey: "ssh:mac-sub", remoteSurfaceID: surface, fingerprints: [:]),
+            "no client can resolve a host whose key this Mac never saw")
+        XCTAssertNil(GhosttyPaneSurfaceProvider.thirdHostMemberLocation(
+            hostKey: nil, remoteSurfaceID: surface, fingerprints: ["ssh:mac-sub": "SHA256:sub"]))
+        XCTAssertNil(GhosttyPaneSurfaceProvider.thirdHostMemberLocation(
+            hostKey: "ssh:mac-sub", remoteSurfaceID: Data(), fingerprints: ["ssh:mac-sub": "SHA256:sub"]))
+    }
+
     func testLiveProjectionRestartsAfterPartialLineAndFrame() async throws {
         for partialFrame in [false, true] {
             let received = expectation(description: "fresh snapshot after restart \(partialFrame)")

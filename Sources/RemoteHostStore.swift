@@ -49,6 +49,11 @@ struct RemoteTeamSummary: Identifiable, Equatable {
         let workingDirectory: String
         let surfaceID: Data
         let surfaceType: String
+        /// Set when the member's pane runs on a third host; see
+        /// `TeamMember.host_fingerprint` in peer.proto.
+        var hostFingerprint = ""
+        var hostDisplayName = ""
+        var hostSurfaceID = Data()
 
         var id: String { agentInstanceID }
     }
@@ -3605,7 +3610,10 @@ final class RemoteHostStore: ObservableObject {
                     color: member.color,
                     workingDirectory: member.workingDirectory,
                     surfaceID: member.surfaceID,
-                    surfaceType: member.surfaceType
+                    surfaceType: member.surfaceType,
+                    hostFingerprint: member.hostFingerprint,
+                    hostDisplayName: member.hostDisplayName,
+                    hostSurfaceID: member.hostSurfaceID
                 )
             },
             presentationRevision: team.presentationRevision,

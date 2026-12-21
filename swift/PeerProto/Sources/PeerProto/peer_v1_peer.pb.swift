@@ -3696,6 +3696,18 @@ public nonisolated struct Termmesh_Peer_V1_TeamMember: Sendable {
   /// live surface before accepting an update.
   public var surfaceType: String = String()
 
+  /// Set when the member's pane runs on a third host, not on the Mac that
+  /// publishes this roster. surface_id stays empty then, so a client that
+  /// predates these fields does not try to attach it on the publishing Mac.
+  /// host_fingerprint is that host's mesh host key fingerprint, which names the
+  /// host the same way for every client whatever SSH alias it uses.
+  /// host_surface_id is the member's surface on that host's team endpoint.
+  public var hostFingerprint: String = String()
+
+  public var hostDisplayName: String = String()
+
+  public var hostSurfaceID: Data = Data()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -9355,7 +9367,7 @@ nonisolated extension Termmesh_Peer_V1_Team: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Termmesh_Peer_V1_TeamMember: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TeamMember"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}agent_instance_id\0\u{1}cli\0\u{1}model\0\u{3}agent_type\0\u{1}color\0\u{3}working_directory\0\u{3}surface_id\0\u{3}surface_type\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}agent_instance_id\0\u{1}cli\0\u{1}model\0\u{3}agent_type\0\u{1}color\0\u{3}working_directory\0\u{3}surface_id\0\u{3}surface_type\0\u{3}host_fingerprint\0\u{3}host_display_name\0\u{3}host_surface_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9372,6 +9384,9 @@ nonisolated extension Termmesh_Peer_V1_TeamMember: SwiftProtobuf.Message, SwiftP
       case 7: try { try decoder.decodeSingularStringField(value: &self.workingDirectory) }()
       case 8: try { try decoder.decodeSingularBytesField(value: &self.surfaceID) }()
       case 9: try { try decoder.decodeSingularStringField(value: &self.surfaceType) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.hostFingerprint) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.hostDisplayName) }()
+      case 12: try { try decoder.decodeSingularBytesField(value: &self.hostSurfaceID) }()
       default: break
       }
     }
@@ -9405,6 +9420,15 @@ nonisolated extension Termmesh_Peer_V1_TeamMember: SwiftProtobuf.Message, SwiftP
     if !self.surfaceType.isEmpty {
       try visitor.visitSingularStringField(value: self.surfaceType, fieldNumber: 9)
     }
+    if !self.hostFingerprint.isEmpty {
+      try visitor.visitSingularStringField(value: self.hostFingerprint, fieldNumber: 10)
+    }
+    if !self.hostDisplayName.isEmpty {
+      try visitor.visitSingularStringField(value: self.hostDisplayName, fieldNumber: 11)
+    }
+    if !self.hostSurfaceID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.hostSurfaceID, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -9418,6 +9442,9 @@ nonisolated extension Termmesh_Peer_V1_TeamMember: SwiftProtobuf.Message, SwiftP
     if lhs.workingDirectory != rhs.workingDirectory {return false}
     if lhs.surfaceID != rhs.surfaceID {return false}
     if lhs.surfaceType != rhs.surfaceType {return false}
+    if lhs.hostFingerprint != rhs.hostFingerprint {return false}
+    if lhs.hostDisplayName != rhs.hostDisplayName {return false}
+    if lhs.hostSurfaceID != rhs.hostSurfaceID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

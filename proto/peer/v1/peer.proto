@@ -1362,6 +1362,15 @@ message TeamMember {
   // Currently "agent" or "terminal". The host validates this against the
   // live surface before accepting an update.
   string surface_type = 9;
+  // Set when the member's pane runs on a third host, not on the Mac that
+  // publishes this roster. surface_id stays empty then, so a client that
+  // predates these fields does not try to attach it on the publishing Mac.
+  // host_fingerprint is that host's mesh host key fingerprint, which names the
+  // host the same way for every client whatever SSH alias it uses.
+  // host_surface_id is the member's surface on that host's team endpoint.
+  string host_fingerprint = 10;
+  string host_display_name = 11;
+  bytes host_surface_id = 12;
 }
 
 // The creating app publishes a complete replacement manifest after leader or

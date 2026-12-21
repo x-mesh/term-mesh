@@ -2226,12 +2226,34 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                                 member.surfaceType = "terminal"
                             }
                         }
+                        if member.surfaceID.isEmpty,
+                           let location = Self.thirdHostMemberLocation(
+                               hostKey: agent.hostKey, remoteSurfaceID: agent.remoteSurfaceID,
+                               fingerprints: RemoteHostStore.shared.meshHostFingerprints.byHost
+                           ) {
+                            member.hostFingerprint = location.fingerprint
+                            member.hostDisplayName = RemoteHostStore.shared.hosts[location.hostKey]?.displayName ?? ""
+                            member.hostSurfaceID = location.surfaceID
+                            member.surfaceType = agent.remoteAgentSurface ? "agent" : "terminal"
+                        }
                         return member
                     }
                 }
                 return wire
             }
         }
+    }
+
+    /// Where a member whose pane runs on another host can be reached by a
+    /// client that does not share this Mac's SSH aliases: that host's mesh key
+    /// fingerprint, and the member's surface on it. nil when this Mac has not
+    /// seen the host's key, since no client could resolve the host then.
+    nonisolated static func thirdHostMemberLocation(
+        hostKey: String?, remoteSurfaceID: Data?, fingerprints: [String: String]
+    ) -> (hostKey: String, fingerprint: String, surfaceID: Data)? {
+        guard let hostKey, let remoteSurfaceID, !remoteSurfaceID.isEmpty,
+              let fingerprint = fingerprints[hostKey], !fingerprint.isEmpty else { return nil }
+        return (hostKey, fingerprint, remoteSurfaceID)
     }
 
     /// A `team.send` that asks for mesh delivery. Only these leave the
