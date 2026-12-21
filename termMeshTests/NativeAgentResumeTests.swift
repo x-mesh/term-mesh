@@ -40,6 +40,13 @@ final class NativeAgentResumeTests: XCTestCase {
         ), dir)
     }
 
+    /// The resume picker and the leader preview read the directory Claude
+    /// writes, which turns `_` and `.` into `-` as well as `/`.
+    func testTheResumePickerReadsTheDirectoryClaudeWrites() {
+        let dir = ClaudeSession.projectDirectory(workingDirectory: "/w/.gk/fab_refactoring/loop-ctl")
+        XCTAssertTrue(dir.hasSuffix("/.claude/projects/-w--gk-fab-refactoring-loop-ctl"), dir)
+    }
+
     /// The leader's id is the newest transcript in the team's directory that
     /// no agent has claimed; an agent writing there must not lend it its id.
     func testTheLeaderSessionIsNotAnAgentsTranscript() {

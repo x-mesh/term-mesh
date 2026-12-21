@@ -190,34 +190,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// Where claude keeps the transcript of `session_id`, started in `cwd`.
-/// claude names the project directory after the cwd with every character
-/// other than a letter or digit turned into `-`; when that guess misses, the
-/// session id alone is unique across project directories. `None` until
-/// claude writes the file.
-pub fn claude_transcript_path(projects: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
-    if session_id.is_empty()
-        || !session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return None;
-    }
-    let file_name = format!("{session_id}.jsonl");
-    let encoded: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let guess = projects.join(encoded).join(&file_name);
-    if guess.is_file() {
-        return Some(guess);
-    }
-    std::fs::read_dir(projects)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path().join(&file_name))
-        .find(|path| path.is_file())
-}
+pub(crate) use crate::http_mobile::claude_transcript_path;
 
 fn is_inside(path: &Path, root: &Path) -> bool {
     path != root && path.starts_with(root)

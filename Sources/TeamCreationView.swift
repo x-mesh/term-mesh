@@ -36,12 +36,15 @@ struct ClaudeSession: Identifiable, Hashable {
         return firstMessage
     }
 
+    /// Where Claude keeps the transcripts of sessions started in `workingDirectory`.
+    static func projectDirectory(workingDirectory: String) -> String {
+        ClaudeSessionWatcher.encodedProjectDir(workDir: workingDirectory)
+    }
+
     /// Scan the Claude Code sessions directory for the given project path.
     /// `workingDirectory` must be provided by the caller (resolved on MainActor).
     static func listRecent(workingDirectory: String, limit: Int = 15) -> [ClaudeSession] {
-        let rawEncoded = workingDirectory.replacingOccurrences(of: "/", with: "-")
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let dir = "\(home)/.claude/projects/\(rawEncoded)"
+        let dir = projectDirectory(workingDirectory: workingDirectory)
 
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir),
@@ -951,10 +954,8 @@ struct TeamCreationView: View {
                 // tail — best-effort, leaves nil when unavailable.
                 for i in decoded.indices {
                     guard let sid = decoded[i].leaderSessionId, !sid.isEmpty else { continue }
-                    let wd = decoded[i].workingDirectory
-                    let encoded = wd.replacingOccurrences(of: "/", with: "-")
-                    let home = FileManager.default.homeDirectoryForCurrentUser.path
-                    let path = "\(home)/.claude/projects/\(encoded)/\(sid).jsonl"
+                    let dir = ClaudeSession.projectDirectory(workingDirectory: decoded[i].workingDirectory)
+                    let path = "\(dir)/\(sid).jsonl"
                     if FileManager.default.fileExists(atPath: path),
                        let snippet = ClaudeSession.lastUserMessage(path: path), !snippet.isEmpty {
                         decoded[i].leaderLastMessage = snippet
