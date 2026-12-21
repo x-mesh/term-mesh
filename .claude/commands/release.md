@@ -58,7 +58,7 @@ Accepted forms:
 
    | Lane | Host | Runs, in order |
    |------|------|----------------|
-   | A | mac-sub | the split churn below |
+   | A | mac-sub | the split churn below, then the daemon update E2E below |
    | B | mac-sub2 (runner) and `root@jw11` | relay groups `linux`, `localhost`, `scrollback`, then the step 3 daemon tests |
    | After A and B | mac-sub2 (runner) and mac-sub (`--mac-peer`) | relay groups `gui`, `backpressure` |
 
@@ -98,6 +98,18 @@ Accepted forms:
 
    The runner retries a failed attempt with a new seed, so `exit=0` can hide a failure. Count the `RUN` lines in the log and report every failed attempt with its `(rerun: ...)` settings. A failed attempt blocks a stable or a preview release until you find its cause. A rerun of the same seed can pass, because a timing failure does not follow the seed. The runner copies the app debug log of each failed attempt before it retries, and prints `SAVED app debug log of failed attempt <n>: <path>`. Read that file on the test Mac, and measure the failing step until the cause is clear. If it prints `NOT SAVED`, rerun the seed and measure the failing step.
 
+   Then run the daemon update E2E on lane A, on the same SHA. Each test relaunches the app with a different `CFBundleShortVersionString`, as an update does, and checks what happens to the daemon and its shells. The step 3 daemon tests cover a replacement the daemon does by itself (`live_upgrade.rs`); only these tests cover the app's choice to replace, keep or stop a running daemon on update. On 2026-12-20 that choice stopped a daemon and ended its 27 shells.
+
+   ```bash
+   ./scripts/e2e-remote.sh run mac-sub --rev <pinned-sha> -- --keep-going \
+     tests_v2/test_daemon_update_keeps_split_shells.py \
+     tests_v2/test_daemon_update_keeps_every_window_shell.py \
+     tests_v2/test_daemon_replace_keeps_used_declared_shell_counted.py \
+     tests_v2/test_daemon_update_refused_keeps_running_daemon.py
+   ```
+
+   All four must pass. A FAIL or a SKIP of any of them blocks a stable or a preview release until you find its cause. The runner retries a failed attempt up to three times, so a `passed` summary can hide a failure: count the `RUN` lines of each test and report every failed attempt. `--keep-going` runs the other tests after a failure, so one run reports all four.
+
 5. Show the version, pinned develop SHA, changelog, relay receipt, and prepare effects: merge `develop→main`, create/push the release branch, and open the release PR. Ask one explicit confirmation. On approval:
 
    ```bash
@@ -116,7 +128,7 @@ Accepted forms:
    python3 scripts/release.py resume <version> --yes --json
    ```
 
-8. Completion requires `state: complete`, matching `main`/`develop`/tag SHAs, the pinned relay E2E receipt, and all required assets in the `verify` receipt. The release summary must also state the step 3 daemon test result for the pinned SHA, or that the user waived it; `scripts/release.py` does not record it.
+8. Completion requires `state: complete`, matching `main`/`develop`/tag SHAs, the pinned relay E2E receipt, and all required assets in the `verify` receipt. The release summary must also state the step 3 daemon test result and the daemon update E2E result for the pinned SHA, or that the user waived them; `scripts/release.py` records neither.
 
 9. `cleanup` runs last and reclaims the release checkouts under `~/.cache/term-mesh/release-worktrees` plus the local `chore/release-v*` branches. It is destructive: `git worktree remove --force` discards whatever is in the tree, and `git branch -D` is required because the squash merge leaves the branch unreachable from `main`.
 
@@ -172,7 +184,7 @@ Steps:
 
 2. Write short user-facing notes for the prerelease body to a temporary file. Do not edit `CHANGELOG.md`. The stable release lists these changes later.
 
-3. Run the same daemon test suite and relay E2E as a stable release, on the pinned develop SHA. The relay E2E receipt is required when the change set since the latest stable tag touches the relay paths.
+3. Run the same daemon test suite, relay E2E, split churn and daemon update E2E as a stable release, on the pinned develop SHA. The relay E2E receipt is required when the change set since the latest stable tag touches the relay paths.
 
 4. Show the version, the pinned SHA, and the notes, and get approval. Then publish:
 
