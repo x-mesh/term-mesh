@@ -141,6 +141,15 @@ struct NewProjectView: View {
     /// The `existingFolderGitLookupID` last confirmed to be inside a Git work
     /// tree. Keyed by host and path so a result never outlives its folder.
     @State private var gitWorkTreeFolderID: String?
+    /// What is at the clone or empty-project destination, read on the
+    /// machine that will hold it. nil while unread or when the read failed.
+    @State private var folderInspection: ProjectFolderInspection?
+    @State private var isInspectingFolder = false
+    /// Bumped by "Check again" so the same folder is read once more.
+    @State private var folderInspectionRound = 0
+    /// The folder "Open as Existing folder" carries across the source switch,
+    /// which otherwise clears the path.
+    @State private var pendingExistingFolderPath: String?
     /// Who runs the project.
     ///
     /// An agent CLI, not the manual console. A project's leader is the thing
@@ -328,6 +337,9 @@ struct NewProjectView: View {
         }
         .task(id: existingFolderGitLookupID) {
             await detectExistingFolderGitWorkTree()
+        }
+        .task(id: folderInspectionID) {
+            await inspectDestinationFolder()
         }
         .task(id: selectedHostAgentEnvironmentID) {
             await loadSelectedHostAgentEnvironment()
@@ -1171,13 +1183,15 @@ struct NewProjectView: View {
                 }
 
                 if sourceKind == .existingFolder {
-                    GridRow {
+                    GridRow(alignment: .top) {
                         Text("Project folder")
+                            .padding(.top, 5)
                         directoryFieldControl
                     }
                 } else {
-                    GridRow {
+                    GridRow(alignment: .top) {
                         Text("Destination")
+                            .padding(.top, 5)
                         directoryFieldControl
                     }
                 }
@@ -1255,7 +1269,8 @@ struct NewProjectView: View {
             } else {
                 gitURL = ""
                 gitBranch = ""
-                directory = ""
+                directory = pendingExistingFolderPath ?? ""
+                pendingExistingFolderPath = nil
                 focusedField = .directory
             }
             applyDerivedDestination()
@@ -1318,6 +1333,9 @@ struct NewProjectView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .help(automaticDestinationHelp)
+            }
+            if sourceKind != .existingFolder {
+                destinationVerdictView
             }
         }
     }
@@ -1522,6 +1540,142 @@ struct NewProjectView: View {
               focusedField == .directory,
               !showsRemoteDirectoryBrowser else { return "" }
         return "\(hostKey)\u{0}\(directory)"
+    }
+
+    private var folderInspectionID: String {
+        guard sourceKind != .existingFolder, !trimmedDirectory.isEmpty else { return "" }
+        return "\(runsOnHostKey ?? "")\u{0}\(trimmedDirectory)\u{0}\(folderInspectionRound)"
+    }
+
+    private var folderVerdict: ProjectFolderInspection.Verdict? {
+        folderInspection?.verdict(sourceKind: sourceKind, gitURL: gitURL, gitBranch: gitBranch)
+    }
+
+    private var folderBlockerMessage: String? {
+        guard case let .blocked(reason, _, _)? = folderVerdict else { return nil }
+        return reason
+    }
+
+    private func inspectDestinationFolder() async {
+        let requestID = folderInspectionID
+        folderInspection = nil
+        isInspectingFolder = false
+        guard !requestID.isEmpty else { return }
+        let path = trimmedDirectory
+        let host = runsOnHostKey.flatMap { hostKey in
+            placeableHosts.first(where: { $0.id == hostKey })
+        }
+        if runsOnHostKey != nil, host == nil { return }
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+        } catch {
+            return
+        }
+        guard folderInspectionID == requestID else { return }
+        isInspectingFolder = true
+        let result = await ProjectFolderInspection.load(path: path, host: host)
+        guard !Task.isCancelled, folderInspectionID == requestID else { return }
+        isInspectingFolder = false
+        folderInspection = result
+        if result == nil {
+            RemoteWorkLog.error("Could not read \(path) before setup; setup checks it when it runs.")
+        }
+    }
+
+    private func useFreeSiblingFolder(_ path: String) {
+        directory = path
+        customDestinationParent = nil
+        folderEdited = true
+    }
+
+    private func openDestinationAsExistingFolder() {
+        pendingExistingFolderPath = trimmedDirectory
+        sourceKind = .existingFolder
+    }
+
+    @ViewBuilder
+    private var destinationVerdictView: some View {
+        if isInspectingFolder {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Checking folder…")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else if let verdict = folderVerdict {
+            switch verdict {
+            case .willCreate:
+                EmptyView()
+            case let .reuse(branch, hasChanges, requestedBranch):
+                Label(
+                    Self.reuseDescription(
+                        sourceKind: sourceKind,
+                        branch: branch,
+                        hasChanges: hasChanges,
+                        requestedBranch: requestedBranch
+                    ),
+                    systemImage: requestedBranch == nil ? "checkmark.circle" : "exclamationmark.circle"
+                )
+                .font(.caption)
+                .foregroundStyle(requestedBranch == nil ? Color.secondary : Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("newProject.folderVerdict.reuse")
+            case let .blocked(reason, freeSibling, canOpenAsExisting):
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(reason, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("term-mesh never changes or deletes an existing folder.")
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if let freeSibling {
+                            Button("Use \((freeSibling as NSString).lastPathComponent)") {
+                                useFreeSiblingFolder(freeSibling)
+                            }
+                            .help(freeSibling)
+                            .accessibilityIdentifier("newProject.folderVerdict.useFree")
+                        }
+                        if canOpenAsExisting {
+                            Button("Open as Existing folder") {
+                                openDestinationAsExistingFolder()
+                            }
+                            .accessibilityIdentifier("newProject.folderVerdict.openExisting")
+                        }
+                        Button("Check again") {
+                            folderInspectionRound += 1
+                        }
+                        .accessibilityIdentifier("newProject.folderVerdict.recheck")
+                    }
+                    .controlSize(.small)
+                }
+                .font(.caption)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.35)))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("newProject.folderVerdict.blocked")
+            }
+        }
+    }
+
+    static func reuseDescription(
+        sourceKind: ProjectSourceKind,
+        branch: String?,
+        hasChanges: Bool,
+        requestedBranch: String? = nil
+    ) -> String {
+        var text = sourceKind == .clone
+            ? "Already a clone of this repository"
+            : "Already a Git repository"
+        if let branch { text += " on \(branch)" }
+        text += ". It is used as it is"
+        text += sourceKind == .clone ? "; nothing is cloned." : "."
+        if hasChanges { text += " It has uncommitted changes." }
+        if let requestedBranch {
+            text += " \(requestedBranch) was requested; the checkout stays on \(branch ?? "its current commit"), and agents start from there."
+        }
+        return text
     }
 
     private var existingFolderGitLookupID: String {
@@ -2219,6 +2373,7 @@ struct NewProjectView: View {
                 // placement is what blocks it, say so here rather than leaving
                 // the summary to describe a run that cannot start.
                 let blocker = creationError ?? projectConflictMessage ?? placementBlockerMessage
+                    ?? folderBlockerMessage
                 HStack(spacing: 6) {
                     if projectNameConflict.blocksCreate {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -2626,6 +2781,33 @@ struct NewProjectView: View {
                 ))
             case .unknown:
                 break
+            }
+        }
+
+        if sourceKind != .existingFolder, !trimmedDirectory.isEmpty {
+            if isInspectingFolder {
+                rows.append(.init(id: "destination", title: "Folder", detail: "checking…", state: .working))
+            } else if let verdict = folderVerdict {
+                switch verdict {
+                case .willCreate:
+                    rows.append(.init(
+                        id: "destination", title: "Folder",
+                        detail: sourceKind == .clone ? "empty; the repository is cloned here" : "empty; a new repository is made here",
+                        state: .ok
+                    ))
+                case let .reuse(_, _, requestedBranch):
+                    rows.append(.init(
+                        id: "destination", title: "Folder",
+                        detail: requestedBranch == nil
+                            ? "already set up; used as it is"
+                            : "already set up on another branch; used as it is",
+                        state: requestedBranch == nil ? .ok : .warning
+                    ))
+                case .blocked:
+                    rows.append(.init(id: "destination", title: "Folder", detail: "cannot be used as it is", state: .failed))
+                }
+            } else if folderInspection == nil, !folderInspectionID.isEmpty {
+                rows.append(.init(id: "destination", title: "Folder", detail: "could not be read; setup checks it", state: .warning))
             }
         }
 
@@ -3334,6 +3516,7 @@ struct NewProjectView: View {
 
     private var canCreate: Bool {
         guard !trimmedDirectory.isEmpty, !effectiveName.isEmpty else { return false }
+        guard folderVerdict?.isBlocked != true else { return false }
         if sourceKind == .clone {
             return !gitURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
