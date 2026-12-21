@@ -35,9 +35,27 @@ case "$(sed -n "${n}p" "$DMG_TEST_DIR/plan")" in
     exit 0 ;;
 esac
 EOF
+# `hdiutil info` lists each read-write image a refused run left in out/ as
+# mounted on /dev/disk9<n>, next to an unrelated create-dmg image elsewhere
+# (/dev/disk42) and one in out/ made for another output name (/dev/disk43).
+# `hdiutil detach` records the device it was given.
 cat > "$fakes/hdiutil" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >> "$DMG_TEST_DIR/hdiutil.log"
+out="$(cd "$DMG_TEST_DIR/out" && pwd -P)"
+case "$1" in
+  info)
+    block() { printf '%s\n' "================================================" \
+      "image-path      : $1" "writeable       : TRUE" \
+      "/dev/$2	GUID_partition_scheme	" "/dev/${2}s1	Apple_HFS	/Volumes/$3"; }
+    block /private/tmp/elsewhere/rw.7.other.dmg disk42 dmg.other
+    block "$out/rw.1.other.dmg" disk43 dmg.sibling
+    for rw in "$out"/rw.*.app.dmg; do
+      [[ -e "$rw" ]] || continue
+      n=$(basename "$rw" | cut -d. -f2)
+      block "$rw" "disk9$n" "dmg.own$n"
+    done ;;
+  detach) echo "detach $2" >> "$DMG_TEST_DIR/hdiutil.log" ;;
+esac
 EOF
 chmod +x "$fakes/create-dmg" "$fakes/hdiutil"
 
@@ -46,9 +64,11 @@ run() { # name expected_status expected_calls plan...
   local name=$1 want_status=$2 want_calls=$3; shift 3
   printf '%s\n' "$@" > "$work/plan"
   echo 0 > "$work/calls"
-  rm -rf "$work/out"; mkdir -p "$work/out" "$work/src"
-  DMG_TEST_DIR="$work" PATH="$fakes:$PATH" CREATE_DMG_RETRY_DELAY=0 \
-    "$script" --volname term-mesh "$work/out/app.dmg" "$work/src" > "$work/output" 2>&1
+  rm -rf "$work/out" "$work/hdiutil.log"; mkdir -p "$work/out" "$work/src"
+  touch "$work/hdiutil.log"
+  local -a env=(DMG_TEST_DIR="$work" PATH="$fakes:$PATH" CREATE_DMG_RETRY_DELAY=0)
+  [[ -n ${ATTEMPTS+x} ]] && env+=(CREATE_DMG_ATTEMPTS="$ATTEMPTS")
+  env "${env[@]}" "$script" --volname term-mesh "$work/out/app.dmg" "$work/src" > "$work/output" 2>&1
   local status=$? calls
   calls=$(cat "$work/calls")
   if [[ $status -ne $want_status || $calls -ne $want_calls ]]; then
@@ -64,9 +84,15 @@ run "passes on the first try" 0 1 ok
 
 run "retries a refused AppleScript and succeeds" 0 2 applescript ok
 
+check() { # description command...
+  local what=$1; shift
+  "$@" || { echo "FAIL $what"; failures=$((failures + 1)); }
+}
+
 run "clears each refused run's read-write image before retrying" 0 3 applescript applescript ok &&
-  { [[ "$(ls "$work/out")" == app.dmg ]] ||
-    { echo "FAIL left behind: $(ls "$work/out" | tr '\n' ' ')"; failures=$((failures + 1)); }; }
+  check "only app.dmg is left in out/" test "$(find "$work/out" -mindepth 1 -exec basename {} \;)" = app.dmg &&
+  check "each refused run's own image is detached, and only those" \
+    test "$(sort "$work/hdiutil.log" | tr '\n' ' ')" = "detach /dev/disk91 detach /dev/disk92 "
 
 run "gives up after three refusals with create-dmg's status" 64 3 applescript applescript applescript applescript &&
   { grep -q "refused the AppleScript 3 times" "$work/output" ||
@@ -75,6 +101,15 @@ run "gives up after three refusals with create-dmg's status" 64 3 applescript ap
 run "returns another failure at once" 1 1 other ok
 
 run "returns another failure after a refusal" 1 2 applescript other ok
+
+ATTEMPTS=1 run "CREATE_DMG_ATTEMPTS=1 does not retry" 64 1 applescript ok &&
+  check "nothing is detached without a retry" test ! -s "$work/hdiutil.log"
+
+ATTEMPTS=2 run "CREATE_DMG_ATTEMPTS=2 gives up after two refusals" 64 2 applescript applescript ok
+
+for bad in 0 -1 abc; do
+  ATTEMPTS=$bad run "rejects CREATE_DMG_ATTEMPTS='$bad'" 2 0 ok
+done
 
 if (( failures > 0 )); then
   echo "$failures failed"

@@ -9,10 +9,32 @@
 set -uo pipefail
 
 attempts="${CREATE_DMG_ATTEMPTS:-3}"
+if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
+    echo "create-dmg-with-retry: CREATE_DMG_ATTEMPTS must be a positive integer, got '$attempts'" >&2
+    exit 2
+fi
 args=("$@")
 dmg="${args[$((${#args[@]} - 2))]}"
-dmg_dir="$(dirname "$dmg")"
+dmg_dir="$(cd "$(dirname "$dmg")" && pwd -P)"
 dmg_base="$(basename "$dmg")"
+
+# Detaches the images create-dmg made for this output and left mounted: those
+# backed by rw.*.<output name> next to the output. Other mounts are left alone.
+detach_own_images() {
+    hdiutil info | awk -v dir="$dmg_dir/" -v base=".$dmg_base" '
+        /^image-path/ {
+            path = substr($0, index($0, ":") + 2)
+            name = substr(path, length(dir) + 1)
+            own = index(path, dir) == 1 && index(name, "/") == 0 &&
+                  substr(name, 1, 3) == "rw." &&
+                  substr(name, length(name) - length(base) + 1) == base
+            next
+        }
+        own && /^\/dev\/disk/ { print $1; own = 0 }
+    ' | while read -r device; do
+        hdiutil detach "$device" -force >/dev/null 2>&1
+    done
+}
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
@@ -31,9 +53,7 @@ for attempt in $(seq 1 "$attempts"); do
     fi
     echo "==> create-dmg: Finder refused the AppleScript (attempt $attempt/$attempts); retrying" >&2
     # A refused run can leave its read-write image mounted and on disk.
-    for volume in /Volumes/dmg.* "/Volumes/term-mesh"; do
-        [ -d "$volume" ] && hdiutil detach "$volume" -force >/dev/null 2>&1
-    done
+    detach_own_images
     rm -f "$dmg" "$dmg_dir"/rw.*."$dmg_base"
     sleep "${CREATE_DMG_RETRY_DELAY:-3}"
 done
