@@ -2342,6 +2342,7 @@ extension TerminalController {
                 if let bar = view.debugScrollbar {
                     payload["scrollbar"] = ["total": bar.total, "offset": bar.offset, "len": bar.len]
                 }
+                payload["geometry"] = view.debugScrollGeometry
                 return .ok(payload)
             }
         }

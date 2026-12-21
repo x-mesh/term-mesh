@@ -445,6 +445,21 @@ final class GhosttySurfaceScrollView: NSView {
     }
     /// Test-only: the scrollbar Ghostty last reported for this pane.
     var debugScrollbar: GhosttyScrollbar? { surfaceView.scrollbar }
+    /// Test-only: what the scroll view itself shows, to compare against
+    /// `debugScrollbar`.
+    var debugScrollGeometry: [String: Any] {
+        let visible = scrollView.contentView.documentVisibleRect
+        let scroller = scrollView.verticalScroller
+        return [
+            "document_height": Double(documentView.frame.height),
+            "visible_y": Double(visible.origin.y),
+            "visible_height": Double(visible.height),
+            "cell_height": Double(surfaceView.cellSize.height),
+            "knob_value": scroller?.doubleValue ?? -1,
+            "knob_proportion": Double(scroller?.knobProportion ?? -1),
+            "sync_pending": scrollbarSyncPending,
+        ]
+    }
     #endif
     private let documentView: NSView
     private let surfaceView: GhosttyNSView
