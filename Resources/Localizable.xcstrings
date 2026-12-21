@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Reopen Claude Sessions After a Restart": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "재시작 후 Claude 세션 다시 열기" } }
+      }
+    },
+    "When a kept shell is gone after a reboot or a background service restart, its pane reopens the Claude session it ran, with the same options.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "재부팅이나 백그라운드 서비스 재시작으로 유지하던 셸이 사라지면, 그 pane에서 돌던 Claude 세션을 같은 옵션으로 다시 엽니다." } }
+      }
+    },
+    "Reopened the previous Claude session": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이전 Claude 세션을 다시 열었습니다" } }
+      }
+    },
+    "Could not reopen the previous Claude session: its directory is gone": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이전 Claude 세션을 다시 열지 못했습니다: 시작 디렉터리가 없습니다" } }
+      }
+    },
     "Choose a pair, or change one side": {
       "localizations": {
         "ko": {

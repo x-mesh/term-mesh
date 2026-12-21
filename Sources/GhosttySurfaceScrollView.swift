@@ -898,7 +898,7 @@ final class GhosttySurfaceScrollView: NSView {
         inactiveOverlayView.frame = terminalBounds
         // Banners stack down from the top edge, so two at once both show.
         var bannerTop = terminalBounds.maxY
-        for banner in [peerDisconnectBannerView, paneOriginBannerView, daemonFallbackBannerView, sshRelaySuggestionView] {
+        for banner in [peerDisconnectBannerView, paneOriginBannerView, daemonFallbackBannerView, claudeResumeBannerView, sshRelaySuggestionView] {
             guard let banner else { continue }
             let height: CGFloat = 32
             bannerTop -= height
@@ -1173,6 +1173,39 @@ final class GhosttySurfaceScrollView: NSView {
         daemonFallbackBannerView?.removeFromSuperview()
         daemonFallbackBannerView = nil
         daemonFallbackBannerState = nil
+        needsLayout = true
+    }
+
+    // MARK: - A restored shell and the Claude session it ran
+
+    private var claudeResumeBannerView: NSView?
+    private var claudeResumeBannerTimer: DispatchWorkItem?
+
+    /// The banner's restore state and text while it shows; for socket tests.
+    private(set) var claudeResumeBannerState: (state: String, text: String)?
+
+    /// Say what a restore did with the Claude session this pane's shell ran.
+    /// A reopened session needs no answer, so that banner goes by itself.
+    func showClaudeResumeBanner(state: String, text: String, dismissAfter: DispatchTimeInterval?) {
+        hideClaudeResumeBanner()
+        let banner = DaemonFallbackBanner(text: text, onDismiss: { [weak self] in self?.hideClaudeResumeBanner() })
+        addSubview(banner, positioned: .above, relativeTo: nil)
+        claudeResumeBannerView = banner
+        claudeResumeBannerState = (state, text)
+        needsLayout = true
+        if let dismissAfter {
+            let timer = DispatchWorkItem { [weak self] in self?.hideClaudeResumeBanner() }
+            claudeResumeBannerTimer = timer
+            DispatchQueue.main.asyncAfter(deadline: .now() + dismissAfter, execute: timer)
+        }
+    }
+
+    func hideClaudeResumeBanner() {
+        claudeResumeBannerTimer?.cancel()
+        claudeResumeBannerTimer = nil
+        claudeResumeBannerView?.removeFromSuperview()
+        claudeResumeBannerView = nil
+        claudeResumeBannerState = nil
         needsLayout = true
     }
 

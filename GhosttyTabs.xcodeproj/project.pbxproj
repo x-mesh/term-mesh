@@ -32,6 +32,7 @@
 		PPBT00000000000000003 /* PeerProjectBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */; };
 		SHPT00000000000000003 /* SessionHostPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = SHPT00000000000000006 /* SessionHostPanesTests.swift */; };
 		DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */; };
+		CLRT00000000000000003 /* ClaudeResumeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLRT00000000000000006 /* ClaudeResumeTests.swift */; };
 		DSRT00000000000000003 /* DetachedShellRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSRT00000000000000006 /* DetachedShellRecoveryTests.swift */; };
 		BRNT00000000000000003 /* BrewReleaseNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BRNT00000000000000006 /* BrewReleaseNotesTests.swift */; };
 		NARS00000000000000003 /* NativeAgentResumeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NARS00000000000000006 /* NativeAgentResumeTests.swift */; };
@@ -212,6 +213,7 @@
 		A5001700 /* TermMeshDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001701 /* TermMeshDaemon.swift */; };
 		SHPS00000000000000003 /* SessionHostPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = SHPS00000000000000006 /* SessionHostPanes.swift */; };
 		DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPN00000000000000006 /* DaemonOwnedPanes.swift */; };
+		CLRS00000000000000003 /* ClaudeResume.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLRS00000000000000006 /* ClaudeResume.swift */; };
 		DSRV00000000000000003 /* DetachedShellRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSRV00000000000000006 /* DetachedShellRecovery.swift */; };
 		RAPN00000000000000003 /* RemoteAdoptedPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = RAPN00000000000000006 /* RemoteAdoptedPanes.swift */; };
 		F46F7DFF875543329CD15B08 /* AgentRolePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE801F330BAD4EB88D9D875E /* AgentRolePreset.swift */; };
@@ -543,6 +545,7 @@
 			PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerProjectBootstrapTests.swift; sourceTree = "<group>"; };
 			SHPT00000000000000006 /* SessionHostPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionHostPanesTests.swift; sourceTree = "<group>"; };
 			DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanesTests.swift; sourceTree = "<group>"; };
+			CLRT00000000000000006 /* ClaudeResumeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeResumeTests.swift; sourceTree = "<group>"; };
 			DSRT00000000000000006 /* DetachedShellRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetachedShellRecoveryTests.swift; sourceTree = "<group>"; };
 			BRNT00000000000000006 /* BrewReleaseNotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewReleaseNotesTests.swift; sourceTree = "<group>"; };
 			NARS00000000000000006 /* NativeAgentResumeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAgentResumeTests.swift; sourceTree = "<group>"; };
@@ -720,6 +723,7 @@
 		A5001701 /* TermMeshDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshDaemon.swift; sourceTree = "<group>"; };
 		SHPS00000000000000006 /* SessionHostPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionHostPanes.swift; sourceTree = "<group>"; };
 		DOPN00000000000000006 /* DaemonOwnedPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanes.swift; sourceTree = "<group>"; };
+		CLRS00000000000000006 /* ClaudeResume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeResume.swift; sourceTree = "<group>"; };
 		DSRV00000000000000006 /* DetachedShellRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetachedShellRecovery.swift; sourceTree = "<group>"; };
 		RAPN00000000000000006 /* RemoteAdoptedPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAdoptedPanes.swift; sourceTree = "<group>"; };
 		DE801F330BAD4EB88D9D875E /* AgentRolePreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRolePreset.swift; sourceTree = "<group>"; };
@@ -1274,6 +1278,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001701 /* TermMeshDaemon.swift */,
 				SHPS00000000000000006 /* SessionHostPanes.swift */,
 				DOPN00000000000000006 /* DaemonOwnedPanes.swift */,
+				CLRS00000000000000006 /* ClaudeResume.swift */,
 				DSRV00000000000000006 /* DetachedShellRecovery.swift */,
 				RAPN00000000000000006 /* RemoteAdoptedPanes.swift */,
 				A5001711 /* TeamOrchestrator.swift */,
@@ -1541,6 +1546,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */,
 				SHPT00000000000000006 /* SessionHostPanesTests.swift */,
 				DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */,
+				CLRT00000000000000006 /* ClaudeResumeTests.swift */,
 				DSRT00000000000000006 /* DetachedShellRecoveryTests.swift */,
 				BRNT00000000000000006 /* BrewReleaseNotesTests.swift */,
 				NARS00000000000000006 /* NativeAgentResumeTests.swift */,
@@ -1899,6 +1905,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001700 /* TermMeshDaemon.swift in Sources */,
 				SHPS00000000000000003 /* SessionHostPanes.swift in Sources */,
 				DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */,
+				CLRS00000000000000003 /* ClaudeResume.swift in Sources */,
 				DSRV00000000000000003 /* DetachedShellRecovery.swift in Sources */,
 				RAPN00000000000000003 /* RemoteAdoptedPanes.swift in Sources */,
 				A5001710 /* TeamOrchestrator.swift in Sources */,
@@ -2138,6 +2145,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				PPBT00000000000000003 /* PeerProjectBootstrapTests.swift in Sources */,
 				SHPT00000000000000003 /* SessionHostPanesTests.swift in Sources */,
 				DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */,
+				CLRT00000000000000003 /* ClaudeResumeTests.swift in Sources */,
 				DSRT00000000000000003 /* DetachedShellRecoveryTests.swift in Sources */,
 				BRNT00000000000000003 /* BrewReleaseNotesTests.swift in Sources */,
 				NARS00000000000000003 /* NativeAgentResumeTests.swift in Sources */,

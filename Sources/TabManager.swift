@@ -694,6 +694,7 @@ class TabManager {
             let paneDirs = Self.collectPaneDirectories(in: workspace)
             let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
             let remotePanes = RemoteAdoptedPanes.savedReferences(in: workspace)
+            let claudeResume = ClaudeResumeStore.shared.saved(forKeys: daemonPanes.values.map(\.key))
             let appShellTabs = DaemonOwnedPanes.appShellTabIDs(in: workspace)
             return SavedWorkspaceState(
                 id: workspace.id,
@@ -708,6 +709,7 @@ class TabManager {
                 paneDirectories: paneDirs.isEmpty ? nil : paneDirs,
                 daemonPanes: daemonPanes.isEmpty ? nil : daemonPanes,
                 remotePanes: remotePanes.isEmpty ? nil : remotePanes,
+                claudeResume: claudeResume.isEmpty ? nil : claudeResume,
                 appShellTabs: appShellTabs,
                 splitTree: treeData,
                 focusedPaneId: workspace.bonsplitController.focusedPaneId?.id.uuidString
@@ -1026,6 +1028,9 @@ class TabManager {
                     fallbackDirectory: fallbackDir,
                     paneDirectories: paneDirs
                 )
+                if let claudeResume = saved.claudeResume {
+                    ClaudeResumeStore.shared.load(claudeResume)
+                }
                 let daemonRestore = DaemonOwnedPanes.restoreSpecs(
                     savedTree: tree,
                     daemonSpecs: saved.daemonPanes ?? [:],

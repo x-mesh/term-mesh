@@ -96,6 +96,10 @@ struct SavedWorkspaceState: Codable {
     let daemonPanes: [String: PeerRunnerSurfaceSpec]?
     /// Remote panes adopted into this workspace, keyed like `daemonPanes` and decoded as leniently.
     let remotePanes: [String: SavedRemotePane]?
+    /// The Claude session each daemon shell ran, keyed by the shell's key,
+    /// so a restore that has to start the shell anew reopens it. Decoded as
+    /// leniently as `daemonPanes`.
+    let claudeResume: [String: ClaudeResume.Record]?
     /// Tab ids of the terminals whose shell ran in the app, the ones a restore
     /// may start in the daemon instead. The split tree does not say which tab
     /// is a terminal. `nil` for sessions written before this field existed.
@@ -137,6 +141,9 @@ struct SavedWorkspaceState: Codable {
         remotePanes = try? container.decodeIfPresent(
             [String: SavedRemotePane].self, forKey: .remotePanes
         )
+        claudeResume = try? container.decodeIfPresent(
+            [String: ClaudeResume.Record].self, forKey: .claudeResume
+        )
         appShellTabs = try? container.decodeIfPresent([String].self, forKey: .appShellTabs)
         splitTree = try container.decodeIfPresent(Data.self, forKey: .splitTree)
         focusedPaneId = try container.decodeIfPresent(String.self, forKey: .focusedPaneId)
@@ -156,6 +163,7 @@ struct SavedWorkspaceState: Codable {
         paneDirectories: [String: String]?,
         daemonPanes: [String: PeerRunnerSurfaceSpec]? = nil,
         remotePanes: [String: SavedRemotePane]? = nil,
+        claudeResume: [String: ClaudeResume.Record]? = nil,
         appShellTabs: [String]? = nil,
         splitTree: Data?,
         focusedPaneId: String?,
@@ -173,6 +181,7 @@ struct SavedWorkspaceState: Codable {
         self.paneDirectories = paneDirectories
         self.daemonPanes = daemonPanes
         self.remotePanes = remotePanes
+        self.claudeResume = claudeResume
         self.appShellTabs = appShellTabs
         self.splitTree = splitTree
         self.focusedPaneId = focusedPaneId
@@ -193,6 +202,7 @@ struct SavedWorkspaceState: Codable {
             paneDirectories: paneDirectories,
             daemonPanes: daemonPanes,
             remotePanes: remotePanes,
+            claudeResume: claudeResume,
             appShellTabs: appShellTabs,
             splitTree: splitTree,
             focusedPaneId: focusedPaneId,
