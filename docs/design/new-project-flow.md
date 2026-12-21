@@ -1,7 +1,7 @@
 # 설계 — New Project 흐름 개선 (단계형 시트)
 
 작성일: 2026-12-21
-상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict`(#1446), 2단계는 `feat/new-project-step-tabs` 브랜치에서 구현했다.
+상태: 방향 확정(E안: Project → Team → Review 단계 탭). 1단계는 `fix/new-project-folder-verdict`(#1446), 2단계는 `feat/new-project-step-tabs`(#1448), 3단계는 `feat/new-project-review-plan` 브랜치에서 구현했다.
 관련 코드: `Sources/NewProjectView.swift`, `Sources/PeerProjectBootstrap.swift`, `Sources/TeamAgentComposer.swift`, `Sources/TerminalController+Debug.swift`(`project.create`), `Sources/TeamOrchestrator+RemoteAgent.swift`(원격 에이전트 추가)
 시안: `.jstyle/new-project-flow/board2/e/` (로컬 전용, Git 제외)
 
@@ -89,6 +89,11 @@ New Project 시트는 대상 폴더의 상태를 시작 전에 판정하지 않�
 
 - `plannedLaunchSteps`는 이미 리더와 에이전트별 단계를 만든다. 여기에 머신 연결, 폴더 처리, worktree 단계를 더하고, 시작 전 상태(준비됨, 경고, 차단)를 `ProjectBootStep`에 표시한다.
 - Review 목록과 진행 목록이 같은 `bootSteps`를 그린다. 실패 footer(Troubleshoot, Back to settings, Check Host, Keep as is, Retry)는 진행 화면에 그대로 둔다.
+- 구현 결과:
+  - 단계 정의는 `ProjectCreationFlow.plannedRun` 한 곳에 둔다. 머신별 checkout, 리더, 에이전트 단계를 `create`가 보고하는 것과 같은 id·순서·제목으로 만든다. Start를 누르면 이 목록이 그대로 진행 목록이 된다.
+  - "머신 연결"과 "worktree" 단계는 따로 만들지 않았다. 실행 중에 그 단계를 보고하는 이벤트가 없어서, 따로 두면 진행 중에 pending으로 남는다. 머신 상태와 worktree 경로는 checkout·에이전트 행의 내용과 시작 전 표시에 넣었다. 에이전트별 worktree 하위 행은 4단계에서 다룬다.
+  - 시작 전 표시는 `ProjectBootStep.attention`(note, warning, blocked)이다. 폴더 판정과 브랜치 경고는 원본 checkout 행에, 연결되지 않은 머신은 그 머신의 checkout 행에 붙인다. 이름 충돌은 대응하는 행이 없어 Review 위쪽 카드에 남긴다.
+  - 계획 행으로 옮긴 Machine, Folder, Branch 점검 행은 지웠다. Project roster와 Project name 행은 남는다.
 
 ### 4단계 — 진행 화면 다듬기
 
