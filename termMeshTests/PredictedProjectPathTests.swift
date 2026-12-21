@@ -839,6 +839,19 @@ final class PredictedProjectPathTests: XCTestCase {
         XCTAssertEqual(try gitFolderLookup(unborn.path), .noCommits)
         XCTAssertEqual(try gitFolderLookup(plain.path), .notRepository)
         XCTAssertEqual(try gitFolderLookup(root.appendingPathComponent("missing").path), .notRepository)
+
+        // `elsewhere/Sources` is a link to `repo/Sources`: the typed path ends
+        // like the resolved one, but `elsewhere` is not the repository.
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: elsewhere.appendingPathComponent("Sources"), withDestinationURL: nested
+        )
+        guard case .insideRepository(let shown)? = try gitFolderLookup(
+            elsewhere.appendingPathComponent("Sources").path
+        ) else { return XCTFail("a link into the repository is inside it") }
+        XCTAssertNotEqual(shown, elsewhere.path, "a folder that is not the repository")
+        XCTAssertEqual(shown.hasSuffix("/repo"), true, shown)
     }
 
     func testOnlyARepositoryTopLevelHasNoSharedFolderReason() {
@@ -859,13 +872,11 @@ final class PredictedProjectPathTests: XCTestCase {
         XCTAssertEqual(RemoteDirectoryLookup.gitFolderState("top=/a\n"), .notRepository)
     }
 
-    func testTheOuterRepositoryIsShownAsTheUserTypedIt() {
+    func testTheOuterRepositoryUsesTheLookupsSpellingWhenItHasOne() {
         let state = { RemoteDirectoryLookup.gitFolderState($0) }
-        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b/c\nhead=yes\nasked=/tmp/a/b/c/\n"),
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nshown=/tmp/a\n"),
                        .insideRepository(root: "/tmp/a"))
-        // A typed path that does not end like the resolved one (a symlink
-        // inside the repository) keeps git's answer.
-        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nasked=/tmp/link\n"),
+        XCTAssertEqual(state("top=/private/tmp/a\nhere=/private/tmp/a/b\nhead=yes\nshown=\n"),
                        .insideRepository(root: "/private/tmp/a"))
         XCTAssertEqual(state("top=/a\nhere=/a/b\nhead=yes\n"), .insideRepository(root: "/a"))
     }
