@@ -18,6 +18,53 @@ struct ProjectBootStep: Identifiable, Equatable {
     var status: Status
 }
 
+/// The New Project sheet's steps. Any step can be opened at any time; the
+/// order is only the order most people fill them in.
+enum NewProjectStep: Int, CaseIterable, Identifiable {
+    case project, team, review
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .project: "Project"
+        case .team: "Team"
+        case .review: "Review"
+        }
+    }
+}
+
+/// One reason the project cannot start yet, and the step where it is fixed.
+struct CreationBlocker: Equatable {
+    enum Kind: Equatable {
+        /// Something is wrong with what was entered. Said out loud.
+        case blocking
+        /// Something is not entered yet. Only keeps Create off: an empty
+        /// form is not a problem to warn about.
+        case incomplete
+        /// Likely to fail, but the check behind it can be wrong, so Create
+        /// stays on. Marks its step and is listed on Review.
+        case warning
+    }
+
+    /// Whether this one keeps Create off.
+    var blocksCreate: Bool { kind != .warning }
+
+    let step: NewProjectStep
+    let message: String
+    var kind: Kind = .blocking
+
+    /// Steps that carry a problem to fix, for the step header's marks.
+    static func flaggedSteps(_ blockers: [CreationBlocker]) -> Set<NewProjectStep> {
+        Set(blockers.filter { $0.kind != .incomplete }.map(\.step))
+    }
+
+    /// The sentence the footer shows in place of the summary, if any.
+    static func footerMessage(error: String?, blockers: [CreationBlocker]) -> String? {
+        error ?? blockers.first(where: { $0.kind == .blocking })?.message
+    }
+}
+
 enum ProjectCreationEvent: Equatable {
     case planned(ProjectBootStep)
     case started(ProjectBootStep)
@@ -121,7 +168,19 @@ struct NewProjectView: View {
     @State private var localRepositoryCount = 0
     @State private var remoteRepositoryCount = 0
     @State private var repositoryScanTruncated = false
-    @State private var showsTeamEditor = false
+    @State private var currentStep: NewProjectStep = Self.initialStep
+
+    private static var initialStep: NewProjectStep {
+        #if DEBUG
+        // Lets a socket test open the sheet on a given step, since moving
+        // between steps otherwise needs a click.
+        if let raw = UserDefaults.standard.object(forKey: "termMesh.debug.newProjectStep") as? Int,
+           let step = NewProjectStep(rawValue: raw) {
+            return step
+        }
+        #endif
+        return .project
+    }
     @State private var showsAdvancedOptions = false
     @FocusState private var focusedField: Field?
 
@@ -249,14 +308,15 @@ struct NewProjectView: View {
             if showsCreationProgress {
                 bootProgressView
             } else {
+                stepHeader
+                Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        projectFields
-                        preflightSection
-                        remoteCollisionDetails
-                        Divider()
-                        teamSummaryRow
-                        if showsTeamEditor {
+                        switch currentStep {
+                        case .project:
+                            projectFields
+                            remoteCollisionDetails
+                        case .team:
                             teamPresetRow
                             teamRuntimeRow
                             TeamAgentComposer(
@@ -280,6 +340,8 @@ struct NewProjectView: View {
                                     }
                                 }
                             )
+                        case .review:
+                            reviewStep
                         }
                     }
                     .padding(20)
@@ -294,6 +356,66 @@ struct NewProjectView: View {
         // state, who owns the record, and how old the roster is — are not the
         // part that falls below the fold.
         .frame(width: 1060, height: 680)
+        // Attached here rather than to the Project step's fields: those
+        // leave the hierarchy on the other steps, and their reactions with
+        // them.
+        .onChange(of: gitURL) { _, value in
+            branchEdited = false
+            gitBranch = ""
+            repositoryBranches = []
+            defaultRepositoryBranch = nil
+            repositoryBranchError = nil
+            // SwiftUI may call the TextField binding setter while installing
+            // the control, which marks an untouched empty Name as edited.
+            // An empty field still means "infer it"; only preserve a
+            // non-empty name the user actually supplied.
+            guard sourceKind == .clone,
+                  Self.shouldInferProjectName(
+                    currentName: name,
+                    nameWasEdited: nameEdited
+                  ),
+                  let inferred = Self.projectName(fromRepositoryURL: value) else { return }
+            name = inferred
+            applyDerivedDestination()
+        }
+        .onChange(of: sourceKind) { _, kind in
+            nameEdited = false
+            folderEdited = false
+            customDestinationParent = nil
+            if kind == .empty {
+                gitURL = ""
+                gitBranch = ""
+                name = ""
+                focusedField = .name
+            } else if kind == .clone {
+                focusedField = .repositoryURL
+            } else {
+                gitURL = ""
+                gitBranch = ""
+                directory = pendingExistingFolderPath ?? ""
+                pendingExistingFolderPath = nil
+                focusedField = .directory
+            }
+            applyDerivedDestination()
+        }
+        .onChange(of: name) { _, _ in
+            applyDerivedDestination()
+        }
+        .onChange(of: directory) { _, newValue in
+            guard sourceKind == .existingFolder, !nameEdited else { return }
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            name = URL(fileURLWithPath: trimmed).lastPathComponent
+        }
+        .onChange(of: runsOnHostKey) { _, newHost in
+            applyRunsOn(newHost)
+            applyDerivedDestination()
+        }
+        // A name conflict found on submit is shown with the name field; a
+        // Review page that still offers Create would hide it.
+        .onChange(of: projectNameConflict.blocksCreate, initial: true) { _, blocks in
+            if blocks { currentStep = .project }
+        }
         .onAppear {
             applyInitialTeamPreset()
             adoptProjectMachineForNewRows()
@@ -644,27 +766,139 @@ struct NewProjectView: View {
         return "\(seconds)s"
     }
 
-    private var teamSummaryRow: some View {
-        HStack(spacing: 10) {
-            Text("Team")
-                .font(.subheadline.bold())
-                .frame(width: 120, alignment: .leading)
-            Image(systemName: "person.3")
-                .foregroundStyle(.secondary)
+    private var stepHeader: some View {
+        let flagged = CreationBlocker.flaggedSteps(creationBlockers)
+        return HStack(spacing: 4) {
+            ForEach(NewProjectStep.allCases) { step in
+                Button {
+                    currentStep = step
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("\(step.rawValue + 1)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(step.title)
+                            .font(.subheadline.weight(currentStep == step ? .semibold : .regular))
+                        if flagged.contains(step) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("needs attention")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        currentStep == step ? Color.secondary.opacity(0.12) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("newProject.step.\(step.title.lowercased())")
+                .accessibilityAddTraits(currentStep == step ? .isSelected : [])
+            }
+            Spacer()
             Text(teamSummaryTitle)
-                .lineLimit(1)
-            Text(agentPlacementCompactSummary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Spacer()
-            Button(showsTeamEditor ? "Done" : "Change") {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    showsTeamEditor.toggle()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    /// Everything the run will do, and everything still in its way, on one
+    /// page: the last look before Create.
+    private var reviewStep: some View {
+        let blockers = creationBlockers.filter { $0.kind != .incomplete }
+        return VStack(alignment: .leading, spacing: 16) {
+            if !blockers.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(blockers.enumerated()), id: \.offset) { _, blocker in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: blocker.blocksCreate
+                                  ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            Text(blocker.message)
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Go to \(blocker.step.title)") {
+                                currentStep = blocker.step
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("newProject.review.blockers")
             }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("newProject.teamEditorToggle")
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                reviewRow("Source", reviewSourceText, step: .project)
+                reviewRow("Folder", trimmedDirectory.isEmpty ? "Not chosen" : trimmedDirectory, step: .project)
+                reviewRow("Team", teamSummaryTitle, step: .team)
+                reviewRow(
+                    "Machines",
+                    "Leader on \(machineLabel(runsOnHostKey)) · \(agentPlacementCompactSummary)",
+                    step: .team
+                )
+                reviewRow(
+                    "Checkout",
+                    effectiveIsolation
+                        ? "\(agents.count) agent worktree\(agents.count == 1 ? "" : "s")"
+                        : "Shared checkout",
+                    step: .team
+                )
+            }
+            .accessibilityIdentifier("newProject.review.summary")
+            let unfilled = creationBlockers.filter { $0.kind == .incomplete }
+            if !unfilled.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "circle.dashed")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(unfilled.map(\.message).joined(separator: " "))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("Go to Project") { currentStep = .project }
+                        .buttonStyle(.link)
+                }
+                .accessibilityIdentifier("newProject.review.unfilled")
+            }
+            preflightSection
+        }
+    }
+
+    private func reviewRow(_ title: String, _ value: String, step: NewProjectStep) -> some View {
+        GridRow {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 96, alignment: .leading)
+            Text(value)
+                .font(.callout)
+                .lineLimit(2)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Edit") { currentStep = step }
+                .buttonStyle(.link)
+                .font(.caption)
+        }
+    }
+
+    private var reviewSourceText: String {
+        switch sourceKind {
+        case .clone:
+            let url = gitURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = url.isEmpty ? "Clone a repository (no URL yet)" : "Clone \(url)"
+            return gitBranch.isEmpty ? base : "\(base) · \(gitBranch)"
+        case .existingFolder: return "Use an existing folder"
+        case .empty: return "Create an empty Git project"
         }
     }
 
@@ -1063,7 +1297,9 @@ struct NewProjectView: View {
                                     text: Binding(
                                         get: { gitBranch },
                                         set: {
-                                            gitBranch = RepositoryBranchLookup.singleLine($0)
+                                            let value = RepositoryBranchLookup.singleLine($0)
+                                            guard value != gitBranch else { return }
+                                            gitBranch = value
                                             branchEdited = true
                                         }
                                     )
@@ -1134,7 +1370,9 @@ struct NewProjectView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField("project-name", text: Binding(
                             get: { name },
-                            set: { name = $0; nameEdited = true }
+                            // Returning to this step reinstalls the field, and SwiftUI
+                            // may call the setter with the value it already has.
+                            set: { if $0 != name { name = $0; nameEdited = true } }
                         ))
                         .textFieldStyle(.roundedBorder)
                         .focused($focusedField, equals: .name)
@@ -1236,58 +1474,6 @@ struct NewProjectView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .onChange(of: gitURL) { _, value in
-            branchEdited = false
-            gitBranch = ""
-            repositoryBranches = []
-            defaultRepositoryBranch = nil
-            repositoryBranchError = nil
-            // SwiftUI may call the TextField binding setter while installing
-            // the control, which marks an untouched empty Name as edited.
-            // An empty field still means "infer it"; only preserve a
-            // non-empty name the user actually supplied.
-            guard sourceKind == .clone,
-                  Self.shouldInferProjectName(
-                    currentName: name,
-                    nameWasEdited: nameEdited
-                  ),
-                  let inferred = Self.projectName(fromRepositoryURL: value) else { return }
-            name = inferred
-            applyDerivedDestination()
-        }
-        .onChange(of: sourceKind) { _, kind in
-            nameEdited = false
-            folderEdited = false
-            customDestinationParent = nil
-            if kind == .empty {
-                gitURL = ""
-                gitBranch = ""
-                name = ""
-                focusedField = .name
-            } else if kind == .clone {
-                focusedField = .repositoryURL
-            } else {
-                gitURL = ""
-                gitBranch = ""
-                directory = pendingExistingFolderPath ?? ""
-                pendingExistingFolderPath = nil
-                focusedField = .directory
-            }
-            applyDerivedDestination()
-        }
-        .onChange(of: name) { _, _ in
-            applyDerivedDestination()
-        }
-        .onChange(of: directory) { _, newValue in
-            guard sourceKind == .existingFolder, !nameEdited else { return }
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            name = URL(fileURLWithPath: trimmed).lastPathComponent
-        }
-        .onChange(of: runsOnHostKey) { _, newHost in
-            applyRunsOn(newHost)
-            applyDerivedDestination()
-        }
     }
 
     private var directoryFieldControl: some View {
@@ -1296,7 +1482,9 @@ struct NewProjectView: View {
                 TextField(folderPlaceholder, text: Binding(
                     get: { directory },
                     set: {
-                        directory = RemoteDirectoryLookup.singleLine($0)
+                        let value = RemoteDirectoryLookup.singleLine($0)
+                        guard value != directory else { return }
+                        directory = value
                         customDestinationParent = nil
                         folderEdited = true
                     }
@@ -2372,8 +2560,9 @@ struct NewProjectView: View {
                 // A disabled button with no stated reason reads as a bug. When
                 // placement is what blocks it, say so here rather than leaving
                 // the summary to describe a run that cannot start.
-                let blocker = creationError ?? projectConflictMessage ?? placementBlockerMessage
-                    ?? folderBlockerMessage
+                let blocker = CreationBlocker.footerMessage(
+                    error: creationError, blockers: creationBlockers
+                )
                 HStack(spacing: 6) {
                     if projectNameConflict.blocksCreate {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -2452,6 +2641,10 @@ struct NewProjectView: View {
                     }
                     Button("Cancel", action: onClose)
                         .keyboardShortcut(.cancelAction)
+                    if let next = NewProjectStep(rawValue: currentStep.rawValue + 1) {
+                        Button("Next: \(next.title)") { currentStep = next }
+                            .accessibilityIdentifier("newProject.step.next")
+                    }
                     projectConflictAction
                 }
             }
@@ -2556,13 +2749,7 @@ struct NewProjectView: View {
         Button(createActionLabel) {
             startCreation()
         }
-        .disabled(
-            !canCreate || !placementHostsAreReady
-                || TeamAgentComposer.blocksRemoteTeamCreation(
-                    agents: agents, hosts: hostStore.sortedHosts,
-                    requiresDurableProject: true
-                )
-        )
+        .disabled(creationBlockers.contains(where: \.blocksCreate))
         .accessibilityIdentifier("newProject.create")
     }
 
@@ -3196,7 +3383,13 @@ struct NewProjectView: View {
     private func chooseSeparateProjectName() {
         creationError = nil
         submissionConflict = nil
-        focusedField = .name
+        if currentStep == .project {
+            focusedField = .name
+        } else {
+            currentStep = .project
+            // The name field exists only once the Project step is drawn.
+            DispatchQueue.main.async { focusedField = .name }
+        }
     }
 
     private func openExistingProject(
@@ -3514,13 +3707,56 @@ struct NewProjectView: View {
         }
     }
 
-    private var canCreate: Bool {
-        guard !trimmedDirectory.isEmpty, !effectiveName.isEmpty else { return false }
-        guard folderVerdict?.isBlocked != true else { return false }
-        if sourceKind == .clone {
-            return !gitURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// Every reason Create is off, in the order the footer names them. The
+    /// footer, the Create button and the step marks all read this one list,
+    /// so none of them can disagree about whether the run can start.
+    private var creationBlockers: [CreationBlocker] {
+        var blockers: [CreationBlocker] = []
+        if let message = projectConflictMessage {
+            blockers.append(.init(step: .project, message: message))
         }
-        return true
+        if let message = placementBlockerMessage {
+            blockers.append(.init(step: placementBlockerStep, message: message))
+        }
+        if let message = folderBlockerMessage {
+            blockers.append(.init(step: .project, message: message))
+        }
+        if TeamAgentComposer.blocksRemoteTeamCreation(
+            agents: agents, hosts: hostStore.sortedHosts, requiresDurableProject: true
+        ) {
+            blockers.append(.init(
+                step: .team,
+                message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
+            ))
+        }
+        if sourceKind == .clone, branchPresence == .missing {
+            blockers.append(.init(
+                step: .project,
+                message: "\(RepositoryBranchLookup.singleLine(gitBranch)) is not a branch of this repository.",
+                kind: .warning
+            ))
+        }
+        if sourceKind == .clone, gitURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            blockers.append(.init(step: .project, message: "Enter a repository URL.", kind: .incomplete))
+        }
+        if trimmedDirectory.isEmpty {
+            blockers.append(.init(step: .project, message: "Choose a folder.", kind: .incomplete))
+        }
+        if effectiveName.isEmpty {
+            blockers.append(.init(step: .project, message: "Enter a Project name.", kind: .incomplete))
+        }
+        return blockers
+    }
+
+    /// Where a placement problem is fixed: the leader's machine is chosen on
+    /// the Project step, every agent's on the Team step.
+    private var placementBlockerStep: NewProjectStep {
+        if agentsOutsideRemoteLeaderHost.isEmpty, agentsMissingHostDirectory.isEmpty,
+           let leaderHost = runsOnHostKey,
+           selectablePeers.first(where: { $0.id == leaderHost })?.isLaunchable != true {
+            return .project
+        }
+        return .team
     }
 
     private var createActionLabel: String {
@@ -3549,19 +3785,6 @@ struct NewProjectView: View {
             ? "\(agents.count) agent worktree\(agents.count == 1 ? "" : "s")"
             : "shared checkout"
         return "\(action) → \(trimmedDirectory) · Leader: \(machine) · \(agentPlacementCompactSummary) · \(checkout)"
-    }
-
-    private var placementHostsAreReady: Bool {
-        let remoteKeys = Set(
-            [runsOnHostKey].compactMap { $0 }
-                + agents.compactMap(\.hostKey)
-        )
-        let allConnected = remoteKeys.allSatisfy { hostKey in
-            selectablePeers.first(where: { $0.id == hostKey })?.isLaunchable == true
-        }
-        return allConnected
-            && agentsMissingHostDirectory.isEmpty
-            && agentsOutsideRemoteLeaderHost.isEmpty
     }
 
     /// Why the create button is off, when placement is the reason.
