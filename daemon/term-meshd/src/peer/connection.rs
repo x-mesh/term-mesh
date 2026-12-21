@@ -759,6 +759,7 @@ async fn reader_loop(
                                 working_directory: member.working_directory.clone(),
                                 surface_id,
                                 surface_type: member.surface_type.clone(),
+                                ..Default::default()
                             })
                         })
                         .collect::<Vec<TeamMember>>();
