@@ -108,6 +108,63 @@ enum NewProjectStep: Int, CaseIterable, Identifiable {
 }
 
 /// One reason the project cannot start yet, and the step where it is fixed.
+/// CLIs the leader or an agent will run on a machine that, as last asked,
+/// does not have them. Only what was actually answered counts: a machine not
+/// asked yet, or whose check did not finish, says nothing.
+enum RemoteCLICheck {
+    struct Missing: Equatable {
+        /// The plan row it belongs to: the leader's or that agent's.
+        let stepID: String
+        let message: String
+    }
+
+    /// Remote machines the leader or an agent will run on, once launchable:
+    /// a host is connected before it reports its bin dirs, and asking in
+    /// between misses a CLI installed in one of them.
+    static func hostsToAsk(
+        leaderHostKey: String?,
+        rows: [TeamAgentRow],
+        hosts: [HostEntry]
+    ) -> [HostEntry] {
+        let keys = Set(([leaderHostKey] + rows.map(\.hostKey)).compactMap { $0 })
+        return hosts.filter { keys.contains($0.id) && $0.isLaunchable }
+    }
+
+    /// Host and the bin dirs it reported, so a reconnect that reports
+    /// other dirs is asked again.
+    static func cacheKey(_ host: HostEntry) -> String {
+        ([host.id] + host.hostCLIBinDirs).joined(separator: "\u{0}")
+    }
+
+    static func missing(
+        leaderCLI: String,
+        leaderHostKey: String?,
+        rows: [TeamAgentRow],
+        availability: [String: TeamOrchestrator.RemoteCLIAvailability],
+        hostName: (String) -> String
+    ) -> [Missing] {
+        let known = Set(AgentRolePreset.knownCLIs)
+        var result: [Missing] = []
+        if let hostKey = leaderHostKey, known.contains(leaderCLI),
+           let found = availability[hostKey]?.leader, !found.contains(leaderCLI) {
+            result.append(Missing(
+                stepID: ProjectBootStep.leaderID,
+                message: "\(leaderCLI) is not installed on \(hostName(hostKey)), where the leader runs."
+            ))
+        }
+        for row in rows {
+            let cli = row.preset.cli.isEmpty ? "claude" : row.preset.cli
+            guard let hostKey = row.hostKey, known.contains(cli),
+                  let found = availability[hostKey]?.member, !found.contains(cli) else { continue }
+            result.append(Missing(
+                stepID: ProjectBootStep.agentID(rowID: row.id),
+                message: "\(cli) is not installed on \(hostName(hostKey)), where \(row.preset.name) runs."
+            ))
+        }
+        return result
+    }
+}
+
 struct CreationBlocker: Equatable {
     enum Kind: Equatable {
         /// Something is wrong with what was entered. Said out loud.
@@ -129,6 +186,7 @@ struct CreationBlocker: Equatable {
         var placement: (step: NewProjectStep, message: String)?
         var folder: String?
         var remoteMemberCannotStayRunning = false
+        var missingRemoteCLIs: [RemoteCLICheck.Missing] = []
         var sharedFolderReason: String?
         var folderState: RemoteDirectoryLookup.GitFolderState?
         var sourceKind: ProjectSourceKind
@@ -155,6 +213,9 @@ struct CreationBlocker: Equatable {
                 step: .team,
                 message: "An agent's machine cannot keep it running in a Project yet. See the agent list for which one."
             ))
+        }
+        for missing in input.missingRemoteCLIs {
+            blockers.append(.init(step: .team, message: missing.message, kind: .warning))
         }
         // A plain folder shared by its agents is ordinary use; only a folder
         // that looks like a repository but cannot give worktrees is a surprise.
@@ -339,6 +400,11 @@ struct NewProjectView: View {
     /// What the existing folder is to Git, keyed by host and path so a result
     /// never outlives its folder. nil while unread.
     @State private var existingFolderGit: (id: String, state: RemoteDirectoryLookup.GitFolderState)?
+    /// What each remote machine answered about its agent CLIs, by host key.
+    /// Kept per machine, so switching back to one does not ask it again.
+    /// Keyed by `RemoteCLICheck.cacheKey`, so a reconnect that reports other bin
+    /// dirs is asked again.
+    @State private var remoteCLIAvailability: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
     /// What is at the clone or empty-project destination, read on the
     /// machine that will hold it. nil while unread or when the read failed.
     @State private var folderInspection: ProjectFolderInspection?
@@ -456,6 +522,7 @@ struct NewProjectView: View {
                             projectFields
                             remoteCollisionDetails
                         case .team:
+                            remoteCLINotices
                             teamPresetRow
                             teamRuntimeRow
                             TeamAgentComposer(
@@ -602,6 +669,9 @@ struct NewProjectView: View {
         }
         .task(id: existingFolderGitLookupID) {
             await detectExistingFolderGitWorkTree()
+        }
+        .task(id: remoteCLILookupID) {
+            await loadRemoteCLIAvailability()
         }
         .task(id: folderInspectionID) {
             await inspectDestinationFolder()
@@ -1004,6 +1074,31 @@ struct NewProjectView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    /// Said where the CLI is chosen: a warning only marks the Team step, and
+    /// the mark alone does not say which agent or machine.
+    @ViewBuilder
+    private var remoteCLINotices: some View {
+        let missing = missingRemoteCLIs
+        if !missing.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(missing.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(item.message)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("newProject.team.remoteCLIs")
+        }
     }
 
     /// Everything the run will do, and everything still in its way, on one
@@ -2082,6 +2177,39 @@ struct NewProjectView: View {
     private var existingFolderGitLookupID: String {
         guard sourceKind == .existingFolder, !trimmedDirectory.isEmpty else { return "" }
         return "\(runsOnHostKey ?? "")\u{0}\(trimmedDirectory)"
+    }
+
+    private var remoteCLIHosts: [HostEntry] {
+        RemoteCLICheck.hostsToAsk(leaderHostKey: runsOnHostKey, rows: agents, hosts: placeableHosts)
+    }
+
+    private var remoteCLILookupID: String {
+        remoteCLIHosts.map(RemoteCLICheck.cacheKey).sorted().joined(separator: "\u{1}")
+    }
+
+    private func loadRemoteCLIAvailability() async {
+        for host in remoteCLIHosts {
+            let key = RemoteCLICheck.cacheKey(host)
+            guard remoteCLIAvailability[key] == nil,
+                  let answer = await TeamOrchestrator.remoteCLIAvailability(host: host)
+            else { continue }
+            // Kept even if the lookup moved on: it is this host's answer.
+            remoteCLIAvailability[key] = answer
+        }
+    }
+
+    private var missingRemoteCLIs: [RemoteCLICheck.Missing] {
+        var byHost: [String: TeamOrchestrator.RemoteCLIAvailability] = [:]
+        for host in remoteCLIHosts {
+            byHost[host.id] = remoteCLIAvailability[RemoteCLICheck.cacheKey(host)]
+        }
+        return RemoteCLICheck.missing(
+            leaderCLI: leaderCli,
+            leaderHostKey: runsOnHostKey,
+            rows: agents,
+            availability: byHost,
+            hostName: { machineLabel($0) }
+        )
     }
 
     private var selectedHostAgentEnvironmentID: String {
@@ -3855,6 +3983,9 @@ struct NewProjectView: View {
                     : "\(host?.displayName ?? machineLabel(hostKey)) is not connected."
             )
         }
+        for missing in missingRemoteCLIs where notes[missing.stepID] == nil {
+            notes[missing.stepID] = .warning(missing.message)
+        }
         guard let sourceID = run.sourceCheckoutStepID, notes[sourceID] == nil else { return notes }
         switch folderVerdict {
         case let .blocked(reason, _, _)?:
@@ -3943,6 +4074,7 @@ struct NewProjectView: View {
             remoteMemberCannotStayRunning: TeamAgentComposer.blocksRemoteTeamCreation(
                 agents: agents, hosts: hostStore.sortedHosts, requiresDurableProject: true
             ),
+            missingRemoteCLIs: missingRemoteCLIs,
             sharedFolderReason: sharedFolderReason,
             folderState: existingFolderGitState,
             sourceKind: sourceKind,

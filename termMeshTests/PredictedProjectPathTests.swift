@@ -1019,6 +1019,152 @@ final class CreationBlockerCollectionTests: XCTestCase {
 
         XCTAssertEqual(CreationBlocker.collect(input).map(\.step), [.team, .team])
     }
+
+    private func row(_ role: String, cli: String, on hostKey: String?) -> TeamAgentRow {
+        var row = TeamAgentRow(preset: AgentRolePreset(name: role, cli: cli, model: ""), customInstructions: "")
+        row.hostKey = hostKey
+        return row
+    }
+
+    private func remoteHost(_ id: String, binDirs: [String] = [], launchable: Bool) -> HostEntry {
+        let endpoint = PeerHostEndpointProvenance(
+            sshTarget: "root@\(id)", port: nil, identityFile: nil, remoteSocket: "/tmp/peer.sock"
+        )
+        var host = HostEntry(
+            id: id, displayName: id, connectionState: .connected, workspaces: [],
+            activeSockPath: "/tmp/active.sock", sshTarget: "root@\(id)",
+            remoteSockPath: "/tmp/peer.sock", sshPort: nil, identityFile: nil,
+            profileID: nil, configuredEndpoint: endpoint
+        )
+        if launchable {
+            XCTAssertTrue(host.acceptAuthenticatedHostCLIBinDirs(binDirs, provenance: endpoint))
+        }
+        return host
+    }
+
+    func test_the_cli_check_asks_only_machines_in_use_once_they_are_launchable() {
+        let ready = remoteHost("box", launchable: true)
+        let preparing = remoteHost("slow", launchable: false)
+        let unused = remoteHost("idle", launchable: true)
+        XCTAssertTrue(preparing.isConnected, "connected before its bin dirs land")
+
+        let asked = RemoteCLICheck.hostsToAsk(
+            leaderHostKey: "slow",
+            rows: [row("reviewer", cli: "codex", on: "box"), row("executor", cli: "claude", on: nil)],
+            hosts: [ready, preparing, unused]
+        )
+        XCTAssertEqual(asked.map(\.id), ["box"])
+    }
+
+    func test_the_cli_answer_is_asked_again_when_the_machine_reports_other_bin_dirs() {
+        let before = remoteHost("box", binDirs: ["/opt/a/bin"], launchable: true)
+        let after = remoteHost("box", binDirs: ["/opt/b/bin"], launchable: true)
+        let same = remoteHost("box", binDirs: ["/opt/a/bin"], launchable: true)
+        let other = remoteHost("box2", binDirs: ["/opt/a/bin"], launchable: true)
+
+        XCTAssertNotEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(after))
+        XCTAssertNotEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(other))
+        XCTAssertEqual(RemoteCLICheck.cacheKey(before), RemoteCLICheck.cacheKey(same))
+    }
+
+    func test_a_cli_a_remote_machine_lacks_warns_on_the_team_step_against_its_plan_row() {
+        let reviewer = row("reviewer", cli: "codex", on: "box")
+        let local = row("executor", cli: "gemini", on: nil)
+        let missing = RemoteCLICheck.missing(
+            leaderCLI: "claude", leaderHostKey: "box", rows: [reviewer, local],
+            availability: ["box": .init(leader: ["codex"], member: ["claude"])],
+            hostName: { $0 == "box" ? "linux-box" : $0 }
+        )
+
+        XCTAssertEqual(missing, [
+            .init(stepID: ProjectBootStep.leaderID,
+                  message: "claude is not installed on linux-box, where the leader runs."),
+            .init(stepID: ProjectBootStep.agentID(rowID: reviewer.id),
+                  message: "codex is not installed on linux-box, where reviewer runs."),
+        ])
+        var input = inputs()
+        input.missingRemoteCLIs = missing
+        let blockers = CreationBlocker.collect(input)
+        XCTAssertEqual(blockers.map(\.step), [.team, .team])
+        XCTAssertFalse(blockers.contains(where: \.blocksCreate), "the check can be wrong; Create stays on")
+    }
+
+    func test_the_remote_cli_check_says_nothing_it_was_not_told() {
+        let agent = row("executor", cli: "", on: "box")
+        func missing(_ availability: [String: TeamOrchestrator.RemoteCLIAvailability],
+                     leader: String = "repl") -> [RemoteCLICheck.Missing] {
+            RemoteCLICheck.missing(leaderCLI: leader, leaderHostKey: "box", rows: [agent],
+                                   availability: availability, hostName: { $0 })
+        }
+        // Not asked yet, and a check that did not finish.
+        XCTAssertEqual(missing([:], leader: "codex"), [])
+        XCTAssertEqual(missing(["box": .init(leader: nil, member: nil)], leader: "codex"), [])
+        // A manual console runs no CLI; an empty CLI is Claude.
+        XCTAssertEqual(missing(["box": .init(leader: [], member: ["claude"])]), [])
+        XCTAssertEqual(missing(["box": .init(leader: [], member: [])]).map(\.message),
+                       ["claude is not installed on box, where executor runs."])
+    }
+
+    @MainActor
+    func test_the_cli_answer_needs_each_check_to_finish() {
+        let both = TeamOrchestrator.parseRemoteCLIAvailability("""
+        Last login: today
+        __TERMMESH_LEADER_CLI__=codex
+        __TERMMESH_LEADER_CLI__=not-a-cli
+
+        __TERMMESH_LEADER_CLI_DONE__
+        __TERMMESH_MEMBER_CLI__=codex
+        __TERMMESH_MEMBER_CLI__=claude
+
+        __TERMMESH_MEMBER_CLI_DONE__
+        """)
+        XCTAssertEqual(both, .init(leader: ["codex"], member: ["codex", "claude"]))
+
+        let loginShellFailed = TeamOrchestrator.parseRemoteCLIAvailability("""
+        __TERMMESH_LEADER_CLI__=codex
+
+        __TERMMESH_LEADER_CLI_DONE__
+        """)
+        XCTAssertEqual(loginShellFailed, .init(leader: ["codex"], member: nil))
+    }
+
+    /// The probe as a machine runs it: a fake `codex` on PATH, `/bin/sh` as
+    /// the login shell, then a login shell that cannot start.
+    @MainActor
+    func test_the_cli_probe_finds_a_cli_on_path_in_both_shells() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("term-mesh cli probe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // `$HOME/.local/bin` is one of the directories the prologue adds,
+        // as an installer would have put it there.
+        let bin = root.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let codex = bin.appendingPathComponent("codex")
+        try "#!/bin/sh\n".write(to: codex, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
+
+        func run(shell: String) throws -> TeamOrchestrator.RemoteCLIAvailability {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", TeamOrchestrator.remoteCLIAvailabilityProbe(hostBinDirs: [])]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": root.path, "SHELL": shell]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return TeamOrchestrator.parseRemoteCLIAvailability(String(data: data, encoding: .utf8) ?? "")
+        }
+
+        let answer = try run(shell: "/bin/sh")
+        XCTAssertEqual(answer.leader?.contains("codex"), true)
+        XCTAssertEqual(answer.member?.contains("codex"), true)
+
+        let broken = try run(shell: root.appendingPathComponent("no-such-shell").path)
+        XCTAssertEqual(broken.leader?.contains("codex"), true)
+        XCTAssertNil(broken.member, "a login shell that never ran is not an answer")
+    }
 }
 
 final class ProjectBootStepGroupingTests: XCTestCase {
