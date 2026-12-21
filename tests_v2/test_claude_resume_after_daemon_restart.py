@@ -311,7 +311,7 @@ def real_claude_round(c, ws: str, pane: str, known: set[str], daemon: "Daemon") 
             fail(f"real Claude outcome: {got!r}")
 
         def running():
-            out = subprocess.run(["pgrep", "-fl", f"--resume {sid}"], capture_output=True, text=True).stdout
+            out = subprocess.run(["pgrep", "-fl", "--", f"--resume {sid}"], capture_output=True, text=True).stdout
             return out if "--model haiku" in out else None
 
         wait_for(running, 30, "the resumed real Claude process")
@@ -322,7 +322,7 @@ def real_claude_round(c, ws: str, pane: str, known: set[str], daemon: "Daemon") 
     finally:
         if sid:
             # Only the processes this round started: the session id is new.
-            out = subprocess.run(["pgrep", "-f", f"--resume {sid}"], capture_output=True, text=True).stdout
+            out = subprocess.run(["pgrep", "-f", "--", f"--resume {sid}"], capture_output=True, text=True).stdout
             for pid in out.split():
                 try:
                     os.kill(int(pid), signal.SIGTERM)
