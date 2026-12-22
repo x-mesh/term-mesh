@@ -2314,7 +2314,9 @@ mod missing_wait_task_tests {
     fn names_only_ids_the_app_reports_as_not_found() {
         let lookup = |id: &str| match id {
             "known" => Ok(json!({"ok": true, "result": {"task": {"id": "known"}}})),
-            "gone" | "lost" => Ok(json!({"ok": false, "error": {"code": "not_found", "message": "Task not found"}})),
+            "gone" | "lost" => Ok(
+                json!({"ok": false, "error": {"code": "not_found", "message": "Task not found"}}),
+            ),
             "other" => Ok(json!({"ok": false, "error": {"code": "internal_error"}})),
             _ => Err("connect: Connection refused".to_string()),
         };

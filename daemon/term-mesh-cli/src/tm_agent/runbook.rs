@@ -1467,11 +1467,23 @@ mod runbook_tests {
             "/tmp/socket",
         );
         assert!(prompt.contains("## Runbook Digest"));
-        assert!(prompt.contains("OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer"));
+        assert!(prompt.contains(
+            "OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer"
+        ));
         assert!(prompt.contains("named \"exp1\" with role \"explorer\""));
         assert!(prompt.contains(".agent-runbooks/explorer.md"));
 
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn init_prompt_reporting_rule_agrees_with_the_capsule() {
+        let prompt = agent_init_prompt("w", "worker", "test-team", "/tmp/project", "/tmp/socket");
+        assert!(prompt.contains("ending your final message with the header closes the task"));
+        assert!(prompt.contains("MUST run `tm-agent reply"));
+        assert!(prompt.contains("a message without a task asks for a report"));
+        assert!(prompt.contains("ATTEMPT: <the task capsule's attempt>"));
+        assert!(!prompt.contains("5-line header"));
     }
 
     #[test]

@@ -66,7 +66,6 @@ pub(crate) fn run_warmup(sock: &PathBuf, team: &str, target: Option<&str>, timeo
                 accept: &[],
                 deps: &[],
                 desc: None,
-                no_report: true,
                 context: None,
                 fix_budget: None,
                 panel_id: None,
@@ -261,8 +260,7 @@ pub(crate) fn run_claim(sock: &PathBuf, team: &str, agent: &str) {
                     }
                 }
 
-                let instruction =
-                    format_task_instruction(sock, team, &task, &goal, false, None, None);
+                let instruction = format_task_instruction(sock, team, &task, &goal, None, None);
                 let send_text = format!("{instruction}\n");
                 let send_result = if let Some(daemon_sock) = team_headless_daemon_socket() {
                     if let Some(agent_id) = is_headless_agent(&daemon_sock, team, agent) {
@@ -806,7 +804,6 @@ pub(crate) fn dispatch_and_wait(
                     accept: &[],
                     deps: &[],
                     desc: None,
-                    no_report: false,
                     context: None,
                     fix_budget: None,
                     panel_id: None,
@@ -1140,7 +1137,6 @@ pub(crate) fn run_autonomous(
                     accept: &[],
                     deps: &[],
                     desc: None,
-                    no_report: false,
                     context: None,
                     fix_budget: None,
                     panel_id: None,
