@@ -201,6 +201,10 @@ pub struct WorktreeInfo {
     pub name: String,
     pub path: String,
     pub branch: String,
+    /// Full SHA the branch was created at. Only `create` knows it; listings
+    /// leave it out because the branch may have moved since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_commit: Option<String>,
 }
 
 /// Create a new git worktree sandbox for an agent session.
@@ -534,6 +538,7 @@ fn create_inner(params: serde_json::Value) -> Result<WorktreeInfo, String> {
         name: wt_name,
         path: path_str,
         branch: branch_name,
+        start_commit: Some(commit.id().to_string()),
     })
 }
 
@@ -682,6 +687,7 @@ pub fn list(params: serde_json::Value) -> Result<Vec<WorktreeInfo>, String> {
                 name: name.to_string(),
                 path,
                 branch,
+                start_commit: None,
             });
         }
     }
@@ -1110,6 +1116,33 @@ mod tests {
         });
         let info = create(params).unwrap();
         assert_eq!(info.branch, "custom-branch");
+    }
+
+    #[test]
+    fn create_reports_the_commit_it_branched_from() {
+        let (_dir, repo_path, base_dir) = init_temp_repo();
+        let head = Repository::open(&repo_path)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id()
+            .to_string();
+
+        let info = create(serde_json::json!({
+            "repo_path": repo_path,
+            "base_dir": base_dir,
+        }))
+        .unwrap();
+        assert_eq!(info.start_commit.as_deref(), Some(head.as_str()));
+        let wire = serde_json::to_value(&info).unwrap();
+        assert_eq!(wire["start_commit"], serde_json::json!(head));
+
+        let listed = list(serde_json::json!({ "repo_path": repo_path })).unwrap();
+        assert_eq!(listed[0].start_commit, None);
+        let listed_wire = serde_json::to_value(&listed[0]).unwrap();
+        assert!(listed_wire.get("start_commit").is_none());
     }
 
     #[test]

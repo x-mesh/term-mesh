@@ -295,6 +295,7 @@ struct NewProjectView: View {
         _ rows: [TeamAgentRow],
         _ source: ProjectSource,
         _ leader: ProjectLeader,
+        _ leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy,
         _ progress: @escaping @MainActor (ProjectCreationEvent) -> Void
     ) async throws -> ProjectCreationFlow.CreationResult
     let onClose: () -> Void
@@ -451,6 +452,7 @@ struct NewProjectView: View {
     /// reservation) is not necessarily visible in the advisory snapshot yet.
     /// Keep that typed result until the user changes the Project identity.
     @State private var submissionConflict: TeamOrchestrator.ProjectNameConflict?
+    @State private var pendingLeaderWork: ProjectCreationFlow.LeaderWorkAtRisk?
     @State private var agentPlacementMode: AgentPlacementMode = .sameAsLeader
     @State private var allAgentsHostKey: String?
     @State private var peerHostEditorContext: PeerHostEditorContext?
@@ -745,6 +747,30 @@ struct NewProjectView: View {
                 "This stops the Project and removes its workspace plus any "
                     + "checkouts term-mesh created. Existing user-owned folders are kept."
             )
+        }
+        .confirmationDialog(
+            "The leader's folder has work that is not on origin",
+            isPresented: Binding(
+                get: { pendingLeaderWork != nil },
+                set: { if !$0 { pendingLeaderWork = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingLeaderWork
+        ) { _ in
+            Button("Back Up and Reset") {
+                pendingLeaderWork = nil
+                startCreation(leaderPrimaryPolicy: .alignAfterBackup)
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Start As Is") {
+                pendingLeaderWork = nil
+                startCreation(leaderPrimaryPolicy: .keep)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingLeaderWork = nil
+            }
+        } message: { work in
+            Text(Self.leaderWorkMessage(work, isolatesAgents: effectiveIsolation))
         }
         .confirmationDialog(
             "Delete remote Project record?",
@@ -2108,12 +2134,14 @@ struct NewProjectView: View {
                         sourceKind: sourceKind,
                         branch: branch,
                         hasChanges: hasChanges,
-                        requestedBranch: requestedBranch
+                        requestedBranch: requestedBranch,
+                        use: folderUse
                     ),
-                    systemImage: requestedBranch == nil ? "checkmark.circle" : "exclamationmark.circle"
+                    systemImage: reuseNeedsAttention(hasChanges: hasChanges)
+                        ? "exclamationmark.circle" : "checkmark.circle"
                 )
                 .font(.caption)
-                .foregroundStyle(requestedBranch == nil ? Color.secondary : Color.orange)
+                .foregroundStyle(reuseNeedsAttention(hasChanges: hasChanges) ? Color.orange : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("newProject.folderVerdict.reuse")
             case let .blocked(reason, freeSibling, canOpenAsExisting):
@@ -2121,7 +2149,7 @@ struct NewProjectView: View {
                     Label(reason, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("term-mesh never changes or deletes an existing folder.")
+                    Text("Setup does not change this folder.")
                         .foregroundStyle(.secondary)
                     HStack(spacing: 8) {
                         if let freeSibling {
@@ -2155,23 +2183,75 @@ struct NewProjectView: View {
         }
     }
 
+    /// What setup does with a clone that is already in the source folder.
+    enum FolderUse {
+        /// The leader works in it: moved to origin.
+        case leader
+        /// The leader is on another machine, and agents here get worktrees.
+        case worktreeSource
+        /// The leader is on another machine, and agents here work in it.
+        case sharedByAgents
+    }
+
+    private var folderUse: FolderUse {
+        if currentSource.hostKey == currentLeader.endpoint.hostKey { return .leader }
+        return effectiveIsolation ? .worktreeSource : .sharedByAgents
+    }
+
+    /// Setup may stop on this folder, or ask about it.
+    private func reuseNeedsAttention(hasChanges: Bool) -> Bool {
+        guard sourceKind == .clone else { return false }
+        switch folderUse {
+        case .leader: return hasChanges
+        case .worktreeSource: return false
+        case .sharedByAgents: return true
+        }
+    }
+
     static func reuseDescription(
         sourceKind: ProjectSourceKind,
         branch: String?,
         hasChanges: Bool,
-        requestedBranch: String? = nil
+        requestedBranch: String? = nil,
+        use: FolderUse
     ) -> String {
         var text = sourceKind == .clone
             ? "Already a clone of this repository"
             : "Already a Git repository"
         if let branch { text += " on \(branch)" }
-        text += ". It is used as it is"
-        text += sourceKind == .clone ? "; nothing is cloned." : "."
-        if hasChanges { text += " It has uncommitted changes." }
-        if let requestedBranch {
-            text += " \(requestedBranch) was requested; the checkout stays on \(branch ?? "its current commit"), and agents start from there."
+        guard sourceKind == .clone else {
+            return text + ". It is used as it is." + (hasChanges ? " It has uncommitted changes." : "")
         }
+        switch use {
+        case .leader: break
+        case .worktreeSource:
+            return text + ". The leader is on another machine, so this folder is fetched but not moved. "
+                + "Agents here get their own worktrees at the leader's commit."
+                + (hasChanges ? " Its uncommitted changes stay here and are not in those worktrees." : "")
+        case .sharedByAgents:
+            return text + ". The leader is on another machine, so this folder is fetched but not moved. "
+                + "Agents here work directly in it, so setup stops unless it is already on the leader's commit."
+                + (hasChanges ? " Its uncommitted changes stay here." : "")
+        }
+        text += requestedBranch.map {
+            ". It is switched to \($0) and moved to the latest commit of \($0) on origin."
+        } ?? ". It is moved to the latest commit of its branch on origin."
+        if hasChanges { text += " It has uncommitted changes; you are asked before anything is reset." }
         return text
+    }
+
+    static func leaderWorkMessage(
+        _ work: ProjectCreationFlow.LeaderWorkAtRisk,
+        isolatesAgents: Bool
+    ) -> String {
+        "\(work.path) on \(work.host) has \(work.reason). "
+            + "Moving that folder to the latest commit on origin would lose this work.\n\n"
+            + "Back Up and Reset saves it in that repository first, and the backup is kept there. "
+            + "Its names are listed in Diagnostics › Live › Remote-work log.\n\n"
+            + "Start As Is changes nothing in the folder. Agents start from the leader's current commit, "
+            + (isolatesAgents
+                ? "and uncommitted changes are not in their copies."
+                : "and only agents that work in this folder see its uncommitted changes.")
     }
 
     private var existingFolderGitLookupID: String {
@@ -3822,7 +3902,11 @@ struct NewProjectView: View {
         }
     }
 
-    private func startCreation() {
+    /// `leaderPrimaryPolicy` is the answer to the leader-work dialog. It is a
+    /// parameter, not state, so it covers this attempt and no later one.
+    private func startCreation(
+        leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy = .align
+    ) {
         let creationName = effectiveName
         if let problem = PeerProjectBootstrap.repositoryURLProblem(gitURL) {
             creationError = problem
@@ -3856,6 +3940,7 @@ struct NewProjectView: View {
                     agents,
                     source,
                     leader,
+                    leaderPrimaryPolicy,
                     handleCreationEvent
                 )
                 if case .created = result {
@@ -3874,6 +3959,15 @@ struct NewProjectView: View {
                     RemoteWorkLog.error(
                         "Could not create \(creationName): \(error.localizedDescription)"
                     )
+                    return
+                }
+                if case .leaderWorkAtRisk(let work) = error {
+                    showsCreationProgress = false
+                    creationError = nil
+                    showsFailureDetail = false
+                    bootSteps = []
+                    pendingLeaderWork = work
+                    RemoteWorkLog.warning("\(creationName) waits for a decision: \(error.localizedDescription)")
                     return
                 }
                 let message = error.localizedDescription
@@ -3895,7 +3989,7 @@ struct NewProjectView: View {
     /// Lets a socket test open the sheet with a source already chosen, so the
     /// folder verdict and the shared-folder warning can be captured without
     /// typing into the sheet. Keys: `source` (clone/existingFolder/empty),
-    /// `directory`, `isolate`, `advanced`.
+    /// `url`, `directory`, `isolate`, `advanced`.
     private func applyDebugPrefillIfAsked() {
         guard let prefill = UserDefaults.standard.dictionary(forKey: "termMesh.debug.newProjectPrefill")
         else { return }
@@ -3905,6 +3999,7 @@ struct NewProjectView: View {
         if let raw = prefill["source"] as? String, let kind = ProjectSourceKind(rawValue: raw) {
             sourceKind = kind
         }
+        if let value = prefill["url"] as? String { gitURL = value }
         if let value = prefill["isolate"] as? Bool { isolateAgents = value }
         if let value = prefill["advanced"] as? Bool { showsAdvancedOptions = value }
     }
@@ -3993,9 +4088,9 @@ struct NewProjectView: View {
         case let .reuse(branch, hasChanges, requestedBranch)?:
             let text = Self.reuseDescription(
                 sourceKind: sourceKind, branch: branch,
-                hasChanges: hasChanges, requestedBranch: requestedBranch
+                hasChanges: hasChanges, requestedBranch: requestedBranch, use: folderUse
             )
-            notes[sourceID] = requestedBranch == nil ? .note(text) : .warning(text)
+            notes[sourceID] = reuseNeedsAttention(hasChanges: hasChanges) ? .warning(text) : .note(text)
         case .willCreate?, nil:
             break
         }
@@ -5423,25 +5518,50 @@ enum ProjectCreationFlow {
         /// checkout the user already had at the same location is theirs even
         /// when its path differs from the source project's path.
         var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
+        /// The primary checkout on each peer, for a project whose agents get
+        /// their own worktrees.
+        var remotePrimaries: [(hostKey: String, path: String)] = []
         /// Primary checkout on this Mac, when either the source, leader or a
         /// member runs here. The local team engine builds its own worktrees
         /// from this root.
         var localProjectPath: String?
+        /// The commit `localProjectPath` is on.
+        var localProjectCommit: String?
         /// Primary checkout on the leader's machine. nil tells a local leader
         /// to use `localProjectPath`; a remote leader always receives a path.
         var leaderProjectPath: String?
+        /// The commit every member starts from, for the local team engine's
+        /// worktrees. nil when the project has no repository URL.
+        var baseCommit: String?
+        /// The commit the leader's checkout is on. nil when it has none.
+        var leaderStartCommit: String?
         /// Checkout preparation succeeds before team installation. If the
         /// commit-time namespace gate then rejects the request, only this
         /// transaction's tagged checkouts may be compensated.
         var rollBackIfUnclaimed: (@MainActor () async -> Void)?
     }
 
+    /// The leader's checkout holds work that moving it to origin would lose,
+    /// and that a backup can save. The user decides which.
+    struct LeaderWorkAtRisk: Equatable {
+        var hostKey: String?
+        var host: String
+        var path: String
+        var kinds: [PeerProjectBootstrap.WorkAtRisk]
+
+        var reason: String {
+            kinds.map(\.description).joined(separator: " and ")
+        }
+    }
+
     enum CreationError: LocalizedError {
+        case leaderWorkAtRisk(LeaderWorkAtRisk)
         case teamCreationFailed(reason: String?)
         case nameConflict(TeamOrchestrator.ProjectNameConflict)
         case remoteHostUnavailable
         case remotePathMissing
         case remoteSetupFailed(host: String, detail: String)
+        case leaderCommitUnknown
         case invalidRepositoryURL(String)
         /// An existing folder cannot be put on a second machine without a
         /// repository to reproduce it from. See
@@ -5475,6 +5595,10 @@ enum ProjectCreationFlow {
                 "The selected remote machine is unavailable."
             case .remotePathMissing:
                 "Enter a folder on the remote machine."
+            case .leaderWorkAtRisk(let work):
+                "\(work.path) on \(work.host) has \(work.reason). Back it up, or start from the leader's current commit."
+            case .leaderCommitUnknown:
+                "The leader's checkout has no commit yet, so the other machines have nothing to start from. Commit and push there first."
             case .remoteSetupFailed(let host, let detail):
                 "Could not prepare \(host): \(detail)"
             case .invalidRepositoryURL(let problem):
@@ -5645,6 +5769,7 @@ enum ProjectCreationFlow {
         rows: [TeamAgentRow],
         source: ProjectSource,
         leader: ProjectLeader,
+        leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy = .align,
         progress: @escaping @MainActor (ProjectCreationEvent) -> Void = { _ in },
         tabManager: TabManager
     ) async throws -> CreationResult {
@@ -5668,6 +5793,7 @@ enum ProjectCreationFlow {
             rows: rows,
             source: source,
             leaderHostKey: leader.endpoint.hostKey,
+            leaderPrimaryPolicy: leaderPrimaryPolicy,
             progress: progress
         )
         let leaderPath = prepared.leaderProjectPath
@@ -5752,6 +5878,9 @@ enum ProjectCreationFlow {
             leaderEndpoint: leader.endpoint,
             leaderWorkingDirectory: prepared.leaderProjectPath,
             worktreeMode: localWorktrees ? "isolated" : "off",
+            worktreeBaseCommit: prepared.baseCommit,
+            workingDirectoryCommit: teamWorkingDirectory == prepared.localProjectPath
+                ? prepared.localProjectCommit : nil,
             // Only for a roster with peer members: `worktreeMode` above is
             // about LOCAL git worktrees and reads "off" for a peer roster the
             // bootstrap fully isolated. An all-local team is already described
@@ -5763,6 +5892,7 @@ enum ProjectCreationFlow {
             delegationLevel: leader.delegationLevel,
             projectSource: source,
             createdPaths: prepared.createdPaths,
+            remotePrimaries: prepared.remotePrimaries,
             onRemoteAttach: onAttach,
             projectCreationReservation: reservation,
             projectCreationIdentity: identity,
@@ -5782,6 +5912,10 @@ enum ProjectCreationFlow {
             let message = conflictDescription(conflict)
             progress(.failed(id: ProjectBootStep.leaderID, message: message))
             throw CreationError.nameConflict(conflict)
+        }
+        // Synchronous with createTeam, so no status read sees the team without it.
+        if let leaderStartCommit = prepared.leaderStartCommit {
+            orchestrator.recordLeaderStartCommit(leaderStartCommit, teamName: name)
         }
         guard orchestrator.commitProjectCreationReservation(reservation, teamName: name) else {
             // This cannot occur while the MainActor-held reservation is owned
@@ -5933,6 +6067,7 @@ enum ProjectCreationFlow {
         rows: [TeamAgentRow],
         source: ProjectSource,
         leaderHostKey: String?,
+        leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy = .align,
         progress: @escaping @MainActor (ProjectCreationEvent) -> Void = { _ in }
     ) async throws -> PreparedCheckouts {
         let placements = try checkoutPlacements(
@@ -5943,7 +6078,9 @@ enum ProjectCreationFlow {
         // Filled from each setup script's own report, never inferred from the
         // paths: only what this run created may be deleted later.
         var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
+        var remotePrimaries: [(hostKey: String, path: String)] = []
         var localProjectPath: String?
+        var localProjectCommit: String?
         var leaderProjectPath: String?
         let gitURL = source.gitURL.trimmingCharacters(in: .whitespacesAndNewlines)
         // Defense for paths that did not come through the form's own check.
@@ -5980,6 +6117,10 @@ enum ProjectCreationFlow {
         // done. A placement's own script rolls back the step that failed; this
         // is for the ones that already succeeded when a later machine fails.
         var completed: [CompletedPlacement] = []
+        // Reported by the leader's placement, which `checkoutPlacements` puts
+        // first, and handed to every placement after it.
+        var baseCommit: String?
+        var leaderStartCommit: String?
 
         do {
             for (placementIndex, placement) in placements.enumerated() {
@@ -5995,6 +6136,25 @@ enum ProjectCreationFlow {
                 let stepID = checkoutStep.id
                 progress(.started(checkoutStep))
 
+                let aligns = placement.includesLeader && source.kind == .clone && !gitURL.isEmpty
+                let primaryPolicy = aligns ? leaderPrimaryPolicy : .keep
+                if !placement.includesLeader, !gitURL.isEmpty, baseCommit == nil {
+                    let failure = CreationError.leaderCommitUnknown
+                    progress(.failed(id: stepID, message: failure.localizedDescription))
+                    throw failure
+                }
+                let outcome: PeerProjectBootstrap.Outcome
+                func throwIfDecidable(_ error: Error) throws {
+                    let kinds = PeerProjectBootstrap.workAtRisk(in: error)
+                    guard !kinds.isEmpty else { return }
+                    let failure = CreationError.leaderWorkAtRisk(LeaderWorkAtRisk(
+                        hostKey: placement.hostKey, host: hostDisplayName(placement.hostKey),
+                        path: plan.primaryPath, kinds: kinds
+                    ))
+                    progress(.failed(id: stepID, message: failure.localizedDescription))
+                    throw failure
+                }
+
                 if let hostKey = placement.hostKey {
                     guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
                           host.isLaunchable,
@@ -6002,9 +6162,8 @@ enum ProjectCreationFlow {
                     else {
                         throw CreationError.remoteHostUnavailable
                     }
-                    let primaryOwned: Bool
                     do {
-                        primaryOwned = try await PeerProjectBootstrap.run(
+                        outcome = try await PeerProjectBootstrap.run(
                             sshTarget: sshTarget,
                             port: host.sshPort,
                             identityFile: host.identityFile,
@@ -6012,10 +6171,13 @@ enum ProjectCreationFlow {
                             gitURL: gitURL.isEmpty ? nil : gitURL,
                             gitBranch: source.gitBranch,
                             sourceKind: kind,
+                            baseCommit: baseCommit,
+                            primaryPolicy: primaryPolicy,
                             memMeshProjectID: memMeshProjectID,
                             environment: PeerHostEnvironment.stored(forHostKey: hostKey)
                         )
                     } catch {
+                        try throwIfDecidable(error)
                         let detail = PeerProjectBootstrap.remoteFailureDescription(
                             error,
                             gitURL: gitURL.isEmpty ? nil : gitURL
@@ -6029,17 +6191,13 @@ enum ProjectCreationFlow {
                             detail: detail
                         )
                     }
-                    if primaryOwned {
-                        createdPaths.insert(
-                            .init(hostKey: hostKey, path: plan.primaryPath)
-                        )
-                    }
                     // Agent worktrees carry this transaction's instance tag, so
                     // no earlier run and no user can have written them.
-                    for checkout in plan.agentCheckouts {
-                        createdPaths.insert(
-                            .init(hostKey: hostKey, path: checkout.path)
-                        )
+                    createdPaths.formUnion(PeerProjectBootstrap.createdPaths(
+                        hostKey: hostKey, plan: plan, primaryOwned: outcome.primaryOwned
+                    ))
+                    if source.isolateAgents {
+                        remotePrimaries.append((hostKey: hostKey, path: plan.primaryPath))
                     }
                     completed.append(CompletedPlacement(
                         hostKey: hostKey,
@@ -6054,6 +6212,8 @@ enum ProjectCreationFlow {
                         prepared[rowIndex].hostKey = hostKey
                         prepared[rowIndex].hostDirectory = plan.agentCheckouts[offset].path
                         prepared[rowIndex].hostBranch = plan.agentCheckouts[offset].branch
+                        prepared[rowIndex].hostStartCommit = outcome
+                            .checkoutCommits[plan.agentCheckouts[offset].path]
                     }
                     RemoteProjectPaths.shared.remember(
                         host: hostKey,
@@ -6062,25 +6222,28 @@ enum ProjectCreationFlow {
                     )
                 } else {
                     // Local team creation owns local member worktrees. This step
-                    // prepares only their shared primary checkout.
+                    // prepares only their shared primary checkout, which is
+                    // also where an agent without a worktree of its own works.
                     let primaryOnly = PeerProjectBootstrap.Plan(
                         primaryPath: plan.primaryPath,
-                        agentCheckouts: []
+                        agentCheckouts: plan.agentCheckouts.filter { $0.path == plan.primaryPath }
                     )
-                    let primaryOwned: Bool
                     do {
-                        primaryOwned = try await PeerProjectBootstrap.runLocal(
+                        outcome = try await PeerProjectBootstrap.runLocal(
                             plan: primaryOnly,
                             gitURL: gitURL.isEmpty ? nil : gitURL,
                             gitBranch: source.gitBranch,
                             sourceKind: kind,
+                            baseCommit: baseCommit,
+                            primaryPolicy: primaryPolicy,
                             memMeshProjectID: memMeshProjectID
                         )
                     } catch {
+                        try throwIfDecidable(error)
                         progress(.failed(id: stepID, message: error.localizedDescription))
                         throw error
                     }
-                    if primaryOwned {
+                    if outcome.primaryOwned {
                         createdPaths.insert(.init(hostKey: nil, path: plan.primaryPath))
                     }
                     completed.append(CompletedPlacement(
@@ -6092,14 +6255,27 @@ enum ProjectCreationFlow {
                         plan: plan
                     ))
                     localProjectPath = plan.primaryPath
+                    localProjectCommit = outcome.checkoutCommits[plan.primaryPath]
                 }
 
-                progress(.completed(
-                    id: stepID,
-                    detail: "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)"
-                ))
+                var detail = "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)"
+                if let backup = outcome.backupSummary {
+                    detail += " · \(backup)"
+                    RemoteWorkLog.info(
+                        "\(backup) in \(plan.primaryPath) on \(hostDisplayName(placement.hostKey))"
+                    )
+                }
+                if let kept = outcome.keptChangesSummary {
+                    detail += " · \(kept)"
+                    RemoteWorkLog.info(
+                        "\(kept): \(plan.primaryPath) on \(hostDisplayName(placement.hostKey))"
+                    )
+                }
+                progress(.completed(id: stepID, detail: detail))
 
                 if placement.includesLeader {
+                    leaderStartCommit = outcome.checkoutCommits[plan.primaryPath]
+                    baseCommit = outcome.baseCommit
                     leaderProjectPath = placement.hostKey == nil ? nil : plan.primaryPath
                 }
             }
@@ -6125,8 +6301,12 @@ enum ProjectCreationFlow {
         return PreparedCheckouts(
             rows: prepared,
             createdPaths: createdPaths,
+            remotePrimaries: remotePrimaries,
             localProjectPath: localProjectPath,
+            localProjectCommit: localProjectCommit,
             leaderProjectPath: leaderProjectPath,
+            baseCommit: baseCommit,
+            leaderStartCommit: leaderStartCommit,
             rollBackIfUnclaimed: {
                 let reclaimed = await rollBack(
                     completedPlacements, instanceTag: instanceTag, progress: progress
@@ -6224,7 +6404,7 @@ enum ProjectCreationFlow {
         rows: [TeamAgentRow],
         leaderHostKey: String?
     ) throws -> [PeerProjectBootstrap.Placement] {
-        try PeerProjectBootstrap.placements(
+        let placements = try PeerProjectBootstrap.placements(
             source: source,
             rows: rows,
             leaderHostKey: leaderHostKey,
@@ -6239,6 +6419,8 @@ enum ProjectCreationFlow {
                     host: hostKey, localRoot: source.projectPath
                 )
         }
+        // The leader's placement decides the commit the others start from.
+        return placements.filter(\.includesLeader) + placements.filter { !$0.includesLeader }
     }
 
     private static func checkoutPlan(
@@ -6283,7 +6465,8 @@ enum ProjectCreationFlow {
                 plan: plan,
                 gitURL: gitURL.isEmpty ? nil : gitURL,
                 gitBranch: gitBranch,
-                sourceKind: kind
+                sourceKind: kind,
+                alignsPrimary: placement.includesLeader && kind == .clone
             ),
             status: status
         )
@@ -6342,7 +6525,8 @@ enum ProjectCreationFlow {
         plan: PeerProjectBootstrap.Plan,
         gitURL: String?,
         gitBranch: String?,
-        sourceKind: ProjectSourceKind
+        sourceKind: ProjectSourceKind,
+        alignsPrimary: Bool
     ) -> String {
         let primary = shellDisplayQuote(plan.primaryPath)
         let base: String
@@ -6353,6 +6537,9 @@ enum ProjectCreationFlow {
                 ? ""
                 : " --branch \(shellDisplayQuote(branch))"
             base = "git clone\(branchArgument) \(shellDisplayQuote(sanitizedRepositoryURL(gitURL))) \(primary)"
+                + (alignsPrimary
+                    ? " || git -C \(primary) pull --ff-only origin\(branch.isEmpty ? "" : " " + shellDisplayQuote(branch))"
+                    : "")
         } else {
             switch sourceKind {
             case .clone:

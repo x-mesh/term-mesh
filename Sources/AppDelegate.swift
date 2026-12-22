@@ -277,13 +277,14 @@ struct TermMeshWindowRoot<Content: View>: View {
 
     private func makeProjectCreationView() -> NewProjectView {
         NewProjectView(
-            onCreate: { name, directory, rows, source, leader, progress in
+            onCreate: { name, directory, rows, source, leader, leaderPrimaryPolicy, progress in
                 try await ProjectCreationFlow.create(
                     name: name,
                     directory: directory,
                     rows: rows,
                     source: source,
                     leader: leader,
+                    leaderPrimaryPolicy: leaderPrimaryPolicy,
                     progress: progress,
                     tabManager: tabManager
                 )

@@ -30,6 +30,7 @@
 		A14000000000000000000002 /* ProjectSyncPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14000000000000000000005 /* ProjectSyncPanelView.swift */; };
 		A14000000000000000000003 /* ProjectSyncViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14000000000000000000006 /* ProjectSyncViewModelTests.swift */; };
 		PPBT00000000000000003 /* PeerProjectBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */; };
+		TSCT00000000000000001 /* TeamStartCommitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TSCT00000000000000002 /* TeamStartCommitTests.swift */; };
 		SHPT00000000000000003 /* SessionHostPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = SHPT00000000000000006 /* SessionHostPanesTests.swift */; };
 		DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */; };
 		CLRT00000000000000003 /* ClaudeResumeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLRT00000000000000006 /* ClaudeResumeTests.swift */; };
@@ -543,6 +544,7 @@
 			A14000000000000000000005 /* ProjectSyncPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSyncPanelView.swift; sourceTree = "<group>"; };
 			A14000000000000000000006 /* ProjectSyncViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSyncViewModelTests.swift; sourceTree = "<group>"; };
 			PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerProjectBootstrapTests.swift; sourceTree = "<group>"; };
+			TSCT00000000000000002 /* TeamStartCommitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamStartCommitTests.swift; sourceTree = "<group>"; };
 			SHPT00000000000000006 /* SessionHostPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionHostPanesTests.swift; sourceTree = "<group>"; };
 			DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanesTests.swift; sourceTree = "<group>"; };
 			CLRT00000000000000006 /* ClaudeResumeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeResumeTests.swift; sourceTree = "<group>"; };
@@ -1544,6 +1546,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				PHCBDR0000000000000000A2 /* PeerHostCLIBinDirsReadinessTests.swift */,
 				A14000000000000000000006 /* ProjectSyncViewModelTests.swift */,
 				PPBT00000000000000006 /* PeerProjectBootstrapTests.swift */,
+				TSCT00000000000000002 /* TeamStartCommitTests.swift */,
 				SHPT00000000000000006 /* SessionHostPanesTests.swift */,
 				DOPT00000000000000006 /* DaemonOwnedPanesTests.swift */,
 				CLRT00000000000000006 /* ClaudeResumeTests.swift */,
@@ -2143,6 +2146,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				PHCBDR0000000000000000A1 /* PeerHostCLIBinDirsReadinessTests.swift in Sources */,
 				A14000000000000000000003 /* ProjectSyncViewModelTests.swift in Sources */,
 				PPBT00000000000000003 /* PeerProjectBootstrapTests.swift in Sources */,
+				TSCT00000000000000001 /* TeamStartCommitTests.swift in Sources */,
 				SHPT00000000000000003 /* SessionHostPanesTests.swift in Sources */,
 				DOPT00000000000000003 /* DaemonOwnedPanesTests.swift in Sources */,
 				CLRT00000000000000003 /* ClaudeResumeTests.swift in Sources */,

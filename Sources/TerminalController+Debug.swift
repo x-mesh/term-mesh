@@ -1320,12 +1320,14 @@ extension TerminalController {
                             "team": URL(fileURLWithPath: directory).lastPathComponent,
                         ]
                         Task { @MainActor in
-                            let primaryOwned: Bool
+                            let outcome: PeerProjectBootstrap.Outcome
                             do {
-                                primaryOwned = try await PeerProjectBootstrap.run(
+                                outcome = try await PeerProjectBootstrap.run(
                                     sshTarget: sshTarget, port: host.sshPort,
                                     identityFile: host.identityFile,
                                     plan: plan, gitURL: (gitURL?.isEmpty ?? true) ? nil : gitURL,
+                                    baseCommit: nil,
+                                    primaryPolicy: .keep,
                                     // The project's name, the same one the team is
                                     // created under below — not `remotePath`'s leaf,
                                     // which is the host's own directory convention
@@ -1345,17 +1347,9 @@ extension TerminalController {
                                 return
                             }
                             // Same rule as production: only what this run made.
-                            var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
-                            if primaryOwned {
-                                createdPaths.insert(
-                                    .init(hostKey: hostKey, path: plan.primaryPath)
-                                )
-                            }
-                            for checkout in plan.agentCheckouts {
-                                createdPaths.insert(
-                                    .init(hostKey: hostKey, path: checkout.path)
-                                )
-                            }
+                            let createdPaths = PeerProjectBootstrap.createdPaths(
+                                hostKey: hostKey, plan: plan, primaryOwned: outcome.primaryOwned
+                            )
                             let rows: [TeamAgentRow] = plan.agentCheckouts.compactMap { checkout in
                                 guard var preset = Self.debugProjectPreset(
                                     named: checkout.agent, presets: presets
@@ -1599,6 +1593,22 @@ extension TerminalController {
         ]
         let roles = params["roles"] as? [String] ?? []
         let hostKey = (params["host"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // New Project lets agents run on another machine than the leader and
+        // the source; these two say so for the agent rows only.
+        let agentHostKey = (params["agent_host"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let agentDirectory = (params["agent_directory"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if agentDirectory != nil, agentHostKey == nil {
+            return .err(code: "invalid_params", message: "agent_directory needs agent_host", data: nil)
+        }
+        if let agentHostKey {
+            let known: Bool = v2MainSync {
+                PeerHostProfileStore.shared.profiles.contains { $0.stableKey == agentHostKey }
+                    || RemoteHostStore.shared.sortedHosts.contains { $0.id == agentHostKey }
+            }
+            guard known else {
+                return .err(code: "invalid_params", message: "unknown agent_host: \(agentHostKey)", data: nil)
+            }
+        }
         let leaderMode = params["leader_cli"] as? String
             ?? (hostKey == nil ? "repl" : "claude")
         let leaderModel = params["leader_model"] as? String
@@ -1607,6 +1617,16 @@ extension TerminalController {
         let workerModel = params["worker_model"] as? String
         let isolate = params["isolate"] as? Bool ?? true
         let gitURL = params["git_url"] as? String ?? ""
+        // Without an answer the attempt stops at `needs_decision`: a socket
+        // caller never resets a checkout by leaving something out.
+        let leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy
+        switch params["leader_work"] as? String {
+        case nil where params["leader_work"] == nil: leaderPrimaryPolicy = .align
+        case "backup": leaderPrimaryPolicy = .alignAfterBackup
+        case "as_is": leaderPrimaryPolicy = .keep
+        default:
+            return .err(code: "invalid_params", message: "leader_work must be backup or as_is", data: nil)
+        }
         let presets = AgentRolePresetManager.shared.presets
         let missingRoles = roles.filter {
             Self.debugProjectPreset(named: $0, presets: presets) == nil
@@ -1629,7 +1649,8 @@ extension TerminalController {
                 preset.model = workerModel
             }
             var row = TeamAgentRow(preset: preset, customInstructions: "")
-            row.hostKey = hostKey
+            row.hostKey = agentHostKey ?? hostKey
+            if let agentDirectory { row.hostDirectory = agentDirectory }
             return row
         }
         precondition(rows.count == roles.count)
@@ -1647,7 +1668,7 @@ extension TerminalController {
             do {
                 let created = try await ProjectCreationFlow.create(
                     name: name, directory: formDirectory, rows: rows, source: source,
-                    leader: leader, tabManager: tabManager
+                    leader: leader, leaderPrimaryPolicy: leaderPrimaryPolicy, tabManager: tabManager
                 )
                 let createdTeam = TeamOrchestrator.shared.teams[name]
                 let checkouts = createdTeam?.agents.compactMap { agent -> [String: Any]? in
@@ -1673,6 +1694,18 @@ extension TerminalController {
                     "after_process_count": ProcessTreeSnapshot.currentDescendantPIDs(
                         of: ProcessInfo.processInfo.processIdentifier
                     )?.count ?? -1,
+                ]
+            } catch let ProjectCreationFlow.CreationError.leaderWorkAtRisk(work) {
+                self.debugProjectCreationStatus[operationID] = [
+                    "state": "needs_decision", "name": name,
+                    "host": work.hostKey ?? "local", "host_name": work.host,
+                    "path": work.path, "reason": work.reason,
+                    "work_at_risk": work.kinds.map(\.rawValue),
+                    "decisions": ["backup", "as_is"],
+                    "before_team_count": beforeTeams,
+                    "before_workspace_count": beforeWorkspaces,
+                    "after_team_count": TeamOrchestrator.shared.teams.count,
+                    "after_workspace_count": tabManager.tabs.count,
                 ]
             } catch let ProjectCreationFlow.CreationError.nameConflict(conflict) {
                 let kind = Self.debugProjectConflictKind(conflict)
