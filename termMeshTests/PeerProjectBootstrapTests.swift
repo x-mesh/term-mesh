@@ -2065,6 +2065,8 @@ final class PeerProjectBootstrapTests: XCTestCase {
             plan: plan,
             gitURL: source,
             sourceKind: .clone,
+            baseCommit: nil,
+            primaryPolicy: .keep,
             memMeshProjectID: nil,
             timeoutSeconds: 120
         )
@@ -2582,15 +2584,17 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
             atPath: primary, withIntermediateDirectories: true
         )
 
-        let owned = try await PeerProjectBootstrap.runLocal(
+        let outcome = try await PeerProjectBootstrap.runLocal(
             plan: PeerProjectBootstrap.Plan(primaryPath: primary, agentCheckouts: []),
             gitURL: nil,
             sourceKind: .existingFolder,
+            baseCommit: nil,
+            primaryPolicy: .keep,
             memMeshProjectID: nil,
             timeoutSeconds: 60
         )
 
-        XCTAssertFalse(owned, "a directory the user already had is not ours to delete")
+        XCTAssertFalse(outcome.primaryOwned, "a directory the user already had is not ours to delete")
         XCTAssertTrue(FileManager.default.fileExists(atPath: primary))
     }
 
@@ -2602,17 +2606,19 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
         let source = root + "/source"
         try await seedRepository(at: source)
 
-        let owned = try await PeerProjectBootstrap.runLocal(
+        let outcome = try await PeerProjectBootstrap.runLocal(
             plan: PeerProjectBootstrap.Plan(
                 primaryPath: root + "/copy", agentCheckouts: []
             ),
             gitURL: source,
             sourceKind: .clone,
+            baseCommit: nil,
+            primaryPolicy: .keep,
             memMeshProjectID: nil,
             timeoutSeconds: 120
         )
 
-        XCTAssertTrue(owned, "this run created the checkout, so it may remove it")
+        XCTAssertTrue(outcome.primaryOwned, "this run created the checkout, so it may remove it")
     }
 
     /// The report must never become the last link of the setup chain.
@@ -2658,16 +2664,18 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
             "git clone -q '\(source)' '\(theirs)'", timeoutSeconds: 60
         )
 
-        let owned = try await PeerProjectBootstrap.runLocal(
+        let outcome = try await PeerProjectBootstrap.runLocal(
             plan: PeerProjectBootstrap.Plan(primaryPath: theirs, agentCheckouts: []),
             gitURL: source,
             sourceKind: .existingFolder,
+            baseCommit: nil,
+            primaryPolicy: .keep,
             memMeshProjectID: nil,
             timeoutSeconds: 120
         )
 
         XCTAssertFalse(
-            owned,
+            outcome.primaryOwned,
             "a checkout that was already there must survive Delete Project"
         )
         XCTAssertTrue(
@@ -3238,5 +3246,539 @@ extension ProjectFolderVerdictTests {
         XCTAssertEqual(remoteStep.title, "Clone repository", "other machines always clone the URL")
         let agentStep = try XCTUnwrap(planned.steps.first { $0.id == "agent:\(remote.id.uuidString)" })
         XCTAssertTrue(agentStep.detail.contains("/srv/p/demo-reviewer"), agentStep.detail)
+    }
+}
+
+// MARK: - One known commit for every member
+
+/// Runs the generated script for real against a local bare origin.
+private final class BaselineFixture {
+    let root: String
+    let origin: String
+    let seed: String
+    let primary: String
+    let agent: String
+
+    struct Run {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+        var outcome: PeerProjectBootstrap.Outcome {
+            PeerProjectBootstrap.outcome(inScriptOutput: stdout)
+        }
+        var refusal: String { PeerProjectBootstrap.guardMessage(in: stderr) ?? "" }
+    }
+
+    init() throws {
+        root = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("tm-baseline-\(UUID().uuidString)")
+        origin = root + "/origin.git"
+        seed = root + "/seed"
+        primary = root + "/it's demo"
+        agent = primary + "-a"
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        try git("init -q --bare -b main '\(origin)'")
+        try git("init -q -b main '\(seed)'")
+        try git("remote add origin '\(origin)'", in: seed)
+        try commit("one", in: seed)
+        try git("push -q origin main main:old", in: seed)
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: root) }
+
+    static func quote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    func shell(_ script: String, shell: String = "/bin/sh") -> Run {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = ["-c", script]
+        process.environment = ProcessInfo.processInfo.environment.merging([
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+        ]) { $1 }
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do { try process.run() } catch { return Run(status: -1, stdout: "", stderr: "\(error)") }
+        let stdout = out.fileHandleForReading.readDataToEndOfFile()
+        let stderr = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Run(
+            status: process.terminationStatus,
+            stdout: String(decoding: stdout, as: UTF8.self),
+            stderr: String(decoding: stderr, as: UTF8.self)
+        )
+    }
+
+    @discardableResult
+    func git(_ arguments: String, in directory: String? = nil) throws -> String {
+        let location = directory.map { "-C \(Self.quote($0)) " } ?? ""
+        let run = shell("git -c protocol.file.allow=always \(location)\(arguments)")
+        guard run.status == 0 else {
+            throw NSError(domain: "git \(arguments): \(run.stderr)", code: Int(run.status))
+        }
+        return run.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func write(_ text: String, _ file: String, in directory: String) throws {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: directory + "/" + file))
+    }
+
+    func read(_ file: String, in directory: String) -> String? {
+        try? String(contentsOfFile: directory + "/" + file, encoding: .utf8)
+    }
+
+    @discardableResult
+    func commit(_ text: String, file: String = "file.txt", in directory: String) throws -> String {
+        try write(text, file, in: directory)
+        try git("add -A", in: directory)
+        try git("commit -qm '\(text)'", in: directory)
+        return try head(directory)
+    }
+
+    func head(_ directory: String) throws -> String { try git("rev-parse HEAD", in: directory) }
+    func branch(_ directory: String) throws -> String {
+        try git("symbolic-ref --short HEAD", in: directory)
+    }
+
+    /// The user's own checkout, already at the primary path.
+    func clonePrimary(branch: String = "main") throws {
+        try git("clone -q -b \(branch) '\(origin)' \(Self.quote(primary))")
+    }
+
+    /// A commit only origin has, as after a colleague's push.
+    @discardableResult
+    func advanceOrigin(_ text: String = "two") throws -> String {
+        let sha = try commit(text, in: seed)
+        try git("push -q origin main", in: seed)
+        return sha
+    }
+
+    /// HEAD, branch, index and files, without refreshing the index.
+    func state(_ directory: String) throws -> [String] {
+        [
+            try head(directory), try git("symbolic-ref -q HEAD", in: directory),
+            try git("ls-files -s", in: directory),
+            try git("--no-optional-locks status --porcelain", in: directory),
+        ]
+    }
+
+    func script(
+        gitURL: String? = nil, branch: String = "", base: String? = nil,
+        policy: PeerProjectBootstrap.PrimaryPolicy = .keep,
+        kind: ProjectSourceKind = .clone, isolate: Bool = true, useURL: Bool = true
+    ) throws -> String {
+        try XCTUnwrap(PeerProjectBootstrap.script(
+            for: PeerProjectBootstrap.Plan(
+                primaryPath: primary,
+                agentCheckouts: isolate ? [(agent: "a", path: agent, branch: "agent/a")] : []
+            ),
+            gitURL: useURL ? (gitURL ?? origin) : nil, gitBranch: branch, sourceKind: kind,
+            baseCommit: base, primaryPolicy: policy, memMeshProjectID: "demo"
+        ))
+    }
+}
+
+extension PeerProjectBootstrapTests {
+    private static let shells = ["/bin/sh", "/bin/zsh"]
+
+    func test_baseline_agent_starts_at_the_commit_while_a_parked_primary_stays_put() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary(branch: "old")
+            try f.write("mine", "file.txt", in: f.primary)
+            try f.write("note", "untracked.txt", in: f.primary)
+            let base = try f.advanceOrigin()
+            let before = try f.state(f.primary)
+
+            let run = f.shell(try f.script(base: base), shell: shell)
+
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(run.outcome, .init(primaryOwned: false, baseCommit: base))
+            XCTAssertEqual(try f.head(f.agent), base)
+            XCTAssertEqual(try f.branch(f.agent), "agent/a")
+            XCTAssertEqual(try f.state(f.primary), before)
+        }
+    }
+
+    func test_baseline_clean_leader_fast_forwards_and_reports_the_commit() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            let base = try f.advanceOrigin()
+
+            let run = f.shell(try f.script(policy: .align), shell: shell)
+
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(run.outcome, .init(primaryOwned: false, baseCommit: base))
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(try f.branch(f.primary), "main")
+            XCTAssertEqual(try f.head(f.agent), base)
+        }
+    }
+
+    func test_baseline_fresh_clone_is_owned_and_reports_its_commit() throws {
+        let f = try BaselineFixture()
+        let base = try f.advanceOrigin()
+        let run = f.shell(try f.script(branch: "main", policy: .align))
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(run.outcome, .init(primaryOwned: true, baseCommit: base))
+        XCTAssertEqual(try f.head(f.agent), base)
+    }
+
+    func test_baseline_without_a_branch_follows_the_upstream_else_the_default_branch() throws {
+        let tracked = try BaselineFixture()
+        try tracked.clonePrimary(branch: "old")
+        let oldTip = try tracked.head(tracked.primary)
+        try tracked.advanceOrigin()
+        let onUpstream = tracked.shell(try tracked.script(policy: .align))
+        XCTAssertEqual(onUpstream.outcome.baseCommit, oldTip, onUpstream.stderr)
+        XCTAssertEqual(try tracked.branch(tracked.primary), "old")
+
+        let gone = try BaselineFixture()
+        try gone.clonePrimary(branch: "old")
+        let base = try gone.advanceOrigin()
+        try gone.git("push -q origin :old", in: gone.seed)
+        let onDefault = gone.shell(try gone.script(policy: .align))
+        XCTAssertEqual(onDefault.outcome.baseCommit, base, onDefault.stderr)
+        XCTAssertEqual(try gone.branch(gone.primary), "main")
+    }
+
+    func test_baseline_dirty_leader_is_refused_untouched() throws {
+        for file in ["file.txt", "untracked.txt"] {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            try f.advanceOrigin()
+            try f.write("mine", file, in: f.primary)
+            let before = try f.state(f.primary)
+
+            let run = f.shell(try f.script(policy: .align))
+
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains("has uncommitted changes"), run.stderr)
+            XCTAssertEqual(try f.state(f.primary), before)
+            XCTAssertEqual(f.read(file, in: f.primary), "mine")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
+        }
+    }
+
+    func test_baseline_unpushed_commits_are_refused_untouched() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        try f.advanceOrigin()
+        try f.commit("local", in: f.primary)
+        let before = try f.state(f.primary)
+
+        let run = f.shell(try f.script(policy: .align))
+
+        XCTAssertNotEqual(run.status, 0)
+        XCTAssertTrue(run.refusal.contains("not on origin"), run.stderr)
+        XCTAssertEqual(try f.state(f.primary), before)
+    }
+
+    /// The branch being switched to can hold unpushed work of its own.
+    func test_baseline_unpushed_commits_on_the_requested_branch_are_refused_then_saved() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let local = try f.commit("local", in: f.primary)
+        try f.git("checkout -q old", in: f.primary)
+        let base = try f.advanceOrigin()
+
+        let refused = f.shell(try f.script(branch: "main", policy: .align))
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.refusal.contains("does not fast-forward"), refused.stderr)
+        XCTAssertEqual(try f.git("rev-parse main", in: f.primary), local)
+
+        let saved = f.shell(try f.script(branch: "main", policy: .alignAfterBackup))
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        XCTAssertEqual(try f.head(f.primary), base)
+        let ref = try XCTUnwrap(saved.outcome.backupRefs.first)
+        XCTAssertEqual(try f.git("rev-parse \(ref)", in: f.primary), local)
+    }
+
+    func test_baseline_backup_saves_commits_and_changes_before_the_reset() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            let base = try f.advanceOrigin()
+            let local = try f.commit("local", in: f.primary)
+            try f.write("edited", "file.txt", in: f.primary)
+            try f.write("note", "untracked.txt", in: f.primary)
+
+            let run = f.shell(try f.script(policy: .alignAfterBackup), shell: shell)
+
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(try f.git("status --porcelain", in: f.primary), "")
+            XCTAssertEqual(run.outcome.backupRefs.count, 1)
+            let ref = try XCTUnwrap(run.outcome.backupRefs.first)
+            let stash = try XCTUnwrap(run.outcome.backupStash)
+            XCTAssertEqual(try f.git("rev-parse \(ref)", in: f.primary), local)
+
+            // A rollback of the transaction leaves both.
+            let plan = PeerProjectBootstrap.Plan(
+                primaryPath: f.primary,
+                agentCheckouts: [(agent: "a", path: f.agent, branch: "agent/a")]
+            )
+            _ = f.shell(try XCTUnwrap(PeerProjectBootstrap.cleanupScript(for: plan, instanceTag: "a")))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
+
+            try f.git("checkout -q --detach \(ref)", in: f.primary)
+            try f.git("stash apply -q \(stash)", in: f.primary)
+            XCTAssertEqual(f.read("file.txt", in: f.primary), "edited")
+            XCTAssertEqual(f.read("untracked.txt", in: f.primary), "note")
+        }
+    }
+
+    /// The step after the backup fails, so the caller gets no markers: the
+    /// refusal itself has to name the backup, and rollback must keep it.
+    func test_baseline_failure_after_a_backup_names_it_and_keeps_it() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        try f.advanceOrigin()
+        try f.write("edited", "file.txt", in: f.primary)
+        try FileManager.default.createDirectory(atPath: f.agent, withIntermediateDirectories: true)
+        try f.write("keep", "keep.txt", in: f.agent)
+
+        let run = f.shell(try f.script(policy: .alignAfterBackup))
+
+        XCTAssertNotEqual(run.status, 0)
+        let stash = try f.git("rev-parse refs/stash", in: f.primary)
+        XCTAssertTrue(run.refusal.contains(stash), run.stderr)
+        XCTAssertEqual(f.read("keep.txt", in: f.agent), "keep")
+    }
+
+    func test_baseline_switches_branch_without_moving_the_old_one() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary(branch: "old")
+        let old = try f.head(f.primary)
+        let base = try f.advanceOrigin()
+
+        let run = f.shell(try f.script(branch: "main", policy: .align))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(try f.branch(f.primary), "main")
+        XCTAssertEqual(try f.head(f.primary), base)
+        XCTAssertEqual(try f.git("rev-parse old", in: f.primary), old)
+        XCTAssertEqual(try f.git("rev-parse --abbrev-ref 'main@{upstream}'", in: f.primary), "origin/main")
+    }
+
+    /// A file the user has ignored has no copy in a stash or a commit.
+    func test_baseline_does_not_overwrite_an_ignored_file() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        try f.write("local.cfg\n", ".git/info/exclude", in: f.primary)
+        try f.write("secret", "local.cfg", in: f.primary)
+        try f.commit("theirs", file: "local.cfg", in: f.seed)
+        try f.git("push -q origin main", in: f.seed)
+
+        for policy in [PeerProjectBootstrap.PrimaryPolicy.align, .alignAfterBackup] {
+            let run = f.shell(try f.script(policy: policy))
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertEqual(f.read("local.cfg", in: f.primary), "secret")
+        }
+    }
+
+    func test_baseline_refuses_a_dirty_submodule_under_both_policies() throws {
+        let f = try BaselineFixture()
+        let library = f.root + "/library"
+        try f.git("init -q -b main '\(library)'")
+        try f.commit("lib one", in: library)
+        try f.git("submodule add -q '\(library)' sub", in: f.seed)
+        try f.git("commit -qm submodule", in: f.seed)
+        try f.git("push -q origin main", in: f.seed)
+        try f.git("clone -q --recurse-submodules '\(f.origin)' \(BaselineFixture.quote(f.primary))")
+        let sub = f.primary + "/sub"
+
+        // Origin moves the submodule pointer. The files under it stay at the
+        // old commit after the first run, and that must not block the next.
+        let libraryTip = try f.commit("lib two", in: library)
+        try f.git("fetch -q origin", in: f.seed + "/sub")
+        try f.git("checkout -q \(libraryTip)", in: f.seed + "/sub")
+        let base = try f.commit("bump", in: f.seed)
+        try f.git("push -q origin main", in: f.seed)
+        for _ in 0..<2 {
+            let run = f.shell(try f.script(policy: .align))
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(try f.head(f.primary), base)
+        }
+
+        try f.write("edited", "file.txt", in: sub)
+        try f.advanceOrigin()
+        for policy in [PeerProjectBootstrap.PrimaryPolicy.align, .alignAfterBackup] {
+            let run = f.shell(try f.script(policy: policy))
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains("submodule"), run.stderr)
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(f.read("file.txt", in: sub), "edited")
+        }
+        XCTAssertEqual(try f.git("stash list", in: f.primary), "")
+    }
+
+    func test_baseline_fetch_failure_stops_instead_of_using_head() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let head = try f.head(f.primary)
+        let align = try f.script(policy: .align)
+        let follow = try f.script(base: head)
+        try FileManager.default.moveItem(atPath: f.origin, toPath: f.origin + ".away")
+
+        for script in [align, follow] {
+            let run = f.shell(script)
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains("Could not fetch from origin"), run.stderr)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
+        }
+    }
+
+    func test_baseline_missing_commit_asks_for_a_push() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            let unpushed = try f.commit("unpushed", in: f.seed)
+
+            let run = f.shell(try f.script(base: unpushed), shell: shell)
+
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains("Push the commit the leader is on first"), run.stderr)
+            XCTAssertTrue(run.refusal.contains(unpushed), run.stderr)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
+            XCTAssertThrowsError(try f.git("rev-parse --verify agent/a", in: f.primary))
+        }
+    }
+
+    /// Same instance tag, so the same paths and branches. Origin may have
+    /// moved between the attempts.
+    func test_baseline_retry_adopts_the_checkout_and_moves_it_to_the_new_commit() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let first = f.shell(try f.script(policy: .align))
+        XCTAssertEqual(first.status, 0, first.stderr)
+        let again = f.shell(try f.script(policy: .align))
+        XCTAssertEqual(again.status, 0, again.stderr)
+        XCTAssertEqual(again.outcome, first.outcome)
+
+        let base = try f.advanceOrigin()
+        let moved = f.shell(try f.script(policy: .align))
+        XCTAssertEqual(moved.status, 0, moved.stderr)
+        XCTAssertEqual(try f.head(f.agent), base)
+
+        try f.commit("agent work", in: f.agent)
+        let work = try f.head(f.agent)
+        let refused = f.shell(try f.script(policy: .align))
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.refusal.contains("earlier attempt"), refused.stderr)
+        XCTAssertEqual(try f.head(f.agent), work)
+    }
+
+    func test_baseline_existing_folder_keeps_its_primary_and_head() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary(branch: "old")
+        try f.write("mine", "file.txt", in: f.primary)
+        try f.advanceOrigin()
+        let before = try f.state(f.primary)
+        let head = try f.head(f.primary)
+
+        for useURL in [false, true] {
+            let run = f.shell(try f.script(kind: .existingFolder, useURL: useURL))
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(run.outcome.baseCommit, useURL ? head : nil)
+            XCTAssertEqual(try f.head(f.agent), head)
+            XCTAssertEqual(try f.state(f.primary), before)
+        }
+    }
+
+    /// A late agent has no repository URL. A commit the host already has needs
+    /// no network; one it lacks is fetched.
+    func test_baseline_late_agent_fetches_only_a_commit_the_host_lacks() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary(branch: "old")
+        let base = try f.advanceOrigin()
+        let fetched = f.shell(try f.script(base: base, kind: .existingFolder, useURL: false))
+        XCTAssertEqual(fetched.status, 0, fetched.stderr)
+        XCTAssertEqual(try f.head(f.agent), base)
+        XCTAssertEqual(try f.branch(f.primary), "old")
+
+        try f.git("worktree remove --force \(BaselineFixture.quote(f.agent))", in: f.primary)
+        try f.git("branch -qD agent/a", in: f.primary)
+        try f.git("remote remove origin", in: f.primary)
+        let local = try f.head(f.primary)
+        let present = f.shell(try f.script(base: local, kind: .existingFolder, useURL: false))
+        XCTAssertEqual(present.status, 0, present.stderr)
+        XCTAssertEqual(try f.head(f.agent), local)
+
+        let missing = f.shell(try f.script(
+            base: String(repeating: "a", count: 40), kind: .existingFolder, useURL: false
+        ))
+        XCTAssertNotEqual(missing.status, 0)
+        XCTAssertTrue(missing.refusal.contains("Could not fetch"), missing.stderr)
+    }
+
+    func test_baseline_commit_is_read_from_a_checkout_and_noise_is_rejected() throws {
+        let f = try BaselineFixture()
+        let run = f.shell("echo motd; " + PeerProjectBootstrap.headCommitScript(path: f.seed))
+        XCTAssertEqual(run.outcome.baseCommit, try f.head(f.seed))
+        XCTAssertNotEqual(f.shell(PeerProjectBootstrap.headCommitScript(path: f.root)).status, 0)
+        XCTAssertNil(PeerProjectBootstrap.commitID("HEAD"))
+        XCTAssertNil(PeerProjectBootstrap.commitID(""))
+    }
+
+    @MainActor
+    func test_baseline_leader_is_prepared_before_the_source_and_its_commit_is_shared() async throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let base = try f.advanceOrigin()
+        let source = ProjectSource(
+            hostKey: nil, projectPath: f.primary, gitURL: f.origin, gitBranch: "",
+            isolateAgents: true, kind: .clone
+        )
+        let prepared = try await ProjectCreationFlow.prepareCheckouts(
+            name: "baseline", rows: [], source: source, leaderHostKey: nil
+        )
+        XCTAssertEqual(prepared.baseCommit, base)
+        XCTAssertEqual(try f.head(f.primary), base)
+
+        let remoteLed = ProjectSource(
+            hostKey: "host-a", projectPath: "/srv/p/demo", gitURL: f.origin, gitBranch: "",
+            isolateAgents: true, kind: .clone
+        )
+        let run = try ProjectCreationFlow.plannedRun(
+            directory: f.primary, rows: [], source: remoteLed,
+            leader: ProjectLeader(mode: "repl", model: "")
+        )
+        XCTAssertTrue(run.steps[0].id.hasPrefix("checkout:local:"), "\(run.steps.map(\.id))")
+        XCTAssertEqual(run.steps[1].id, run.sourceCheckoutStepID)
+    }
+
+    /// Another recorded folder can be an agent's worktree, so a missing leader
+    /// record has to read as unknown.
+    @MainActor
+    func test_baseline_late_agent_reads_only_the_leaders_own_checkout() {
+        func team(_ endpoint: LeaderEndpoint) -> TeamOrchestrator.Team {
+            var team = TeamOrchestrator.Team(
+                id: "demo", leaderSessionId: "s", leaderMode: "claude", leaderModel: "opus",
+                leaderPanelId: UUID(), leaderEndpoint: endpoint, workingDirectory: "/local/demo",
+                workspaceId: UUID(), agents: [], createdAt: Date(), worktreeMode: "off"
+            )
+            team.remoteProjectLocations = [.init(hostKey: "host-a", path: "/srv/demo-executor")]
+            return team
+        }
+        XCTAssertEqual(
+            TeamOrchestrator.leaderCheckoutPath(team: team(.local), recordedDirectory: nil), "/local/demo"
+        )
+        let remote = team(.peer(hostKey: "host-a"))
+        XCTAssertNil(TeamOrchestrator.leaderCheckoutPath(team: remote, recordedDirectory: nil))
+        XCTAssertEqual(
+            TeamOrchestrator.leaderCheckoutPath(team: remote, recordedDirectory: "/srv/demo"), "/srv/demo"
+        )
+        var adopted = remote
+        adopted.remotePresentationHostKey = "host-a"
+        XCTAssertEqual(
+            TeamOrchestrator.leaderCheckoutPath(team: adopted, recordedDirectory: nil), "/local/demo"
+        )
     }
 }

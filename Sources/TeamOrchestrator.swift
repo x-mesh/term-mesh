@@ -2914,6 +2914,10 @@ final class TeamOrchestrator: ObservableObject {
         delegationLevel: ProjectDelegationLevel = .leaderFirst,
         resumeSessionId: String? = nil,
         worktreeMode: String = "off",
+        /// The commit isolated worktrees start from. nil means the HEAD of
+        /// `workingDirectory`, which is parked anywhere when the leader's
+        /// checkout is on another machine.
+        worktreeBaseCommit: String? = nil,
         /// The layout the checkouts were actually made in. Left "unknown" by
         /// callers that do not create checkouts; readers then fall back to
         /// `worktreeMode`.
@@ -3278,7 +3282,9 @@ final class TeamOrchestrator: ObservableObject {
             switch Self.provisionIsolatedWorktrees(
                 teamName: name, agents: identities,
                 create: { branch in
-                    daemon.createWorktreeWithError(repoPath: repoRoot, branch: branch)
+                    daemon.createWorktreeWithError(
+                        repoPath: repoRoot, branch: branch, baseBranch: worktreeBaseCommit
+                    )
                 },
                 rollback: { info in
                     _ = daemon.rollbackCreatedWorktree(repoPath: repoRoot, name: info.name)
