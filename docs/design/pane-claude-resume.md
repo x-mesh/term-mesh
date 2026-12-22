@@ -52,7 +52,7 @@ Claude 대화는 `~/.claude/projects/` 아래 transcript로 남아 있어서 `cl
    - `surface_id`: 셸 env의 `TERMMESH_SURFACE_ID` 그대로. 데몬 셸이면 32자리 16진수 handle이다.
    - `session_id`, `cwd`, `transcript_path`, `source`: 훅 입력에서 꺼낸다.
    - `claude_pid`: `CLAUDE_PID` env
-3. 앱(`TerminalController.v2ClaudeResumeReport`)은 소켓 스레드에서 다음을 확인한다. 데몬 셸 handle이 아니면 기록하지 않는다(앱 셸은 앱과 함께 끝난다).
+3. 앱(`TerminalController.v2ClaudeResumeReport`)은 소켓 스레드에서 다음을 확인한다. 데몬 셸 handle이면 기록한다. 앱 셸(pane UUID)은 "Keep Shells Running After Quit"가 켜져 있을 때만 기록한다: 다음 실행이 그 탭에 데몬 셸을 새로 띄우므로, 기록을 탭 id로 저장했다가 새 셸의 key로 옮겨 그 셸이 `claude --resume`을 실행한다. 설정이 꺼져 있으면 기록하지 않는다.
    - `session_id`가 UUID이고 `cwd`가 절대 경로다.
    - `claude_pid`의 환경(`CodexLeaderThreadLocator.processImage(pid:)`)에 있는 `TERMMESH_SURFACE_ID`가 보고한 handle과 같다. 다른 프로세스를 가리키는 위조 보고를 여기서 막는다.
    - 그 프로세스의 argv가 Claude다(`claude`, 또는 `node …claude…/cli.js`).

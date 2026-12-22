@@ -2149,10 +2149,12 @@ class TerminalController {
         guard ClaudeResume.isEnabled() else {
             return v2Ok(id: id, result: ["recorded": false, "reason": "disabled"])
         }
+        // A shell the app runs itself ends with the app. While new terminals
+        // run in the daemon, the next launch starts a daemon shell in its
+        // tab, and that shell reopens the session.
         guard let handle = (params["surface_id"] as? String)?.lowercased(),
-              DaemonOwnedPanes.isSurfaceHandle(handle) else {
-            // A shell the app runs itself ends with the app; only a daemon
-            // shell can come back without its Claude.
+              DaemonOwnedPanes.isSurfaceHandle(handle)
+                || (ClaudeResumeStore.isAppShellHandle(handle) && DaemonOwnedPaneSettings.isEnabled) else {
             return v2Ok(id: id, result: ["recorded": false, "reason": "not_daemon_pane"])
         }
         switch ClaudeResume.record(from: params) {
