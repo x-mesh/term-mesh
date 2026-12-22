@@ -63,11 +63,15 @@ extension TerminalController {
         let effectiveCwd = preCreatedWorktree?.path ?? cwd
 
         v2MainSync {
-            let ws = tabManager.addWorkspace(
-                workingDirectory: effectiveCwd,
-                select: shouldFocus,
-                command: command
-            )
+            // A workspace that starts in a command runs it in the app's own
+            // shell; a plain one follows the setting for new terminals.
+            let ws = command == nil
+                ? tabManager.addUserWorkspace(workingDirectory: effectiveCwd, select: shouldFocus)
+                : tabManager.addWorkspace(
+                    workingDirectory: effectiveCwd,
+                    select: shouldFocus,
+                    command: command
+                )
             newId = ws.id
             if command != nil, !shouldFocus {
                 pinWorkspaceUntilCommandSurfaceRealized(ws, on: tabManager)
