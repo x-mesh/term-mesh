@@ -367,6 +367,22 @@ final class ClaudeResumeTests: XCTestCase {
         XCTAssertTrue(store.savedAppShells(panelByTab: ["tab": panel]).isEmpty)
     }
 
+    /// The daemon did not come, so the tab runs a shell of the app's own
+    /// again: the session was not reopened and must survive the next save.
+    func test_aFallbackToAnAppShellKeepsTheSessionForTheNextLaunch() {
+        let store = ClaudeResumeStore()
+        let tab = "A1A2A3A4-B1B2-4C1C-8D1D-E1E2E3E4E5E6"
+        let fallback = UUID()
+        store.load([ClaudeResumeStore.appShellKey(tab: tab): appShellRecord()])
+        store.moveAppShellRecord(tab: tab, toKey: "local-pane-new")
+        store.returnRecordToAppShell(fromKey: "local-pane-new", panel: fallback)
+        XCTAssertNil(store.record(forKey: "local-pane-new"))
+        XCTAssertEqual(
+            store.savedAppShells(panelByTab: [tab: fallback.uuidString]),
+            [ClaudeResumeStore.appShellKey(tab: tab): appShellRecord()]
+        )
+    }
+
     func test_aTabWithoutASavedSessionMovesNothing() {
         let store = ClaudeResumeStore()
         store.moveAppShellRecord(tab: "tab", toKey: "local-pane-new")

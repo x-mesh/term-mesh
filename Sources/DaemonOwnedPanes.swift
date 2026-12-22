@@ -1616,6 +1616,7 @@ enum DaemonOwnedPanes {
         case .fallBack(let reason):
             guard let placeholder = workspace.panels[placeholderID] as? TerminalPanel else { return }
             placeholder.daemonOwnedSurfaceSpec = nil
+            ClaudeResumeStore.shared.returnRecordToAppShell(fromKey: spec.key, panel: placeholderID)
             showFallback(reason, on: placeholder)
         }
     }
@@ -1640,9 +1641,12 @@ enum DaemonOwnedPanes {
             waiting.daemonOwnedSurfaceSpec = nil
             switch wait {
             case .manual(let io):
-                _ = fallBackToAppShell(waiting, io: io, directory: spec.cwd, reason: reason, in: workspace)
+                if let shell = fallBackToAppShell(waiting, io: io, directory: spec.cwd, reason: reason, in: workspace) {
+                    ClaudeResumeStore.shared.returnRecordToAppShell(fromKey: spec.key, panel: shell.id)
+                }
             case .script(let hold):
                 hold.runAppShell(in: spec.cwd, shell: spec.executable)
+                ClaudeResumeStore.shared.returnRecordToAppShell(fromKey: spec.key, panel: waiting.id)
                 showFallback(reason, on: waiting)
             }
         }

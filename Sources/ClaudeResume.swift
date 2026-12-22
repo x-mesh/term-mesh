@@ -428,6 +428,15 @@ final class ClaudeResumeStore: @unchecked Sendable {
         records[key] = record
     }
 
+    /// Undo `moveAppShellRecord` when the daemon shell `key` never came and
+    /// the app runs a shell in `panel` instead: the session was not reopened,
+    /// so the next save keeps it for the next launch.
+    func returnRecordToAppShell(fromKey key: String, panel panelID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard let record = records.removeValue(forKey: key) else { return }
+        records[Self.appShellKey(panel: panelID.uuidString)] = record
+    }
+
     /// Records for the shells in `keys`, as a session saves them.
     func saved(forKeys keys: some Sequence<String>) -> [String: ClaudeResume.Record] {
         lock.lock(); defer { lock.unlock() }
