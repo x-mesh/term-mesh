@@ -38,6 +38,7 @@ ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 # shell itself. The rest is the shell starting and answering.
 BOUND_S = 8.0
 DAEMON_ID = re.compile(r"\bSID=([0-9a-f]{32})\b")
+ENDS_WITH_APP = {"Ends when the app quits", "앱 종료 시 함께 종료"}
 APP_ID = re.compile(r"\bSID=([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\b")
 
 
@@ -182,6 +183,10 @@ def main() -> int:
                     fail(f"banner text does not name the background service: {state}")
                 if banner(c, sid).get("daemon_owned"):
                     fail("a pane running the app's shell still claims a daemon shell")
+                # It was to be a daemon shell and is not one now: its tab has
+                # to say that it ends with the app.
+                wait_for(lambda: banner(c, sid).get("tab_badge") in ENDS_WITH_APP, 5,
+                         "the fallen-back tab to say it ends with the app")
                 print(f"fallback: app shell {app_id} answered after {elapsed:.1f}s, banner {state['text']!r}")
                 shot = c.screenshot("daemon-fallback-banner")
                 print(f"SCREENSHOT {shot.get('path') or shot}")
