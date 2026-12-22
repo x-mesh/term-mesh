@@ -1922,6 +1922,7 @@ class termmesh:
         leader_model: Optional[str] = None, worker_cli: Optional[str] = None,
         worker_model: Optional[str] = None,
         isolate: bool = True, git_url: str = "",
+        leader_work: Optional[str] = None,
     ) -> dict:
         params: Dict[str, Any] = {
             "name": name, "directory": directory,
@@ -1935,6 +1936,8 @@ class termmesh:
             params["leader_model"] = leader_model
         if worker_cli:
             params["worker_cli"] = worker_cli
+        if leader_work:
+            params["leader_work"] = leader_work
         if worker_model:
             params["worker_model"] = worker_model
         return dict(self._call("debug.project.creation_attempt", params) or {})

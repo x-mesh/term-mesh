@@ -3370,12 +3370,14 @@ private final class BaselineFixture {
     func script(
         gitURL: String? = nil, branch: String = "", base: String? = nil,
         policy: PeerProjectBootstrap.PrimaryPolicy = .keep,
-        kind: ProjectSourceKind = .clone, isolate: Bool = true, useURL: Bool = true
+        kind: ProjectSourceKind = .clone, isolate: Bool = true, useURL: Bool = true,
+        agent sharedAgent: Bool = false
     ) throws -> String {
         try XCTUnwrap(PeerProjectBootstrap.script(
             for: PeerProjectBootstrap.Plan(
                 primaryPath: primary,
-                agentCheckouts: isolate ? [(agent: "a", path: agent, branch: "agent/a")] : []
+                agentCheckouts: isolate ? [(agent: "a", path: agent, branch: "agent/a")]
+                    : sharedAgent ? [(agent: "a", path: primary, branch: "")] : []
             ),
             gitURL: useURL ? (gitURL ?? origin) : nil, gitBranch: branch, sourceKind: kind,
             baseCommit: base, primaryPolicy: policy, memMeshProjectID: "demo"
@@ -3779,6 +3781,250 @@ extension PeerProjectBootstrapTests {
         adopted.remotePresentationHostKey = "host-a"
         XCTAssertEqual(
             TeamOrchestrator.leaderCheckoutPath(team: adopted, recordedDirectory: nil), "/local/demo"
+        )
+    }
+
+    // MARK: Work the leader would lose
+
+    private func risk(_ run: BaselineFixture.Run) -> [PeerProjectBootstrap.WorkAtRisk] {
+        // The two shapes a failed run reaches the caller in.
+        let local = PeerProjectBootstrap.workAtRisk(
+            in: PeerProjectBootstrap.ProjectBootstrapError.commandFailed(run.stderr)
+        )
+        XCTAssertEqual(local, PeerProjectBootstrap.workAtRisk(
+            in: PeerHostReadinessError.sshFailed(run.stdout + "\n" + run.stderr)
+        ))
+        return local
+    }
+
+    func test_decision_marker_names_each_kind_of_work_a_backup_saves() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            try f.advanceOrigin()
+            try f.write("note", "untracked.txt", in: f.primary)
+            XCTAssertEqual(risk(f.shell(try f.script(policy: .align), shell: shell)), [.changes])
+
+            try f.commit("local", in: f.primary)
+            XCTAssertEqual(risk(f.shell(try f.script(policy: .align), shell: shell)), [.commits])
+
+            try f.write("edited", "file.txt", in: f.primary)
+            XCTAssertEqual(risk(f.shell(try f.script(policy: .align), shell: shell)), [.changes, .commits])
+
+            try f.git("checkout -q -f old", in: f.primary)
+            XCTAssertEqual(
+                risk(f.shell(try f.script(branch: "main", policy: .align), shell: shell)), [.branch]
+            )
+        }
+    }
+
+    func test_decision_marker_is_absent_when_a_backup_does_not_help() throws {
+        let fetch = try BaselineFixture()
+        try fetch.clonePrimary()
+        try fetch.write("edited", "file.txt", in: fetch.primary)
+        try FileManager.default.moveItem(atPath: fetch.origin, toPath: fetch.origin + ".away")
+
+        let nested = try BaselineFixture()
+        try nested.clonePrimary()
+        try nested.advanceOrigin()
+        try nested.write("edited", "file.txt", in: nested.primary)
+        try nested.git("init -q inner", in: nested.primary)
+
+        let merging = try BaselineFixture()
+        try merging.clonePrimary()
+        try merging.advanceOrigin("theirs")
+        try merging.commit("mine", in: merging.primary)
+        try merging.git("fetch -q", in: merging.primary)
+        _ = try? merging.git("merge -q origin/main", in: merging.primary)
+
+        let elsewhere = try BaselineFixture()
+        try elsewhere.clonePrimary(branch: "old")
+        try elsewhere.write("edited", "file.txt", in: elsewhere.primary)
+        try elsewhere.git("worktree add -q ../elsewhere main", in: elsewhere.primary)
+
+        for (f, sentence) in [
+            (fetch, "Could not fetch"), (nested, "nested repository"),
+            (merging, "in progress"), (elsewhere, "another worktree"),
+        ] {
+            let run = f.shell(try f.script(branch: "main", policy: .align))
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains(sentence), run.stderr)
+            XCTAssertEqual(risk(run), [], run.stderr)
+        }
+        XCTAssertEqual(PeerProjectBootstrap.workAtRisk(in: URLError(.timedOut)), [])
+    }
+
+    // MARK: Agents that work in the primary itself
+
+    func test_shared_clone_made_by_this_run_is_put_on_the_commit_and_a_branch() throws {
+        for shell in Self.shells {
+            // The leader is on another branch than the clone's default one.
+            let f = try BaselineFixture()
+            try f.git("checkout -q -b feature", in: f.seed)
+            let base = try f.commit("feature", in: f.seed)
+            try f.git("push -q origin feature", in: f.seed)
+            let run = f.shell(try f.script(base: base, isolate: false, agent: true), shell: shell)
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertTrue(run.outcome.primaryOwned)
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(try f.branch(f.primary), "feature")
+
+            // Origin moved on after the leader's placement.
+            let late = try BaselineFixture()
+            let first = try late.head(late.seed)
+            try late.advanceOrigin()
+            try late.git("push -q origin :old", in: late.seed)
+            let second = late.shell(try late.script(base: first, isolate: false, agent: true), shell: shell)
+            XCTAssertEqual(second.status, 0, second.stderr)
+            XCTAssertEqual(try late.head(late.primary), first)
+            XCTAssertEqual(try late.branch(late.primary), "main")
+        }
+    }
+
+    func test_shared_existing_primary_is_refused_unless_it_is_on_the_commit() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary(branch: "old")
+        try f.write("mine", "file.txt", in: f.primary)
+        let own = try f.head(f.primary)
+        let base = try f.advanceOrigin()
+        let before = try f.state(f.primary)
+
+        let refused = f.shell(try f.script(base: base, isolate: false, agent: true))
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.refusal.contains("choose separate worktrees"), refused.stderr)
+        XCTAssertEqual(risk(refused), [])
+        XCTAssertEqual(try f.state(f.primary), before)
+
+        let equal = f.shell(try f.script(base: own, isolate: false, agent: true))
+        XCTAssertEqual(equal.status, 0, equal.stderr)
+        XCTAssertEqual(try f.state(f.primary), before)
+
+        // A source machine that runs no agent has nobody to put on the commit.
+        let noAgent = f.shell(try f.script(base: base, isolate: false))
+        XCTAssertEqual(noAgent.status, 0, noAgent.stderr)
+        XCTAssertEqual(try f.state(f.primary), before)
+    }
+
+    // MARK: The typed error and its answer
+
+    private func source(_ f: BaselineFixture, kind: ProjectSourceKind = .clone) -> ProjectSource {
+        ProjectSource(
+            hostKey: nil, projectPath: f.primary, gitURL: f.origin, gitBranch: "",
+            isolateAgents: true, kind: kind
+        )
+    }
+
+    /// The second machine does not exist, so reaching it would throw
+    /// `remoteHostUnavailable` instead.
+    @MainActor
+    func test_leader_work_is_a_typed_error_thrown_before_any_other_placement() async throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        try f.advanceOrigin()
+        try f.write("edited", "file.txt", in: f.primary)
+        let before = try f.state(f.primary)
+        var started: [String] = []
+        let rows = [planRowForBaseline(hostKey: "missing-host", directory: "/srv/p/demo")]
+        do {
+            _ = try await ProjectCreationFlow.prepareCheckouts(
+                name: "decision", rows: rows, source: source(f), leaderHostKey: nil,
+                progress: { if case .started(let step) = $0 { started.append(step.id) } }
+            )
+            XCTFail("a dirty leader needs a decision")
+        } catch ProjectCreationFlow.CreationError.leaderWorkAtRisk(let work) {
+            XCTAssertEqual(work, .init(hostKey: nil, host: "This Mac", path: f.primary, kinds: [.changes]))
+        }
+        XCTAssertEqual(started.count, 1, "\(started)")
+        XCTAssertEqual(try f.state(f.primary), before)
+        XCTAssertEqual(try f.git("worktree list --porcelain", in: f.primary)
+            .components(separatedBy: "worktree ").count, 2)
+    }
+
+    @MainActor
+    func test_leader_work_answer_covers_one_attempt() async throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let old = try f.head(f.primary)
+        let base = try f.advanceOrigin()
+        try f.write("edited", "file.txt", in: f.primary)
+
+        let asIs = try await ProjectCreationFlow.prepareCheckouts(
+            name: "decision", rows: [], source: source(f), leaderHostKey: nil, leaderPrimaryPolicy: .keep
+        )
+        XCTAssertEqual(asIs.baseCommit, old)
+        XCTAssertEqual(f.read("file.txt", in: f.primary), "edited")
+
+        let backedUp = try await ProjectCreationFlow.prepareCheckouts(
+            name: "decision", rows: [], source: source(f), leaderHostKey: nil,
+            leaderPrimaryPolicy: .alignAfterBackup
+        )
+        XCTAssertEqual(backedUp.baseCommit, base)
+        let stash = try f.git("rev-parse refs/stash", in: f.primary)
+        XCTAssertTrue(
+            RemoteWorkLogBuffer.shared.entries.contains { $0.message.contains(stash) },
+            "the backup's name has to outlive the sheet"
+        )
+
+        try f.write("again", "file.txt", in: f.primary)
+        do {
+            _ = try await ProjectCreationFlow.prepareCheckouts(
+                name: "decision", rows: [], source: source(f), leaderHostKey: nil
+            )
+            XCTFail("the earlier answer must not carry over")
+        } catch ProjectCreationFlow.CreationError.leaderWorkAtRisk {}
+        XCTAssertEqual(f.read("file.txt", in: f.primary), "again")
+    }
+
+    func test_leader_work_dialog_says_what_each_answer_does() {
+        let work = ProjectCreationFlow.LeaderWorkAtRisk(
+            hostKey: "h", host: "mac-studio", path: "/srv/demo", kinds: [.changes, .commits]
+        )
+        let text = NewProjectView.leaderWorkMessage(work, isolatesAgents: true)
+        for part in [
+            "/srv/demo on mac-studio",
+            "uncommitted or untracked changes and commits that are not on origin",
+            "kept there", "Remote-work log", "leader's current commit",
+            "uncommitted changes are not in their copies",
+        ] {
+            XCTAssertTrue(text.contains(part), "\(part): \(text)")
+        }
+        XCTAssertFalse(
+            NewProjectView.leaderWorkMessage(work, isolatesAgents: false).contains("not in their copies")
+        )
+    }
+
+    @MainActor
+    func test_texts_say_a_reused_clone_is_moved() throws {
+        let clone = NewProjectView.reuseDescription(sourceKind: .clone, branch: "main", hasChanges: true)
+        XCTAssertTrue(clone.contains("moved to the latest commit of its branch on origin"), clone)
+        XCTAssertTrue(clone.contains("asked before anything is reset"), clone)
+        XCTAssertFalse(clone.contains("as it is"), clone)
+        let switched = NewProjectView.reuseDescription(
+            sourceKind: .clone, branch: "main", hasChanges: false, requestedBranch: "release"
+        )
+        XCTAssertTrue(switched.contains("switched to release"), switched)
+        XCTAssertTrue(NewProjectView.reuseDescription(
+            sourceKind: .empty, branch: "main", hasChanges: false
+        ).contains("used as it is"))
+
+        let f = try BaselineFixture()
+        func command(_ kind: ProjectSourceKind) throws -> String {
+            try XCTUnwrap(ProjectCreationFlow.plannedRun(
+                directory: f.primary, rows: [], source: source(f, kind: kind),
+                leader: ProjectLeader(mode: "repl", model: "")
+            ).steps[0].command)
+        }
+        XCTAssertTrue(try command(.clone).contains("pull --ff-only origin"))
+        XCTAssertFalse(try command(.existingFolder).contains("pull"))
+    }
+
+    private func planRowForBaseline(hostKey: String, directory: String) -> TeamAgentRow {
+        TeamAgentRow(
+            preset: AgentRolePreset(
+                id: UUID(), name: "a", displayName: "A", cli: "claude", model: "sonnet",
+                color: "blue", instructions: "", isBuiltIn: false
+            ),
+            customInstructions: "", hostKey: hostKey, hostDirectory: directory
         )
     }
 }
