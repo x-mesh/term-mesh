@@ -344,3 +344,19 @@ final class SurfaceVisibleFocusReclaimTests: XCTestCase {
         ))
     }
 }
+
+final class ScrollbarSyncDelayTests: XCTestCase {
+    func testIsolatedUpdateIsNotDelayed() {
+        XCTAssertEqual(GhosttySurfaceScrollView.scrollbarSyncDelay(now: 10, lastSync: -.infinity), 0)
+        XCTAssertEqual(GhosttySurfaceScrollView.scrollbarSyncDelay(now: 10, lastSync: 9, interval: 0.5), 0)
+    }
+
+    func testBurstWaitsForTheRestOfTheInterval() {
+        let delay = GhosttySurfaceScrollView.scrollbarSyncDelay(now: 10.01, lastSync: 10, interval: 0.05)
+        XCTAssertEqual(delay, 0.04, accuracy: 1e-9)
+    }
+
+    func testIntervalCapsUpdatesAtThirtyPerSecond() {
+        XCTAssertEqual(GhosttySurfaceScrollView.scrollbarSyncInterval, 1.0 / 30.0, accuracy: 1e-12)
+    }
+}
