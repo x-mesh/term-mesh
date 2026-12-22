@@ -77,10 +77,33 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// restore waiting for the daemon keeps waiting through it rather than
     /// running out of attempts.
     var isReplacingInPlace: Bool {
-        replacingLock.withLock { replacing }
+        replacingLock.withLock { replacement.isRunning }
     }
-    private var replacing = false
+    private var replacement = ReplacementWindow()
     private let replacingLock = NSLock()
+
+    /// The time a daemon spends becoming the bundled binary. Its control
+    /// socket is gone for a moment while it execs, and a daemon spawned into
+    /// that moment takes the sockets the new image needs: the new image then
+    /// closes every shell it was handed.
+    struct ReplacementWindow: Equatable {
+        private(set) var isRunning = false
+        private var stoppedOnPurpose = false
+
+        /// No start may spawn a daemon — not the watchdog's, not a caller
+        /// that only saw a missed ping. A stop is the one exception: whoever
+        /// stopped the daemon ended those shells already and needs a new one.
+        var blocksSpawn: Bool { isRunning && !stoppedOnPurpose }
+
+        mutating func begin() {
+            isRunning = true
+            stoppedOnPurpose = false
+        }
+
+        mutating func end() { isRunning = false }
+
+        mutating func daemonStopped() { stoppedOnPurpose = true }
+    }
 
     /// What became of the last update that had to keep the running daemon's
     /// shells. Settings shows it with a way to restart the daemon instead.
@@ -857,10 +880,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             // Already running (tracked process)?
             if let proc = self.daemonProcess, proc.isRunning { return }
             // A daemon becoming the bundled binary in place is running; a
-            // missed ping in the moment it execs is not the watchdog's reason
-            // to spawn. A user's start or restart still runs: it stopped
-            // that daemon on purpose.
-            if !assertIntent && self.isReplacingInPlace {
+            // missed ping in the moment it execs is nobody's reason to spawn.
+            // A start after a stop still runs: that daemon is gone on purpose.
+            if self.replacingLock.withLock({ self.replacement.blocksSpawn }) {
                 Logger.daemon.info("start skipped — the daemon is being replaced in place")
                 return
             }
@@ -1241,8 +1263,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         before: DaemonStatusSnapshot,
         binaryPath: String
     ) -> InPlaceReplacementOutcome {
-        replacingLock.withLock { replacing = true }
-        defer { replacingLock.withLock { replacing = false } }
+        replacingLock.withLock { replacement.begin() }
+        defer { replacingLock.withLock { replacement.end() } }
         return Self.pollInPlaceReplacement(
             before: before, appVersion: Self.appMarketingVersion,
             replace: { rpcCallResult(method: "daemon.replace", params: ["binary": binaryPath], timeout: 125) },
@@ -1332,6 +1354,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         // and must keep resurrecting one the outlive policy declined to stop.
         daemonRunIntended = false
         ownsDaemonRuntime = false
+        replacingLock.withLock { replacement.daemonStopped() }
 
         // Case 1: We spawned the daemon — terminate directly
         if let proc = daemonProcess, proc.isRunning {

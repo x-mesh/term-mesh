@@ -58,6 +58,8 @@ final class SessionRestoreIdentityTests: XCTestCase {
         var failure: Failure?
         var confirmed = true
         var caskUpgradeQuit = false
+        var appShellsRunningWork = 0
+        var confirmText = ""
         var events: [String] = []
 
         func prepareForUpdate() throws {
@@ -79,6 +81,7 @@ final class SessionRestoreIdentityTests: XCTestCase {
                         return .alertFirstButtonReturn
                     }
                     self.events.append("confirm")
+                    self.confirmText = alert.informativeText
                     return self.confirmed ? .alertFirstButtonReturn : .alertSecondButtonReturn
                 },
                 launch: { process in
@@ -87,10 +90,27 @@ final class SessionRestoreIdentityTests: XCTestCase {
                     if self.failure == .launch { throw Failure.launch }
                 },
                 terminate: { self.events.append($0 ? "delayed quit" : "quit") },
-                caskUpgradeIsQuittingApp: { self.caskUpgradeQuit }
+                caskUpgradeIsQuittingApp: { self.caskUpgradeQuit },
+                appShellsRunningWork: { self.appShellsRunningWork }
             )
             return BrewSelfUpdater(testingRestart: actions, state: .readyToInstall(installed: "1", latest: "2"))
         }
+    }
+
+    /// An update quits the app, which ends every busy shell the app runs
+    /// itself. Cmd+Q says so; the update dialog has to as well.
+    func testUpdateConfirmationNamesTheBusyAppShellsItEnds() {
+        let probe = RestartProbe()
+        probe.confirmed = false
+        let updater = probe.updater()
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        let plain = probe.confirmText
+        XCTAssertFalse(plain.isEmpty)
+
+        probe.appShellsRunningWork = 3
+        XCTAssertFalse(updater.triggerInstallAndRestart())
+        let warning = String(format: LanguageSettings.localized(DaemonOwnedPanes.endsWorkFormat), 3)
+        XCTAssertEqual(probe.confirmText, plain + "\n\n" + warning)
     }
 
     func testTriggerInstallAndRestartRetriesFailuresAndLaunchesOnlyOnce() {

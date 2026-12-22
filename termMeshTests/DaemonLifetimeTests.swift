@@ -676,6 +676,29 @@ final class DaemonLifetimeTests: XCTestCase {
         ))
     }
 
+    /// The daemon's control socket is gone while it execs the new binary. A
+    /// start that spawned into that gap would take the sockets from the new
+    /// image, which then closes every shell it was handed.
+    func test_noStartSpawnsADaemonWhileOneIsBeingReplaced() {
+        var window = TermMeshDaemon.ReplacementWindow()
+        XCTAssertFalse(window.blocksSpawn)
+        window.begin()
+        XCTAssertTrue(window.blocksSpawn, "a missed ping during the exec is not a dead daemon")
+        window.end()
+        XCTAssertFalse(window.blocksSpawn, "after the replacement a silent daemon is a dead one")
+    }
+
+    func test_aStartAfterAStopStillSpawnsDuringAReplacement() {
+        var window = TermMeshDaemon.ReplacementWindow()
+        window.begin()
+        window.daemonStopped()
+        XCTAssertFalse(window.blocksSpawn, "Restart Now stopped that daemon and needs its successor")
+        XCTAssertTrue(window.isRunning)
+        window.end()
+        window.begin()
+        XCTAssertTrue(window.blocksSpawn, "a stop does not carry over to the next replacement")
+    }
+
     func test_watchdogRespectsADeliberateStop() {
         XCTAssertFalse(TermMeshDaemon.watchdogShouldRespawn(
             consecutiveFailures: 30, runIntended: false,

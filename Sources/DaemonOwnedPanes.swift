@@ -43,8 +43,20 @@ enum DaemonOwnedPanes {
         // shell would outlive the app with nothing to lead back to it.
         return TabManager.restoresFromSavedSession(
             workspace,
-            teamWorkspaceIDs: Set(TeamOrchestrator.shared.teams.values.map(\.workspaceId))
+            teamWorkspaceIDs: workspacesBuiltForTeams(
+                TeamOrchestrator.shared.teams.values.map { (id: $0.id, workspaceID: $0.workspaceId) }
+            )
         )
+    }
+
+    /// The workspaces a team made for itself, whose panes are the team's to
+    /// run. A workspace team (`ws-…`) is the reverse: the user's own
+    /// workspace with its team switch on. Its terminals stay the user's, and
+    /// the session saves it once it shows a daemon shell.
+    nonisolated static func workspacesBuiltForTeams(
+        _ teams: some Sequence<(id: String, workspaceID: UUID)>
+    ) -> Set<UUID> {
+        Set(teams.lazy.filter { !$0.id.hasPrefix("ws-") }.map(\.workspaceID))
     }
 
     static func newSurfaceSpec(startingIn directory: String) -> PeerRunnerSurfaceSpec {

@@ -39,6 +39,21 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertFalse(Workspace.endsWithAppBadge().tintsTab)
     }
 
+    /// Turning a workspace's team switch on registers a `ws-…` team for it.
+    /// The workspace is still the user's, so its new terminals follow the
+    /// setting; a workspace a team built for its agents does not.
+    func test_aWorkspaceWithItsTeamSwitchOnStillOpensDaemonShells() {
+        let switched = UUID()
+        let built = UUID()
+        XCTAssertEqual(
+            DaemonOwnedPanes.workspacesBuiltForTeams([
+                (id: "ws-0a1b2c3d", workspaceID: switched),
+                (id: "review-team", workspaceID: built),
+            ]),
+            [built]
+        )
+    }
+
     func test_aNewShellHasItsOwnKeyAndIsNotBroughtBackByTheDaemon() {
         let first = DaemonOwnedPanes.newSurfaceSpec(startingIn: "/tmp")
         let second = DaemonOwnedPanes.newSurfaceSpec(startingIn: "/tmp")
