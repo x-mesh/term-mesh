@@ -1601,6 +1601,22 @@ extension TerminalController {
         ]
         let roles = params["roles"] as? [String] ?? []
         let hostKey = (params["host"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // New Project lets agents run on another machine than the leader and
+        // the source; these two say so for the agent rows only.
+        let agentHostKey = (params["agent_host"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let agentDirectory = (params["agent_directory"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if agentDirectory != nil, agentHostKey == nil {
+            return .err(code: "invalid_params", message: "agent_directory needs agent_host", data: nil)
+        }
+        if let agentHostKey {
+            let known: Bool = v2MainSync {
+                PeerHostProfileStore.shared.profiles.contains { $0.stableKey == agentHostKey }
+                    || RemoteHostStore.shared.sortedHosts.contains { $0.id == agentHostKey }
+            }
+            guard known else {
+                return .err(code: "invalid_params", message: "unknown agent_host: \(agentHostKey)", data: nil)
+            }
+        }
         let leaderMode = params["leader_cli"] as? String
             ?? (hostKey == nil ? "repl" : "claude")
         let leaderModel = params["leader_model"] as? String
@@ -1641,7 +1657,8 @@ extension TerminalController {
                 preset.model = workerModel
             }
             var row = TeamAgentRow(preset: preset, customInstructions: "")
-            row.hostKey = hostKey
+            row.hostKey = agentHostKey ?? hostKey
+            if let agentDirectory { row.hostDirectory = agentDirectory }
             return row
         }
         precondition(rows.count == roles.count)
