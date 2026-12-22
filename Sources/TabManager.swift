@@ -3139,6 +3139,19 @@ class TabManager {
     /// Returns the new panel's ID (which is also the surface ID for terminals)
     func newSplit(tabId: UUID, surfaceId: UUID, direction: SplitDirection, focus: Bool = true, workingDirectory: String? = nil, command: String? = nil, environment: [String: String] = [:]) -> UUID? {
         guard let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        // Ghostty's own new_split binding ends here when the app did not
+        // take the key. A plain split follows the setting for new terminals,
+        // as Cmd+D does; one that names a command or a directory runs in the
+        // app.
+        if workingDirectory == nil, command == nil, environment.isEmpty {
+            return DaemonOwnedPanes.terminalSplit(
+                in: tab,
+                from: surfaceId,
+                orientation: direction.orientation,
+                insertFirst: direction.insertFirst,
+                focus: focus
+            )?.id
+        }
         return tab.newTerminalSplit(
             from: surfaceId,
             orientation: direction.orientation,
