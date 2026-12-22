@@ -25,7 +25,8 @@ leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. head
 
 - 앱이 띄우지 않은 셸이나 프로세스에서 작업할 때
 - auto-reply가 꺼져 있을 때(`TERMMESH_AUTO_REPLY=off` 또는 `termmesh.autoReply.enabled = false`)
-- task capsule 없이 받은 지시(`--task` 없는 `send`)에 대한 답을 특정 task 결과로 남길 때
+- task 없이 받은 메시지(`--task` 없는 `send`, broadcast)가 보고를 요구할 때: 닫을 task가 없어 출력한 header는
+  leader에게 전달되지 않고, terminal pane에서는 열려 있는 다른 task를 닫을 수 있다
 - stateless watcher(`watcher` role)처럼 닫을 task 없이 verdict를 남길 때
 - terminal pane이나 headless agent에 열린 task가 여럿일 때
 
