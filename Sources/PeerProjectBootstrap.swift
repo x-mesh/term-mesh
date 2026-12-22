@@ -463,6 +463,7 @@ enum PeerProjectBootstrap {
     static let backupStashMarkerPrefix = "tm-backup-stash="
 
     static let workAtRiskMarkerPrefix = "tm-needs-decision="
+    static let keptChangesMarkerPrefix = "tm-kept-changes="
 
     /// Work in the leader's primary that `align` would lose and a backup can
     /// save. The raw value is what the script prints.
@@ -509,8 +510,11 @@ enum PeerProjectBootstrap {
     /// What a setup run reported about the machine it ran on.
     struct Outcome: Equatable {
         var primaryOwned = false
-        /// The commit the project starts from. nil when the run had no
-        /// repository URL, or the primary has no commit yet.
+        /// The commit agent worktrees start from. Under `keep` with a
+        /// requested base it is that commit, and the primary stays wherever
+        /// it was; only the `align` policies leave the primary on it. nil
+        /// when the run had no repository URL, or the primary has no commit
+        /// yet.
         var baseCommit: String?
         /// The commit each checkout was on when the run succeeded, by the path
         /// the plan gives it. Read from the checkout itself, so a worktree
@@ -521,10 +525,17 @@ enum PeerProjectBootstrap {
         /// The stash commit's id. A `stash@{n}` name moves with every later
         /// stash, so it cannot name a backup.
         var backupStash: String?
+        /// The primary was already at `baseCommit` with uncommitted changes,
+        /// so they stayed in place. Agent worktrees start without them.
+        var keptChanges = false
 
         var backupSummary: String? {
             let parts = backupRefs + (backupStash.map { ["stash \($0)"] } ?? [])
             return parts.isEmpty ? nil : "Earlier work saved as " + parts.joined(separator: ", ")
+        }
+
+        var keptChangesSummary: String? {
+            keptChanges ? "Uncommitted changes stay in this folder; agents start without them" : nil
         }
     }
 
@@ -544,7 +555,8 @@ enum PeerProjectBootstrap {
                 commits[String(parts[1])] = commitID(String(parts[0]))
             },
             backupRefs: values(backupRefMarkerPrefix),
-            backupStash: values(backupStashMarkerPrefix).last
+            backupStash: values(backupStashMarkerPrefix).last,
+            keptChanges: !values(keptChangesMarkerPrefix).isEmpty
         )
     }
 
@@ -716,24 +728,33 @@ enum PeerProjectBootstrap {
       fi
       tm_head=$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}' || true)
       tm_tip=$(git -C "$1" rev-parse -q --verify "refs/heads/${tm_target}^{commit}" || true)
-      if [ "$tm_primary_owned" != 1 ]; then tm_protect "$1" "$3"; fi
-      if [ "$tm_cur" != "$tm_target" ] || [ "$tm_head" != "$tm_base" ]; then
-        if ! tm_out=$(tm_git -C "$1" checkout --quiet --no-overwrite-ignore --no-track -B "$tm_target" "$tm_base" 2>&1); then
-          tm_fail "$(printf 'Could not move %s to %s at %s: %s' "$1" "$tm_target" "$tm_base" "$(tm_one_line "$tm_out")")"
+      if [ "$tm_cur" = "$tm_target" ] && [ "$tm_head" = "$tm_base" ]; then
+        if [ "$tm_primary_owned" != 1 ]; then
+          tm_idle "$1"
+          tm_inspect "$1"
+          if [ "$tm_kind" != clean ]; then printf 'tm-kept-changes=%s\n' "$tm_kind"; fi
         fi
-        if [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
-          tm_fail "$(printf '%s is not at commit %s after the checkout.' "$1" "$tm_base")"
-        fi
-        if [ -z "$tm_tip" ]; then git -C "$1" branch --quiet --set-upstream-to="origin/$tm_remote" "$tm_target" >/dev/null 2>&1 || true; fi
+        return 0
       fi
+      if [ "$tm_primary_owned" != 1 ]; then tm_protect "$1" "$3"; fi
+      if ! tm_out=$(tm_git -C "$1" checkout --quiet --no-overwrite-ignore --no-track -B "$tm_target" "$tm_base" 2>&1); then
+        tm_fail "$(printf 'Could not move %s to %s at %s: %s' "$1" "$tm_target" "$tm_base" "$(tm_one_line "$tm_out")")"
+      fi
+      if [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
+        tm_fail "$(printf '%s is not at commit %s after the checkout.' "$1" "$tm_base")"
+      fi
+      if [ -z "$tm_tip" ]; then git -C "$1" branch --quiet --set-upstream-to="origin/$tm_remote" "$tm_target" >/dev/null 2>&1 || true; fi
     }
-    tm_protect() {
+    tm_idle() {
       tm_dir=$(git -C "$1" rev-parse --absolute-git-dir)
       for tm_op in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
         if [ -e "$tm_dir/$tm_op" ]; then
           tm_fail "$(printf '%s has a merge, rebase or bisect in progress. Finish or abort it, then try again.' "$1")"
         fi
       done
+    }
+    tm_protect() {
+      tm_idle "$1"
       if [ "$tm_target" != "$tm_cur" ] && git -C "$1" worktree list --porcelain | grep -Fxq "branch refs/heads/$tm_target"; then
         tm_fail "$(printf 'Branch %s is checked out in another worktree of %s, so the leader cannot switch to it.' "$tm_target" "$1")"
       fi

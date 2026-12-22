@@ -6264,6 +6264,12 @@ enum ProjectCreationFlow {
                         "\(backup) in \(plan.primaryPath) on \(hostDisplayName(placement.hostKey))"
                     )
                 }
+                if let kept = outcome.keptChangesSummary {
+                    detail += " · \(kept)"
+                    RemoteWorkLog.info(
+                        "\(kept): \(plan.primaryPath) on \(hostDisplayName(placement.hostKey))"
+                    )
+                }
                 progress(.completed(id: stepID, detail: detail))
 
                 if placement.includesLeader {

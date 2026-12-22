@@ -3295,10 +3295,10 @@ private final class BaselineFixture {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    func shell(_ script: String, shell: String = "/bin/sh") -> Run {
+    func shell(_ script: String, shell: String = "/bin/sh", flags: String = "-c") -> Run {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
-        process.arguments = ["-c", script]
+        process.arguments = [flags, script]
         process.environment = ProcessInfo.processInfo.environment.merging([
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
@@ -3478,6 +3478,181 @@ extension PeerProjectBootstrapTests {
             XCTAssertEqual(f.read(file, in: f.primary), "mine")
             XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
         }
+    }
+
+    private static let kept = "Uncommitted changes stay in this folder; agents start without them"
+
+    func test_baseline_leader_already_at_the_tip_keeps_its_changes_under_both_policies() throws {
+        for shell in Self.shells {
+            for policy in [PeerProjectBootstrap.PrimaryPolicy.align, .alignAfterBackup] {
+                let f = try BaselineFixture()
+                try f.clonePrimary()
+                let base = try f.head(f.primary)
+                try f.write("staged", "file.txt", in: f.primary)
+                try f.git("add file.txt", in: f.primary)
+                try f.write("staged then edited", "file.txt", in: f.primary)
+                try f.write("note", "untracked.txt", in: f.primary)
+                let before = try f.state(f.primary)
+
+                let run = f.shell(try f.script(policy: policy), shell: shell)
+
+                XCTAssertEqual(run.status, 0, run.stderr)
+                XCTAssertFalse(run.stderr.contains(PeerProjectBootstrap.workAtRiskMarkerPrefix), run.stderr)
+                XCTAssertEqual(run.outcome.baseCommit, base)
+                XCTAssertTrue(run.outcome.keptChanges)
+                XCTAssertEqual(run.outcome.keptChangesSummary, Self.kept)
+                XCTAssertNil(run.outcome.backupSummary)
+                XCTAssertEqual(try f.state(f.primary), before)
+                XCTAssertEqual(try f.git("show :file.txt", in: f.primary), "staged")
+                XCTAssertEqual(f.read("file.txt", in: f.primary), "staged then edited")
+                XCTAssertEqual(f.read("untracked.txt", in: f.primary), "note")
+                XCTAssertEqual(try f.git("stash list", in: f.primary), "")
+                XCTAssertEqual(try f.head(f.agent), base)
+                XCTAssertEqual(f.read("file.txt", in: f.agent), "one")
+                XCTAssertNil(f.read("untracked.txt", in: f.agent))
+            }
+        }
+    }
+
+    func test_baseline_clean_leader_at_the_tip_reports_no_kept_changes() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+
+        let run = f.shell(try f.script(policy: .align))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(run.outcome.baseCommit, try f.head(f.primary))
+        XCTAssertFalse(run.outcome.keptChanges)
+        XCTAssertNil(run.outcome.keptChangesSummary)
+    }
+
+    func test_baseline_leader_at_the_tip_keeps_a_dirty_submodule() throws {
+        let f = try BaselineFixture()
+        let library = f.root + "/library"
+        try f.git("init -q -b main '\(library)'")
+        try f.commit("lib one", in: library)
+        try f.git("submodule add -q '\(library)' sub", in: f.seed)
+        try f.git("commit -qm submodule", in: f.seed)
+        try f.git("push -q origin main", in: f.seed)
+        try f.git("clone -q --recurse-submodules '\(f.origin)' \(BaselineFixture.quote(f.primary))")
+        let base = try f.head(f.primary)
+        let sub = f.primary + "/sub"
+        try f.write("edited", "file.txt", in: sub)
+        try f.write("new", "extra.txt", in: sub)
+
+        for policy in [PeerProjectBootstrap.PrimaryPolicy.align, .alignAfterBackup] {
+            let run = f.shell(try f.script(policy: policy))
+
+            XCTAssertEqual(run.status, 0, run.stderr)
+            XCTAssertEqual(run.outcome.baseCommit, base)
+            XCTAssertTrue(run.outcome.keptChanges)
+            XCTAssertNil(run.outcome.backupSummary)
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(f.read("file.txt", in: sub), "edited")
+            XCTAssertEqual(f.read("extra.txt", in: sub), "new")
+        }
+        XCTAssertEqual(try f.git("stash list", in: f.primary), "")
+        XCTAssertEqual(try f.git("stash list", in: sub), "")
+    }
+
+    func test_baseline_leader_one_commit_behind_with_changes_still_asks() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            try f.clonePrimary()
+            try f.write("staged", "file.txt", in: f.primary)
+            try f.git("add file.txt", in: f.primary)
+            try f.write("note", "untracked.txt", in: f.primary)
+            try f.advanceOrigin()
+            let before = try f.state(f.primary)
+
+            let run = f.shell(try f.script(policy: .align), shell: shell)
+
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.stderr.contains("\(PeerProjectBootstrap.workAtRiskMarkerPrefix)changes"), run.stderr)
+            XCTAssertTrue(run.refusal.contains("has uncommitted changes"), run.stderr)
+            XCTAssertFalse(run.outcome.keptChanges)
+            XCTAssertEqual(try f.state(f.primary), before)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.agent))
+        }
+    }
+
+    func test_baseline_merge_in_progress_at_the_tip_is_refused_under_both_policies() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let base = try f.head(f.primary)
+        try f.git("checkout -q -b side", in: f.primary)
+        try f.commit("side", file: "side.txt", in: f.primary)
+        try f.git("checkout -q main", in: f.primary)
+        try f.git("merge -q --no-commit --no-ff side", in: f.primary)
+        let before = try f.state(f.primary)
+
+        for policy in [PeerProjectBootstrap.PrimaryPolicy.align, .alignAfterBackup] {
+            let run = f.shell(try f.script(policy: policy))
+
+            XCTAssertNotEqual(run.status, 0)
+            XCTAssertTrue(run.refusal.contains("merge, rebase or bisect in progress"), run.stderr)
+            XCTAssertEqual(try f.head(f.primary), base)
+            XCTAssertEqual(try f.state(f.primary), before)
+        }
+        XCTAssertEqual(try f.git("stash list", in: f.primary), "")
+    }
+
+    func test_baseline_explicit_branch_at_its_tip_keeps_changes() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary(branch: "old")
+        let old = try f.head(f.primary)
+        try f.advanceOrigin()
+        try f.write("mine", "file.txt", in: f.primary)
+        let before = try f.state(f.primary)
+
+        let run = f.shell(try f.script(branch: "old", policy: .align))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(run.outcome.baseCommit, old)
+        XCTAssertTrue(run.outcome.keptChanges)
+        XCTAssertEqual(try f.state(f.primary), before)
+        XCTAssertEqual(try f.branch(f.primary), "old")
+    }
+
+    func test_baseline_explicit_branch_moves_a_clean_leader_to_that_branch() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        let old = try f.git("rev-parse origin/old", in: f.primary)
+        try f.advanceOrigin()
+
+        let run = f.shell(try f.script(branch: "old", policy: .align))
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(run.outcome.baseCommit, old)
+        XCTAssertFalse(run.outcome.keptChanges)
+        XCTAssertEqual(try f.branch(f.primary), "old")
+        XCTAssertEqual(try f.head(f.primary), old)
+        XCTAssertEqual(try f.head(f.agent), old)
+    }
+
+    /// The app runs the script with `sh -lc`, so the user's login profile
+    /// runs first.
+    func test_baseline_runs_under_a_login_shell_as_the_app_starts_it() throws {
+        let f = try BaselineFixture()
+        try f.clonePrimary()
+        try f.write("mine", "file.txt", in: f.primary)
+        let tip = try f.advanceOrigin()
+
+        let refused = f.shell(try f.script(policy: .align), flags: "-lc")
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.stderr.contains("\(PeerProjectBootstrap.workAtRiskMarkerPrefix)changes"), refused.stderr)
+
+        let saved = f.shell(try f.script(policy: .alignAfterBackup), flags: "-lc")
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        XCTAssertEqual(saved.outcome.baseCommit, tip)
+        XCTAssertNotNil(saved.outcome.backupStash)
+        XCTAssertEqual(try f.head(f.primary), tip)
+
+        try f.write("again", "file.txt", in: f.primary)
+        let kept = f.shell(try f.script(policy: .align), flags: "-lc")
+        XCTAssertEqual(kept.status, 0, kept.stderr)
+        XCTAssertTrue(kept.outcome.keptChanges)
+        XCTAssertEqual(f.read("file.txt", in: f.primary), "again")
     }
 
     func test_baseline_unpushed_commits_are_refused_untouched() throws {
@@ -4061,6 +4236,7 @@ extension PeerProjectBootstrapTests {
             "the backup's name has to outlive the sheet"
         )
 
+        try f.advanceOrigin("three")
         try f.write("again", "file.txt", in: f.primary)
         do {
             _ = try await ProjectCreationFlow.prepareCheckouts(
