@@ -3980,7 +3980,8 @@ final class TeamOrchestrator: ObservableObject {
         team.leaderStartCommit = Self.localLeaderStartCommit(
             worktreeMode: worktreeMode,
             sharedStartCommit: sharedWtStartCommit,
-            isolatedStartCommits: isolatedWorktrees.compactMap { $0 }.map(\.startCommit)
+            isolatedStartCommits: isolatedWorktrees.compactMap { $0 }.map(\.startCommit),
+            worktreeBaseCommit: worktreeBaseCommit
         )
         team.leaderReady = launchLeaderLocally && !Self.localLeaderNeedsReadinessProbe(
             launchLeaderLocally: launchLeaderLocally, leaderMode: leaderMode
@@ -6262,21 +6263,49 @@ final class TeamOrchestrator: ObservableObject {
         teams[teamName]?.leaderStartCommit = Self.normalizedStartCommit(commit)
     }
 
+    /// The start commit a `PeerProjectBootstrap` run vouches for on one
+    /// checkout, from the `tm-base-commit` it reported.
+    ///
+    /// A member's own worktree is at that commit only when the run pinned
+    /// worktrees to it: an aligned primary, or a requested base. A checkout
+    /// that shares the primary is at it only when the run moved the primary
+    /// there or read it from the primary's HEAD; with a requested base and the
+    /// `keep` policy the primary stays parked wherever it was.
+    nonisolated static func preparedStartCommit(
+        reportedBase: String?,
+        ownWorktree: Bool,
+        primaryPolicy: PeerProjectBootstrap.PrimaryPolicy,
+        requestedBase: String?,
+        hasRepositoryURL: Bool
+    ) -> String? {
+        guard let base = normalizedStartCommit(reportedBase) else { return nil }
+        let aligned = primaryPolicy != .keep
+        let atBase = ownWorktree
+            ? aligned || requestedBase != nil
+            : aligned || (requestedBase == nil && hasRepositoryURL)
+        return atBase ? base : nil
+    }
+
     /// The leader's start commit for a local team, from what the daemon
     /// reported while creating the worktrees.
     ///
     /// A shared leader runs in the shared worktree. An isolated leader stays in
-    /// the source checkout, and every isolated worktree is branched from that
-    /// checkout's HEAD because no base ref is passed, so their common start
-    /// commit is the leader's. Disagreement or a missing value means HEAD moved
-    /// or the daemon predates the field: unknown, never a guess.
+    /// the source checkout; without a base commit every isolated worktree is
+    /// branched from that checkout's HEAD, so their common start commit is the
+    /// leader's. With a base commit the worktrees say nothing about where the
+    /// leader is. Disagreement or a missing value means HEAD moved or the
+    /// daemon predates the field: unknown, never a guess.
     nonisolated static func localLeaderStartCommit(
-        worktreeMode: String, sharedStartCommit: String?, isolatedStartCommits: [String?]
+        worktreeMode: String,
+        sharedStartCommit: String?,
+        isolatedStartCommits: [String?],
+        worktreeBaseCommit: String? = nil
     ) -> String? {
         switch worktreeMode {
         case "shared":
             return normalizedStartCommit(sharedStartCommit)
         case "isolated":
+            guard worktreeBaseCommit == nil else { return nil }
             let commits = isolatedStartCommits.map(normalizedStartCommit)
             guard let first = commits.first ?? nil,
                   commits.allSatisfy({ $0 == first })

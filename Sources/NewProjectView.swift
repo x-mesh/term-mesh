@@ -5433,6 +5433,8 @@ enum ProjectCreationFlow {
         /// The commit every member starts from, for the local team engine's
         /// worktrees. nil when the project has no repository URL.
         var baseCommit: String?
+        /// The commit the leader's checkout is on, when setup can vouch for it.
+        var leaderStartCommit: String?
         /// Checkout preparation succeeds before team installation. If the
         /// commit-time namespace gate then rejects the request, only this
         /// transaction's tagged checkouts may be compensated.
@@ -5790,6 +5792,10 @@ enum ProjectCreationFlow {
             progress(.failed(id: ProjectBootStep.leaderID, message: message))
             throw CreationError.nameConflict(conflict)
         }
+        // Synchronous with createTeam, so no status read sees the team without it.
+        if let leaderStartCommit = prepared.leaderStartCommit {
+            orchestrator.recordLeaderStartCommit(leaderStartCommit, teamName: name)
+        }
         guard orchestrator.commitProjectCreationReservation(reservation, teamName: name) else {
             // This cannot occur while the MainActor-held reservation is owned
             // by this transaction. Keep it typed rather than turning an
@@ -5991,6 +5997,7 @@ enum ProjectCreationFlow {
         // Reported by the leader's placement, which `checkoutPlacements` puts
         // first, and handed to every placement after it.
         var baseCommit: String?
+        var leaderStartCommit: String?
 
         do {
             for (placementIndex, placement) in placements.enumerated() {
@@ -6075,6 +6082,13 @@ enum ProjectCreationFlow {
                         prepared[rowIndex].hostKey = hostKey
                         prepared[rowIndex].hostDirectory = plan.agentCheckouts[offset].path
                         prepared[rowIndex].hostBranch = plan.agentCheckouts[offset].branch
+                        prepared[rowIndex].hostStartCommit = TeamOrchestrator.preparedStartCommit(
+                            reportedBase: outcome.baseCommit,
+                            ownWorktree: plan.agentCheckouts[offset].path != plan.primaryPath,
+                            primaryPolicy: primaryPolicy,
+                            requestedBase: baseCommit,
+                            hasRepositoryURL: !gitURL.isEmpty
+                        )
                     }
                     RemoteProjectPaths.shared.remember(
                         host: hostKey,
@@ -6126,6 +6140,13 @@ enum ProjectCreationFlow {
                 progress(.completed(id: stepID, detail: detail))
 
                 if placement.includesLeader {
+                    leaderStartCommit = TeamOrchestrator.preparedStartCommit(
+                        reportedBase: outcome.baseCommit,
+                        ownWorktree: false,
+                        primaryPolicy: primaryPolicy,
+                        requestedBase: baseCommit,
+                        hasRepositoryURL: !gitURL.isEmpty
+                    )
                     baseCommit = outcome.baseCommit
                     leaderProjectPath = placement.hostKey == nil ? nil : plan.primaryPath
                 }
@@ -6155,6 +6176,7 @@ enum ProjectCreationFlow {
             localProjectPath: localProjectPath,
             leaderProjectPath: leaderProjectPath,
             baseCommit: baseCommit,
+            leaderStartCommit: leaderStartCommit,
             rollBackIfUnclaimed: {
                 let reclaimed = await rollBack(
                     completedPlacements, instanceTag: instanceTag, progress: progress

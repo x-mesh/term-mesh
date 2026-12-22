@@ -7435,7 +7435,7 @@ extension TeamOrchestrator {
             let branch = isolated.branch.trimmingCharacters(in: .whitespacesAndNewlines)
             isolatedBranch = branch.isEmpty ? nil : branch
             // A new checkout: `startCommit` described the requested one.
-            memberStartCommit = nil
+            memberStartCommit = isolated.startCommit
         } else {
             workingDirectory = requestedDirectory
         }
@@ -10692,7 +10692,7 @@ extension TeamOrchestrator {
         agentName: String,
         requestedDirectory: String,
         leaderCommit: String
-    ) async throws -> (path: String, branch: String) {
+    ) async throws -> (path: String, branch: String, startCommit: String?) {
         let requested = requestedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requested.isEmpty, let sshTarget = host.sshTarget, !sshTarget.isEmpty else {
             throw RemoteAgentError.checkoutIsolationFailed(
@@ -10747,8 +10747,9 @@ extension TeamOrchestrator {
                 reason: "checkout planning produced no agent checkout"
             )
         }
+        let outcome: PeerProjectBootstrap.Outcome
         do {
-            try await PeerProjectBootstrap.run(
+            outcome = try await PeerProjectBootstrap.run(
                 sshTarget: sshTarget,
                 port: host.sshPort,
                 identityFile: host.identityFile,
@@ -10771,7 +10772,17 @@ extension TeamOrchestrator {
         RemoteWorkLog.info(
             "\(agentName) joins in its own checkout on \(host.displayName): \(checkout.path) (\(checkout.branch))"
         )
-        return (path: checkout.path, branch: checkout.branch)
+        return (
+            path: checkout.path,
+            branch: checkout.branch,
+            startCommit: Self.preparedStartCommit(
+                reportedBase: outcome.baseCommit,
+                ownWorktree: true,
+                primaryPolicy: .keep,
+                requestedBase: leaderCommit,
+                hasRepositoryURL: false
+            )
+        )
     }
 
     /// A detached agent's instance-tagged checkout has no future occupant, so
