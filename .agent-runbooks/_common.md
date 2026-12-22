@@ -12,10 +12,12 @@ leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. head
 
 - **`tm-agent reply '<header + 본문>'`**: 정확한 경로. 지정한 task를 닫고, 앱이 보고를 기록하지 못하면
   `report_not_recorded`와 종료 코드 1로 알려 준다. 어디서 실행하든 같다.
-- **응답 마지막에 header를 출력**: 앱이 띄운 agent pane에서만 task를 닫는다.
+- **마지막 응답에 header를 출력**: task capsule의 `[HOW TO REPORT]`가 말하는 방법이다. 앱이 띄운 agent pane에서는
+  이것으로 보고가 끝나며 `tm-agent reply`를 따로 실행하지 않아도 된다. 앱이 띄우지 않은 곳에서는 task를 닫지 못한다.
   - native agent pane: task capsule로 시작한 턴의 마지막 답변에 `STATUS:` 줄이 있으면 그 task를 닫는다.
-    header 위의 본문도 결과에 함께 기록된다. `STATUS:`가 없으면 진행 기록만 남고 task는 열린 채로 있다.
-  - terminal agent pane(auto-reply 켜짐)과 headless daemon agent: 화면에서 header를 찾아 task를 고른다.
+    마지막 응답 전체가 결과로 기록된다. `STATUS:`가 없으면 진행 기록만 남고 task는 열린 채로 있다.
+  - terminal agent pane(auto-reply 켜짐)과 headless daemon agent: 화면에서 header를 찾아 task를 고르고,
+    마지막 header 줄 아래만 결과로 기록한다.
     열린 task가 여럿이면 다른 task가 닫힐 수 있으므로 `tm-agent reply --task-id <id>`를 쓴다.
   - 출력이 전달되지 않았어도 에이전트는 알 수 없다. 전달 여부를 확인해야 하면 reply를 쓴다.
 
@@ -44,7 +46,8 @@ leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. head
 
    - 첫 줄은 반드시 `STATUS: DONE`(또는 BLOCKED / NEEDS_REVIEW). TM-PROTOCOL-v1 header 필드는 `STATUS / FILES / VERIFY / NEXT / FULL_REPORT` 5개가 의무다.
    - task capsule이 `ATTEMPT:` 줄을 주면 받은 값 그대로 두 번째 줄에 넣는다. 앱이 그 턴을 시작한 전달의 attempt를 알면 앱의 값이 우선한다.
-   - header를 출력하는 방식도 같은 형식으로, 응답의 마지막에 쓴다.
+   - header를 출력할 때도 같은 형식으로 쓰고, 답은 header 아래에 둔다. 일부 pane은 header 아래만 기록하고
+     task board는 약 1500자만 보관하므로 결과부터 쓴다.
    - heredoc(`<<'EOF'`)·파이프도 동작하지만(stdin fallback), 위 arg 형식이 가장 안전하다.
    - reply 호출이 동시에 active task를 자동 완료 처리한다. stateless watcher(`watcher` role)는 닫을 task가 없으므로 `--task-id` 없이 호출하면 "no active task" 경고 없이 정상 종료한다(verdict는 alias 파일로 전달). 그 외 역할은 active task가 자동 선택되며, 후보가 여럿이라는 경고가 뜨면 `--task-id <id>`로 지정한다.
 2. **(옵션) `tm-agent task done <task_id>`**
