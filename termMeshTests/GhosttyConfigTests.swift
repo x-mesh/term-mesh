@@ -1580,3 +1580,30 @@ final class TabManagerObservationTests: XCTestCase {
         XCTAssertEqual(beforeRename, manager.tabs.map(\.id), "a rename must not move the key")
     }
 }
+
+final class SoftReloadCoalescerTests: XCTestCase {
+    func testRequestsMadeWhileOneWaitsJoinIt() {
+        var coalescer = SoftReloadCoalescer()
+        let first = coalescer.request()
+        XCTAssertNotNil(first)
+        XCTAssertNil(coalescer.request(), "a second request joins the waiting one")
+        XCTAssertNil(coalescer.request())
+        XCTAssertTrue(coalescer.takePending(requestedAt: first!))
+        XCTAssertNotNil(coalescer.request(), "once it ran, the next request waits on its own")
+    }
+
+    func testAFullReloadAfterTheRequestReplacesIt() {
+        var coalescer = SoftReloadCoalescer()
+        let generation = coalescer.request()!
+        coalescer.noteFullReload()
+        XCTAssertFalse(coalescer.takePending(requestedAt: generation))
+        XCTAssertFalse(coalescer.pending)
+    }
+
+    func testAFullReloadBeforeTheRequestDoesNotReplaceIt() {
+        var coalescer = SoftReloadCoalescer()
+        coalescer.noteFullReload()
+        let generation = coalescer.request()!
+        XCTAssertTrue(coalescer.takePending(requestedAt: generation))
+    }
+}

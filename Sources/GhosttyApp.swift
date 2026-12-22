@@ -648,6 +648,32 @@ enum GhosttyEnvironment {
 
 // MARK: - Ghostty App Singleton
 
+/// Which of Ghostty's soft-reload requests still need to run; see
+/// `GhosttyApp.requestSoftReload`.
+struct SoftReloadCoalescer {
+    private(set) var fullReloadGeneration: UInt64 = 0
+    private(set) var pending = false
+
+    mutating func noteFullReload() {
+        fullReloadGeneration &+= 1
+    }
+
+    /// The generation to hand back to `takePending`, or nil when a request
+    /// is already waiting and this one joins it.
+    mutating func request() -> UInt64? {
+        guard !pending else { return nil }
+        pending = true
+        return fullReloadGeneration
+    }
+
+    /// Whether the waiting request still needs to run: not when a full reload
+    /// happened after it was made.
+    mutating func takePending(requestedAt generation: UInt64) -> Bool {
+        pending = false
+        return generation == fullReloadGeneration
+    }
+}
+
 class GhosttyApp {
     static let shared = GhosttyApp()
     private static let backgroundLogTimestampFormatter: ISO8601DateFormatter = {
@@ -706,6 +732,7 @@ class GhosttyApp {
     private var appObservers: [NSObjectProtocol] = []
     private var backgroundEventCounter: UInt64 = 0
     private var defaultBackgroundUpdateScope: GhosttyDefaultBackgroundUpdateScope = .unscoped
+    private var softReloads = SoftReloadCoalescer()
     private var defaultBackgroundScopeSource: String = "initialize"
     private lazy var defaultBackgroundNotificationDispatcher: GhosttyDefaultBackgroundNotificationDispatcher =
         // Theme chrome should track terminal theme changes in the same frame.
@@ -1336,6 +1363,7 @@ class GhosttyApp {
         }
         logThemeAction("reload begin source=\(source) soft=\(soft)")
         resetDefaultBackgroundUpdateScope(source: "reloadConfiguration(source=\(source))")
+        if !soft { softReloads.noteFullReload() }
         if soft, let config {
             ghostty_app_update_config(app, config)
             NotificationCenter.default.post(name: .ghosttyConfigDidReload, object: nil)
@@ -1363,6 +1391,28 @@ class GhosttyApp {
         config = newConfig
         NotificationCenter.default.post(name: .ghosttyConfigDidReload, object: nil)
         logThemeAction("reload end source=\(source) soft=\(soft) mode=full")
+    }
+
+    /// A soft reload that Ghostty asked for with `RELOAD_CONFIG`. Main thread only.
+    ///
+    /// Ghostty asks once for the app and once for every surface whose color
+    /// scheme changed, and each request reloads every surface: a dark/light
+    /// switch with seven terminals ran nine reloads and updated surfaces 63
+    /// times. Requests that arrive together run once. A request made before a
+    /// later full reload is dropped, because that reload already applied every
+    /// surface's conditional state.
+    func requestSoftReload(source: String) {
+        guard let generation = softReloads.request() else {
+            logThemeAction("reload coalesced source=\(source)")
+            return
+        }
+        DispatchQueue.main.async {
+            guard self.softReloads.takePending(requestedAt: generation) else {
+                self.logThemeAction("reload skipped source=\(source) reason=superseded_by_full_reload")
+                return
+            }
+            self.reloadConfiguration(soft: true, source: source)
+        }
     }
 
     func openConfigurationInTextEdit() {
@@ -1667,7 +1717,11 @@ class GhosttyApp {
                 let soft = action.action.reload_config.soft
                 logThemeAction("reload request target=app soft=\(soft)")
                 DispatchQueue.main.async {
-                    GhosttyApp.shared.reloadConfiguration(soft: soft, source: "action.reload_config.app")
+                    if soft {
+                        GhosttyApp.shared.requestSoftReload(source: "action.reload_config.app")
+                    } else {
+                        GhosttyApp.shared.reloadConfiguration(soft: false, source: "action.reload_config.app")
+                    }
                 }
                 return true
             }
@@ -2071,10 +2125,12 @@ class GhosttyApp {
             )
             DispatchQueue.main.async {
                 // Keep all runtime theme/default-background state in the same path.
-                GhosttyApp.shared.reloadConfiguration(
-                    soft: soft,
-                    source: "action.reload_config.surface tab=\(surfaceView.tabId?.uuidString ?? "nil") surface=\(surfaceView.terminalSurface?.id.uuidString ?? "nil")"
-                )
+                let source = "action.reload_config.surface tab=\(surfaceView.tabId?.uuidString ?? "nil") surface=\(surfaceView.terminalSurface?.id.uuidString ?? "nil")"
+                if soft {
+                    GhosttyApp.shared.requestSoftReload(source: source)
+                } else {
+                    GhosttyApp.shared.reloadConfiguration(soft: false, source: source)
+                }
             }
             return true
         case GHOSTTY_ACTION_KEY_SEQUENCE:
