@@ -242,7 +242,7 @@ struct ProjectRoutingDecision: Codable, Equatable, Sendable {
 /// renderer consumes `renderedInstructions`; no renderer owns a fork of these
 /// scheduling rules.
 enum LeaderParallelPolicy {
-    static let version = "16"
+    static let version = "17"
     static let activation = "request-boundary-enforced"
 
     /// Ordered rules are both the canonical policy and the digest input.  Do
@@ -286,8 +286,16 @@ enum LeaderParallelPolicy {
             "After dispatch, the leader remains active: prepare acceptance checks, inspect only unowned paths, stage integration order, and review completed evidence. Never edit a worker-owned path concurrently. A leader mutation lane requires explicit disjoint ownership, isolated writes, zero overlap, and serial integration. Wait for named task IDs as `rolling-refill` describes and process each result as its task settles. Use one tm-agent wait --mode any --tasks <ids> only when no next step can start before every listed task finishes, such as a merge or final validation gate."
         ),
         (
+            "reproduce-reported-situation-first",
+            "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. If the situation cannot be reproduced, say so and name what stays unverified."
+        ),
+        (
+            "conditional-finding-check",
+            "When an investigation reports that behavior holds only under a condition, establish before implementation whether default values and every other entry point meet that condition. Treat each one that does not as part of the defect or report it as an open item."
+        ),
+        (
             "actual-diff-review-gate",
-            "For implementation requests, do not occupy validation roles in the implementation wave by default. After the actual diff is integrated, derive validation gates from changed behavior and trust boundaries: behavior or API regressions use tester; concurrency, persistence, protocol, cross-subsystem, or agent-prompt changes use reviewer; sockets, permissions, auth, shell execution, or external input use security plus tester; release-critical changes use tester plus reviewer. Small local diffs receive leader review and final verification directly. Dispatch at most two read-only validators in one wave. Give each validator one risk question, at most three primary files, and a 90-second target; split or let the leader cover broader diffs instead of duplicating a full review."
+            "For implementation requests, do not occupy validation roles in the implementation wave by default; the check in `reproduce-reported-situation-first` is not a validation gate and does not wait for integration. After the actual diff is integrated, derive validation gates from changed behavior and trust boundaries: behavior or API regressions use tester; concurrency, persistence, protocol, cross-subsystem, or agent-prompt changes use reviewer; sockets, permissions, auth, shell execution, or external input use security plus tester; release-critical changes use tester plus reviewer. Small local diffs receive leader review and final verification directly. Dispatch at most two read-only validators in one wave. Give each validator one risk question, at most three primary files, and a 90-second target; split or let the leader cover broader diffs instead of duplicating a full review."
         ),
         (
             "review-only-fast-path",
