@@ -489,6 +489,7 @@ extension TeamOrchestrator {
             let worktreeName: String?
             let worktreePath: String?
             let worktreeBranch: String?
+            let startCommit: String?
             let autoRecycleEvery: Int?
             let completedTaskCount: Int
         }
@@ -2475,6 +2476,7 @@ extension TeamOrchestrator {
                     originalAgentWorkDir: agent.originalAgentWorkDir,
                     worktreeName: agent.worktreeName, worktreePath: agent.worktreePath,
                     worktreeBranch: agent.worktreeBranch,
+                    startCommit: agent.startCommit,
                     autoRecycleEvery: agent.autoRecycleEvery,
                     completedTaskCount: agent.completedTaskCount
                 )
@@ -7347,7 +7349,10 @@ extension TeamOrchestrator {
         model: String = "sonnet",
         effort: String = "",
         cli: String = "claude",
-        agentInstanceId reservedAgentInstanceId: String? = nil
+        agentInstanceId reservedAgentInstanceId: String? = nil,
+        /// Full SHA `workingDirectory` was checked out at, when the bootstrap
+        /// that made it reported one.
+        startCommit: String? = nil
     ) async throws -> AgentMember {
         guard !projectDeletionInFlight.contains(teamName) else {
             throw RemoteAgentError.teamNotFound(teamName)
@@ -7414,6 +7419,7 @@ extension TeamOrchestrator {
         /// The branch the isolated checkout is on, recorded on the member so
         /// the topology can name it.
         var isolatedBranch: String?
+        var memberStartCommit = Self.normalizedStartCommit(startCommit)
         if team.remoteProjectLocations.containsLocation(
             hostKey: hostKey, path: requestedDirectory
         ) {
@@ -7428,6 +7434,8 @@ extension TeamOrchestrator {
             isolatedCheckout = isolated.path
             let branch = isolated.branch.trimmingCharacters(in: .whitespacesAndNewlines)
             isolatedBranch = branch.isEmpty ? nil : branch
+            // A new checkout: `startCommit` described the requested one.
+            memberStartCommit = isolated.startCommit
         } else {
             workingDirectory = requestedDirectory
         }
@@ -7539,6 +7547,7 @@ extension TeamOrchestrator {
                 isolatedCheckout: isolatedCheckout.map {
                     (path: $0, branch: isolatedBranch)
                 },
+                startCommit: memberStartCommit,
                 agentType: agentType,
                 model: model,
                 effort: effort,
@@ -7604,6 +7613,7 @@ extension TeamOrchestrator {
                     isolatedCheckout: isolatedCheckout.map {
                         (path: $0, branch: isolatedBranch)
                     },
+                    startCommit: memberStartCommit,
                     agentType: agentType,
                     model: model,
                     effort: effort,
@@ -7818,6 +7828,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout,
             worktreeBranch: isolatedBranch,
+            startCommit: memberStartCommit,
             remoteSurfaceID: attachedSurfaceID,
             remoteSurfaceSpawned: spawnedSurface,
             hostKey: hostKey,
@@ -9239,6 +9250,7 @@ extension TeamOrchestrator {
         /// Recorded on the member so the topology names where the worker
         /// actually is rather than where the creation plan said it would be.
         isolatedCheckout: (path: String, branch: String?)?,
+        startCommit: String?,
         agentType: String,
         model: String,
         effort: String = "",
@@ -9383,6 +9395,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout?.path,
             worktreeBranch: isolatedCheckout?.branch,
+            startCommit: startCommit,
             remoteSurfaceID: surfaceID,
             remoteSurfaceSpawned: true,
             remoteAgentSurface: true,
@@ -9723,6 +9736,7 @@ extension TeamOrchestrator {
         /// Recorded on the member so the topology names where the worker
         /// actually is rather than where the creation plan said it would be.
         isolatedCheckout: (path: String, branch: String?)?,
+        startCommit: String?,
         agentType: String,
         model: String,
         effort: String = "",
@@ -9882,6 +9896,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout?.path,
             worktreeBranch: isolatedCheckout?.branch,
+            startCommit: startCommit,
             hostKey: host.id,
             originalAgentWorkDir: workingDirectory
         )
@@ -10677,7 +10692,7 @@ extension TeamOrchestrator {
         agentName: String,
         requestedDirectory: String,
         leaderCommit: String
-    ) async throws -> (path: String, branch: String) {
+    ) async throws -> (path: String, branch: String, startCommit: String?) {
         let requested = requestedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requested.isEmpty, let sshTarget = host.sshTarget, !sshTarget.isEmpty else {
             throw RemoteAgentError.checkoutIsolationFailed(
@@ -10732,8 +10747,9 @@ extension TeamOrchestrator {
                 reason: "checkout planning produced no agent checkout"
             )
         }
+        let outcome: PeerProjectBootstrap.Outcome
         do {
-            try await PeerProjectBootstrap.run(
+            outcome = try await PeerProjectBootstrap.run(
                 sshTarget: sshTarget,
                 port: host.sshPort,
                 identityFile: host.identityFile,
@@ -10756,7 +10772,17 @@ extension TeamOrchestrator {
         RemoteWorkLog.info(
             "\(agentName) joins in its own checkout on \(host.displayName): \(checkout.path) (\(checkout.branch))"
         )
-        return (path: checkout.path, branch: checkout.branch)
+        return (
+            path: checkout.path,
+            branch: checkout.branch,
+            startCommit: Self.preparedStartCommit(
+                reportedBase: outcome.baseCommit,
+                ownWorktree: true,
+                primaryPolicy: .keep,
+                requestedBase: leaderCommit,
+                hasRepositoryURL: false
+            )
+        )
     }
 
     /// A detached agent's instance-tagged checkout has no future occupant, so
@@ -11148,7 +11174,8 @@ extension TeamOrchestrator {
                         model: row.preset.model,
                         effort: row.preset.effort,
                         cli: row.preset.cli,
-                        agentInstanceId: row.id.uuidString
+                        agentInstanceId: row.id.uuidString,
+                        startCommit: row.hostStartCommit
                     )
                     onRemoteAttach?(.agentAttached(name: row.preset.name, host: hostKey))
                 } catch {

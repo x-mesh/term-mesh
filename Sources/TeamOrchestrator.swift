@@ -464,6 +464,10 @@ final class TeamOrchestrator: ObservableObject {
         var worktreeName: String?
         var worktreePath: String?
         var worktreeBranch: String?
+        /// Full SHA this member's checkout was created at, when whoever made
+        /// the checkout reported it. Never derived later from a HEAD that may
+        /// have moved.
+        var startCommit: String? = nil
         /// The remote surface this agent's pane is attached to, when it runs
         /// on a peer.
         ///
@@ -643,6 +647,8 @@ final class TeamOrchestrator: ObservableObject {
         /// worktrees intentionally use other branch names; this names the ref
         /// they should inspect, not a branch they must check out.
         var projectTargetBranch: String? = nil
+        /// Full SHA the leader's checkout started from, when known.
+        var leaderStartCommit: String? = nil
         /// Stable team UUID used by the daemon for archive identity.
         /// - Pane-mode: Swift generates this at team creation (createTeam) so
         ///   archive_pane → resume_pane → destroy round-trips use the same
@@ -3225,6 +3231,7 @@ final class TeamOrchestrator: ObservableObject {
         var sharedWtName: String?
         var sharedWtPath: String?
         var sharedWtBranch: String?
+        var sharedWtStartCommit: String?
         var isolatedWorktrees = [WorktreeInfo?](repeating: nil, count: agents.count)
 
         if useWorktrees {
@@ -3240,6 +3247,7 @@ final class TeamOrchestrator: ObservableObject {
                 sharedWtName = info.name
                 sharedWtPath = info.path
                 sharedWtBranch = info.branch
+                sharedWtStartCommit = info.startCommit
                 Logger.team.info("shared worktree for team '\(name, privacy: .public)': \(info.path, privacy: .public)")
                 WorktreeLog.log("team.shared.ok team=\(name) path=\(info.path) branch=\(info.branch)")
             case .failure(let error):
@@ -3803,17 +3811,20 @@ final class TeamOrchestrator: ObservableObject {
             var wtName = sharedWtName
             var wtPath = sharedWtPath
             var wtBranch = sharedWtBranch
+            var wtStartCommit = sharedWtStartCommit
 
             if worktreeMode == "isolated", let info = isolatedWorktrees[index] {
                 agentWorkDir = info.path
                 wtName = info.name
                 wtPath = info.path
                 wtBranch = info.branch
+                wtStartCommit = info.startCommit
             }
             if case let .reuse(resumedDirectories) = isolatedResumeDecision,
                index < resumedDirectories.count {
                 let resumedWorkDir = resumedDirectories[index]
                 agentWorkDir = resumedWorkDir
+                wtStartCommit = nil
                 if worktreeMode == "isolated" {
                     wtPath = resumedWorkDir
                 }
@@ -3909,7 +3920,9 @@ final class TeamOrchestrator: ObservableObject {
                 }
                 continue
             }
-            members.append(member)
+            var recorded = member
+            recorded.startCommit = wtStartCommit
+            members.append(recorded)
         }
 
         // In adopted mode, the default panel served as anchor but is no longer needed.
@@ -3963,6 +3976,12 @@ final class TeamOrchestrator: ObservableObject {
         )
         team.delegationState = ProjectDelegationState(
             configured: delegationLevel, effective: delegationLevel
+        )
+        team.leaderStartCommit = Self.localLeaderStartCommit(
+            worktreeMode: worktreeMode,
+            sharedStartCommit: sharedWtStartCommit,
+            isolatedStartCommits: isolatedWorktrees.compactMap { $0 }.map(\.startCommit),
+            worktreeBaseCommit: worktreeBaseCommit
         )
         team.leaderReady = launchLeaderLocally && !Self.localLeaderNeedsReadinessProbe(
             launchLeaderLocally: launchLeaderLocally, leaderMode: leaderMode
@@ -6202,6 +6221,118 @@ final class TeamOrchestrator: ObservableObject {
         // where the old hardcoded "unknown" at least sent the leader to
         // team.status.
         return hasPeerMembers ? "unknown" : worktreeMode
+    }
+
+    /// A full object name (SHA-1 or SHA-256), lowercased, or nil for
+    /// anything else, so an abbreviated or empty value can never compare equal.
+    nonisolated static func normalizedStartCommit(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              value.count == 40 || value.count == 64,
+              value.allSatisfy(\.isHexDigit)
+        else { return nil }
+        return value
+    }
+
+    /// `start_commit` and `matches_leader_start` for a status payload.
+    ///
+    /// `matches_leader_start` compares only the commits the member and the
+    /// leader started from. It does not say either checkout is current now.
+    /// It is null whenever either commit is unknown.
+    nonisolated static func startCommitFields(
+        memberStartCommit: String?, leaderStartCommit: String?
+    ) -> [String: Any] {
+        let member = normalizedStartCommit(memberStartCommit)
+        let leader = normalizedStartCommit(leaderStartCommit)
+        let matches: Any
+        if let member, let leader {
+            matches = member == leader
+        } else {
+            matches = NSNull()
+        }
+        return [
+            "start_commit": member as Any? ?? NSNull(),
+            "matches_leader_start": matches,
+        ]
+    }
+
+    /// Records the commit a Project's leader checkout started from, for a
+    /// caller that resolved it outside team creation (New Project's
+    /// bootstrap). An invalid value records unknown.
+    func recordLeaderStartCommit(_ commit: String?, teamName: String) {
+        guard teams[teamName] != nil else { return }
+        teams[teamName]?.leaderStartCommit = Self.normalizedStartCommit(commit)
+    }
+
+    /// The start commit a `PeerProjectBootstrap` run vouches for on one
+    /// checkout, from the `tm-base-commit` it reported.
+    ///
+    /// A member's own worktree is at that commit only when the run pinned
+    /// worktrees to it: an aligned primary, or a requested base. A checkout
+    /// that shares the primary is at it only when the run moved the primary
+    /// there or read it from the primary's HEAD; with a requested base and the
+    /// `keep` policy the primary stays parked wherever it was.
+    nonisolated static func preparedStartCommit(
+        reportedBase: String?,
+        ownWorktree: Bool,
+        primaryPolicy: PeerProjectBootstrap.PrimaryPolicy,
+        requestedBase: String?,
+        hasRepositoryURL: Bool
+    ) -> String? {
+        guard let base = normalizedStartCommit(reportedBase) else { return nil }
+        let aligned = primaryPolicy != .keep
+        let atBase = ownWorktree
+            ? aligned || requestedBase != nil
+            : aligned || (requestedBase == nil && hasRepositoryURL)
+        return atBase ? base : nil
+    }
+
+    /// The leader's start commit for a local team, from what the daemon
+    /// reported while creating the worktrees.
+    ///
+    /// A shared leader runs in the shared worktree. An isolated leader stays in
+    /// the source checkout; without a base commit every isolated worktree is
+    /// branched from that checkout's HEAD, so their common start commit is the
+    /// leader's. With a base commit the worktrees say nothing about where the
+    /// leader is. Disagreement or a missing value means HEAD moved or the
+    /// daemon predates the field: unknown, never a guess.
+    nonisolated static func localLeaderStartCommit(
+        worktreeMode: String,
+        sharedStartCommit: String?,
+        isolatedStartCommits: [String?],
+        worktreeBaseCommit: String? = nil
+    ) -> String? {
+        switch worktreeMode {
+        case "shared":
+            return normalizedStartCommit(sharedStartCommit)
+        case "isolated":
+            guard worktreeBaseCommit == nil else { return nil }
+            let commits = isolatedStartCommits.map(normalizedStartCommit)
+            guard let first = commits.first ?? nil,
+                  commits.allSatisfy({ $0 == first })
+            else { return nil }
+            return first
+        default:
+            return nil
+        }
+    }
+
+    /// The member a hard restart installs: the respawned pane's member, with
+    /// what belongs to the member rather than to the pane carried over.
+    static func memberAfterHardRestart(
+        _ newMember: AgentMember, replacing old: AgentMember, keepDaemonAgent: Bool
+    ) -> AgentMember {
+        var member = newMember
+        member.startCommit = old.startCommit
+        if keepDaemonAgent {
+            // Same agent, same conversation: only the pane is new.
+            member.completedTaskCount = old.completedTaskCount
+            member.claudeSessionId = member.claudeSessionId ?? old.claudeSessionId
+            member.claudeSessionIdCapturedAt = member.claudeSessionIdCapturedAt
+                ?? old.claudeSessionIdCapturedAt
+        } else {
+            member.completedTaskCount = 0
+        }
+        return member
     }
 
     nonisolated static func checkoutTopologyRule(worktreeMode: String) -> String {
@@ -9443,17 +9574,9 @@ final class TeamOrchestrator: ObservableObject {
         // Authoritative completedTaskCount reset: mirror headless recycle (mod.rs:1658).
         // Both single (recycleAgent) and bulk (recycleAllAgents) paths go through here,
         // so no external post-restart reset is needed or correct.
-        var memberToSwap = newMember
-        if keepDaemonAgent {
-            // Same agent, same conversation: only the pane is new.
-            memberToSwap.completedTaskCount = old.completedTaskCount
-            memberToSwap.claudeSessionId = memberToSwap.claudeSessionId ?? old.claudeSessionId
-            memberToSwap.claudeSessionIdCapturedAt = memberToSwap.claudeSessionIdCapturedAt
-                ?? old.claudeSessionIdCapturedAt
-        } else {
-            memberToSwap.completedTaskCount = 0
-        }
-        team.agents[idx] = memberToSwap
+        team.agents[idx] = Self.memberAfterHardRestart(
+            newMember, replacing: old, keepDaemonAgent: keepDaemonAgent
+        )
         teams[teamName] = team
         TeamDataStore.shared.registerTeam(teamName, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
         syncTeamStateToDaemon()
@@ -10334,6 +10457,7 @@ final class TeamOrchestrator: ObservableObject {
             "team_uuid": team.teamUuid as Any? ?? NSNull(),
             "working_directory": team.sharedWorktreePath ?? team.workingDirectory,
             "integration_target_path": team.workingDirectory,
+            "leader_start_commit": Self.normalizedStartCommit(team.leaderStartCommit) as Any? ?? NSNull(),
             "worktree_mode": team.worktreeMode,
             // `worktree_mode` answers whether this team asked for local git
             // worktrees; it is "off" for every all-peer roster even when the
@@ -10396,6 +10520,10 @@ final class TeamOrchestrator: ObservableObject {
                 if let branch = agent.worktreeBranch {
                     info["worktree_branch"] = branch
                 }
+                for (key, value) in Self.startCommitFields(
+                    memberStartCommit: agent.startCommit,
+                    leaderStartCommit: team.leaderStartCommit
+                ) { info[key] = value }
                 // A member's own checkout: the one a task made, or the
                 // bootstrap checkout a peer member was attached into.
                 // `working_directory` below is where the pane actually is,

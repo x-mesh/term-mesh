@@ -188,6 +188,9 @@ struct TeamAgentRow: Identifiable, Equatable {
     /// The branch `PeerProjectBootstrap` put that checkout on. Empty when the
     /// members share one checkout, or before a bootstrap has run.
     var hostBranch: String = ""
+    /// Full SHA `PeerProjectBootstrap` created that checkout at. nil when it
+    /// did not report one; the member's `start_commit` then reads null.
+    var hostStartCommit: String? = nil
 
     enum ProviderBadge: Equatable {
         case none
