@@ -21,6 +21,9 @@ D  each printed reply settles its own task
 E  an empty or whitespace-only delegate is refused and creates no task
 F  wait on an unknown task id fails at once and names the id
 G  no task is delivered or started twice, and the note is delivered once
+H  each queued task, one answered at once and one that runs a few seconds,
+   ends completed with started_at <= completed_at, and the longer one is seen
+   in_progress
 
 The test also prints a timeline: when each message reached the worker, and
 the status, started_at and active_task_id of both tasks over time.
@@ -61,6 +64,7 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "")
 TAG = os.environ.get("TERMMESH_TAG", "")
 ROLE = os.environ.get("TERMMESH_PROTOCOL_ROLE", "executor")
 BUSY_SECONDS = 20
+THIRD_SECONDS = 5
 AGENT_HOST = os.environ.get("TERMMESH_PROTOCOL_AGENT_HOST", "")
 GIT_URL = os.environ.get("TERMMESH_PROTOCOL_GIT_URL", "")
 SSH_TARGET = os.environ.get("TERMMESH_PROTOCOL_SSH", "")
@@ -251,6 +255,11 @@ def parse_json(text: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def parse_ts(value: str) -> float:
+    from datetime import datetime
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
 def queue_fields(result: dict) -> dict:
     if isinstance(result.get("send"), dict):
         result = result["send"].get("result", result["send"])
@@ -389,7 +398,7 @@ def main() -> int:
     team = None
     timeline = None
     tok = uuid.uuid4().hex[:8]
-    alpha, bravo = f"ALPHA-{tok}", f"BRAVO-{tok}"
+    alpha, bravo, charlie = f"ALPHA-{tok}", f"BRAVO-{tok}", f"CHARLIE-{tok}"
     marker = f"PROTO-{tok}-PING"
     with tempfile.TemporaryDirectory(prefix="proto-") as temp_dir:
         root = Path(temp_dir).resolve()
@@ -402,6 +411,7 @@ def main() -> int:
                 team, agent = remote_project(client, root, tok)
                 busy_text = f"BUSY={BUSY_SECONDS} first task {alpha}"
                 second_text = f"second task {bravo}"
+                third_text = f"BUSY={THIRD_SECONDS} third task {charlie}"
                 note_text = f"{marker} a note for after your turn"
             elif REMOTE:
                 team, agent = remote_project(client, root, tok)
@@ -409,6 +419,8 @@ def main() -> int:
                              f"Do not edit any file. Put the word {alpha} below the header.")
                 second_text = (f"{bravo}: do not run any command and do not edit any file. "
                                f"Report at once with the word {bravo} below the header.")
+                third_text = (f"{charlie}: use the Bash tool to run exactly `sleep {THIRD_SECONDS}`, then report. "
+                              f"Do not edit any file. Put the word {charlie} below the header.")
                 note_text = f"{marker} no action needed and no task: reply with the single word noted."
             else:
                 fake.parent.mkdir()
@@ -430,6 +442,7 @@ def main() -> int:
                 print(f"native worker pid={pid} argv={argv}", flush=True)
                 busy_text = f"BUSY={BUSY_SECONDS} first task {alpha}"
                 second_text = f"second task {bravo}"
+                third_text = f"BUSY={THIRD_SECONDS} third task {charlie}"
                 note_text = f"{marker} a note for after your turn"
 
             t0 = time.time()
@@ -454,6 +467,10 @@ def main() -> int:
             names[task2] = "task2"
             delegated2_at = time.time()
             print(f"task2={task2} delegate={queue_fields(d2)}", flush=True)
+            task3, d3 = delegate(client, team, agent, third_text)
+            timeline.task_ids.append(task3)
+            names[task3] = "task3"
+            print(f"task3={task3} delegate={queue_fields(d3)}", flush=True)
 
             sent_at = time.time()
             r = tm_agent(team, "send", agent, note_text)
@@ -462,49 +479,67 @@ def main() -> int:
             check("A1 send says it is queued behind the turn",
                   send.get("queued_behind_turn") is True or send.get("delivery_scope") == "queued_local",
                   f"rc={r.returncode} {queue_fields(send)}")
-            q2 = queue_fields(d2)
+            q2, q3 = queue_fields(d2), queue_fields(d3)
             check("A2 send and delegate carry queued_behind_turn and queue_position",
                   send.get("queued_behind_turn") is True and q2.get("queued_behind_turn") is True
-                  and q2.get("queue_position") == 1 and send.get("queue_position") == 2
-                  and send.get("text_delivered") is True,
-                  f"delegate2={queue_fields(d2)} send={queue_fields(send)}")
+                  and q3.get("queued_behind_turn") is True
+                  and q2.get("queue_position") == 1 and q3.get("queue_position") == 2
+                  and send.get("queue_position") == 3 and send.get("text_delivered") is True,
+                  f"delegate2={q2} delegate3={q3} send={queue_fields(send)}")
             check("A3 stderr says queued", "queued" in r.stderr.lower() and bool(send),
                   f"stderr={r.stderr.strip()!r} stdout_json={'yes' if send else 'no'}")
 
             t1 = task_get(client, team, task1)
             t2 = task_get(client, team, task2)
+            t3 = task_get(client, team, task3)
             row = agent_status(client, team, agent)
             check("C1 running task is in_progress with started_at",
                   t1.get("status") == "in_progress" and bool(t1.get("started_at")),
                   f"status={t1.get('status')!r} started_at={t1.get('started_at')!r}")
             check("C2 running task is active_task_id", row.get("active_task_id") == task1,
                   f"active_task_id={row.get('active_task_id')!r} task1={task1} task2={task2}")
-            check("C3 second task stays assigned", t2.get("status") == "assigned",
-                  f"status={t2.get('status')!r}")
+            check("C3 queued tasks stay assigned",
+                  t2.get("status") == "assigned" and t3.get("status") == "assigned",
+                  f"task2={t2.get('status')!r} task3={t3.get('status')!r}")
 
             def settled():
-                a, b = task_get(client, team, task1), task_get(client, team, task2)
-                return (a, b) if a.get("status") not in ("assigned", "in_progress") and \
-                    b.get("status") not in ("assigned", "in_progress") else None
+                got = [task_get(client, team, tid) for tid in (task1, task2, task3)]
+                return got if all(t.get("status") not in ("assigned", "in_progress") for t in got) else None
             try:
-                a, b = wait_for(settled, BUSY_SECONDS + 240, "both tasks to settle", 1)
+                a, b, c = wait_for(settled, BUSY_SECONDS + THIRD_SECONDS + 240, "all tasks to settle", 1)
             except termmeshError:
-                a, b = task_get(client, team, task1), task_get(client, team, task2)
+                a, b, c = [task_get(client, team, tid) for tid in (task1, task2, task3)]
             time.sleep(5 if not REMOTE else 30)
             timeline.stop()
 
             text_of = lambda t: json.dumps(t.get("result") or "") + json.dumps(t.get("result_text") or "")
-            own = lambda t, mine, tid, other, other_tid: (mine in text_of(t) or tid in text_of(t)) \
-                and other not in text_of(t) and other_tid not in text_of(t)
+            ids = {task1: alpha, task2: bravo, task3: charlie}
+
+            def own(t, tid):
+                body = text_of(t)
+                others = [x for k, w in ids.items() if k != tid for x in (k, w)]
+                return (ids[tid] in body or tid in body) and not any(x in body for x in others)
             check("D replies settle their own tasks",
-                  a.get("status") == "completed" and b.get("status") == "completed"
-                  and own(a, alpha, task1, bravo, task2) and own(b, bravo, task2, alpha, task1),
-                  f"task1={a.get('status')!r} task2={b.get('status')!r}")
+                  all(t.get("status") == "completed" for t in (a, b, c))
+                  and own(a, task1) and own(b, task2) and own(c, task3),
+                  f"task1={a.get('status')!r} task2={b.get('status')!r} task3={c.get('status')!r}")
+
+            def stamps(t):
+                return t.get("started_at"), t.get("completed_at")
+            seen_running = any(tid == task3 and status == "in_progress"
+                               for _, (states, _) in timeline.rows for tid, status, _ in states)
+            ordered = lambda t: bool(t.get("started_at")) and bool(t.get("completed_at")) \
+                and parse_ts(t["started_at"]) <= parse_ts(t["completed_at"])
+            check("H queued tasks get started_at <= completed_at; the longer one is seen in_progress",
+                  ordered(b) and ordered(c) and seen_running,
+                  f"task2 (answers at once) {stamps(b)} task3 (runs {THIRD_SECONDS}s) {stamps(c)} "
+                  f"task3 seen in_progress={seen_running}")
 
             if REMOTE and REMOTE_LOG:
                 ev = [e for e in remote_log() if e["t"] >= t0 - 5]
                 recv = {"task1": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task1],
                         "task2": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task2],
+                        "task3": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task3],
                         "note": [e for e in ev if e["event"] == "recv" and e.get("marker") == marker]}
                 end = next((e for e in ev if e["event"] == "done" and e.get("task_id") == task1), None)
                 turn_end = end["t"] if end else None
@@ -513,19 +548,21 @@ def main() -> int:
                 users = [e for e in ev if e["type"] == "user"]
                 cap1 = [e for e in users if f"TASK_ID: {task1}" in e["text"]]
                 cap2 = [e for e in users if f"TASK_ID: {task2}" in e["text"]]
+                cap3 = [e for e in users if f"TASK_ID: {task3}" in e["text"]]
                 notes = [e for e in users if marker in e["text"]]
                 end1 = [e for e in ev if e["type"] == "assistant" and alpha in e["text"] and "STATUS:" in e["text"]]
-                recv = {"task1": cap1, "task2": cap2, "note": notes}
+                recv = {"task1": cap1, "task2": cap2, "task3": cap3, "note": notes}
                 turn_end = end1[0]["t"] if end1 else None
             else:
                 ev = events(log)
                 recv = {"task1": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task1],
                         "task2": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task2],
+                        "task3": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task3],
                         "note": [e for e in ev if e["event"] == "recv" and e.get("marker") == marker]}
                 end = first(log, "done", task_id=task1)
                 turn_end = end["t"] if end else None
             print("written at the worker (seconds from task 1 delegate):")
-            print(f"  task2 delegated {delegated2_at - t0:+.1f}s, note sent {sent_at - t0:+.1f}s, "
+            print(f"  task2/task3 delegated {delegated2_at - t0:+.1f}s, note sent {sent_at - t0:+.1f}s, "
                   f"task 1 turn ended {turn_end - t0 if turn_end else float('nan'):+.1f}s")
             for what, rows in recv.items():
                 print(f"  {what}: " + ", ".join(f"{e['t'] - t0:+.1f}s" for e in rows if e.get("t")))
@@ -535,8 +572,8 @@ def main() -> int:
                   f"note={note_rows[0]['t'] - t0 if note_rows else None} turn_end={turn_end - t0 if turn_end else None}")
             twice_started = {names[k]: v for k, v in timeline.started.items() if len(v) > 1}
             check("G nothing delivered or started twice",
-                  len(recv["task1"]) == 1 and len(recv["task2"]) == 1 and len(recv["note"]) == 1 and not twice_started,
-                  f"deliveries task1={len(recv['task1'])} task2={len(recv['task2'])} note={len(recv['note'])} "
+                  all(len(recv[k]) == 1 for k in ("task1", "task2", "task3", "note")) and not twice_started,
+                  f"deliveries " + " ".join(f"{k}={len(v)}" for k, v in recv.items()) + " "
                   f"started_at values={ {names[k]: sorted(v) for k, v in timeline.started.items()} }")
             timeline.print(names)
 
