@@ -111,6 +111,8 @@ final class BrewSelfUpdater {
         let launch: (Process) throws -> Void
         let terminate: (Bool) -> Void
         let caskUpgradeIsQuittingApp: () -> Bool
+        /// Terminals whose shell runs in the app and is busy; the update ends them.
+        let appShellsRunningWork: () -> Int
 
         static var live: Self {
             Self(
@@ -126,7 +128,8 @@ final class BrewSelfUpdater {
                         NSApp.terminate(nil)
                     }
                 },
-                caskUpgradeIsQuittingApp: { BrewSelfUpdater.caskUpgradeIsQuittingApp() }
+                caskUpgradeIsQuittingApp: { BrewSelfUpdater.caskUpgradeIsQuittingApp() },
+                appShellsRunningWork: { DaemonOwnedPanes.appShellsRunningWork() }
             )
         }
     }
@@ -611,6 +614,14 @@ final class BrewSelfUpdater {
         } else {
             alert.messageText = "Update term-mesh from \(installed) to \(latest)?"
             alert.informativeText = "term-mesh will quit, install the update via Homebrew, and relaunch automatically."
+        }
+        // The update quits the app like Cmd+Q does, so it names the same loss.
+        let endingWork = restart.appShellsRunningWork()
+        if endingWork > 0 {
+            alert.informativeText += "\n\n" + String(
+                format: LanguageSettings.localized(DaemonOwnedPanes.endsWorkFormat),
+                endingWork
+            )
         }
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Restart and Update")
