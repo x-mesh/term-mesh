@@ -57,8 +57,12 @@ def daemon_owned(c, surface: str) -> bool:
 
 def saved_shortcut():
     """The user's own "Split Right" binding, or None when it is the default."""
-    out = subprocess.run(["defaults", "export", DEFAULTS_DOMAIN, "-"], capture_output=True, check=True).stdout
-    return plistlib.loads(out).get(SHORTCUT_KEY)
+    # Not `defaults export`: it writes XML and fails on a domain that has a key
+    # with a null character in it.
+    prefs = Path.home() / "Library/Preferences" / f"{DEFAULTS_DOMAIN}.plist"
+    if not prefs.exists():
+        return None
+    return plistlib.loads(prefs.read_bytes()).get(SHORTCUT_KEY)
 
 
 def main() -> int:
