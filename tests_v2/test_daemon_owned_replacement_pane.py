@@ -7,7 +7,8 @@ close button, or moved to another workspace, it opens a terminal in its place
 app's own whatever the setting said, so it ended with the app.
 
 With the setting on, the only tab of one workspace is moved to another. The
-pane the first workspace opens to replace it must be daemon-owned.
+pane the first workspace opens to replace it must be daemon-owned. With the
+setting off it must be a shell of the app's own that answers.
 """
 from __future__ import annotations
 
@@ -51,6 +52,23 @@ def daemon_owned(c, surface: str) -> bool:
     return bool((c._call("debug.daemon_fallback_banner", {"surface_id": surface}) or {}).get("daemon_owned"))
 
 
+def replacement_after_move(c, made: list) -> str:
+    source = c.new_workspace()
+    made.append(source)
+    only = wait_for(lambda: sorted(surfaces(c, source)) or None, 15, "the source workspace's pane")[0]
+    c.wait_for_terminal_text(only, timeout_s=15)
+    target = c.new_workspace()
+    made.append(target)
+    wait_for(lambda: surfaces(c, target) or None, 15, "the target workspace's pane")
+
+    c.move_surface(only, workspace=target, focus=False)
+    wait_for(lambda: only in surfaces(c, target), 15, "the tab to arrive in the target workspace")
+    replaced = wait_for(lambda: (surfaces(c, source) - {only}) or None, 15, "a pane to replace the moved tab")
+    if len(replaced) != 1:
+        fail(f"the source workspace shows {len(replaced)} panes after its only tab left")
+    return next(iter(replaced))
+
+
 def main() -> int:
     r = subprocess.run(["defaults", "read", DEFAULTS_DOMAIN, ENABLED_KEY], capture_output=True, text=True)
     old = r.stdout.strip() if r.returncode == 0 else None
@@ -58,21 +76,15 @@ def main() -> int:
     try:
         subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "true"], check=True)
         with termmesh(SOCKET_PATH) as c:
-            source = c.new_workspace()
-            made.append(source)
-            only = wait_for(lambda: sorted(surfaces(c, source)) or None, 15, "the source workspace's pane")[0]
-            c.wait_for_terminal_text(only, timeout_s=15)
-            target = c.new_workspace()
-            made.append(target)
-            wait_for(lambda: surfaces(c, target) or None, 15, "the target workspace's pane")
-
-            c.move_surface(only, workspace=target, focus=False)
-            wait_for(lambda: only in surfaces(c, target), 15, "the tab to arrive in the target workspace")
-            replaced = wait_for(lambda: (surfaces(c, source) - {only}) or None, 15, "a pane to replace the moved tab")
-            if len(replaced) != 1:
-                fail(f"the source workspace shows {len(replaced)} panes after its only tab left")
-            pane = next(iter(replaced))
+            pane = replacement_after_move(c, made)
             wait_for(lambda: daemon_owned(c, pane), 20, "the replacement pane to be daemon-owned")
+
+            subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "false"], check=True)
+            pane = replacement_after_move(c, made)
+            c.wait_for_terminal_text(pane, timeout_s=15)
+            time.sleep(3)
+            if daemon_owned(c, pane):
+                fail("with the setting off the replacement pane is daemon-owned")
     finally:
         try:
             with termmesh(SOCKET_PATH) as c:
@@ -88,7 +100,7 @@ def main() -> int:
         else:
             subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool",
                             "true" if old == "1" else "false"], check=True)
-    print("PASS: the pane that replaces a workspace's last tab is daemon-owned with the setting on")
+    print("PASS: the pane that replaces a workspace's last tab follows the setting")
     return 0
 
 

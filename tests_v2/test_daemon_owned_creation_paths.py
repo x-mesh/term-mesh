@@ -8,6 +8,9 @@ when the app quits or updates:
 - a peer viewer creating a workspace on this host (performCreateWorkspace),
 - the socket's workspace.create with no command.
 
+One that starts in a command still runs it in the app, and so does every
+workspace while the setting is off.
+
 Each is checked on its own, so one run names every path that still makes an
 app shell.
 """
@@ -153,6 +156,24 @@ def main() -> int:
             if not is_daemon_owned(c, first, "the first pane of a socket workspace"):
                 failed.append("socket workspace")
 
+            def app_shell(params: dict, what: str) -> None:
+                made_ws = str((c._call("workspace.create", params) or {}).get("workspace_id") or "")
+                made.append(made_ws)
+                pane = first_pane(c, made_ws)
+                # A daemon shell attaches within seconds; watch that long.
+                deadline = time.time() + 5
+                while time.time() < deadline:
+                    if pane_state(c, pane).get("daemon_owned"):
+                        print(f"FAIL: {what} is daemon-owned")
+                        failed.append(what)
+                        return
+                    time.sleep(0.25)
+                print(f"OK: {what} runs in the app")
+
+            app_shell({"command": "/bin/cat"}, "a workspace that starts in a command")
+            subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, ENABLED_KEY, "-bool", "false"], check=True)
+            app_shell({}, "a socket workspace with the setting off")
+
     finally:
         try:
             with termmesh(SOCKET_PATH) as c:
@@ -165,7 +186,7 @@ def main() -> int:
             pass
         defaults_restore(old_setting)
     if failed:
-        fail("app shells with the setting on: " + ", ".join(failed))
+        fail("wrong shell owner: " + ", ".join(failed))
     print("PASS: a viewer's workspace and a socket workspace start in a daemon-owned shell")
     return 0
 
