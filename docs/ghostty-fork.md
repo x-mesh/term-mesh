@@ -333,6 +333,40 @@ over this summary.
   animation timer. Keep the `shaderSettling()` term in `animationWake`.
 - Upstreamable: maybe.
 
+### 11) Keep compiled link regexes across a config reload
+
+- Commit: `8b1170a0c` (config: keep compiled link regexes when a reload leaves links alone)
+- Files: `src/Surface.zig`, `src/renderer/generic.zig`, `src/renderer/link.zig`,
+  `src/renderer/message.zig`
+- Each config reload compiled the link regexes two times for each surface.
+  `Surface.DerivedConfig` compiled them, and the renderer `DerivedConfig` in
+  the change-config message compiled them again. Both ran on the thread that
+  changed the config. In term-mesh, that thread is the main thread.
+- The default URL regex is large. A dark/light switch does not change links,
+  but it is a full reload. A sample of four switches with seven terminals
+  showed 85% of `ghostty_app_update_config` in `onig_compile`.
+- `Surface.updateConfig` now calls `DerivedConfig.initReusing`. When the link
+  patterns are the same and in the same order, the previous regexes move to
+  the new config. The previous config gives them up only after the new config
+  is complete.
+- `Message.initChangeConfig` now calls `DerivedConfig.initDeferLinks`, which
+  copies the link config and does not compile it. The renderer thread's
+  `changeConfig` calls `link.Set.fromConfigReusing` before it changes other
+  state. It keeps its own regexes when the patterns are the same, and it
+  compiles new ones on the renderer thread when they are not.
+- A regex stays with its owner. No regex moves to a different thread.
+- Measured in a tagged Debug app with seven terminals, six switches for each
+  run, as the longest main-thread wait after each switch. Median: 351 ms and
+  363 ms before the change, 124 ms and 129 ms after it.
+- Tests: `fromConfigReusing keeps the compiled regexes while the patterns match`
+  (renderer/link.zig) and `Surface: a config reload with the same links keeps
+  their compiled regexes` (Surface.zig).
+- Merge note: if upstream changes `Surface.DerivedConfig.init` or the renderer
+  `DerivedConfig.init`, keep the `source` field on each link and the reuse
+  paths. A test `DerivedConfig.Link` literal needs `.source`.
+- Upstreamable: yes. Upstream compiles the regexes on each reload in the same
+  way.
+
 ## ghostty-org sync
 
 manaflow-ai stopped full syncs after 2026-07-22. The fork keeps the cmux
