@@ -458,6 +458,7 @@ enum PeerProjectBootstrap {
     }
 
     static let baseCommitMarkerPrefix = "tm-base-commit="
+    static let checkoutCommitMarkerPrefix = "tm-checkout-commit="
     static let backupRefMarkerPrefix = "tm-backup-ref="
     static let backupStashMarkerPrefix = "tm-backup-stash="
 
@@ -511,6 +512,11 @@ enum PeerProjectBootstrap {
         /// The commit the project starts from. nil when the run had no
         /// repository URL, or the primary has no commit yet.
         var baseCommit: String?
+        /// The commit each checkout was on when the run succeeded, by the path
+        /// the plan gives it. Read from the checkout itself, so a worktree
+        /// adopted from an earlier attempt reports its own commit. A path
+        /// without a readable commit is absent.
+        var checkoutCommits: [String: String] = [:]
         var backupRefs: [String] = []
         /// The stash commit's id. A `stash@{n}` name moves with every later
         /// stash, so it cannot name a backup.
@@ -532,6 +538,11 @@ enum PeerProjectBootstrap {
         return Outcome(
             primaryOwned: primaryOwned(inScriptOutput: output),
             baseCommit: values(baseCommitMarkerPrefix).last.flatMap(commitID),
+            checkoutCommits: values(checkoutCommitMarkerPrefix).reduce(into: [:]) { commits, value in
+                let parts = value.split(separator: " ", maxSplits: 1)
+                guard parts.count == 2 else { return }
+                commits[String(parts[1])] = commitID(String(parts[0]))
+            },
             backupRefs: values(backupRefMarkerPrefix),
             backupStash: values(backupStashMarkerPrefix).last
         )
@@ -996,14 +1007,21 @@ enum PeerProjectBootstrap {
         // reports instead, and only on success: a rolled-back run created
         // nothing that survives for anyone to delete.
         steps.insert("tm_primary_owned=0", at: 0)
-        let report =
-            "printf '%s%s\\n' \(quote(primaryOwnedMarkerPrefix)) \"$tm_primary_owned\""
+        let checkoutPaths = [plan.primaryPath]
+            + plan.agentCheckouts.map(\.path).filter { $0 != plan.primaryPath }
+        // The empty commit of a folder without one keeps the exit status 0.
+        let report = (checkoutPaths.map { path in
+            "printf '%s%s %s\\n' \(quote(checkoutCommitMarkerPrefix)) "
+                + "\"$(git -C \(quote(path)) rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)\" "
+                + quote(path)
+        } + ["printf '%s%s\\n' \(quote(primaryOwnedMarkerPrefix)) \"$tm_primary_owned\""])
+            .joined(separator: "; ")
         let setup = steps.joined(separator: " && ")
         // No trap means no `set -e` either, so ending the chain with the report
         // keeps a failing step's status and skips the report, as it must.
         // Only steps that can roll back call the helpers, so a script without
         // a trap has no use for them.
-        guard !rollbackSteps.isEmpty else { return "\(setup) && \(report)" }
+        guard !rollbackSteps.isEmpty else { return "\(setup) && { \(report); }" }
         let rollback = rollbackSteps.reversed().joined(separator: "; ")
         let helpers = startsAtBase ? "\(shellHelpers)\n\(baselineHelpers)\n" : "\(shellHelpers); "
         return "\(helpers)set -e; \(rollbackVariables.joined(separator: "; ")); "
@@ -1582,9 +1600,10 @@ struct ProjectFolderInspection: Equatable {
         /// Missing or empty: setup creates the project here.
         case willCreate
         /// Already the project's repository. Setup uses an empty project's as
-        /// it is, and moves a clone to the latest commit of its branch on
-        /// origin. `requestedBranch` is set when the form asked for a branch
-        /// other than the one checked out; setup switches to it.
+        /// it is, and moves the leader's clone to the latest commit of its
+        /// branch on origin; a clone on any other machine is only fetched.
+        /// `requestedBranch` is set when the form asked for a branch other
+        /// than the one checked out; setup switches the leader's clone to it.
         case reuse(branch: String?, hasChanges: Bool, requestedBranch: String? = nil)
         /// Setup would refuse this folder. `canOpenAsExisting` is true when
         /// the folder is worth keeping as the project instead.

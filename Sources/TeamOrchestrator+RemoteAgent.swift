@@ -10775,13 +10775,7 @@ extension TeamOrchestrator {
         return (
             path: checkout.path,
             branch: checkout.branch,
-            startCommit: Self.preparedStartCommit(
-                reportedBase: outcome.baseCommit,
-                ownWorktree: true,
-                primaryPolicy: .keep,
-                requestedBase: leaderCommit,
-                hasRepositoryURL: false
-            )
+            startCommit: outcome.checkoutCommits[checkout.path]
         )
     }
 
@@ -10841,6 +10835,8 @@ extension TeamOrchestrator {
         worktreeMode: String = "off",
         /// The commit `prepareCheckouts` resolved, for local worktrees.
         worktreeBaseCommit: String? = nil,
+        /// The commit `workingDirectory` is on, as `prepareCheckouts` read it.
+        workingDirectoryCommit: String? = nil,
         /// The layout `prepareCheckouts` produced, for the members' briefs.
         checkoutMode: String = "unknown",
         executionMode: String = "pane",
@@ -10988,6 +10984,7 @@ extension TeamOrchestrator {
             resumeSessionId: resumeSessionId,
             worktreeMode: worktreeMode,
             worktreeBaseCommit: worktreeBaseCommit,
+            workingDirectoryCommit: workingDirectoryCommit,
             checkoutMode: checkoutMode,
             hasPeerMembers: rows.contains { $0.hostKey != nil },
             executionMode: executionMode,

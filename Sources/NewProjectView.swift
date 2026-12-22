@@ -2134,12 +2134,14 @@ struct NewProjectView: View {
                         sourceKind: sourceKind,
                         branch: branch,
                         hasChanges: hasChanges,
-                        requestedBranch: requestedBranch
+                        requestedBranch: requestedBranch,
+                        use: folderUse
                     ),
-                    systemImage: hasChanges && sourceKind == .clone ? "exclamationmark.circle" : "checkmark.circle"
+                    systemImage: reuseNeedsAttention(hasChanges: hasChanges)
+                        ? "exclamationmark.circle" : "checkmark.circle"
                 )
                 .font(.caption)
-                .foregroundStyle(hasChanges && sourceKind == .clone ? Color.orange : Color.secondary)
+                .foregroundStyle(reuseNeedsAttention(hasChanges: hasChanges) ? Color.orange : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("newProject.folderVerdict.reuse")
             case let .blocked(reason, freeSibling, canOpenAsExisting):
@@ -2181,11 +2183,37 @@ struct NewProjectView: View {
         }
     }
 
+    /// What setup does with a clone that is already in the source folder.
+    enum FolderUse {
+        /// The leader works in it: moved to origin.
+        case leader
+        /// The leader is on another machine, and agents here get worktrees.
+        case worktreeSource
+        /// The leader is on another machine, and agents here work in it.
+        case sharedByAgents
+    }
+
+    private var folderUse: FolderUse {
+        if currentSource.hostKey == currentLeader.endpoint.hostKey { return .leader }
+        return effectiveIsolation ? .worktreeSource : .sharedByAgents
+    }
+
+    /// Setup may stop on this folder, or ask about it.
+    private func reuseNeedsAttention(hasChanges: Bool) -> Bool {
+        guard sourceKind == .clone else { return false }
+        switch folderUse {
+        case .leader: return hasChanges
+        case .worktreeSource: return false
+        case .sharedByAgents: return true
+        }
+    }
+
     static func reuseDescription(
         sourceKind: ProjectSourceKind,
         branch: String?,
         hasChanges: Bool,
-        requestedBranch: String? = nil
+        requestedBranch: String? = nil,
+        use: FolderUse
     ) -> String {
         var text = sourceKind == .clone
             ? "Already a clone of this repository"
@@ -2193,6 +2221,17 @@ struct NewProjectView: View {
         if let branch { text += " on \(branch)" }
         guard sourceKind == .clone else {
             return text + ". It is used as it is." + (hasChanges ? " It has uncommitted changes." : "")
+        }
+        switch use {
+        case .leader: break
+        case .worktreeSource:
+            return text + ". The leader is on another machine, so this folder is fetched but not moved. "
+                + "Agents here get their own worktrees at the leader's commit."
+                + (hasChanges ? " Its uncommitted changes stay here and are not in those worktrees." : "")
+        case .sharedByAgents:
+            return text + ". The leader is on another machine, so this folder is fetched but not moved. "
+                + "Agents here work directly in it, so setup stops unless it is already on the leader's commit."
+                + (hasChanges ? " Its uncommitted changes stay here." : "")
         }
         text += requestedBranch.map {
             ". It is switched to \($0) and moved to the latest commit of \($0) on origin."
@@ -4049,9 +4088,9 @@ struct NewProjectView: View {
         case let .reuse(branch, hasChanges, requestedBranch)?:
             let text = Self.reuseDescription(
                 sourceKind: sourceKind, branch: branch,
-                hasChanges: hasChanges, requestedBranch: requestedBranch
+                hasChanges: hasChanges, requestedBranch: requestedBranch, use: folderUse
             )
-            notes[sourceID] = hasChanges && sourceKind == .clone ? .warning(text) : .note(text)
+            notes[sourceID] = reuseNeedsAttention(hasChanges: hasChanges) ? .warning(text) : .note(text)
         case .willCreate?, nil:
             break
         }
@@ -5483,13 +5522,15 @@ enum ProjectCreationFlow {
         /// member runs here. The local team engine builds its own worktrees
         /// from this root.
         var localProjectPath: String?
+        /// The commit `localProjectPath` is on.
+        var localProjectCommit: String?
         /// Primary checkout on the leader's machine. nil tells a local leader
         /// to use `localProjectPath`; a remote leader always receives a path.
         var leaderProjectPath: String?
         /// The commit every member starts from, for the local team engine's
         /// worktrees. nil when the project has no repository URL.
         var baseCommit: String?
-        /// The commit the leader's checkout is on, when setup can vouch for it.
+        /// The commit the leader's checkout is on. nil when it has none.
         var leaderStartCommit: String?
         /// Checkout preparation succeeds before team installation. If the
         /// commit-time namespace gate then rejects the request, only this
@@ -5835,6 +5876,8 @@ enum ProjectCreationFlow {
             leaderWorkingDirectory: prepared.leaderProjectPath,
             worktreeMode: localWorktrees ? "isolated" : "off",
             worktreeBaseCommit: prepared.baseCommit,
+            workingDirectoryCommit: teamWorkingDirectory == prepared.localProjectPath
+                ? prepared.localProjectCommit : nil,
             // Only for a roster with peer members: `worktreeMode` above is
             // about LOCAL git worktrees and reads "off" for a peer roster the
             // bootstrap fully isolated. An all-local team is already described
@@ -6032,6 +6075,7 @@ enum ProjectCreationFlow {
         // paths: only what this run created may be deleted later.
         var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
         var localProjectPath: String?
+        var localProjectCommit: String?
         var leaderProjectPath: String?
         let gitURL = source.gitURL.trimmingCharacters(in: .whitespacesAndNewlines)
         // Defense for paths that did not come through the form's own check.
@@ -6167,13 +6211,8 @@ enum ProjectCreationFlow {
                         prepared[rowIndex].hostKey = hostKey
                         prepared[rowIndex].hostDirectory = plan.agentCheckouts[offset].path
                         prepared[rowIndex].hostBranch = plan.agentCheckouts[offset].branch
-                        prepared[rowIndex].hostStartCommit = TeamOrchestrator.preparedStartCommit(
-                            reportedBase: outcome.baseCommit,
-                            ownWorktree: plan.agentCheckouts[offset].path != plan.primaryPath,
-                            primaryPolicy: primaryPolicy,
-                            requestedBase: baseCommit,
-                            hasRepositoryURL: !gitURL.isEmpty
-                        )
+                        prepared[rowIndex].hostStartCommit = outcome
+                            .checkoutCommits[plan.agentCheckouts[offset].path]
                     }
                     RemoteProjectPaths.shared.remember(
                         host: hostKey,
@@ -6215,6 +6254,7 @@ enum ProjectCreationFlow {
                         plan: plan
                     ))
                     localProjectPath = plan.primaryPath
+                    localProjectCommit = outcome.checkoutCommits[plan.primaryPath]
                 }
 
                 var detail = "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)"
@@ -6227,13 +6267,7 @@ enum ProjectCreationFlow {
                 progress(.completed(id: stepID, detail: detail))
 
                 if placement.includesLeader {
-                    leaderStartCommit = TeamOrchestrator.preparedStartCommit(
-                        reportedBase: outcome.baseCommit,
-                        ownWorktree: false,
-                        primaryPolicy: primaryPolicy,
-                        requestedBase: baseCommit,
-                        hasRepositoryURL: !gitURL.isEmpty
-                    )
+                    leaderStartCommit = outcome.checkoutCommits[plan.primaryPath]
                     baseCommit = outcome.baseCommit
                     leaderProjectPath = placement.hostKey == nil ? nil : plan.primaryPath
                 }
@@ -6261,6 +6295,7 @@ enum ProjectCreationFlow {
             rows: prepared,
             createdPaths: createdPaths,
             localProjectPath: localProjectPath,
+            localProjectCommit: localProjectCommit,
             leaderProjectPath: leaderProjectPath,
             baseCommit: baseCommit,
             leaderStartCommit: leaderStartCommit,

@@ -2918,6 +2918,9 @@ final class TeamOrchestrator: ObservableObject {
         /// `workingDirectory`, which is parked anywhere when the leader's
         /// checkout is on another machine.
         worktreeBaseCommit: String? = nil,
+        /// The commit `workingDirectory` is on, for members that work in it
+        /// directly. Ignored when the team gets worktrees.
+        workingDirectoryCommit: String? = nil,
         /// The layout the checkouts were actually made in. Left "unknown" by
         /// callers that do not create checkouts; readers then fall back to
         /// `worktreeMode`.
@@ -3231,7 +3234,7 @@ final class TeamOrchestrator: ObservableObject {
         var sharedWtName: String?
         var sharedWtPath: String?
         var sharedWtBranch: String?
-        var sharedWtStartCommit: String?
+        var sharedWtStartCommit = useWorktrees ? nil : Self.normalizedStartCommit(workingDirectoryCommit)
         var isolatedWorktrees = [WorktreeInfo?](repeating: nil, count: agents.count)
 
         if useWorktrees {
@@ -6261,29 +6264,6 @@ final class TeamOrchestrator: ObservableObject {
     func recordLeaderStartCommit(_ commit: String?, teamName: String) {
         guard teams[teamName] != nil else { return }
         teams[teamName]?.leaderStartCommit = Self.normalizedStartCommit(commit)
-    }
-
-    /// The start commit a `PeerProjectBootstrap` run vouches for on one
-    /// checkout, from the `tm-base-commit` it reported.
-    ///
-    /// A member's own worktree is at that commit only when the run pinned
-    /// worktrees to it: an aligned primary, or a requested base. A checkout
-    /// that shares the primary is at it only when the run moved the primary
-    /// there or read it from the primary's HEAD; with a requested base and the
-    /// `keep` policy the primary stays parked wherever it was.
-    nonisolated static func preparedStartCommit(
-        reportedBase: String?,
-        ownWorktree: Bool,
-        primaryPolicy: PeerProjectBootstrap.PrimaryPolicy,
-        requestedBase: String?,
-        hasRepositoryURL: Bool
-    ) -> String? {
-        guard let base = normalizedStartCommit(reportedBase) else { return nil }
-        let aligned = primaryPolicy != .keep
-        let atBase = ownWorktree
-            ? aligned || requestedBase != nil
-            : aligned || (requestedBase == nil && hasRepositoryURL)
-        return atBase ? base : nil
     }
 
     /// The leader's start commit for a local team, from what the daemon

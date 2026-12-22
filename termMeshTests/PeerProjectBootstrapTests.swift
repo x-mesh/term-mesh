@@ -525,7 +525,9 @@ final class PeerProjectBootstrapTests: XCTestCase {
                 for: plan, gitURL: nil, sourceKind: .existingFolder
             ),
             "tm_primary_owned=0 && test -d '/app/p/x' && "
-                + "printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\""
+                + "{ printf '%s%s %s\\n' 'tm-checkout-commit=' "
+                + "\"$(git -C '/app/p/x' rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)\" '/app/p/x'; "
+                + "printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\"; }"
         )
         // The whole-script form is the only guard against a step being added
         // that nobody declared, so the named variant is spelled out too — the
@@ -542,7 +544,9 @@ final class PeerProjectBootstrapTests: XCTestCase {
                 + "&& { git -C '/app/p/x' config --local --get mem-mesh.project-id >/dev/null 2>&1 "
                 + "|| git -C '/app/p/x' config --local mem-mesh.project-id 'demo'; } "
                 + "|| true ) && "
-                + "printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\""
+                + "{ printf '%s%s %s\\n' 'tm-checkout-commit=' "
+                + "\"$(git -C '/app/p/x' rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)\" '/app/p/x'; "
+                + "printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\"; }"
         )
     }
 
@@ -2642,7 +2646,8 @@ final class PeerProjectBootstrapOwnershipTests: XCTestCase {
             "a trailing report would suppress set -e for the last setup step"
         )
         XCTAssertTrue(
-            text.contains("else printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\"; fi"),
+            text.contains("else printf '%s%s %s\\n' 'tm-checkout-commit=' ")
+                && text.contains("; printf '%s%s\\n' 'tm-primary-owned=' \"$tm_primary_owned\"; fi"),
             "with a rollback trap the report belongs on the trap's success path"
         )
     }
@@ -3400,7 +3405,10 @@ extension PeerProjectBootstrapTests {
             let run = f.shell(try f.script(base: base), shell: shell)
 
             XCTAssertEqual(run.status, 0, run.stderr)
-            XCTAssertEqual(run.outcome, .init(primaryOwned: false, baseCommit: base))
+            XCTAssertEqual(run.outcome, .init(
+                primaryOwned: false, baseCommit: base,
+                checkoutCommits: [f.primary: try f.head(f.primary), f.agent: base]
+            ))
             XCTAssertEqual(try f.head(f.agent), base)
             XCTAssertEqual(try f.branch(f.agent), "agent/a")
             XCTAssertEqual(try f.state(f.primary), before)
@@ -3416,7 +3424,9 @@ extension PeerProjectBootstrapTests {
             let run = f.shell(try f.script(policy: .align), shell: shell)
 
             XCTAssertEqual(run.status, 0, run.stderr)
-            XCTAssertEqual(run.outcome, .init(primaryOwned: false, baseCommit: base))
+            XCTAssertEqual(run.outcome, .init(
+                primaryOwned: false, baseCommit: base, checkoutCommits: [f.primary: base, f.agent: base]
+            ))
             XCTAssertEqual(try f.head(f.primary), base)
             XCTAssertEqual(try f.branch(f.primary), "main")
             XCTAssertEqual(try f.head(f.agent), base)
@@ -3428,7 +3438,9 @@ extension PeerProjectBootstrapTests {
         let base = try f.advanceOrigin()
         let run = f.shell(try f.script(branch: "main", policy: .align))
         XCTAssertEqual(run.status, 0, run.stderr)
-        XCTAssertEqual(run.outcome, .init(primaryOwned: true, baseCommit: base))
+        XCTAssertEqual(run.outcome, .init(
+            primaryOwned: true, baseCommit: base, checkoutCommits: [f.primary: base, f.agent: base]
+        ))
         XCTAssertEqual(try f.head(f.agent), base)
     }
 
@@ -3905,6 +3917,90 @@ extension PeerProjectBootstrapTests {
         XCTAssertEqual(try f.state(f.primary), before)
     }
 
+    // MARK: The commit each checkout starts on
+
+    func test_start_commit_of_agents_that_share_another_machines_primary() throws {
+        for shell in Self.shells {
+            let f = try BaselineFixture()
+            let base = try f.head(f.seed)
+            try f.advanceOrigin()
+            let script = try f.script(base: base, isolate: false, agent: true)
+            for attempt in ["cloned", "existing"] {
+                let run = f.shell(script, shell: shell)
+                XCTAssertEqual(run.status, 0, "\(attempt): \(run.stderr)")
+                XCTAssertEqual(run.outcome.checkoutCommits, [f.primary: base], attempt)
+            }
+            try f.git("reset -q --hard origin/main", in: f.primary)
+            let refused = f.shell(script, shell: shell)
+            XCTAssertNotEqual(refused.status, 0)
+            XCTAssertEqual(refused.outcome.checkoutCommits, [:])
+        }
+    }
+
+    /// Start As Is and an existing folder both cut worktrees from the primary's
+    /// HEAD, and neither moves a worktree that a retry finds.
+    func test_start_commit_without_a_base_is_what_each_checkout_is_on() throws {
+        for (kind, useURL) in [(ProjectSourceKind.clone, true), (.existingFolder, false)] {
+            for shell in Self.shells {
+                let f = try BaselineFixture()
+                try f.clonePrimary(branch: "old")
+                let head = try f.commit("own", in: f.primary)
+                try f.write("mine", "file.txt", in: f.primary)
+                let script = try f.script(kind: kind, useURL: useURL)
+
+                let first = f.shell(script, shell: shell)
+                XCTAssertEqual(first.status, 0, first.stderr)
+                XCTAssertEqual(first.outcome.checkoutCommits, [f.primary: head, f.agent: head])
+
+                let moved = try f.commit("later", in: f.primary)
+                let retry = f.shell(script, shell: shell)
+                XCTAssertEqual(retry.status, 0, retry.stderr)
+                XCTAssertEqual(retry.outcome.checkoutCommits, [f.primary: moved, f.agent: head])
+                XCTAssertEqual(try f.head(f.agent), head)
+                let fields = TeamOrchestrator.startCommitFields(
+                    memberStartCommit: retry.outcome.checkoutCommits[f.agent],
+                    leaderStartCommit: retry.outcome.checkoutCommits[f.primary]
+                )
+                XCTAssertEqual(fields["matches_leader_start"] as? Bool, false)
+            }
+        }
+    }
+
+    func test_start_commit_is_absent_for_a_folder_without_one() throws {
+        let f = try BaselineFixture()
+        try FileManager.default.createDirectory(atPath: f.primary, withIntermediateDirectories: true)
+        for repository in [false, true] {
+            if repository { try f.git("init -q", in: f.primary) }
+            for shell in Self.shells {
+                let run = f.shell(
+                    try f.script(kind: .existingFolder, isolate: false, useURL: false), shell: shell
+                )
+                XCTAssertEqual(run.status, 0, run.stderr)
+                XCTAssertEqual(run.outcome.checkoutCommits, [:])
+            }
+        }
+    }
+
+    @MainActor
+    func test_start_commit_of_the_leader_and_local_members_reaches_the_caller() async throws {
+        for gitURL in [true, false] {
+            let f = try BaselineFixture()
+            try f.clonePrimary(branch: "old")
+            let head = try f.commit("own", in: f.primary)
+            let prepared = try await ProjectCreationFlow.prepareCheckouts(
+                name: "start", rows: [],
+                source: ProjectSource(
+                    hostKey: nil, projectPath: f.primary, gitURL: gitURL ? f.origin : "", gitBranch: "",
+                    isolateAgents: false, kind: gitURL ? .clone : .existingFolder
+                ),
+                leaderHostKey: nil, leaderPrimaryPolicy: .keep
+            )
+            XCTAssertEqual(prepared.leaderStartCommit, head)
+            XCTAssertEqual(prepared.localProjectPath, f.primary)
+            XCTAssertEqual(prepared.localProjectCommit, head)
+        }
+    }
+
     // MARK: The typed error and its answer
 
     private func source(_ f: BaselineFixture, kind: ProjectSourceKind = .clone) -> ProjectSource {
@@ -3995,17 +4091,30 @@ extension PeerProjectBootstrapTests {
 
     @MainActor
     func test_texts_say_a_reused_clone_is_moved() throws {
-        let clone = NewProjectView.reuseDescription(sourceKind: .clone, branch: "main", hasChanges: true)
+        let clone = NewProjectView.reuseDescription(sourceKind: .clone, branch: "main", hasChanges: true, use: .leader)
         XCTAssertTrue(clone.contains("moved to the latest commit of its branch on origin"), clone)
         XCTAssertTrue(clone.contains("asked before anything is reset"), clone)
         XCTAssertFalse(clone.contains("as it is"), clone)
         let switched = NewProjectView.reuseDescription(
-            sourceKind: .clone, branch: "main", hasChanges: false, requestedBranch: "release"
+            sourceKind: .clone, branch: "main", hasChanges: false, requestedBranch: "release", use: .leader
         )
         XCTAssertTrue(switched.contains("switched to release"), switched)
         XCTAssertTrue(NewProjectView.reuseDescription(
-            sourceKind: .empty, branch: "main", hasChanges: false
+            sourceKind: .empty, branch: "main", hasChanges: false, use: .leader
         ).contains("used as it is"))
+
+        for (use, sentence) in [
+            (NewProjectView.FolderUse.worktreeSource, "their own worktrees at the leader's commit"),
+            (.sharedByAgents, "setup stops unless it is already on the leader's commit"),
+        ] {
+            let elsewhere = NewProjectView.reuseDescription(
+                sourceKind: .clone, branch: "main", hasChanges: true, requestedBranch: "release", use: use
+            )
+            XCTAssertTrue(elsewhere.contains("fetched but not moved"), elsewhere)
+            XCTAssertTrue(elsewhere.contains(sentence), elsewhere)
+            XCTAssertFalse(elsewhere.contains("switched"), elsewhere)
+            XCTAssertFalse(elsewhere.contains("asked before"), elsewhere)
+        }
 
         let f = try BaselineFixture()
         func command(_ kind: ProjectSourceKind) throws -> String {

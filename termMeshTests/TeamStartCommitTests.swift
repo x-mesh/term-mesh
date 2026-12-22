@@ -145,58 +145,6 @@ final class TeamStartCommitTests: XCTestCase {
         ))
     }
 
-    // MARK: - Setup-reported start commits
-
-    private func prepared(
-        _ reported: String?, ownWorktree: Bool,
-        policy: PeerProjectBootstrap.PrimaryPolicy, requestedBase: String?, url: Bool = true
-    ) -> String? {
-        TeamOrchestrator.preparedStartCommit(
-            reportedBase: reported, ownWorktree: ownWorktree, primaryPolicy: policy,
-            requestedBase: requestedBase, hasRepositoryURL: url
-        )
-    }
-
-    func testOwnWorktreeTakesTheBaseItWasPinnedTo() {
-        XCTAssertEqual(prepared(commitA, ownWorktree: true, policy: .align, requestedBase: nil), commitA)
-        XCTAssertEqual(
-            prepared(commitA, ownWorktree: true, policy: .alignAfterBackup, requestedBase: nil), commitA
-        )
-        XCTAssertEqual(prepared(commitA, ownWorktree: true, policy: .keep, requestedBase: commitA), commitA)
-        XCTAssertEqual(
-            prepared(commitA, ownWorktree: true, policy: .keep, requestedBase: commitA, url: false), commitA
-        )
-        // Not pinned: a worktree an earlier attempt left is not checked.
-        XCTAssertNil(prepared(commitA, ownWorktree: true, policy: .keep, requestedBase: nil))
-    }
-
-    func testParkedSharedPrimaryNeverReportsTheBase() {
-        // A non-leader machine received the base, and its primary was kept.
-        let member = prepared(commitA, ownWorktree: false, policy: .keep, requestedBase: commitA)
-        XCTAssertNil(member)
-        let fields = TeamOrchestrator.startCommitFields(
-            memberStartCommit: member, leaderStartCommit: commitA
-        )
-        XCTAssertTrue(fields["start_commit"] is NSNull)
-        XCTAssertTrue(fields["matches_leader_start"] is NSNull)
-    }
-
-    func testSharedPrimaryTakesTheBaseOnlyWhenItIsCheckedOutThere() {
-        XCTAssertEqual(prepared(commitA, ownWorktree: false, policy: .align, requestedBase: nil), commitA)
-        // Read from the primary's own HEAD.
-        XCTAssertEqual(prepared(commitA, ownWorktree: false, policy: .keep, requestedBase: nil), commitA)
-        XCTAssertNil(prepared(commitA, ownWorktree: false, policy: .keep, requestedBase: nil, url: false))
-        XCTAssertNil(prepared(nil, ownWorktree: false, policy: .align, requestedBase: nil))
-        XCTAssertNil(prepared("not-a-commit", ownWorktree: true, policy: .align, requestedBase: nil))
-    }
-
-    func testLeaderStartCommitFromSetupMatchesMembersOnTheSameBase() {
-        let leader = prepared(commitA, ownWorktree: false, policy: .align, requestedBase: nil)
-        let member = prepared(commitA, ownWorktree: true, policy: .keep, requestedBase: commitA)
-        let fields = TeamOrchestrator.startCommitFields(memberStartCommit: member, leaderStartCommit: leader)
-        XCTAssertEqual(fields["matches_leader_start"] as? Bool, true)
-    }
-
     func testLocalWorktreesSayNothingAboutTheLeaderWhenGivenABase() {
         XCTAssertNil(TeamOrchestrator.localLeaderStartCommit(
             worktreeMode: "isolated", sharedStartCommit: nil,
@@ -227,18 +175,25 @@ final class TeamStartCommitTests: XCTestCase {
         XCTAssertEqual(agent?["matches_leader_start"] as? Bool, false)
     }
 
-    func testLateRemoteCheckoutTakesTheCommitTheScriptReported() {
-        let output = "noise from a login shell\n\(PeerProjectBootstrap.baseCommitMarkerPrefix)\(commitA)\n"
-        let outcome = PeerProjectBootstrap.outcome(inScriptOutput: output)
-        let member = prepared(
-            outcome.baseCommit, ownWorktree: true, policy: .keep, requestedBase: commitA, url: false
+    func testSetupReportsACommitOnlyForTheCheckoutItNames() {
+        let marker = PeerProjectBootstrap.checkoutCommitMarkerPrefix
+        let outcome = PeerProjectBootstrap.outcome(inScriptOutput: """
+        noise from a login shell
+        \(PeerProjectBootstrap.baseCommitMarkerPrefix)\(commitA)
+        \(marker)\(commitB) /srv/my demo
+        \(marker) /srv/empty
+        \(marker)abc123 /srv/short
+        \(marker)\(commitA)
+        """)
+        XCTAssertEqual(outcome.checkoutCommits, ["/srv/my demo": commitB])
+        // The leader started elsewhere, and the base says nothing about this one.
+        let fields = TeamOrchestrator.startCommitFields(
+            memberStartCommit: outcome.checkoutCommits["/srv/my demo"], leaderStartCommit: commitA
         )
-        XCTAssertEqual(member, commitA)
-        // The leader moved on after the project started.
-        let fields = TeamOrchestrator.startCommitFields(memberStartCommit: member, leaderStartCommit: commitB)
         XCTAssertEqual(fields["matches_leader_start"] as? Bool, false)
-
-        let silent = PeerProjectBootstrap.outcome(inScriptOutput: "")
-        XCTAssertNil(prepared(silent.baseCommit, ownWorktree: true, policy: .keep, requestedBase: commitA, url: false))
+        let unknown = TeamOrchestrator.startCommitFields(
+            memberStartCommit: outcome.checkoutCommits["/srv/empty"], leaderStartCommit: commitA
+        )
+        XCTAssertTrue(unknown["matches_leader_start"] is NSNull)
     }
 }
