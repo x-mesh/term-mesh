@@ -1363,7 +1363,6 @@ class GhosttyApp {
         }
         logThemeAction("reload begin source=\(source) soft=\(soft)")
         resetDefaultBackgroundUpdateScope(source: "reloadConfiguration(source=\(source))")
-        if !soft { softReloads.noteFullReload() }
         if soft, let config {
             ghostty_app_update_config(app, config)
             NotificationCenter.default.post(name: .ghosttyConfigDidReload, object: nil)
@@ -1377,6 +1376,9 @@ class GhosttyApp {
         }
         loadDefaultConfigFilesWithLegacyFallback(newConfig)
         ghostty_app_update_config(app, newConfig)
+        // Only a reload that reached Ghostty covers a waiting soft reload; one
+        // that returned early above must leave it to run.
+        softReloads.noteFullReload()
         updateDefaultBackground(
             from: newConfig,
             source: "reloadConfiguration(source=\(source))",
