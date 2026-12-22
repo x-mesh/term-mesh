@@ -1609,6 +1609,16 @@ extension TerminalController {
         let workerModel = params["worker_model"] as? String
         let isolate = params["isolate"] as? Bool ?? true
         let gitURL = params["git_url"] as? String ?? ""
+        // Without an answer the attempt stops at `needs_decision`: a socket
+        // caller never resets a checkout by leaving something out.
+        let leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy
+        switch params["leader_work"] as? String {
+        case nil where params["leader_work"] == nil: leaderPrimaryPolicy = .align
+        case "backup": leaderPrimaryPolicy = .alignAfterBackup
+        case "as_is": leaderPrimaryPolicy = .keep
+        default:
+            return .err(code: "invalid_params", message: "leader_work must be backup or as_is", data: nil)
+        }
         let presets = AgentRolePresetManager.shared.presets
         let missingRoles = roles.filter {
             Self.debugProjectPreset(named: $0, presets: presets) == nil
@@ -1649,7 +1659,7 @@ extension TerminalController {
             do {
                 let created = try await ProjectCreationFlow.create(
                     name: name, directory: formDirectory, rows: rows, source: source,
-                    leader: leader, tabManager: tabManager
+                    leader: leader, leaderPrimaryPolicy: leaderPrimaryPolicy, tabManager: tabManager
                 )
                 let createdTeam = TeamOrchestrator.shared.teams[name]
                 let checkouts = createdTeam?.agents.compactMap { agent -> [String: Any]? in
@@ -1675,6 +1685,18 @@ extension TerminalController {
                     "after_process_count": ProcessTreeSnapshot.currentDescendantPIDs(
                         of: ProcessInfo.processInfo.processIdentifier
                     )?.count ?? -1,
+                ]
+            } catch let ProjectCreationFlow.CreationError.leaderWorkAtRisk(work) {
+                self.debugProjectCreationStatus[operationID] = [
+                    "state": "needs_decision", "name": name,
+                    "host": work.hostKey ?? "local", "host_name": work.host,
+                    "path": work.path, "reason": work.reason,
+                    "work_at_risk": work.kinds.map(\.rawValue),
+                    "decisions": ["backup", "as_is"],
+                    "before_team_count": beforeTeams,
+                    "before_workspace_count": beforeWorkspaces,
+                    "after_team_count": TeamOrchestrator.shared.teams.count,
+                    "after_workspace_count": tabManager.tabs.count,
                 ]
             } catch let ProjectCreationFlow.CreationError.nameConflict(conflict) {
                 let kind = Self.debugProjectConflictKind(conflict)

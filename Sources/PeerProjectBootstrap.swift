@@ -461,6 +461,39 @@ enum PeerProjectBootstrap {
     static let backupRefMarkerPrefix = "tm-backup-ref="
     static let backupStashMarkerPrefix = "tm-backup-stash="
 
+    static let workAtRiskMarkerPrefix = "tm-needs-decision="
+
+    /// Work in the leader's primary that `align` would lose and a backup can
+    /// save. The raw value is what the script prints.
+    enum WorkAtRisk: String, CaseIterable {
+        case changes, commits, branch
+
+        var description: String {
+            switch self {
+            case .changes: "uncommitted or untracked changes"
+            case .commits: "commits that are not on origin"
+            case .branch: "a local branch that does not fast-forward to origin"
+            }
+        }
+    }
+
+    /// What a refused `align` said a backup could save. Empty for every other
+    /// failure, including a refusal that a backup does not resolve.
+    static func workAtRisk(in error: Error) -> [WorkAtRisk] {
+        let output: String
+        switch error {
+        case ProjectBootstrapError.commandFailed(let message): output = message
+        case PeerHostReadinessError.sshFailed(let detail): output = detail
+        default: return []
+        }
+        let codes = output
+            .split(whereSeparator: \.isNewline)
+            .last { $0.hasPrefix(workAtRiskMarkerPrefix) }?
+            .dropFirst(workAtRiskMarkerPrefix.count)
+            .split(separator: " ") ?? []
+        return codes.compactMap { WorkAtRisk(rawValue: String($0)) }
+    }
+
     /// What a setup run may do to a primary checkout that was already there.
     enum PrimaryPolicy: Equatable {
         /// Its branch, HEAD, index and files stay as they are.
@@ -579,6 +612,23 @@ enum PeerProjectBootstrap {
       fi
       tm_base=$2
     }
+    tm_share() {
+      tm_head=$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}' || true)
+      tm_cur=$(git -C "$1" symbolic-ref -q --short HEAD || true)
+      if [ "$tm_primary_owned" != 1 ]; then
+        if [ "$tm_head" != "$tm_base" ]; then
+          tm_fail "$(printf '%s is at commit %s, but the leader starts from %s. Agents on this machine work directly in that folder. Update that checkout to the leader commit, or choose separate worktrees.' "$1" "${tm_head:-none}" "$tm_base")"
+        fi
+        return 0
+      fi
+      if [ "$tm_head" = "$tm_base" ] && [ -n "$tm_cur" ]; then return 0; fi
+      tm_remote=$(git -C "$1" for-each-ref --points-at "$tm_base" --format='%(refname:strip=3)' refs/remotes/origin | grep -vx HEAD | head -n 1 || true)
+      tm_target=${tm_remote:-${tm_cur:-term-mesh/start}}
+      if ! tm_out=$(tm_git -C "$1" checkout --quiet --no-track -B "$tm_target" "$tm_base" 2>&1) || [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
+        tm_fail "$(printf 'Could not move %s to commit %s: %s' "$1" "$tm_base" "$(tm_one_line "$tm_out")")"
+      fi
+      if [ -n "$tm_remote" ]; then git -C "$1" branch --quiet --set-upstream-to="origin/$tm_remote" "$tm_target" >/dev/null 2>&1 || true; fi
+    }
     tm_at_base() {
       if ! tm_is_repo_root "$1" || [ "$(git -C "$1" symbolic-ref -q HEAD)" != "refs/heads/$2" ]; then
         tm_fail "$(printf '%s already exists and is not the agent worktree for branch %s.' "$1" "$2")"
@@ -683,19 +733,26 @@ enum PeerProjectBootstrap {
       tm_save_head=0
       tm_save_tip=0
       tm_reason=
+      tm_loss=
       if [ -n "$tm_head" ] && tm_unpushed "$1" "$tm_head"; then
         tm_save_head=1
+        tm_loss=commits
         tm_reason="has commits on ${tm_cur:-a detached HEAD} that are not on origin. Push them"
       fi
       if [ -n "$tm_tip" ] && ! git -C "$1" merge-base --is-ancestor "$tm_tip" "$tm_base"; then
+        if [ "$tm_tip" != "$tm_head" ] || [ -z "$tm_loss" ]; then tm_loss="$tm_loss branch"; fi
         if [ "$tm_tip" = "$tm_head" ]; then tm_save_head=1; else tm_save_tip=1; fi
         if [ -z "$tm_reason" ]; then
           tm_reason="has a branch $tm_target that does not fast-forward to origin/$tm_remote. Push or reconcile it"
         fi
       fi
-      if [ "$tm_kind" = dirty ]; then tm_reason="has uncommitted changes. Commit or stash them"; fi
+      if [ "$tm_kind" = dirty ]; then
+        tm_loss="changes $tm_loss"
+        tm_reason="has uncommitted changes. Commit or stash them"
+      fi
       if [ -z "$tm_reason" ]; then return 0; fi
       if [ "$2" != backup ]; then
+        printf 'tm-needs-decision=%s\n' "$tm_loss" >&2
         tm_fail "$(printf '%s %s, then try again.' "$1" "$tm_reason")"
       fi
       tm_backup_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -710,6 +767,10 @@ enum PeerProjectBootstrap {
     /// for a project with a repository URL.
     ///
     /// `primaryPolicy` says what may happen to a primary that already exists.
+    /// An agent whose checkout is the primary itself starts there, so with a
+    /// `baseCommit` a clone this run made is moved to it, and a checkout that
+    /// was already there has to be on it.
+    ///
     /// The two `align` policies need a repository URL. They resolve the
     /// project's baseline themselves, so they take no `baseCommit`.
     static func script(
@@ -854,6 +915,9 @@ enum PeerProjectBootstrap {
             steps.append(
                 "tm_use_commit \(primary) \(quote(baseCommit)) \(hasRepositoryURL ? "always" : "missing")"
             )
+            if hasRepositoryURL, plan.agentCheckouts.contains(where: { $0.path == plan.primaryPath }) {
+                steps.append("tm_share \(primary)")
+            }
             steps.append(reportBase)
         } else if hasRepositoryURL {
             steps.append(
@@ -1517,9 +1581,10 @@ struct ProjectFolderInspection: Equatable {
     enum Verdict: Equatable {
         /// Missing or empty: setup creates the project here.
         case willCreate
-        /// Already the project's repository: setup uses it as it is.
-        /// `requestedBranch` is set when the form asked for a branch other
-        /// than the one checked out; setup does not switch it.
+        /// Already the project's repository. Setup uses an empty project's as
+        /// it is, and moves a clone to the latest commit of its branch on
+        /// origin. `requestedBranch` is set when the form asked for a branch
+        /// other than the one checked out; setup switches to it.
         case reuse(branch: String?, hasChanges: Bool, requestedBranch: String? = nil)
         /// Setup would refuse this folder. `canOpenAsExisting` is true when
         /// the folder is worth keeping as the project instead.
