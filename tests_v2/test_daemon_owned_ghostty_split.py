@@ -14,6 +14,7 @@ terminal must still open a daemon-owned pane.
 from __future__ import annotations
 
 import os
+import plistlib
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ from termmesh import termmesh, termmeshError
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
+SHORTCUT_KEY = "shortcut.splitRight"
 
 
 def fail(msg: str) -> None:
@@ -53,7 +55,14 @@ def daemon_owned(c, surface: str) -> bool:
     return bool((c._call("debug.daemon_fallback_banner", {"surface_id": surface}) or {}).get("daemon_owned"))
 
 
+def saved_shortcut():
+    """The user's own "Split Right" binding, or None when it is the default."""
+    out = subprocess.run(["defaults", "export", DEFAULTS_DOMAIN, "-"], capture_output=True, check=True).stdout
+    return plistlib.loads(out).get(SHORTCUT_KEY)
+
+
 def main() -> int:
+    old_shortcut = saved_shortcut()
     r = subprocess.run(["defaults", "read", DEFAULTS_DOMAIN, ENABLED_KEY], capture_output=True, text=True)
     old = r.stdout.strip() if r.returncode == 0 else None
     ws = None
@@ -81,6 +90,9 @@ def main() -> int:
             with termmesh(SOCKET_PATH) as c:
                 if moved:
                     c.set_shortcut("split_right", "clear")
+                    if old_shortcut is not None:
+                        subprocess.run(["defaults", "write", DEFAULTS_DOMAIN, SHORTCUT_KEY, "-data",
+                                        old_shortcut.hex()], check=True)
                 if ws is not None:
                     try:
                         c.close_workspace(ws)
