@@ -823,7 +823,7 @@ ROLE: {role}
 WHEN: {when}
 MUST: {must}
 VERIFY: {verify}
-OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT
+OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer
 FULL: {full}
 ",
         agent_name = agent_name,
@@ -877,7 +877,7 @@ ROLE: {safe_role_name}
 WHEN: {when}
 MUST: {must}
 VERIFY: {verify}
-OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT
+OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer
 FULL: {full}
 ",
         agent_name = agent_name,
@@ -956,7 +956,7 @@ pub(crate) fn source_runbook_content(role: &RunbookRole) -> String {
         out.push_str(&format!("- {item}\n"));
     }
     out.push_str(
-        "\n## Standard Reply Header\n\n```text\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nFILES: <changed paths or none>\nVERIFY: <single shell command or n/a>\nNEXT: <leader action or NONE>\nFULL_REPORT: <absolute result path or n/a>\n```\n",
+        "\n## Standard Reply Header\n\n```text\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nATTEMPT: <the task attempt, exactly as the capsule gives it>\nFILES: <changed paths or none>\nVERIFY: <single shell command or n/a>\nNEXT: <leader action or NONE>\nFULL_REPORT: <absolute result path or n/a>\n```\n",
     );
     out
 }
@@ -1467,7 +1467,7 @@ mod runbook_tests {
             "/tmp/socket",
         );
         assert!(prompt.contains("## Runbook Digest"));
-        assert!(prompt.contains("OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT"));
+        assert!(prompt.contains("OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer"));
         assert!(prompt.contains("named \"exp1\" with role \"explorer\""));
         assert!(prompt.contains(".agent-runbooks/explorer.md"));
 

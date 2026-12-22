@@ -148,18 +148,12 @@ pub(crate) fn format_task_instruction(
     team: &str,
     task: &Value,
     instruction: &str,
-    no_report: bool,
+    _no_report: bool,
     context: Option<&str>,
     fix_budget: Option<u8>,
 ) -> String {
     let task_id = task["id"].as_str().unwrap_or("");
-    // Mirror Swift formatDelegateInstruction: prepend the required final step
-    // at the top so the model sees the literal shell command before the goal.
-    let mut lines: Vec<String> = REQUIRED_FINAL_STEP_BLOCK
-        .lines()
-        .map(|s| s.to_string())
-        .collect();
-    lines.push(String::new());
+    let mut lines: Vec<String> = Vec::new();
     lines.extend(vec![
         "## Task Capsule".to_string(),
         format!("TASK_ID: {task_id}"),
@@ -169,7 +163,7 @@ pub(crate) fn format_task_instruction(
             task["status"].as_str().unwrap_or("assigned")
         ),
         "PROTOCOL: TM-PROTOCOL-v1".to_string(),
-        "OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT header plus concise summary".to_string(),
+        "OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer".to_string(),
     ]);
     if let Some(p) = task["priority"].as_u64() {
         lines.push(format!("TASK_PRIORITY: {p}"));
@@ -178,9 +172,6 @@ pub(crate) fn format_task_instruction(
     // number has to travel back in the reply header.
     let attempt = task["attempt"].as_u64().unwrap_or(1);
     lines.push(format!("TASK_ATTEMPT: {attempt}"));
-    lines.push(format!(
-        "ATTEMPT_INSTRUCTION: put `ATTEMPT: {attempt}` on the line after STATUS in your reply header"
-    ));
     if let Some(path) = task["worktree_path"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("WORKTREE_PATH: {path}"));
         if let Some(branch) = task["worktree_branch"].as_str().filter(|s| !s.is_empty()) {
@@ -287,8 +278,37 @@ pub(crate) fn format_task_instruction(
         lines.push(format!("Architecture decisions (new deps, API/schema changes) require immediate block regardless of budget."));
     }
 
-    let body = lines.join("\n");
-    append_report_suffix(body.trim(), no_report)
+    lines.extend(reporting_contract_lines(attempt));
+    lines.join("\n").trim().to_string()
+}
+
+/// The reporting rule of the app's capsule (`reportingContractLines` in
+/// Sources/TeamOrchestrator.swift); both capsules must say the same thing.
+pub(crate) fn reporting_contract_lines(attempt: u64) -> Vec<String> {
+    [
+        "",
+        "[HOW TO REPORT — required]",
+        "End your final message with these six lines, then the answer.",
+        "term-mesh reads them from that message and closes the task; without",
+        "them it stays open and the leader waits. Printing them is the whole",
+        "report: you do not need to run `tm-agent reply`.",
+        "",
+        "STATUS: DONE|BLOCKED|NEEDS_REVIEW",
+        &format!("ATTEMPT: {attempt}"),
+        "FILES: <changed paths, space-separated, or none>",
+        "VERIFY: <single shell command to verify the result, or n/a>",
+        "NEXT: <one-line action for the leader, or NONE>",
+        "FULL_REPORT: <path to a full result file, or n/a>",
+        "",
+        "Keep the ATTEMPT line exactly as written.",
+        "",
+        "Put the answer below the header: one sentence, or every item the goal",
+        "asks for. Some panes record only what is below the header, and the",
+        "task board keeps about 1500 characters, so start with the outcome.",
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect()
 }
 
 pub(crate) fn append_team_checkout_topology(
@@ -1709,7 +1729,13 @@ pub(crate) fn run_delegate(
     options: DelegateOptions<'_>,
 ) {
     match run_delegate_result(sock, team, target, text, options) {
-        Ok(v) => println!("{}", pretty(&v)),
+        Ok(v) => {
+            let delivery = if v.get("send").is_some() { &v["send"] } else { &v };
+            if let Some(notice) = queued_behind_turn_notice(delivery, target) {
+                eprintln!("{notice}");
+            }
+            println!("{}", pretty(&v))
+        }
         Err(e) => {
             eprintln!("Error: {e}");
             process::exit(1);
@@ -2344,5 +2370,33 @@ mod autonomous_outcome_tests {
             params["result"],
             "autonomous task t1 did not start: spawn claude: not found"
         );
+    }
+}
+
+#[cfg(test)]
+mod reporting_contract_tests {
+    use super::*;
+
+    #[test]
+    fn matches_the_apps_capsule_line_for_line() {
+        let swift = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../Sources/TeamOrchestrator.swift"),
+        )
+        .expect("read TeamOrchestrator.swift");
+        let start = swift
+            .find("static func reportingContractLines(attempt: Int)")
+            .expect("reportingContractLines");
+        let body = &swift[start..start + swift[start..].find("\n    }\n").expect("end")];
+        let app: Vec<String> = body
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                let quoted = line.strip_prefix('"')?.strip_suffix("\",")?;
+                Some(quoted.replace("\\(attempt)", "7").replace("\\\"", "\""))
+            })
+            .collect();
+        assert!(app.len() > 10, "parsed too few lines: {app:?}");
+        assert_eq!(reporting_contract_lines(7), app);
     }
 }

@@ -1728,20 +1728,6 @@ fn parse_worktree_policy_name(value: Option<&str>) -> WorktreePolicyArg {
 // actually run the shell command, which leaves the task stuck in "assigned" and
 // causes `tm-agent wait` to time out. The strong wording + literal example here
 // is the prompt-side mitigation; the scrollback auto-detector is the safety net.
-const REQUIRED_FINAL_STEP_BLOCK: &str = concat!(
-    "[REQUIRED FINAL STEP \u{2014} you MUST run this shell command before stopping]\n",
-    "```\n",
-    "tm-agent reply 'STATUS: DONE|BLOCKED|NEEDS_REVIEW\n",
-    "FILES: <changed paths, space-separated, or none>\n",
-    "VERIFY: <single shell command to verify, or n/a>\n",
-    "NEXT: <one-line action for leader, or NONE>\n",
-    "FULL_REPORT: <path to full result file, or n/a>\n",
-    "\n",
-    "<concise summary body>'\n",
-    "```\n",
-    "Without running this shell command the leader cannot detect completion \u{2014} the task hangs and wait times out. Printing the header text in your response is NOT enough; you must invoke the `tm-agent reply` shell command yourself.",
-);
-
 const REPORT_SUFFIX: &str = concat!(
     "\n\n",
     "[REQUIRED FINAL STEP \u{2014} you MUST run this shell command before stopping]\n",
@@ -4614,6 +4600,12 @@ mod protocol_guard_tests {
         assert!(notice.contains("executor") && notice.contains("queued"));
         assert!(queued_behind_turn_notice(&written, "executor").is_none());
         assert!(queued_behind_turn_notice(&json!({}), "executor").is_none());
+        let positioned = json!({"result": {"queued_behind_turn": true, "queue_position": 2}});
+        assert!(queued_behind_turn_notice(&positioned, "executor")
+            .expect("notice")
+            .contains("queue position 2"));
+        let not_queued = json!({"result": {"queued_behind_turn": false, "delivery_scope": "transport_write"}});
+        assert!(queued_behind_turn_notice(&not_queued, "executor").is_none());
     }
 }
 
@@ -5214,9 +5206,16 @@ fn empty_instruction_error(command: &Commands) -> Option<&'static str> {
 }
 
 fn queued_behind_turn_notice(response: &Value, agent: &str) -> Option<String> {
-    (response["result"]["delivery_scope"].as_str() == Some("queued_local")).then(|| {
+    let result = &response["result"];
+    let queued = result["queued_behind_turn"].as_bool().unwrap_or(false)
+        || result["delivery_scope"].as_str() == Some("queued_local");
+    queued.then(|| {
+        let position = result["queue_position"]
+            .as_u64()
+            .map(|n| format!(" (queue position {n})"))
+            .unwrap_or_default();
         format!(
-            "send.queued agent={agent}: {agent} is running a turn; the text is queued and is written when that turn ends"
+            "send.queued agent={agent}: {agent} is running a turn; the text is queued{position} and is written when that turn ends"
         )
     })
 }
