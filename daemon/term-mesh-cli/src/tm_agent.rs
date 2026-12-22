@@ -4588,6 +4588,36 @@ where
 }
 
 #[cfg(test)]
+mod protocol_guard_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args).expect("parse")
+    }
+
+    #[test]
+    fn empty_or_blank_instructions_are_refused_for_delegate_and_fan_out() {
+        for text in ["", "   ", " \t\n "] {
+            assert!(empty_instruction_error(&parse(&["tm-agent", "delegate", "executor", text]).command).is_some());
+            assert!(empty_instruction_error(&parse(&["tm-agent", "fan-out", text]).command).is_some());
+        }
+        assert!(empty_instruction_error(&parse(&["tm-agent", "delegate", "executor", "fix it"]).command).is_none());
+        assert!(empty_instruction_error(&parse(&["tm-agent", "fan-out", "fix it"]).command).is_none());
+        assert!(empty_instruction_error(&parse(&["tm-agent", "send", "executor", ""]).command).is_none());
+    }
+
+    #[test]
+    fn queued_notice_only_for_a_send_queued_behind_a_turn() {
+        let queued = json!({"result": {"delivery_scope": "queued_local", "text_delivered": true}});
+        let written = json!({"result": {"delivery_scope": "transport_write", "text_delivered": true}});
+        let notice = queued_behind_turn_notice(&queued, "executor").expect("notice");
+        assert!(notice.contains("executor") && notice.contains("queued"));
+        assert!(queued_behind_turn_notice(&written, "executor").is_none());
+        assert!(queued_behind_turn_notice(&json!({}), "executor").is_none());
+    }
+}
+
+#[cfg(test)]
 mod mesh_send_tests {
     use super::*;
 
@@ -5171,8 +5201,32 @@ fn request_team_name(cli: &Cli) -> String {
     resolve_team_name(cli.team.as_deref())
 }
 
+fn empty_instruction_error(command: &Commands) -> Option<&'static str> {
+    match command {
+        Commands::Delegate { text, .. } if text.trim().is_empty() => {
+            Some("delegate needs an instruction: the text is empty, so no task was created")
+        }
+        Commands::FanOut { text, .. } if text.trim().is_empty() => {
+            Some("fan-out needs an instruction: the text is empty, so no task was created")
+        }
+        _ => None,
+    }
+}
+
+fn queued_behind_turn_notice(response: &Value, agent: &str) -> Option<String> {
+    (response["result"]["delivery_scope"].as_str() == Some("queued_local")).then(|| {
+        format!(
+            "send.queued agent={agent}: {agent} is running a turn; the text is queued and is written when that turn ends"
+        )
+    })
+}
+
 fn main() {
     let cli = Cli::parse();
+    if let Some(message) = empty_instruction_error(&cli.command) {
+        eprintln!("Error: {message}");
+        process::exit(2);
+    }
     if let Commands::ClaudeQuestion { action } = &cli.command {
         let _ = claude_question::run(action);
         return;
@@ -7088,6 +7142,9 @@ fn main() {
                 let text_delivered = r["result"]["text_delivered"].as_bool().unwrap_or(false);
                 if !text_delivered {
                     eprintln!("text.delivered.false reason=team.send_ack agent={target}");
+                }
+                if let Some(notice) = queued_behind_turn_notice(r, target) {
+                    eprintln!("{notice}");
                 }
                 let return_submitted = text_delivered
                     && send_return_key_with_retry(
