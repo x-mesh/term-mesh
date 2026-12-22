@@ -13422,7 +13422,7 @@ final class ClaudeSessionWatcher {
     private var states: [String: WatchState] = [:]
     private var bound = false
 
-    static func encodedProjectDir(workDir: String) -> String {
+    nonisolated static func encodedProjectDir(workDir: String) -> String {
         // Claude names the directory by replacing every character that is not
         // an ASCII letter or digit with `-`, not only `/`: a `_` in a temp
         // path or the `.` of `~/.gk` made this miss the transcript, and the

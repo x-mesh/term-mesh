@@ -2853,12 +2853,50 @@ fn home_dir() -> Result<PathBuf, ApiError> {
         .ok_or_else(|| ApiError::conflict("session_unavailable", "HOME is not set"))
 }
 
-fn claude_session_path_in(cwd: &str, session_id: &str) -> Result<PathBuf, ApiError> {
-    let encoded = cwd.replace('/', "-");
-    Ok(home_dir()?
-        .join(".claude/projects")
-        .join(encoded)
-        .join(format!("{session_id}.jsonl")))
+/// Where claude keeps the transcript of `session_id`, started in `cwd`.
+/// claude names the project directory after the cwd with every character
+/// other than a letter or digit turned into `-`; when that guess misses, the
+/// session id alone is unique across project directories. `None` until
+/// claude writes the file.
+pub(crate) fn claude_transcript_path(
+    projects: &FsPath,
+    cwd: &str,
+    session_id: &str,
+) -> Option<PathBuf> {
+    if session_id.is_empty()
+        || !session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let file_name = format!("{session_id}.jsonl");
+    let encoded: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let guess = projects.join(encoded).join(&file_name);
+    if guess.is_file() {
+        return Some(guess);
+    }
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&file_name))
+        .find(|path| path.is_file())
+}
+
+fn claude_session_path_in(
+    projects: &FsPath,
+    cwd: &str,
+    session_id: &str,
+) -> Result<PathBuf, ApiError> {
+    claude_transcript_path(projects, cwd, session_id).ok_or_else(|| {
+        ApiError::conflict(
+            "session_unavailable",
+            "the Claude session log was not found",
+        )
+    })
 }
 
 fn codex_session_path(session_id: &str) -> Result<PathBuf, ApiError> {
@@ -3416,7 +3454,7 @@ fn session_transcript(
         )
     })?;
     let path = match agent_cli {
-        "claude" => claude_session_path_in(cwd, session_id)?,
+        "claude" => claude_session_path_in(&home_dir()?.join(".claude/projects"), cwd, session_id)?,
         "codex" => codex_session_path(session_id)?,
         _ => {
             return Err(ApiError::conflict(
@@ -4738,4 +4776,34 @@ async fn key_handler(
         "delivered": true,
     }))
     .into_response())
+}
+
+#[cfg(test)]
+mod claude_session_path_tests {
+    use super::*;
+
+    /// Claude names a project directory by turning every character that is
+    /// not an ASCII letter or digit into `-`, so `fab_refactoring` is stored
+    /// as `fab-refactoring`.
+    #[test]
+    fn a_session_in_a_directory_with_an_underscore_is_found() {
+        let projects = tempfile::tempdir().expect("tempdir");
+        let dir = projects.path().join("-w-fab-refactoring-loop-ctl");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("s1.jsonl"), b"{}\n").unwrap();
+        let path = claude_session_path_in(projects.path(), "/w/fab_refactoring/loop-ctl", "s1")
+            .expect("the session log is found");
+        assert_eq!(path, dir.join("s1.jsonl"));
+    }
+
+    /// A session whose log Claude has not written yet stays the fresh-session
+    /// answer the phone shows as "send the first message".
+    #[test]
+    fn a_session_without_a_log_is_unavailable() {
+        let projects = tempfile::tempdir().expect("tempdir");
+        let err = claude_session_path_in(projects.path(), "/w/app", "s1")
+            .and_then(|path| tail_json_lines(&path).map(|_| path))
+            .expect_err("nothing to read");
+        assert_eq!(err.code, "session_unavailable");
+    }
 }

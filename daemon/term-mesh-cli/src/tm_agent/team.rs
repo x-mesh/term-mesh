@@ -1770,13 +1770,46 @@ pub(crate) struct SessionEntry {
 pub(crate) fn claude_sessions_dir() -> Option<PathBuf> {
     let home = env::var("HOME").ok()?;
     let cwd = env::current_dir().ok()?;
-    // Claude Code encodes the project path as dash-separated: /Users/foo/bar → -Users-foo-bar
-    let encoded = cwd.to_string_lossy().replace('/', "-");
-    let dir = PathBuf::from(format!("{home}/.claude/projects/{encoded}"));
+    claude_sessions_dir_in(std::path::Path::new(&home), &cwd)
+}
+
+fn claude_sessions_dir_in(home: &std::path::Path, cwd: &std::path::Path) -> Option<PathBuf> {
+    // Claude names the directory after the path with every character that is
+    // not an ASCII letter or digit turned into `-`: /Users/a_b/.gk → -Users-a-b--gk
+    let encoded: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = home.join(".claude/projects").join(encoded);
     if dir.is_dir() {
         Some(dir)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod claude_sessions_dir_tests {
+    use super::*;
+
+    /// Claude turns every character that is not an ASCII letter or digit
+    /// into `-`, so `fab_refactoring` and `.gk` are stored as `fab-refactoring`
+    /// and `-gk`.
+    #[test]
+    fn a_directory_with_an_underscore_or_a_dot_is_found() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home
+            .path()
+            .join(".claude/projects/-w--gk-fab-refactoring-loop-ctl");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            claude_sessions_dir_in(
+                home.path(),
+                std::path::Path::new("/w/.gk/fab_refactoring/loop-ctl")
+            ),
+            Some(dir)
+        );
     }
 }
 
