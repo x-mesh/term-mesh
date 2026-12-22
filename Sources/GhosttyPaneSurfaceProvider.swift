@@ -3314,13 +3314,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         switch target {
         case .besidePane:
             guard let besidePane else { return }
-            _ = besidePane.workspace.newTerminalSurface(inPane: besidePane.pane, focus: true)
+            _ = DaemonOwnedPanes.terminalTab(in: besidePane.workspace, pane: besidePane.pane, focus: true)
         case .seedWorkspace:
             guard let named,
                   let seedPane = named.workspace.bonsplitController.focusedPaneId
                       ?? named.workspace.bonsplitController.allPaneIds.first
             else { return }
-            _ = named.workspace.newTerminalSurface(inPane: seedPane, focus: true)
+            _ = DaemonOwnedPanes.terminalTab(in: named.workspace, pane: seedPane, focus: true)
             // A seeded pane is in the same position as a created workspace's
             // root pane: the model exists, the surface does not, and only a
             // mount makes one. Ask for the mount here too, or the caller waits
@@ -3384,7 +3384,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             return
         }
         let orientation: SplitOrientation = (orientationString == "vertical") ? .vertical : .horizontal
-        guard let created = workspace.newTerminalSplit(from: panelUUID, orientation: orientation) else {
+        guard let created = DaemonOwnedPanes.terminalSplit(in: workspace, from: panelUUID, orientation: orientation) else {
             reportSplitRefusal(reason: "the workspace refused the split", surface: panelUUID)
             return
         }
