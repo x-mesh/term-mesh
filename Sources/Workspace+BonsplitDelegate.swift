@@ -497,7 +497,16 @@ extension Workspace: BonsplitDelegate {
                 scheduleFocusReconcile()
                 return
             }
-            let replacement = createReplacementTerminalPanel()
+            // The pane that takes the last tab's place is a new terminal
+            // like any other: it follows the setting for new terminals.
+            let replacement: TerminalPanel
+            if DaemonOwnedPanes.applies(to: self),
+               let emptyPane = bonsplitController.allPaneIds.first,
+               let opened = DaemonOwnedPanes.openTab(in: self, pane: emptyPane, focus: false) {
+                replacement = opened
+            } else {
+                replacement = createReplacementTerminalPanel()
+            }
             if let replacementTabId = surfaceIdFromPanelId(replacement.id),
                let replacementPane = bonsplitController.allPaneIds.first {
                 bonsplitController.focusPane(replacementPane)
