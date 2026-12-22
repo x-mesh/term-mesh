@@ -5518,6 +5518,9 @@ enum ProjectCreationFlow {
         /// checkout the user already had at the same location is theirs even
         /// when its path differs from the source project's path.
         var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
+        /// The primary checkout on each peer, for a project whose agents get
+        /// their own worktrees.
+        var remotePrimaries: [(hostKey: String, path: String)] = []
         /// Primary checkout on this Mac, when either the source, leader or a
         /// member runs here. The local team engine builds its own worktrees
         /// from this root.
@@ -5889,6 +5892,7 @@ enum ProjectCreationFlow {
             delegationLevel: leader.delegationLevel,
             projectSource: source,
             createdPaths: prepared.createdPaths,
+            remotePrimaries: prepared.remotePrimaries,
             onRemoteAttach: onAttach,
             projectCreationReservation: reservation,
             projectCreationIdentity: identity,
@@ -6074,6 +6078,7 @@ enum ProjectCreationFlow {
         // Filled from each setup script's own report, never inferred from the
         // paths: only what this run created may be deleted later.
         var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
+        var remotePrimaries: [(hostKey: String, path: String)] = []
         var localProjectPath: String?
         var localProjectCommit: String?
         var leaderProjectPath: String?
@@ -6186,17 +6191,13 @@ enum ProjectCreationFlow {
                             detail: detail
                         )
                     }
-                    if outcome.primaryOwned {
-                        createdPaths.insert(
-                            .init(hostKey: hostKey, path: plan.primaryPath)
-                        )
-                    }
                     // Agent worktrees carry this transaction's instance tag, so
                     // no earlier run and no user can have written them.
-                    for checkout in plan.agentCheckouts {
-                        createdPaths.insert(
-                            .init(hostKey: hostKey, path: checkout.path)
-                        )
+                    createdPaths.formUnion(PeerProjectBootstrap.createdPaths(
+                        hostKey: hostKey, plan: plan, primaryOwned: outcome.primaryOwned
+                    ))
+                    if source.isolateAgents {
+                        remotePrimaries.append((hostKey: hostKey, path: plan.primaryPath))
                     }
                     completed.append(CompletedPlacement(
                         hostKey: hostKey,
@@ -6300,6 +6301,7 @@ enum ProjectCreationFlow {
         return PreparedCheckouts(
             rows: prepared,
             createdPaths: createdPaths,
+            remotePrimaries: remotePrimaries,
             localProjectPath: localProjectPath,
             localProjectCommit: localProjectCommit,
             leaderProjectPath: leaderProjectPath,

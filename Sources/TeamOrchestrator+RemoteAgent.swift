@@ -7401,10 +7401,10 @@ extension TeamOrchestrator {
 
         // A late member joining one of this project's own checkouts gets an
         // instance-tagged worktree. The requested path may be the prefilled
-        // primary or another member's worktree — both are recorded in
-        // `remoteProjectLocations` — so derive the primary repository through
-        // --git-common-dir before planning. Isolation failure is fatal here:
-        // falling back would silently put two writers in one checkout.
+        // primary or another member's worktree, so derive the primary
+        // repository through --git-common-dir before planning. Isolation
+        // failure is fatal here: falling back would silently put two writers
+        // in one checkout.
         //
         // A path the project did not create stays exactly as typed. That is
         // the documented `--dir` contract, and it is what keeps non-git
@@ -7420,8 +7420,12 @@ extension TeamOrchestrator {
         /// the topology can name it.
         var isolatedBranch: String?
         var memberStartCommit = Self.normalizedStartCommit(startCommit)
-        if team.remoteProjectLocations.containsLocation(
-            hostKey: hostKey, path: requestedDirectory
+        // Both lists are read from disk too: the in-memory one is empty for a
+        // team restored after a relaunch.
+        if Self.isProjectCheckout(
+            requestedDirectory, hostKey: hostKey,
+            locations: knownRemoteProjectLocations(teamName: teamName),
+            primaries: RemoteProjectLocationStore.shared.primaries(teamName: teamName)
         ) {
             let isolated = try await Self.prepareLateAgentCheckout(
                 host: host,
@@ -7442,7 +7446,8 @@ extension TeamOrchestrator {
 
         func recordIsolatedCheckout() {
             guard let path = isolatedCheckout else { return }
-            var locations = teams[teamName]?.remoteProjectLocations ?? []
+            // Recording replaces the stored list, so start from that one too.
+            var locations = knownRemoteProjectLocations(teamName: teamName)
             let location = Team.RemoteProjectLocation(
                 hostKey: hostKey, path: path, owned: true
             )
@@ -10604,12 +10609,40 @@ extension TeamOrchestrator {
         }
     }
 
+    /// Is this directory one of the project's checkouts on that host, so that
+    /// a late agent asking for it gets a worktree of its own?
+    nonisolated static func isProjectCheckout(
+        _ directory: String,
+        hostKey: String,
+        locations: [Team.RemoteProjectLocation],
+        primaries: [(hostKey: String, path: String)]
+    ) -> Bool {
+        // `standardizingPath` drops macOS's `/private` only from a path that
+        // exists on this Mac, and these name another machine's folders.
+        func comparable(_ path: String) -> String {
+            let path = (path as NSString).standardizingPath
+            return ["/private/tmp/", "/private/var/"].contains(where: path.hasPrefix)
+                ? String(path.dropFirst("/private".count)) : path
+        }
+        let wanted = comparable(directory)
+        return (locations.map { (hostKey: $0.hostKey, path: $0.path) } + primaries).contains {
+            $0.hostKey == hostKey && comparable($0.path) == wanted
+        }
+    }
+
+    /// May detaching an agent remove its directory? Only one the project made:
+    /// an agent can also have worked in the user's own checkout.
+    nonisolated static func mayReapCheckout(
+        _ path: String, hostKey: String, locations: [Team.RemoteProjectLocation]
+    ) -> Bool {
+        ownedRemoteProjectLocations(locations).containsLocation(hostKey: hostKey, path: path)
+    }
+
     /// A late-added agent's own checkout, prepared on the host.
     ///
-    /// Called only for directories recorded as this project's
-    /// (`remoteProjectLocations`); an explicitly custom path never reaches
-    /// here. The primary is derived from the requested directory over ssh
-    /// (`--git-common-dir`), so a request pointing at an existing member's
+    /// Called only for the project's checkouts (`isProjectCheckout`); an
+    /// explicitly custom path never reaches here. The primary is derived from
+    /// the requested directory over ssh (`--git-common-dir`), so a request pointing at an existing member's
     /// worktree still creates a new sibling checkout. Every failure is
     /// surfaced because falling back would violate checkout isolation.
     nonisolated static func lateRemoteAgentCheckoutPlan(
@@ -10792,8 +10825,9 @@ extension TeamOrchestrator {
                   .trimmingCharacters(in: .whitespacesAndNewlines),
               !workDir.isEmpty,
               teams[teamName] != nil,
-              knownRemoteProjectLocations(teamName: teamName)
-                  .containsLocation(hostKey: hostKey, path: workDir),
+              Self.mayReapCheckout(
+                  workDir, hostKey: hostKey, locations: knownRemoteProjectLocations(teamName: teamName)
+              ),
               let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
               let sshTarget = host.sshTarget, !sshTarget.isEmpty
         else { return }
@@ -10850,6 +10884,9 @@ extension TeamOrchestrator {
         /// it. Empty means nothing here is deletable, which is the safe answer
         /// for a caller that did not run a bootstrap.
         createdPaths: Set<PeerProjectBootstrap.CreatedPath> = [],
+        /// The primaries a later agent may ask to work in, and gets a worktree
+        /// of instead.
+        remotePrimaries: [(hostKey: String, path: String)] = [],
         onRemoteAttach: ((RemoteAttachOutcome) -> Void)? = nil,
         projectCreationReservation: ProjectCreationReservation? = nil,
         projectCreationIdentity: ProjectCreationIdentity? = nil,
@@ -11042,6 +11079,9 @@ extension TeamOrchestrator {
             recordRemoteProjectLocations(
                 teamName: team.id,
                 locations: team.remoteProjectLocations
+            )
+            RemoteProjectLocationStore.shared.replacePrimaries(
+                teamName: team.id, primaries: remotePrimaries
             )
         }
 

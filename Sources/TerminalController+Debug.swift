@@ -1347,17 +1347,9 @@ extension TerminalController {
                                 return
                             }
                             // Same rule as production: only what this run made.
-                            var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
-                            if outcome.primaryOwned {
-                                createdPaths.insert(
-                                    .init(hostKey: hostKey, path: plan.primaryPath)
-                                )
-                            }
-                            for checkout in plan.agentCheckouts {
-                                createdPaths.insert(
-                                    .init(hostKey: hostKey, path: checkout.path)
-                                )
-                            }
+                            let createdPaths = PeerProjectBootstrap.createdPaths(
+                                hostKey: hostKey, plan: plan, primaryOwned: outcome.primaryOwned
+                            )
                             let rows: [TeamAgentRow] = plan.agentCheckouts.compactMap { checkout in
                                 guard var preset = Self.debugProjectPreset(
                                     named: checkout.agent, presets: presets

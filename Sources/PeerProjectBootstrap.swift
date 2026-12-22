@@ -441,6 +441,15 @@ enum PeerProjectBootstrap {
         let path: String
     }
 
+    /// What a successful run of `plan` made on `hostKey`. Agents that share the
+    /// primary name it as their checkout, and only `primaryOwned` says whether
+    /// that folder is the run's or the user's.
+    static func createdPaths(hostKey: String?, plan: Plan, primaryOwned: Bool) -> Set<CreatedPath> {
+        var paths = Set(plan.agentCheckouts.map(\.path).filter { $0 != plan.primaryPath })
+        if primaryOwned { paths.insert(plan.primaryPath) }
+        return Set(paths.map { CreatedPath(hostKey: hostKey, path: $0) })
+    }
+
     /// How the setup script reports what it actually created, and how the
     /// Swift side reads that answer back out of the run's stdout.
     static let primaryOwnedMarkerPrefix = "tm-primary-owned="

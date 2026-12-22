@@ -138,6 +138,99 @@ final class RemoteLaunchCompensationRegression169Tests: XCTestCase {
         )
     }
 
+    // MARK: The primary of a host the project was prepared on
+
+    private let primaries = [(hostKey: "ssh:mac", path: "/tmp/p/demo")]
+
+    func testLateAgentGetsAWorktreeOfAUserOwnedPrimary() {
+        for directory in ["/tmp/p/demo", "/tmp/p/demo/", "/private/tmp/p/demo"] {
+            XCTAssertTrue(TeamOrchestrator.isProjectCheckout(
+                directory, hostKey: "ssh:mac", locations: [], primaries: primaries
+            ), directory)
+        }
+        let member = Location(hostKey: "ssh:mac", path: "/tmp/p/demo-executor-1", owned: true)
+        XCTAssertTrue(TeamOrchestrator.isProjectCheckout(
+            member.path, hostKey: "ssh:mac", locations: [member], primaries: primaries
+        ))
+    }
+
+    func testLateAgentWorksDirectlyInAnUnrelatedDirectory() {
+        for (directory, hostKey) in [
+            ("/tmp/p/other", "ssh:mac"), ("/tmp/p/demo/sub", "ssh:mac"),
+            ("/tmp/p/demo-2", "ssh:mac"), ("/tmp/p/demo", "ssh:linux"),
+        ] {
+            XCTAssertFalse(TeamOrchestrator.isProjectCheckout(
+                directory, hostKey: hostKey, locations: [], primaries: primaries
+            ), "\(hostKey):\(directory)")
+        }
+        // A project without separate worktrees records no primary.
+        XCTAssertFalse(TeamOrchestrator.isProjectCheckout(
+            "/tmp/p/demo", hostKey: "ssh:mac", locations: [], primaries: []
+        ))
+    }
+
+    @MainActor
+    func testPrimariesSurviveARelaunchAndNeverBecomeDeletable() throws {
+        let suite = "tm-primaries-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let worktree = (hostKey: "ssh:mac", path: "/tmp/p/demo-executor-1", owned: true)
+        let store = RemoteProjectLocationStore(defaults: defaults)
+        store.replace(teamName: "demo", locations: [worktree])
+        store.replacePrimaries(teamName: "demo", primaries: primaries)
+        store.replace(teamName: "demo", locations: [worktree])
+
+        let relaunched = RemoteProjectLocationStore(defaults: defaults)
+        XCTAssertEqual(relaunched.primaries(teamName: "demo").map(\.path), ["/tmp/p/demo"])
+        XCTAssertTrue(relaunched.primaries(teamName: "other").isEmpty)
+        // Everything deletion, reaping and conflict checks read.
+        XCTAssertEqual(relaunched.locations(teamName: "demo").map(\.path), [worktree.path])
+
+        relaunched.forget(teamName: "demo")
+        XCTAssertTrue(RemoteProjectLocationStore(defaults: defaults).primaries(teamName: "demo").isEmpty)
+    }
+
+    @MainActor
+    func testProjectDeletionAndReapingLeaveTheRecordedPrimaryAlone() {
+        let team = "primary-\(UUID().uuidString)"
+        let store = RemoteProjectLocationStore.shared
+        defer { store.forget(teamName: team) }
+        store.replace(teamName: team, locations: [
+            (hostKey: "ssh:mac", path: "/tmp/p/demo-executor-1", owned: true),
+        ])
+        store.replacePrimaries(teamName: team, primaries: primaries)
+
+        let known = TeamOrchestrator.shared.knownRemoteProjectLocations(teamName: team)
+        XCTAssertEqual(
+            TeamOrchestrator.projectLocationsForFilesystemDeletion(known, removalScope: .fullDelete)
+                .map(\.path),
+            ["/tmp/p/demo-executor-1"]
+        )
+        XCTAssertTrue(TeamOrchestrator.mayReapCheckout(
+            "/tmp/p/demo-executor-1", hostKey: "ssh:mac", locations: known
+        ))
+        XCTAssertFalse(TeamOrchestrator.mayReapCheckout("/tmp/p/demo", hostKey: "ssh:mac", locations: known))
+        XCTAssertFalse(TeamOrchestrator.mayReapCheckout(
+            "/srv/source", hostKey: "ssh:mac",
+            locations: [Location(hostKey: "ssh:mac", path: "/srv/source", owned: false)]
+        ), "a source checkout can itself be a clean linked worktree")
+    }
+
+    func testAgentsSharingAUserOwnedPrimaryDoNotMakeItDeletable() {
+        func created(isolate: Bool, owned: Bool) -> Set<String> {
+            let plan = PeerProjectBootstrap.plan(
+                projectRoot: "/srv", projectName: "demo", agents: ["a"], isolateAgents: isolate
+            )
+            return Set(PeerProjectBootstrap.createdPaths(
+                hostKey: "ssh:mac", plan: plan, primaryOwned: owned
+            ).map(\.path))
+        }
+        XCTAssertEqual(created(isolate: false, owned: false), [])
+        XCTAssertEqual(created(isolate: false, owned: true), ["/srv/demo"])
+        XCTAssertEqual(created(isolate: true, owned: false), ["/srv/demo-a"])
+        XCTAssertEqual(created(isolate: true, owned: true), ["/srv/demo", "/srv/demo-a"])
+    }
+
     func testLegacyRemoteLocationRecordDecodesAsUnowned() throws {
         let data = try JSONSerialization.data(withJSONObject: [
             "teamName": "legacy", "hostKey": host, "path": "/srv/user-checkout",
