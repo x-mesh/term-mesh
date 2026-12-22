@@ -3448,7 +3448,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             #endif
             return nil
         }
-        let workspace = tabManager.addWorkspace(select: false)
+        let workspace = tabManager.addUserWorkspace(select: false)
         workspace.setCustomTitle(title)
         // Created but not selected, so nothing mounts it, so its root pane
         // never gets a surface and the caller sees an empty workspace forever.
