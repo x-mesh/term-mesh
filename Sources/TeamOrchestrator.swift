@@ -1925,6 +1925,15 @@ final class TeamOrchestrator: ObservableObject {
         var startedAt: Date?
         var completedAt: Date?
         var lastProgressAt: Date?
+
+        /// Orders one worker's open tasks for "which one is active": the task
+        /// it is running, then the most recently updated. A task queued behind
+        /// a running one is always the newer of the two.
+        func precedesAsActiveTask(_ other: TeamTask) -> Bool {
+            let isRunning = status == "in_progress"
+            guard isRunning == (other.status == "in_progress") else { return isRunning }
+            return updatedAt > other.updatedAt
+        }
     }
 
     /// Injected daemon service (defaults to singleton for backward compatibility).
@@ -7606,7 +7615,8 @@ final class TeamOrchestrator: ObservableObject {
         panelId: UUID? = nil,
         route: String? = nil,
         waveId: String? = nil,
-        completion: ((Bool) -> Void)? = nil
+        completion: ((Bool) -> Void)? = nil,
+        disposition: ((AgentSession.SendDisposition) -> Void)? = nil
     ) -> DelegateOutcome {
         let title = taskTitle?.nilIfBlank ?? String(text.prefix(80))
         guard let team = teams[teamName] else { return .noSuchAgent }
@@ -7818,7 +7828,8 @@ final class TeamOrchestrator: ObservableObject {
                 tabManager: tabManager,
                 withReturn: submit,
                 recordPendingReturnFor: target.agentInstanceId,
-                completion: markOnDelivery
+                completion: markOnDelivery,
+                disposition: disposition
             )
             return .delivered(
                 DelegateResult(
@@ -7841,7 +7852,8 @@ final class TeamOrchestrator: ObservableObject {
             text: instruction,
             tabManager: tabManager,
             withReturn: submit,
-            completion: markOnDelivery
+            completion: markOnDelivery,
+            disposition: disposition
         )
         return .delivered(
             DelegateResult(
@@ -7917,7 +7929,7 @@ final class TeamOrchestrator: ObservableObject {
             "TASK_PRIORITY: \(task.priority)",
             "TASK_ATTEMPT: \(task.currentAttempt)",
             "PROTOCOL: TM-PROTOCOL-v1",
-            "OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT header plus concise summary",
+            "OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer",
         ]
         if let path = task.worktreePath?.nilIfBlank {
             lines.append("WORKTREE_PATH: \(path)")
@@ -7947,15 +7959,24 @@ final class TeamOrchestrator: ObservableObject {
             checkoutPath: target.worktreePath ?? target.originalAgentWorkDir
         ))
         lines.append(contentsOf: workerCheckoutTopologyLines(teamName: teamName, target: target))
-        lines.append(contentsOf: [
+        lines.append(contentsOf: Self.reportingContractLines(attempt: task.currentAttempt))
+        return lines.joined(separator: "\n")
+    }
+
+    /// How a worker reports, worded to hold on every pane. A native pane files
+    /// the whole final message, a terminal pane only what follows the last
+    /// header line, and the board keeps the first 1500 characters of either.
+    static func reportingContractLines(attempt: Int) -> [String] {
+        [
             "",
             "[HOW TO REPORT — required]",
-            "Close your reply with these lines. term-mesh reads them off your",
-            "pane and closes the task; without them it stays open and the",
-            "leader waits.",
+            "End your final message with these six lines, then the answer.",
+            "term-mesh reads them from that message and closes the task; without",
+            "them it stays open and the leader waits. Printing them is the whole",
+            "report: you do not need to run `tm-agent reply`.",
             "",
             "STATUS: DONE|BLOCKED|NEEDS_REVIEW",
-            "ATTEMPT: \(task.currentAttempt)",
+            "ATTEMPT: \(attempt)",
             "FILES: <changed paths, space-separated, or none>",
             "VERIFY: <single shell command to verify the result, or n/a>",
             "NEXT: <one-line action for the leader, or NONE>",
@@ -7965,17 +7986,10 @@ final class TeamOrchestrator: ObservableObject {
             // one, so the number has to travel with the header.
             "Keep the ATTEMPT line exactly as written.",
             "",
-            // Anything written above the header is not captured — the reply is
-            // read from STATUS onward — so an answer put before it is lost to
-            // everything but the pane. Asking for it after the header is what
-            // puts the outcome on the board next to the task.
-            "Then one last line: the answer or outcome in a sentence. Put it",
-            "after the header, not before — text above STATUS is not captured.",
-            "",
-            "Running `tm-agent reply '<the same header>'` as a shell command",
-            "does the same thing and is exact — either is fine.",
-        ])
-        return lines.joined(separator: "\n")
+            "Put the answer below the header: one sentence, or every item the goal",
+            "asks for. Some panes record only what is below the header, and the",
+            "task board keeps about 1500 characters, so start with the outcome.",
+        ]
     }
 
     /// The project ref and the worker checkout have different jobs. Keeping
@@ -8229,6 +8243,7 @@ final class TeamOrchestrator: ObservableObject {
             end += 1
         }
 
+        let attemptLine = AgentPipeCompletion.taskAttempt(in: text).map { ["ATTEMPT: \($0)"] } ?? []
         lines.replaceSubrange(start..<end, with: [
             "[FINAL LINE — end your reply with this header, one field per line]",
             // Not `DONE|BLOCKED|NEEDS_REVIEW`: measured, codex read the
@@ -8236,6 +8251,7 @@ final class TeamOrchestrator: ObservableObject {
             // header on one line — `STATUS: DONE|FILES: none|…` — which parses
             // the status as everything after it.
             "STATUS: <DONE, BLOCKED, or NEEDS_REVIEW>",
+        ] + attemptLine + [
             "FILES: <changed paths or none>",
             "VERIFY: <single shell command or n/a>",
             "NEXT: <action or NONE>",
@@ -8267,6 +8283,13 @@ final class TeamOrchestrator: ObservableObject {
                 teamName: teamName, agentName: agentName,
                 agentInstanceId: agentInstanceId, taskId: taskId
             )?.worktreePath
+        }
+        session.onTaskTurnStarted = { taskId, attempt in
+            AutoReplyEmit.startAssignedTask(
+                teamName: teamName, agentName: agentName,
+                agentInstanceId: agentInstanceId,
+                taskId: taskId, attempt: attempt
+            )
         }
         session.onTurnEnd = { [weak session] final, _, taskId in
             let reportTaskId = taskId.flatMap {
@@ -13370,7 +13393,7 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
-    /// Derive each assignee's newest active task once before serializing a
+    /// Derive each assignee's active task once before serializing a
     /// team's agents. Keeping the existing entry on equal timestamps preserves
     /// the task-board order that the previous sort exposed for ties.
     static func activeTasksByAssignee(in tasks: [TeamTask]) -> [String: TeamTask] {
@@ -13379,7 +13402,7 @@ final class TeamOrchestrator: ObservableObject {
             guard let assignee = task.assignee, !isTerminalTaskStatus(task.status) else {
                 continue
             }
-            guard let current = activeTasks[assignee], current.updatedAt >= task.updatedAt else {
+            guard let current = activeTasks[assignee], !task.precedesAsActiveTask(current) else {
                 activeTasks[assignee] = task
                 continue
             }
@@ -13390,8 +13413,7 @@ final class TeamOrchestrator: ObservableObject {
     private func activeTask(for teamName: String, agentName: String) -> TeamTask? {
         taskBoards[teamName, default: []]
             .filter { $0.assignee == agentName && !Self.isTerminalTaskStatus($0.status) }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .first
+            .min { $0.precedesAsActiveTask($1) }
     }
 
     private static func isTerminalTaskStatus(_ status: String) -> Bool {

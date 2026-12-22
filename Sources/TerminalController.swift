@@ -4671,7 +4671,8 @@ class TerminalController {
             agentInstanceId: agentInstanceId,
             sendSequenceID: sendSequenceAware ? sendGate.sequenceID : nil,
             returnRequired: !deliveredNatively,
-            deliveryScope: deliveryScope
+            deliveryScope: deliveryScope,
+            turnQueue: turnQueueFields(nativeDisposition)
         )
     }
 
@@ -4682,6 +4683,19 @@ class TerminalController {
         case .remoteFailed: return "peer_transport_failed"
         case .queuedBehindTurn: return "queued_local"
         default: return "transport_write"
+        }
+    }
+
+    /// Whether the instruction is parked behind a running turn, in fields of
+    /// their own: `sent` and `text_delivered` stay true for a parked one because
+    /// the CLI and the daemon re-send or report failure when they are false.
+    /// Empty when the transport cannot tell (a terminal pane).
+    func turnQueueFields(_ disposition: AgentSession.SendDisposition?) -> [String: Any] {
+        switch disposition {
+        case nil: return [:]
+        case .queuedBehindTurn(let position):
+            return ["queued_behind_turn": true, "queue_position": position]
+        default: return ["queued_behind_turn": false]
         }
     }
 
@@ -4701,7 +4715,8 @@ class TerminalController {
         agentInstanceId: String,
         sendSequenceID: String? = nil,
         returnRequired: Bool? = nil,
-        deliveryScope: String = "transport_write"
+        deliveryScope: String = "transport_write",
+        turnQueue: [String: Any] = [:]
     ) -> String {
         guard dispatched else {
             return v2Error(id: id, code: "not_found", message: "Agent or team not found")
@@ -4715,6 +4730,7 @@ class TerminalController {
             "agent_name": agentName,
             "agent_instance_id": agentInstanceId,
         ]
+        for (key, value) in turnQueue { delivery[key] = value }
         if textDelivered, let sendSequenceID {
             delivery["send_sequence_id"] = sendSequenceID
         }
@@ -6083,6 +6099,13 @@ class TerminalController {
             return v2Error(id: id, code: "invalid_params", message: "Missing text")
         }
 
+        guard text.nilIfBlankTC != nil else {
+            return v2Error(
+                id: id, code: "invalid_params",
+                message: "Instruction text is empty; no task was created"
+            )
+        }
+
         // Reject comma-separated agent names — fan-out should be handled client-side
         if agentName.contains(",") {
             return v2Error(id: id, code: "invalid_params",
@@ -6176,6 +6199,7 @@ class TerminalController {
         // The Rust CLI sends Return via team.send_key only after receiving this ack,
         // eliminating the race between paste flush and the previous 150ms fixed sleep.
         var capturedOutcome: TeamOrchestrator.DelegateOutcome? = nil
+        var nativeDisposition: AgentSession.SendDisposition?
         let textDelivered: Bool = await withCheckedContinuation { cont in
             var resumed = false
             let resume: (Bool) -> Void = { ok in
@@ -6217,7 +6241,8 @@ class TerminalController {
                     tabManager: tabManager,
                     route: route,
                     waveId: waveId,
-                    completion: { ok in resume(ok) }
+                    completion: { ok in resume(ok) },
+                    disposition: { nativeDisposition = $0 }
                 )
                 capturedOutcome = outcome
                 if case .delivered = outcome {} else { resume(false) }
@@ -6309,7 +6334,7 @@ class TerminalController {
         // The Rust CLI sends Return separately via team.send_key RPC after this
         // ack — unless return_required says the assignee is native and the
         // stdin write already was the whole turn.
-        return v2Ok(id: id, result: [
+        var delivery: [String: Any] = [
             "task": store.taskDictionary(delegateResult.task),
             "sent": true,
             "text_delivered": textDelivered,
@@ -6317,7 +6342,9 @@ class TerminalController {
             "return_required": delegateResult.returnRequired,
             "request_replayed": delegateResult.requestReplayed,
             "agent_instance_id": delegateResult.task.assigneeInstanceId as Any? ?? NSNull(),
-        ])
+        ]
+        for (key, value) in turnQueueFields(nativeDisposition) { delivery[key] = value }
+        return v2Ok(id: id, result: delivery)
     }
 
     func teamDelegateDeliveryFailureResponse(

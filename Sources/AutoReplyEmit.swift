@@ -260,6 +260,37 @@ enum AutoReplyEmit {
         ) != nil
     }
 
+    /// Move a task to `in_progress` when its worker's turn really begins.
+    ///
+    /// Only from `assigned`: a re-sent capsule must not undo a verdict. Every
+    /// condition is checked again under the store lock, so a completion or a
+    /// reassignment that landed first wins.
+    @discardableResult
+    static func startAssignedTask(
+        teamName: String,
+        agentName: String,
+        agentInstanceId: String?,
+        taskId: String,
+        attempt: Int?,
+        store: TeamDataStore = .shared
+    ) -> Bool {
+        guard let task = store.getTask(teamName: teamName, taskId: taskId),
+              task.assignee == agentName,
+              store.agentIdentityMatches(
+                  teamName: teamName, agentName: agentName,
+                  expectedInstanceId: task.assigneeInstanceId,
+                  reportedInstanceId: agentInstanceId)
+        else { return false }
+        return store.updateTask(
+            teamName: teamName, taskId: taskId,
+            status: "in_progress",
+            expectedStatus: "assigned",
+            expectedAssignee: agentName,
+            expectedAssigneeInstanceId: task.assigneeInstanceId,
+            expectedAttempt: attempt
+        ) != nil
+    }
+
     static let unsettledStatuses: Set<String> = ["assigned", "in_progress"]
 
     /// Move a task its worker never settled to `blocked`.
