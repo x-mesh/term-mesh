@@ -135,6 +135,27 @@ pub(crate) fn initialize_wait_task_scope(
     (task_ids, is_explicit)
 }
 
+/// Task ids the app answers with `not_found`. A lookup that fails to reach
+/// the app is not proof that the task is missing, so it is left to polling.
+pub(crate) fn missing_wait_tasks(
+    task_ids: &std::collections::HashSet<String>,
+    lookup: impl Fn(&str) -> Result<Value, String>,
+) -> Vec<String> {
+    let mut missing: Vec<String> = task_ids
+        .iter()
+        .filter(|id| {
+            matches!(
+                lookup(id),
+                Ok(response) if response["ok"] == json!(false)
+                    && response["error"]["code"].as_str() == Some("not_found")
+            )
+        })
+        .cloned()
+        .collect();
+    missing.sort();
+    missing
+}
+
 pub(crate) fn should_discover_wait_tasks(
     explicit_task_scope: bool,
     tracked_initialized: bool,
@@ -1006,6 +1027,35 @@ pub(crate) fn run_wait(
 
     let (mut initial_task_ids, explicit_task_scope) =
         initialize_wait_task_scope(explicit_task_ids, task_id);
+    if explicit_task_scope {
+        let missing = missing_wait_tasks(&initial_task_ids, |id| {
+            rpc_call(
+                sock,
+                "team.task.get",
+                json!({ "team_name": team, "task_id": id }),
+            )
+        });
+        if !missing.is_empty() {
+            eprintln!(
+                "wait: no task {} in team '{team}'; nothing to wait for",
+                missing.join(", ")
+            );
+            if let Some((wait_id, task_ids, leader_session_id, turn_id)) = &wait_log {
+                append_wait_record(
+                    team,
+                    wait_id,
+                    "end",
+                    Some("error"),
+                    task_ids,
+                    mode,
+                    timeout,
+                    leader_session_id.as_deref(),
+                    turn_id.as_deref(),
+                );
+            }
+            process::exit(1);
+        }
+    }
     let track_messages =
         mode == "msg" || (mode == "any" && messages_end_any_wait(explicit_task_scope));
     let needs_team_status = matches!(mode, "report" | "msg" | "any");
@@ -2249,5 +2299,31 @@ mod rwait_tests {
         assert_eq!(wait_outcome_for_status("failed"), "failed");
         assert_eq!(wait_outcome_for_status("cancelled"), "cancelled");
         assert_eq!(wait_outcome_for_status("abandoned"), "error");
+    }
+}
+
+#[cfg(test)]
+mod missing_wait_task_tests {
+    use super::*;
+
+    fn ids(list: &[&str]) -> std::collections::HashSet<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn names_only_ids_the_app_reports_as_not_found() {
+        let lookup = |id: &str| match id {
+            "known" => Ok(json!({"ok": true, "result": {"task": {"id": "known"}}})),
+            "gone" | "lost" => Ok(json!({"ok": false, "error": {"code": "not_found", "message": "Task not found"}})),
+            "other" => Ok(json!({"ok": false, "error": {"code": "internal_error"}})),
+            _ => Err("connect: Connection refused".to_string()),
+        };
+        assert_eq!(missing_wait_tasks(&ids(&["gone"]), lookup), vec!["gone"]);
+        assert_eq!(
+            missing_wait_tasks(&ids(&["known", "lost", "gone"]), lookup),
+            vec!["gone", "lost"]
+        );
+        assert!(missing_wait_tasks(&ids(&["known", "other"]), lookup).is_empty());
+        assert!(missing_wait_tasks(&ids(&["unreachable"]), lookup).is_empty());
     }
 }
