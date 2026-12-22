@@ -1320,12 +1320,14 @@ extension TerminalController {
                             "team": URL(fileURLWithPath: directory).lastPathComponent,
                         ]
                         Task { @MainActor in
-                            let primaryOwned: Bool
+                            let outcome: PeerProjectBootstrap.Outcome
                             do {
-                                primaryOwned = try await PeerProjectBootstrap.run(
+                                outcome = try await PeerProjectBootstrap.run(
                                     sshTarget: sshTarget, port: host.sshPort,
                                     identityFile: host.identityFile,
                                     plan: plan, gitURL: (gitURL?.isEmpty ?? true) ? nil : gitURL,
+                                    baseCommit: nil,
+                                    primaryPolicy: .keep,
                                     // The project's name, the same one the team is
                                     // created under below — not `remotePath`'s leaf,
                                     // which is the host's own directory convention
@@ -1346,7 +1348,7 @@ extension TerminalController {
                             }
                             // Same rule as production: only what this run made.
                             var createdPaths: Set<PeerProjectBootstrap.CreatedPath> = []
-                            if primaryOwned {
+                            if outcome.primaryOwned {
                                 createdPaths.insert(
                                     .init(hostKey: hostKey, path: plan.primaryPath)
                                 )

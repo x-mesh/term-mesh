@@ -457,6 +457,69 @@ enum PeerProjectBootstrap {
             ?? false
     }
 
+    static let baseCommitMarkerPrefix = "tm-base-commit="
+    static let backupRefMarkerPrefix = "tm-backup-ref="
+    static let backupStashMarkerPrefix = "tm-backup-stash="
+
+    /// What a setup run may do to a primary checkout that was already there.
+    enum PrimaryPolicy: Equatable {
+        /// Its branch, HEAD, index and files stay as they are.
+        case keep
+        /// Move it to the tip of the project's branch on origin, and refuse
+        /// when that would lose work.
+        case align
+        /// As `align`, but save the work that would be lost first.
+        case alignAfterBackup
+    }
+
+    /// What a setup run reported about the machine it ran on.
+    struct Outcome: Equatable {
+        var primaryOwned = false
+        /// The commit the project starts from. nil when the run had no
+        /// repository URL, or the primary has no commit yet.
+        var baseCommit: String?
+        var backupRefs: [String] = []
+        /// The stash commit's id. A `stash@{n}` name moves with every later
+        /// stash, so it cannot name a backup.
+        var backupStash: String?
+
+        var backupSummary: String? {
+            let parts = backupRefs + (backupStash.map { ["stash \($0)"] } ?? [])
+            return parts.isEmpty ? nil : "Earlier work saved as " + parts.joined(separator: ", ")
+        }
+    }
+
+    static func outcome(inScriptOutput output: String) -> Outcome {
+        func values(_ prefix: String) -> [String] {
+            output
+                .split(whereSeparator: \.isNewline)
+                .filter { $0.hasPrefix(prefix) }
+                .map { String($0.dropFirst(prefix.count)) }
+        }
+        return Outcome(
+            primaryOwned: primaryOwned(inScriptOutput: output),
+            baseCommit: values(baseCommitMarkerPrefix).last.flatMap(commitID),
+            backupRefs: values(backupRefMarkerPrefix),
+            backupStash: values(backupStashMarkerPrefix).last
+        )
+    }
+
+    /// Reports the commit checked out at `path`, as `outcome` reads it.
+    static func headCommitScript(path: String) -> String {
+        "tm_base=$(git -C \(quote(path)) rev-parse --verify 'HEAD^{commit}') "
+            + "&& printf '%s%s\\n' \(quote(baseCommitMarkerPrefix)) \"$tm_base\""
+    }
+
+    /// A full commit id, or nil: a login shell's own output must never be
+    /// taken for the commit a whole team starts from.
+    static func commitID(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.count == 40 || value.count == 64,
+              value.allSatisfy({ $0.isASCII && $0.isHexDigit })
+        else { return nil }
+        return value
+    }
+
     /// The text a setup step prints before refusing, so the sheet can show
     /// that sentence instead of the whole stderr of the run.
     static let guardMessagePrefix = "term-mesh: "
@@ -478,7 +541,7 @@ enum PeerProjectBootstrap {
     /// repository" means. `PeerProjectBootstrapTests` runs both on the same
     /// inputs.
     static let shellHelpers =
-        "tm_fail() { printf '\(guardMessagePrefix)%s\\n' \"$1\" >&2; exit 1; }; "
+        "tm_fail() { printf '\(guardMessagePrefix)%s%s\\n' \"$1\" \"${tm_note:-}\" >&2; exit 1; }; "
         + "tm_norm_url() { printf '%s\\n' \"$1\" | sed "
         + "-e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' "
         + "-e 's#^[^@/]*@##' "
@@ -490,13 +553,179 @@ enum PeerProjectBootstrap {
         + "tm_is_repo_root() { tm_top=$(git -C \"$1\" rev-parse --show-toplevel 2>/dev/null) || return 1; "
         + "[ \"$(cd \"$1\" && pwd -P)\" = \"$(cd \"$tm_top\" && pwd -P)\" ]; }"
 
+    /// Functions that put a machine on the project's baseline commit.
+    ///
+    /// The host's login shell runs these, so they stay within what POSIX sh
+    /// and zsh agree on. They are called from inside the `&&` chain, where
+    /// `set -e` does not apply: every command that can fail is tested.
+    ///
+    /// `submodule.recurse` is forced off because a user's own setting would
+    /// make checkout and stash rewrite submodules, whose changes no stash of
+    /// the outer repository holds.
+    private static let baselineHelpers = #"""
+    tm_git() { git -c submodule.recurse=false "$@"; }
+    tm_one_line() { printf '%s' "$1" | tr '\r\n' '  '; }
+    tm_fetch() {
+      if ! tm_out=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$tm_ssh" git -C "$1" fetch --quiet --prune --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*' 2>&1); then
+        tm_fail "$(printf 'Could not fetch from origin in %s: %s' "$1" "$(tm_one_line "$tm_out")")"
+      fi
+    }
+    tm_use_commit() {
+      if [ "$3" = always ] || ! git -C "$1" cat-file -e "${2}^{commit}" 2>/dev/null; then
+        tm_fetch "$1"
+      fi
+      if ! git -C "$1" cat-file -e "${2}^{commit}" 2>/dev/null; then
+        tm_fail "$(printf 'Commit %s is not on origin, so %s cannot start from it. Push the commit the leader is on first, then try again.' "$2" "$1")"
+      fi
+      tm_base=$2
+    }
+    tm_at_base() {
+      if ! tm_is_repo_root "$1" || [ "$(git -C "$1" symbolic-ref -q HEAD)" != "refs/heads/$2" ]; then
+        tm_fail "$(printf '%s already exists and is not the agent worktree for branch %s.' "$1" "$2")"
+      fi
+      if [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
+        tm_git -C "$1" merge --ff-only --quiet "$tm_base" >/dev/null 2>&1 || true
+      fi
+      if [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
+        tm_fail "$(printf '%s is left from an earlier attempt and cannot be moved to commit %s. Remove that worktree, then try again.' "$1" "$tm_base")"
+      fi
+    }
+    tm_inspect() {
+      if ! tm_changes=$(git -C "$1" status --porcelain=v2 --untracked-files=all --ignore-submodules=none); then
+        tm_fail "$(printf 'Could not read the state of %s.' "$1")"
+      fi
+      tm_kind=$(printf '%s\n' "$tm_changes" | awk '
+        /^[12u] / { if ($3 ~ /^S.*[MU]/) nested = 1; else if (!($2 == ".M" && $3 == "SC..")) dirty = 1 }
+        /^\? / { if ($0 ~ /\/"?$/) nested = 1; else dirty = 1 }
+        END { if (nested) print "nested"; else if (dirty) print "dirty"; else print "clean" }')
+    }
+    tm_unpushed() {
+      if ! tm_new=$(git -C "$1" rev-list -n 1 "$2" --not --remotes=origin); then
+        tm_fail "$(printf 'Could not compare %s with origin.' "$1")"
+      fi
+      [ -n "$tm_new" ]
+    }
+    tm_save_commit() {
+      tm_ref="refs/term-mesh/backup/$tm_backup_id/$2"
+      if ! git -C "$1" update-ref "$tm_ref" "$3" '' || [ "$(git -C "$1" rev-parse -q --verify "$tm_ref")" != "$3" ]; then
+        tm_fail "$(printf 'Could not save the commits in %s, so nothing was changed.' "$1")"
+      fi
+      printf 'tm-backup-ref=%s\n' "$tm_ref"
+      tm_note="$tm_note Earlier commits are saved as $tm_ref."
+    }
+    tm_save_changes() {
+      tm_stash_name="term-mesh backup $tm_backup_id"
+      if ! tm_out=$(tm_git -C "$1" stash push -u -m "$tm_stash_name" 2>&1); then
+        tm_fail "$(printf 'Could not stash the changes in %s: %s' "$1" "$(tm_one_line "$tm_out")")"
+      fi
+      tm_stash=$(git -C "$1" stash list --format='%H %gs' | awk -v name="$tm_stash_name" 'index($0, name) { print $1; exit }')
+      if [ -z "$tm_stash" ] || ! git -C "$1" cat-file -e "${tm_stash}^{commit}" 2>/dev/null; then
+        tm_fail "$(printf 'Could not verify the stash of the changes in %s.' "$1")"
+      fi
+      printf 'tm-backup-stash=%s\n' "$tm_stash"
+      tm_note="$tm_note Earlier changes are saved as stash $tm_stash."
+      tm_inspect "$1"
+      if [ "$tm_kind" != clean ]; then
+        tm_fail "$(printf 'Some changes in %s could not be stashed.' "$1")"
+      fi
+    }
+    tm_align() {
+      tm_fetch "$1"
+      tm_cur=$(git -C "$1" symbolic-ref -q --short HEAD || true)
+      tm_remote=$2
+      tm_target=$2
+      if [ -z "$tm_remote" ] && [ -n "$tm_cur" ] && [ "$(git -C "$1" config --get "branch.$tm_cur.remote")" = origin ]; then
+        tm_remote=$(git -C "$1" config --get "branch.$tm_cur.merge" || true)
+        tm_remote=${tm_remote#refs/heads/}
+        tm_target=$tm_cur
+        if ! git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$tm_remote"; then tm_remote=; fi
+      fi
+      if [ -z "$tm_remote" ]; then
+        if ! tm_out=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$tm_ssh" git -C "$1" ls-remote --symref origin HEAD 2>&1); then
+          tm_fail "$(printf 'Could not read the default branch of origin in %s: %s' "$1" "$(tm_one_line "$tm_out")")"
+        fi
+        tm_remote=$(printf '%s\n' "$tm_out" | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p')
+        tm_target=$tm_remote
+      fi
+      if [ -z "$tm_remote" ]; then
+        tm_fail "$(printf 'origin has no default branch with a commit, so %s has nothing to start from. Push a first commit, or choose a branch.' "$1")"
+      fi
+      if ! tm_base=$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/${tm_remote}^{commit}"); then
+        tm_fail "$(printf 'origin has no branch named %s.' "$tm_remote")"
+      fi
+      tm_head=$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}' || true)
+      tm_tip=$(git -C "$1" rev-parse -q --verify "refs/heads/${tm_target}^{commit}" || true)
+      if [ "$tm_primary_owned" != 1 ]; then tm_protect "$1" "$3"; fi
+      if [ "$tm_cur" != "$tm_target" ] || [ "$tm_head" != "$tm_base" ]; then
+        if ! tm_out=$(tm_git -C "$1" checkout --quiet --no-overwrite-ignore --no-track -B "$tm_target" "$tm_base" 2>&1); then
+          tm_fail "$(printf 'Could not move %s to %s at %s: %s' "$1" "$tm_target" "$tm_base" "$(tm_one_line "$tm_out")")"
+        fi
+        if [ "$(git -C "$1" rev-parse HEAD)" != "$tm_base" ]; then
+          tm_fail "$(printf '%s is not at commit %s after the checkout.' "$1" "$tm_base")"
+        fi
+        if [ -z "$tm_tip" ]; then git -C "$1" branch --quiet --set-upstream-to="origin/$tm_remote" "$tm_target" >/dev/null 2>&1 || true; fi
+      fi
+    }
+    tm_protect() {
+      tm_dir=$(git -C "$1" rev-parse --absolute-git-dir)
+      for tm_op in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+        if [ -e "$tm_dir/$tm_op" ]; then
+          tm_fail "$(printf '%s has a merge, rebase or bisect in progress. Finish or abort it, then try again.' "$1")"
+        fi
+      done
+      if [ "$tm_target" != "$tm_cur" ] && git -C "$1" worktree list --porcelain | grep -Fxq "branch refs/heads/$tm_target"; then
+        tm_fail "$(printf 'Branch %s is checked out in another worktree of %s, so the leader cannot switch to it.' "$tm_target" "$1")"
+      fi
+      tm_inspect "$1"
+      if [ "$tm_kind" = nested ]; then
+        tm_fail "$(printf '%s has changes inside a submodule or a nested repository, which a stash of %s does not save. Commit or discard them there, then try again.' "$1" "$1")"
+      fi
+      tm_save_head=0
+      tm_save_tip=0
+      tm_reason=
+      if [ -n "$tm_head" ] && tm_unpushed "$1" "$tm_head"; then
+        tm_save_head=1
+        tm_reason="has commits on ${tm_cur:-a detached HEAD} that are not on origin. Push them"
+      fi
+      if [ -n "$tm_tip" ] && ! git -C "$1" merge-base --is-ancestor "$tm_tip" "$tm_base"; then
+        if [ "$tm_tip" = "$tm_head" ]; then tm_save_head=1; else tm_save_tip=1; fi
+        if [ -z "$tm_reason" ]; then
+          tm_reason="has a branch $tm_target that does not fast-forward to origin/$tm_remote. Push or reconcile it"
+        fi
+      fi
+      if [ "$tm_kind" = dirty ]; then tm_reason="has uncommitted changes. Commit or stash them"; fi
+      if [ -z "$tm_reason" ]; then return 0; fi
+      if [ "$2" != backup ]; then
+        tm_fail "$(printf '%s %s, then try again.' "$1" "$tm_reason")"
+      fi
+      tm_backup_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+      if [ "$tm_save_head" = 1 ]; then tm_save_commit "$1" head "$tm_head"; fi
+      if [ "$tm_save_tip" = 1 ]; then tm_save_commit "$1" branch "$tm_tip"; fi
+      if [ "$tm_kind" = dirty ]; then tm_save_changes "$1"; fi
+    }
+    """#
+
+    /// `baseCommit` is the commit agent worktrees start from; nil means the
+    /// primary's HEAD. It is fetched when this machine lacks it, and always
+    /// for a project with a repository URL.
+    ///
+    /// `primaryPolicy` says what may happen to a primary that already exists.
+    /// The two `align` policies need a repository URL. They resolve the
+    /// project's baseline themselves, so they take no `baseCommit`.
     static func script(
         for plan: Plan,
         gitURL: String?,
         gitBranch: String? = nil,
         sourceKind: ProjectSourceKind = .clone,
+        baseCommit: String? = nil,
+        primaryPolicy: PrimaryPolicy = .keep,
         memMeshProjectID: String? = nil
     ) -> String? {
+        let hasRepositoryURL = gitURL?.isEmpty == false
+        let isolates = plan.agentCheckouts.contains { $0.path != plan.primaryPath }
+        let aligns = primaryPolicy != .keep
+        precondition(!aligns || (hasRepositoryURL && baseCommit == nil))
+        let startsAtBase = aligns || (baseCommit != nil && (hasRepositoryURL || isolates))
         var steps: [String] = []
         var rollbackVariables: [String] = []
         var rollbackSteps: [String] = []
@@ -608,7 +837,31 @@ enum PeerProjectBootstrap {
                 )
             }
         }
-        if plan.agentCheckouts.contains(where: { $0.path != plan.primaryPath }) {
+        if startsAtBase {
+            rollbackVariables.append(
+                "tm_base=; tm_note=; tm_ssh=\(quote(nonInteractiveGitSSHCommand))"
+            )
+            // A failure outside `tm_fail` still has to say where the work went.
+            rollbackSteps.append("if [ -n \"$tm_note\" ]; then printf '%s\\n' \"$tm_note\" >&2; fi")
+        }
+        let reportBase = "printf '%s%s\\n' \(quote(baseCommitMarkerPrefix)) \"$tm_base\""
+        if aligns {
+            let branch = gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let onLoss = primaryPolicy == .alignAfterBackup ? "backup" : "refuse"
+            steps.append("tm_align \(primary) \(quote(branch)) \(onLoss)")
+            steps.append(reportBase)
+        } else if startsAtBase, let baseCommit {
+            steps.append(
+                "tm_use_commit \(primary) \(quote(baseCommit)) \(hasRepositoryURL ? "always" : "missing")"
+            )
+            steps.append(reportBase)
+        } else if hasRepositoryURL {
+            steps.append(
+                "tm_base=$(git -C \(primary) rev-parse -q --verify 'HEAD^{commit}' || true)"
+            )
+            steps.append(reportBase)
+        }
+        if isolates {
             // Hygiene before adding more: reclaim the registrations of agent
             // worktrees whose directories are already gone (reaped on agent
             // detach, or deleted by hand). Without it they accumulate in
@@ -645,11 +898,17 @@ enum PeerProjectBootstrap {
                     + "if git -C \(primary) show-ref --verify --quiet refs/heads/\(branch); "
                     + "then git -C \(primary) worktree add \(path) \(branch); "
                     + "else \(branchOwned)=1; "
-                    + "git -C \(primary) worktree add -b \(branch) \(path) HEAD; fi; fi"
+                    + "git -C \(primary) worktree add -b \(branch) \(path) "
+                    + "\(startsAtBase ? "\"$tm_base\"" : "HEAD"); fi; fi"
             )
+            // A retry adopts what an earlier attempt left, and origin may have
+            // moved since that attempt.
+            if startsAtBase {
+                steps.append("tm_at_base \(path) \(branch)")
+            }
         }
         guard steps.count > 1
-                || gitURL?.isEmpty == false
+                || hasRepositoryURL
                 || sourceKind == .existingFolder
         else { return nil }
         // Appended after the guard on purpose: a project that needed no setup
@@ -682,7 +941,8 @@ enum PeerProjectBootstrap {
         // a trap has no use for them.
         guard !rollbackSteps.isEmpty else { return "\(setup) && \(report)" }
         let rollback = rollbackSteps.reversed().joined(separator: "; ")
-        return "\(shellHelpers); set -e; \(rollbackVariables.joined(separator: "; ")); "
+        let helpers = startsAtBase ? "\(shellHelpers)\n\(baselineHelpers)\n" : "\(shellHelpers); "
+        return "\(helpers)set -e; \(rollbackVariables.joined(separator: "; ")); "
             + "tm_rollback() { tm_status=$?; trap - EXIT; "
             + "if [ \"$tm_status\" -ne 0 ]; then set +e; \(rollback); "
             + "else \(report); fi; "
@@ -816,8 +1076,9 @@ enum PeerProjectBootstrap {
     /// agents start, and a shell that is also a terminal someone is watching
     /// is not a place to wait for a clone.
     ///
-    /// Returns whether this run created the primary checkout, so the caller
-    /// can record ownership from what happened rather than from path shapes.
+    /// Returns what the script reported: whether this run created the primary
+    /// checkout, so the caller can record ownership from what happened rather
+    /// than from path shapes, and the commit and backups the project needs.
     @discardableResult
     static func run(
         sshTarget: String,
@@ -827,6 +1088,10 @@ enum PeerProjectBootstrap {
         gitURL: String?,
         gitBranch: String? = nil,
         sourceKind: ProjectSourceKind = .clone,
+        // Not defaulted: a caller that forgets either one would start its
+        // agents from whatever commit the machine was parked on.
+        baseCommit: String?,
+        primaryPolicy: PrimaryPolicy,
         // Deliberately not defaulted: `nil` and "the caller forgot" would
         // otherwise be the same value, and a forgotten id is permanent —
         // nothing rewrites a pin once the project exists.
@@ -835,14 +1100,16 @@ enum PeerProjectBootstrap {
         // as much as the agent that follows does.
         environment: [String: String] = [:],
         timeoutSeconds: TimeInterval = 300
-    ) async throws -> Bool {
+    ) async throws -> Outcome {
         guard let script = script(
             for: plan,
             gitURL: gitURL,
             gitBranch: gitBranch,
             sourceKind: sourceKind,
+            baseCommit: baseCommit,
+            primaryPolicy: primaryPolicy,
             memMeshProjectID: memMeshProjectID
-        ) else { return false }
+        ) else { return Outcome() }
         let assignments = PeerHostEnvironment.inlineAssignments(environment)
         let prefixed = assignments.isEmpty
             ? script
@@ -854,7 +1121,7 @@ enum PeerProjectBootstrap {
             script: prefixed,
             timeoutSeconds: timeoutSeconds
         )
-        return primaryOwned(inScriptOutput: output)
+        return outcome(inScriptOutput: output)
     }
 
     @discardableResult
@@ -863,18 +1130,22 @@ enum PeerProjectBootstrap {
         gitURL: String?,
         gitBranch: String? = nil,
         sourceKind: ProjectSourceKind,
-        // See `run` — not defaulted, for the same reason.
+        // See `run` — not defaulted, for the same reasons.
+        baseCommit: String?,
+        primaryPolicy: PrimaryPolicy,
         memMeshProjectID: String?,
         timeoutSeconds: TimeInterval = 300
-    ) async throws -> Bool {
+    ) async throws -> Outcome {
         guard let script = script(
             for: plan,
             gitURL: gitURL,
             gitBranch: gitBranch,
             sourceKind: sourceKind,
+            baseCommit: baseCommit,
+            primaryPolicy: primaryPolicy,
             memMeshProjectID: memMeshProjectID
-        ) else { return false }
-        return primaryOwned(
+        ) else { return Outcome() }
+        return outcome(
             inScriptOutput: try await runLocalScript(
                 script, timeoutSeconds: timeoutSeconds
             )

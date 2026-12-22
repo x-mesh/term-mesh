@@ -3453,6 +3453,7 @@ extension TeamOrchestrator {
         )
         case unresolvedRemoteWorkingDirectory(host: String, path: String)
         case checkoutIsolationFailed(host: String, path: String, reason: String)
+        case leaderCommitUnavailable(host: String, path: String, reason: String)
         case projectDeletionIncomplete(String)
         case leaderAttachTimedOut(host: String, seconds: TimeInterval)
         case partialShellClose(closed: Int, failed: Int, reason: String)
@@ -3515,6 +3516,9 @@ extension TeamOrchestrator {
             case .checkoutIsolationFailed(let host, let path, let reason):
                 return "could not provision a dedicated checkout on \(host) from \(path): \(reason); "
                     + "refusing to reuse the requested checkout"
+            case .leaderCommitUnavailable(let host, let path, let reason):
+                return "could not read the commit the leader is on at \(path) on \(host): \(reason); "
+                    + "a new agent has to start from that commit"
             case .projectDeletionIncomplete(let report):
                 return "project deletion incomplete: \(report)"
             case .leaderAttachTimedOut(let host, let seconds):
@@ -7417,7 +7421,8 @@ extension TeamOrchestrator {
                 host: host,
                 hostKey: hostKey,
                 agentName: agentName,
-                requestedDirectory: requestedDirectory
+                requestedDirectory: requestedDirectory,
+                leaderCommit: try await leaderCommit(team: team)
             )
             workingDirectory = isolated.path
             isolatedCheckout = isolated.path
@@ -10606,11 +10611,72 @@ extension TeamOrchestrator {
         )
     }
 
+    /// Where the leader's checkout is, or nil when nothing recorded it.
+    /// The project's other recorded folders are no substitute: they can be an
+    /// agent's worktree, on that agent's own commit.
+    static func leaderCheckoutPath(team: Team, recordedDirectory: String?) -> String? {
+        let path: String?
+        switch team.leaderEndpoint {
+        case .local:
+            path = team.sharedWorktreePath ?? team.workingDirectory
+        case .peer(let hostKey):
+            path = recordedDirectory
+                ?? (team.remotePresentationHostKey == hostKey ? team.workingDirectory : nil)
+        }
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func leaderCommit(team: Team) async throws -> String {
+        var leaderHost: HostEntry?
+        var recordedDirectory: String?
+        var hostName = "this Mac"
+        if case .peer(let hostKey) = team.leaderEndpoint {
+            leaderHost = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey })
+            hostName = leaderHost?.displayName ?? hostKey
+            recordedDirectory = ManagedPeerSurfaceStore.shared
+                .leaderRecord(hostKey: hostKey, teamName: team.id)?.workingDirectory
+        }
+        func unavailable(_ path: String, _ reason: String) -> RemoteAgentError {
+            .leaderCommitUnavailable(host: hostName, path: path, reason: reason)
+        }
+        guard let path = Self.leaderCheckoutPath(team: team, recordedDirectory: recordedDirectory) else {
+            throw unavailable("<unknown>", "its folder was not recorded")
+        }
+        let script = PeerProjectBootstrap.headCommitScript(path: path)
+        let output: String
+        do {
+            if case .local = team.leaderEndpoint {
+                output = try await PeerProjectBootstrap.runLocalScript(script, timeoutSeconds: 30)
+            } else {
+                guard let leaderHost, let sshTarget = leaderHost.sshTarget, !sshTarget.isEmpty else {
+                    throw unavailable(path, "the host has no SSH route")
+                }
+                output = try await PeerHostReadinessChecker.runScript(
+                    sshTarget: sshTarget,
+                    port: leaderHost.sshPort,
+                    identityFile: leaderHost.identityFile,
+                    script: script,
+                    timeoutSeconds: 30
+                )
+            }
+        } catch let error as RemoteAgentError {
+            throw error
+        } catch {
+            throw unavailable(path, PeerProjectBootstrap.remoteFailureDescription(error, gitURL: nil))
+        }
+        guard let commit = PeerProjectBootstrap.outcome(inScriptOutput: output).baseCommit else {
+            throw unavailable(path, "Git did not report a commit")
+        }
+        return commit
+    }
+
     static func prepareLateAgentCheckout(
         host: HostEntry,
         hostKey: String,
         agentName: String,
-        requestedDirectory: String
+        requestedDirectory: String,
+        leaderCommit: String
     ) async throws -> (path: String, branch: String) {
         let requested = requestedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requested.isEmpty, let sshTarget = host.sshTarget, !sshTarget.isEmpty else {
@@ -10674,6 +10740,8 @@ extension TeamOrchestrator {
                 plan: plan,
                 gitURL: nil,
                 sourceKind: .existingFolder,
+                baseCommit: leaderCommit,
+                primaryPolicy: .keep,
                 memMeshProjectID: nil,
                 environment: PeerHostEnvironment.stored(forHostKey: hostKey)
             )
@@ -10681,7 +10749,8 @@ extension TeamOrchestrator {
             throw RemoteAgentError.checkoutIsolationFailed(
                 host: host.displayName,
                 path: requested,
-                reason: String(describing: error)
+                reason: "it could not start from the leader's commit \(leaderCommit): "
+                    + PeerProjectBootstrap.remoteFailureDescription(error, gitURL: nil)
             )
         }
         RemoteWorkLog.info(
@@ -10744,6 +10813,8 @@ extension TeamOrchestrator {
         leaderEndpoint: LeaderEndpoint = .local,
         leaderWorkingDirectory: String? = nil,
         worktreeMode: String = "off",
+        /// The commit `prepareCheckouts` resolved, for local worktrees.
+        worktreeBaseCommit: String? = nil,
         /// The layout `prepareCheckouts` produced, for the members' briefs.
         checkoutMode: String = "unknown",
         executionMode: String = "pane",
@@ -10890,6 +10961,7 @@ extension TeamOrchestrator {
             delegationLevel: delegationLevel,
             resumeSessionId: resumeSessionId,
             worktreeMode: worktreeMode,
+            worktreeBaseCommit: worktreeBaseCommit,
             checkoutMode: checkoutMode,
             hasPeerMembers: rows.contains { $0.hostKey != nil },
             executionMode: executionMode,

@@ -5430,6 +5430,9 @@ enum ProjectCreationFlow {
         /// Primary checkout on the leader's machine. nil tells a local leader
         /// to use `localProjectPath`; a remote leader always receives a path.
         var leaderProjectPath: String?
+        /// The commit every member starts from, for the local team engine's
+        /// worktrees. nil when the project has no repository URL.
+        var baseCommit: String?
         /// Checkout preparation succeeds before team installation. If the
         /// commit-time namespace gate then rejects the request, only this
         /// transaction's tagged checkouts may be compensated.
@@ -5442,6 +5445,7 @@ enum ProjectCreationFlow {
         case remoteHostUnavailable
         case remotePathMissing
         case remoteSetupFailed(host: String, detail: String)
+        case leaderCommitUnknown
         case invalidRepositoryURL(String)
         /// An existing folder cannot be put on a second machine without a
         /// repository to reproduce it from. See
@@ -5475,6 +5479,8 @@ enum ProjectCreationFlow {
                 "The selected remote machine is unavailable."
             case .remotePathMissing:
                 "Enter a folder on the remote machine."
+            case .leaderCommitUnknown:
+                "The leader's checkout has no commit yet, so the other machines have nothing to start from. Commit and push there first."
             case .remoteSetupFailed(let host, let detail):
                 "Could not prepare \(host): \(detail)"
             case .invalidRepositoryURL(let problem):
@@ -5752,6 +5758,7 @@ enum ProjectCreationFlow {
             leaderEndpoint: leader.endpoint,
             leaderWorkingDirectory: prepared.leaderProjectPath,
             worktreeMode: localWorktrees ? "isolated" : "off",
+            worktreeBaseCommit: prepared.baseCommit,
             // Only for a roster with peer members: `worktreeMode` above is
             // about LOCAL git worktrees and reads "off" for a peer roster the
             // bootstrap fully isolated. An all-local team is already described
@@ -5933,6 +5940,7 @@ enum ProjectCreationFlow {
         rows: [TeamAgentRow],
         source: ProjectSource,
         leaderHostKey: String?,
+        leaderPrimaryPolicy: PeerProjectBootstrap.PrimaryPolicy = .align,
         progress: @escaping @MainActor (ProjectCreationEvent) -> Void = { _ in }
     ) async throws -> PreparedCheckouts {
         let placements = try checkoutPlacements(
@@ -5980,6 +5988,9 @@ enum ProjectCreationFlow {
         // done. A placement's own script rolls back the step that failed; this
         // is for the ones that already succeeded when a later machine fails.
         var completed: [CompletedPlacement] = []
+        // Reported by the leader's placement, which `checkoutPlacements` puts
+        // first, and handed to every placement after it.
+        var baseCommit: String?
 
         do {
             for (placementIndex, placement) in placements.enumerated() {
@@ -5995,6 +6006,15 @@ enum ProjectCreationFlow {
                 let stepID = checkoutStep.id
                 progress(.started(checkoutStep))
 
+                let aligns = placement.includesLeader && source.kind == .clone && !gitURL.isEmpty
+                let primaryPolicy = aligns ? leaderPrimaryPolicy : .keep
+                if !placement.includesLeader, !gitURL.isEmpty, baseCommit == nil {
+                    let failure = CreationError.leaderCommitUnknown
+                    progress(.failed(id: stepID, message: failure.localizedDescription))
+                    throw failure
+                }
+                let outcome: PeerProjectBootstrap.Outcome
+
                 if let hostKey = placement.hostKey {
                     guard let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
                           host.isLaunchable,
@@ -6002,9 +6022,8 @@ enum ProjectCreationFlow {
                     else {
                         throw CreationError.remoteHostUnavailable
                     }
-                    let primaryOwned: Bool
                     do {
-                        primaryOwned = try await PeerProjectBootstrap.run(
+                        outcome = try await PeerProjectBootstrap.run(
                             sshTarget: sshTarget,
                             port: host.sshPort,
                             identityFile: host.identityFile,
@@ -6012,6 +6031,8 @@ enum ProjectCreationFlow {
                             gitURL: gitURL.isEmpty ? nil : gitURL,
                             gitBranch: source.gitBranch,
                             sourceKind: kind,
+                            baseCommit: baseCommit,
+                            primaryPolicy: primaryPolicy,
                             memMeshProjectID: memMeshProjectID,
                             environment: PeerHostEnvironment.stored(forHostKey: hostKey)
                         )
@@ -6029,7 +6050,7 @@ enum ProjectCreationFlow {
                             detail: detail
                         )
                     }
-                    if primaryOwned {
+                    if outcome.primaryOwned {
                         createdPaths.insert(
                             .init(hostKey: hostKey, path: plan.primaryPath)
                         )
@@ -6067,20 +6088,21 @@ enum ProjectCreationFlow {
                         primaryPath: plan.primaryPath,
                         agentCheckouts: []
                     )
-                    let primaryOwned: Bool
                     do {
-                        primaryOwned = try await PeerProjectBootstrap.runLocal(
+                        outcome = try await PeerProjectBootstrap.runLocal(
                             plan: primaryOnly,
                             gitURL: gitURL.isEmpty ? nil : gitURL,
                             gitBranch: source.gitBranch,
                             sourceKind: kind,
+                            baseCommit: baseCommit,
+                            primaryPolicy: primaryPolicy,
                             memMeshProjectID: memMeshProjectID
                         )
                     } catch {
                         progress(.failed(id: stepID, message: error.localizedDescription))
                         throw error
                     }
-                    if primaryOwned {
+                    if outcome.primaryOwned {
                         createdPaths.insert(.init(hostKey: nil, path: plan.primaryPath))
                     }
                     completed.append(CompletedPlacement(
@@ -6094,12 +6116,17 @@ enum ProjectCreationFlow {
                     localProjectPath = plan.primaryPath
                 }
 
-                progress(.completed(
-                    id: stepID,
-                    detail: "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)"
-                ))
+                var detail = "\(hostDisplayName(placement.hostKey)) · \(plan.primaryPath)"
+                if let backup = outcome.backupSummary {
+                    detail += " · \(backup)"
+                    RemoteWorkLog.info(
+                        "\(backup) in \(plan.primaryPath) on \(hostDisplayName(placement.hostKey))"
+                    )
+                }
+                progress(.completed(id: stepID, detail: detail))
 
                 if placement.includesLeader {
+                    baseCommit = outcome.baseCommit
                     leaderProjectPath = placement.hostKey == nil ? nil : plan.primaryPath
                 }
             }
@@ -6127,6 +6154,7 @@ enum ProjectCreationFlow {
             createdPaths: createdPaths,
             localProjectPath: localProjectPath,
             leaderProjectPath: leaderProjectPath,
+            baseCommit: baseCommit,
             rollBackIfUnclaimed: {
                 let reclaimed = await rollBack(
                     completedPlacements, instanceTag: instanceTag, progress: progress
@@ -6224,7 +6252,7 @@ enum ProjectCreationFlow {
         rows: [TeamAgentRow],
         leaderHostKey: String?
     ) throws -> [PeerProjectBootstrap.Placement] {
-        try PeerProjectBootstrap.placements(
+        let placements = try PeerProjectBootstrap.placements(
             source: source,
             rows: rows,
             leaderHostKey: leaderHostKey,
@@ -6239,6 +6267,8 @@ enum ProjectCreationFlow {
                     host: hostKey, localRoot: source.projectPath
                 )
         }
+        // The leader's placement decides the commit the others start from.
+        return placements.filter(\.includesLeader) + placements.filter { !$0.includesLeader }
     }
 
     private static func checkoutPlan(
