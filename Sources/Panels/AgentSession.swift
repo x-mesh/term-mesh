@@ -1581,8 +1581,10 @@ final class AgentSession {
     @ObservationIgnored var onTurnEnd: ((String, TurnEnd, String?) -> Void)?
     /// A leader's TASK_ID turn reached the agent, with the attempt its capsule
     /// named. Not for an instruction still queued behind another turn, a write
-    /// that failed, or a turn read back from replayed history.
-    @ObservationIgnored var onTaskTurnStarted: ((String, Int?) -> Void)?
+    /// that failed, or a turn read back from replayed history. A remote write
+    /// is confirmed after it is made, so this can follow the turn's own result;
+    /// the date is when the instruction was written.
+    @ObservationIgnored var onTaskTurnStarted: ((String, Int?, Date) -> Void)?
 
     /// Why a task this session was carrying can no longer be settled by its
     /// worker's own STATUS. `reason` is written to the task as it stands.
@@ -3070,10 +3072,11 @@ final class AgentSession {
             resetCwd: hostedCLI == "codex" && cwd == nil
         )
         let attempt = Self.taskAttempt(in: text)
+        let writtenAt = Date()
         try writeToTransport(payload) { [weak self] disposition in
             if speaker == .leader, let taskId {
                 switch disposition {
-                case .writtenLocal, .remoteWritten: self?.onTaskTurnStarted?(taskId, attempt)
+                case .writtenLocal, .remoteWritten: self?.onTaskTurnStarted?(taskId, attempt, writtenAt)
                 case .queuedBehindTurn, .remoteQueued, .remoteFailed: break
                 }
             }

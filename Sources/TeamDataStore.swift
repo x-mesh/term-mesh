@@ -2025,6 +2025,33 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         return tasks[idx]
     }
 
+    /// Fill in when a task's turn began after the task already left
+    /// `assigned`. Nothing else changes, `updatedAt` included: this is a late
+    /// fact about the past, not activity.
+    func recordStartOfSettledTask(
+        teamName: String,
+        taskId: String,
+        assignee: String,
+        assigneeInstanceId: String?,
+        attempt: Int?,
+        startedAt: Date
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var tasks = taskBoards[teamName],
+              let idx = tasks.firstIndex(where: { $0.id == taskId }),
+              tasks[idx].startedAt == nil,
+              !["assigned", "queued"].contains(tasks[idx].status),
+              tasks[idx].assignee == assignee,
+              tasks[idx].assigneeInstanceId == assigneeInstanceId,
+              tasks[idx].currentAttempt == attempt ?? 1
+        else { return }
+        tasks[idx].startedAt = startedAt
+        commitTaskBoardLocked(tasks, teamName: teamName)
+        noteTasksChanged()
+        notifyChanged()
+    }
+
     func getTask(teamName: String, taskId: String) -> TeamOrchestrator.TeamTask? {
         lock.lock()
         defer { lock.unlock() }

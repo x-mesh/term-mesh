@@ -8284,11 +8284,11 @@ final class TeamOrchestrator: ObservableObject {
                 agentInstanceId: agentInstanceId, taskId: taskId
             )?.worktreePath
         }
-        session.onTaskTurnStarted = { taskId, attempt in
+        session.onTaskTurnStarted = { taskId, attempt, writtenAt in
             AutoReplyEmit.startAssignedTask(
                 teamName: teamName, agentName: agentName,
                 agentInstanceId: agentInstanceId,
-                taskId: taskId, attempt: attempt
+                taskId: taskId, attempt: attempt, writtenAt: writtenAt
             )
         }
         session.onTurnEnd = { [weak session] final, _, taskId in
