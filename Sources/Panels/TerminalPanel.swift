@@ -40,7 +40,18 @@ final class TerminalPanel: Panel, ObservableObject {
     /// Set when the shell in this pane is one the user opened and this
     /// machine's daemon owns. Closing the pane then ends the shell, where a
     /// remote pane's close only stops watching it.
-    var daemonOwnedSurfaceSpec: PeerRunnerSurfaceSpec?
+    var daemonOwnedSurfaceSpec: PeerRunnerSurfaceSpec? {
+        didSet {
+            // The tab says whether the shell ends with the app; a pane the
+            // daemon could not take becomes one that does.
+            guard (oldValue == nil) != (daemonOwnedSurfaceSpec == nil) else { return }
+            let panelID = id
+            DispatchQueue.main.async {
+                guard let located = AppDelegate.shared?.locateSurface(surfaceId: panelID) else { return }
+                located.tabManager.tabs.first { $0.id == located.workspaceId }?.syncHostBadgeForPanel(panelID)
+            }
+        }
+    }
     /// The remote surface a restore is waiting to reattach, or could not; a save keeps writing it.
     var pendingRemotePane: SavedRemotePane?
     /// Whether that shell was running something when the daemon was last

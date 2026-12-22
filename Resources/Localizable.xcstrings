@@ -1571,6 +1571,16 @@
         }
       }
     },
+    "Ends when the app quits": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 종료 시 함께 종료"
+          }
+        }
+      }
+    },
     "Keeps running after quit": {
       "localizations": {
         "ko": {
