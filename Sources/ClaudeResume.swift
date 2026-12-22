@@ -347,11 +347,26 @@ final class ClaudeResumeStore: @unchecked Sendable {
         records[key] = record
     }
 
+    /// The key of a record for a shell the app runs itself, by its pane. That
+    /// shell ends with the app; the next launch starts a daemon shell in its
+    /// tab, and the record moves to that shell's key (`moveAppShellRecord`).
+    static func appShellKey(panel handle: String) -> String { "app-panel:" + handle.lowercased() }
+
+    /// The same record as a session saves it: panes get new ids on a
+    /// restore, tabs keep theirs.
+    static func appShellKey(tab tabID: String) -> String { "app-tab:" + tabID.lowercased() }
+
+    static func isAppShellHandle(_ handle: String) -> Bool { UUID(uuidString: handle) != nil }
+
     /// File a SessionStart report under the shell `handle` shows. True when
     /// that shell is known; otherwise the report waits for `bind`.
     @discardableResult
     func accept(_ record: ClaudeResume.Record, handle: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        if Self.isAppShellHandle(handle) {
+            records[Self.appShellKey(panel: handle)] = record
+            return true
+        }
         guard let key = keyByHandle[handle] else {
             pendingByHandle[handle] = record
             return false
@@ -384,7 +399,33 @@ final class ClaudeResumeStore: @unchecked Sendable {
             records[key] = nil
             removed = true
         }
+        let appKey = Self.appShellKey(panel: handle)
+        if records[appKey]?.sessionId == sessionId {
+            records[appKey] = nil
+            removed = true
+        }
         return removed
+    }
+
+    /// Records of the app's own shells as a session saves them, by tab id.
+    /// `panelByTab` maps each such tab to its pane.
+    func savedAppShells(panelByTab: [String: String]) -> [String: ClaudeResume.Record] {
+        lock.lock(); defer { lock.unlock() }
+        var saved: [String: ClaudeResume.Record] = [:]
+        for (tabID, panelID) in panelByTab {
+            if let record = records[Self.appShellKey(panel: panelID)] {
+                saved[Self.appShellKey(tab: tabID)] = record
+            }
+        }
+        return saved
+    }
+
+    /// Hand the record saved for the app shell in `tabID` to the daemon
+    /// shell `key` a restore starts in that tab.
+    func moveAppShellRecord(tab tabID: String, toKey key: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let record = records.removeValue(forKey: Self.appShellKey(tab: tabID)) else { return }
+        records[key] = record
     }
 
     /// Records for the shells in `keys`, as a session saves them.
@@ -422,7 +463,7 @@ extension ClaudeResumeStore {
     /// again — a reboot or a crash.
     @MainActor
     static func saveSoon(forHandle handle: String) {
-        guard let panelID = DaemonOwnedPanes.panelID(forSurfaceHandle: handle),
+        guard let panelID = UUID(uuidString: handle) ?? DaemonOwnedPanes.panelID(forSurfaceHandle: handle),
               let located = AppDelegate.shared?.locateSurface(surfaceId: panelID),
               let workspace = located.tabManager.tabs.first(where: { $0.id == located.workspaceId })
         else { return }

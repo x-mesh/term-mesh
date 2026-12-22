@@ -329,6 +329,49 @@ final class ClaudeResumeTests: XCTestCase {
         XCTAssertEqual(decoded.claudeResume, ["local-pane-1": record()])
         XCTAssertEqual(decoded.placed(inWindow: 1).claudeResume, ["local-pane-1": record()])
     }
+
+    // MARK: - Shells the app runs itself
+
+    private func appShellRecord(_ sessionId: String = "8f1c2a4e-3333-4b2c-9d3e-0a1b2c3d4e5f") -> ClaudeResume.Record {
+        ClaudeResume.Record(
+            sessionId: sessionId, cwd: "/tmp", transcriptPath: "/tmp/t.jsonl",
+            command: "/usr/local/bin/claude", flags: ["--model", "opus"], flagsComplete: true
+        )
+    }
+
+    /// An app shell ends with the app. Its session is saved under its tab,
+    /// which keeps its id across a restore, and handed to the daemon shell
+    /// the restore starts there.
+    func test_anAppShellSessionIsSavedByTabAndHandedToTheShellThatReplacesIt() {
+        let store = ClaudeResumeStore()
+        let panel = "0F0E0D0C-0B0A-4908-8706-050403020100"
+        let tab = "A1A2A3A4-B1B2-4C1C-8D1D-E1E2E3E4E5E6"
+        XCTAssertTrue(store.accept(appShellRecord(), handle: panel.lowercased()))
+
+        let saved = store.savedAppShells(panelByTab: [tab: panel, "OTHER-TAB": "11111111-2222-4333-8444-555555555555"])
+        XCTAssertEqual(saved, [ClaudeResumeStore.appShellKey(tab: tab): appShellRecord()])
+
+        let next = ClaudeResumeStore()
+        next.load(saved)
+        next.moveAppShellRecord(tab: tab, toKey: "local-pane-new")
+        XCTAssertEqual(next.record(forKey: "local-pane-new"), appShellRecord())
+        XCTAssertNil(next.record(forKey: ClaudeResumeStore.appShellKey(tab: tab)))
+    }
+
+    func test_leavingClaudeInAnAppShellForgetsItsSession() {
+        let store = ClaudeResumeStore()
+        let panel = "0f0e0d0c-0b0a-4908-8706-050403020100"
+        store.accept(appShellRecord(), handle: panel)
+        XCTAssertFalse(store.end(sessionId: "another", handle: panel))
+        XCTAssertTrue(store.end(sessionId: appShellRecord().sessionId, handle: panel))
+        XCTAssertTrue(store.savedAppShells(panelByTab: ["tab": panel]).isEmpty)
+    }
+
+    func test_aTabWithoutASavedSessionMovesNothing() {
+        let store = ClaudeResumeStore()
+        store.moveAppShellRecord(tab: "tab", toKey: "local-pane-new")
+        XCTAssertNil(store.record(forKey: "local-pane-new"))
+    }
 }
 
 private extension Result {

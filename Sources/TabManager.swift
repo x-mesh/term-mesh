@@ -694,8 +694,16 @@ class TabManager {
             let paneDirs = Self.collectPaneDirectories(in: workspace)
             let daemonPanes = DaemonOwnedPanes.savedSpecs(in: workspace)
             let remotePanes = RemoteAdoptedPanes.savedReferences(in: workspace)
-            let claudeResume = ClaudeResumeStore.shared.saved(forKeys: daemonPanes.values.map(\.key))
             let appShellTabs = DaemonOwnedPanes.appShellTabIDs(in: workspace)
+            var appShellPanels: [String: String] = [:]
+            for tabID in appShellTabs {
+                if let tabUUID = UUID(uuidString: tabID),
+                   let panelID = workspace.surfaceIdToPanelId[TabID(uuid: tabUUID)] {
+                    appShellPanels[tabID] = panelID.uuidString
+                }
+            }
+            let claudeResume = ClaudeResumeStore.shared.saved(forKeys: daemonPanes.values.map(\.key))
+                .merging(ClaudeResumeStore.shared.savedAppShells(panelByTab: appShellPanels)) { daemon, _ in daemon }
             return SavedWorkspaceState(
                 id: workspace.id,
                 title: workspace.title,
@@ -1040,6 +1048,9 @@ class TabManager {
                     fallbackDirectory: fallbackDir,
                     convertsAppShells: DaemonOwnedPanes.applies(to: workspace)
                 )
+                for (tabID, spec) in daemonRestore.specs where daemonRestore.fresh.contains(spec.key) {
+                    ClaudeResumeStore.shared.moveAppShellRecord(tab: tabID, toKey: spec.key)
+                }
                 if !daemonRestore.specs.isEmpty {
                     DaemonOwnedPanes.restore(
                         savedTree: tree,
