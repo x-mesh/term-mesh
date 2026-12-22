@@ -9,8 +9,9 @@ each message arrives and when each turn ends.
 
 Checks, each reported as PASS or FAIL:
 
-A1 a send to a worker that is running a turn reports delivery_scope=queued_local
-A2 that response does not claim the text was delivered
+A1 a send to a worker that is running a turn says it is queued behind the turn
+A2 send and delegate responses carry queued_behind_turn and queue_position
+   (1 = next); sent and text_delivered keep their meaning
 A3 tm-agent says on stderr that the text is queued; stdout stays JSON
 B  the queued text reaches the worker only after the running turn ends
 C1 the running task is in_progress and has started_at
@@ -19,11 +20,24 @@ C3 a second task for the same worker stays assigned meanwhile
 D  each printed reply settles its own task
 E  an empty or whitespace-only delegate is refused and creates no task
 F  wait on an unknown task id fails at once and names the id
+G  no task is delivered or started twice, and the note is delivered once
+
+The test also prints a timeline: when each message reached the worker, and
+the status, started_at and active_task_id of both tasks over time.
 
 Run it against a tagged Debug app with its own socket and daemon:
 
     TERMMESH_SOCKET=/tmp/term-mesh-debug-<tag>.sock \
     TERMMESH_TAG=<tag> python3 tests_v2/test_leader_worker_protocol.py
+
+Remote worker: the leader stays in the tagged app on this Mac and one real
+claude worker runs on another host, created as New Project does. Set
+TERMMESH_PROTOCOL_AGENT_HOST (host key), TERMMESH_PROTOCOL_GIT_URL (origin as
+both Macs reach it), TERMMESH_PROTOCOL_SSH (ssh target, to read the worker's
+claude transcript there) and optionally TERMMESH_PROTOCOL_AGENT_DIR. When the
+remote host runs this stand-in as its claude, set TERMMESH_PROTOCOL_REMOTE_LOG
+to the stand-in's events.jsonl there; the test then drives it like the local
+one. Checks E and F do not depend on the worker and run in the local mode only.
 """
 
 from __future__ import annotations
@@ -35,6 +49,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -46,6 +61,12 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "")
 TAG = os.environ.get("TERMMESH_TAG", "")
 ROLE = os.environ.get("TERMMESH_PROTOCOL_ROLE", "executor")
 BUSY_SECONDS = 20
+AGENT_HOST = os.environ.get("TERMMESH_PROTOCOL_AGENT_HOST", "")
+GIT_URL = os.environ.get("TERMMESH_PROTOCOL_GIT_URL", "")
+SSH_TARGET = os.environ.get("TERMMESH_PROTOCOL_SSH", "")
+AGENT_DIR = os.environ.get("TERMMESH_PROTOCOL_AGENT_DIR", "")
+REMOTE_LOG = os.environ.get("TERMMESH_PROTOCOL_REMOTE_LOG", "")
+REMOTE = bool(AGENT_HOST)
 
 FAKE = r'''#!/usr/bin/python3
 import json, os, re, sys, time, uuid
@@ -91,9 +112,10 @@ for line in sys.stdin:
     if task_id and busy:
         time.sleep(int(busy.group(1)))
     if task_id:
+        word = re.search(r"(?:ALPHA|BRAVO)-[0-9a-f]+", text)
         body = ("Work notes above the header.\n"
                 "STATUS: DONE\nATTEMPT: 1\nFILES: none\nVERIFY: n/a\nNEXT: NONE\n"
-                "FULL_REPORT: n/a\nfake finished " + task_id)
+                "FULL_REPORT: n/a\nfake finished " + task_id + " " + (word.group(0) if word else ""))
     else:
         body = "noted"
     emit({"type": "assistant", "session_id": sid,
@@ -209,138 +231,357 @@ def agent_status(client: termmesh, team: str, agent: str) -> dict:
     return {}
 
 
-def delegate(client: termmesh, team: str, agent: str, text: str) -> str:
+def delegate(client: termmesh, team: str, agent: str, text: str):
+    """Delegate through tm-agent; returns the new task id and the parsed stdout."""
     before = {t["id"] for t in task_list(client, team)}
     r = tm_agent(team, "delegate", agent, text)
     if r.returncode != 0:
         fail(f"delegate failed rc={r.returncode}: {r.stderr.strip()} {r.stdout.strip()}")
     new = wait_for(lambda: [t for t in task_list(client, team) if t["id"] not in before], 15, "the new task")
-    return new[0]["id"]
+    return new[0]["id"], parse_json(r.stdout)
+
+
+def parse_json(text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    if isinstance(value, dict) and isinstance(value.get("result"), dict):
+        return value["result"]
+    return value if isinstance(value, dict) else {}
+
+
+def queue_fields(result: dict) -> dict:
+    if isinstance(result.get("send"), dict):
+        result = result["send"].get("result", result["send"])
+    keys = ("queued_behind_turn", "queue_position", "delivery_scope", "sent", "text_delivered")
+    return {k: result.get(k) for k in keys if k in result}
+
+
+class Timeline:
+    """Samples both tasks and the worker's active task until stopped."""
+
+    def __init__(self, team: str, agent: str, t0: float):
+        self.team, self.agent, self.t0 = team, agent, t0
+        self.task_ids: list[str] = []
+        self.rows: list[tuple[float, tuple]] = []
+        self.started: dict[str, set] = {}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+    def _run(self):
+        client = termmesh(SOCKET_PATH)
+        client.connect()
+        try:
+            while not self._stop.is_set():
+                try:
+                    states = []
+                    for tid in list(self.task_ids):
+                        t = task_get(client, self.team, tid)
+                        if t.get("started_at"):
+                            self.started.setdefault(tid, set()).add(str(t["started_at"]))
+                        states.append((tid, t.get("status"), bool(t.get("started_at"))))
+                    active = agent_status(client, self.team, self.agent).get("active_task_id")
+                    row = (tuple(states), active)
+                    if not self.rows or self.rows[-1][1] != row:
+                        self.rows.append((time.time() - self.t0, row))
+                except termmeshError:
+                    pass
+                time.sleep(0.5)
+        finally:
+            client.close()
+
+    def print(self, names: dict[str, str]):
+        print("timeline (seconds from task 1 delegate):")
+        for at, (states, active) in self.rows:
+            parts = [f"{names.get(tid, tid)}={status}{'+started_at' if started else ''}" for tid, status, started in states]
+            print(f"  {at:6.1f}s  {'  '.join(parts)}  active={names.get(active, active)}")
+
+
+REMOTE_EVENTS = r"""
+import glob, json, os, sys, time
+tok = sys.argv[1]
+out = []
+for path in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
+    if time.time() - os.path.getmtime(path) > 3600:
+        continue
+    lines = open(path, errors="replace").read().splitlines()
+    if not any(tok in l for l in lines):
+        continue
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if e.get("type") not in ("user", "assistant"):
+            continue
+        c = (e.get("message") or {}).get("content")
+        text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+        if text:
+            out.append({"type": e["type"], "ts": e.get("timestamp"), "text": text[:4000]})
+print(json.dumps(out))
+"""
+
+
+def remote_events(tok: str) -> list[dict]:
+    """User and assistant text entries of the remote worker's claude transcript."""
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_TARGET, "python3", "-", tok],
+                       input=REMOTE_EVENTS, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        fail(f"reading the remote transcript failed: {r.stderr.strip()}")
+    from datetime import datetime
+    events = []
+    for e in json.loads(r.stdout or "[]"):
+        ts = datetime.fromisoformat(e["ts"].replace("Z", "+00:00")).timestamp() if e.get("ts") else None
+        events.append({**e, "t": ts})
+    return sorted(events, key=lambda e: e["t"] or 0)
+
+
+def remote_log() -> list[dict]:
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_TARGET, "cat", REMOTE_LOG],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        fail(f"reading the remote stand-in log failed: {r.stderr.strip()}")
+    return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+
+
+def first_remote(event: str, **match):
+    for e in remote_log():
+        if e["event"] == event and all(e.get(k) == v for k, v in match.items()):
+            return e
+    return None
+
+
+def remote_project(client: termmesh, root: Path, tok: str) -> tuple[str, str]:
+    name = f"proto{tok}"
+    params = {
+        "name": name, "directory": str(root / name), "roles": [ROLE],
+        "git_url": GIT_URL, "isolate": True, "agent_host": AGENT_HOST,
+    }
+    if AGENT_DIR:
+        params["agent_directory"] = AGENT_DIR
+    op = client._call("debug.project.creation_attempt", params, timeout_s=30)["operation_id"]
+
+    def done():
+        st = client._call("debug.project.creation_status", {"operation_id": op}, timeout_s=15)
+        return st if st.get("state") != "running" else None
+    st = wait_for(done, 300, "the project creation", 2)
+    if st.get("state") != "created":
+        fail(f"project creation ended as {st.get('state')}: {st}")
+    print(f"remote project created: {json.dumps(st.get('checkouts'))}", flush=True)
+    return name, ROLE
 
 
 def main() -> int:
     if not SOCKET_PATH or "debug" not in SOCKET_PATH:
         fail(f"TERMMESH_SOCKET must name a tagged Debug app socket, got {SOCKET_PATH!r}")
+    if REMOTE and not (GIT_URL and SSH_TARGET):
+        fail("the remote mode needs TERMMESH_PROTOCOL_GIT_URL and TERMMESH_PROTOCOL_SSH")
     old_cli = defaults_read("cliPath.claude")
     client = None
     team = None
+    timeline = None
     tok = uuid.uuid4().hex[:8]
+    alpha, bravo = f"ALPHA-{tok}", f"BRAVO-{tok}"
+    marker = f"PROTO-{tok}-PING"
     with tempfile.TemporaryDirectory(prefix="proto-") as temp_dir:
         root = Path(temp_dir).resolve()
         fake = root / "bin" / "claude"
-        fake.parent.mkdir()
-        fake.write_text(FAKE)
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         log = fake.parent / "events.jsonl"
-        work = root / f"proto{tok}"
-        work.mkdir()
-        subprocess.run(["git", "init", "-q", str(work)], check=True)
-        subprocess.run(["git", "-C", str(work), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
         try:
-            subprocess.run(["defaults", "write", defaults_domain(), "cliPath.claude", str(fake)], check=True)
             client = termmesh(SOCKET_PATH)
             client.connect()
-            created = client._call("debug.project.create", {
-                "directory": str(work), "roles": [ROLE], "leader_cli": "claude",
-            }, timeout_s=30)
-            team = created.get("team") or work.name
-            agent = (created.get("rows") or [ROLE])[0]
-            pid = wait_for(lambda: worker_pids(fake), 60, "the native worker process")[0]
-            wait_for(lambda: first(log, "start"), 30, "the worker's start event")
-            argv = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            print(f"native worker pid={pid} argv={argv}", flush=True)
+            if REMOTE and REMOTE_LOG:
+                team, agent = remote_project(client, root, tok)
+                busy_text = f"BUSY={BUSY_SECONDS} first task {alpha}"
+                second_text = f"second task {bravo}"
+                note_text = f"{marker} a note for after your turn"
+            elif REMOTE:
+                team, agent = remote_project(client, root, tok)
+                busy_text = (f"{alpha}: use the Bash tool to run exactly `sleep {BUSY_SECONDS}`, then report. "
+                             f"Do not edit any file. Put the word {alpha} below the header.")
+                second_text = (f"{bravo}: do not run any command and do not edit any file. "
+                               f"Report at once with the word {bravo} below the header.")
+                note_text = f"{marker} no action needed and no task: reply with the single word noted."
+            else:
+                fake.parent.mkdir()
+                fake.write_text(FAKE)
+                fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                work = root / f"proto{tok}"
+                work.mkdir()
+                subprocess.run(["git", "init", "-q", str(work)], check=True)
+                subprocess.run(["git", "-C", str(work), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+                subprocess.run(["defaults", "write", defaults_domain(), "cliPath.claude", str(fake)], check=True)
+                created = client._call("debug.project.create", {
+                    "directory": str(work), "roles": [ROLE], "leader_cli": "claude",
+                }, timeout_s=30)
+                team = created.get("team") or work.name
+                agent = (created.get("rows") or [ROLE])[0]
+                pid = wait_for(lambda: worker_pids(fake), 60, "the native worker process")[0]
+                wait_for(lambda: first(log, "start"), 30, "the worker's start event")
+                argv = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+                print(f"native worker pid={pid} argv={argv}", flush=True)
+                busy_text = f"BUSY={BUSY_SECONDS} first task {alpha}"
+                second_text = f"second task {bravo}"
+                note_text = f"{marker} a note for after your turn"
 
-            # One busy task, then a second for the same worker.
-            task1 = delegate(client, team, agent, f"BUSY={BUSY_SECONDS} first task {tok}")
-            recv1 = wait_for(lambda: first(log, "recv", task_id=task1), 30, "task 1 at the worker")
-            print(f"task1={task1} reached the worker through the native session", flush=True)
-            task2 = delegate(client, team, agent, f"second task {tok}")
+            t0 = time.time()
+            timeline = Timeline(team, agent, t0)
+            task1, d1 = delegate(client, team, agent, busy_text)
+            timeline.task_ids.append(task1)
+            timeline.start()
+            names = {task1: "task1"}
+            if REMOTE and REMOTE_LOG:
+                wait_for(lambda: first_remote("recv", task_id=task1), 60, "task 1 at the remote worker", 1)
+            elif REMOTE:
+                wait_for(lambda: agent_status(client, team, agent).get("agent_state") == "running"
+                         or task_get(client, team, task1).get("status") == "in_progress",
+                         120, "task 1 to start on the remote worker", 1)
+                time.sleep(3)
+            else:
+                wait_for(lambda: first(log, "recv", task_id=task1), 30, "task 1 at the worker")
+            print(f"task1={task1} delegate={queue_fields(d1)}", flush=True)
 
-            marker = f"PROTO-{tok}-PING"
+            task2, d2 = delegate(client, team, agent, second_text)
+            timeline.task_ids.append(task2)
+            names[task2] = "task2"
+            delegated2_at = time.time()
+            print(f"task2={task2} delegate={queue_fields(d2)}", flush=True)
+
             sent_at = time.time()
-            r = tm_agent(team, "send", agent, f"{marker} a note for after your turn")
-            try:
-                send = json.loads(r.stdout)
-            except ValueError:
-                send = {}
-            result = send.get("result", send) if isinstance(send, dict) else {}
-            scope = result.get("delivery_scope")
-            check("A1 send reports queued_local", scope == "queued_local",
-                  f"rc={r.returncode} delivery_scope={scope!r}")
-            claimed = {k: result.get(k) for k in ("sent", "text_delivered", "transport_dispatched")}
-            check("A2 send does not claim delivery", result.get("text_delivered") is not True,
-                  f"{claimed}")
+            r = tm_agent(team, "send", agent, note_text)
+            send = parse_json(r.stdout)
+            print(f"note send={queue_fields(send)}", flush=True)
+            check("A1 send says it is queued behind the turn",
+                  send.get("queued_behind_turn") is True or send.get("delivery_scope") == "queued_local",
+                  f"rc={r.returncode} {queue_fields(send)}")
+            q2 = queue_fields(d2)
+            check("A2 send and delegate carry queued_behind_turn and queue_position",
+                  send.get("queued_behind_turn") is True and q2.get("queued_behind_turn") is True
+                  and q2.get("queue_position") == 1 and send.get("queue_position") == 2
+                  and send.get("text_delivered") is True,
+                  f"delegate2={queue_fields(d2)} send={queue_fields(send)}")
             check("A3 stderr says queued", "queued" in r.stderr.lower() and bool(send),
                   f"stderr={r.stderr.strip()!r} stdout_json={'yes' if send else 'no'}")
 
             t1 = task_get(client, team, task1)
             t2 = task_get(client, team, task2)
             row = agent_status(client, team, agent)
-            busy_still = first(log, "done", task_id=task1) is None
             check("C1 running task is in_progress with started_at",
                   t1.get("status") == "in_progress" and bool(t1.get("started_at")),
-                  f"status={t1.get('status')!r} started_at={t1.get('started_at')!r} busy={busy_still}")
+                  f"status={t1.get('status')!r} started_at={t1.get('started_at')!r}")
             check("C2 running task is active_task_id", row.get("active_task_id") == task1,
                   f"active_task_id={row.get('active_task_id')!r} task1={task1} task2={task2}")
             check("C3 second task stays assigned", t2.get("status") == "assigned",
                   f"status={t2.get('status')!r}")
-
-            done1 = wait_for(lambda: first(log, "done", task_id=task1), BUSY_SECONDS + 60, "task 1 to end")
-            ping = wait_for(lambda: first(log, "recv", marker=marker), 60, "the queued note at the worker")
-            check("B queued text arrives after the turn", ping["t"] >= done1["t"],
-                  f"sent={sent_at - recv1['t']:+.1f}s turn_end={done1['t'] - recv1['t']:+.1f}s "
-                  f"written={ping['t'] - recv1['t']:+.1f}s (relative to task 1 start)")
-
-            wait_for(lambda: first(log, "done", task_id=task2), 90, "task 2 to end")
 
             def settled():
                 a, b = task_get(client, team, task1), task_get(client, team, task2)
                 return (a, b) if a.get("status") not in ("assigned", "in_progress") and \
                     b.get("status") not in ("assigned", "in_progress") else None
             try:
-                a, b = wait_for(settled, 30, "both tasks to settle")
+                a, b = wait_for(settled, BUSY_SECONDS + 240, "both tasks to settle", 1)
             except termmeshError:
                 a, b = task_get(client, team, task1), task_get(client, team, task2)
-            own = lambda t, tid: tid in json.dumps(t.get("result") or t.get("result_text") or t)
+            time.sleep(5 if not REMOTE else 30)
+            timeline.stop()
+
+            text_of = lambda t: json.dumps(t.get("result") or "") + json.dumps(t.get("result_text") or "")
+            own = lambda t, mine, tid, other, other_tid: (mine in text_of(t) or tid in text_of(t)) \
+                and other not in text_of(t) and other_tid not in text_of(t)
             check("D replies settle their own tasks",
-                  a.get("status") == "completed" and b.get("status") == "completed" and own(a, task1) and own(b, task2),
+                  a.get("status") == "completed" and b.get("status") == "completed"
+                  and own(a, alpha, task1, bravo, task2) and own(b, bravo, task2, alpha, task1),
                   f"task1={a.get('status')!r} task2={b.get('status')!r}")
 
-            before = len(task_list(client, team))
-            refusals = []
-            for text in ("", "   \t"):
-                r = tm_agent(team, "delegate", agent, text, timeout=30)
-                refusals.append((repr(text), r.returncode, r.stderr.strip()[:120]))
-            time.sleep(2)
-            after = len(task_list(client, team))
-            check("E empty delegate refused, no task",
-                  all(rc != 0 for _, rc, _ in refusals) and after == before,
-                  f"{refusals} tasks {before}->{after}")
+            if REMOTE and REMOTE_LOG:
+                ev = [e for e in remote_log() if e["t"] >= t0 - 5]
+                recv = {"task1": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task1],
+                        "task2": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task2],
+                        "note": [e for e in ev if e["event"] == "recv" and e.get("marker") == marker]}
+                end = next((e for e in ev if e["event"] == "done" and e.get("task_id") == task1), None)
+                turn_end = end["t"] if end else None
+            elif REMOTE:
+                ev = remote_events(tok)
+                users = [e for e in ev if e["type"] == "user"]
+                cap1 = [e for e in users if f"TASK_ID: {task1}" in e["text"]]
+                cap2 = [e for e in users if f"TASK_ID: {task2}" in e["text"]]
+                notes = [e for e in users if marker in e["text"]]
+                end1 = [e for e in ev if e["type"] == "assistant" and alpha in e["text"] and "STATUS:" in e["text"]]
+                recv = {"task1": cap1, "task2": cap2, "note": notes}
+                turn_end = end1[0]["t"] if end1 else None
+            else:
+                ev = events(log)
+                recv = {"task1": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task1],
+                        "task2": [e for e in ev if e["event"] == "recv" and e.get("task_id") == task2],
+                        "note": [e for e in ev if e["event"] == "recv" and e.get("marker") == marker]}
+                end = first(log, "done", task_id=task1)
+                turn_end = end["t"] if end else None
+            print("written at the worker (seconds from task 1 delegate):")
+            print(f"  task2 delegated {delegated2_at - t0:+.1f}s, note sent {sent_at - t0:+.1f}s, "
+                  f"task 1 turn ended {turn_end - t0 if turn_end else float('nan'):+.1f}s")
+            for what, rows in recv.items():
+                print(f"  {what}: " + ", ".join(f"{e['t'] - t0:+.1f}s" for e in rows if e.get("t")))
+            note_rows = recv["note"]
+            check("B queued text arrives after the turn",
+                  bool(note_rows) and turn_end is not None and note_rows[0]["t"] >= turn_end,
+                  f"note={note_rows[0]['t'] - t0 if note_rows else None} turn_end={turn_end - t0 if turn_end else None}")
+            twice_started = {names[k]: v for k, v in timeline.started.items() if len(v) > 1}
+            check("G nothing delivered or started twice",
+                  len(recv["task1"]) == 1 and len(recv["task2"]) == 1 and len(recv["note"]) == 1 and not twice_started,
+                  f"deliveries task1={len(recv['task1'])} task2={len(recv['task2'])} note={len(recv['note'])} "
+                  f"started_at values={ {names[k]: sorted(v) for k, v in timeline.started.items()} }")
+            timeline.print(names)
 
-            unknown = "deadbeef"
-            started = time.time()
-            r = tm_agent(team, "wait", "--task", unknown, "--timeout", "30", timeout=60)
-            took = time.time() - started
-            check("F wait on unknown id fails at once",
-                  r.returncode != 0 and took < 10 and unknown in (r.stderr + r.stdout),
-                  f"rc={r.returncode} took={took:.1f}s stderr={r.stderr.strip()[-160:]!r}")
-            started = time.time()
-            r = tm_agent(team, "wait", "--tasks", f"{task1},{unknown}", "--timeout", "30", timeout=60)
-            took = time.time() - started
-            check("F2 wait --tasks with one unknown id fails at once",
-                  r.returncode != 0 and took < 10 and unknown in (r.stderr + r.stdout),
-                  f"rc={r.returncode} took={took:.1f}s stderr={r.stderr.strip()[-160:]!r}")
+            if not REMOTE:
+                before = len(task_list(client, team))
+                refusals = []
+                for text in ("", "   \t"):
+                    r = tm_agent(team, "delegate", agent, text, timeout=30)
+                    refusals.append((repr(text), r.returncode, r.stderr.strip()[:120]))
+                time.sleep(2)
+                after = len(task_list(client, team))
+                check("E empty delegate refused, no task",
+                      all(rc != 0 for _, rc, _ in refusals) and after == before,
+                      f"{refusals} tasks {before}->{after}")
+
+                unknown = "deadbeef"
+                started = time.time()
+                r = tm_agent(team, "wait", "--task", unknown, "--timeout", "30", timeout=60)
+                took = time.time() - started
+                check("F wait on unknown id fails at once",
+                      r.returncode != 0 and took < 10 and unknown in (r.stderr + r.stdout),
+                      f"rc={r.returncode} took={took:.1f}s stderr={r.stderr.strip()[-160:]!r}")
+                started = time.time()
+                r = tm_agent(team, "wait", "--tasks", f"{task1},{unknown}", "--timeout", "30", timeout=60)
+                took = time.time() - started
+                check("F2 wait --tasks with one unknown id fails at once",
+                      r.returncode != 0 and took < 10 and unknown in (r.stderr + r.stdout),
+                      f"rc={r.returncode} took={took:.1f}s stderr={r.stderr.strip()[-160:]!r}")
         finally:
+            if timeline is not None:
+                timeline.stop()
             if client is not None and team:
                 try:
-                    client._call("team.destroy", {"team_name": team}, timeout_s=30)
+                    if REMOTE:
+                        client._call("debug.project.delete", {"team": team}, timeout_s=60)
+                    else:
+                        client._call("team.destroy", {"team_name": team}, timeout_s=30)
                 except termmeshError as exc:
-                    print(f"cleanup: team.destroy failed: {exc}")
+                    print(f"cleanup: removing {team} failed: {exc}")
             for pid in worker_pids(fake):
                 subprocess.run(["kill", str(pid)], capture_output=True)
             if client is not None:
                 client.close()
-            defaults_restore("cliPath.claude", old_cli)
+            if not REMOTE:
+                defaults_restore("cliPath.claude", old_cli)
 
     failed = [name for name, ok, _ in results if not ok]
     print(f"{len(results) - len(failed)}/{len(results)} checks passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
