@@ -26,6 +26,19 @@ final class DaemonOwnedPanesTests: XCTestCase {
         PeerRunnerSurfaceSpec(key: key, cwd: "/tmp", executable: "/bin/zsh", args: ["-l"], restartPolicy: .never)
     }
 
+    /// Where new terminals run in the daemon, a shell the app runs itself is
+    /// the one that ends with the app, and its tab says so.
+    func test_onlyAnAppShellWhereNewTerminalsRunInTheDaemonIsMarked() {
+        XCTAssertTrue(Workspace.showsEndsWithAppBadge(daemonOwned: false, remoteOrigin: false, newTerminalsRunInDaemon: true))
+        XCTAssertFalse(Workspace.showsEndsWithAppBadge(daemonOwned: true, remoteOrigin: false, newTerminalsRunInDaemon: true))
+        XCTAssertFalse(Workspace.showsEndsWithAppBadge(daemonOwned: false, remoteOrigin: true, newTerminalsRunInDaemon: true))
+        XCTAssertFalse(
+            Workspace.showsEndsWithAppBadge(daemonOwned: false, remoteOrigin: false, newTerminalsRunInDaemon: false),
+            "with the setting off every shell ends with the app; a chip on each says nothing"
+        )
+        XCTAssertFalse(Workspace.endsWithAppBadge().tintsTab)
+    }
+
     /// Turning a workspace's team switch on registers a `ws-…` team for it.
     /// The workspace is still the user's, so its new terminals follow the
     /// setting; a workspace a team built for its agents does not.

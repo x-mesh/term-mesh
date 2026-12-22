@@ -717,6 +717,10 @@ final class Workspace: Identifiable {
             isPinned: false
         ) {
             surfaceIdToPanelId[tabId] = terminalPanel.id
+            // Property observers do not run inside `init`; the first tab
+            // gets its lifetime chip here instead.
+            let firstPanelID = terminalPanel.id
+            DispatchQueue.main.async { [weak self] in self?.syncHostBadgeForPanel(firstPanelID) }
             initialTabId = tabId
         }
 
@@ -1110,7 +1114,18 @@ final class Workspace: Identifiable {
     // MARK: - Surface ID to Panel ID Mapping
 
     /// Mapping from bonsplit TabID (surface ID) to panel UUID
-    @ObservationIgnored var surfaceIdToPanelId: [TabID: UUID] = [:]
+    @ObservationIgnored var surfaceIdToPanelId: [TabID: UUID] = [:] {
+        didSet {
+            // Every way a tab comes to show a panel ends here, so this is
+            // where its lifetime chip is derived. Deferred: a pane waiting for
+            // its daemon shell gets its key right after its tab.
+            let added = surfaceIdToPanelId.filter { oldValue[$0.key] != $0.value }.map(\.value)
+            guard !added.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                for panelID in added { self?.syncHostBadgeForPanel(panelID) }
+            }
+        }
+    }
 
     /// Tab IDs that are allowed to close even if they would normally require confirmation.
     /// This is used by app-level confirmation prompts (e.g., Cmd+W "Close Tab?") so the
@@ -1340,10 +1355,36 @@ final class Workspace: Identifiable {
     func syncHostBadgeForPanel(_ panelId: UUID) {
         guard let tabId = surfaceIdFromPanelId(panelId) else { return }
         let terminal = panels[panelId] as? TerminalPanel
-        let badge = terminal?.remoteHostKey.map {
+        var badge = terminal?.remoteHostKey.map {
             Self.tabHostBadge(for: $0, keepsRunningAfterQuit: terminal?.daemonOwnedSurfaceSpec != nil)
         }
+        if badge == nil, let terminal,
+           Self.showsEndsWithAppBadge(
+               daemonOwned: terminal.daemonOwnedSurfaceSpec != nil,
+               remoteOrigin: terminal.isRemoteOrigin,
+               newTerminalsRunInDaemon: DaemonOwnedPanes.applies(to: self)
+           ) {
+            badge = Self.endsWithAppBadge()
+        }
         bonsplitController.updateTab(tabId, hostBadge: .some(badge))
+    }
+
+    /// The chip of a shell the app runs itself, where a terminal opened now
+    /// would run in the daemon: the one tab there that ends with the app.
+    static let endsWithAppLabel = "Ends when the app quits"
+
+    nonisolated static func showsEndsWithAppBadge(
+        daemonOwned: Bool, remoteOrigin: Bool, newTerminalsRunInDaemon: Bool
+    ) -> Bool {
+        newTerminalsRunInDaemon && !daemonOwned && !remoteOrigin
+    }
+
+    static func endsWithAppBadge() -> TabHostBadge {
+        TabHostBadge(
+            label: LanguageSettings.localized(endsWithAppLabel),
+            red: 0.55, green: 0.55, blue: 0.55,
+            tintsTab: false
+        )
     }
 
     /// The chip of a shell the user opened on this machine's daemon says what
