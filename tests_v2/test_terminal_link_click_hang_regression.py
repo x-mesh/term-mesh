@@ -44,8 +44,14 @@ def wait_for(predicate, timeout_s: float, interval_s: float = 0.2):
     return None
 
 
-def main() -> int:
+def main(toggle_appearance: bool = False) -> int:
     with termmesh() as c:
+        if toggle_appearance:
+            # A config reload that leaves links alone keeps each surface's
+            # compiled link regexes; the click below must still find a link.
+            for mode in ("light", "dark", "light"):
+                c._call("debug.appearance.set", {"mode": mode})
+                time.sleep(0.5)
         workspace_id = c.new_workspace(select=True)
         surfaces = (c._call("surface.list", {"workspace_id": workspace_id}) or {}).get("surfaces") or []
         terminals = [s for s in surfaces if s.get("type") == "terminal"]
