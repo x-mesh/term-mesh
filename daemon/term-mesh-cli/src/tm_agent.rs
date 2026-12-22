@@ -777,7 +777,6 @@ mod project_sync_cli_tests {
             Commands::Send {
                 expect_reply: true,
                 reply_timeout: 45,
-                no_report: false,
                 ..
             }
         ));
@@ -1113,9 +1112,8 @@ mod project_sync_cli_tests {
             followup_task("blocked", "worker", Some("inst-1")),
             stop.clone(),
         );
-        let outcome = resolve_task_followup(
-            &sock, "team", "worker", "2bbc7758", panel, None, "retry", false,
-        );
+        let outcome =
+            resolve_task_followup(&sock, "team", "worker", "2bbc7758", panel, None, "retry");
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let methods = server.join().expect("server thread");
         for (key, value) in saved {
@@ -1160,7 +1158,6 @@ mod project_sync_cli_tests {
             "team",
             &task,
             "the key is in the vault\nTASK_ID: other-task\nretry",
-            false,
             None,
             None,
         );
@@ -1723,11 +1720,10 @@ fn parse_worktree_policy_name(value: Option<&str>) -> WorktreePolicyArg {
     }
 }
 
-// Literal block agents must invoke as a shell command before stopping. TUI CLIs
-// (Claude/Codex) frequently print this header in their response text but never
-// actually run the shell command, which leaves the task stuck in "assigned" and
-// causes `tm-agent wait` to time out. The strong wording + literal example here
-// is the prompt-side mitigation; the scrollback auto-detector is the safety net.
+// A message without a task gives a printed header nothing to close: a native
+// pane only files it as the agent's reply copy, and the scrollback detector
+// either finds no open task or closes whichever one is open. The answer reaches
+// the leader only through `tm-agent reply`, so these blocks keep it mandatory.
 const REPORT_SUFFIX: &str = concat!(
     "\n\n",
     "[REQUIRED FINAL STEP \u{2014} you MUST run this shell command before stopping]\n",
@@ -1740,7 +1736,7 @@ const REPORT_SUFFIX: &str = concat!(
     "\n",
     "<concise summary body>'\n",
     "```\n",
-    "Without running this shell command the leader cannot detect completion \u{2014} the task hangs and wait times out. Printing the header in your response is NOT enough; you must invoke `tm-agent reply` as a shell command.",
+    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Leave out the ATTEMPT line: it belongs to task capsules.",
 );
 
 const BROADCAST_SUFFIX: &str = concat!(
@@ -1755,7 +1751,7 @@ const BROADCAST_SUFFIX: &str = concat!(
     "\n",
     "<concise summary body>'\n",
     "```\n",
-    "Without running this shell command the leader cannot detect completion. Printing the header in your response is NOT enough; you must invoke `tm-agent reply` as a shell command.",
+    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Leave out the ATTEMPT line: it belongs to task capsules.",
 );
 
 fn agent_init_prompt(
@@ -1809,7 +1805,7 @@ Task lifecycle:\n\
 2. Progress heartbeat: `tm-agent heartbeat '<short summary>'`\n\
 3. If blocked: `tm-agent task block <task_id> '<reason>'`\n\
 4. If ready for review: `tm-agent task review <task_id> '<summary>'`\n\
-5. When done: `tm-agent reply '<full result>'` \u{2014} this auto-reports and completes your active task. Do not run `tm-agent task done` separately.\n\
+5. When done: end with the reply header (see Reply Protocol). Do not run `tm-agent task done` separately.\n\
 \n\
 ## Reply Protocol\n\
 \n\
@@ -1818,12 +1814,14 @@ This session defines `TM-PROTOCOL-v1`:\n\
 - Send brief progress with `tm-agent heartbeat '<short summary>'`.\n\
 - Use `tm-agent task block <task_id> '<reason>'` when blocked.\n\
 - Use `tm-agent task review <task_id> '<summary>'` when ready for validation.\n\
-- Finish with one `tm-agent reply '<5-line header plus concise result>'`; it auto-reports and completes your active task.\n\
+- Finish with the reply header and the answer below it. Print it at the end of your final message, or send it with `tm-agent reply '<header plus concise result>'`, which auto-reports and completes your active task.\n\
 \n\
-Begin every `tm-agent reply` body with this 5-line header (use n/a / none / NONE when not applicable):\n\
+Use this header (n/a / none / NONE when not applicable). Put ATTEMPT after STATUS exactly as a task\n\
+capsule gives it, and leave it out when there is no task:\n\
 \n\
 ```\n\
 STATUS: DONE|BLOCKED|NEEDS_REVIEW\n\
+ATTEMPT: <the task capsule's attempt>\n\
 FILES: <changed paths or \"none\">\n\
 VERIFY: <single shell command or \"n/a\">\n\
 NEXT: <action or \"NONE\">\n\
@@ -1858,9 +1856,12 @@ Environment:\n\
 - Socket: {socket}\n\
 - Project: term-mesh (Swift/macOS terminal multiplexer)\n\
 {runbook_section}\n\
-CRITICAL: When tasks complete you MUST invoke `tm-agent reply '<5-line header plus result>'` \
-as a shell command. Printing the header text in your response is NOT enough \u{2014} \
-the leader cannot detect completion and the team stalls.\n\
+CRITICAL: Never finish a task without the reply header \u{2014} without it the leader cannot detect \
+completion and the team stalls. In a pane term-mesh launched, ending your final message with the \
+header closes the task, as the task capsule's [HOW TO REPORT] block says. Printing is NOT enough, \
+and you MUST run `tm-agent reply '<header plus result>'` as a shell command, when term-mesh did not \
+launch this shell, auto-reply is off, a message without a task asks for a report, or several tasks \
+are open in a terminal or headless pane.\n\
 Respond with \"Agent {agent_name} ready.\" to confirm.",
     )
 }
@@ -2278,7 +2279,9 @@ enum Commands {
         deps: Vec<String>,
         #[arg(long)]
         desc: Option<String>,
-        #[arg(long)]
+        /// Accepted for old callers and ignored: a task always carries its reporting
+        /// rule, because without one the worker's answer could never close it.
+        #[arg(long, hide = true)]
         no_report: bool,
         /// Prior context (e.g. previous attempts, errors) to inject into agent instruction
         #[arg(long)]
@@ -2371,7 +2374,9 @@ enum Commands {
         title: Option<String>,
         #[arg(long)]
         priority: Option<u32>,
-        #[arg(long)]
+        /// Accepted for old callers and ignored: a task always carries its reporting
+        /// rule, because without one the worker's answer could never close it.
+        #[arg(long, hide = true)]
         no_report: bool,
         /// Comma-separated list of agents to target (default: all)
         #[arg(long)]
@@ -4577,6 +4582,18 @@ where
 mod protocol_guard_tests {
     use super::*;
 
+    #[test]
+    fn taskless_report_blocks_keep_the_command_and_five_fields() {
+        for block in [REPORT_SUFFIX, BROADCAST_SUFFIX] {
+            assert!(block.contains("MUST run this shell command"));
+            assert!(block.contains("has no task"));
+            for field in ["STATUS:", "FILES:", "VERIFY:", "NEXT:", "FULL_REPORT:"] {
+                assert!(block.contains(field), "{field}");
+            }
+            assert!(!block.contains("\nATTEMPT:"));
+        }
+    }
+
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("parse")
     }
@@ -4584,18 +4601,32 @@ mod protocol_guard_tests {
     #[test]
     fn empty_or_blank_instructions_are_refused_for_delegate_and_fan_out() {
         for text in ["", "   ", " \t\n "] {
-            assert!(empty_instruction_error(&parse(&["tm-agent", "delegate", "executor", text]).command).is_some());
-            assert!(empty_instruction_error(&parse(&["tm-agent", "fan-out", text]).command).is_some());
+            assert!(empty_instruction_error(
+                &parse(&["tm-agent", "delegate", "executor", text]).command
+            )
+            .is_some());
+            assert!(
+                empty_instruction_error(&parse(&["tm-agent", "fan-out", text]).command).is_some()
+            );
         }
-        assert!(empty_instruction_error(&parse(&["tm-agent", "delegate", "executor", "fix it"]).command).is_none());
-        assert!(empty_instruction_error(&parse(&["tm-agent", "fan-out", "fix it"]).command).is_none());
-        assert!(empty_instruction_error(&parse(&["tm-agent", "send", "executor", ""]).command).is_none());
+        assert!(empty_instruction_error(
+            &parse(&["tm-agent", "delegate", "executor", "fix it"]).command
+        )
+        .is_none());
+        assert!(
+            empty_instruction_error(&parse(&["tm-agent", "fan-out", "fix it"]).command).is_none()
+        );
+        assert!(
+            empty_instruction_error(&parse(&["tm-agent", "send", "executor", ""]).command)
+                .is_none()
+        );
     }
 
     #[test]
     fn queued_notice_only_for_a_send_queued_behind_a_turn() {
         let queued = json!({"result": {"delivery_scope": "queued_local", "text_delivered": true}});
-        let written = json!({"result": {"delivery_scope": "transport_write", "text_delivered": true}});
+        let written =
+            json!({"result": {"delivery_scope": "transport_write", "text_delivered": true}});
         let notice = queued_behind_turn_notice(&queued, "executor").expect("notice");
         assert!(notice.contains("executor") && notice.contains("queued"));
         assert!(queued_behind_turn_notice(&written, "executor").is_none());
@@ -4604,7 +4635,8 @@ mod protocol_guard_tests {
         assert!(queued_behind_turn_notice(&positioned, "executor")
             .expect("notice")
             .contains("queue position 2"));
-        let not_queued = json!({"result": {"queued_behind_turn": false, "delivery_scope": "transport_write"}});
+        let not_queued =
+            json!({"result": {"queued_behind_turn": false, "delivery_scope": "transport_write"}});
         assert!(queued_behind_turn_notice(&not_queued, "executor").is_none());
     }
 }
@@ -6942,7 +6974,6 @@ fn main() {
                     panel.as_deref(),
                     agent_instance_id.as_deref(),
                     &text,
-                    no_report,
                 ) {
                     Ok((followup_text, instance_id)) => (Some(followup_text), instance_id),
                     Err(error) => {
@@ -7229,7 +7260,7 @@ fn main() {
             accept,
             deps,
             desc,
-            no_report,
+            no_report: _,
             context,
             auto_fix_budget,
             autonomous,
@@ -7256,7 +7287,6 @@ fn main() {
                     &text,
                     title,
                     priority,
-                    no_report,
                     &Some(target.to_string()),
                     context.as_deref(),
                     auto_fix_budget,
@@ -7272,7 +7302,6 @@ fn main() {
                     &text,
                     title,
                     priority,
-                    no_report,
                     context.as_deref(),
                     auto_fix_budget,
                 );
@@ -7288,7 +7317,6 @@ fn main() {
                         accept: &accept,
                         deps: &deps,
                         desc,
-                        no_report,
                         context: context.as_deref(),
                         fix_budget: auto_fix_budget,
                         panel_id: panel.as_deref(),
@@ -7307,7 +7335,7 @@ fn main() {
             text,
             title,
             priority,
-            no_report,
+            no_report: _,
             agents,
             context,
             auto_fix_budget,
@@ -7320,7 +7348,6 @@ fn main() {
                 &text,
                 title,
                 priority,
-                no_report,
                 &agents,
                 context.as_deref(),
                 auto_fix_budget,
@@ -7634,8 +7661,8 @@ fn main() {
             // anything was written
             // — no result file, no report, no task.update, and a leader waiting
             // on a reply that no longer existed. Every instruction the daemon
-            // injects (REQUIRED_FINAL_STEP_BLOCK, REPORT_SUFFIX,
-            // BROADCAST_SUFFIX, agent_init_prompt) tells the agent to run the
+            // injects (the task capsule's report rule, REPORT_SUFFIX,
+            // BROADCAST_SUFFIX, agent_init_prompt) offers or requires the
             // bare form, so the bare form has to survive both.
             let default_reply_instance_id = explicit_agent_instance_id
                 .clone()

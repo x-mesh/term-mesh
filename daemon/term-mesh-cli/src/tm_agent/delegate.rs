@@ -148,7 +148,6 @@ pub(crate) fn format_task_instruction(
     team: &str,
     task: &Value,
     instruction: &str,
-    _no_report: bool,
     context: Option<&str>,
     fix_budget: Option<u8>,
 ) -> String {
@@ -557,7 +556,6 @@ pub(crate) struct DelegateOptions<'a> {
     pub(crate) accept: &'a [String],
     pub(crate) deps: &'a [String],
     pub(crate) desc: Option<String>,
-    pub(crate) no_report: bool,
     pub(crate) context: Option<&'a str>,
     pub(crate) fix_budget: Option<u8>,
     pub(crate) panel_id: Option<&'a str>,
@@ -584,7 +582,6 @@ pub(crate) fn run_delegate_result(
         accept,
         deps,
         desc,
-        no_report,
         context,
         fix_budget,
         panel_id,
@@ -624,7 +621,6 @@ pub(crate) fn run_delegate_result(
             accept,
             deps,
             desc,
-            no_report,
             context,
             fix_budget,
             panel_id,
@@ -666,7 +662,7 @@ pub(crate) fn run_delegate_result(
             eprintln!("text.delivered.false reason=team.delegate_ack agent={target}");
             let task_ref = &v["result"]["task"];
             let instruction =
-                format_task_instruction(sock, team, task_ref, text, no_report, context, fix_budget);
+                format_task_instruction(sock, team, task_ref, text, context, fix_budget);
 
             // Headless agent path: route via daemon socket if available
             if let Some(daemon_sock) = team_headless_daemon_socket() {
@@ -865,8 +861,7 @@ pub(crate) fn run_delegate_result(
         return Err(format!("task.create failed: {}", pretty(&created)));
     }
 
-    let instruction =
-        format_task_instruction(sock, team, task, text, no_report, context, fix_budget);
+    let instruction = format_task_instruction(sock, team, task, text, context, fix_budget);
     let send_text = format!("{instruction}\n");
 
     // Headless agent path: route via daemon socket for 2-RPC fallback too
@@ -1588,7 +1583,6 @@ pub(crate) fn run_delegate_result_with_worktree(
     accept: &[String],
     deps: &[String],
     desc: Option<String>,
-    no_report: bool,
     context: Option<&str>,
     fix_budget: Option<u8>,
     panel_id: Option<&str>,
@@ -1653,8 +1647,7 @@ pub(crate) fn run_delegate_result_with_worktree(
         }
     }
 
-    let instruction =
-        format_task_instruction(sock, team, &task, text, no_report, context, fix_budget);
+    let instruction = format_task_instruction(sock, team, &task, text, context, fix_budget);
     let send_text = format!("{instruction}\n");
 
     if let Some(daemon_sock) = team_headless_daemon_socket() {
@@ -1730,7 +1723,11 @@ pub(crate) fn run_delegate(
 ) {
     match run_delegate_result(sock, team, target, text, options) {
         Ok(v) => {
-            let delivery = if v.get("send").is_some() { &v["send"] } else { &v };
+            let delivery = if v.get("send").is_some() {
+                &v["send"]
+            } else {
+                &v
+            };
             if let Some(notice) = queued_behind_turn_notice(delivery, target) {
                 eprintln!("{notice}");
             }
@@ -1813,7 +1810,6 @@ pub(crate) fn run_delegate_autonomous(
     text: &str,
     title: Option<String>,
     priority: Option<u32>,
-    _no_report: bool,
     context: Option<&str>,
     _fix_budget: Option<u8>,
 ) {
@@ -2028,7 +2024,6 @@ pub(crate) fn run_fan_out(
     text: &str,
     title: Option<String>,
     priority: Option<u32>,
-    no_report: bool,
     agents_flag: &Option<String>,
     context: Option<&str>,
     fix_budget: Option<u8>,
@@ -2118,7 +2113,6 @@ pub(crate) fn run_fan_out(
                             accept: &[],
                             deps: &[],
                             desc: None,
-                            no_report,
                             context,
                             fix_budget,
                             panel_id,
@@ -2398,5 +2392,29 @@ mod reporting_contract_tests {
             .collect();
         assert!(app.len() > 10, "parsed too few lines: {app:?}");
         assert_eq!(reporting_contract_lines(7), app);
+    }
+
+    #[test]
+    fn every_capsule_ends_with_one_reporting_rule_for_its_attempt() {
+        let sock = PathBuf::from("/nonexistent/term-mesh-r2.sock");
+        let task = json!({"id": "t-r2", "title": "x", "status": "assigned", "attempt": 3});
+        let capsule = format_task_instruction(&sock, "team", &task, "do it", None, None);
+        assert_eq!(
+            capsule.matches("[HOW TO REPORT \u{2014} required]").count(),
+            1
+        );
+        assert!(capsule.ends_with(reporting_contract_lines(3).last().unwrap().as_str()));
+        assert!(capsule.contains("\nATTEMPT: 3\n"));
+        assert!(!capsule.contains("NOT enough"));
+    }
+
+    #[test]
+    fn no_report_is_still_accepted_by_delegate_and_fan_out() {
+        for args in [
+            vec!["tm-agent", "delegate", "executor", "do it", "--no-report"],
+            vec!["tm-agent", "fan-out", "do it", "--no-report"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
     }
 }
