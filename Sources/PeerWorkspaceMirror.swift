@@ -167,10 +167,13 @@ final class PeerWorkspaceMirrorController {
     var pendingSplitFocus: [PendingSplitFocus] = []
     /// Layout surface ids whose attach the host refused as not found: a shell
     /// that ended with the daemon before it, which no attach brings back.
+    /// Each maps to the daemon surface id it was asked for under, empty when
+    /// the host app was asked: a new pane can be listed before its daemon
+    /// shell is here, and the refusal says nothing about that shell.
     /// They stay out of the mirrored layout while the host lists them, so a
     /// host that predates leaving them out itself is not asked for them on
     /// every push. Cleared when the mirror reconnects or resyncs.
-    var hostRefusedSurfaceIDs: Set<Data> = []
+    var hostRefusedSurfaceIDs: [Data: Data] = [:]
     /// Layout surface id → a leaf whose terminal runs on another machine.
     var originCells: [Data: PaneOriginEntry] = [:]
     /// This Mac's own machine key, read before origins are first resolved.
@@ -553,7 +556,7 @@ final class PeerWorkspaceMirrorController {
             expectedGeneration: generation, currentGeneration: layoutRecoveryGeneration,
             isCancelled: Task.isCancelled, isTornDown: isTornDown
         ) else { return }
-        let required = Self.mirroredSurfaceIDs(target).subtracting(hostRefusedSurfaceIDs)
+        let required = Self.mirroredSurfaceIDs(target).subtracting(hostRefusedSurfaceIDs.keys)
         let missing = PeerMirrorLayoutRecoveryPolicy.missingSurfaceIDs(
             required: required, spawned: Set(panelBySurfaceID.keys)
         )

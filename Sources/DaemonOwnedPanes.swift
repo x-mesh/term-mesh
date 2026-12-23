@@ -238,6 +238,10 @@ enum DaemonOwnedPanes {
     /// close it when that shell exits.
     static func adopt(_ panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, session: PeerPaneSession, in workspace: Workspace) {
         panel.daemonOwnedSurfaceSpec = spec
+        panel.awaitsDaemonShell = false
+        // The split tree did not change, so nothing else tells a viewer that
+        // the pane can be attached now.
+        workspace.postPeerLayoutChange()
         workspace.syncHostBadgeForPanel(panel.id)
         remember(surfaceID: session.originSurface.surfaceID, shownBy: panel.id)
         // A resumed Claude can report its session before its pane is
@@ -479,6 +483,7 @@ enum DaemonOwnedPanes {
 
         /// Show `text` in the pane made this way, which then closes on Return.
         @MainActor func fail(_ text: String, in waiting: TerminalPanel?, workspace: Workspace?) {
+            if let waiting { DaemonOwnedPanes.stopAwaitingShell(waiting, in: workspace) }
             switch self {
             case .manual(let io):
                 guard let waiting else { return }
@@ -713,6 +718,7 @@ enum DaemonOwnedPanes {
         // Recorded on the waiting pane too, so a session saved in between
         // still leads back to the shell.
         waiting.daemonOwnedSurfaceSpec = spec
+        waiting.awaitsDaemonShell = true
         let workspaceID = workspace.id
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
@@ -744,10 +750,19 @@ enum DaemonOwnedPanes {
                     _ = fallBackToAppShell(waiting, io: io, directory: spec.cwd, reason: reason, in: workspace)
                 case .script(let hold):
                     hold.runAppShell(in: spec.cwd, shell: spec.executable)
-                    if let waiting { showFallback(reason, on: waiting) }
+                    if let waiting {
+                        stopAwaitingShell(waiting, in: workspace)
+                        showFallback(reason, on: waiting)
+                    }
                 }
             }
         }
+    }
+
+    /// `waiting` gets no daemon shell: the app serves what it shows now.
+    private static func stopAwaitingShell(_ waiting: TerminalPanel, in workspace: Workspace?) {
+        waiting.awaitsDaemonShell = false
+        Self.workspace(showing: waiting, preferring: workspace)?.postPeerLayoutChange()
     }
 
     /// Replace `waiting`, a manual-IO pane whose shell the daemon did not
@@ -767,6 +782,10 @@ enum DaemonOwnedPanes {
     ) -> TerminalPanel? {
         // Closed while it waited: nothing shows the keys any more.
         guard let home = Self.workspace(showing: waiting, preferring: workspace, locate: locate) else { return nil }
+        // Listed again whichever way this ends: the replacement, or `waiting`
+        // with its notice.
+        waiting.awaitsDaemonShell = false
+        defer { home.postPeerLayoutChange() }
         // Keys that reach `io` after the hand-over go to the new pane on
         // main, after this turn has set `target`.
         let target = TypedInputTarget()
@@ -870,6 +889,7 @@ enum DaemonOwnedPanes {
         in workspace: Workspace
     ) {
         waiting.daemonOwnedSurfaceSpec = spec
+        waiting.awaitsDaemonShell = true
         let workspaceID = workspace.id
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
@@ -1200,6 +1220,7 @@ enum DaemonOwnedPanes {
                     manualIO: wait.manualIO
                 ) else { continue }
                 panel.daemonOwnedSurfaceSpec = spec
+                panel.awaitsDaemonShell = true
                 waiting.append((panel, spec, wait))
             }
             // Each new tab took the selection; the placeholder is the tab the
@@ -1658,6 +1679,7 @@ enum DaemonOwnedPanes {
                 }
             case .script(let hold):
                 hold.runAppShell(in: spec.cwd, shell: spec.executable)
+                stopAwaitingShell(waiting, in: workspace)
                 ClaudeResumeStore.shared.returnRecordToAppShell(fromKey: spec.key, panel: waiting.id)
                 showFallback(reason, on: waiting)
             }

@@ -422,6 +422,11 @@ final class DaemonOwnedPanesTests: XCTestCase {
         defer { tabs.closeWorkspace(a); tabs.closeWorkspace(b) }
         let (waiting, io) = try waitingPane(in: b)
         let panelsOfA = Set(a.panels.keys)
+        waiting.awaitsDaemonShell = true
+        let announced = expectation(forNotification: .peerWorkspaceLayoutDidChange, object: nil) {
+            $0.userInfo?["workspaceID"] as? UUID == b.id
+        }
+        announced.assertForOverFulfill = false
 
         let replacement = try XCTUnwrap(DaemonOwnedPanes.fallBackToAppShell(
             waiting, io: io, directory: NSHomeDirectory(), reason: .noAnswer, in: a, locate: { _ in b }
@@ -430,6 +435,8 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertNil(b.panels[waiting.id])
         XCTAssertTrue(b.panels[replacement.id] === replacement)
         XCTAssertEqual(Set(a.panels.keys), panelsOfA)
+        XCTAssertFalse(replacement.awaitsDaemonShell)
+        wait(for: [announced], timeout: 1)
         XCTAssertEqual(io.handOverTypedInput { _ in }, Data(), "the keys went to the new pane")
     }
 
@@ -480,6 +487,7 @@ final class DaemonOwnedPanesTests: XCTestCase {
 
         let waiting = try XCTUnwrap(restoring.first).waiting
         XCTAssertEqual(waiting.map(\.spec.key), ["kb", "kc"])
+        XCTAssertTrue(waiting.allSatisfy(\.panel.awaitsDaemonShell), "a viewer is not offered them yet")
         XCTAssertTrue(
             waiting.allSatisfy { $0.wait.manualIO != nil && $0.wait.command == nil },
             "a reattach never becomes an app shell, so it needs no PTY even before the daemon is up"
