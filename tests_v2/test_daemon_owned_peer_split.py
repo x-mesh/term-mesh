@@ -142,6 +142,9 @@ def main() -> int:
             require_daemon_owned(c, seed_bytes, "a pane from this Mac")
 
             with closing(PeerClient(APP_PEER_SOCKET, display_name="e2e-peer-split")) as client:
+                # The host lists a daemon pane only to a viewer that can attach
+                # it on the daemon.
+                client.capabilities.append("workspace.session-owner-panes.v1")
                 client.connect()
                 client.handshake()
                 wait_for(lambda: seed_bytes in workspace_surfaces(client, workspace_id), 15,
