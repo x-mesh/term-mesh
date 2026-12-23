@@ -1729,6 +1729,7 @@ const REPORT_SUFFIX: &str = concat!(
     "[REQUIRED FINAL STEP \u{2014} you MUST run this shell command before stopping]\n",
     "```\n",
     "tm-agent reply 'STATUS: DONE|BLOCKED|NEEDS_REVIEW\n",
+    "TASK: none\n",
     "FILES: <changed paths or none>\n",
     "VERIFY: <single shell command or n/a>\n",
     "NEXT: <action or NONE>\n",
@@ -1736,7 +1737,7 @@ const REPORT_SUFFIX: &str = concat!(
     "\n",
     "<concise summary body>'\n",
     "```\n",
-    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Leave out the ATTEMPT line: it belongs to task capsules.",
+    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Keep the `TASK: none` line: without it the command can close an open task that this message is not about. Leave out the ATTEMPT line: it belongs to task capsules.",
 );
 
 const BROADCAST_SUFFIX: &str = concat!(
@@ -1744,6 +1745,7 @@ const BROADCAST_SUFFIX: &str = concat!(
     "[REQUIRED FINAL STEP \u{2014} every recipient MUST run this shell command before stopping]\n",
     "```\n",
     "tm-agent reply 'STATUS: DONE|BLOCKED|NEEDS_REVIEW\n",
+    "TASK: none\n",
     "FILES: <changed paths or none>\n",
     "VERIFY: <single shell command or n/a>\n",
     "NEXT: <action or NONE>\n",
@@ -1751,7 +1753,7 @@ const BROADCAST_SUFFIX: &str = concat!(
     "\n",
     "<concise summary body>'\n",
     "```\n",
-    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Leave out the ATTEMPT line: it belongs to task capsules.",
+    "This message has no task, so printing the header records nothing the leader reads, and in a terminal pane it can close a different open task. Only this shell command delivers your answer. Keep the `TASK: none` line: without it the command can close an open task that this message is not about. Leave out the ATTEMPT line: it belongs to task capsules.",
 );
 
 fn agent_init_prompt(
@@ -1817,7 +1819,8 @@ This session defines `TM-PROTOCOL-v1`:\n\
 - Finish with the reply header and the answer below it. Print it at the end of your final message, or send it with `tm-agent reply '<header plus concise result>'`, which auto-reports and completes your active task.\n\
 \n\
 Use this header (n/a / none / NONE when not applicable). Put ATTEMPT after STATUS exactly as a task\n\
-capsule gives it, and leave it out when there is no task:\n\
+capsule gives it. When the message you answer has no task, leave ATTEMPT out and put `TASK: none` in\n\
+its place, so the reply closes no open task:\n\
 \n\
 ```\n\
 STATUS: DONE|BLOCKED|NEEDS_REVIEW\n\
@@ -4583,7 +4586,7 @@ mod protocol_guard_tests {
     use super::*;
 
     #[test]
-    fn taskless_report_blocks_keep_the_command_and_five_fields() {
+    fn taskless_report_blocks_keep_the_command_and_say_there_is_no_task() {
         for block in [REPORT_SUFFIX, BROADCAST_SUFFIX] {
             assert!(block.contains("MUST run this shell command"));
             assert!(block.contains("has no task"));
@@ -4591,6 +4594,7 @@ mod protocol_guard_tests {
                 assert!(block.contains(field), "{field}");
             }
             assert!(!block.contains("\nATTEMPT:"));
+            assert!(block.contains("NEEDS_REVIEW\nTASK: none\nFILES:"));
         }
     }
 
@@ -7654,6 +7658,7 @@ fn main() {
             // an unrelated task lingering on a recycled watcher pane. An explicit
             // --task-id still wins for the rare case the leader assigned one.
             let is_stateless_watcher = sender == "watcher" || sender.starts_with("watcher");
+            let is_taskless = explicit_task_id.is_none() && declares_no_task(&content);
             // Instance resolution is best-effort. The pane environment supplies
             // a durable instance directly when available; older panes resolve
             // their panel/workspace through the roster. It used to run fatally:
@@ -7667,7 +7672,10 @@ fn main() {
             let default_reply_instance_id = explicit_agent_instance_id
                 .clone()
                 .or_else(|| current_reply_instance_id(&sock, &team, &sender));
-            let (selected, candidates) = if explicit_task_id.is_some() || is_stateless_watcher {
+            let (selected, candidates) = if explicit_task_id.is_some()
+                || is_stateless_watcher
+                || is_taskless
+            {
                 (None, Vec::new())
             } else {
                 select_reply_task(&sock, &team, &sender, default_reply_instance_id.as_deref())
@@ -7679,7 +7687,7 @@ fn main() {
             let mut withheld_task: Option<(&'static str, String)> = None;
             let mut reply_task_id = if let Some(tid) = explicit_task_id {
                 Some(tid)
-            } else if is_stateless_watcher {
+            } else if is_stateless_watcher || is_taskless {
                 None
             } else {
                 let (task_id, withheld) = reply_task_decision(selected, &candidates);
@@ -7891,6 +7899,8 @@ fn main() {
                 // this is success — not the exit-2 path non-watcher roles take when
                 // a task they were expected to own is missing.
                 eprintln!("watcher reply recorded (no task to close)");
+            } else if is_taskless {
+                eprintln!("reply recorded (no task to close)");
             } else if let Some((code, message)) = withheld_task {
                 // The reply is on disk and in the leader's inbox by now; only the
                 // transition was withheld, and `message` names why. Still exit 2
