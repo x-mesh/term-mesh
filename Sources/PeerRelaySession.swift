@@ -1166,8 +1166,14 @@ actor RelayResizeCoalescer {
     /// redraws, and backs both paths off while one flood keeps re-lagging.
     private var pacing: RelayGapHealPacing
     private var sizeRuleObserver: RelaySizeRuleObserver?
-    private let resizeHold: RelayResizeHold
-    private var resizeHoldObserver: RelayResizeHold.Observer?
+    /// The size the host was last sent.
+    private var lastSent: (cols: UInt32, rows: UInt32)?
+    /// The newest size this pane's grid took that the host has not been sent.
+    /// When the grid is back at `lastSent`, its rows moved without the host
+    /// knowing, so the host gets this size and then the current one, and the
+    /// program redraws. Outlives a failed send and a reconnect.
+    private var detour: (cols: UInt32, rows: UInt32)?
+    private let detourDwellNs: UInt64
     /// The other views of this surface on this Mac; nil when not grouped.
     private let localViewsKey: RelayLocalSurfaceViews.Key?
     private let prefersSmallest: @Sendable () -> Bool
@@ -1183,7 +1189,7 @@ actor RelayResizeCoalescer {
         healDebounceMs: UInt64 = 400,
         healMaxWaitSeconds: TimeInterval = 2.0,
         generationIsCurrent: @escaping @Sendable (UInt64) -> Bool = { _ in true },
-        resizeHold: RelayResizeHold = .shared,
+        detourDwellMs: UInt64 = UInt64(RelayGridSettle.quiet * 1000),
         localViewsKey: RelayLocalSurfaceViews.Key? = nil,
         localViews: RelayLocalSurfaceViews = .shared,
         prefersSmallest: @escaping @Sendable () -> Bool = { PeerFederationSettings.prefersSmallestGrid },
@@ -1193,7 +1199,7 @@ actor RelayResizeCoalescer {
         self.localViewsKey = localViewsKey
         self.localViews = localViews
         self.session = session
-        self.resizeHold = resizeHold
+        self.detourDwellNs = detourDwellMs * 1_000_000
         self.surfaceID = surfaceID
         self.delayNs = delayMs * 1_000_000
         self.authorityEligible = authorityEligible
@@ -1211,13 +1217,10 @@ actor RelayResizeCoalescer {
             self.lastSize = (initialCols, initialRows)
         }
         // A nonisolated actor init may not touch stored properties once `self`
-        // escapes, so the observers reach the actor through a box filled last.
+        // escapes, so the observer reaches the actor through a box filled last.
         let owner = WeakRef<RelayResizeCoalescer>()
         self.sizeRuleObserver = RelaySizeRuleObserver {
             Task { await owner.value?.resendForSizeRuleChange() }
-        }
-        self.resizeHoldObserver = RelayResizeHold.Observer(resizeHold) {
-            Task { await owner.value?.scheduleFlushIfNeeded() }
         }
         owner.value = self
     }
@@ -1357,6 +1360,7 @@ actor RelayResizeCoalescer {
         let size = (cols, rows)
         let pastInitialResize = hasObservedInitialResize
         hasObservedInitialResize = true
+        if let lastSent, lastSent != size { detour = size }
         pending = PendingResize(
             cols: cols, rows: rows,
             reason: .helper(pastInitialResize: pastInitialResize)
@@ -1373,7 +1377,7 @@ actor RelayResizeCoalescer {
     }
 
     private func scheduleFlushIfNeeded() {
-        guard !isCancelled, pending != nil, flushTask == nil, !resizeHold.isHeld else { return }
+        guard !isCancelled, pending != nil, flushTask == nil else { return }
         let delayNs = self.delayNs
         flushTask = Task { [weak self] in
             guard let self else { return }
@@ -1387,7 +1391,7 @@ actor RelayResizeCoalescer {
         guard !isCancelled else { return }
         flushTask?.cancel()
         flushTask = nil
-        await flushPending(respectingHold: false)
+        await flushPending(replayingDetour: false)
     }
 
     func cancel() {
@@ -1398,7 +1402,6 @@ actor RelayResizeCoalescer {
             notifyLocalViews(localViews.leave(localViewsKey, self))
         }
         sizeRuleObserver = nil
-        resizeHoldObserver = nil
         flushTask?.cancel()
         flushTask = nil
         healTask?.cancel()
@@ -1408,7 +1411,7 @@ actor RelayResizeCoalescer {
         reassertAfterInitialResize = false
     }
 
-    private func flushPending(respectingHold: Bool = true) async {
+    private func flushPending(replayingDetour: Bool = true) async {
         guard !isCancelled else {
             flushTask = nil
             pending = nil
@@ -1418,10 +1421,8 @@ actor RelayResizeCoalescer {
             flushTask = nil
             return
         }
-        // A hold that began after this flush was scheduled keeps the size
-        // for its release. A teardown flush sends it regardless.
-        guard !(respectingHold && resizeHold.isHeld) else {
-            flushTask = nil
+        if replayingDetour, let detour, let lastSent, lastSent == (size.cols, size.rows) {
+            await sendDetour(detour, before: size)
             return
         }
         pending = nil
@@ -1439,6 +1440,7 @@ actor RelayResizeCoalescer {
                 claimAuthority: claimAuthorityNow(size),
                 preferSmallestGrid: smallest
             )
+            noteSent((size.cols, size.rows))
             scheduleDeferredFocusReassert(after: size)
         } catch {
             NSLog("[peer-relay] resize send failed; retrying latest size once: %@", String(describing: error))
@@ -1453,6 +1455,42 @@ actor RelayResizeCoalescer {
                 await self?.flushPendingWithoutRetry()
             }
         }
+    }
+
+    private func noteSent(_ size: (cols: UInt32, rows: UInt32)) {
+        lastSent = size
+        if let missed = detour, missed == size { detour = nil }
+    }
+
+    /// Sends the size the host missed and leaves `pending` for the flush that
+    /// follows once the program had time to see it. A failed send keeps the
+    /// detour for the session a reconnect adopts.
+    private func sendDetour(_ missed: (cols: UInt32, rows: UInt32), before size: PendingResize) async {
+        RemoteWorkLog.infoOffMain(
+            "Relay pane took \(missed.cols)x\(missed.rows) and returned to \(size.cols)x\(size.rows) before the host was told; replaying both so its program redraws"
+        )
+        do {
+            let smallest = prefersSmallest()
+            let sent = outgoingSize(
+                PendingResize(cols: missed.cols, rows: missed.rows, reason: size.reason), smallest: smallest
+            )
+            try await session.sendResize(
+                surfaceID: surfaceID,
+                cols: sent.cols,
+                rows: sent.rows,
+                claimAuthority: claimAuthorityNow(size),
+                preferSmallestGrid: smallest
+            )
+            noteSent(missed)
+        } catch {
+            NSLog("[peer-relay] resize detour failed: %@", String(describing: error))
+            flushTask = Task { [weak self] in await self?.flushPendingWithoutRetry() }
+            return
+        }
+        try? await Task.sleep(nanoseconds: detourDwellNs)
+        guard !Task.isCancelled else { return }
+        flushTask = nil
+        scheduleFlushIfNeeded()
     }
 
     private func flushPendingWithoutRetry() async {
@@ -1477,6 +1515,7 @@ actor RelayResizeCoalescer {
                 claimAuthority: claimAuthorityNow(size),
                 preferSmallestGrid: smallest
             )
+            noteSent((size.cols, size.rows))
             scheduleDeferredFocusReassert(after: size)
         } catch {
             NSLog("[peer-relay] resize retry failed: %@", String(describing: error))
@@ -1589,62 +1628,31 @@ actor RelayResizeCoalescer {
     }
 }
 
-/// Holds remote resizes while a pane zoom slides.
+/// Decides when a relay pane's grid takes a new size.
 ///
-/// The slide resizes the local grid on every frame, and the coalescer would
-/// forward one of those sizes every `delayMs`: the host resized its PTY and
-/// the remote program redrew several times, each redraw arriving a round trip
-/// later at a size the pane no longer had. While held, a coalescer keeps only
-/// the newest size and sends it when the last hold ends. Process-wide: a slide
-/// in one window holds every relay pane, for at most that slide.
-final class RelayResizeHold: @unchecked Sendable {
-    static let shared = RelayResizeHold()
-    static let didRelease = Notification.Name("RelayResizeHold.didRelease")
+/// The program behind a relay pane runs at the host's PTY size and learns a
+/// change from SIGWINCH. When a layout pass or a pane slide shrank this grid
+/// and grew it back, the terminal moved its rows up, but the program found the
+/// size it already had, or was never told, and a program that draws by
+/// absolute row (Claude Code) left the screen shifted until the next real
+/// resize. So the grid waits until the size has been still for `quiet`, and a
+/// size that came back changes nothing. `maxWait` keeps a long window drag
+/// moving; the sizes it lets through stay at least `quiet` apart, long enough
+/// for the program to see each one.
+struct RelayGridSettle {
+    static let quiet: TimeInterval = 0.15
+    static let maxWait: TimeInterval = 0.3
 
-    private let lock = NSLock()
-    private var count = 0
+    private var firstChangeAt: TimeInterval?
 
-    var isHeld: Bool { lock.withLock { count > 0 } }
-
-    /// The hold lasts until the token is released or deallocated, so an owner
-    /// torn down mid-slide cannot leave remote panes waiting.
-    func begin() -> Token { Token(hold: self) }
-
-    final class Token {
-        private var hold: RelayResizeHold?
-
-        fileprivate init(hold: RelayResizeHold) {
-            self.hold = hold
-            hold.lock.withLock { hold.count += 1 }
-        }
-
-        func release() {
-            guard let hold else { return }
-            self.hold = nil
-            let released: Bool = hold.lock.withLock {
-                hold.count -= 1
-                return hold.count == 0
-            }
-            if released {
-                NotificationCenter.default.post(name: RelayResizeHold.didRelease, object: hold)
-            }
-        }
-
-        deinit { release() }
+    /// How long to wait before the grid takes the size that changed at `now`.
+    mutating func noteChange(at now: TimeInterval) -> TimeInterval {
+        let first = firstChangeAt ?? now
+        firstChangeAt = first
+        return max(0, min(now + Self.quiet, first + Self.maxWait) - now)
     }
 
-    /// Holds one `didRelease` observer for `hold` and removes it with itself.
-    final class Observer {
-        private let token: NSObjectProtocol
-
-        init(_ hold: RelayResizeHold, _ onRelease: @escaping @Sendable () -> Void) {
-            token = NotificationCenter.default.addObserver(
-                forName: RelayResizeHold.didRelease, object: hold, queue: nil
-            ) { _ in onRelease() }
-        }
-
-        deinit { NotificationCenter.default.removeObserver(token) }
-    }
+    mutating func finish() { firstChangeAt = nil }
 }
 
 /// Holds one `sharedSizeRuleDidChange` observer and removes it with itself.

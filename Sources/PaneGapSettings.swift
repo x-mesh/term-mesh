@@ -67,9 +67,7 @@ enum PaneTransitionAnimationSettings {
 
     /// Hidden escape hatch, not shown in Settings: `everyFrame` restores the
     /// per-frame terminal resize in case holding the size misbehaves somewhere
-    /// it has not been tried, such as a mirrored remote workspace. It also
-    /// lets relay panes send the host a resize during a zoom slide, which
-    /// `once` holds until the slide settles.
+    /// it has not been tried, such as a mirrored remote workspace.
     static let terminalContentKey = "paneTransitionTerminalContent"
     static let defaultTerminalContent: PaneTransitionTerminalContent = .once
 

@@ -1927,6 +1927,7 @@ class GhosttyApp {
                 height: CGFloat(action.action.cell_size.height)
             )
             surfaceView.cellSize = cellSize
+            surfaceView.terminalSurface?.cellSizeDidChange()
             NotificationCenter.default.post(
                 name: .ghosttyDidUpdateCellSize,
                 object: surfaceView,

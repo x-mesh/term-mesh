@@ -1989,73 +1989,118 @@ final class RelayResizeCoalescerHealTests: XCTestCase {
         await coalescer.cancel()
     }
 
-    /// A zoom slide resizes the local grid on every frame. While the slide
-    /// holds relay resizes, the host must get only the size it ends at.
-    func testHeldResizesSendOnlyTheNewestSizeWhenTheHoldEnds() async throws {
+    /// The grid took a size and went back before it was sent. The rows it
+    /// shows moved, so the host must hear both sizes, apart from each other.
+    func testSizeThatCameBackBeforeItWasSentReachesTheHostFirst() async throws {
         let collector = ResizeColsCollector()
-        let hold = RelayResizeHold()
         let coalescer = RelayResizeCoalescer(
             session: makeSession(collector),
             surfaceID: Data(repeating: 0xE1, count: 16),
-            initialCols: 80,
-            initialRows: 24,
-            delayMs: 1,
-            resizeHold: hold,
+            initialCols: 101,
+            initialRows: 39,
+            delayMs: 20,
+            detourDwellMs: 60,
             onHeal: { _, _ in }
         )
-
-        var token: RelayResizeHold.Token? = hold.begin()
-        await coalescer.submit(cols: 90, rows: 30)
-        await coalescer.submit(cols: 100, rows: 30)
-        await coalescer.submit(cols: 110, rows: 32)
-        try await Task.sleep(nanoseconds: 40_000_000)
-        let whileHeld = await collector.cols()
-        XCTAssertEqual(whileHeld, [], "nothing goes out while a slide holds resizes")
-
-        token = nil
-        XCTAssertNil(token)
-        for _ in 0..<200 {
-            if await collector.cols().count >= 1 { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
+        func waitForSends(_ count: Int) async throws {
+            for _ in 0..<200 {
+                if await collector.cols().count >= count { return }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
         }
-        try await Task.sleep(nanoseconds: 20_000_000)
-        let cols = await collector.cols()
+
+        await coalescer.submit(cols: 101, rows: 39)
+        try await waitForSends(1)
+        await coalescer.submit(cols: 101, rows: 14)
+        await coalescer.submit(cols: 101, rows: 39)
+        try await waitForSends(2)
+        let first = await collector.rows()
+        XCTAssertEqual(first, [39, 14], "the current size waits until the program saw the other one")
+        try await waitForSends(3)
+        try await Task.sleep(nanoseconds: 120_000_000)
         let rows = await collector.rows()
-        XCTAssertEqual(cols, [110], "the hold's end sends the newest size once")
-        XCTAssertEqual(rows, [32])
+        XCTAssertEqual(rows, [39, 14, 39])
         await coalescer.cancel()
     }
 
-    /// A hold that starts after a flush was scheduled keeps that size too,
-    /// and the teardown flush still sends it while held.
-    func testHoldStartedDuringTheDelayKeepsTheSizeButTeardownFlushSendsIt() async throws {
+    /// The connection was down while the grid changed and came back, as over
+    /// a sleep. The session a reconnect adopts gets both sizes.
+    func testSizeWhoseSendFailedReachesTheNextSession() async throws {
+        actor Link {
+            var isDown = false
+            func setDown(_ down: Bool) { isDown = down }
+        }
+        struct LinkDown: Error {}
         let collector = ResizeColsCollector()
-        let hold = RelayResizeHold()
+        let link = Link()
+        let session = PeerSession(
+            read: {
+                try await Task.sleep(nanoseconds: 3_600_000_000_000)
+                return Data()
+            },
+            write: { data in
+                if await link.isDown { throw LinkDown() }
+                await collector.add(data)
+            }
+        )
+        let coalescer = RelayResizeCoalescer(
+            session: session,
+            surfaceID: Data(repeating: 0xE3, count: 16),
+            initialCols: 101,
+            initialRows: 39,
+            delayMs: 1,
+            detourDwellMs: 20,
+            onHeal: { _, _ in }
+        )
+        await coalescer.submit(cols: 101, rows: 39)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        await link.setDown(true)
+        await coalescer.submit(cols: 101, rows: 14)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        await coalescer.submit(cols: 101, rows: 39)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let whileDown = await collector.rows()
+        XCTAssertEqual(whileDown, [39])
+
+        let replacement = ResizeColsCollector()
+        await coalescer.adopt(session: makeSession(replacement), hostKeepsSizeRecord: true)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let rows = await replacement.rows()
+        XCTAssertEqual(rows, [14, 39])
+        await coalescer.cancel()
+    }
+
+    /// Sizes passed on the way to a new one are still dropped: the program
+    /// redraws for the size it ends at.
+    func testSizesPassedOnTheWayToANewOneAreNotSent() async throws {
+        let collector = ResizeColsCollector()
         let coalescer = RelayResizeCoalescer(
             session: makeSession(collector),
             surfaceID: Data(repeating: 0xE2, count: 16),
             initialCols: 80,
             initialRows: 24,
-            delayMs: 300,
-            resizeHold: hold,
+            delayMs: 20,
+            detourDwellMs: 20,
             onHeal: { _, _ in }
         )
-
-        await coalescer.submit(cols: 120, rows: 36)
-        let token = hold.begin()
-        try await Task.sleep(nanoseconds: 450_000_000)
-        let whileHeld = await collector.cols()
-        XCTAssertEqual(whileHeld, [], "a flush scheduled before the hold waits for it")
-
+        await coalescer.submit(cols: 90, rows: 30)
         await coalescer.flushNow()
-        let afterTeardownFlush = await collector.cols()
-        XCTAssertEqual(afterTeardownFlush, [120], "a teardown flush is not held")
-
-        token.release()
-        try await Task.sleep(nanoseconds: 40_000_000)
-        let afterRelease = await collector.cols()
-        XCTAssertEqual(afterRelease, [120], "releasing the hold does not resend a size already sent")
+        await coalescer.submit(cols: 100, rows: 30)
+        await coalescer.submit(cols: 110, rows: 32)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let cols = await collector.cols()
+        XCTAssertEqual(cols, [90, 110])
         await coalescer.cancel()
+    }
+
+    func testRelayGridWaitsForAStillSizeButNotForever() {
+        var settle = RelayGridSettle()
+        XCTAssertEqual(settle.noteChange(at: 10), RelayGridSettle.quiet, accuracy: 0.001)
+        XCTAssertEqual(settle.noteChange(at: 10.1), RelayGridSettle.quiet, accuracy: 0.001)
+        XCTAssertEqual(settle.noteChange(at: 10.25), 0.05, accuracy: 0.001)
+        XCTAssertEqual(settle.noteChange(at: 10.4), 0, accuracy: 0.001)
+        settle.finish()
+        XCTAssertEqual(settle.noteChange(at: 10.4), RelayGridSettle.quiet, accuracy: 0.001)
     }
 
     func testCancelIsTerminalForFocusAndResizeScheduling() async throws {
