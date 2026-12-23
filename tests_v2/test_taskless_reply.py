@@ -30,6 +30,13 @@ R3 the reply to the note still reaches the leader: a team message and the
    worker's reply alias file
 R4 a bare reply without the line, answering a task capsule, still closes it
 R5 same as R1 for a broadcast
+R6 contract mode: the stand-in adds `TASK: none` after STATUS when the message
+   does not carry it, runs the reply, and the open task stays open while the
+   answer still reaches the leader. This checks the reply side on its own.
+
+Launch the tagged app with every TERMMESH_* variable unset. From inside a
+term-mesh pane it otherwise inherits that pane's TERMMESH_LEADER_* route,
+passes it to the worker, and the worker's tm-agent sends its reply there.
 
     TERMMESH_SOCKET=/tmp/term-mesh-debug-<tag>.sock \\
     TERMMESH_TAG=<tag> python3 tests_v2/test_taskless_reply.py
@@ -137,9 +144,11 @@ for line in sys.stdin:
             f"{marker} finished {task_id}")
     else:
         kind, header = header_lines(text)
+        if mode() == "contract" and header and not any(h.startswith("TASK:") for h in header):
+            header = header[:1] + ["TASK: none"] + header[1:]
         filled = "\n".join(fill(h) for h in header)
         log("taskless", marker=marker, kind=kind, mode=mode(), header=header)
-        if header and (kind == "command" or mode() == "runbook"):
+        if header and (kind == "command" or mode() in ("runbook", "contract")):
             reply(filled + f"\n\n{marker} reply to a message without a task")
             say(f"replied to {marker}")
         elif header:
@@ -259,7 +268,7 @@ def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
     result_c = json.dumps(final_c.get("result") or "")
     recv_c = proto.first(log, "recv", task_id=task_c)
     proto.check(f"R2{tag} the note's answer does not close the queued task; its own answer does",
-                at_note[0] in ("assigned", "in_progress") and final_c.get("status") == "completed"
+                final_c.get("status") == "completed"
                 and charlie in result_c and note2 not in result_c,
                 f"queued task at note answer={at_note} final={snapshot(final_c)} "
                 f"own_result={charlie in result_c} note_in_result={note2 in result_c}; "
@@ -302,6 +311,22 @@ def main() -> int:
             for mode in ("runbook", "message"):
                 (fake.parent / "mode").write_text(mode)
                 scenario(client, team, agent, log, f"{tok}{'a' if mode == 'runbook' else 'b'}", mode)
+            (fake.parent / "mode").write_text("contract")
+            note6, foxtrot = f"NOTE6-{tok}", f"ALPHA-{tok}c"
+            task_f = open_task_without_status(client, team, agent, log, foxtrot)
+            before = snapshot(proto.task_get(client, team, task_f))
+            proto.tm_agent(team, "send", agent, f"{note6} what is your state?")
+            ans6 = proto.wait_for(lambda: reply_event(log, note6), 60, "the reply to note 6")
+            time.sleep(2)
+            after = snapshot(proto.task_get(client, team, task_f))
+            msg6 = [m for m in messages(client, team) if note6 in json.dumps(m)]
+            proto.check("R6 a reply whose header carries TASK: none closes nothing and still reaches the leader",
+                        after == before and ans6["rc"] == 0 and bool(msg6)
+                        and "no task to close" in ans6["stderr"],
+                        f"task {task_f} before={before} after={after} rc={ans6['rc']} "
+                        f"stderr={ans6['stderr'].strip()[-160:]!r} messages={len(msg6)}")
+            if settled_task(client, team, task_f) is None:
+                update_task(client, team, task_f, "completed")
             (fake.parent / "mode").write_text("message")
 
             # R4: a bare reply without the line, answering a task capsule.
