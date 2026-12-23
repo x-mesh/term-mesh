@@ -15,6 +15,7 @@ private enum TermMeshLaunchPreflight {
         // the SwiftUI window too can make both systems rebuild the same large
         // focus graph during launch.
         NativeWindowRestorationPolicy.disable()
+        DaemonSocketDirectory.resolveAtLaunch()
         GhosttyEnvironment.configureOnce()
         let appearance = AppearanceSettings.resolvedMode()
         // `TerminalThemeOverride` consults the effective AppKit appearance for

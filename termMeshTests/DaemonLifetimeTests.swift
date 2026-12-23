@@ -42,6 +42,115 @@ final class DaemonLifetimeTests: XCTestCase {
         )
     }
 
+    // MARK: - DaemonSocketDirectory
+
+    private let userDirectory = "/var/folders/ab/cd/T/"
+
+    private func live(_ directory: String, startedAt: UInt64?) -> DaemonSocketDirectory.LiveDaemon {
+        .init(directory: directory, startedAt: startedAt)
+    }
+
+    func test_aRelaunchByHomebrewFindsTheDaemonInTheUserDirectory() {
+        XCTAssertEqual(
+            DaemonSocketDirectory.candidates(
+                userDirectory: userDirectory, inherited: "/private/tmp", lastUsed: nil
+            ),
+            [userDirectory, "/private/tmp"]
+        )
+        XCTAssertEqual(
+            DaemonSocketDirectory.choose(
+                userDirectory: userDirectory, lastUsed: nil, live: [live(userDirectory, startedAt: 1)]
+            ),
+            userDirectory
+        )
+    }
+
+    func test_withoutADaemonTheUserDirectoryIsUsed() {
+        for lastUsed in [nil, "/private/tmp"] {
+            XCTAssertEqual(
+                DaemonSocketDirectory.choose(userDirectory: userDirectory, lastUsed: lastUsed, live: []),
+                userDirectory
+            )
+        }
+    }
+
+    func test_aDaemonLeftInTheHomebrewDirectoryKeepsItsPanes() {
+        XCTAssertEqual(
+            DaemonSocketDirectory.choose(
+                userDirectory: userDirectory, lastUsed: nil, live: [live("/private/tmp", startedAt: 1)]
+            ),
+            "/private/tmp"
+        )
+    }
+
+    func test_ofTwoDaemonsTheOneUsedLastWinsAndThenTheOneStartedLast() {
+        let both = [live(userDirectory, startedAt: 1), live("/private/tmp", startedAt: 2)]
+        XCTAssertEqual(
+            DaemonSocketDirectory.choose(userDirectory: userDirectory, lastUsed: nil, live: both),
+            "/private/tmp"
+        )
+        XCTAssertEqual(
+            DaemonSocketDirectory.choose(userDirectory: userDirectory, lastUsed: userDirectory, live: both),
+            userDirectory
+        )
+        XCTAssertEqual(
+            DaemonSocketDirectory.choose(
+                userDirectory: userDirectory, lastUsed: nil,
+                live: [live(userDirectory, startedAt: 1), live("/private/tmp", startedAt: nil)]
+            ),
+            userDirectory
+        )
+    }
+
+    func test_oneDirectorySpelledTwoWaysIsOneCandidate() {
+        XCTAssertEqual(
+            DaemonSocketDirectory.candidates(
+                userDirectory: userDirectory, inherited: "/private/var/folders/ab/cd/T", lastUsed: "/tmp/"
+            ),
+            ["/tmp/", userDirectory]
+        )
+    }
+
+    func test_onlyASocketSomethingListensOnIsALiveDaemon() throws {
+        let directory = "/tmp/dsd-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        XCTAssertNil(DaemonSocketDirectory.liveDaemon(in: directory))
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            buffer.copyBytes(from: Array("\(directory)/term-meshd.sock".utf8))
+        }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(listen(fd, 1), 0)
+        XCTAssertEqual(
+            DaemonSocketDirectory.liveDaemon(in: directory),
+            live(directory, startedAt: TerminalController.processStartTime(of: getpid()))
+        )
+
+        close(fd)
+        XCTAssertNil(DaemonSocketDirectory.liveDaemon(in: directory), "a socket file nobody listens on is not a daemon")
+    }
+
+    func test_buildsWithTheirOwnDaemonKeepTheirDirectory() {
+        XCTAssertTrue(DaemonSocketDirectory.isResolved(environment: [:], bundleIdentifier: "com.termmesh.app"))
+        XCTAssertFalse(DaemonSocketDirectory.isResolved(
+            environment: ["TERMMESH_DAEMON_UNIX_PATH": "/tmp/own.sock"], bundleIdentifier: "com.termmesh.app"
+        ))
+        XCTAssertFalse(DaemonSocketDirectory.isResolved(environment: [:], bundleIdentifier: "com.termmesh.app.debug.tag"))
+        XCTAssertFalse(DaemonSocketDirectory.isResolved(
+            environment: ["XCTestConfigurationFilePath": "/x"], bundleIdentifier: "com.termmesh.app"
+        ))
+    }
+
     func test_usageTickCacheCountersDecodeFromTheDaemonWireNames() {
         let parsed = TermMeshDaemon.parseUsageTickAgents(
             [[

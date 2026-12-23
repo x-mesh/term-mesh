@@ -2975,3 +2975,99 @@ final class DaemonEventSubscription: @unchecked Sendable {
         }
     }
 }
+
+/// Picks the `TMPDIR` this app runs with, and so the `term-meshd` it uses.
+///
+/// The app and its daemon both derive the daemon's socket from `TMPDIR`.
+/// Homebrew sets that to `/private/tmp` and passes it on when it reopens the
+/// app after `brew upgrade`, so the app missed the daemon in the per-user
+/// directory, started a second one, and left every running shell behind.
+///
+/// Decided once, before anything reads the variable, so the app, its daemon
+/// and its panes agree. It never stops a daemon: one that is passed over keeps
+/// its shells.
+enum DaemonSocketDirectory {
+    static let lastUsedKey = "daemonSocketDirectory"
+    static let homebrewDirectory = "/private/tmp"
+
+    struct LiveDaemon: Equatable {
+        let directory: String
+        /// Microseconds since 1970; nil when the process could not be read.
+        let startedAt: UInt64?
+    }
+
+    /// Tagged builds, e2e runs and unit-test hosts choose their own daemon.
+    static func isResolved(environment: [String: String], bundleIdentifier: String?) -> Bool {
+        if environment["TERMMESH_DAEMON_UNIX_PATH"]?.isEmpty == false { return false }
+        if bundleIdentifier?.hasPrefix("com.termmesh.app.debug.") == true { return false }
+        return !AppLaunchEnvironment.isRunningUnderXCTest(environment)
+    }
+
+    /// Where a daemon may be, the preferred directory first.
+    static func candidates(userDirectory: String, inherited: String?, lastUsed: String?) -> [String] {
+        var seen: Set<String> = []
+        return [lastUsed, userDirectory, inherited, homebrewDirectory]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty && seen.insert(normalized($0)).inserted }
+    }
+
+    /// The daemon used last wins while it runs, because the saved session names
+    /// its shells. Without that record the daemon started last is the one the
+    /// app used last: a second one starts only when the app misses the first.
+    static func choose(userDirectory: String, lastUsed: String?, live: [LiveDaemon]) -> String {
+        if let lastUsed, live.contains(where: { normalized($0.directory) == normalized(lastUsed) }) {
+            return lastUsed
+        }
+        return live.max { ($0.startedAt ?? 0) < ($1.startedAt ?? 0) }?.directory ?? userDirectory
+    }
+
+    static func normalized(_ directory: String) -> String {
+        var path = directory
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        for alias in ["/tmp", "/var"] where path == alias || path.hasPrefix(alias + "/") {
+            return "/private" + path
+        }
+        return path
+    }
+
+    static func resolveAtLaunch(defaults: UserDefaults = .standard) {
+        let environment = ProcessInfo.processInfo.environment
+        guard isResolved(environment: environment, bundleIdentifier: Bundle.main.bundleIdentifier),
+              let userDirectory = userTemporaryDirectory() else { return }
+        let inherited = environment["TMPDIR"]
+        let lastUsed = defaults.string(forKey: lastUsedKey)
+        let live = candidates(userDirectory: userDirectory, inherited: inherited, lastUsed: lastUsed)
+            .compactMap(liveDaemon(in:))
+        let chosen = choose(userDirectory: userDirectory, lastUsed: lastUsed, live: live)
+        defaults.set(chosen, forKey: lastUsedKey)
+
+        if inherited.map(normalized) != normalized(chosen) {
+            GhosttyEnvironment.setValue(chosen, forName: "TMPDIR")
+            RemoteWorkLog.infoOffMain("Started with TMPDIR \(inherited ?? "unset"); using \(chosen) to reach this machine's daemon")
+        }
+        for other in live where normalized(other.directory) != normalized(chosen) {
+            RemoteWorkLog.warningOffMain(
+                "Another term-meshd runs in \(other.directory); its shells keep running but are not shown here"
+            )
+        }
+    }
+
+    private static func userTemporaryDirectory() -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        guard length > 1, length <= buffer.count else { return nil }
+        return String(cString: buffer)
+    }
+
+    static func liveDaemon(in directory: String) -> LiveDaemon? {
+        let path = (directory as NSString).appendingPathComponent("term-meshd.sock")
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        guard DaemonEventSubscription.connectUnixSocket(fd, path) else { return nil }
+        return LiveDaemon(
+            directory: directory,
+            startedAt: DaemonEventSubscription.peerPID(of: fd).flatMap(TerminalController.processStartTime(of:))
+        )
+    }
+}
