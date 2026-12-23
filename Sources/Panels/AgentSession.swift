@@ -755,7 +755,7 @@ final class AgentSession {
             if line.hasPrefix("[FINAL LINE") || line.hasPrefix("[REQUIRED FINAL STEP")
                 || line.hasPrefix("[REMINDER]") || line.hasPrefix("## Task Capsule")
                 || line.hasPrefix("TASK_") || line.hasPrefix("PROTOCOL:")
-                || line.hasPrefix("OUTPUT:")
+                || line.hasPrefix("OUTPUT:") || AutoReplyDetector.isNoTaskLine(line)
                 || Verdict.keys.contains(where: { line.hasPrefix($0 + ":") }) {
                 continue
             }

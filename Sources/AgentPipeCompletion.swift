@@ -296,6 +296,14 @@ final class AgentPipeCompletion {
             )
             return
         }
+        // The expectation outlives a turn that stated no verdict, so it can
+        // belong to an earlier turn than the message this one answers.
+        if event.declaresNoTask {
+            Logger.team.notice(
+                "[agent.pipe] \(watch.agentName, privacy: .public) answered a message that has no task (status \(event.status, privacy: .public)); its open task is unchanged"
+            )
+            return
+        }
         let stated = Self.explicitStatus(in: finalText) != nil
         // The expectation outlives a verdict-less turn, so each later one
         // would refile the same NEEDS_REVIEW default over the first: another
@@ -391,6 +399,8 @@ final class AgentPipeCompletion {
 
     nonisolated static func headerEvent(from text: String) -> AutoReplyEvent {
         let fields = headerFields(in: text)
+        let lines = headerLines(in: text)
+        let header = lines.firstIndex { $0.hasPrefix("STATUS:") }.map { lines[$0...] } ?? []
         return AutoReplyEvent(
             status: fields["STATUS"].map { AutoReplyDetector.statedVerdict($0) ?? $0 } ?? "NEEDS_REVIEW",
             files: fields["FILES"] ?? "none",
@@ -399,7 +409,8 @@ final class AgentPipeCompletion {
             fullReport: fields["FULL_REPORT"] ?? "n/a",
             body: text,
             raw: text,
-            attempt: fields["ATTEMPT"].flatMap { Int($0) }
+            attempt: fields["ATTEMPT"].flatMap { Int($0) },
+            declaresNoTask: AutoReplyDetector.noTaskLineIndex(inHeaderBlock: header) != nil
         )
     }
 
