@@ -283,7 +283,7 @@ enum LeaderParallelPolicy {
         ),
         (
             "worker-owned-delivery",
-            "When the request ends in pull requests, the user has approved publishing for the work item, and a unit can ship by itself (it builds and passes its checks on the stated base without another unit), let its worker own delivery. The task names the branch and the base and says explicitly to commit, push that branch, open the pull request, and fix that pull request's review items; only that worker pushes the branch. The leader then reads the result and the pull request's checks instead of merging the worktree. Units that depend on each other keep the serial leader integration of `bounded-handoff`."
+            "When the request ends in pull requests, the user has approved publishing for the work item, and a unit can ship by itself (it builds and passes its checks on the stated base without another unit), let its worker own delivery. The task names the branch and the base and says explicitly to commit, push that branch, open the pull request against that base and no other, and fix that pull request's review items; only that worker pushes the branch. The leader then reads the result and the pull request's checks instead of merging the worktree. Units that depend on each other keep the serial leader integration of `bounded-handoff`."
         ),
         (
             "leader-integration-lane",
@@ -295,7 +295,7 @@ enum LeaderParallelPolicy {
         ),
         (
             "test-host-queue",
-            "Hosts that run builds, end-to-end suites, or live checks are the scarce resource of a work item; schedule them as a queue. Before the first run, list the runs the work item needs and the host each one uses. Run one topology per host at a time, put the longest suite and the live check on different hosts, and start the next ready run as soon as a host is free. Do not repeat a suite on a commit that already has its result."
+            "Hosts that run builds, end-to-end suites, or live checks are the scarce resource of a work item; schedule them as a queue. Before the first run, list the runs the work item needs and the host each one uses. Run one topology per host at a time, put the longest suite and the live check on different hosts, and start the next ready run as soon as a host is free. Do not repeat a suite that already passed on the same commit. A run that failed, timed out, or was interrupted may run once more on that commit to tell a product failure from a host or environment failure; report which one it was."
         ),
         (
             "conditional-finding-check",
