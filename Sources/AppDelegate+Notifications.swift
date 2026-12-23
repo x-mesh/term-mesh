@@ -280,9 +280,8 @@ extension AppDelegate {
         // never fires for any of them, and attached peers keep those
         // workspace_ids in their roster forever. Post the same signal here,
         // once per actually closed workspace, so PeerHostCoordinator's existing
-        // bridge broadcasts WorkspaceRemoved for each. Harmless during app
-        // quit (no peer server left listening by then, or a no-op broadcast
-        // to zero sessions).
+        // bridge broadcasts WorkspaceRemoved for each. The bridge ignores the
+        // posts of an app that is quitting.
         //
         // Do NOT include `projectWorkspaceIDs`: those exact Workspace objects
         // were detached above specifically to stay live. Broadcasting their

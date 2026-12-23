@@ -798,6 +798,10 @@ final class PeerHostCoordinator: NSObject {
             object: nil,
             queue: .main
         ) { [weak self, weak server] note in
+            // Quitting closes every window, but the next launch restores these
+            // workspaces: a viewer told they are gone closes its mirrors
+            // instead of reconnecting to the relaunched app.
+            guard !MainActor.assumeIsolated({ DaemonOwnedPanes.appIsQuitting }) else { return }
             guard let server,
                   let workspaceID = note.userInfo?["workspaceID"] as? UUID
             else { return }

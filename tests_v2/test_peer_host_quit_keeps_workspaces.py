@@ -9,7 +9,8 @@ the workspace") instead of reconnecting to the relaunched app.
 A peer client plays the viewer, so what the host sends is seen directly:
 - closing a workspace, and closing a window, announce the removal (a viewer
   must still drop those);
-- quitting announces no removal, only the end of the connection;
+- quitting announces no removal and no emptied layout, only the end of the
+  connection;
 - every roster the relaunched app answers holds every workspace it saved,
   including one in a second window. A viewer that reconnects and does not find
   its workspace treats it as deleted.
@@ -22,7 +23,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from peer_client import PeerClient, PeerClientError
+from peer_client import PeerClient, PeerClientError, _count_panes
 from termmesh import termmesh, termmeshError
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
@@ -44,10 +45,19 @@ def wait_removed(viewer: PeerClient, workspace_id: str, what: str) -> None:
         fail(f"{what} was not announced to the viewer: {exc}")
 
 
-def drain_until_closed(viewer: PeerClient, timeout_s: float) -> None:
+def drain_until_closed(viewer: PeerClient, timeout_s: float, layouts: list) -> None:
     """Read every message the host sent before the connection ended."""
+
+    def record_layout(env) -> bool:
+        if env.WhichOneof("payload") == "workspace_update":
+            update = env.workspace_update
+            if update.WhichOneof("kind") == "workspace_layout_changed":
+                changed = update.workspace_layout_changed
+                layouts.append((bytes(changed.workspace_id), _count_panes(changed.layout)))
+        return False
+
     try:
-        viewer._read_until(lambda _: False, timeout_s)
+        viewer._read_until(record_layout, timeout_s)
     except (PeerClientError, OSError) as exc:
         if "timed out" in str(exc):
             fail("the host app quit but the viewer's connection stayed open")
@@ -105,8 +115,10 @@ def main() -> int:
                 fail("the host does not list the new workspaces before the quit")
             viewer.workspace_removed_ids.clear()
 
+            layouts: list = []
+
             def while_stopped() -> None:
-                drain_until_closed(viewer, 10)
+                drain_until_closed(viewer, 10, layouts)
                 recorder.start()
 
             client.relaunch(while_stopped=while_stopped)
@@ -121,6 +133,9 @@ def main() -> int:
             announced = expected & {bytes(i) for i in viewer.workspace_removed_ids}
             if announced:
                 problems.append(f"quitting announced {len(announced)} of 2 workspaces as removed")
+            emptied = {ws for ws, panes in layouts if ws in expected and panes == 0}
+            if emptied:
+                problems.append(f"quitting announced {len(emptied)} of 2 workspaces as empty")
             if not rosters:
                 fail("the relaunched app answered no roster")
             if not expected <= rosters[-1][1]:
