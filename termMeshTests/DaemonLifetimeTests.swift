@@ -130,7 +130,7 @@ final class DaemonLifetimeTests: XCTestCase {
             }
         }
         XCTAssertEqual(bound, 0)
-        XCTAssertEqual(listen(fd, 1), 0)
+        XCTAssertEqual(listen(fd, 8), 0)
         XCTAssertEqual(
             DaemonSocketDirectory.liveDaemon(in: directory),
             live(directory, startedAt: TerminalController.processStartTime(of: getpid()))
