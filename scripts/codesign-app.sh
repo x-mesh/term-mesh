@@ -37,6 +37,22 @@ if [[ "$identity" != "-" ]] \
   identity="-"
 fi
 
+# The signature seals file names byte for byte, and the DMG's HFS+ volume
+# stores accented names decomposed. Signed composed, the bundled themes with
+# such names broke the seal of every app installed from a DMG.
+python3 - "$app" <<'EOF'
+import os, sys, unicodedata
+
+for folder, dirs, files in os.walk(sys.argv[1], topdown=False):
+    for name in dirs + files:
+        decomposed = unicodedata.normalize("NFD", name)
+        if decomposed != name:
+            # APFS takes both forms for one name, so go through a third.
+            staged = os.path.join(folder, f".renaming-{os.getpid()}")
+            os.rename(os.path.join(folder, name), staged)
+            os.rename(staged, os.path.join(folder, decomposed))
+EOF
+
 codesign --force --deep --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
