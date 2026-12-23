@@ -4175,6 +4175,14 @@ async fn try_emit_auto_reply(
         );
         return;
     };
+    // The expected task is the last capsule written, not the message this reply
+    // answers, so a taskless reply neither closes nor spends it.
+    if event.declares_no_task {
+        tracing::info!(
+            "auto-reply closes nothing: the reply says it has no task (agent={agent_name})"
+        );
+        return;
+    }
     let hash = event.content_hash();
     let previous_hash = {
         let mut guard = last_hash.lock().expect("auto-reply hash lock poisoned");
@@ -6885,6 +6893,7 @@ mod tests {
             body: body.to_string(),
             raw: format!("STATUS: {status}\\n\\n{body}"),
             attempt: None,
+            declares_no_task: false,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let missing_sock = dir.path().join("absent.sock");
@@ -6931,6 +6940,7 @@ mod tests {
             body: body.to_string(),
             raw: format!("STATUS: DONE\\n\\n{body}"),
             attempt: None,
+            declares_no_task: false,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([
@@ -6990,6 +7000,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_taskless_auto_reply_leaves_the_expected_task_open() {
+        use crate::auto_reply_emit::tests::{fake_app_socket, methods, task};
+        let reply = |marker: &str| {
+            let mut detector = crate::auto_reply::AutoReplyDetector::new();
+            let text = format!(
+                "STATUS: DONE\n{marker}FILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nanswer\n"
+            );
+            detector.push_bytes(text.as_bytes(), std::time::Instant::now());
+            detector.flush().expect("event")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("app.sock");
+        let tasks = serde_json::json!([task("t-1", "in_progress", "2026-10-16T00:00:01Z")]);
+        let (recorded, server) = fake_app_socket(&path, tasks, false).await;
+        let last_hash = Arc::new(std::sync::Mutex::new(None::<u64>));
+
+        for armed in [Some("t-1".to_string()), None] {
+            let expected = Arc::new(std::sync::Mutex::new(armed.clone()));
+            let event = reply("TASK: none\n");
+            try_emit_auto_reply("team", "agent", path.to_str(), &last_hash, &expected, event).await;
+            assert_eq!(*expected.lock().unwrap(), armed);
+            assert!(methods(&recorded).is_empty(), "{:?}", methods(&recorded));
+        }
+
+        let expected = Arc::new(std::sync::Mutex::new(Some("t-1".to_string())));
+        try_emit_auto_reply(
+            "team",
+            "agent",
+            path.to_str(),
+            &last_hash,
+            &expected,
+            reply(""),
+        )
+        .await;
+        assert_eq!(
+            methods(&recorded),
+            ["team.task.list", "team.report", "team.task.update"],
+            "the task's own reply still closes it"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn auto_reply_interim_status_keeps_the_expectation_for_done() {
         use crate::auto_reply_emit::tests::{fake_app_socket, methods, task};
         let event = |status: &str| crate::auto_reply::AutoReplyEvent {
@@ -7001,6 +7054,7 @@ mod tests {
             body: status.to_string(),
             raw: format!("STATUS: {status}"),
             attempt: None,
+            declares_no_task: false,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([
@@ -7077,6 +7131,7 @@ mod tests {
             body: body.to_string(),
             raw: format!("STATUS: DONE\\n\\n{body}"),
             attempt: None,
+            declares_no_task: false,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let tasks = serde_json::json!([task("t-1", "in_progress", "2026-10-16T00:00:01Z")]);

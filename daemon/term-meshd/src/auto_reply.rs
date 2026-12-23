@@ -29,6 +29,8 @@ pub struct AutoReplyEvent {
     pub raw: String,
     /// The capsule's `ATTEMPT:` quoted back in the header, when the agent kept it.
     pub attempt: Option<u64>,
+    /// The header block carried `TASK: none`: the message it answers has no task.
+    pub declares_no_task: bool,
 }
 
 impl AutoReplyEvent {
@@ -43,6 +45,7 @@ impl AutoReplyEvent {
         self.full_report.hash(&mut hasher);
         self.body.hash(&mut hasher);
         self.attempt.hash(&mut hasher);
+        self.declares_no_task.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -216,19 +219,31 @@ impl AutoReplyDetector {
             "FULL_REPORT:",
         ];
 
+        let status_pos = self
+            .line_buffer
+            .iter()
+            .rposition(|l| l.starts_with("STATUS:"))
+            .unwrap_or(0);
+
+        // The header block ends at its first blank line, so a body that quotes
+        // the line is not read.
+        let no_task_pos = self
+            .line_buffer
+            .iter()
+            .enumerate()
+            .skip(status_pos)
+            .take_while(|(_, l)| !l.trim().is_empty())
+            .find(|(_, l)| is_no_task_line(l))
+            .map(|(i, _)| i);
+
         // Body starts after the LAST header line in the buffer so noise lines
         // interspersed between headers are not mistaken for body content.
         let last_header_pos = self
             .line_buffer
             .iter()
             .rposition(|l| header_prefixes.iter().any(|p| l.starts_with(p)))
-            .unwrap_or(0);
-
-        let status_pos = self
-            .line_buffer
-            .iter()
-            .rposition(|l| l.starts_with("STATUS:"))
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(no_task_pos.unwrap_or(0));
 
         let body_lines: Vec<&str> = self
             .line_buffer
@@ -282,6 +297,7 @@ impl AutoReplyDetector {
             body,
             raw,
             attempt,
+            declares_no_task: no_task_pos.is_some(),
         })
     }
 
@@ -323,6 +339,11 @@ impl AutoReplyDetector {
         }
         None
     }
+}
+
+fn is_no_task_line(line: &str) -> bool {
+    line.strip_prefix("TASK:")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"))
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -407,6 +428,32 @@ mod tests {
         let ev = drain(&mut d, t).expect("event");
         assert_eq!(ev.attempt, Some(1));
         assert_eq!(ev.body, "old turn");
+    }
+
+    #[test]
+    fn only_the_header_block_can_declare_a_reply_taskless() {
+        let read = |text: &str| {
+            let mut d = AutoReplyDetector::new();
+            let t = t0();
+            d.push_bytes(text.as_bytes(), t);
+            drain(&mut d, t).expect("event")
+        };
+        let rest = "FILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a";
+
+        let ev = read(&format!("STATUS: DONE\nTASK: none\n{rest}\n\nanswer\n"));
+        assert!(ev.declares_no_task);
+        assert_eq!(ev.body, "answer");
+
+        let ev = read(&format!("STATUS: DONE\n{rest}\nTASK: none\n\nanswer\n"));
+        assert!(ev.declares_no_task);
+        assert_eq!(ev.body, "answer", "the line stays out of the body");
+
+        let ev = read(&format!("STATUS: DONE\n{rest}\n\nanswer\nTASK: none\n"));
+        assert!(!ev.declares_no_task, "a quoted line in the body");
+        assert_eq!(ev.body, "answer\nTASK: none");
+
+        let ev = read(&format!("TASK: none\nSTATUS: DONE\n{rest}\n\nanswer\n"));
+        assert!(!ev.declares_no_task, "printed above the reply");
     }
 
     #[test]

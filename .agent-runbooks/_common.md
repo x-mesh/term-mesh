@@ -26,7 +26,8 @@ leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. head
 - 앱이 띄우지 않은 셸이나 프로세스에서 작업할 때
 - auto-reply가 꺼져 있을 때(`TERMMESH_AUTO_REPLY=off` 또는 `termmesh.autoReply.enabled = false`)
 - task 없이 받은 메시지(`--task` 없는 `send`, broadcast)가 보고를 요구할 때: 닫을 task가 없어 출력한 header는
-  leader에게 전달되지 않고, terminal pane에서는 열려 있는 다른 task를 닫을 수 있다
+  leader에게 전달되지 않는다. `STATUS:` 바로 다음 줄에 `TASK: none`을 넣는다. 이 줄이 없으면 열려 있는 다른 task를
+  닫을 수 있다
 - stateless watcher(`watcher` role)처럼 닫을 task 없이 verdict를 남길 때
 - terminal pane이나 headless agent에 열린 task가 여럿일 때
 
@@ -47,10 +48,13 @@ leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. head
 
    - 첫 줄은 반드시 `STATUS: DONE`(또는 BLOCKED / NEEDS_REVIEW). TM-PROTOCOL-v1 header 필드는 `STATUS / FILES / VERIFY / NEXT / FULL_REPORT` 5개가 의무다.
    - task capsule이 `ATTEMPT:` 줄을 주면 받은 값 그대로 두 번째 줄에 넣는다. 앱이 그 턴을 시작한 전달의 attempt를 알면 앱의 값이 우선한다.
+   - task 없는 메시지에 답할 때는 `ATTEMPT:` 대신 `TASK: none`을 두 번째 줄에 넣는다. 첫 빈 줄 앞에 이 줄이 있으면
+     reply는 어떤 task도 닫지 않고 leader에게 전달만 한다(`reply recorded (no task to close)`, 종료 코드 0).
+     `--task-id`를 함께 주면 `--task-id`가 우선한다. task capsule에 답할 때는 넣지 않는다.
    - header를 출력할 때도 같은 형식으로 쓰고, 답은 header 아래에 둔다. 일부 pane은 header 아래만 기록하고
      task board는 약 1500자만 보관하므로 결과부터 쓴다.
    - heredoc(`<<'EOF'`)·파이프도 동작하지만(stdin fallback), 위 arg 형식이 가장 안전하다.
-   - reply 호출이 동시에 active task를 자동 완료 처리한다. stateless watcher(`watcher` role)는 닫을 task가 없으므로 `--task-id` 없이 호출하면 "no active task" 경고 없이 정상 종료한다(verdict는 alias 파일로 전달). 그 외 역할은 active task가 자동 선택되며, 후보가 여럿이라는 경고가 뜨면 `--task-id <id>`로 지정한다.
+   - `TASK: none`이 없는 reply 호출은 동시에 active task를 자동 완료 처리한다. stateless watcher(`watcher` role)는 닫을 task가 없으므로 `--task-id` 없이 호출하면 "no active task" 경고 없이 정상 종료한다(verdict는 alias 파일로 전달). 그 외 역할은 active task가 자동 선택되며, 후보가 여럿이라는 경고가 뜨면 `--task-id <id>`로 지정한다.
 2. **(옵션) `tm-agent task done <task_id>`**
    - 명시적 task ID로 완료 보고가 필요할 때만. 일반적으로 1번이 대체한다.
 3. **`tm-agent inbox` / `tm-agent msg list`**

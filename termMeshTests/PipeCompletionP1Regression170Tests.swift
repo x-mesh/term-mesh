@@ -165,6 +165,19 @@ final class PipeCompletionP1Regression170Tests: XCTestCase {
         XCTAssertNil(AgentPipeCompletion.shared.pendingTaskIdForTesting(agentId: watched.agentId))
     }
 
+    func testATasklessReplyNeitherClosesNorSpendsTheExpectedTask() throws {
+        let watched = try watchedPipeTask("pipe-taskless")
+        let store = TeamDataStore.shared
+        let rest = "FILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a"
+
+        try appendResult("STATUS: DONE\nTASK: none\n\(rest)\n\nanswer", to: watched)
+        XCTAssertEqual(store.getTask(teamName: watched.team, taskId: watched.taskId)?.status, "in_progress")
+        XCTAssertEqual(AgentPipeCompletion.shared.pendingTaskIdForTesting(agentId: watched.agentId), watched.taskId)
+
+        try appendResult("STATUS: DONE\n\(rest)\n\nTASK: none is what a taskless reply says", to: watched)
+        XCTAssertEqual(store.getTask(teamName: watched.team, taskId: watched.taskId)?.status, "completed")
+    }
+
     /// Keeping the expectation must not turn every later verdict-less turn
     /// into another filing of the same default over the first one.
     func testARepeatedVerdictlessResultDoesNotRefileTheDefault() throws {

@@ -117,6 +117,29 @@ final class AutoReplyDetectorTests: XCTestCase {
         }
     }
 
+    func test_only_the_header_block_can_declare_a_reply_taskless() throws {
+        let rest = "FILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a"
+        func read(_ text: String) throws -> AutoReplyEvent {
+            let detector = AutoReplyDetector()
+            let now = t0()
+            detector.pushBytes(bytes(text), at: now)
+            return try XCTUnwrap(detector.tick(at: now.addingTimeInterval(1)))
+        }
+
+        for text in ["STATUS: DONE\nTASK: none\n\(rest)\n\nanswer\n",
+                     "● STATUS: DONE\n  ● TASK: none\n  FILES: none\n  VERIFY: n/a\n  NEXT: NONE\n  FULL_REPORT: n/a\n\nanswer\n",
+                     "STATUS: DONE\n\(rest)\nTASK: none\n\nanswer\n"] {
+            let event = try read(text)
+            XCTAssertTrue(event.declaresNoTask, text)
+            XCTAssertEqual(event.body, "answer", text)
+        }
+
+        let quoted = try read("STATUS: DONE\n\(rest)\n\nanswer\nTASK: none\n")
+        XCTAssertFalse(quoted.declaresNoTask)
+        XCTAssertEqual(quoted.body, "answer\nTASK: none")
+        XCTAssertFalse(try read("TASK: none\nSTATUS: DONE\n\(rest)\n\nanswer\n").declaresNoTask)
+    }
+
     func test_a_stated_verdict_reads_the_first_word_only() {
         XCTAssertEqual(AutoReplyDetector.statedVerdict("DONE CARRY-1a2b"), "DONE")
         XCTAssertEqual(AutoReplyDetector.statedVerdict("BLOCKED\twaiting on the db"), "BLOCKED")

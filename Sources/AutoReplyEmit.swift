@@ -92,6 +92,10 @@ enum AutoReplyEmit {
         default: return false
         }
 
+        // Without a correlated task the only candidate is a guess, and the
+        // reply says that guess is wrong.
+        if event.declaresNoTask, preferredTaskId == nil { return false }
+
         let replyText = formatReplyText(event)
         let resultPath = normalizedFullReportPath(event.fullReport)
 

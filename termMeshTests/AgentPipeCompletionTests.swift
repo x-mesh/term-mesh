@@ -218,6 +218,52 @@ final class AgentPipeCompletionTests: XCTestCase {
         XCTAssertTrue(store.getMessages(teamName: team).isEmpty)
     }
 
+    private static let tasklessReply =
+        "STATUS: DONE\nTASK: none\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nanswer"
+
+    func testAPrintedTasklessHeaderClosesNoGuessedTask() throws {
+        let (team, store) = nativeTeam("printed-taskless")
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try runningTask(team, store)
+        let detector = AutoReplyDetector()
+        let now = Date()
+        detector.pushBytes(Data((Self.tasklessReply + "\n").utf8), at: now)
+        let event = try XCTUnwrap(detector.tick(at: now.addingTimeInterval(1)))
+
+        XCTAssertFalse(AutoReplyEmit.emit(teamName: team, agentName: "executor", event: event, store: store))
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "in_progress")
+    }
+
+    func testANativeTurnClosesItsOwnTaskEvenIfTheHeaderSaysNone() throws {
+        let (team, store) = nativeTeam("native-taskless-line")
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try runningTask(team, store)
+
+        AutoReplyEmit.settleNativeTurn(
+            teamName: team, agentName: "executor", agentInstanceId: nil,
+            final: Self.tasklessReply, taskId: task.id, store: store)
+
+        XCTAssertEqual(store.getTask(teamName: team, taskId: task.id)?.status, "completed")
+    }
+
+    func testAReportWithoutATaskLeavesTheOpenTaskAlone() throws {
+        let (team, store) = nativeTeam("null-task-report")
+        defer { store.clearResults(teamName: team); store.unregisterTeam(team) }
+        let task = try runningTask(team, store)
+
+        let response = TerminalController.shared.teamDataReport(
+            params: ["team_name": team, "agent_name": "executor",
+                     "content": Self.tasklessReply, "task_id": NSNull()],
+            id: 1, store: store)
+
+        XCTAssertTrue(response.contains("\"ok\":true"), response)
+        let after = try XCTUnwrap(store.getTask(teamName: team, taskId: task.id))
+        XCTAssertEqual(after.status, "in_progress")
+        XCTAssertNil(after.result)
+        XCTAssertNil(store.readResult(teamName: team, taskId: task.id))
+        XCTAssertEqual(store.getMessages(teamName: team, type: "report").count, 1)
+    }
+
     func testAGuardedUpdateMutatesNothingOnMismatch() throws {
         let (team, store) = nativeTeam("guarded-update")
         defer { store.clearResults(teamName: team); store.unregisterTeam(team) }

@@ -4630,6 +4630,27 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertFalse(TeamOrchestrator.withoutTerminalProtocol(block + "\na note").contains("ATTEMPT"))
     }
 
+    func testTheClosingHeaderKeepsTheTasklessLineAndTheBubbleHidesIt() {
+        let block = """
+            how far along are you?
+
+            [REQUIRED FINAL STEP — run this]
+            ```
+            tm-agent reply 'STATUS: DONE|BLOCKED|NEEDS_REVIEW
+            TASK: none
+            FILES: <changed paths or none>'
+            ```
+            Keep the `TASK: none` line.
+            """
+        let cleaned = TeamOrchestrator.withoutTerminalProtocol(block)
+        XCTAssertTrue(cleaned.contains("NEEDS_REVIEW>\nTASK: none\nFILES:"), cleaned)
+        XCTAssertEqual(AgentSession.read(instruction: cleaned).headline, "how far along are you?")
+
+        let delegated = TeamOrchestrator.withoutTerminalProtocol(
+            "[REQUIRED FINAL STEP — run this]\n```\ntm-agent reply\n```\n\nTASK_ID: t\nTASK_ATTEMPT: 2")
+        XCTAssertFalse(delegated.contains("TASK: none"), delegated)
+    }
+
     // MARK: - The error a failed tool leaves behind
 
     func testAFailedCommandThatPrintsJSONIsNotSummarizedAsABracket() {
