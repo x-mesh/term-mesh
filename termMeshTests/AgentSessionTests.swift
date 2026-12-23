@@ -389,12 +389,12 @@ final class AgentSessionTests: XCTestCase {
         let first = LeaderParallelPolicy.renderedInstructions
         let second = LeaderParallelPolicy.renderedInstructions
 
-        XCTAssertEqual(LeaderParallelPolicy.version, "16")
+        XCTAssertEqual(LeaderParallelPolicy.version, "17")
         XCTAssertEqual(LeaderParallelPolicy.activation, "request-boundary-enforced")
         XCTAssertEqual(first, second)
         XCTAssertEqual(LeaderParallelPolicy.digest.count, 64)
         XCTAssertTrue(LeaderParallelPolicy.digest.allSatisfy { $0.isHexDigit })
-        XCTAssertTrue(first.contains("policy_version: 16"))
+        XCTAssertTrue(first.contains("policy_version: 17"))
         XCTAssertTrue(first.contains("policy_digest: \(LeaderParallelPolicy.digest)"))
         XCTAssertTrue(first.contains("policy_activation: request-boundary-enforced"))
     }
@@ -427,6 +427,8 @@ final class AgentSessionTests: XCTestCase {
             "same-checkout-isolation",
             "bounded-handoff",
             "leader-integration-lane",
+            "reproduce-reported-situation-first",
+            "conditional-finding-check",
             "actual-diff-review-gate",
             "review-only-fast-path",
             "cross-model-validation",
@@ -466,6 +468,13 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(policy.contains("Never start mutating work that the answer could cancel or change"))
         XCTAssertTrue(policy.contains("instead of ending the turn to wait for a 'next' prompt"))
         XCTAssertTrue(policy.contains("stay user-owned gates"))
+        XCTAssertTrue(policy.contains("Run it on the first working version"))
+        XCTAssertTrue(policy.contains("start long suites on a host it does not use"))
+        XCTAssertTrue(policy.contains("when no such host is free, finish the live check first"))
+        XCTAssertTrue(policy.contains("name what stays unverified"))
+        XCTAssertTrue(policy.contains("whether default values and every other entry point meet that condition"))
+        XCTAssertTrue(policy.contains("ask once at the start and keep working while the answer is pending"))
+        XCTAssertTrue(policy.contains("is not a validation gate and does not wait for integration"))
         XCTAssertTrue(policy.contains("After the actual diff is integrated"))
         XCTAssertTrue(policy.contains("bounded manifest-level triage"))
         XCTAssertTrue(policy.contains("same frozen target"))
