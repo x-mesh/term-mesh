@@ -550,6 +550,50 @@ pub(crate) fn reported_attempt(content: &str) -> Option<u64> {
         .and_then(|value| value.trim().parse().ok())
 }
 
+/// Remove the `TASK: none` line from a reply's header block and say whether it
+/// was there. The block runs from the first `STATUS:` line to the first blank
+/// line, so body text cannot declare a reply taskless. A header packed onto one
+/// line carries it right after the verdict.
+fn split_taskless_marker(content: &str) -> (String, bool) {
+    let is_none = |value: &str| value.trim().eq_ignore_ascii_case("none");
+    let mut kept = Vec::new();
+    let mut found = false;
+    let mut in_header = false;
+    let mut header_ended = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if !in_header && !header_ended && trimmed.starts_with("STATUS:") {
+            in_header = true;
+        } else if in_header && trimmed.is_empty() {
+            in_header = false;
+            header_ended = true;
+        }
+        if in_header {
+            if trimmed.strip_prefix("TASK:").is_some_and(is_none) {
+                found = true;
+                continue;
+            }
+            let words: Vec<&str> = trimmed.split_whitespace().take(4).collect();
+            if words.len() == 4 && words[0] == "STATUS:" && words[2] == "TASK:" && is_none(words[3])
+            {
+                found = true;
+                let rest = trimmed
+                    .split_once(" TASK:")
+                    .map_or("", |(_, rest)| &rest.trim_start()["none".len()..]);
+                kept.push(format!("STATUS: {}{rest}", words[1]));
+                continue;
+            }
+        }
+        kept.push(line.to_string());
+    }
+    (kept.join("\n"), found)
+}
+
+/// Whether the reply says it answers a message that has no task.
+pub(crate) fn declares_no_task(content: &str) -> bool {
+    split_taskless_marker(content).1
+}
+
 /// Why a reply quoting `reported` must not close this task, if it must not.
 /// Every reassignment sends the task again under the next attempt number, so
 /// an older number is a turn that began before that. A task without the field
@@ -1094,7 +1138,8 @@ pub(crate) fn reply_header_and_summary(content: &str, summary_chars: usize) -> (
     // the line-based loop below would then capture only STATUS and drop the
     // rest as "n/a". Normalize secondary " KEY:" occurrences into newlines
     // first so the parser sees one header per line either way.
-    let normalized = split_inline_headers(content, &header_keys);
+    let (content, _) = split_taskless_marker(content);
+    let normalized = split_inline_headers(&content, &header_keys);
     let mut headers = serde_json::Map::new();
     let mut body_lines = Vec::new();
     for line in normalized.lines() {
@@ -1822,6 +1867,33 @@ mod reply_completion_regression_169_tests {
         let (task_id, withheld) = reply_task_decision(selected, &candidates);
         assert_eq!(task_id, None);
         assert!(withheld.expect("ambiguity reason").contains("--task-id"));
+    }
+
+    #[test]
+    fn only_the_header_block_can_declare_a_reply_taskless() {
+        for reply in [
+            "STATUS: DONE\nTASK: none\nFILES: none\nVERIFY: n/a\nNEXT: NONE\nFULL_REPORT: n/a\n\nthe answer",
+            "\n  STATUS: DONE\n  TASK:NONE \n  FILES: none\n\nthe answer",
+            "A note first.\n\nSTATUS: DONE\nFILES: none\nTASK: none\n\nthe answer",
+            "STATUS: DONE TASK: none FILES: none VERIFY: n/a NEXT: NONE FULL_REPORT: n/a",
+        ] {
+            assert!(declares_no_task(reply), "{reply}");
+            let (headers, summary) = reply_header_and_summary(reply, 700);
+            assert_eq!(headers["status"], "DONE", "{reply}");
+            assert_eq!(headers["files"], "none", "{reply}");
+            assert!(!summary.contains("TASK:"), "{summary}");
+        }
+        for reply in [
+            "STATUS: DONE\nFILES: none\n\nTASK: none",
+            "STATUS: DONE\nTASK: 5401dff1\nFILES: none\n\nbody",
+            "STATUS: DONE\nTASK: none of them\nFILES: none\n\nbody",
+            "STATUS: DONE\nTASK_ID: none\nFILES: none\n\nbody",
+            "STATUS: DONE\nFILES: none\nVERIFY: echo TASK: none\n\nbody",
+        ] {
+            assert!(!declares_no_task(reply), "{reply}");
+        }
+        let (_, summary) = reply_header_and_summary("STATUS: DONE\nFILES: none\n\nTASK: none", 700);
+        assert_eq!(summary, "TASK: none", "body text is the author's");
     }
 
     /// One live task closes normally even when the sender's name is duplicated:
