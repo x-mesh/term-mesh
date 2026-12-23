@@ -179,9 +179,6 @@ final class Workspace: Identifiable {
     /// The pane zoom transition waiting for bonsplit's settle signal.
     @ObservationIgnored private var zoomTransitionPaneId: PaneID?
     @ObservationIgnored private var zoomTransitionGeneration = 0
-    /// Keeps relay panes from sending the host every size a zoom slide passes
-    /// through; released when the slide settles.
-    @ObservationIgnored private var zoomRelayResizeHold: RelayResizeHold.Token?
     /// Terminals a zoom slide keeps at its end size until it settles.
     @ObservationIgnored private var zoomHeldTerminalIds: Set<UUID> = []
 
@@ -477,19 +474,8 @@ final class Workspace: Identifiable {
             return
         }
         zoomTransitionPaneId = paneId
-        if zoomRelayResizeHold == nil, PaneTransitionAnimationSettings.terminalContent == .once {
-            zoomRelayResizeHold = RelayResizeHold.shared.begin()
-        }
         zoomTransitionGeneration &+= 1
         let generation = zoomTransitionGeneration
-        // The hold is process-wide, so it ends with the slide's own length
-        // rather than the settle timeout when a toggle slid nothing.
-        let holdLimit = PaneTransitionAnimationSettings.duration + Self.splitEntryHoldFallbackMargin
-        DispatchQueue.main.asyncAfter(deadline: .now() + holdLimit) { [weak self] in
-            guard let self, self.zoomTransitionGeneration == generation else { return }
-            self.zoomRelayResizeHold?.release()
-            self.zoomRelayResizeHold = nil
-        }
         // A toggle that slid nothing never settles.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.zoomSettleTimeout) { [weak self] in
             guard let self, self.zoomTransitionGeneration == generation else { return }
@@ -584,8 +570,6 @@ final class Workspace: Identifiable {
         dlog("zoom.settle pane=\(zoomTransitionPaneId.map { String($0.id.uuidString.prefix(5)) } ?? "nil")")
 #endif
         zoomTransitionGeneration &+= 1
-        zoomRelayResizeHold?.release()
-        zoomRelayResizeHold = nil
         if !zoomHeldTerminalIds.isEmpty {
             let held = panels.values.compactMap { $0 as? TerminalPanel }.filter { zoomHeldTerminalIds.contains($0.id) }
             // The portal follows the card a turn late. Released against a

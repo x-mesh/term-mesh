@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Daemon-owned panes draw on the right rows after any short grid change.
 
-A relay pane's own terminal can shrink and grow back before the daemon hears
-of it: the viewer sends only the newest size, and holds every size while a
-pane zoom slides. The terminal moved its rows up, the PTY kept its size, and a
-program that draws by absolute row (Claude Code) was never told, so its later
-drawing landed below its earlier one until the pane was resized.
+A relay pane's own terminal could shrink and grow back during a zoom, a slide
+or a layout pass. Its rows moved up, but the program behind it was never told,
+or found the size it already had. A program that draws by absolute row (Claude
+Code) then drew below its earlier output until the pane was really resized.
 
 Every pane runs a program that draws that way and redraws in full only when
 SIGWINCH finds a different size, as Node does. The test zooms each pane and
@@ -144,11 +143,13 @@ def main() -> int:
                 wait_for(lambda: DAEMON_ID.search(c.read_terminal_text(sid)), 20, "a daemon-owned shell")
                 return sid
 
-            # The layout the bug was seen in: two columns, stacked panes.
-            right = split(first, "right")
-            right_low = split(right, "down")
-            left_low = split(first, "down")
-            panes = [right, right_low, left_low]
+            # The layout the bug was seen in: two panes side by side below a
+            # row that is itself split both ways.
+            low_left = split(first, "down")
+            low_right = split(low_left, "right")
+            high_right = split(first, "right")
+            high_low = split(first, "down")
+            panes = [low_left, low_right, high_right, high_low]
             for sid in panes:
                 c.send_surface(sid, f"python3 {PAINTER_PATH}\n")
             for sid in panes:

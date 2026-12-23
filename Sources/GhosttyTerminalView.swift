@@ -443,6 +443,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// The name of the viewer whose size this pane is following, for saying
     /// so when it has been shrunk to fit it.
     private var remoteViewerName: String? { remoteViewers.ownerName }
+    private var relayGridSettle = RelayGridSettle()
+    private var relayGridSettleItem: DispatchWorkItem?
+    private var isApplyingRelayGrid = false
     private var lastXScale: CGFloat = 0
     private var lastYScale: CGFloat = 0
     private var pendingTextQueue: [Data] = []
@@ -1414,7 +1417,14 @@ final class TerminalSurface: Identifiable, ObservableObject {
             // winning; the PTY does not change, but whether it is shrunk does.
             refreshRemoteSizeIndicator()
         }
-        guard scaleChanged || sizeChanged else { return }
+        guard scaleChanged || sizeChanged else {
+            cancelRelayGridSettle()
+            return
+        }
+        if manualIO != nil {
+            settleRelayGrid(xScale: xScale, yScale: yScale)
+            return
+        }
 
         #if DEBUG
         if sizeChanged {
@@ -1434,6 +1444,42 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
 
         // Let Ghostty continue rendering on its own wakeups for steady-state frames.
+    }
+
+    /// Gives a relay pane's grid its new size once the size stops changing;
+    /// see `RelayGridSettle`. A size that comes back before then leaves the
+    /// grid untouched.
+    private func settleRelayGrid(xScale: CGFloat, yScale: CGFloat) {
+        relayGridSettleItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.cancelRelayGridSettle()
+            guard let surface = self.surface else { return }
+            self.isApplyingRelayGrid = true
+            ghostty_surface_set_content_scale(surface, xScale, yScale)
+            self.lastXScale = xScale
+            self.lastYScale = yScale
+            self.applyResolvedSize(self.resolvedPixelSize(), to: surface)
+            self.isApplyingRelayGrid = false
+            self.manualIO?.noteSurfaceSize(surface)
+        }
+        relayGridSettleItem = item
+        let delay = relayGridSettle.noteChange(at: ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func cancelRelayGridSettle() {
+        guard let item = relayGridSettleItem else { return }
+        item.cancel()
+        relayGridSettleItem = nil
+        relayGridSettle.finish()
+    }
+
+    /// A font size change moves the grid without a pixel size change, and a
+    /// relay pane's host learns the grid from nowhere else.
+    func cellSizeDidChange() {
+        guard let manualIO, let surface, !isApplyingRelayGrid else { return }
+        manualIO.noteSurfaceSize(surface)
     }
 
     /// Adopt the size a remote viewer asked for. Returns whether the surface
@@ -1621,7 +1667,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         ghostty_surface_set_size(surface, size.w, size.h)
         lastPixelWidth = size.w
         lastPixelHeight = size.h
-        manualIO?.noteSurfaceSize(surface)
+        if !isApplyingRelayGrid { manualIO?.noteSurfaceSize(surface) }
         refreshRemoteSizeIndicator()
     }
 
