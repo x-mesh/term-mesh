@@ -8,7 +8,7 @@ old directory.
 With terminal.daemonOwnedPanes.enabled on, the test opens a daemon-owned pane,
 changes its shell to a new directory, splits the pane at once without moving
 focus, and asks the new pane's shell for its directory. It does this twice,
-with a different directory each time.
+with a different directory each time, and once more with a new tab.
 """
 
 import os
@@ -85,21 +85,22 @@ def ask(c, ws: str, sid: str, command: str, timeout_s: float = 30) -> dict:
     return wait_for(answered, timeout_s, f"the shell in {sid} to answer")
 
 
-def split_starts_in(c, ws: str, sid: str, directory: str) -> None:
+def new_shell_starts_in(c, ws: str, sid: str, directory: str, method: str = "surface.split") -> None:
     moved = ask(c, ws, sid, f"cd {directory} && echo HERE=$(pwd -P)")
     if moved.get("HERE") != directory:
         fail(f"cd {directory} did not take in the source pane: {moved}")
     before = {s for _i, s, _f in c.list_surfaces(ws)}
-    c._call("surface.split", {"surface_id": sid, "direction": "right", "focus": False})
-    new = wait_for(lambda: [s for _i, s, _f in c.list_surfaces(ws) if s not in before], 15, "the split pane")[0]
+    where = {"direction": "right"} if method == "surface.split" else {"type": "terminal"}
+    c._call(method, {"surface_id": sid, "focus": False, **where})
+    new = wait_for(lambda: [s for _i, s, _f in c.list_surfaces(ws) if s not in before], 15, "the new pane")[0]
     try:
-        wait_for(lambda: pane_state(c, new).get("daemon_owned"), 30, "the split pane to be daemon-owned")
+        wait_for(lambda: pane_state(c, new).get("daemon_owned"), 30, "the new pane to be daemon-owned")
         answer = ask(c, ws, new, "echo DIR=$(pwd -P)", timeout_s=45)
     finally:
         c._call("surface.close", {"surface_id": new, "force": True})
-    print(f"cd {directory} -> split pane in {answer.get('DIR')!r}")
+    print(f"cd {directory} -> {method} pane in {answer.get('DIR')!r}")
     if answer.get("DIR") != directory:
-        fail(f"the split pane started in {answer.get('DIR')!r}, not {directory}")
+        fail(f"the {method} pane started in {answer.get('DIR')!r}, not {directory}")
 
 
 def main() -> int:
@@ -118,8 +119,9 @@ def main() -> int:
             sid = wait_for(lambda: [s for _i, s, _f in c.list_surfaces(ws) if s not in before], 15, "the new pane")[0]
             wait_for(lambda: pane_state(c, sid).get("pty_delivery"), 30, "the pane to attach to its daemon shell")
 
-            split_starts_in(c, ws, sid, first_dir)
-            split_starts_in(c, ws, sid, second_dir)
+            new_shell_starts_in(c, ws, sid, first_dir)
+            new_shell_starts_in(c, ws, sid, second_dir)
+            new_shell_starts_in(c, ws, sid, first_dir, method="surface.create")
 
             c.close_workspace(ws)
             ws = None
@@ -136,7 +138,7 @@ def main() -> int:
                 os.rmdir(d)
             except OSError:
                 pass
-    print("PASS: a split of a daemon-owned pane starts where its shell just went")
+    print("PASS: a split and a tab next to a daemon-owned pane start where its shell just went")
     return 0
 
 

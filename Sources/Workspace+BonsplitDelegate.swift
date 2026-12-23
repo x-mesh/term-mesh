@@ -892,6 +892,7 @@ extension Workspace: BonsplitDelegate {
             DaemonOwnedPanes.fill(
                 newPanel,
                 startingIn: DaemonOwnedPanes.startDirectory(in: self, nextTo: sourcePanelId),
+                nextTo: DaemonOwnedPanes.directorySource(in: self, nextTo: sourcePanelId),
                 wait: daemonWait,
                 in: self
             )
