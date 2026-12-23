@@ -318,6 +318,9 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
     /// for callers that cannot yet identify their pane, but never collapses
     /// instance-specific callers into the same pool member.
     private var busyAgents: [String: Set<String>] = [:]
+    /// Agents that have reported a turn start or end at least once, so a quiet
+    /// one is known to be between turns rather than merely unobserved.
+    private var turnReportingAgents: [String: Set<String>] = [:]
 
     /// Watch drift finding in the leader inbox. Deduped by checkId; idempotent on post.
     struct WatchDriftItem {
@@ -612,6 +615,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         projectDelegationRevisions.removeValue(forKey: name)
         placeholderBoardGenerations.removeValue(forKey: name)
         parkedAgents.removeValue(forKey: name)
+        turnReportingAgents.removeValue(forKey: name)
         watchDrifts.removeValue(forKey: name)
         let boardUuid = boardUuids.removeValue(forKey: name)
         lock.unlock()
@@ -1310,6 +1314,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         lock.lock()
         let key = agentInstanceId?.teamDataNilIfBlank ?? agentName
         let had = busyAgents[teamName]?.contains(key) ?? false
+        turnReportingAgents[teamName, default: []].insert(key)
         if busy { busyAgents[teamName, default: []].insert(key) }
         else { busyAgents[teamName]?.remove(key) }
         let changed = had != busy
@@ -1320,6 +1325,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
     func clearBusyAgents(teamName: String) {
         lock.lock()
         let changed = busyAgents.removeValue(forKey: teamName) != nil
+        turnReportingAgents.removeValue(forKey: teamName)
         lock.unlock()
         if changed { notifyChanged() }
     }
@@ -2019,6 +2025,33 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         return tasks[idx]
     }
 
+    /// Fill in when a task's turn began after the task already left
+    /// `assigned`. Nothing else changes, `updatedAt` included: this is a late
+    /// fact about the past, not activity.
+    func recordStartOfSettledTask(
+        teamName: String,
+        taskId: String,
+        assignee: String,
+        assigneeInstanceId: String?,
+        attempt: Int?,
+        startedAt: Date
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var tasks = taskBoards[teamName],
+              let idx = tasks.firstIndex(where: { $0.id == taskId }),
+              tasks[idx].startedAt == nil,
+              !["assigned", "queued"].contains(tasks[idx].status),
+              tasks[idx].assignee == assignee,
+              tasks[idx].assigneeInstanceId == assigneeInstanceId,
+              tasks[idx].currentAttempt == attempt ?? 1
+        else { return }
+        tasks[idx].startedAt = startedAt
+        commitTaskBoardLocked(tasks, teamName: teamName)
+        noteTasksChanged()
+        notifyChanged()
+    }
+
     func getTask(teamName: String, taskId: String) -> TeamOrchestrator.TeamTask? {
         lock.lock()
         defer { lock.unlock() }
@@ -2105,6 +2138,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         tasks[idx].status = tasks[idx].assignee == nil ? "queued" : "assigned"
         tasks[idx].blockedReason = nil
         tasks[idx].reviewSummary = nil
+        tasks[idx].startedAt = nil
         tasks[idx].completedAt = nil
         tasks[idx].updatedAt = now
         tasks[idx].lastProgressAt = now
@@ -2634,7 +2668,8 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        // Active task: most recently updated non-terminal task assigned to this agent.
+        // Active task: the one in progress, else the most recently updated
+        // non-terminal task assigned to this agent.
         // Phase E Wave 1: "cancelled" joins the terminal set so daemon-driven
         // cancellation clears the sidebar's active_task_id pointer in the same
         // tick as the status flip (no per-agent cache to invalidate — the
@@ -2646,8 +2681,7 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
                     && (agentInstanceId == nil || $0.assigneeInstanceId == agentInstanceId)
                     && !terminalStatuses.contains($0.status)
             }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .first
+            .min { $0.precedesAsActiveTask($1) }
 
         // Task staleness (computed before agent_state so we can derive
         // "assigned_stale" when an assigned task hasn't progressed in time).
@@ -2676,8 +2710,16 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         if isAgentParkedUnsafe(teamName: teamName, agentName: agentName) {
             agentState = "parked"
         } else if let task = activeTask {
-            if (task.status == "assigned" || task.status == "queued") && isTaskStale {
+            // A turn can end without a STATUS and leave its task in progress.
+            // The worker is then between turns, and `tm-agent wait --mode idle`
+            // and delegation read that from this value.
+            let reporting = turnReportingAgents[teamName] ?? []
+            let isBetweenTurns = task.status == "in_progress"
+                && (reporting.contains(agentName) || agentInstanceId.map(reporting.contains) == true)
+            if (task.status == "assigned" || task.status == "queued" || isBetweenTurns) && isTaskStale {
                 agentState = "assigned_stale"
+            } else if isBetweenTurns {
+                agentState = "idle"
             } else {
                 switch task.status {
                 case "blocked": agentState = "blocked"

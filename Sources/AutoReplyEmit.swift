@@ -260,6 +260,47 @@ enum AutoReplyEmit {
         ) != nil
     }
 
+    /// Move a task to `in_progress` when its worker's turn really begins.
+    ///
+    /// Only from `assigned`: a re-sent capsule must not undo a verdict. Every
+    /// condition is checked again under the store lock, so a completion or a
+    /// reassignment that landed first wins. A task its worker settled before
+    /// the write was confirmed keeps its status and gains only the start time.
+    @discardableResult
+    static func startAssignedTask(
+        teamName: String,
+        agentName: String,
+        agentInstanceId: String?,
+        taskId: String,
+        attempt: Int?,
+        writtenAt: Date = Date(),
+        store: TeamDataStore = .shared
+    ) -> Bool {
+        guard let task = store.getTask(teamName: teamName, taskId: taskId),
+              task.assignee == agentName,
+              store.agentIdentityMatches(
+                  teamName: teamName, agentName: agentName,
+                  expectedInstanceId: task.assigneeInstanceId,
+                  reportedInstanceId: agentInstanceId)
+        else { return false }
+        let started = store.updateTask(
+            teamName: teamName, taskId: taskId,
+            status: "in_progress",
+            expectedStatus: "assigned",
+            expectedAssignee: agentName,
+            expectedAssigneeInstanceId: task.assigneeInstanceId,
+            expectedAttempt: attempt
+        ) != nil
+        if !started {
+            store.recordStartOfSettledTask(
+                teamName: teamName, taskId: taskId,
+                assignee: agentName, assigneeInstanceId: task.assigneeInstanceId,
+                attempt: attempt, startedAt: writtenAt
+            )
+        }
+        return started
+    }
+
     static let unsettledStatuses: Set<String> = ["assigned", "in_progress"]
 
     /// Move a task its worker never settled to `blocked`.

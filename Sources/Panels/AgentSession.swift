@@ -1579,6 +1579,12 @@ final class AgentSession {
     /// side reads its own header out of this; the session only checks whether
     /// a STATUS was stated, which ends the task correlation.
     @ObservationIgnored var onTurnEnd: ((String, TurnEnd, String?) -> Void)?
+    /// A leader's TASK_ID turn reached the agent, with the attempt its capsule
+    /// named. Not for an instruction still queued behind another turn, a write
+    /// that failed, or a turn read back from replayed history. A remote write
+    /// is confirmed after it is made, so this can follow the turn's own result;
+    /// the date is when the instruction was written.
+    @ObservationIgnored var onTaskTurnStarted: ((String, Int?, Date) -> Void)?
 
     /// Why a task this session was carrying can no longer be settled by its
     /// worker's own STATUS. `reason` is written to the task as it stands.
@@ -2987,7 +2993,8 @@ final class AgentSession {
         /// Parked behind the running turn. The write happens after that
         /// turn's result event — unbounded — so this is reported immediately,
         /// keeping the acknowledgement bounded and today's success meaning.
-        case queuedBehindTurn
+        /// `position` 1 is the next instruction to be written.
+        case queuedBehindTurn(position: Int)
         /// The peer sink accepted the write: the input frame reached the
         /// relay session, not merely the local tail queue.
         case remoteWritten
@@ -3027,7 +3034,7 @@ final class AgentSession {
             : text
         if speaker == .leader, turnInFlight {
             queued.append((deliveredText, Self.taskId(in: deliveredText)))
-            receipt?(.queuedBehindTurn)
+            receipt?(.queuedBehindTurn(position: queued.count))
             return 0
         }
         return try write(
@@ -3064,11 +3071,21 @@ final class AgentSession {
             text: text, cwd: cwd,
             resetCwd: hostedCLI == "codex" && cwd == nil
         )
-        try writeToTransport(payload, receipt: receipt)
+        let attempt = Self.taskAttempt(in: text)
+        let writtenAt = Date()
+        try writeToTransport(payload) { [weak self] disposition in
+            if speaker == .leader, let taskId {
+                switch disposition {
+                case .writtenLocal, .remoteWritten: self?.onTaskTurnStarted?(taskId, attempt, writtenAt)
+                case .queuedBehindTurn, .remoteQueued, .remoteFailed: break
+                }
+            }
+            receipt?(disposition)
+        }
         // Shown from the receipt (`isReplay`) rather than from here, so what is
         // drawn is what the agent confirmed receiving — not what was hoped for.
         pendingSpeaker = speaker
-        beginWrittenTurn(from: speaker, taskId: taskId, attempt: Self.taskAttempt(in: text))
+        beginWrittenTurn(from: speaker, taskId: taskId, attempt: attempt)
         return payload.count
     }
 
@@ -3307,11 +3324,31 @@ final class AgentSession {
         let lines = body.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        let line = lines.first { candidate in
+        let hasWords = { (line: String) in line.contains(where: \.isLetter) }
+        let output = lines.filter { candidate in
             let lowered = candidate.lowercased()
             return lowered != "output:" && !noisePrefixes.contains { lowered.hasPrefix($0) }
-        } ?? lines.first ?? "no error output"
-        return projectedToolHeadline(line)
+        }
+        // Pretty-printed JSON opens with a bare bracket, and its first field is
+        // rarely the reason: the exit line says more than `"schema": 1`.
+        let isJSON = output.first.map { $0 == "{" || $0 == "[" } ?? false
+        let line = isJSON
+            ? jsonErrorLine(in: output) ?? lines.first(where: hasWords)
+            : output.first(where: hasWords) ?? lines.first(where: hasWords)
+        return projectedToolHeadline(line ?? "no error output")
+    }
+
+    private static func jsonErrorLine(in lines: [String]) -> String? {
+        let empty: Set<String> = ["null", "\"\"", "{}", "[]", "false"]
+        for (index, line) in lines.enumerated() where line.hasPrefix("\"error\"") {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let value = line[line.index(after: colon)...]
+                .trimmingCharacters(in: CharacterSet(charactersIn: ", "))
+            if empty.contains(value) { continue }
+            guard value == "{" else { return line }
+            return lines[(index + 1)...].first { $0.hasPrefix("\"message\"") }
+        }
+        return nil
     }
     @ObservationIgnored private var taskCorrelationGeneration: UInt64 = 0
     /// The pending correlation a turn not tied to it stated a STATUS during.

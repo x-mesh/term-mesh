@@ -161,7 +161,7 @@ final class AgentTransportHardeningRegression169Tests: XCTestCase {
             "peer_transport_queued"
         )
         XCTAssertEqual(
-            TerminalController.shared.nativeDeliveryScope(.queuedBehindTurn),
+            TerminalController.shared.nativeDeliveryScope(.queuedBehindTurn(position: 1)),
             "queued_local"
         )
         XCTAssertEqual(

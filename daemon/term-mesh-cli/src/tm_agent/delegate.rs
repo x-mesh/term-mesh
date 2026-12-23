@@ -148,18 +148,11 @@ pub(crate) fn format_task_instruction(
     team: &str,
     task: &Value,
     instruction: &str,
-    no_report: bool,
     context: Option<&str>,
     fix_budget: Option<u8>,
 ) -> String {
     let task_id = task["id"].as_str().unwrap_or("");
-    // Mirror Swift formatDelegateInstruction: prepend the required final step
-    // at the top so the model sees the literal shell command before the goal.
-    let mut lines: Vec<String> = REQUIRED_FINAL_STEP_BLOCK
-        .lines()
-        .map(|s| s.to_string())
-        .collect();
-    lines.push(String::new());
+    let mut lines: Vec<String> = Vec::new();
     lines.extend(vec![
         "## Task Capsule".to_string(),
         format!("TASK_ID: {task_id}"),
@@ -169,7 +162,7 @@ pub(crate) fn format_task_instruction(
             task["status"].as_str().unwrap_or("assigned")
         ),
         "PROTOCOL: TM-PROTOCOL-v1".to_string(),
-        "OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT header plus concise summary".to_string(),
+        "OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer".to_string(),
     ]);
     if let Some(p) = task["priority"].as_u64() {
         lines.push(format!("TASK_PRIORITY: {p}"));
@@ -178,9 +171,6 @@ pub(crate) fn format_task_instruction(
     // number has to travel back in the reply header.
     let attempt = task["attempt"].as_u64().unwrap_or(1);
     lines.push(format!("TASK_ATTEMPT: {attempt}"));
-    lines.push(format!(
-        "ATTEMPT_INSTRUCTION: put `ATTEMPT: {attempt}` on the line after STATUS in your reply header"
-    ));
     if let Some(path) = task["worktree_path"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("WORKTREE_PATH: {path}"));
         if let Some(branch) = task["worktree_branch"].as_str().filter(|s| !s.is_empty()) {
@@ -287,8 +277,37 @@ pub(crate) fn format_task_instruction(
         lines.push(format!("Architecture decisions (new deps, API/schema changes) require immediate block regardless of budget."));
     }
 
-    let body = lines.join("\n");
-    append_report_suffix(body.trim(), no_report)
+    lines.extend(reporting_contract_lines(attempt));
+    lines.join("\n").trim().to_string()
+}
+
+/// The reporting rule of the app's capsule (`reportingContractLines` in
+/// Sources/TeamOrchestrator.swift); both capsules must say the same thing.
+pub(crate) fn reporting_contract_lines(attempt: u64) -> Vec<String> {
+    [
+        "",
+        "[HOW TO REPORT — required]",
+        "End your final message with these six lines, then the answer.",
+        "term-mesh reads them from that message and closes the task; without",
+        "them it stays open and the leader waits. Printing them is the whole",
+        "report: you do not need to run `tm-agent reply`.",
+        "",
+        "STATUS: DONE|BLOCKED|NEEDS_REVIEW",
+        &format!("ATTEMPT: {attempt}"),
+        "FILES: <changed paths, space-separated, or none>",
+        "VERIFY: <single shell command to verify the result, or n/a>",
+        "NEXT: <one-line action for the leader, or NONE>",
+        "FULL_REPORT: <path to a full result file, or n/a>",
+        "",
+        "Keep the ATTEMPT line exactly as written.",
+        "",
+        "Put the answer below the header: one sentence, or every item the goal",
+        "asks for. Some panes record only what is below the header, and the",
+        "task board keeps about 1500 characters, so start with the outcome.",
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect()
 }
 
 pub(crate) fn append_team_checkout_topology(
@@ -537,7 +556,6 @@ pub(crate) struct DelegateOptions<'a> {
     pub(crate) accept: &'a [String],
     pub(crate) deps: &'a [String],
     pub(crate) desc: Option<String>,
-    pub(crate) no_report: bool,
     pub(crate) context: Option<&'a str>,
     pub(crate) fix_budget: Option<u8>,
     pub(crate) panel_id: Option<&'a str>,
@@ -564,7 +582,6 @@ pub(crate) fn run_delegate_result(
         accept,
         deps,
         desc,
-        no_report,
         context,
         fix_budget,
         panel_id,
@@ -604,7 +621,6 @@ pub(crate) fn run_delegate_result(
             accept,
             deps,
             desc,
-            no_report,
             context,
             fix_budget,
             panel_id,
@@ -646,7 +662,7 @@ pub(crate) fn run_delegate_result(
             eprintln!("text.delivered.false reason=team.delegate_ack agent={target}");
             let task_ref = &v["result"]["task"];
             let instruction =
-                format_task_instruction(sock, team, task_ref, text, no_report, context, fix_budget);
+                format_task_instruction(sock, team, task_ref, text, context, fix_budget);
 
             // Headless agent path: route via daemon socket if available
             if let Some(daemon_sock) = team_headless_daemon_socket() {
@@ -845,8 +861,7 @@ pub(crate) fn run_delegate_result(
         return Err(format!("task.create failed: {}", pretty(&created)));
     }
 
-    let instruction =
-        format_task_instruction(sock, team, task, text, no_report, context, fix_budget);
+    let instruction = format_task_instruction(sock, team, task, text, context, fix_budget);
     let send_text = format!("{instruction}\n");
 
     // Headless agent path: route via daemon socket for 2-RPC fallback too
@@ -1568,7 +1583,6 @@ pub(crate) fn run_delegate_result_with_worktree(
     accept: &[String],
     deps: &[String],
     desc: Option<String>,
-    no_report: bool,
     context: Option<&str>,
     fix_budget: Option<u8>,
     panel_id: Option<&str>,
@@ -1633,8 +1647,7 @@ pub(crate) fn run_delegate_result_with_worktree(
         }
     }
 
-    let instruction =
-        format_task_instruction(sock, team, &task, text, no_report, context, fix_budget);
+    let instruction = format_task_instruction(sock, team, &task, text, context, fix_budget);
     let send_text = format!("{instruction}\n");
 
     if let Some(daemon_sock) = team_headless_daemon_socket() {
@@ -1709,7 +1722,17 @@ pub(crate) fn run_delegate(
     options: DelegateOptions<'_>,
 ) {
     match run_delegate_result(sock, team, target, text, options) {
-        Ok(v) => println!("{}", pretty(&v)),
+        Ok(v) => {
+            let delivery = if v.get("send").is_some() {
+                &v["send"]
+            } else {
+                &v
+            };
+            if let Some(notice) = queued_behind_turn_notice(delivery, target) {
+                eprintln!("{notice}");
+            }
+            println!("{}", pretty(&v))
+        }
         Err(e) => {
             eprintln!("Error: {e}");
             process::exit(1);
@@ -1787,7 +1810,6 @@ pub(crate) fn run_delegate_autonomous(
     text: &str,
     title: Option<String>,
     priority: Option<u32>,
-    _no_report: bool,
     context: Option<&str>,
     _fix_budget: Option<u8>,
 ) {
@@ -2002,7 +2024,6 @@ pub(crate) fn run_fan_out(
     text: &str,
     title: Option<String>,
     priority: Option<u32>,
-    no_report: bool,
     agents_flag: &Option<String>,
     context: Option<&str>,
     fix_budget: Option<u8>,
@@ -2092,7 +2113,6 @@ pub(crate) fn run_fan_out(
                             accept: &[],
                             deps: &[],
                             desc: None,
-                            no_report,
                             context,
                             fix_budget,
                             panel_id,
@@ -2344,5 +2364,57 @@ mod autonomous_outcome_tests {
             params["result"],
             "autonomous task t1 did not start: spawn claude: not found"
         );
+    }
+}
+
+#[cfg(test)]
+mod reporting_contract_tests {
+    use super::*;
+
+    #[test]
+    fn matches_the_apps_capsule_line_for_line() {
+        let swift = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../Sources/TeamOrchestrator.swift"),
+        )
+        .expect("read TeamOrchestrator.swift");
+        let start = swift
+            .find("static func reportingContractLines(attempt: Int)")
+            .expect("reportingContractLines");
+        let body = &swift[start..start + swift[start..].find("\n    }\n").expect("end")];
+        let app: Vec<String> = body
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                let quoted = line.strip_prefix('"')?.strip_suffix("\",")?;
+                Some(quoted.replace("\\(attempt)", "7").replace("\\\"", "\""))
+            })
+            .collect();
+        assert!(app.len() > 10, "parsed too few lines: {app:?}");
+        assert_eq!(reporting_contract_lines(7), app);
+    }
+
+    #[test]
+    fn every_capsule_ends_with_one_reporting_rule_for_its_attempt() {
+        let sock = PathBuf::from("/nonexistent/term-mesh-r2.sock");
+        let task = json!({"id": "t-r2", "title": "x", "status": "assigned", "attempt": 3});
+        let capsule = format_task_instruction(&sock, "team", &task, "do it", None, None);
+        assert_eq!(
+            capsule.matches("[HOW TO REPORT \u{2014} required]").count(),
+            1
+        );
+        assert!(capsule.ends_with(reporting_contract_lines(3).last().unwrap().as_str()));
+        assert!(capsule.contains("\nATTEMPT: 3\n"));
+        assert!(!capsule.contains("NOT enough"));
+    }
+
+    #[test]
+    fn no_report_is_still_accepted_by_delegate_and_fan_out() {
+        for args in [
+            vec!["tm-agent", "delegate", "executor", "do it", "--no-report"],
+            vec!["tm-agent", "fan-out", "do it", "--no-report"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
     }
 }

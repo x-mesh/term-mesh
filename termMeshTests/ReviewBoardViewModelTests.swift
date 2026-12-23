@@ -85,7 +85,7 @@ final class ReviewBoardViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testActiveTasksByAssigneeUsesNewestNonterminalTaskAndKeepsTieOrder() {
+    func testActiveTasksByAssigneePrefersRunningThenNewestAndKeepsTieOrder() {
         func task(
             _ id: String, assignee: String, status: String, updatedAt: Date
         ) -> TeamOrchestrator.TeamTask {
@@ -103,13 +103,16 @@ final class ReviewBoardViewModelTests: XCTestCase {
         let active = TeamOrchestrator.activeTasksByAssignee(in: [
             task("terminal", assignee: "alex", status: "completed", updatedAt: newest),
             task("first-tie", assignee: "alex", status: "assigned", updatedAt: newest),
-            task("second-tie", assignee: "alex", status: "in_progress", updatedAt: newest),
+            task("second-tie", assignee: "alex", status: "assigned", updatedAt: newest),
             task("older", assignee: "blair", status: "assigned", updatedAt: oldest),
             task("newer", assignee: "blair", status: "review_ready", updatedAt: newest),
+            task("running", assignee: "casey", status: "in_progress", updatedAt: oldest),
+            task("queued", assignee: "casey", status: "assigned", updatedAt: newest),
         ])
 
         XCTAssertEqual(active["alex"]?.id, "first-tie")
         XCTAssertEqual(active["blair"]?.id, "newer")
+        XCTAssertEqual(active["casey"]?.id, "running")
     }
 
     @MainActor
