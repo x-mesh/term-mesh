@@ -180,7 +180,7 @@ deploy: build
 		cp "$(PROJECT_DIR)/daemon/target/release/$$b" "$(INSTALL_APP)/Contents/Resources/bin/$$b" || exit 1; \
 	done
 	@echo "==> Re-signing app bundle (binaries added after initial sign)..."
-	@codesign --force --deep --sign - "$(INSTALL_APP)"
+	@"$(PROJECT_DIR)/scripts/codesign-app.sh" "$(INSTALL_APP)"
 	@"$(PROJECT_DIR)/scripts/check-bundle-binaries.sh" "$(INSTALL_APP)"
 	@# Update symlinks (term-mesh = Swift CLI from app bundle, term-mesh-run = Rust PTY wrapper)
 	@mkdir -p "$(HOME)/.local/bin"
@@ -278,7 +278,7 @@ deploy-prod: daemon prod
 		cp "$(PROJECT_DIR)/daemon/target/release/$$b" "$(INSTALL_APP)/Contents/Resources/bin/$$b" || exit 1; \
 	done
 	@echo "==> Re-signing app bundle (binaries added after initial sign)..."
-	@codesign --force --deep --sign - "$(INSTALL_APP)"
+	@"$(PROJECT_DIR)/scripts/codesign-app.sh" "$(INSTALL_APP)"
 	@mkdir -p "$(HOME)/.local/bin"
 	@ln -sf "$(INSTALL_APP)/Contents/Resources/bin/term-mesh" "$(HOME)/.local/bin/term-mesh"
 	@ln -sf "$(PROJECT_DIR)/daemon/target/release/term-meshd" "$(HOME)/.local/bin/term-meshd"
@@ -358,7 +358,7 @@ dmg-package:
 			cp "$(PROJECT_DIR)/daemon/target/release/$$b" "$$STAGING/term-mesh.app/Contents/Resources/bin/$$b" || exit 1; \
 		done && \
 		echo "==> Re-signing app bundle for DMG..." && \
-		codesign --force --deep --sign - "$$STAGING/term-mesh.app" && \
+		"$(PROJECT_DIR)/scripts/codesign-app.sh" --require-identity "$$STAGING/term-mesh.app" && \
 		echo "==> Bundled binaries:" && \
 		ls -la "$$STAGING/term-mesh.app/Contents/Resources/bin/" && \
 		"$(PROJECT_DIR)/scripts/check-bundle-binaries.sh" "$$STAGING/term-mesh.app" && \
@@ -383,7 +383,7 @@ dmg-package:
 			cp "$(PROJECT_DIR)/daemon/target/release/$$b" "$$STAGING/term-mesh.app/Contents/Resources/bin/$$b" || exit 1; \
 		done && \
 		echo "==> Re-signing app bundle for DMG..." && \
-		codesign --force --deep --sign - "$$STAGING/term-mesh.app" && \
+		"$(PROJECT_DIR)/scripts/codesign-app.sh" --require-identity "$$STAGING/term-mesh.app" && \
 		echo "==> Bundled binaries:" && \
 		ls -la "$$STAGING/term-mesh.app/Contents/Resources/bin/" && \
 		"$(PROJECT_DIR)/scripts/check-bundle-binaries.sh" "$$STAGING/term-mesh.app" && \
