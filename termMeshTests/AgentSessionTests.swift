@@ -469,6 +469,8 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(policy.contains("instead of ending the turn to wait for a 'next' prompt"))
         XCTAssertTrue(policy.contains("stay user-owned gates"))
         XCTAssertTrue(policy.contains("Run it on the first working version"))
+        XCTAssertTrue(policy.contains("start long suites on a host it does not use"))
+        XCTAssertTrue(policy.contains("ask once at the start and keep working while the answer is pending"))
         XCTAssertTrue(policy.contains("is not a validation gate and does not wait for integration"))
         XCTAssertTrue(policy.contains("After the actual diff is integrated"))
         XCTAssertTrue(policy.contains("bounded manifest-level triage"))

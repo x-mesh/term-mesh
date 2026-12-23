@@ -287,7 +287,7 @@ enum LeaderParallelPolicy {
         ),
         (
             "reproduce-reported-situation-first",
-            "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. If the situation cannot be reproduced, say so and name what stays unverified."
+            "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. Once that first run has started, start long suites on a host it does not use, so neither waits for the other; with only one host, finish the live check first. If the situation cannot be reproduced, say so and name what stays unverified."
         ),
         (
             "conditional-finding-check",
@@ -335,7 +335,7 @@ enum LeaderParallelPolicy {
         ),
         (
             "approval-prefetch",
-            "Before asking the user for approval, a choice, or confirmation (for example publishing a PR, merging, or releasing), first dispatch the useful dependency-ready units whose validity does not depend on the answer: read-only checks, investigation of the next step, or test preparation. Never start mutating work that the answer could cancel or change. Then ask. Workers finish during the wait, and the leader collects their results after the answer arrives, so a pending question blocks only the work that depends on it. If no such unit exists, ask without dispatching."
+            "Before asking the user for approval, a choice, or confirmation (for example publishing a PR, merging, or releasing), first dispatch the useful dependency-ready units whose validity does not depend on the answer: read-only checks, investigation of the next step, or test preparation. Never start mutating work that the answer could cancel or change. Then ask. Workers finish during the wait, and the leader collects their results after the answer arrives, so a pending question blocks only the work that depends on it. If no such unit exists, ask without dispatching. When a request leaves its end point open, such as whether to publish a PR, and the user has given no standing answer, ask once at the start and keep working while the answer is pending."
         ),
         (
             "continue-authorized-steps",
