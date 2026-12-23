@@ -35,6 +35,16 @@ R6 contract mode: the stand-in adds `TASK: none` after STATUS when the message
    does not carry it, runs the reply, and the open task stays open while the
    answer still reaches the leader. This checks the reply side on its own.
 
+Remote worker (runbook cases R1, R2, R4 and R6): the leader stays in the tagged
+app on this Mac and the worker runs on another host, created as in
+test_leader_worker_protocol.py with the same TERMMESH_PROTOCOL_AGENT_HOST,
+TERMMESH_PROTOCOL_GIT_URL, TERMMESH_PROTOCOL_SSH and optional
+TERMMESH_PROTOCOL_AGENT_DIR. That host must run this test's stand-in as its
+claude: write it with `python3 tests_v2/test_taskless_reply.py
+--print-stand-in`, set it as that tagged app's cliPath.claude, and set
+TERMMESH_PROTOCOL_REMOTE_LOG to the events.jsonl next to it. The test writes
+the answering mode into a file named mode next to that log over ssh.
+
 Launch the tagged app with every TERMMESH_* variable unset. From inside a
 term-mesh pane it otherwise inherits that pane's TERMMESH_LEADER_* route,
 passes it to the worker, and the worker's tm-agent sends its reply there.
@@ -46,6 +56,7 @@ passes it to the worker, and the worker's tm-agent sends its reply there.
 from __future__ import annotations
 
 import json
+import shlex
 import stat
 import subprocess
 import sys
@@ -169,8 +180,31 @@ def messages(client: termmesh, team: str) -> list[dict]:
     return res.get("messages", []) if isinstance(res, dict) else res
 
 
+def events(log: Path) -> list[dict]:
+    return proto.remote_log() if proto.REMOTE else proto.events(log)
+
+
+def first(log: Path, event: str, **match):
+    for e in events(log):
+        if e["event"] == event and all(e.get(k) == v for k, v in match.items()):
+            return e
+    return None
+
+
+def set_mode(fake: Path, mode: str) -> None:
+    """The stand-in reads its answering mode from a file next to its log."""
+    if not proto.REMOTE:
+        (fake.parent / "mode").write_text(mode)
+        return
+    target = str(Path(proto.REMOTE_LOG).parent / "mode")
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", proto.SSH_TARGET, f"cat > {shlex.quote(target)}"],
+                       input=mode, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        proto.fail(f"writing the remote stand-in mode failed: {r.stderr.strip()}")
+
+
 def reply_event(log: Path, marker: str):
-    for e in proto.events(log):
+    for e in events(log):
         if e["event"] == "reply" and marker in e.get("body", ""):
             return e
     return None
@@ -183,7 +217,7 @@ def snapshot(t: dict) -> tuple:
 def open_task_without_status(client, team, agent, log, word) -> str:
     """A task whose turn ends without STATUS, so it stays open."""
     tid, _ = proto.delegate(client, team, agent, f"NOSTATUS work on {word}")
-    proto.wait_for(lambda: proto.first(log, "done", task_id=tid), 30, f"the turn of {word} to end")
+    proto.wait_for(lambda: first(log, "done", task_id=tid), 30, f"the turn of {word} to end")
     time.sleep(2)
     return tid
 
@@ -196,7 +230,7 @@ known_gaps: list[tuple[str, bool, str]] = []
 
 def answered(log: Path, marker: str):
     """The worker's answer to a message without a task: its reply or its turn end."""
-    return reply_event(log, marker) or proto.first(log, "done", marker=marker)
+    return reply_event(log, marker) or first(log, "done", marker=marker)
 
 
 def describe(e: dict) -> str:
@@ -211,6 +245,8 @@ def settled_task(client, team, task_id):
 
 
 def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
+    """R1, R3, R5 and R2. The remote mode runs R1 and R2: R3 reads the alias file
+    on this Mac and R5 broadcasts to every agent, so both stay local."""
     tag = f"[{mode}]"
     # R1: a plain send while a task is open after a turn without STATUS.
     note1, alpha = f"NOTE1-{tok}", f"ALPHA-{tok}"
@@ -218,13 +254,19 @@ def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
     before = snapshot(proto.task_get(client, team, task_a))
     proto.tm_agent(team, "send", agent, f"{note1} what is your state?")
     ans1 = proto.wait_for(lambda: answered(log, note1), 60, f"{tag} the answer to note 1")
-    proto.wait_for(lambda: proto.first(log, "done", marker=note1), 60, f"{tag} the note 1 turn to end")
+    proto.wait_for(lambda: first(log, "done", marker=note1), 60, f"{tag} the note 1 turn to end")
     time.sleep(2)
     after = snapshot(proto.task_get(client, team, task_a))
-    taskless = proto.first(log, "taskless", marker=note1) or {}
+    taskless = first(log, "taskless", marker=note1) or {}
     proto.check(f"R1{tag} send reply leaves the open task as it was", after == before,
                 f"task {task_a} before={before} after={after}; worker {describe(ans1)}; "
                 f"message gave {taskless.get('kind')} header={taskless.get('header')}")
+
+    if proto.REMOTE:
+        if settled_task(client, team, task_a) is None:
+            update_task(client, team, task_a, "completed")
+        scenario_queued(client, team, agent, log, tok, mode)
+        return
 
     # R3: that answer still reaches the leader.
     time.sleep(1)
@@ -248,16 +290,21 @@ def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
     before = snapshot(proto.task_get(client, team, task_e))
     r = proto.tm_agent(team, "broadcast", f"{note5} report your state")
     ans5 = proto.wait_for(lambda: answered(log, note5), 60, f"{tag} the answer to the broadcast")
-    proto.wait_for(lambda: proto.first(log, "done", marker=note5), 60, f"{tag} the broadcast turn to end")
+    proto.wait_for(lambda: first(log, "done", marker=note5), 60, f"{tag} the broadcast turn to end")
     time.sleep(2)
     after = snapshot(proto.task_get(client, team, task_e))
-    taskless = proto.first(log, "taskless", marker=note5) or {}
+    taskless = first(log, "taskless", marker=note5) or {}
     proto.check(f"R5{tag} broadcast reply leaves the open task as it was", after == before,
                 f"task {task_e} before={before} after={after}; worker {describe(ans5)}; "
                 f"message gave {taskless.get('kind')} header={taskless.get('header')} broadcast_rc={r.returncode}")
     if settled_task(client, team, task_e) is None:
         update_task(client, team, task_e, "completed")
 
+    scenario_queued(client, team, agent, log, tok, mode)
+
+
+def scenario_queued(client, team, agent, log: Path, tok: str, mode: str) -> None:
+    tag = f"[{mode}]"
     # R2: busy turn, a note queued, then a task queued behind the note.
     note2, bravo, charlie = f"NOTE2-{tok}", f"BRAVO-{tok}", f"CHARLIE-{tok}"
     t0 = time.time()
@@ -265,7 +312,7 @@ def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
     task_b, _ = proto.delegate(client, team, agent, f"BUSY={BUSY_SECONDS} busy task {bravo}")
     timeline.task_ids.append(task_b)
     timeline.start()
-    proto.wait_for(lambda: proto.first(log, "recv", task_id=task_b), 30, f"{tag} the busy task at the worker")
+    proto.wait_for(lambda: first(log, "recv", task_id=task_b), 30, f"{tag} the busy task at the worker")
     r = proto.tm_agent(team, "send", agent, f"{note2} a note while you are busy")
     sent2 = proto.parse_json(r.stdout)
     task_c, d_c = proto.delegate(client, team, agent, f"queued task {charlie}")
@@ -273,12 +320,12 @@ def scenario(client, team, agent, log: Path, tok: str, mode: str) -> None:
     print(f"R2{tag} note queue={proto.queue_fields(sent2)} task {task_c} queue={proto.queue_fields(d_c)}", flush=True)
     ans2 = proto.wait_for(lambda: answered(log, note2), BUSY_SECONDS + 60, f"{tag} the answer to note 2")
     at_note = snapshot(proto.task_get(client, team, task_c))
-    proto.wait_for(lambda: proto.first(log, "done", task_id=task_c), 60, f"{tag} the queued task's own turn")
+    proto.wait_for(lambda: first(log, "done", task_id=task_c), 60, f"{tag} the queued task's own turn")
     final_c = proto.wait_for(lambda: settled_task(client, team, task_c), 30, f"{tag} the queued task to settle")
     time.sleep(2)
     timeline.stop()
     result_c = json.dumps(final_c.get("result") or "")
-    recv_c = proto.first(log, "recv", task_id=task_c)
+    recv_c = first(log, "recv", task_id=task_c)
     proto.check(f"R2{tag} the note's answer does not close the queued task; its own answer does",
                 final_c.get("status") == "completed"
                 and charlie in result_c and note2 not in result_c,
@@ -296,6 +343,9 @@ def main() -> int:
     client = None
     team = None
     tok = uuid.uuid4().hex[:8]
+    if proto.REMOTE and not (proto.GIT_URL and proto.SSH_TARGET and proto.REMOTE_LOG):
+        proto.fail("the remote mode needs TERMMESH_PROTOCOL_GIT_URL, TERMMESH_PROTOCOL_SSH and "
+                   "TERMMESH_PROTOCOL_REMOTE_LOG, with this test's stand-in as claude on that host")
     with tempfile.TemporaryDirectory(prefix="taskless-") as temp_dir:
         root = Path(temp_dir).resolve()
         fake = root / "bin" / "claude"
@@ -308,22 +358,27 @@ def main() -> int:
         subprocess.run(["git", "init", "-q", str(work)], check=True)
         subprocess.run(["git", "-C", str(work), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
         try:
-            subprocess.run(["defaults", "write", proto.defaults_domain(), "cliPath.claude", str(fake)], check=True)
             client = termmesh(proto.SOCKET_PATH)
             client.connect()
-            created = client._call("debug.project.create", {
-                "directory": str(work), "roles": [ROLE], "leader_cli": "claude",
-            }, timeout_s=30)
-            team = created.get("team") or work.name
-            agent = (created.get("rows") or [ROLE])[0]
-            proto.wait_for(lambda: proto.worker_pids(fake), 60, "the native worker process")
-            start = proto.wait_for(lambda: proto.first(log, "start"), 30, "the worker's start event")
+            if proto.REMOTE:
+                set_mode(fake, "runbook")
+                team, agent = proto.remote_project(client, root, tok)
+            else:
+                subprocess.run(["defaults", "write", proto.defaults_domain(), "cliPath.claude", str(fake)],
+                               check=True)
+                created = client._call("debug.project.create", {
+                    "directory": str(work), "roles": [ROLE], "leader_cli": "claude",
+                }, timeout_s=30)
+                team = created.get("team") or work.name
+                agent = (created.get("rows") or [ROLE])[0]
+                proto.wait_for(lambda: proto.worker_pids(fake), 60, "the native worker process")
+            start = proto.wait_for(lambda: first(log, "start"), 30, "the worker's start event")
             print(f"worker tm-agent={start.get('tm_agent')} env={json.dumps(start.get('env'))}", flush=True)
 
-            for mode in ("runbook", "message"):
-                (fake.parent / "mode").write_text(mode)
+            for mode in ("runbook",) if proto.REMOTE else ("runbook", "message"):
+                set_mode(fake, mode)
                 scenario(client, team, agent, log, f"{tok}{'a' if mode == 'runbook' else 'b'}", mode)
-            (fake.parent / "mode").write_text("contract")
+            set_mode(fake, "contract")
             note6, foxtrot = f"NOTE6-{tok}", f"ALPHA-{tok}c"
             task_f = open_task_without_status(client, team, agent, log, foxtrot)
             before = snapshot(proto.task_get(client, team, task_f))
@@ -339,7 +394,7 @@ def main() -> int:
                         f"stderr={ans6['stderr'].strip()[-160:]!r} messages={len(msg6)}")
             if settled_task(client, team, task_f) is None:
                 update_task(client, team, task_f, "completed")
-            (fake.parent / "mode").write_text("message")
+            set_mode(fake, "message")
 
             # R4: a bare reply without the line, answering a task capsule.
             delta = f"DELTA-{tok}"
@@ -352,19 +407,21 @@ def main() -> int:
                         final_d.get("status") == "completed" and delta in json.dumps(final_d.get("result") or ""),
                         f"status={final_d.get('status')!r} reply rc={rep4['rc']} stderr={rep4['stderr'].strip()[-160:]!r}")
         finally:
-            if log.exists():
-                Path(f"/tmp/taskless-events-{tok}.jsonl").write_text(log.read_text())
+            kept = "\n".join(json.dumps(e) for e in events(log)) if proto.REMOTE or log.exists() else ""
+            if kept:
+                Path(f"/tmp/taskless-events-{tok}.jsonl").write_text(kept + "\n")
                 print(f"worker log kept at /tmp/taskless-events-{tok}.jsonl")
             if client is not None and team:
                 try:
                     client._call("team.destroy", {"team_name": team}, timeout_s=30)
                 except termmeshError as exc:
                     print(f"cleanup: team.destroy failed: {exc}")
-            for pid in proto.worker_pids(fake):
+            for pid in [] if proto.REMOTE else proto.worker_pids(fake):
                 subprocess.run(["kill", str(pid)], capture_output=True)
             if client is not None:
                 client.close()
-            proto.defaults_restore("cliPath.claude", old_cli)
+            if not proto.REMOTE:
+                proto.defaults_restore("cliPath.claude", old_cli)
 
     for name, reached, _ in known_gaps:
         print(f"known gap {'now passes' if reached else 'still open'}: {name}")
@@ -375,6 +432,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--print-stand-in"]:
+        sys.stdout.write(FAKE)
+        raise SystemExit(0)
     try:
         raise SystemExit(main())
     except termmeshError as exc:
