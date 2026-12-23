@@ -135,9 +135,72 @@ final class DaemonLifetimeTests: XCTestCase {
             DaemonSocketDirectory.liveDaemon(in: directory),
             live(directory, startedAt: TerminalController.processStartTime(of: getpid()))
         )
+        XCTAssertNil(
+            DaemonSocketDirectory.liveDaemon(in: directory, ownedBy: geteuid() + 1),
+            "another user's listener is not this user's daemon"
+        )
 
         close(fd)
         XCTAssertNil(DaemonSocketDirectory.liveDaemon(in: directory), "a socket file nobody listens on is not a daemon")
+    }
+
+    /// Runs the launch step without touching this process's `TMPDIR` or looking
+    /// for the daemons of the Mac the tests run on.
+    private func resolveAtLaunch(
+        inherited: String?, lastUsed: String? = nil,
+        environment extra: [String: String] = [:],
+        live running: [DaemonSocketDirectory.LiveDaemon]
+    ) throws -> (temporaryDirectory: String?, lastUsed: String?) {
+        let suite = "DaemonLifetimeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if let lastUsed { defaults.set(lastUsed, forKey: DaemonSocketDirectory.lastUsedKey) }
+        var environment = extra
+        environment["TMPDIR"] = inherited
+        var written: String?
+        DaemonSocketDirectory.resolveAtLaunch(
+            environment: environment,
+            bundleIdentifier: "com.termmesh.app",
+            userDirectory: userDirectory,
+            defaults: defaults,
+            findDaemon: { directory in running.first { $0.directory == directory } },
+            setTemporaryDirectory: { written = $0 }
+        )
+        return (written, defaults.string(forKey: DaemonSocketDirectory.lastUsedKey))
+    }
+
+    func test_launchReplacesTheInheritedDirectoryAndRemembersTheChoice() throws {
+        let afterBrew = try resolveAtLaunch(
+            inherited: "/private/tmp", live: [live(userDirectory, startedAt: 1)]
+        )
+        XCTAssertEqual(afterBrew.temporaryDirectory, userDirectory)
+        XCTAssertEqual(afterBrew.lastUsed, userDirectory)
+
+        let fromTheDock = try resolveAtLaunch(
+            inherited: userDirectory, lastUsed: "/private/tmp",
+            live: [live(userDirectory, startedAt: 2), live("/private/tmp", startedAt: 1)]
+        )
+        XCTAssertEqual(fromTheDock.temporaryDirectory, "/private/tmp")
+        XCTAssertEqual(fromTheDock.lastUsed, "/private/tmp")
+
+        let lastDaemonGone = try resolveAtLaunch(inherited: nil, lastUsed: "/private/tmp", live: [])
+        XCTAssertEqual(lastDaemonGone.temporaryDirectory, userDirectory)
+        XCTAssertEqual(lastDaemonGone.lastUsed, userDirectory)
+    }
+
+    func test_launchLeavesADirectoryThatIsAlreadyRight() throws {
+        let normal = try resolveAtLaunch(
+            inherited: "/private/var/folders/ab/cd/T", live: [live(userDirectory, startedAt: 1)]
+        )
+        XCTAssertNil(normal.temporaryDirectory)
+        XCTAssertEqual(normal.lastUsed, userDirectory)
+
+        let ownDaemon = try resolveAtLaunch(
+            inherited: "/private/tmp", environment: ["TERMMESH_DAEMON_UNIX_PATH": "/tmp/own.sock"],
+            live: [live(userDirectory, startedAt: 1)]
+        )
+        XCTAssertNil(ownDaemon.temporaryDirectory)
+        XCTAssertNil(ownDaemon.lastUsed)
     }
 
     func test_buildsWithTheirOwnDaemonKeepTheirDirectory() {

@@ -3030,19 +3030,25 @@ enum DaemonSocketDirectory {
         return path
     }
 
-    static func resolveAtLaunch(defaults: UserDefaults = .standard) {
-        let environment = ProcessInfo.processInfo.environment
-        guard isResolved(environment: environment, bundleIdentifier: Bundle.main.bundleIdentifier),
-              let userDirectory = userTemporaryDirectory() else { return }
+    static func resolveAtLaunch(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        userDirectory: String? = userTemporaryDirectory(),
+        defaults: UserDefaults = .standard,
+        findDaemon: (String) -> LiveDaemon? = { liveDaemon(in: $0) },
+        setTemporaryDirectory: (String) -> Void = { GhosttyEnvironment.setValue($0, forName: "TMPDIR") }
+    ) {
+        guard isResolved(environment: environment, bundleIdentifier: bundleIdentifier),
+              let userDirectory else { return }
         let inherited = environment["TMPDIR"]
         let lastUsed = defaults.string(forKey: lastUsedKey)
         let live = candidates(userDirectory: userDirectory, inherited: inherited, lastUsed: lastUsed)
-            .compactMap(liveDaemon(in:))
+            .compactMap(findDaemon)
         let chosen = choose(userDirectory: userDirectory, lastUsed: lastUsed, live: live)
         defaults.set(chosen, forKey: lastUsedKey)
 
         if inherited.map(normalized) != normalized(chosen) {
-            GhosttyEnvironment.setValue(chosen, forName: "TMPDIR")
+            setTemporaryDirectory(chosen)
             RemoteWorkLog.infoOffMain("Started with TMPDIR \(inherited ?? "unset"); using \(chosen) to reach this machine's daemon")
         }
         for other in live where normalized(other.directory) != normalized(chosen) {
@@ -3052,19 +3058,24 @@ enum DaemonSocketDirectory {
         }
     }
 
-    private static func userTemporaryDirectory() -> String? {
+    static func userTemporaryDirectory() -> String? {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
         guard length > 1, length <= buffer.count else { return nil }
         return String(cString: buffer)
     }
 
-    static func liveDaemon(in directory: String) -> LiveDaemon? {
+    /// `/private/tmp` is writable by every user of this Mac, so a listener only
+    /// counts as the daemon when `user` runs it.
+    static func liveDaemon(in directory: String, ownedBy user: uid_t = geteuid()) -> LiveDaemon? {
         let path = (directory as NSString).appendingPathComponent("term-meshd.sock")
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
         guard DaemonEventSubscription.connectUnixSocket(fd, path) else { return nil }
+        var peerUser = uid_t.max
+        var peerGroup = gid_t.max
+        guard getpeereid(fd, &peerUser, &peerGroup) == 0, peerUser == user else { return nil }
         return LiveDaemon(
             directory: directory,
             startedAt: DaemonEventSubscription.peerPID(of: fd).flatMap(TerminalController.processStartTime(of:))
