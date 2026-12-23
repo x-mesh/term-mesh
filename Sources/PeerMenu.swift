@@ -1886,7 +1886,7 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
         // found, and a host that predates leaving such leaves out still lists
         // them. Seed the workspace with the next leaf instead of failing the
         // whole open on one of them.
-        var refusedSurfaceIDs = Set<Data>()
+        var refusedSurfaceIDs: [Data: Data] = [:]
         let firstSession: PeerPaneSession
         while true {
             do {
@@ -1902,8 +1902,8 @@ final class PeerClientCoordinator: NSObject, NSMenuDelegate {
                 break
             } catch {
                 if PaneOriginBlockReason.attachFailure(error) == .surfaceGone {
-                    refusedSurfaceIDs.insert(firstLeaf.surfaceID)
-                    if let rest = PeerWorkspaceMirrorController.withoutSurfaces(refusedSurfaceIDs, in: resolved.layout),
+                    refusedSurfaceIDs[firstLeaf.surfaceID] = firstLeaf.sessionOwnerSurfaceID
+                    if let rest = PeerWorkspaceMirrorController.withoutSurfaces(Set(refusedSurfaceIDs.keys), in: resolved.layout),
                        let next = Self.firstLeafPane(rest) {
                         resolved.layout = rest
                         firstLeaf = next

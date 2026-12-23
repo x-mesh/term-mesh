@@ -418,6 +418,24 @@ final class PeerWorkspaceMirrorTests: XCTestCase {
         XCTAssertEqual(PeerWorkspaceMirrorController.withoutSurfaces([Data([5])], in: layout), layout)
     }
 
+    func test_stillRefused_asksAgainForAPaneListedUnderItsDaemonShell() {
+        // Refused by the host app while the pane waited for its daemon shell.
+        let refused = [Data([3]): Data()]
+        XCTAssertEqual(PeerWorkspaceMirrorController.stillRefused(refused, in: leaf(3)), refused)
+        var adopted = leaf(3)
+        adopted.pane.sessionOwnerSurfaceID = Data([0x2A])
+        let layout = split("horizontal", 0.5, id: 9, leaf(1), adopted)
+        XCTAssertEqual(PeerWorkspaceMirrorController.stillRefused(refused, in: layout), [:])
+    }
+
+    func test_stillRefused_keepsADaemonShellTheDaemonRefused() {
+        var gone = leaf(3)
+        gone.pane.sessionOwnerSurfaceID = Data([0x2A])
+        let refused = [Data([3]): Data([0x2A])]
+        XCTAssertEqual(PeerWorkspaceMirrorController.stillRefused(refused, in: gone), refused)
+        XCTAssertEqual(PeerWorkspaceMirrorController.stillRefused(refused, in: leaf(1)), [:])
+    }
+
     func test_allTargetLeavesMapped_requiresInactiveTabs() {
         let leaves = PeerWorkspaceMirrorController.preorderLeaves(tabbedLeaf(active: 1, tabs: [1, 4]))
         XCTAssertFalse(

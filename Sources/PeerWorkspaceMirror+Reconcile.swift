@@ -55,9 +55,8 @@ extension PeerWorkspaceMirrorController {
         // as an empty layout, so panes the host closed do not stay behind.
         let attachable = spec.attachableLayout(pushed, sessionHostSockPath: sessionHostSockPath)
             ?? Termmesh_Peer_V1_WorkspaceLayout()
-        // A refused surface the host stopped listing needs no more memory.
-        hostRefusedSurfaceIDs.formIntersection(Self.mirroredSurfaceIDs(attachable))
-        let target = Self.withoutSurfaces(hostRefusedSurfaceIDs, in: attachable)
+        hostRefusedSurfaceIDs = Self.stillRefused(hostRefusedSurfaceIDs, in: attachable)
+        let target = Self.withoutSurfaces(Set(hostRefusedSurfaceIDs.keys), in: attachable)
             ?? Termmesh_Peer_V1_WorkspaceLayout()
         reconcilePassesInFlight += 1
         reconcilePassesInFlightPeak = max(reconcilePassesInFlightPeak, reconcilePassesInFlight)
@@ -225,7 +224,7 @@ extension PeerWorkspaceMirrorController {
         var spawnedCount = 0
         var spawnedPanels: [(surfaceID: Data, panelID: UUID)] = []
         var spawnedOriginCells: [Data] = []
-        var newlyRefused = Set<Data>()
+        var newlyRefused: [Data: Data] = [:]
         if missing.contains(where: { $0.origin != nil }), thisMachineKey.isEmpty,
            let key = await MeshHostMachineKeyCache.shared.cachedValue() {
             thisMachineKey = key
@@ -250,7 +249,7 @@ extension PeerWorkspaceMirrorController {
                 )
                 newSessions[tab.surfaceID] = session
             } catch where PaneOriginBlockReason.attachFailure(error) == .surfaceGone {
-                newlyRefused.insert(tab.surfaceID)
+                newlyRefused[tab.surfaceID] = tab.sessionOwnerSurfaceID
             } catch {
                 NSLog("[peer-mirror] leaf attach failed (bounded autonomous retry armed): %@",
                       String(describing: error))
@@ -261,10 +260,10 @@ extension PeerWorkspaceMirrorController {
         // Build this pass on the layout without them, as the host would.
         if !newlyRefused.isEmpty {
             for (_, session) in newSessions { session.teardown() }
-            hostRefusedSurfaceIDs.formUnion(newlyRefused)
+            hostRefusedSurfaceIDs.merge(newlyRefused) { _, new in new }
             RemoteWorkLog.infoOffMain(
                 "Host no longer has \(newlyRefused.count) mirrored surface(s): "
-                    + newlyRefused.map(Self.surfaceMarker).sorted().joined(separator: ", ")
+                    + newlyRefused.keys.map(Self.surfaceMarker).sorted().joined(separator: ", ")
                     + " — left out of the mirror until it reconnects"
             )
             try Task.checkCancellation()
@@ -814,6 +813,20 @@ extension PeerWorkspaceMirrorController {
             }
         case nil:
             return layout
+        }
+    }
+
+    /// The refusals that still hold for `layout`. One the host stopped
+    /// listing needs no more memory, and one listed under another daemon
+    /// surface than the one refused is asked for again.
+    nonisolated static func stillRefused(
+        _ refused: [Data: Data],
+        in layout: Termmesh_Peer_V1_WorkspaceLayout
+    ) -> [Data: Data] {
+        guard !refused.isEmpty else { return refused }
+        let listed = preorderLeaves(layout).flatMap(mirroredTabs(of:))
+        return refused.filter { surfaceID, owner in
+            listed.contains { $0.surfaceID == surfaceID && $0.sessionOwnerSurfaceID == owner }
         }
     }
 

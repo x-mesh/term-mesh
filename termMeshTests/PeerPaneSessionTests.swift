@@ -16339,6 +16339,15 @@ final class RelayLeafPredicateTests: XCTestCase {
         )
     }
 
+    func testAPaneWaitingForItsDaemonShellIsNotListedAsAnAppSurface() {
+        XCTAssertTrue(GhosttyPaneSurfaceProvider.listsAsAppSurface(isRemoteOrigin: false, awaitsDaemonShell: false))
+        XCTAssertFalse(
+            GhosttyPaneSurfaceProvider.listsAsAppSurface(isRemoteOrigin: false, awaitsDaemonShell: true),
+            "a viewer asks the app for it, is refused once the shell is here, and leaves the pane out"
+        )
+        XCTAssertFalse(GhosttyPaneSurfaceProvider.listsAsAppSurface(isRemoteOrigin: true, awaitsDaemonShell: false))
+    }
+
     private func representative(selected: Int?, servable: Set<Int>, count: Int = 3) -> Int? {
         GhosttyPaneSurfaceProvider.representativeTabIndex(
             selectedIndex: selected, tabCount: count, isServable: { servable.contains($0) }

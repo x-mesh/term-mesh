@@ -3936,6 +3936,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         !isRemoteOrigin
     }
 
+    /// Whether a pane is listed as one the app itself serves. A pane waiting
+    /// for its daemon shell is not: it is listed under that shell once it is
+    /// here (`DaemonOwnedPanes.adopt`).
+    nonisolated static func listsAsAppSurface(isRemoteOrigin: Bool, awaitsDaemonShell: Bool) -> Bool {
+        !isRemoteOrigin && !awaitsDaemonShell
+    }
+
     /// The tab a pane is served under: the selected one, or else the first tab
     /// that can be served. A selected tab whose daemon shell ended with an
     /// earlier daemon is not served, and taking the pane's live tabs out of
@@ -3964,7 +3971,9 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             Self.sessionOwnerSurfaceID(of: terminal, advertised: sessionOwnerAdvertised)
         }
         func listable(_ terminal: TerminalPanel) -> Bool {
-            !terminal.isRemoteOrigin
+            Self.listsAsAppSurface(
+                isRemoteOrigin: terminal.isRemoteOrigin, awaitsDaemonShell: terminal.awaitsDaemonShell
+            )
                 || sessionOwnerSurfaceID(terminal) != nil
                 || Self.listsAsRelayLeaf(terminal, in: workspace, sessionOwnerSurfaceID: nil)
         }
