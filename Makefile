@@ -400,6 +400,7 @@ dmg-package:
 	@# status now, and this proves the artifact exists before the banner claims
 	@# it does.
 	@test -f "$(DMG_NAME)" || { echo "ERROR: $(DMG_NAME) was not created" >&2; exit 1; }
+	@"$(PROJECT_DIR)/scripts/verify-dmg-signature.sh" "$(DMG_NAME)"
 	@# create-dmg occasionally leaves the read-write intermediate behind when
 	@# Finder detach is slow; clean it up so only the final UDZO remains.
 	@rm -f rw.*.$(DMG_NAME)
