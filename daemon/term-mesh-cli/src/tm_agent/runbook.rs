@@ -956,7 +956,7 @@ pub(crate) fn source_runbook_content(role: &RunbookRole) -> String {
         out.push_str(&format!("- {item}\n"));
     }
     out.push_str(
-        "\n## Standard Reply Header\n\n```text\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nATTEMPT: <the task attempt, exactly as the capsule gives it>\nFILES: <changed paths or none>\nVERIFY: <single shell command or n/a>\nNEXT: <leader action or NONE>\nFULL_REPORT: <absolute result path or n/a>\n```\n",
+        "\n## Standard Reply Header\n\n```text\nSTATUS: DONE|BLOCKED|NEEDS_REVIEW\nATTEMPT: <only when a task capsule gives one, copied exactly>\nFILES: <changed paths or none>\nVERIFY: <single shell command or n/a>\nNEXT: <leader action or NONE>\nFULL_REPORT: <absolute result path or n/a>\n```\n",
     );
     out
 }

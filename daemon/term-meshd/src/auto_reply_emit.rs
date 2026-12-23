@@ -320,6 +320,7 @@ pub(crate) mod tests {
                 "STATUS: {status}\nFILES: src/foo.rs\nVERIFY: cargo test\nNEXT: NONE\nFULL_REPORT: n/a\n\n{body}"
             ),
             attempt: None,
+            declares_no_task: false,
         }
     }
 

@@ -8244,6 +8244,7 @@ final class TeamOrchestrator: ObservableObject {
         }
 
         let attemptLine = AgentPipeCompletion.taskAttempt(in: text).map { ["ATTEMPT: \($0)"] } ?? []
+        let noTaskLine = lines[start..<end].contains(where: AutoReplyDetector.isNoTaskLine) ? ["TASK: none"] : []
         lines.replaceSubrange(start..<end, with: [
             "[FINAL LINE — end your reply with this header, one field per line]",
             // Not `DONE|BLOCKED|NEEDS_REVIEW`: measured, codex read the
@@ -8251,7 +8252,7 @@ final class TeamOrchestrator: ObservableObject {
             // header on one line — `STATUS: DONE|FILES: none|…` — which parses
             // the status as everything after it.
             "STATUS: <DONE, BLOCKED, or NEEDS_REVIEW>",
-        ] + attemptLine + [
+        ] + noTaskLine + attemptLine + [
             "FILES: <changed paths or none>",
             "VERIFY: <single shell command or n/a>",
             "NEXT: <action or NONE>",

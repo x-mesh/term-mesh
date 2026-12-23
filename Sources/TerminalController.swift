@@ -7131,7 +7131,7 @@ class TerminalController {
         return v2Ok(id: id, result: ["cleared": true, "team_name": teamName])
     }
 
-    private func teamDataReport(params: [String: Any], id: Any?, store: TeamDataStore) -> String {
+    func teamDataReport(params: [String: Any], id: Any?, store: TeamDataStore) -> String {
         guard let teamName = params["team_name"] as? String else {
             return v2Error(id: id, code: "invalid_params", message: "Missing team_name")
         }

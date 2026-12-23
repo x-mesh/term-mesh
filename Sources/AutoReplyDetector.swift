@@ -22,6 +22,8 @@ struct AutoReplyEvent: Equatable {
     let raw: String
     /// The capsule's `ATTEMPT:` quoted back in the header, when the agent kept it.
     var attempt: Int? = nil
+    /// The header block carried `TASK: none`: the message it answers has no task.
+    var declaresNoTask = false
 
     func contentHash() -> UInt64 {
         var hasher = Hasher()
@@ -32,6 +34,7 @@ struct AutoReplyEvent: Equatable {
         hasher.combine(fullReport)
         hasher.combine(body)
         hasher.combine(attempt)
+        hasher.combine(declaresNoTask)
         return UInt64(bitPattern: Int64(hasher.finalize()))
     }
 }
@@ -86,6 +89,19 @@ final class AutoReplyDetector {
             if bare(next).lowercased() == "or", rest.count > 1, isVerdict(rest[1]) { return nil }
         }
         return verdict
+    }
+
+    static func isNoTaskLine(_ line: String) -> Bool {
+        let parts = line.split(separator: ":", maxSplits: 1)
+        return parts.count == 2 && parts[0] == "TASK"
+            && parts[1].trimmingCharacters(in: .whitespaces).lowercased() == "none"
+    }
+
+    /// Where the header block that opens `lines` says `TASK: none`. The block
+    /// ends at its first blank line, so a body that quotes the line is not read.
+    static func noTaskLineIndex(inHeaderBlock lines: ArraySlice<String>) -> Int? {
+        lines.prefix { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .firstIndex(where: isNoTaskLine)
     }
 
     /// Accept only protocol verdicts, exactly as written. Deliberately does no
@@ -146,7 +162,8 @@ final class AutoReplyDetector {
     private static func unmarked(_ line: String) -> String {
         guard let first = line.first, Self.listMarkers.contains(first) else { return line }
         let rest = String(line.dropFirst()).trimmingCharactersAtStart(in: .whitespaces)
-        guard Self.headerPrefixes.contains(where: { rest.hasPrefix($0) }) else { return line }
+        guard Self.headerPrefixes.contains(where: { rest.hasPrefix($0) })
+                || Self.isNoTaskLine(rest) else { return line }
         return rest
     }
 
@@ -210,9 +227,10 @@ final class AutoReplyDetector {
         let attemptAnchor = lineBuffer.indices.last { Self.validatedStatusValue(in: lineBuffer[$0]) != nil } ?? 0
         let attempt = scanField("ATTEMPT", from: attemptAnchor)
             .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let noTaskIdx = Self.noTaskLineIndex(inHeaderBlock: lineBuffer[attemptAnchor...])
         // Body starts after the LAST header line so noise between headers is excluded.
         let lastHeaderIdx = lineBuffer.indices.last { i in
-            Self.headerPrefixes.contains { lineBuffer[i].hasPrefix($0) }
+            i == noTaskIdx || Self.headerPrefixes.contains { lineBuffer[i].hasPrefix($0) }
         }
         let statusIdx = lineBuffer.indices.last { lineBuffer[$0].hasPrefix("STATUS:") } ?? 0
 
@@ -236,7 +254,7 @@ final class AutoReplyDetector {
 
         return AutoReplyEvent(status: status, files: files, verify: verify, next: next,
                               fullReport: fullReport, body: body, raw: raw,
-                              attempt: attempt)
+                              attempt: attempt, declaresNoTask: noTaskIdx != nil)
     }
 
     /// Returns the buffer index from which field scans should start.
