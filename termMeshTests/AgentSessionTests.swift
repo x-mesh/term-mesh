@@ -389,12 +389,12 @@ final class AgentSessionTests: XCTestCase {
         let first = LeaderParallelPolicy.renderedInstructions
         let second = LeaderParallelPolicy.renderedInstructions
 
-        XCTAssertEqual(LeaderParallelPolicy.version, "17")
+        XCTAssertEqual(LeaderParallelPolicy.version, "18")
         XCTAssertEqual(LeaderParallelPolicy.activation, "request-boundary-enforced")
         XCTAssertEqual(first, second)
         XCTAssertEqual(LeaderParallelPolicy.digest.count, 64)
         XCTAssertTrue(LeaderParallelPolicy.digest.allSatisfy { $0.isHexDigit })
-        XCTAssertTrue(first.contains("policy_version: 17"))
+        XCTAssertTrue(first.contains("policy_version: 18"))
         XCTAssertTrue(first.contains("policy_digest: \(LeaderParallelPolicy.digest)"))
         XCTAssertTrue(first.contains("policy_activation: request-boundary-enforced"))
     }
@@ -426,8 +426,10 @@ final class AgentSessionTests: XCTestCase {
             "unified-placement-pool",
             "same-checkout-isolation",
             "bounded-handoff",
+            "worker-owned-delivery",
             "leader-integration-lane",
             "reproduce-reported-situation-first",
+            "test-host-queue",
             "conditional-finding-check",
             "actual-diff-review-gate",
             "review-only-fast-path",
@@ -475,6 +477,19 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(policy.contains("whether default values and every other entry point meet that condition"))
         XCTAssertTrue(policy.contains("ask once at the start and keep working while the answer is pending"))
         XCTAssertTrue(policy.contains("is not a validation gate and does not wait for integration"))
+        XCTAssertTrue(policy.contains("Put every decision the work item will need"))
+        XCTAssertTrue(policy.contains("treat each answer as standing for the rest of the work item"))
+        XCTAssertTrue(policy.contains("is that confirmation unless the workflow requires a fresh one"))
+        XCTAssertTrue(policy.contains("keep it for the leader and work on it while workers run"))
+        XCTAssertTrue(policy.contains("estimated under about ten minutes does not justify its own dispatch"))
+        XCTAssertTrue(policy.contains("Probes and validation gates keep their own budgets"))
+        XCTAssertTrue(policy.contains("let its worker own delivery"))
+        XCTAssertTrue(policy.contains("only that worker pushes the branch"))
+        XCTAssertTrue(policy.contains("Units that depend on each other keep the serial leader integration"))
+        XCTAssertTrue(policy.contains("schedule them as a queue"))
+        XCTAssertTrue(policy.contains("Do not repeat a suite on a commit that already has its result"))
+        XCTAssertTrue(policy.contains("change nothing and report why"))
+        XCTAssertTrue(policy.contains("how many checks actually executed"))
         XCTAssertTrue(policy.contains("After the actual diff is integrated"))
         XCTAssertTrue(policy.contains("bounded manifest-level triage"))
         XCTAssertTrue(policy.contains("same frozen target"))

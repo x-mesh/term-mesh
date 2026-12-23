@@ -113,6 +113,7 @@ FULL_REPORT: <위에서 쓴 그 경로>
 ### 허용
 - ✅ 변경을 working tree에 남기고 `tm-agent reply`의 FILES 필드에 경로만 보고 (uncommitted가 정상 — 위반 아님)
 - ✅ task에 "커밋하라"/"commit" 명시가 있을 때만: 지시된 파일만 `git add <files>` 후 `git commit` (`git add -A` 금지, `--amend`/force-push/`--no-verify` 금지)
+- ✅ task가 branch와 base를 지정하고 "push하고 PR을 열어라"고 명시했을 때만: 그 branch만 push하고 그 base로 PR 생성 (force-push 금지, 다른 branch push 금지)
 - ✅ 읽기 전용 git 조회(`git status`, `git diff`, `git log`)
 
 > 이 규칙은 각 역할 runbook보다 우선한다. 과거 일부 runbook이 "reply 전 commit"을 요구했더라도 이 P0가 무효화한다.

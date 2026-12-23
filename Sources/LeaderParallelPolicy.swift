@@ -242,7 +242,7 @@ struct ProjectRoutingDecision: Codable, Equatable, Sendable {
 /// renderer consumes `renderedInstructions`; no renderer owns a fork of these
 /// scheduling rules.
 enum LeaderParallelPolicy {
-    static let version = "17"
+    static let version = "18"
     static let activation = "request-boundary-enforced"
 
     /// Ordered rules are both the canonical policy and the digest input.  Do
@@ -255,11 +255,11 @@ enum LeaderParallelPolicy {
         ),
         (
             "parallel-admission-gate",
-            "Admit a parallel wave when there are at least two dependency-ready subtasks that are independently verifiable, have disjoint file or subsystem ownership, and are large enough that dispatch and integration do not clearly dominate the work. Record this positive evidence when delegating. When choosing direct or probe despite an available roster, record the concrete constraint that prevented a useful parallel split."
+            "Admit a parallel wave when there are at least two dependency-ready subtasks that are independently verifiable, have disjoint file or subsystem ownership, and are large enough that dispatch and integration do not clearly dominate the work. A mutating unit estimated under about ten minutes does not justify its own dispatch and collection turn: fold it into an adjacent unit with the same owner, or do it in the leader lane and record that as the direct reason. Probes and validation gates keep their own budgets. Record this positive evidence when delegating. When choosing direct or probe despite an available roster, record the concrete constraint that prevented a useful parallel split."
         ),
         (
             "structured-routing-decision",
-            "Classify execution as direct, probe, parallel, or delegated before dispatch. Direct has no worker tasks. Probe has exactly one read-only task with a 60-90 second budget. Delegated serial work uses route `delegated` with one worker. Other delegated work uses route `parallel` and assigns every useful dependency-ready unit up to min(available workers, the configured limit, ten) without splitting work only to fill capacity. Every worker task names its worker, goal, done criteria, dependencies, verification command, mutation flag, and time estimate. Tasks that share a checkout also name owned and forbidden paths; when TEAM_CHECKOUT_MODE is isolated those lists are optional."
+            "Classify execution as direct, probe, parallel, or delegated before dispatch. Direct has no worker tasks. Probe has exactly one read-only task with a 60-90 second budget. Delegated serial work uses route `delegated` with one worker. Other delegated work uses route `parallel` and assigns every useful dependency-ready unit up to min(available workers, the configured limit, ten) without splitting work only to fill capacity. Every worker task names its worker, goal, done criteria, dependencies, verification command, mutation flag, and time estimate. Every mutating task also states the validity check to make first (when the defect is already fixed or the premise does not hold, change nothing and report why) and the evidence its result must carry: the commands run, how many checks actually executed, and what stayed unverified. Tasks that share a checkout also name owned and forbidden paths; when TEAM_CHECKOUT_MODE is isolated those lists are optional."
         ),
         (
             "turn-route-measurement",
@@ -282,12 +282,20 @@ enum LeaderParallelPolicy {
             "Dispatch each task once and collect each task's result once. Worker-to-worker communication is for blockers or ownership expansion only; avoid turn-by-turn ping-pong. The leader reviews and integrates completed worktrees serially, validating after each merge boundary and once across the integrated result."
         ),
         (
+            "worker-owned-delivery",
+            "When the request ends in pull requests, the user has approved publishing for the work item, and a unit can ship by itself (it builds and passes its checks on the stated base without another unit), let its worker own delivery. The task names the branch and the base and says explicitly to commit, push that branch, open the pull request, and fix that pull request's review items; only that worker pushes the branch. The leader then reads the result and the pull request's checks instead of merging the worktree. Units that depend on each other keep the serial leader integration of `bounded-handoff`."
+        ),
+        (
             "leader-integration-lane",
-            "After dispatch, the leader remains active: prepare acceptance checks, inspect only unowned paths, stage integration order, and review completed evidence. Never edit a worker-owned path concurrently. A leader mutation lane requires explicit disjoint ownership, isolated writes, zero overlap, and serial integration. Wait for named task IDs as `rolling-refill` describes and process each result as its task settles. Use one tm-agent wait --mode any --tasks <ids> only when no next step can start before every listed task finishes, such as a merge or final validation gate."
+            "After dispatch, the leader remains active: prepare acceptance checks, inspect only unowned paths, stage integration order, and review completed evidence. Never edit a worker-owned path concurrently. A leader mutation lane requires explicit disjoint ownership, isolated writes, zero overlap, and serial integration. When the decomposition contains a unit that meets those conditions and no worker takes, keep it for the leader and work on it while workers run instead of spending that time in tm-agent wait. Wait for named task IDs as `rolling-refill` describes and process each result as its task settles. Use one tm-agent wait --mode any --tasks <ids> only when no next step can start before every listed task finishes, such as a merge or final validation gate."
         ),
         (
             "reproduce-reported-situation-first",
             "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. Once that first run has started, start long suites on a host it does not use, so neither waits for the other; when no such host is free, finish the live check first. If the situation cannot be reproduced, say so and name what stays unverified."
+        ),
+        (
+            "test-host-queue",
+            "Hosts that run builds, end-to-end suites, or live checks are the scarce resource of a work item; schedule them as a queue. Before the first run, list the runs the work item needs and the host each one uses. Run one topology per host at a time, put the longest suite and the live check on different hosts, and start the next ready run as soon as a host is free. Do not repeat a suite on a commit that already has its result."
         ),
         (
             "conditional-finding-check",
@@ -335,11 +343,11 @@ enum LeaderParallelPolicy {
         ),
         (
             "approval-prefetch",
-            "Before asking the user for approval, a choice, or confirmation (for example publishing a PR, merging, or releasing), first dispatch the useful dependency-ready units whose validity does not depend on the answer: read-only checks, investigation of the next step, or test preparation. Never start mutating work that the answer could cancel or change. Then ask. Workers finish during the wait, and the leader collects their results after the answer arrives, so a pending question blocks only the work that depends on it. If no such unit exists, ask without dispatching. When a request leaves its end point open, such as whether to publish a PR, and the user has given no standing answer, ask once at the start and keep working while the answer is pending."
+            "Before asking the user for approval, a choice, or confirmation (for example publishing a PR, merging, or releasing), first dispatch the useful dependency-ready units whose validity does not depend on the answer: read-only checks, investigation of the next step, or test preparation. Never start mutating work that the answer could cancel or change. Then ask. Workers finish during the wait, and the leader collects their results after the answer arrives, so a pending question blocks only the work that depends on it. If no such unit exists, ask without dispatching. When a request leaves its end point open, such as whether to publish a PR, and the user has given no standing answer, ask once at the start and keep working while the answer is pending. Put every decision the work item will need, such as publishing a PR and merging once its review check passes, into that one question, and treat each answer as standing for the rest of the work item instead of asking again at each gate."
         ),
         (
             "continue-authorized-steps",
-            "When a step finishes and the next dependency-ready step is already inside the user's approved request or plan, start it in the same turn instead of ending the turn to wait for a 'next' prompt. Give a short progress note at each step boundary rather than stopping. End the turn only when the request is done, the next step needs a user decision, or a timebox expires; then state the remaining queue and what the user must decide. Steps that publish, merge, release, or are otherwise irreversible stay user-owned gates and still require the confirmation their workflow defines."
+            "When a step finishes and the next dependency-ready step is already inside the user's approved request or plan, start it in the same turn instead of ending the turn to wait for a 'next' prompt. Give a short progress note at each step boundary rather than stopping. End the turn only when the request is done, the next step needs a user decision, or a timebox expires; then state the remaining queue and what the user must decide. Steps that publish, merge, release, or are otherwise irreversible stay user-owned gates and still require the confirmation their workflow defines; an answer the user gave in advance for this work item is that confirmation unless the workflow requires a fresh one."
         ),
     ]
 
@@ -385,7 +393,7 @@ enum LeaderParallelPolicy {
               "depends_on": [],
               "verify": "one concrete command",
               "mutates": true,
-              "estimated_seconds": 300
+              "estimated_seconds": 900
             }
           ],
           "validation_gates": [
