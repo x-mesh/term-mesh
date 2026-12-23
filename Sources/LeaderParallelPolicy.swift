@@ -287,7 +287,7 @@ enum LeaderParallelPolicy {
         ),
         (
             "reproduce-reported-situation-first",
-            "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. Once that first run has started, start long suites on a host it does not use, so neither waits for the other; with only one host, finish the live check first. If the situation cannot be reproduced, say so and name what stays unverified."
+            "For a bug fix, prepare a check that reproduces the reported situation alongside the implementation, on the same topology (for example two hosts) and through the entry point the user used; confirm the check really takes that path. Run it on the first working version, before follow-up fixes or full-suite runs. Once that first run has started, start long suites on a host it does not use, so neither waits for the other; when no such host is free, finish the live check first. If the situation cannot be reproduced, say so and name what stays unverified."
         ),
         (
             "conditional-finding-check",
