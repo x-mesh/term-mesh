@@ -45,6 +45,14 @@ claude: write it with `python3 tests_v2/test_taskless_reply.py
 TERMMESH_PROTOCOL_REMOTE_LOG to the events.jsonl next to it. The test writes
 the answering mode into a file named mode next to that log over ssh.
 
+On the remote host the worker finds tm-agent on its own PATH, which is the
+host's installed one, not the tagged app's; with an older installed tm-agent
+the runbook checks show the mixed case (new leader, old worker host). To check
+a new worker host without replacing that install, set
+TERMMESH_TASKLESS_REMOTE_TM_AGENT to the tagged app's bundled tm-agent there;
+the test writes it into tm-agent-path next to the stand-in, and the stand-in
+logs the tm-agent and PATH it used.
+
 Launch the tagged app with every TERMMESH_* variable unset. From inside a
 term-mesh pane it otherwise inherits that pane's TERMMESH_LEADER_* route,
 passes it to the worker, and the worker's tm-agent sends its reply there.
@@ -56,6 +64,7 @@ passes it to the worker, and the worker's tm-agent sends its reply there.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import stat
 import subprocess
@@ -71,6 +80,7 @@ from termmesh import termmesh, termmeshError
 
 ROLE = proto.ROLE
 BUSY_SECONDS = 15
+REMOTE_TM_AGENT = os.environ.get("TERMMESH_TASKLESS_REMOTE_TM_AGENT", "")
 
 FAKE = r'''#!/usr/bin/python3
 import json, os, re, shutil, subprocess, sys, time, uuid
@@ -101,8 +111,14 @@ def fill(line):
     if value.startswith("<") and value.endswith(">"):
         return f"{key}: none" if key == "FILES" else (f"{key}: NONE" if key == "NEXT" else f"{key}: n/a")
     return f"{key}: {value}"
+def tm_agent():
+    try:
+        pinned = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tm-agent-path")).read().strip()
+    except OSError:
+        pinned = ""
+    return pinned or shutil.which("tm-agent")
 def reply(body):
-    exe = shutil.which("tm-agent")
+    exe = tm_agent()
     r = subprocess.run([exe or "tm-agent", "reply", body], capture_output=True, text=True, timeout=60)
     log("reply", exe=exe, rc=r.returncode, stdout=r.stdout[-600:], stderr=r.stderr[-600:], body=body)
 def mode():
@@ -126,7 +142,7 @@ def header_lines(text):
     return None, []
 sid = str(uuid.uuid4())
 emit({"type": "system", "subtype": "init", "session_id": sid, "cwd": os.getcwd(), "tools": [], "model": "fake"})
-log("start", tm_agent=shutil.which("tm-agent"),
+log("start", tm_agent=tm_agent(), path=os.environ.get("PATH", ""),
     env={k: v for k, v in os.environ.items() if k.startswith("TERMMESH_") and "ENV" not in k})
 for line in sys.stdin:
     try:
@@ -201,6 +217,16 @@ def set_mode(fake: Path, mode: str) -> None:
                        input=mode, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         proto.fail(f"writing the remote stand-in mode failed: {r.stderr.strip()}")
+
+
+def pin_remote_tm_agent(path: str) -> None:
+    """Write (or clear, with "") the tm-agent the remote stand-in runs."""
+    target = str(Path(proto.REMOTE_LOG).parent / "tm-agent-path")
+    command = f"cat > {shlex.quote(target)}" if path else f"rm -f {shlex.quote(target)}"
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", proto.SSH_TARGET, command],
+                       input=path, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        proto.fail(f"pinning the remote tm-agent failed: {r.stderr.strip()}")
 
 
 def reply_event(log: Path, marker: str):
@@ -362,6 +388,7 @@ def main() -> int:
             client.connect()
             if proto.REMOTE:
                 set_mode(fake, "runbook")
+                pin_remote_tm_agent(REMOTE_TM_AGENT)
                 team, agent = proto.remote_project(client, root, tok)
             else:
                 subprocess.run(["defaults", "write", proto.defaults_domain(), "cliPath.claude", str(fake)],
