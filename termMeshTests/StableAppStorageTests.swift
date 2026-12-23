@@ -170,6 +170,27 @@ final class StableAppStorageTests: XCTestCase {
         XCTAssertEqual(audit.unresolved, [])
     }
 
+    /// On one line, a nested type that has already closed does not own the
+    /// constant after it.
+    func testAConstantAfterANestedTypeOnTheSameLineBelongsToTheOuterType() throws {
+        let audit = try DottedKeyAudit(files: [
+            ("Daemon.swift", """
+            final class Daemon { struct Window {} static let portKey = "daemonPort" }
+            enum Outer { enum Inner { static let innerKey = "inner.key" } static let outerKey = "outer.key" }
+            """),
+            ("Views.swift", """
+            @AppStorage(Daemon.portKey) private var a = 0
+            @AppStorage(Outer.Inner.innerKey) private var b = 0
+            @AppStorage(Outer.outerKey) private var c = 0
+            """),
+        ])
+        XCTAssertEqual(audit.offenders, [
+            "Views.swift:2 Outer.Inner.innerKey = \"inner.key\"",
+            "Views.swift:3 Outer.outerKey = \"outer.key\"",
+        ])
+        XCTAssertEqual(audit.unresolved, [])
+    }
+
     /// Every `@AppStorage` in a set of sources whose key contains a period.
     private struct DottedKeyAudit {
         private(set) var offenders: [String] = []
@@ -184,9 +205,11 @@ final class StableAppStorageTests: XCTestCase {
 
             // A constant belongs to the type that encloses it, so two types
             // can each have a `widthKey`. The enclosing type is the nearest
-            // one declared before the constant on the same line or with less
-            // indentation: a nested type declared above the constant is as
-            // deep as the constant and has already closed.
+            // one declared before the constant that is still open: on an
+            // earlier line it has less indentation (a nested type declared
+            // above the constant is as deep as the constant and has already
+            // closed), and on the same line more of its braces open than
+            // close before the constant.
             var constants: [String: String] = [:]
             // A key spelled without its type is looked up in its own file.
             var constantsByFile: [String: [String: String]] = [:]
@@ -204,9 +227,15 @@ final class StableAppStorageTests: XCTestCase {
                 }
                 for match in constant.matches(in: file.text, range: whole) {
                     let constantLine = line(at: match.range.location)
-                    guard let owner = types.last(where: {
-                        $0.offset < match.range.location
-                            && ($0.line.start == constantLine.start || $0.line.indent < constantLine.indent)
+                    guard let owner = types.last(where: { type in
+                        guard type.offset < match.range.location else { return false }
+                        guard type.line.start == constantLine.start else {
+                            return type.line.indent < constantLine.indent
+                        }
+                        let between = text.substring(
+                            with: NSRange(location: type.offset, length: match.range.location - type.offset)
+                        )
+                        return between.filter { $0 == "{" }.count > between.filter { $0 == "}" }.count
                     }) else { continue }
                     let name = text.substring(with: match.range(at: 1))
                     constants["\(owner.name).\(name)"] = text.substring(with: match.range(at: 2))
