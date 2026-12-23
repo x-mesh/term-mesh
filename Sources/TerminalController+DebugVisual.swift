@@ -456,7 +456,10 @@ extension TerminalController {
             let mainTarget = NSApp.mainWindow ?? NSApp.windows.first
             // Sheets are separate windows without an identifier, and the main
             // window's image does not include them.
-            let target = windowIdentifier == "attached-sheet"
+            // A dialog over a sheet is drawn by a window AppKit does not list,
+            // so only a capture of the whole screen shows it.
+            let capturesScreen = windowIdentifier == "screen"
+            let target = capturesScreen ? mainTarget : windowIdentifier == "attached-sheet"
                 ? NSApp.windows.lazy.compactMap(\.attachedSheet).first
                 : windowIdentifier.map { id in
                     NSApp.windows.first { $0.identifier?.rawValue == id }
@@ -471,9 +474,9 @@ extension TerminalController {
 
             // Capture the window using CGWindowListCreateImage
             guard let cgImage = CGWindowListCreateImage(
-                .null,  // Capture just the window bounds
-                .optionIncludingWindow,
-                windowNumber,
+                capturesScreen ? .infinite : .null,  // .null: just the window bounds
+                capturesScreen ? .optionOnScreenOnly : .optionIncludingWindow,
+                capturesScreen ? kCGNullWindowID : windowNumber,
                 [.boundsIgnoreFraming, .nominalResolution]
             ) else {
                 captureError = "Failed to capture window image"

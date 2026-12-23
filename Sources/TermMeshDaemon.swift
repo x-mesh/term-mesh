@@ -2501,7 +2501,10 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
               let name = dict["name"] as? String,
               let path = dict["path"] as? String,
               let branch = dict["branch"] as? String else { return nil }
-        return WorktreeInfo(name: name, path: path, branch: branch)
+        return WorktreeInfo(
+            name: name, path: path, branch: branch,
+            startCommit: TeamOrchestrator.normalizedStartCommit(dict["start_commit"] as? String)
+        )
     }
 
     // MARK: - Worktree Cleanup
@@ -2594,6 +2597,9 @@ struct WorktreeInfo {
     let name: String
     let path: String
     let branch: String
+    /// Full SHA the daemon created the branch at. nil from a daemon that
+    /// predates the field.
+    var startCommit: String? = nil
 }
 
 enum WorktreeCreateError: Error, CustomStringConvertible {

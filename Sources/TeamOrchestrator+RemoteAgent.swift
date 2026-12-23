@@ -489,6 +489,7 @@ extension TeamOrchestrator {
             let worktreeName: String?
             let worktreePath: String?
             let worktreeBranch: String?
+            let startCommit: String?
             let autoRecycleEvery: Int?
             let completedTaskCount: Int
         }
@@ -2475,6 +2476,7 @@ extension TeamOrchestrator {
                     originalAgentWorkDir: agent.originalAgentWorkDir,
                     worktreeName: agent.worktreeName, worktreePath: agent.worktreePath,
                     worktreeBranch: agent.worktreeBranch,
+                    startCommit: agent.startCommit,
                     autoRecycleEvery: agent.autoRecycleEvery,
                     completedTaskCount: agent.completedTaskCount
                 )
@@ -3453,6 +3455,7 @@ extension TeamOrchestrator {
         )
         case unresolvedRemoteWorkingDirectory(host: String, path: String)
         case checkoutIsolationFailed(host: String, path: String, reason: String)
+        case leaderCommitUnavailable(host: String, path: String, reason: String)
         case projectDeletionIncomplete(String)
         case leaderAttachTimedOut(host: String, seconds: TimeInterval)
         case partialShellClose(closed: Int, failed: Int, reason: String)
@@ -3515,6 +3518,9 @@ extension TeamOrchestrator {
             case .checkoutIsolationFailed(let host, let path, let reason):
                 return "could not provision a dedicated checkout on \(host) from \(path): \(reason); "
                     + "refusing to reuse the requested checkout"
+            case .leaderCommitUnavailable(let host, let path, let reason):
+                return "could not read the commit the leader is on at \(path) on \(host): \(reason); "
+                    + "a new agent has to start from that commit"
             case .projectDeletionIncomplete(let report):
                 return "project deletion incomplete: \(report)"
             case .leaderAttachTimedOut(let host, let seconds):
@@ -7343,7 +7349,10 @@ extension TeamOrchestrator {
         model: String = "sonnet",
         effort: String = "",
         cli: String = "claude",
-        agentInstanceId reservedAgentInstanceId: String? = nil
+        agentInstanceId reservedAgentInstanceId: String? = nil,
+        /// Full SHA `workingDirectory` was checked out at, when the bootstrap
+        /// that made it reported one.
+        startCommit: String? = nil
     ) async throws -> AgentMember {
         guard !projectDeletionInFlight.contains(teamName) else {
             throw RemoteAgentError.teamNotFound(teamName)
@@ -7392,10 +7401,10 @@ extension TeamOrchestrator {
 
         // A late member joining one of this project's own checkouts gets an
         // instance-tagged worktree. The requested path may be the prefilled
-        // primary or another member's worktree — both are recorded in
-        // `remoteProjectLocations` — so derive the primary repository through
-        // --git-common-dir before planning. Isolation failure is fatal here:
-        // falling back would silently put two writers in one checkout.
+        // primary or another member's worktree, so derive the primary
+        // repository through --git-common-dir before planning. Isolation
+        // failure is fatal here: falling back would silently put two writers
+        // in one checkout.
         //
         // A path the project did not create stays exactly as typed. That is
         // the documented `--dir` contract, and it is what keeps non-git
@@ -7410,26 +7419,35 @@ extension TeamOrchestrator {
         /// The branch the isolated checkout is on, recorded on the member so
         /// the topology can name it.
         var isolatedBranch: String?
-        if team.remoteProjectLocations.containsLocation(
-            hostKey: hostKey, path: requestedDirectory
+        var memberStartCommit = Self.normalizedStartCommit(startCommit)
+        // Both lists are read from disk too: the in-memory one is empty for a
+        // team restored after a relaunch.
+        if Self.isProjectCheckout(
+            requestedDirectory, hostKey: hostKey,
+            locations: knownRemoteProjectLocations(teamName: teamName),
+            primaries: RemoteProjectLocationStore.shared.primaries(teamName: teamName)
         ) {
             let isolated = try await Self.prepareLateAgentCheckout(
                 host: host,
                 hostKey: hostKey,
                 agentName: agentName,
-                requestedDirectory: requestedDirectory
+                requestedDirectory: requestedDirectory,
+                leaderCommit: try await leaderCommit(team: team)
             )
             workingDirectory = isolated.path
             isolatedCheckout = isolated.path
             let branch = isolated.branch.trimmingCharacters(in: .whitespacesAndNewlines)
             isolatedBranch = branch.isEmpty ? nil : branch
+            // A new checkout: `startCommit` described the requested one.
+            memberStartCommit = isolated.startCommit
         } else {
             workingDirectory = requestedDirectory
         }
 
         func recordIsolatedCheckout() {
             guard let path = isolatedCheckout else { return }
-            var locations = teams[teamName]?.remoteProjectLocations ?? []
+            // Recording replaces the stored list, so start from that one too.
+            var locations = knownRemoteProjectLocations(teamName: teamName)
             let location = Team.RemoteProjectLocation(
                 hostKey: hostKey, path: path, owned: true
             )
@@ -7534,6 +7552,7 @@ extension TeamOrchestrator {
                 isolatedCheckout: isolatedCheckout.map {
                     (path: $0, branch: isolatedBranch)
                 },
+                startCommit: memberStartCommit,
                 agentType: agentType,
                 model: model,
                 effort: effort,
@@ -7599,6 +7618,7 @@ extension TeamOrchestrator {
                     isolatedCheckout: isolatedCheckout.map {
                         (path: $0, branch: isolatedBranch)
                     },
+                    startCommit: memberStartCommit,
                     agentType: agentType,
                     model: model,
                     effort: effort,
@@ -7813,6 +7833,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout,
             worktreeBranch: isolatedBranch,
+            startCommit: memberStartCommit,
             remoteSurfaceID: attachedSurfaceID,
             remoteSurfaceSpawned: spawnedSurface,
             hostKey: hostKey,
@@ -9234,6 +9255,7 @@ extension TeamOrchestrator {
         /// Recorded on the member so the topology names where the worker
         /// actually is rather than where the creation plan said it would be.
         isolatedCheckout: (path: String, branch: String?)?,
+        startCommit: String?,
         agentType: String,
         model: String,
         effort: String = "",
@@ -9378,6 +9400,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout?.path,
             worktreeBranch: isolatedCheckout?.branch,
+            startCommit: startCommit,
             remoteSurfaceID: surfaceID,
             remoteSurfaceSpawned: true,
             remoteAgentSurface: true,
@@ -9718,6 +9741,7 @@ extension TeamOrchestrator {
         /// Recorded on the member so the topology names where the worker
         /// actually is rather than where the creation plan said it would be.
         isolatedCheckout: (path: String, branch: String?)?,
+        startCommit: String?,
         agentType: String,
         model: String,
         effort: String = "",
@@ -9877,6 +9901,7 @@ extension TeamOrchestrator {
             createdAt: Date(),
             worktreePath: isolatedCheckout?.path,
             worktreeBranch: isolatedCheckout?.branch,
+            startCommit: startCommit,
             hostKey: host.id,
             originalAgentWorkDir: workingDirectory
         )
@@ -10584,12 +10609,40 @@ extension TeamOrchestrator {
         }
     }
 
+    /// Is this directory one of the project's checkouts on that host, so that
+    /// a late agent asking for it gets a worktree of its own?
+    nonisolated static func isProjectCheckout(
+        _ directory: String,
+        hostKey: String,
+        locations: [Team.RemoteProjectLocation],
+        primaries: [(hostKey: String, path: String)]
+    ) -> Bool {
+        // `standardizingPath` drops macOS's `/private` only from a path that
+        // exists on this Mac, and these name another machine's folders.
+        func comparable(_ path: String) -> String {
+            let path = (path as NSString).standardizingPath
+            return ["/private/tmp/", "/private/var/"].contains(where: path.hasPrefix)
+                ? String(path.dropFirst("/private".count)) : path
+        }
+        let wanted = comparable(directory)
+        return (locations.map { (hostKey: $0.hostKey, path: $0.path) } + primaries).contains {
+            $0.hostKey == hostKey && comparable($0.path) == wanted
+        }
+    }
+
+    /// May detaching an agent remove its directory? Only one the project made:
+    /// an agent can also have worked in the user's own checkout.
+    nonisolated static func mayReapCheckout(
+        _ path: String, hostKey: String, locations: [Team.RemoteProjectLocation]
+    ) -> Bool {
+        ownedRemoteProjectLocations(locations).containsLocation(hostKey: hostKey, path: path)
+    }
+
     /// A late-added agent's own checkout, prepared on the host.
     ///
-    /// Called only for directories recorded as this project's
-    /// (`remoteProjectLocations`); an explicitly custom path never reaches
-    /// here. The primary is derived from the requested directory over ssh
-    /// (`--git-common-dir`), so a request pointing at an existing member's
+    /// Called only for the project's checkouts (`isProjectCheckout`); an
+    /// explicitly custom path never reaches here. The primary is derived from
+    /// the requested directory over ssh (`--git-common-dir`), so a request pointing at an existing member's
     /// worktree still creates a new sibling checkout. Every failure is
     /// surfaced because falling back would violate checkout isolation.
     nonisolated static func lateRemoteAgentCheckoutPlan(
@@ -10606,12 +10659,73 @@ extension TeamOrchestrator {
         )
     }
 
+    /// Where the leader's checkout is, or nil when nothing recorded it.
+    /// The project's other recorded folders are no substitute: they can be an
+    /// agent's worktree, on that agent's own commit.
+    static func leaderCheckoutPath(team: Team, recordedDirectory: String?) -> String? {
+        let path: String?
+        switch team.leaderEndpoint {
+        case .local:
+            path = team.sharedWorktreePath ?? team.workingDirectory
+        case .peer(let hostKey):
+            path = recordedDirectory
+                ?? (team.remotePresentationHostKey == hostKey ? team.workingDirectory : nil)
+        }
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func leaderCommit(team: Team) async throws -> String {
+        var leaderHost: HostEntry?
+        var recordedDirectory: String?
+        var hostName = "this Mac"
+        if case .peer(let hostKey) = team.leaderEndpoint {
+            leaderHost = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey })
+            hostName = leaderHost?.displayName ?? hostKey
+            recordedDirectory = ManagedPeerSurfaceStore.shared
+                .leaderRecord(hostKey: hostKey, teamName: team.id)?.workingDirectory
+        }
+        func unavailable(_ path: String, _ reason: String) -> RemoteAgentError {
+            .leaderCommitUnavailable(host: hostName, path: path, reason: reason)
+        }
+        guard let path = Self.leaderCheckoutPath(team: team, recordedDirectory: recordedDirectory) else {
+            throw unavailable("<unknown>", "its folder was not recorded")
+        }
+        let script = PeerProjectBootstrap.headCommitScript(path: path)
+        let output: String
+        do {
+            if case .local = team.leaderEndpoint {
+                output = try await PeerProjectBootstrap.runLocalScript(script, timeoutSeconds: 30)
+            } else {
+                guard let leaderHost, let sshTarget = leaderHost.sshTarget, !sshTarget.isEmpty else {
+                    throw unavailable(path, "the host has no SSH route")
+                }
+                output = try await PeerHostReadinessChecker.runScript(
+                    sshTarget: sshTarget,
+                    port: leaderHost.sshPort,
+                    identityFile: leaderHost.identityFile,
+                    script: script,
+                    timeoutSeconds: 30
+                )
+            }
+        } catch let error as RemoteAgentError {
+            throw error
+        } catch {
+            throw unavailable(path, PeerProjectBootstrap.remoteFailureDescription(error, gitURL: nil))
+        }
+        guard let commit = PeerProjectBootstrap.outcome(inScriptOutput: output).baseCommit else {
+            throw unavailable(path, "Git did not report a commit")
+        }
+        return commit
+    }
+
     static func prepareLateAgentCheckout(
         host: HostEntry,
         hostKey: String,
         agentName: String,
-        requestedDirectory: String
-    ) async throws -> (path: String, branch: String) {
+        requestedDirectory: String,
+        leaderCommit: String
+    ) async throws -> (path: String, branch: String, startCommit: String?) {
         let requested = requestedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requested.isEmpty, let sshTarget = host.sshTarget, !sshTarget.isEmpty else {
             throw RemoteAgentError.checkoutIsolationFailed(
@@ -10666,14 +10780,17 @@ extension TeamOrchestrator {
                 reason: "checkout planning produced no agent checkout"
             )
         }
+        let outcome: PeerProjectBootstrap.Outcome
         do {
-            try await PeerProjectBootstrap.run(
+            outcome = try await PeerProjectBootstrap.run(
                 sshTarget: sshTarget,
                 port: host.sshPort,
                 identityFile: host.identityFile,
                 plan: plan,
                 gitURL: nil,
                 sourceKind: .existingFolder,
+                baseCommit: leaderCommit,
+                primaryPolicy: .keep,
                 memMeshProjectID: nil,
                 environment: PeerHostEnvironment.stored(forHostKey: hostKey)
             )
@@ -10681,13 +10798,18 @@ extension TeamOrchestrator {
             throw RemoteAgentError.checkoutIsolationFailed(
                 host: host.displayName,
                 path: requested,
-                reason: String(describing: error)
+                reason: "it could not start from the leader's commit \(leaderCommit): "
+                    + PeerProjectBootstrap.remoteFailureDescription(error, gitURL: nil)
             )
         }
         RemoteWorkLog.info(
             "\(agentName) joins in its own checkout on \(host.displayName): \(checkout.path) (\(checkout.branch))"
         )
-        return (path: checkout.path, branch: checkout.branch)
+        return (
+            path: checkout.path,
+            branch: checkout.branch,
+            startCommit: outcome.checkoutCommits[checkout.path]
+        )
     }
 
     /// A detached agent's instance-tagged checkout has no future occupant, so
@@ -10703,8 +10825,9 @@ extension TeamOrchestrator {
                   .trimmingCharacters(in: .whitespacesAndNewlines),
               !workDir.isEmpty,
               teams[teamName] != nil,
-              knownRemoteProjectLocations(teamName: teamName)
-                  .containsLocation(hostKey: hostKey, path: workDir),
+              Self.mayReapCheckout(
+                  workDir, hostKey: hostKey, locations: knownRemoteProjectLocations(teamName: teamName)
+              ),
               let host = RemoteHostStore.shared.sortedHosts.first(where: { $0.id == hostKey }),
               let sshTarget = host.sshTarget, !sshTarget.isEmpty
         else { return }
@@ -10744,6 +10867,10 @@ extension TeamOrchestrator {
         leaderEndpoint: LeaderEndpoint = .local,
         leaderWorkingDirectory: String? = nil,
         worktreeMode: String = "off",
+        /// The commit `prepareCheckouts` resolved, for local worktrees.
+        worktreeBaseCommit: String? = nil,
+        /// The commit `workingDirectory` is on, as `prepareCheckouts` read it.
+        workingDirectoryCommit: String? = nil,
         /// The layout `prepareCheckouts` produced, for the members' briefs.
         checkoutMode: String = "unknown",
         executionMode: String = "pane",
@@ -10757,6 +10884,9 @@ extension TeamOrchestrator {
         /// it. Empty means nothing here is deletable, which is the safe answer
         /// for a caller that did not run a bootstrap.
         createdPaths: Set<PeerProjectBootstrap.CreatedPath> = [],
+        /// The primaries a later agent may ask to work in, and gets a worktree
+        /// of instead.
+        remotePrimaries: [(hostKey: String, path: String)] = [],
         onRemoteAttach: ((RemoteAttachOutcome) -> Void)? = nil,
         projectCreationReservation: ProjectCreationReservation? = nil,
         projectCreationIdentity: ProjectCreationIdentity? = nil,
@@ -10890,6 +11020,8 @@ extension TeamOrchestrator {
             delegationLevel: delegationLevel,
             resumeSessionId: resumeSessionId,
             worktreeMode: worktreeMode,
+            worktreeBaseCommit: worktreeBaseCommit,
+            workingDirectoryCommit: workingDirectoryCommit,
             checkoutMode: checkoutMode,
             hasPeerMembers: rows.contains { $0.hostKey != nil },
             executionMode: executionMode,
@@ -10947,6 +11079,9 @@ extension TeamOrchestrator {
             recordRemoteProjectLocations(
                 teamName: team.id,
                 locations: team.remoteProjectLocations
+            )
+            RemoteProjectLocationStore.shared.replacePrimaries(
+                teamName: team.id, primaries: remotePrimaries
             )
         }
 
@@ -11076,7 +11211,8 @@ extension TeamOrchestrator {
                         model: row.preset.model,
                         effort: row.preset.effort,
                         cli: row.preset.cli,
-                        agentInstanceId: row.id.uuidString
+                        agentInstanceId: row.id.uuidString,
+                        startCommit: row.hostStartCommit
                     )
                     onRemoteAttach?(.agentAttached(name: row.preset.name, host: hostKey))
                 } catch {

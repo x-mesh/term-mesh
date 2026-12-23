@@ -7,15 +7,36 @@
 
 ## P0. Task lifecycle invariant — 절대 위반 금지
 
-조사·분석·코드 변경·검증, 어떤 형태의 작업이든 **종료는 반드시 `tm-agent reply`** 로 한다.
-leader가 작업의 종료를 알 수 있는 유일한 신호이기 때문이다.
+조사·분석·코드 변경·검증, 어떤 형태의 작업이든 **종료 header 없이 끝내지 않는다.**
+leader가 작업의 종료를 알 수 있는 신호는 이 header뿐이다. header를 전달하는 방법은 두 가지다.
+
+- **`tm-agent reply '<header + 본문>'`**: 정확한 경로. 지정한 task를 닫고, 앱이 보고를 기록하지 못하면
+  `report_not_recorded`와 종료 코드 1로 알려 준다. 어디서 실행하든 같다.
+- **마지막 응답에 header를 출력**: task capsule의 `[HOW TO REPORT]`가 말하는 방법이다. 앱이 띄운 agent pane에서는
+  이것으로 보고가 끝나며 `tm-agent reply`를 따로 실행하지 않아도 된다. 앱이 띄우지 않은 곳에서는 task를 닫지 못한다.
+  - native agent pane: task capsule로 시작한 턴의 마지막 답변에 `STATUS:` 줄이 있으면 그 task를 닫는다.
+    마지막 응답 전체가 결과로 기록된다. `STATUS:`가 없으면 진행 기록만 남고 task는 열린 채로 있다.
+  - terminal agent pane(auto-reply 켜짐)과 headless daemon agent: 화면에서 header를 찾아 task를 고르고,
+    마지막 header 줄 아래만 결과로 기록한다.
+    열린 task가 여럿이면 다른 task가 닫힐 수 있으므로 `tm-agent reply --task-id <id>`를 쓴다.
+  - 출력이 전달되지 않았어도 에이전트는 알 수 없다. 전달 여부를 확인해야 하면 reply를 쓴다.
+
+다음 경우에는 출력만으로는 부족하므로 **반드시 `tm-agent reply`** 를 쓴다.
+
+- 앱이 띄우지 않은 셸이나 프로세스에서 작업할 때
+- auto-reply가 꺼져 있을 때(`TERMMESH_AUTO_REPLY=off` 또는 `termmesh.autoReply.enabled = false`)
+- task 없이 받은 메시지(`--task` 없는 `send`, broadcast)가 보고를 요구할 때: 닫을 task가 없어 출력한 header는
+  leader에게 전달되지 않고, terminal pane에서는 열려 있는 다른 task를 닫을 수 있다
+- stateless watcher(`watcher` role)처럼 닫을 task 없이 verdict를 남길 때
+- terminal pane이나 headless agent에 열린 task가 여럿일 때
 
 ### 종료 순서 (이 순서 고정)
 
-1. **본문 전체를 하나의 따옴표 positional argument로 넘긴다** (heredoc 아님):
+1. **header와 본문을 전달한다.** reply를 쓸 때는 본문 전체를 하나의 따옴표 positional argument로 넘긴다(heredoc 아님):
 
    ```text
    tm-agent reply 'STATUS: DONE
+   ATTEMPT: 1
    FILES: none
    VERIFY: n/a
    NEXT: NONE
@@ -24,17 +45,20 @@ leader가 작업의 종료를 알 수 있는 유일한 신호이기 때문이다
    <요약/본문>'
    ```
 
-   - 첫 줄은 반드시 `STATUS: DONE`(또는 BLOCKED / NEEDS_REVIEW). TM-PROTOCOL-v1: `STATUS / FILES / VERIFY / NEXT / FULL_REPORT` 헤더 5필드 의무.
+   - 첫 줄은 반드시 `STATUS: DONE`(또는 BLOCKED / NEEDS_REVIEW). TM-PROTOCOL-v1 header 필드는 `STATUS / FILES / VERIFY / NEXT / FULL_REPORT` 5개가 의무다.
+   - task capsule이 `ATTEMPT:` 줄을 주면 받은 값 그대로 두 번째 줄에 넣는다. 앱이 그 턴을 시작한 전달의 attempt를 알면 앱의 값이 우선한다.
+   - header를 출력할 때도 같은 형식으로 쓰고, 답은 header 아래에 둔다. 일부 pane은 header 아래만 기록하고
+     task board는 약 1500자만 보관하므로 결과부터 쓴다.
    - heredoc(`<<'EOF'`)·파이프도 동작하지만(stdin fallback), 위 arg 형식이 가장 안전하다.
    - reply 호출이 동시에 active task를 자동 완료 처리한다. stateless watcher(`watcher` role)는 닫을 task가 없으므로 `--task-id` 없이 호출하면 "no active task" 경고 없이 정상 종료한다(verdict는 alias 파일로 전달). 그 외 역할은 active task가 자동 선택되며, 후보가 여럿이라는 경고가 뜨면 `--task-id <id>`로 지정한다.
 2. **(옵션) `tm-agent task done <task_id>`**
    - 명시적 task ID로 완료 보고가 필요할 때만. 일반적으로 1번이 대체한다.
 3. **`tm-agent inbox` / `tm-agent msg list`**
-   - 받은 후속 지시 확인은 **reply 이후**. reply 전에 inbox 작업을 하지 않는다.
+   - 받은 후속 지시 확인은 **종료 header 이후**. header 전에 inbox 작업을 하지 않는다.
 
 ### 메시지·inbox 호출이 실패할 때
 
-`tm-agent reply`가 **유일하게 보장된 전달 경로**다. `msg send` / `inbox` / `task *`는
+`tm-agent reply`가 **결과를 확인할 수 있는 전달 경로**다. `msg send` / `inbox` / `task *`는
 `no_app`·connection reset·non-zero exit로 실패할 수 있다.
 
 피어 호스트에서 실행 중인 에이전트는 앱이 띄울 때 준 route로 리더 Mac에 돌아온다.
@@ -56,8 +80,9 @@ leader가 작업의 종료를 알 수 있는 유일한 신호이기 때문이다
 ### 금지 패턴 (anti-pattern)
 
 - ❌ `tm-agent msg send` 한 줄만 보내고 종료 — leader 입장에서 task는 여전히 assigned/in-progress.
-- ❌ 본문 출력만 하고 reply 누락 — agent terminal에 결과가 남아도 leader에는 전달 안 됨.
-- ❌ `tm-agent reply` 전에 `inbox` 폴링 루프 — 새 task가 들어와도 이전 task가 종료되지 않은 채로 컨텍스트가 누적됨.
+- ❌ header 없이 본문만 출력하고 종료 — native pane에서도 `STATUS:` 줄이 없으면 task가 닫히지 않는다.
+- ❌ 앱이 띄우지 않은 셸, auto-reply가 꺼진 pane에서 header를 출력만 하고 reply 누락 — leader에는 전달 안 됨.
+- ❌ 종료 header 전에 `inbox` 폴링 루프 — 새 task가 들어와도 이전 task가 종료되지 않은 채로 컨텍스트가 누적됨.
 
 ### 응답이 1000자 초과인 경우
 
@@ -97,5 +122,5 @@ FULL_REPORT: <위에서 쓴 그 경로>
 ## 참고
 
 - 페르소나별 본문 포맷(예: explorer `path:line`, security `[SEVERITY][CWE]...`, reviewer `[P0-P3]...`)은 각 역할 runbook을 따른다.
-- 공통 헤더 5필드는 **모든 페르소나가 동일**. 본문 포맷이 헤더 필드와 중복되면 같은 값을 그대로 채운다.
+- 공통 헤더 5필드(capsule이 주면 `ATTEMPT` 포함 6줄)는 **모든 페르소나가 동일**. 본문 포맷이 헤더 필드와 중복되면 같은 값을 그대로 채운다.
 - `tm-agent runbook install --tool all` 은 이 `_common.md` 를 모든 도구(claude / codex / opencode 등) 프롬프트 디렉터리에 자동 배치한다. 수동 복사 불필요.

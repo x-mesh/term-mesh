@@ -2148,8 +2148,8 @@ final class CoordinatorPlacementDispatcher {
         NEXT: <one-line action for the leader, or NONE>
         FULL_REPORT: <path to a full result file, or n/a>
 
-        Then one last line: the answer or outcome in a sentence, after the
-        header — text above STATUS is not captured.
+        Then one last line: the answer or outcome in a sentence. Put it below
+        the header — some panes record only what is below it.
         """
     }
 

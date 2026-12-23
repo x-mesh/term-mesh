@@ -111,16 +111,34 @@ final class RemoteProjectLocationStore {
 
     static let shared = RemoteProjectLocationStore()
     private static let storageKey = "termmesh.remoteProjectLocations"
+    private static let primariesKey = "termmesh.remoteProjectPrimaries"
+    private let defaults: UserDefaults
     private var records: [Record]
+    /// The primary checkout of each host a project with separate worktrees was
+    /// prepared on. Kept apart from `records`, whose readers delete, reap and
+    /// match other projects against what they find: a primary may be the
+    /// user's own, and another project may use the same one. Never `owned`.
+    private var primaries: [Record]
 
-    private init() {
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
-              let decoded = try? JSONDecoder().decode([Record].self, from: data)
-        else {
-            records = []
-            return
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        func load(_ key: String) -> [Record] {
+            defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
         }
-        records = decoded
+        records = load(Self.storageKey)
+        primaries = load(Self.primariesKey)
+    }
+
+    func replacePrimaries(teamName: String, primaries new: [(hostKey: String, path: String)]) {
+        primaries.removeAll { $0.teamName == teamName }
+        primaries.append(contentsOf: new.map {
+            Record(teamName: teamName, hostKey: $0.hostKey, path: $0.path, owned: false)
+        })
+        persist()
+    }
+
+    func primaries(teamName: String) -> [(hostKey: String, path: String)] {
+        primaries.filter { $0.teamName == teamName }.map { (hostKey: $0.hostKey, path: $0.path) }
     }
 
     /// Replace everything known for one team. Callers always hand over the
@@ -145,14 +163,17 @@ final class RemoteProjectLocationStore {
     }
 
     func forget(teamName: String) {
-        let before = records.count
+        let before = records.count + primaries.count
         records.removeAll { $0.teamName == teamName }
-        if records.count != before { persist() }
+        primaries.removeAll { $0.teamName == teamName }
+        if records.count + primaries.count != before { persist() }
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        for (key, value) in [(Self.storageKey, records), (Self.primariesKey, primaries)] {
+            guard let data = try? JSONEncoder().encode(value) else { continue }
+            defaults.set(data, forKey: key)
+        }
     }
 }
 

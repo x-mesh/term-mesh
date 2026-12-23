@@ -706,7 +706,6 @@ pub(crate) fn resolve_task_followup(
     panel_id: Option<&str>,
     explicit_instance_id: Option<&str>,
     text: &str,
-    no_report: bool,
 ) -> Result<(String, Option<String>), String> {
     let response = successful_rpc_envelope(rpc_call(
         sock,
@@ -716,7 +715,7 @@ pub(crate) fn resolve_task_followup(
     let task = &response["result"];
     let selected = command_agent_instance_id(sock, team, target, panel_id, explicit_instance_id)?;
     let instance = validate_followup_task(task, task_id, target, selected.as_deref())?;
-    let instruction = format_task_instruction(sock, team, task, text, no_report, None, None);
+    let instruction = format_task_instruction(sock, team, task, text, None, None);
     Ok((instruction, instance))
 }
 
@@ -1728,10 +1727,10 @@ pub(crate) fn wait_for_correlated_reply(
 }
 
 /// The bare `tm-agent reply` contract: nothing about resolving *who* replied may
-/// stop the reply from being recorded. The daemon injects the bare form in
-/// `REQUIRED_FINAL_STEP_BLOCK`, `REPORT_SUFFIX`, `BROADCAST_SUFFIX` and
-/// `agent_init_prompt`, so that form has to survive a duplicated agent name and
-/// an instance it cannot resolve.
+/// stop the reply from being recorded. The task capsule's report rule,
+/// `REPORT_SUFFIX`, `BROADCAST_SUFFIX` and `agent_init_prompt` all name the bare
+/// form, so that form has to survive a duplicated agent name and an instance it
+/// cannot resolve.
 #[cfg(test)]
 mod reply_completion_regression_169_tests {
     use super::*;

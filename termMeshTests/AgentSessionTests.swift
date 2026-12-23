@@ -4154,6 +4154,501 @@ final class AgentSessionTests: XCTestCase {
         s.stop()
     }
 
+    // MARK: - The board follows the turn that really runs
+
+    /// `wireNativeWorkerCompletion` itself; `report` keeps it from writing a
+    /// report file under the real home directory.
+    private func turnWiredSession(team: String, instance: String) -> AgentSession {
+        let s = AgentSession()
+        s.onBusyChanged = { busy in
+            TeamDataStore.shared.setAgentBusy(
+                teamName: team, agentName: "executor", agentInstanceId: instance, busy: busy)
+        }
+        TeamOrchestrator.wireNativeWorkerCompletion(
+            s, teamName: team, agentName: "executor", agentInstanceId: instance,
+            report: { _, _ in })
+        return s
+    }
+
+    private func assignedTask(
+        team: String, title: String = "work", instance: String = "inst-1"
+    ) throws -> TeamOrchestrator.TeamTask {
+        let store = TeamDataStore.shared
+        store.registerTeam(team, agents: [
+            .init(name: "executor", instanceId: "inst-1"),
+            .init(name: "executor", instanceId: "inst-2"),
+        ])
+        let task = try XCTUnwrap(store.createTask(
+            teamName: team, title: title, assignee: "executor", assigneeInstanceId: instance))
+        XCTAssertEqual(task.status, "assigned")
+        XCTAssertNil(task.startedAt)
+        return task
+    }
+
+    private func boardStatus(_ team: String, _ task: TeamOrchestrator.TeamTask) -> String? {
+        TeamDataStore.shared.getTask(teamName: team, taskId: task.id)?.status
+    }
+
+    private func enrichment(_ team: String) -> [String: Any] {
+        TeamDataStore.shared.agentDataEnrichment(
+            teamName: team, agentName: "executor", agentInstanceId: "inst-1")
+    }
+
+    private func dropBoard(_ team: String) {
+        TeamDataStore.shared.clearResults(teamName: team)
+        TeamDataStore.shared.unregisterTeam(team)
+    }
+
+    func testAQueuedSecondTaskStaysAssignedWhileTheFirstRuns() async throws {
+        let team = "turn-start-queue-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let first = try assignedTask(team: team, title: "first")
+        let second = try assignedTask(team: team, title: "second")
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in }
+        var positions: [Int] = []
+        let notePosition: @MainActor (AgentSession.SendDisposition) -> Void = {
+            if case .queuedBehindTurn(let position) = $0 { positions.append(position) }
+        }
+
+        try s.send("TASK_ID: \(first.id)\nTASK_ATTEMPT: 1\nfirst", from: .leader, receipt: notePosition)
+        try s.send("TASK_ID: \(second.id)\nTASK_ATTEMPT: 1\nsecond", from: .leader, receipt: notePosition)
+        try s.send("a note", from: .leader, receipt: notePosition)
+
+        let started = await waitUntil { self.boardStatus(team, first) == "in_progress" }
+        XCTAssertTrue(started)
+        XCTAssertNotNil(TeamDataStore.shared.getTask(teamName: team, taskId: first.id)?.startedAt)
+        XCTAssertEqual(boardStatus(team, second), "assigned")
+        XCTAssertNil(TeamDataStore.shared.getTask(teamName: team, taskId: second.id)?.startedAt)
+        XCTAssertEqual(positions, [1, 2])
+        XCTAssertEqual(enrichment(team)["active_task_id"] as? String, first.id,
+                       "the running task, not the newest one")
+        XCTAssertEqual(enrichment(team)["agent_state"] as? String, "running")
+
+        s.ingestForTesting(resultSaying(header("DONE")))
+        let handedOver = await waitUntil { self.boardStatus(team, second) == "in_progress" }
+        XCTAssertTrue(handedOver)
+        XCTAssertEqual(boardStatus(team, first), "completed")
+        XCTAssertEqual(enrichment(team)["active_task_id"] as? String, second.id)
+        s.stop()
+    }
+
+    func testATaskWhoseWriteNeverReachedThePeerStaysAssigned() async throws {
+        struct Unreachable: Error {}
+        let team = "turn-start-failed-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in throw Unreachable() }
+        var failed = false
+
+        try s.send("TASK_ID: \(task.id)\nwork", from: .leader) {
+            if case .remoteFailed = $0 { failed = true }
+        }
+
+        let answered = await waitUntil { failed }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(boardStatus(team, task), "assigned")
+    }
+
+    /// Holds every remote write until the test lets it finish.
+    private actor HeldSink {
+        struct Refused: Error {}
+        private var waiting: [CheckedContinuation<Void, Error>] = []
+        var count: Int { waiting.count }
+        func write() async throws {
+            try await withCheckedThrowingContinuation { waiting.append($0) }
+        }
+        func finishNext(failing: Bool = false) {
+            let next = waiting.removeFirst()
+            if failing { next.resume(throwing: Refused()) } else { next.resume() }
+        }
+    }
+
+    private func waitForHeldWrite(_ sink: HeldSink) async {
+        for _ in 0..<200 {
+            if await sink.count > 0 { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("no write reached the sink")
+    }
+
+    private func startedAt(_ team: String, _ task: TeamOrchestrator.TeamTask) -> Date? {
+        TeamDataStore.shared.getTask(teamName: team, taskId: task.id)?.startedAt
+    }
+
+    /// The stand-in worker answered a queued task before the peer said it had
+    /// taken the write.
+    func testAQueuedRemoteTurnKeepsItsStartWhicheverComesFirstReceiptOrResult() async throws {
+        for resultFirst in [true, false] {
+            let team = "turn-start-order-\(UUID().uuidString)"
+            defer { dropBoard(team) }
+            let first = try assignedTask(team: team, title: "first")
+            let second = try assignedTask(team: team, title: "second")
+            let sink = HeldSink()
+            let s = turnWiredSession(team: team, instance: "inst-1")
+            s.startRemote { _ in try await sink.write() }
+
+            try s.send("TASK_ID: \(first.id)\nTASK_ATTEMPT: 1\nfirst", from: .leader)
+            try s.send("TASK_ID: \(second.id)\nTASK_ATTEMPT: 1\nsecond", from: .leader)
+            await waitForHeldWrite(sink)
+            await sink.finishNext()
+            let running = await waitUntil { self.boardStatus(team, first) == "in_progress" }
+            XCTAssertTrue(running)
+            s.ingestForTesting(resultSaying(header("DONE")))
+            await waitForHeldWrite(sink)
+            XCTAssertNil(startedAt(team, second))
+
+            if resultFirst {
+                s.ingestForTesting(resultSaying(header("DONE")))
+                XCTAssertEqual(boardStatus(team, second), "completed")
+                await sink.finishNext()
+            } else {
+                await sink.finishNext()
+                let handedOver = await waitUntil { self.boardStatus(team, second) == "in_progress" }
+                XCTAssertTrue(handedOver)
+                s.ingestForTesting(resultSaying(header("DONE")))
+            }
+
+            let stamped = await waitUntil { self.startedAt(team, second) != nil }
+            XCTAssertTrue(stamped, "resultFirst=\(resultFirst)")
+            let settled = try XCTUnwrap(
+                TeamDataStore.shared.getTask(teamName: team, taskId: second.id))
+            XCTAssertEqual(settled.status, "completed")
+            if let started = settled.startedAt, let completed = settled.completedAt {
+                XCTAssertLessThanOrEqual(started, completed)
+            }
+            s.stop()
+        }
+    }
+
+    func testALateFailedReceiptLeavesNoStartOnASettledTask() async throws {
+        let team = "turn-start-late-failure-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        let sink = HeldSink()
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in try await sink.write() }
+        var failed = false
+        try s.send("TASK_ID: \(task.id)\nTASK_ATTEMPT: 1\nwork", from: .leader) {
+            if case .remoteFailed = $0 { failed = true }
+        }
+        await waitForHeldWrite(sink)
+        _ = TeamDataStore.shared.updateTask(teamName: team, taskId: task.id, status: "blocked")
+
+        await sink.finishNext(failing: true)
+
+        let answered = await waitUntil { failed }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(boardStatus(team, task), "blocked")
+        XCTAssertNil(startedAt(team, task))
+        s.stop()
+    }
+
+    func testALateReceiptRecordsTheStartAndNothingElse() throws {
+        let store = TeamDataStore.shared
+        let written = Date(timeIntervalSince1970: 1_000)
+        for settled in ["blocked", "review_ready", "completed", "cancelled"] {
+            let team = "turn-start-late-\(UUID().uuidString)"
+            defer { dropBoard(team) }
+            let task = try assignedTask(team: team)
+            let before = try XCTUnwrap(store.updateTask(teamName: team, taskId: task.id, status: settled))
+            func receipt(instance: String = "inst-1", attempt: Int? = 1) {
+                XCTAssertFalse(AutoReplyEmit.startAssignedTask(
+                    teamName: team, agentName: "executor", agentInstanceId: instance,
+                    taskId: task.id, attempt: attempt, writtenAt: written))
+            }
+
+            receipt(instance: "inst-2")
+            receipt(attempt: 2)
+            XCTAssertNil(startedAt(team, task), settled)
+
+            receipt()
+            let after = try XCTUnwrap(store.getTask(teamName: team, taskId: task.id))
+            XCTAssertEqual(after.status, settled)
+            XCTAssertEqual(after.startedAt, written, settled)
+            XCTAssertEqual(after.updatedAt, before.updatedAt)
+            XCTAssertEqual(after.completedAt, before.completedAt)
+        }
+    }
+
+    func testALateReceiptLeavesAReassignedTaskAlone() throws {
+        let store = TeamDataStore.shared
+        for instance in ["inst-1", "inst-2"] {
+            let team = "turn-start-late-moved-\(UUID().uuidString)"
+            defer { dropBoard(team) }
+            let task = try assignedTask(team: team)
+            _ = store.updateTask(teamName: team, taskId: task.id, status: "blocked")
+            _ = store.reassignTask(
+                teamName: team, taskId: task.id, assignee: "executor", assigneeInstanceId: instance)
+            func receipt() {
+                XCTAssertFalse(AutoReplyEmit.startAssignedTask(
+                    teamName: team, agentName: "executor", agentInstanceId: "inst-1",
+                    taskId: task.id, attempt: 1))
+            }
+
+            receipt()
+            XCTAssertEqual(boardStatus(team, task), "assigned")
+            _ = store.updateTask(teamName: team, taskId: task.id, status: "completed")
+            receipt()
+            XCTAssertNil(startedAt(team, task), "the first attempt's write, not this one's")
+        }
+    }
+
+    func testReplayedHistoryNeverStartsATask() async throws {
+        let team = "turn-start-replay-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in }
+        let receipt = event([
+            "type": "user", "isReplay": true,
+            "message": ["role": "user", "content": "TASK_ID: \(task.id)\nTASK_ATTEMPT: 1\nwork"],
+        ])
+        let history = Data((receipt + "\n" + assistantSaid("working") + "\n"
+            + resultSaying(header("DONE")) + "\n").utf8)
+
+        XCTAssertTrue(s.expectReplayHistory(
+            bytes: UInt64(history.count), carried: nil, lossReason: "", deadline: 120))
+        s.consume(history)
+        let replayed = await waitUntil { self.turnEndedCount(s) == 1 }
+
+        XCTAssertTrue(replayed)
+        XCTAssertEqual(boardStatus(team, task), "assigned")
+        XCTAssertNil(TeamDataStore.shared.getTask(teamName: team, taskId: task.id)?.startedAt)
+        s.stop()
+    }
+
+    func testOnlyALeadersInstructionStartsATask() async throws {
+        let team = "turn-start-speaker-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in }
+        var written = 0
+
+        try s.send("TASK_ID: \(task.id)\nwhat is this?", from: .person) { _ in written += 1 }
+        s.ingestForTesting(resultSaying("a task"))
+        try s.send("how is it going?", from: .leader) { _ in written += 1 }
+
+        let sent = await waitUntil { written == 2 }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(boardStatus(team, task), "assigned")
+        s.stop()
+    }
+
+    func testStartingATaskRechecksStatusOwnerInstanceAndAttempt() throws {
+        let team = "turn-start-guards-\(UUID().uuidString)"
+        let store = TeamDataStore.shared
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        func start(agent: String = "executor", instance: String? = "inst-1", attempt: Int? = nil) -> Bool {
+            AutoReplyEmit.startAssignedTask(
+                teamName: team, agentName: agent, agentInstanceId: instance,
+                taskId: task.id, attempt: attempt)
+        }
+
+        XCTAssertFalse(start(agent: "reviewer"))
+        XCTAssertFalse(start(instance: "inst-2"))
+        XCTAssertFalse(start(attempt: 2))
+        XCTAssertEqual(boardStatus(team, task), "assigned")
+        XCTAssertTrue(start(attempt: 1))
+        XCTAssertFalse(start(attempt: 1), "a re-sent capsule starts nothing twice")
+
+        for settled in ["blocked", "review_ready", "completed"] {
+            _ = store.updateTask(teamName: team, taskId: task.id, status: settled)
+            XCTAssertFalse(start(), settled)
+            XCTAssertEqual(boardStatus(team, task), settled)
+        }
+    }
+
+    func testReassigningAStartedTaskClearsWhenItStarted() throws {
+        let team = "turn-start-reassign-\(UUID().uuidString)"
+        let store = TeamDataStore.shared
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        _ = store.updateTask(teamName: team, taskId: task.id, status: "in_progress")
+
+        let moved = try XCTUnwrap(store.reassignTask(
+            teamName: team, taskId: task.id, assignee: "executor", assigneeInstanceId: "inst-2"))
+
+        XCTAssertEqual(moved.status, "assigned")
+        XCTAssertNil(moved.startedAt)
+        XCTAssertFalse(AutoReplyEmit.startAssignedTask(
+            teamName: team, agentName: "executor", agentInstanceId: "inst-1",
+            taskId: task.id, attempt: 1), "the earlier delivery's late receipt")
+        XCTAssertEqual(boardStatus(team, task), "assigned")
+        _ = store.updateTask(teamName: team, taskId: task.id, status: "blocked")
+        XCTAssertEqual(store.unblockTask(teamName: team, taskId: task.id)?.status, "assigned")
+    }
+
+    /// `tm-agent wait --mode idle` and delegation both read `idle` here.
+    func testATurnThatEndsWithoutStatusLeavesTheTaskOpenAndTheWorkerIdle() async throws {
+        let team = "turn-start-idle-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        let s = turnWiredSession(team: team, instance: "inst-1")
+        s.startRemote { _ in }
+        try s.send("TASK_ID: \(task.id)\nwork", from: .leader)
+        let started = await waitUntil { self.boardStatus(team, task) == "in_progress" }
+        XCTAssertTrue(started)
+
+        s.ingestForTesting(resultSaying("It runs in the background."))
+
+        XCTAssertEqual(boardStatus(team, task), "in_progress")
+        XCTAssertEqual(enrichment(team)["active_task_id"] as? String, task.id)
+        XCTAssertEqual(enrichment(team)["agent_state"] as? String, "idle")
+        s.stop()
+    }
+
+    /// A terminal agent runs `tm-agent task start` and never reports turns.
+    func testAnAgentThatReportsNoTurnsStillReadsRunningFromItsTask() throws {
+        let team = "turn-start-terminal-\(UUID().uuidString)"
+        defer { dropBoard(team) }
+        let task = try assignedTask(team: team)
+        _ = TeamDataStore.shared.updateTask(teamName: team, taskId: task.id, status: "in_progress")
+        XCTAssertEqual(enrichment(team)["agent_state"] as? String, "running")
+    }
+
+    func testRestoringABoardKeepsTheTaskThatWasRunningActive() throws {
+        let team = "turn-start-restore-\(UUID().uuidString)"
+        let uuid = UUID().uuidString
+        let store = TeamDataStore.shared
+        let file = TeamDataStore.boardFileURL(teamUuid: uuid)
+        defer {
+            dropBoard(team)
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+        let running = try assignedTask(team: team, title: "running")
+        let queued = try assignedTask(team: team, title: "queued")
+        _ = store.updateTask(teamName: team, taskId: running.id, status: "in_progress")
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(TeamDataStore.PersistedBoard(
+            schema: TeamDataStore.boardSchemaVersion, teamUuid: uuid, teamName: team,
+            savedAt: Date(), tasks: store.listTasks(teamName: team), context: [:],
+            leaderRequests: [], leaderRequestToken: nil
+        )).write(to: file, options: .atomic)
+
+        XCTAssertEqual(store.loadBoard(teamName: team, teamUuid: uuid), 2)
+
+        XCTAssertEqual(boardStatus(team, running), "assigned")
+        XCTAssertEqual(boardStatus(team, queued), "assigned")
+        XCTAssertEqual(enrichment(team)["active_task_id"] as? String, running.id)
+        XCTAssertTrue(AutoReplyEmit.startAssignedTask(
+            teamName: team, agentName: "executor", agentInstanceId: "inst-1",
+            taskId: running.id, attempt: 1), "a re-driven task starts again")
+    }
+
+    // MARK: - What a send and a delegate answer
+
+    func testAParkedSendSaysSoWithoutTurningTheDeliveryFieldsFalse() throws {
+        let controller = TerminalController.shared
+        func result(_ disposition: AgentSession.SendDisposition?) throws -> [String: Any] {
+            let response = controller.teamSendDeliveryResponse(
+                id: 1, dispatched: true, textDelivered: true, teamName: "t",
+                agentName: "a", agentInstanceId: "i",
+                deliveryScope: controller.nativeDeliveryScope(disposition),
+                turnQueue: controller.turnQueueFields(disposition))
+            let object = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+            return try XCTUnwrap(object?["result"] as? [String: Any])
+        }
+
+        let parked = try result(.queuedBehindTurn(position: 2))
+        XCTAssertEqual(parked["queued_behind_turn"] as? Bool, true)
+        XCTAssertEqual(parked["queue_position"] as? Int, 2)
+        XCTAssertEqual(parked["delivery_scope"] as? String, "queued_local")
+        XCTAssertEqual(parked["sent"] as? Bool, true, "false makes the CLI report failure")
+        XCTAssertEqual(parked["text_delivered"] as? Bool, true, "false makes the CLI send it again")
+
+        let written = try result(.remoteWritten)
+        XCTAssertEqual(written["queued_behind_turn"] as? Bool, false)
+        XCTAssertNil(written["queue_position"])
+        XCTAssertNil(try result(nil)["queued_behind_turn"], "a terminal pane cannot tell")
+    }
+
+    func testAnEmptyDelegateIsRefusedAndCreatesNoTask() async throws {
+        let team = "empty-delegate-\(UUID().uuidString)"
+        let store = TeamDataStore.shared
+        store.registerTeam(team, agents: [.init(name: "executor", instanceId: "inst-1")])
+        defer { dropBoard(team) }
+
+        for text in ["", "  \n\t "] {
+            let response = await TerminalController.shared.peerTeamCall(
+                method: "team.delegate",
+                params: ["team_name": team, "agent_name": "executor", "text": text,
+                         "task_title": "Untitled task"])
+            let object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+            XCTAssertEqual(object["ok"] as? Bool, false)
+            let error = try XCTUnwrap(object["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? String, "invalid_params")
+            XCTAssertEqual(error["message"] as? String, "Instruction text is empty; no task was created")
+        }
+        XCTAssertTrue(store.listTasks(teamName: team).isEmpty)
+    }
+
+    // MARK: - What the capsule tells a worker
+
+    func testTheReportingContractNamesEveryFieldAndClaimsNothingFalse() {
+        let contract = TeamOrchestrator.reportingContractLines(attempt: 3).joined(separator: "\n")
+        for key in AgentPipeCompletion.headerKeys {
+            XCTAssertTrue(contract.contains("\n\(key): "), key)
+        }
+        XCTAssertTrue(contract.contains("\nATTEMPT: 3\n"))
+        XCTAssertFalse(contract.contains("not captured"))
+        XCTAssertFalse(contract.contains("either is fine"))
+        XCTAssertNil(AgentPipeCompletion.explicitStatus(in: contract), "the form is not a verdict")
+    }
+
+    /// What the wording rests on: a native pane files the text above the
+    /// header, a terminal pane drops it, and both keep the text below it.
+    func testTextAboveTheHeaderIsKeptByANativePaneAndLostByATerminalPane() throws {
+        let reply = "above\n\(header("DONE"))\nbelow"
+        let native = AgentPipeCompletion.headerEvent(from: reply)
+        XCTAssertTrue(native.body.contains("above"))
+        XCTAssertTrue(native.body.contains("below"))
+
+        let detector = AutoReplyDetector()
+        let now = Date()
+        detector.pushBytes(Data((reply + "\n").utf8), at: now)
+        let terminal = try XCTUnwrap(detector.tick(at: now.addingTimeInterval(1)))
+        XCTAssertEqual(terminal.body, "below")
+    }
+
+    func testTheClosingHeaderAsksForTheAttemptTheCapsuleNames() {
+        let block = "[REQUIRED FINAL STEP — run this]\n```\ntm-agent reply\n```\n"
+        let task = TeamOrchestrator.withoutTerminalProtocol(block + "\nTASK_ID: t\nTASK_ATTEMPT: 2")
+        XCTAssertTrue(task.contains("NEEDS_REVIEW>\nATTEMPT: 2\nFILES:"), task)
+        XCTAssertFalse(TeamOrchestrator.withoutTerminalProtocol(block + "\na note").contains("ATTEMPT"))
+    }
+
+    // MARK: - The error a failed tool leaves behind
+
+    func testAFailedCommandThatPrintsJSONIsNotSummarizedAsABracket() {
+        let line = AgentSession.usefulErrorLine(in:)
+        XCTAssertEqual(line("Exit code 128\n{\n  \"schema\": 1,\n  \"ok\": true\n}"), "Exit code 128")
+        XCTAssertEqual(
+            line("Exit code 1\n{\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"x\",\n    \"message\": \"base diverged\"\n  }\n}"),
+            "\"message\": \"base diverged\"")
+        XCTAssertEqual(
+            line("Exit code 1\n{\n  \"error\": \"no such task\",\n  \"id\": 1\n}"),
+            "\"error\": \"no such task\",")
+        XCTAssertEqual(line("{\n  \"error\": null,\n  \"state\": \"blocked\"\n}"), "\"error\": null,")
+        XCTAssertEqual(line("Exit code 1\n4\nno such file"), "no such file")
+        XCTAssertEqual(line("{\n}"), "no error output")
+    }
+
+    func testAJSONErrorStaysRedactedAndBounded() {
+        let long = String(repeating: "x", count: 400)
+        let line = AgentSession.usefulErrorLine(
+            in: "Exit code 1\n{\n  \"error\": \"API_KEY=fixturesecret \(long)\"\n}")
+        XCTAssertFalse(line.contains("fixturesecret"), line)
+        XCTAssertLessThanOrEqual(line.utf8.count, 160)
+    }
+
     private func continuationSession(
         team: String, instance: String, deadline: TimeInterval = 10 * 60,
         turnTaskIds: @escaping (String?) -> Void = { _ in },

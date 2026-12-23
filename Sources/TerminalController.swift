@@ -3896,6 +3896,13 @@ class TerminalController {
                 "checkout_reused": checkout.reused,
             ]
             if let pid = member.panelId { payload["panel_id"] = pid.uuidString }
+            let leaderStartCommit = await MainActor.run {
+                TeamOrchestrator.shared.teamStruct(name: teamName)?.leaderStartCommit
+            }
+            for (key, value) in TeamOrchestrator.startCommitFields(
+                memberStartCommit: member.startCommit,
+                leaderStartCommit: leaderStartCommit
+            ) { payload[key] = value }
             return v2Result(id: id, .ok(payload))
         } catch {
             return v2Error(id: id, code: "add_failed", message: String(describing: error))
@@ -3969,6 +3976,10 @@ class TerminalController {
                 if let pid = member.panelId {
                     payload["panel_id"] = pid.uuidString
                 }
+                for (key, value) in TeamOrchestrator.startCommitFields(
+                    memberStartCommit: member.startCommit,
+                    leaderStartCommit: TeamOrchestrator.shared.teamStruct(name: teamName)?.leaderStartCommit
+                ) { payload[key] = value }
                 return V2CallResult.ok(payload)
             case .failure(let err):
                 return V2CallResult.err(code: err.code, message: err.description, data: nil)
@@ -4660,7 +4671,8 @@ class TerminalController {
             agentInstanceId: agentInstanceId,
             sendSequenceID: sendSequenceAware ? sendGate.sequenceID : nil,
             returnRequired: !deliveredNatively,
-            deliveryScope: deliveryScope
+            deliveryScope: deliveryScope,
+            turnQueue: turnQueueFields(nativeDisposition)
         )
     }
 
@@ -4671,6 +4683,19 @@ class TerminalController {
         case .remoteFailed: return "peer_transport_failed"
         case .queuedBehindTurn: return "queued_local"
         default: return "transport_write"
+        }
+    }
+
+    /// Whether the instruction is parked behind a running turn, in fields of
+    /// their own: `sent` and `text_delivered` stay true for a parked one because
+    /// the CLI and the daemon re-send or report failure when they are false.
+    /// Empty when the transport cannot tell (a terminal pane).
+    func turnQueueFields(_ disposition: AgentSession.SendDisposition?) -> [String: Any] {
+        switch disposition {
+        case nil: return [:]
+        case .queuedBehindTurn(let position):
+            return ["queued_behind_turn": true, "queue_position": position]
+        default: return ["queued_behind_turn": false]
         }
     }
 
@@ -4690,7 +4715,8 @@ class TerminalController {
         agentInstanceId: String,
         sendSequenceID: String? = nil,
         returnRequired: Bool? = nil,
-        deliveryScope: String = "transport_write"
+        deliveryScope: String = "transport_write",
+        turnQueue: [String: Any] = [:]
     ) -> String {
         guard dispatched else {
             return v2Error(id: id, code: "not_found", message: "Agent or team not found")
@@ -4704,6 +4730,7 @@ class TerminalController {
             "agent_name": agentName,
             "agent_instance_id": agentInstanceId,
         ]
+        for (key, value) in turnQueue { delivery[key] = value }
         if textDelivered, let sendSequenceID {
             delivery["send_sequence_id"] = sendSequenceID
         }
@@ -5161,7 +5188,7 @@ class TerminalController {
         // and `checkout` falling back to a workspace UUID. Derived here, on the
         // actor that owns the member, so both status implementations answer
         // with the same value.
-        let teamInfo: (leaderSessionId: String, leaderEffort: String, workspaceId: String, workingDirectory: String, integrationTargetPath: String, worktreeMode: String, checkoutMode: String, agents: [(name: String, id: String, instanceId: String, cli: String, model: String, effort: String, agentType: String, color: String, workspaceId: String, panelId: String?, completedTaskCount: Int, worktreeBranch: String?, worktreePath: String?, hostKey: String?, workingDirectory: String?, toolHealth: [String: Any], turnSignal: [String: Any])], createdAt: String, policyState: String, policyFailure: String?, measurement: [String: Any])? = await MainActor.run {
+        let teamInfo: (leaderSessionId: String, leaderEffort: String, workspaceId: String, workingDirectory: String, integrationTargetPath: String, worktreeMode: String, checkoutMode: String, leaderStartCommit: String?, agents: [(name: String, id: String, instanceId: String, cli: String, model: String, effort: String, agentType: String, color: String, workspaceId: String, panelId: String?, completedTaskCount: Int, worktreeBranch: String?, worktreePath: String?, startCommit: String?, hostKey: String?, workingDirectory: String?, toolHealth: [String: Any], turnSignal: [String: Any])], createdAt: String, policyState: String, policyFailure: String?, measurement: [String: Any])? = await MainActor.run {
             guard let team = TeamOrchestrator.shared.teamStruct(name: teamName) else { return nil }
             return (
                 leaderSessionId: team.leaderSessionId,
@@ -5171,10 +5198,12 @@ class TerminalController {
                 integrationTargetPath: team.workingDirectory,
                 worktreeMode: team.worktreeMode,
                 checkoutMode: team.checkoutMode,
+                leaderStartCommit: team.leaderStartCommit,
                 agents: team.agents.map { a in
                     (name: a.name, id: a.id, instanceId: a.agentInstanceId, cli: a.cli, model: a.model, effort: a.effort, agentType: a.agentType, color: a.color,
                      workspaceId: a.workspaceId.uuidString, panelId: a.panelId?.uuidString,
                      completedTaskCount: a.completedTaskCount, worktreeBranch: a.worktreeBranch, worktreePath: a.worktreePath,
+                     startCommit: a.startCommit,
                      hostKey: a.hostKey,
                      workingDirectory: TeamOrchestrator.agentWorkingDirectory(
                         worktreePath: a.worktreePath,
@@ -5227,6 +5256,10 @@ class TerminalController {
             for (key, value) in enrichment { info[key] = value }
             for (key, value) in agent.turnSignal { info[key] = value }
             if let branch = agent.worktreeBranch { info["worktree_branch"] = branch }
+            for (key, value) in TeamOrchestrator.startCommitFields(
+                memberStartCommit: agent.startCommit,
+                leaderStartCommit: teamInfo.leaderStartCommit
+            ) { info[key] = value }
             // Worktree lifecycle only — present when a task created one.
             // `working_directory` is where the pane is, and is always answered.
             if let path = agent.worktreePath { info["worktree_path"] = path }
@@ -5262,6 +5295,7 @@ class TerminalController {
             "workspace_id": teamInfo.workspaceId,
             "working_directory": teamInfo.workingDirectory,
             "integration_target_path": teamInfo.integrationTargetPath,
+            "leader_start_commit": TeamOrchestrator.normalizedStartCommit(teamInfo.leaderStartCommit) as Any? ?? NSNull(),
             "worktree_mode": teamInfo.worktreeMode,
             // What to brief an agent with. `worktree_mode` is about local git
             // worktrees and reads "off" for an all-peer roster the bootstrap
@@ -5415,7 +5449,7 @@ class TerminalController {
         guard let agentInstanceId = selection.instanceId else {
             return v2Error(id: id, code: "not_found", message: "Agent not found")
         }
-        let agentInfo: (id: String, name: String, cli: String, model: String, agentType: String, color: String, workspaceId: String, panelId: String?, worktreeBranch: String?, worktreePath: String?, toolHealth: [String: Any])? = await MainActor.run {
+        let agentInfo: (id: String, name: String, cli: String, model: String, agentType: String, color: String, workspaceId: String, panelId: String?, worktreeBranch: String?, worktreePath: String?, startCommit: String?, leaderStartCommit: String?, toolHealth: [String: Any])? = await MainActor.run {
             guard let agent = TeamOrchestrator.shared.resolveAgentForRPC(
                 teamName: teamName, agentName: agentName, agentInstanceId: agentInstanceId
             ).agent else { return nil }
@@ -5423,6 +5457,8 @@ class TerminalController {
                     agentType: agent.agentType, color: agent.color,
                     workspaceId: agent.workspaceId.uuidString, panelId: agent.panelId?.uuidString,
                     worktreeBranch: agent.worktreeBranch, worktreePath: agent.worktreePath,
+                    startCommit: agent.startCommit,
+                    leaderStartCommit: TeamOrchestrator.shared.teamStruct(name: teamName)?.leaderStartCommit,
                     toolHealth: TeamOrchestrator.shared.nativeAgentHealth(
                         teamName: teamName, agentName: agentName, agentInstanceId: agentInstanceId
                     ))
@@ -5445,6 +5481,10 @@ class TerminalController {
         for (key, value) in agentInfo.toolHealth { info[key] = value }
         if let branch = agentInfo.worktreeBranch { info["worktree_branch"] = branch }
         if let path = agentInfo.worktreePath { info["worktree_path"] = path }
+        for (key, value) in TeamOrchestrator.startCommitFields(
+            memberStartCommit: agentInfo.startCommit,
+            leaderStartCommit: agentInfo.leaderStartCommit
+        ) { info[key] = value }
         return v2Ok(id: id, result: info)
     }
 
@@ -6059,6 +6099,13 @@ class TerminalController {
             return v2Error(id: id, code: "invalid_params", message: "Missing text")
         }
 
+        guard text.nilIfBlankTC != nil else {
+            return v2Error(
+                id: id, code: "invalid_params",
+                message: "Instruction text is empty; no task was created"
+            )
+        }
+
         // Reject comma-separated agent names — fan-out should be handled client-side
         if agentName.contains(",") {
             return v2Error(id: id, code: "invalid_params",
@@ -6152,6 +6199,7 @@ class TerminalController {
         // The Rust CLI sends Return via team.send_key only after receiving this ack,
         // eliminating the race between paste flush and the previous 150ms fixed sleep.
         var capturedOutcome: TeamOrchestrator.DelegateOutcome? = nil
+        var nativeDisposition: AgentSession.SendDisposition?
         let textDelivered: Bool = await withCheckedContinuation { cont in
             var resumed = false
             let resume: (Bool) -> Void = { ok in
@@ -6193,7 +6241,8 @@ class TerminalController {
                     tabManager: tabManager,
                     route: route,
                     waveId: waveId,
-                    completion: { ok in resume(ok) }
+                    completion: { ok in resume(ok) },
+                    disposition: { nativeDisposition = $0 }
                 )
                 capturedOutcome = outcome
                 if case .delivered = outcome {} else { resume(false) }
@@ -6285,7 +6334,7 @@ class TerminalController {
         // The Rust CLI sends Return separately via team.send_key RPC after this
         // ack — unless return_required says the assignee is native and the
         // stdin write already was the whole turn.
-        return v2Ok(id: id, result: [
+        var delivery: [String: Any] = [
             "task": store.taskDictionary(delegateResult.task),
             "sent": true,
             "text_delivered": textDelivered,
@@ -6293,7 +6342,9 @@ class TerminalController {
             "return_required": delegateResult.returnRequired,
             "request_replayed": delegateResult.requestReplayed,
             "agent_instance_id": delegateResult.task.assigneeInstanceId as Any? ?? NSNull(),
-        ])
+        ]
+        for (key, value) in turnQueueFields(nativeDisposition) { delivery[key] = value }
+        return v2Ok(id: id, result: delivery)
     }
 
     func teamDelegateDeliveryFailureResponse(

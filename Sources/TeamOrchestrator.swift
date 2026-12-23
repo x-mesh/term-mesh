@@ -464,6 +464,10 @@ final class TeamOrchestrator: ObservableObject {
         var worktreeName: String?
         var worktreePath: String?
         var worktreeBranch: String?
+        /// Full SHA this member's checkout was created at, when whoever made
+        /// the checkout reported it. Never derived later from a HEAD that may
+        /// have moved.
+        var startCommit: String? = nil
         /// The remote surface this agent's pane is attached to, when it runs
         /// on a peer.
         ///
@@ -643,6 +647,8 @@ final class TeamOrchestrator: ObservableObject {
         /// worktrees intentionally use other branch names; this names the ref
         /// they should inspect, not a branch they must check out.
         var projectTargetBranch: String? = nil
+        /// Full SHA the leader's checkout started from, when known.
+        var leaderStartCommit: String? = nil
         /// Stable team UUID used by the daemon for archive identity.
         /// - Pane-mode: Swift generates this at team creation (createTeam) so
         ///   archive_pane → resume_pane → destroy round-trips use the same
@@ -1919,6 +1925,15 @@ final class TeamOrchestrator: ObservableObject {
         var startedAt: Date?
         var completedAt: Date?
         var lastProgressAt: Date?
+
+        /// Orders one worker's open tasks for "which one is active": the task
+        /// it is running, then the most recently updated. A task queued behind
+        /// a running one is always the newer of the two.
+        func precedesAsActiveTask(_ other: TeamTask) -> Bool {
+            let isRunning = status == "in_progress"
+            guard isRunning == (other.status == "in_progress") else { return isRunning }
+            return updatedAt > other.updatedAt
+        }
     }
 
     /// Injected daemon service (defaults to singleton for backward compatibility).
@@ -2908,6 +2923,13 @@ final class TeamOrchestrator: ObservableObject {
         delegationLevel: ProjectDelegationLevel = .leaderFirst,
         resumeSessionId: String? = nil,
         worktreeMode: String = "off",
+        /// The commit isolated worktrees start from. nil means the HEAD of
+        /// `workingDirectory`, which is parked anywhere when the leader's
+        /// checkout is on another machine.
+        worktreeBaseCommit: String? = nil,
+        /// The commit `workingDirectory` is on, for members that work in it
+        /// directly. Ignored when the team gets worktrees.
+        workingDirectoryCommit: String? = nil,
         /// The layout the checkouts were actually made in. Left "unknown" by
         /// callers that do not create checkouts; readers then fall back to
         /// `worktreeMode`.
@@ -3221,6 +3243,7 @@ final class TeamOrchestrator: ObservableObject {
         var sharedWtName: String?
         var sharedWtPath: String?
         var sharedWtBranch: String?
+        var sharedWtStartCommit = useWorktrees ? nil : Self.normalizedStartCommit(workingDirectoryCommit)
         var isolatedWorktrees = [WorktreeInfo?](repeating: nil, count: agents.count)
 
         if useWorktrees {
@@ -3236,6 +3259,7 @@ final class TeamOrchestrator: ObservableObject {
                 sharedWtName = info.name
                 sharedWtPath = info.path
                 sharedWtBranch = info.branch
+                sharedWtStartCommit = info.startCommit
                 Logger.team.info("shared worktree for team '\(name, privacy: .public)': \(info.path, privacy: .public)")
                 WorktreeLog.log("team.shared.ok team=\(name) path=\(info.path) branch=\(info.branch)")
             case .failure(let error):
@@ -3270,7 +3294,9 @@ final class TeamOrchestrator: ObservableObject {
             switch Self.provisionIsolatedWorktrees(
                 teamName: name, agents: identities,
                 create: { branch in
-                    daemon.createWorktreeWithError(repoPath: repoRoot, branch: branch)
+                    daemon.createWorktreeWithError(
+                        repoPath: repoRoot, branch: branch, baseBranch: worktreeBaseCommit
+                    )
                 },
                 rollback: { info in
                     _ = daemon.rollbackCreatedWorktree(repoPath: repoRoot, name: info.name)
@@ -3797,17 +3823,20 @@ final class TeamOrchestrator: ObservableObject {
             var wtName = sharedWtName
             var wtPath = sharedWtPath
             var wtBranch = sharedWtBranch
+            var wtStartCommit = sharedWtStartCommit
 
             if worktreeMode == "isolated", let info = isolatedWorktrees[index] {
                 agentWorkDir = info.path
                 wtName = info.name
                 wtPath = info.path
                 wtBranch = info.branch
+                wtStartCommit = info.startCommit
             }
             if case let .reuse(resumedDirectories) = isolatedResumeDecision,
                index < resumedDirectories.count {
                 let resumedWorkDir = resumedDirectories[index]
                 agentWorkDir = resumedWorkDir
+                wtStartCommit = nil
                 if worktreeMode == "isolated" {
                     wtPath = resumedWorkDir
                 }
@@ -3903,7 +3932,9 @@ final class TeamOrchestrator: ObservableObject {
                 }
                 continue
             }
-            members.append(member)
+            var recorded = member
+            recorded.startCommit = wtStartCommit
+            members.append(recorded)
         }
 
         // In adopted mode, the default panel served as anchor but is no longer needed.
@@ -3957,6 +3988,12 @@ final class TeamOrchestrator: ObservableObject {
         )
         team.delegationState = ProjectDelegationState(
             configured: delegationLevel, effective: delegationLevel
+        )
+        team.leaderStartCommit = Self.localLeaderStartCommit(
+            worktreeMode: worktreeMode,
+            sharedStartCommit: sharedWtStartCommit,
+            isolatedStartCommits: isolatedWorktrees.compactMap { $0 }.map(\.startCommit),
+            worktreeBaseCommit: worktreeBaseCommit
         )
         team.leaderReady = launchLeaderLocally && !Self.localLeaderNeedsReadinessProbe(
             launchLeaderLocally: launchLeaderLocally, leaderMode: leaderMode
@@ -6198,6 +6235,95 @@ final class TeamOrchestrator: ObservableObject {
         return hasPeerMembers ? "unknown" : worktreeMode
     }
 
+    /// A full object name (SHA-1 or SHA-256), lowercased, or nil for
+    /// anything else, so an abbreviated or empty value can never compare equal.
+    nonisolated static func normalizedStartCommit(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              value.count == 40 || value.count == 64,
+              value.allSatisfy(\.isHexDigit)
+        else { return nil }
+        return value
+    }
+
+    /// `start_commit` and `matches_leader_start` for a status payload.
+    ///
+    /// `matches_leader_start` compares only the commits the member and the
+    /// leader started from. It does not say either checkout is current now.
+    /// It is null whenever either commit is unknown.
+    nonisolated static func startCommitFields(
+        memberStartCommit: String?, leaderStartCommit: String?
+    ) -> [String: Any] {
+        let member = normalizedStartCommit(memberStartCommit)
+        let leader = normalizedStartCommit(leaderStartCommit)
+        let matches: Any
+        if let member, let leader {
+            matches = member == leader
+        } else {
+            matches = NSNull()
+        }
+        return [
+            "start_commit": member as Any? ?? NSNull(),
+            "matches_leader_start": matches,
+        ]
+    }
+
+    /// Records the commit a Project's leader checkout started from, for a
+    /// caller that resolved it outside team creation (New Project's
+    /// bootstrap). An invalid value records unknown.
+    func recordLeaderStartCommit(_ commit: String?, teamName: String) {
+        guard teams[teamName] != nil else { return }
+        teams[teamName]?.leaderStartCommit = Self.normalizedStartCommit(commit)
+    }
+
+    /// The leader's start commit for a local team, from what the daemon
+    /// reported while creating the worktrees.
+    ///
+    /// A shared leader runs in the shared worktree. An isolated leader stays in
+    /// the source checkout; without a base commit every isolated worktree is
+    /// branched from that checkout's HEAD, so their common start commit is the
+    /// leader's. With a base commit the worktrees say nothing about where the
+    /// leader is. Disagreement or a missing value means HEAD moved or the
+    /// daemon predates the field: unknown, never a guess.
+    nonisolated static func localLeaderStartCommit(
+        worktreeMode: String,
+        sharedStartCommit: String?,
+        isolatedStartCommits: [String?],
+        worktreeBaseCommit: String? = nil
+    ) -> String? {
+        switch worktreeMode {
+        case "shared":
+            return normalizedStartCommit(sharedStartCommit)
+        case "isolated":
+            guard worktreeBaseCommit == nil else { return nil }
+            let commits = isolatedStartCommits.map(normalizedStartCommit)
+            guard let first = commits.first ?? nil,
+                  commits.allSatisfy({ $0 == first })
+            else { return nil }
+            return first
+        default:
+            return nil
+        }
+    }
+
+    /// The member a hard restart installs: the respawned pane's member, with
+    /// what belongs to the member rather than to the pane carried over.
+    static func memberAfterHardRestart(
+        _ newMember: AgentMember, replacing old: AgentMember, keepDaemonAgent: Bool
+    ) -> AgentMember {
+        var member = newMember
+        member.startCommit = old.startCommit
+        if keepDaemonAgent {
+            // Same agent, same conversation: only the pane is new.
+            member.completedTaskCount = old.completedTaskCount
+            member.claudeSessionId = member.claudeSessionId ?? old.claudeSessionId
+            member.claudeSessionIdCapturedAt = member.claudeSessionIdCapturedAt
+                ?? old.claudeSessionIdCapturedAt
+        } else {
+            member.completedTaskCount = 0
+        }
+        return member
+    }
+
     nonisolated static func checkoutTopologyRule(worktreeMode: String) -> String {
         switch worktreeMode {
         case "isolated":
@@ -7489,7 +7615,8 @@ final class TeamOrchestrator: ObservableObject {
         panelId: UUID? = nil,
         route: String? = nil,
         waveId: String? = nil,
-        completion: ((Bool) -> Void)? = nil
+        completion: ((Bool) -> Void)? = nil,
+        disposition: ((AgentSession.SendDisposition) -> Void)? = nil
     ) -> DelegateOutcome {
         let title = taskTitle?.nilIfBlank ?? String(text.prefix(80))
         guard let team = teams[teamName] else { return .noSuchAgent }
@@ -7701,7 +7828,8 @@ final class TeamOrchestrator: ObservableObject {
                 tabManager: tabManager,
                 withReturn: submit,
                 recordPendingReturnFor: target.agentInstanceId,
-                completion: markOnDelivery
+                completion: markOnDelivery,
+                disposition: disposition
             )
             return .delivered(
                 DelegateResult(
@@ -7724,7 +7852,8 @@ final class TeamOrchestrator: ObservableObject {
             text: instruction,
             tabManager: tabManager,
             withReturn: submit,
-            completion: markOnDelivery
+            completion: markOnDelivery,
+            disposition: disposition
         )
         return .delivered(
             DelegateResult(
@@ -7800,7 +7929,7 @@ final class TeamOrchestrator: ObservableObject {
             "TASK_PRIORITY: \(task.priority)",
             "TASK_ATTEMPT: \(task.currentAttempt)",
             "PROTOCOL: TM-PROTOCOL-v1",
-            "OUTPUT: STATUS/FILES/VERIFY/NEXT/FULL_REPORT header plus concise summary",
+            "OUTPUT: STATUS/ATTEMPT/FILES/VERIFY/NEXT/FULL_REPORT header, then the answer",
         ]
         if let path = task.worktreePath?.nilIfBlank {
             lines.append("WORKTREE_PATH: \(path)")
@@ -7830,15 +7959,24 @@ final class TeamOrchestrator: ObservableObject {
             checkoutPath: target.worktreePath ?? target.originalAgentWorkDir
         ))
         lines.append(contentsOf: workerCheckoutTopologyLines(teamName: teamName, target: target))
-        lines.append(contentsOf: [
+        lines.append(contentsOf: Self.reportingContractLines(attempt: task.currentAttempt))
+        return lines.joined(separator: "\n")
+    }
+
+    /// How a worker reports, worded to hold on every pane. A native pane files
+    /// the whole final message, a terminal pane only what follows the last
+    /// header line, and the board keeps the first 1500 characters of either.
+    static func reportingContractLines(attempt: Int) -> [String] {
+        [
             "",
             "[HOW TO REPORT — required]",
-            "Close your reply with these lines. term-mesh reads them off your",
-            "pane and closes the task; without them it stays open and the",
-            "leader waits.",
+            "End your final message with these six lines, then the answer.",
+            "term-mesh reads them from that message and closes the task; without",
+            "them it stays open and the leader waits. Printing them is the whole",
+            "report: you do not need to run `tm-agent reply`.",
             "",
             "STATUS: DONE|BLOCKED|NEEDS_REVIEW",
-            "ATTEMPT: \(task.currentAttempt)",
+            "ATTEMPT: \(attempt)",
             "FILES: <changed paths, space-separated, or none>",
             "VERIFY: <single shell command to verify the result, or n/a>",
             "NEXT: <one-line action for the leader, or NONE>",
@@ -7848,17 +7986,10 @@ final class TeamOrchestrator: ObservableObject {
             // one, so the number has to travel with the header.
             "Keep the ATTEMPT line exactly as written.",
             "",
-            // Anything written above the header is not captured — the reply is
-            // read from STATUS onward — so an answer put before it is lost to
-            // everything but the pane. Asking for it after the header is what
-            // puts the outcome on the board next to the task.
-            "Then one last line: the answer or outcome in a sentence. Put it",
-            "after the header, not before — text above STATUS is not captured.",
-            "",
-            "Running `tm-agent reply '<the same header>'` as a shell command",
-            "does the same thing and is exact — either is fine.",
-        ])
-        return lines.joined(separator: "\n")
+            "Put the answer below the header: one sentence, or every item the goal",
+            "asks for. Some panes record only what is below the header, and the",
+            "task board keeps about 1500 characters, so start with the outcome.",
+        ]
     }
 
     /// The project ref and the worker checkout have different jobs. Keeping
@@ -8112,6 +8243,7 @@ final class TeamOrchestrator: ObservableObject {
             end += 1
         }
 
+        let attemptLine = AgentPipeCompletion.taskAttempt(in: text).map { ["ATTEMPT: \($0)"] } ?? []
         lines.replaceSubrange(start..<end, with: [
             "[FINAL LINE — end your reply with this header, one field per line]",
             // Not `DONE|BLOCKED|NEEDS_REVIEW`: measured, codex read the
@@ -8119,6 +8251,7 @@ final class TeamOrchestrator: ObservableObject {
             // header on one line — `STATUS: DONE|FILES: none|…` — which parses
             // the status as everything after it.
             "STATUS: <DONE, BLOCKED, or NEEDS_REVIEW>",
+        ] + attemptLine + [
             "FILES: <changed paths or none>",
             "VERIFY: <single shell command or n/a>",
             "NEXT: <action or NONE>",
@@ -8150,6 +8283,13 @@ final class TeamOrchestrator: ObservableObject {
                 teamName: teamName, agentName: agentName,
                 agentInstanceId: agentInstanceId, taskId: taskId
             )?.worktreePath
+        }
+        session.onTaskTurnStarted = { taskId, attempt, writtenAt in
+            AutoReplyEmit.startAssignedTask(
+                teamName: teamName, agentName: agentName,
+                agentInstanceId: agentInstanceId,
+                taskId: taskId, attempt: attempt, writtenAt: writtenAt
+            )
         }
         session.onTurnEnd = { [weak session] final, _, taskId in
             let reportTaskId = taskId.flatMap {
@@ -9437,17 +9577,9 @@ final class TeamOrchestrator: ObservableObject {
         // Authoritative completedTaskCount reset: mirror headless recycle (mod.rs:1658).
         // Both single (recycleAgent) and bulk (recycleAllAgents) paths go through here,
         // so no external post-restart reset is needed or correct.
-        var memberToSwap = newMember
-        if keepDaemonAgent {
-            // Same agent, same conversation: only the pane is new.
-            memberToSwap.completedTaskCount = old.completedTaskCount
-            memberToSwap.claudeSessionId = memberToSwap.claudeSessionId ?? old.claudeSessionId
-            memberToSwap.claudeSessionIdCapturedAt = memberToSwap.claudeSessionIdCapturedAt
-                ?? old.claudeSessionIdCapturedAt
-        } else {
-            memberToSwap.completedTaskCount = 0
-        }
-        team.agents[idx] = memberToSwap
+        team.agents[idx] = Self.memberAfterHardRestart(
+            newMember, replacing: old, keepDaemonAgent: keepDaemonAgent
+        )
         teams[teamName] = team
         TeamDataStore.shared.registerTeam(teamName, agents: team.agents.map { .init(name: $0.name, instanceId: $0.agentInstanceId) })
         syncTeamStateToDaemon()
@@ -10328,6 +10460,7 @@ final class TeamOrchestrator: ObservableObject {
             "team_uuid": team.teamUuid as Any? ?? NSNull(),
             "working_directory": team.sharedWorktreePath ?? team.workingDirectory,
             "integration_target_path": team.workingDirectory,
+            "leader_start_commit": Self.normalizedStartCommit(team.leaderStartCommit) as Any? ?? NSNull(),
             "worktree_mode": team.worktreeMode,
             // `worktree_mode` answers whether this team asked for local git
             // worktrees; it is "off" for every all-peer roster even when the
@@ -10390,6 +10523,10 @@ final class TeamOrchestrator: ObservableObject {
                 if let branch = agent.worktreeBranch {
                     info["worktree_branch"] = branch
                 }
+                for (key, value) in Self.startCommitFields(
+                    memberStartCommit: agent.startCommit,
+                    leaderStartCommit: team.leaderStartCommit
+                ) { info[key] = value }
                 // A member's own checkout: the one a task made, or the
                 // bootstrap checkout a peer member was attached into.
                 // `working_directory` below is where the pane actually is,
@@ -13256,7 +13393,7 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
-    /// Derive each assignee's newest active task once before serializing a
+    /// Derive each assignee's active task once before serializing a
     /// team's agents. Keeping the existing entry on equal timestamps preserves
     /// the task-board order that the previous sort exposed for ties.
     static func activeTasksByAssignee(in tasks: [TeamTask]) -> [String: TeamTask] {
@@ -13265,7 +13402,7 @@ final class TeamOrchestrator: ObservableObject {
             guard let assignee = task.assignee, !isTerminalTaskStatus(task.status) else {
                 continue
             }
-            guard let current = activeTasks[assignee], current.updatedAt >= task.updatedAt else {
+            guard let current = activeTasks[assignee], !task.precedesAsActiveTask(current) else {
                 activeTasks[assignee] = task
                 continue
             }
@@ -13276,8 +13413,7 @@ final class TeamOrchestrator: ObservableObject {
     private func activeTask(for teamName: String, agentName: String) -> TeamTask? {
         taskBoards[teamName, default: []]
             .filter { $0.assignee == agentName && !Self.isTerminalTaskStatus($0.status) }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .first
+            .min { $0.precedesAsActiveTask($1) }
     }
 
     private static func isTerminalTaskStatus(_ status: String) -> Bool {
