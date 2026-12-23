@@ -894,6 +894,33 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(calls, 3)
     }
 
+    // MARK: - Where a new terminal starts
+
+    func test_aNewShellStartsWhereTheDaemonSaysItsNeighbourIs() async {
+        let directory = await DaemonOwnedPanes.currentDirectory(recorded: "/old") { "/now" }
+        XCTAssertEqual(directory, "/now")
+    }
+
+    func test_aNewShellKeepsTheRecordedDirectoryWithoutAnAnswer() async {
+        let unknownShell = await DaemonOwnedPanes.currentDirectory(recorded: "/old") { nil }
+        XCTAssertEqual(unknownShell, "/old")
+        let empty = await DaemonOwnedPanes.currentDirectory(recorded: "/old") { "" }
+        XCTAssertEqual(empty, "/old")
+        let failed = await DaemonOwnedPanes.currentDirectory(recorded: "/old") { throw NoDaemon() }
+        XCTAssertEqual(failed, "/old")
+    }
+
+    func test_aNewShellDoesNotWaitForASlowAnswer() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let directory = await DaemonOwnedPanes.currentDirectory(recorded: "/old", deadline: .milliseconds(30)) {
+            try await Task.sleep(for: .seconds(5))
+            return "/late"
+        }
+        XCTAssertEqual(directory, "/old")
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(3))
+    }
+
     // MARK: - A new terminal when the daemon cannot take it
 
     private struct NoDaemon: Error {}

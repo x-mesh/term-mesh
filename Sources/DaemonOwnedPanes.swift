@@ -91,9 +91,9 @@ enum DaemonOwnedPanes {
         let panel = workspace.panels[panelID] as? TerminalPanel
         if let panel, panel.daemonOwnedSurfaceSpec != nil {
             // The shell runs on this machine, so Ghostty takes its OSC 7 and
-            // that report is current right after a cd. The daemon's answer is
-            // asked for only on focus or attach, so it is the fallback, for a
-            // shell that does not report.
+            // that report is current right after a cd. The recorded answer of
+            // the daemon dates from the last focus or attach; `fillNew` asks
+            // again for a shell that does not report.
             if let directory = panel.surface.reportedWorkingDirectory, !directory.isEmpty {
                 return directory
             }
@@ -107,6 +107,59 @@ enum DaemonOwnedPanes {
         // Next to a pane on another machine, whose directory means nothing
         // here.
         return NSHomeDirectory()
+    }
+
+    /// The session to ask where the shell of `panelID` is now, for a
+    /// daemon-owned shell that does not report its directory with OSC 7. Only
+    /// a local zig build puts Ghostty's shell integration, which reports it,
+    /// in the app bundle; a release has none.
+    static func directorySource(in workspace: Workspace, nextTo panelID: UUID) -> PeerPaneSession? {
+        guard let panel = workspace.panels[panelID] as? TerminalPanel,
+              panel.daemonOwnedSurfaceSpec != nil,
+              panel.surface.reportedWorkingDirectory?.isEmpty != false
+        else { return nil }
+        return panel.peerPaneSession
+    }
+
+    /// Where the shell of `session` is now. The daemon reads it from the OS.
+    private static func askDirectory(of session: PeerPaneSession) async throws -> String? {
+        let wanted = session.originSurface.surfaceID
+        return try await PeerPaneSession.listSurfaces(on: session.lease)
+            .first { $0.surfaceID == wanted }?.cwd
+    }
+
+    /// How long a new shell waits to learn where its neighbour is. The answer
+    /// normally takes tens of milliseconds; the wait counts against
+    /// `newShellDeadline`, so it has to leave most of that for the attach.
+    nonisolated static let directoryAnswerDeadline: Duration = .seconds(1)
+
+    /// The directory `ask` answers with, or `recorded` when the daemon fails,
+    /// does not know the shell, or is slower than `deadline`: a shell in an
+    /// older directory beats no shell.
+    static func currentDirectory(
+        recorded: String,
+        deadline: Duration = directoryAnswerDeadline,
+        ask: @escaping @MainActor () async throws -> String?
+    ) async -> String {
+        let decided = DecidedOnce()
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                var answer: String?
+                do {
+                    answer = try await ask()
+                } catch {
+                    RemoteWorkLog.debug("Could not ask where a shell is; its last known directory is used: \(error.localizedDescription)")
+                }
+                guard decided.claim() else { return }
+                continuation.resume(returning: answer.flatMap { $0.isEmpty ? nil : $0 } ?? recorded)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: deadline)
+                guard decided.claim() else { return }
+                RemoteWorkLog.debug("The background service did not say where a shell is in time; its last known directory is used")
+                continuation.resume(returning: recorded)
+            }
+        }
     }
 
     /// Have the daemon run `spec`, or find the shell it already runs under
@@ -534,7 +587,7 @@ enum DaemonOwnedPanes {
             environment: wait.environment,
             manualIO: wait.manualIO
         ) else { return nil }
-        fillNew(waiting, with: spec, wait: wait, in: workspace)
+        fillNew(waiting, with: spec, nextTo: directorySource(in: workspace, nextTo: sourcePanelID), wait: wait, in: workspace)
         return waiting
     }
 
@@ -551,6 +604,7 @@ enum DaemonOwnedPanes {
         let neighbour = workspace.bonsplitController.selectedTab(inPane: paneID)
             .flatMap { workspace.panelIdFromSurfaceId($0.id) }
         let directory = neighbour.map { startDirectory(in: workspace, nextTo: $0) } ?? NSHomeDirectory()
+        let source = neighbour.flatMap { directorySource(in: workspace, nextTo: $0) }
         let wait: PaneWait = existing == nil ? .forNewShell() : .forExistingShell()
         guard let waiting = workspace.newRemoteTerminalTab(
             inPane: paneID,
@@ -570,7 +624,7 @@ enum DaemonOwnedPanes {
         if let existing {
             fillExisting(waiting, with: existing, wait: wait, in: workspace)
         } else {
-            fillNew(waiting, with: newSurfaceSpec(startingIn: directory), wait: wait, in: workspace)
+            fillNew(waiting, with: newSurfaceSpec(startingIn: directory), nextTo: source, wait: wait, in: workspace)
         }
         return waiting
     }
@@ -704,31 +758,50 @@ enum DaemonOwnedPanes {
     }
 
     /// Put a new shell the daemon owns in `waiting`, a pane created the way
-    /// `wait` says. `directory` is where the shell starts.
-    static func fill(_ waiting: TerminalPanel, startingIn directory: String, wait: PaneWait, in workspace: Workspace) {
-        fillNew(waiting, with: newSurfaceSpec(startingIn: directory), wait: wait, in: workspace)
+    /// `wait` says. `directory` is where the shell starts, unless `source`
+    /// (`directorySource`) answers with where its shell is now.
+    static func fill(
+        _ waiting: TerminalPanel,
+        startingIn directory: String,
+        nextTo source: PeerPaneSession? = nil,
+        wait: PaneWait,
+        in workspace: Workspace
+    ) {
+        fillNew(waiting, with: newSurfaceSpec(startingIn: directory), nextTo: source, wait: wait, in: workspace)
     }
 
     private static func fillNew(
         _ waiting: TerminalPanel,
-        with spec: PeerRunnerSurfaceSpec,
+        with recordedSpec: PeerRunnerSurfaceSpec,
+        nextTo source: PeerPaneSession?,
         wait: PaneWait,
         in workspace: Workspace
     ) {
         // Recorded on the waiting pane too, so a session saved in between
         // still leads back to the shell.
-        waiting.daemonOwnedSurfaceSpec = spec
+        waiting.daemonOwnedSurfaceSpec = recordedSpec
         waiting.awaitsDaemonShell = true
         let workspaceID = workspace.id
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
+            var spec = recordedSpec
             let outcome = await attachNewShell(
                 isListening: {
                     TermMeshDaemon.isListening(atUnixSocketPath: TermMeshDaemon.shared.daemonPeerSocketPath)
                 },
                 daemonIsBeingReplaced: { TermMeshDaemon.shared.isReplacingInPlace },
                 daemonIsWanted: { TermMeshDaemon.shared.daemonRunIntended },
-                attach: { try await attach(spec, workspaceID: workspaceID, manualIO: manualIO) },
+                attach: { [weak waiting] in
+                    if let source {
+                        spec.cwd = await currentDirectory(recorded: recordedSpec.cwd) { try await askDirectory(of: source) }
+                        // The daemon refuses a key whose spec changed, so a
+                        // saved session has to name the directory it runs in.
+                        if waiting?.daemonOwnedSurfaceSpec?.key == spec.key {
+                            waiting?.daemonOwnedSurfaceSpec = spec
+                        }
+                    }
+                    return try await attach(spec, workspaceID: workspaceID, manualIO: manualIO)
+                },
                 lateSuccess: { session in
                     RemoteWorkLog.info("The background service started a shell after its pane stopped waiting; ending it")
                     discard(session)
