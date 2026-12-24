@@ -924,6 +924,28 @@ fn connect_and_authenticate_with_owner(
 ) -> anyhow::Result<HostHandshake> {
     let stream = UnixStream::connect(socket_path)
         .map_err(|e| anyhow::anyhow!("connect {}: {e}", socket_path.display()))?;
+    authenticate(stream, emit_banners)
+}
+
+/// Connect for a command that ends on its own: every read on the connection,
+/// the handshake included, gives up after `REPLY_TIMEOUT`, so a host that
+/// accepts and then sends nothing cannot hold the command forever.
+fn connect_and_authenticate_bounded(
+    socket_path: &Path,
+) -> anyhow::Result<(UnixStream, UnixStream, Arc<AtomicU64>, PeerCapabilities)> {
+    let stream = UnixStream::connect(socket_path)
+        .map_err(|e| anyhow::anyhow!("connect {}: {e}", socket_path.display()))?;
+    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    let handshake = authenticate(stream, /* emit_banners */ false)?;
+    Ok((
+        handshake.read_stream,
+        handshake.write_stream,
+        handshake.seq,
+        handshake.capabilities,
+    ))
+}
+
+fn authenticate(stream: UnixStream, emit_banners: bool) -> anyhow::Result<HostHandshake> {
     let read_stream = stream.try_clone()?;
     let mut write_stream = stream;
     let mut read_ref = write_stream.try_clone()?;
@@ -951,7 +973,7 @@ fn connect_and_authenticate_with_owner(
         },
     )?;
 
-    let host_hello = read_envelope(&mut read_ref)?;
+    let host_hello = read_envelope(&mut read_ref).map_err(host_read_error)?;
     let Some(Payload::Hello(h)) = host_hello.payload else {
         anyhow::bail!("host did not send Hello first");
     };
@@ -972,7 +994,7 @@ fn connect_and_authenticate_with_owner(
     let session_host_socket = h.session_host_socket;
     let host_capabilities = PeerCapabilities::from_hello(h.capabilities);
 
-    let challenge = read_envelope(&mut read_ref)?;
+    let challenge = read_envelope(&mut read_ref).map_err(host_read_error)?;
     match challenge.payload {
         Some(Payload::AuthChallenge(_)) => {}
         other => anyhow::bail!("expected AuthChallenge, got {other:?}"),
@@ -991,7 +1013,7 @@ fn connect_and_authenticate_with_owner(
         },
     )?;
 
-    let auth_result = read_envelope(&mut read_ref)?;
+    let auth_result = read_envelope(&mut read_ref).map_err(host_read_error)?;
     match auth_result.payload {
         Some(Payload::AuthResult(r)) if r.accepted => {
             if emit_banners {
@@ -2241,7 +2263,7 @@ pub fn send_key_cmd(
         .collect::<anyhow::Result<_>>()?;
 
     let (read_stream, mut write_stream, seq, _host_capabilities) =
-        connect_and_authenticate(socket_path, /* emit_banners */ false)?;
+        connect_and_authenticate_bounded(socket_path)?;
     let mut read_stream = read_stream;
     let surfaces = list_surfaces(&mut read_stream, &mut write_stream, &seq)?;
     let chosen = select_surface(&surfaces, name, surface_id)?;
@@ -2331,7 +2353,7 @@ pub fn snapshot_cmd(
     surface_id: Option<&str>,
 ) -> anyhow::Result<()> {
     let (read_stream, mut write_stream, seq, _host_capabilities) =
-        connect_and_authenticate(socket_path, /* emit_banners */ false)?;
+        connect_and_authenticate_bounded(socket_path)?;
     let mut read_stream = read_stream;
     let surfaces = list_surfaces(&mut read_stream, &mut write_stream, &seq)?;
     let chosen = select_surface(&surfaces, name, surface_id)?;
@@ -3001,7 +3023,7 @@ fn read_reply_envelope_within(
 ) -> anyhow::Result<Envelope> {
     let deadline = Instant::now() + timeout;
     loop {
-        let env = read_envelope(read_stream)?;
+        let env = read_envelope(read_stream).map_err(host_read_error)?;
         if matches!(env.payload, Some(Payload::HostStats(_))) {
             if Instant::now() >= deadline {
                 anyhow::bail!("no reply from the host in {timeout:?}, only HostStats");
@@ -3009,6 +3031,19 @@ fn read_reply_envelope_within(
             continue;
         }
         return Ok(env);
+    }
+}
+
+/// A read that hit the socket's read timeout surfaces as `WouldBlock` (or
+/// `TimedOut`), whose OS text does not say the host went quiet.
+fn host_read_error(error: io::Error) -> anyhow::Error {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) {
+        anyhow::anyhow!("the host sent nothing before the read timeout")
+    } else {
+        error.into()
     }
 }
 
@@ -3244,6 +3279,32 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "no answer to attach: no reply from the host in 50ms, only HostStats"
+        );
+    }
+
+    fn silent_host(timeout: Duration) -> (UnixStream, UnixStream) {
+        let (client, host) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        (client, host)
+    }
+
+    #[test]
+    fn a_silent_host_ends_the_handshake_at_the_read_timeout() {
+        let (client, _host) = silent_host(Duration::from_millis(50));
+        let error = authenticate(client, false).err().expect("handshake fails");
+        assert_eq!(
+            error.to_string(),
+            "the host sent nothing before the read timeout"
+        );
+    }
+
+    #[test]
+    fn a_silent_host_ends_the_attach_wait_at_the_read_timeout() {
+        let (mut client, _host) = silent_host(Duration::from_millis(50));
+        let error = wait_for_attach_accepted(&mut client, REPLY_TIMEOUT).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "no answer to attach: the host sent nothing before the read timeout"
         );
     }
 
