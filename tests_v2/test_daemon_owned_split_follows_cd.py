@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -67,22 +66,17 @@ def pane_state(c, sid: str) -> dict:
 
 
 def ask(c, ws: str, sid: str, command: str, timeout_s: float = 30) -> dict:
-    """Run `command` in the shell, which prints KEY=value lines, and return
-    them once its end marker shows."""
-    token = uuid.uuid4().hex[:8]
-    target = {"workspace_id": ws, "surface_id": sid}
-    # The marker shows only once expanded, so the echoed command never ends
-    # the wait; the last value of each key is the output, after the command.
-    c._call_surface("surface.send_text", dict(target, text=f"{command}; echo END{token}=$((40+2))\n"))
-    end = re.compile(rf"^END{token}=42$", re.MULTILINE)
+    """Run `command` in the shell, which prints KEY=value lines, and return them.
 
-    def answered():
-        text = c.read_terminal_text(sid)
-        match = end.search(text)
-        if not match:
-            return None
-        return dict(re.findall(r"^(\w+)=(.*)$", text[:match.start()], re.MULTILINE)) or None
-    return wait_for(answered, timeout_s, f"the shell in {sid} to answer")
+    The answer goes through a file, not the screen: zsh redraws its prompt when
+    a closing split widens the pane, and that can erase the line above it."""
+    with tempfile.TemporaryDirectory(prefix="tm-split-ask-") as tmp:
+        out, done = Path(tmp) / "out", Path(tmp) / "done"
+        c._call_surface("surface.send_text", {
+            "workspace_id": ws, "surface_id": sid, "text": f"{{ {command}; }} > {out}; : > {done}\n",
+        })
+        wait_for(done.exists, timeout_s, f"the shell in {sid} to answer")
+        return dict(re.findall(r"^(\w+)=(.*)$", out.read_text(), re.MULTILINE))
 
 
 def new_shell_starts_in(c, ws: str, sid: str, directory: str, method: str = "surface.split") -> None:
