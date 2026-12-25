@@ -1433,17 +1433,31 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
         #endif
 
-        if scaleChanged {
+        applyScale(xScale, yScale, andSize: resolved, to: surface)
+
+        // Let Ghostty continue rendering on its own wakeups for steady-state frames.
+    }
+
+    /// Ghostty takes the scale and the pixel size in separate calls and resizes
+    /// the terminal after each one. The larger cells of a higher scale in the
+    /// old pixel size halve the grid when a pane moves from a 1x to a 2x
+    /// display. That cuts the screen, and the grid then returns to the size it
+    /// had, so the program is not told to redraw. With the size first, the grid
+    /// between the calls is never smaller than the final one.
+    private func applyScale(
+        _ xScale: CGFloat, _ yScale: CGFloat,
+        andSize size: (w: UInt32, h: UInt32),
+        to surface: ghostty_surface_t
+    ) {
+        let growsCells = xScale > lastXScale || yScale > lastYScale
+        let sizeChanged = size.w != lastPixelWidth || size.h != lastPixelHeight
+        if sizeChanged, growsCells { applyResolvedSize(size, to: surface) }
+        if !scaleApproximatelyEqual(xScale, lastXScale) || !scaleApproximatelyEqual(yScale, lastYScale) {
             ghostty_surface_set_content_scale(surface, xScale, yScale)
             lastXScale = xScale
             lastYScale = yScale
         }
-
-        if sizeChanged {
-            applyResolvedSize(resolved, to: surface)
-        }
-
-        // Let Ghostty continue rendering on its own wakeups for steady-state frames.
+        if sizeChanged, !growsCells { applyResolvedSize(size, to: surface) }
     }
 
     /// Gives a relay pane's grid its new size once the size stops changing;
@@ -1456,10 +1470,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
             self.cancelRelayGridSettle()
             guard let surface = self.surface else { return }
             self.isApplyingRelayGrid = true
-            ghostty_surface_set_content_scale(surface, xScale, yScale)
-            self.lastXScale = xScale
-            self.lastYScale = yScale
-            self.applyResolvedSize(self.resolvedPixelSize(), to: surface)
+            self.applyScale(xScale, yScale, andSize: self.resolvedPixelSize(), to: surface)
             self.isApplyingRelayGrid = false
             self.manualIO?.noteSurfaceSize(surface)
         }

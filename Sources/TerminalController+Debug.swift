@@ -2638,7 +2638,7 @@ extension TerminalController {
     /// another terminal. `nonisolated` so it can run on
     /// `debugReadGridQueue` (a plain background queue, not the MainActor),
     /// matching `AutoReplyPoller.readScrollback`'s pattern.
-    nonisolated private static func readViewportGridText(_ surface: ghostty_surface_t) -> String? {
+    nonisolated static func readViewportGridText(_ surface: ghostty_surface_t) -> String? {
         let topLeft = ghostty_point_s(
             tag: GHOSTTY_POINT_VIEWPORT,
             coord: GHOSTTY_POINT_COORD_TOP_LEFT,
