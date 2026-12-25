@@ -40,6 +40,55 @@ final class RelayManualIOTests: XCTestCase {
         XCTAssertTrue(RelayManualIO.isEnabled(environmentValue: "false"))
     }
 
+    /// Moving a pane between a 1x and a 2x display (a Mac whose displays wake
+    /// one after another does it too) ends on the grid it had, so the host is
+    /// told nothing and its program does not redraw.
+    @MainActor
+    func test_aScaleChangeThatKeepsTheGridKeepsTheScreen() async throws {
+        let io = RelayManualIO()
+        let surface = TerminalSurface(
+            tabId: UUID(), context: GHOSTTY_SURFACE_CONTEXT_SPLIT, configTemplate: nil, manualIO: io
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 850), styleMask: [.titled],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        surface.hostedView.frame = NSRect(x: 0, y: 0, width: 720, height: 850)
+        window.contentView?.addSubview(surface.hostedView)
+        window.orderFront(nil)
+        let deadline = Date().addingTimeInterval(5)
+        while surface.surface == nil, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let ghostty = try XCTUnwrap(surface.surface)
+        // Out of the window, so its layout does not put the real scale back.
+        surface.hostedView.removeFromSuperview()
+
+        func move(toScale scale: CGFloat) async throws -> ghostty_surface_size_s {
+            let backing = CGSize(width: 720 * scale, height: 850 * scale)
+            surface.updateSize(
+                width: 720, height: 850, xScale: scale, yScale: scale, layerScale: scale, backingSize: backing
+            )
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let size = ghostty_surface_size(ghostty)
+            XCTAssertEqual(size.width_px, UInt32(backing.width), "the scale change did not reach the surface")
+            return size
+        }
+
+        var grid = try await move(toScale: 1)
+        let rows = Int(grid.rows), cols = Int(grid.columns)
+        let lines = (1...rows).map { "R\($0)".padding(toLength: cols - 4, withPad: "=", startingAt: 0) + "END" }
+        let paint = "\u{1b}[?1049h\u{1b}[2J" + lines.enumerated().map { "\u{1b}[\($0 + 1);1H\($1)" }.joined()
+        try io.writeFrame(type: ptyData, payload: Data(paint.utf8))
+
+        for scale in [2, 1, 2] as [CGFloat] {
+            grid = try await move(toScale: scale)
+            XCTAssertEqual([Int(grid.columns), Int(grid.rows)], [cols, rows])
+            let text = try XCTUnwrap(TerminalController.readViewportGridText(ghostty))
+            XCTAssertEqual(text.components(separatedBy: "\n").filter { !$0.isEmpty }, lines, "at \(scale)x")
+        }
+    }
+
     private func makeIO(_ recorder: Recorder) -> RelayManualIO {
         RelayManualIO(process: { _, data in recorder.record(data) })
     }
