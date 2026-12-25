@@ -7,8 +7,8 @@ its program is not told, but the app gave the terminal the new scale before the
 new pixel size and the grid was half as large in between: the rows moved up and
 lost their right half until the pane was really resized.
 
-The test switches the main display between its 2x mode and the 1x mode of the
-same size in points, with every pane visible and with one pane zoomed over the
+The test switches the main display between its 2x mode and a 1x mode at least
+as large in points, with every pane visible and with one pane zoomed over the
 others. The mode belongs to the helper process, so macOS restores it when the
 helper ends, however the test ends.
 """
@@ -33,9 +33,10 @@ guard let high = CGDisplayCopyDisplayMode(display), high.pixelWidth == 2 * high.
 }
 let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
 let modes = CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode] ?? []
-guard let low = modes.first(where: {
-    $0.width == high.width && $0.height == high.height && $0.pixelWidth == $0.width && $0.isUsableForDesktopGUI()
-}) else { print("SKIP no 1x mode of the same size"); exit(0) }
+// Not smaller than the 2x mode, so the window keeps its size in points.
+guard let low = modes.filter({
+    $0.width >= high.width && $0.height >= high.height && $0.pixelWidth == $0.width && $0.isUsableForDesktopGUI()
+}).min(by: { $0.width < $1.width }) else { print("SKIP no 1x mode the window fits in"); exit(0) }
 func use(_ mode: CGDisplayMode) -> CGError {
     var config: CGDisplayConfigRef?
     CGBeginDisplayConfiguration(&config)
