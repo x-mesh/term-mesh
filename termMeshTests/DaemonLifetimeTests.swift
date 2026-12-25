@@ -306,7 +306,8 @@ final class DaemonLifetimeTests: XCTestCase {
         canReplaceInPlace: Bool = false,
         owner: TermMeshDaemon.DaemonOwner,
         aliveOwners: Set<Int32> = [],
-        liveProjectSurfaces: Int?
+        liveProjectSurfaces: Int?,
+        countShells: () -> Int? = { 0 }
     ) -> TermMeshDaemon.AutomaticUpgradeDecision {
         TermMeshDaemon.automaticUpgradeDecision(
             requiresUpgrade: TermMeshDaemon.daemonRequiresUpgrade(
@@ -317,8 +318,44 @@ final class DaemonLifetimeTests: XCTestCase {
             owner: owner,
             selfPID: selfPID,
             isProcessAlive: { aliveOwners.contains($0) },
-            liveProjectSurfaces: liveProjectSurfaces
+            liveProjectSurfaces: liveProjectSurfaces,
+            countShells: countShells
         )
+    }
+
+    /// The answers of a 0.315.0 daemon after another client made a workspace
+    /// in it: `live_project_surfaces` was 0 and its shell was running.
+    func test_aDaemonTooOldToReplaceIsKeptWhileItRunsAnyShell() throws {
+        func shells(_ json: String) throws -> Int? {
+            TermMeshDaemon.shellsAStopEnds(from: try JSONSerialization.jsonObject(with: Data(json.utf8)))
+        }
+        let ownShell = #"{"surface_id": "a3c249ca37b65c958e0fec5cc950da43", "title": "shell"}"#
+        let seed = #"{"surface_id": "6db2caeb70fc5b7091ad386ac511df2a", "title": "shell 1"}"#
+        let used = try shells(#"{"surfaces": [\#(ownShell), \#(seed)]}"#)
+        let idle = try shells(#"{"surfaces": [\#(ownShell)]}"#)
+        XCTAssertEqual(used, 1)
+        XCTAssertEqual(idle, 0, "the shell every daemon starts does not hold the update back")
+        XCTAssertEqual(
+            upgradeDecision(owner: .nobody, liveProjectSurfaces: 0, countShells: { used }), .preserveLiveSurfaces(1)
+        )
+        XCTAssertEqual(upgradeDecision(owner: .nobody, liveProjectSurfaces: 0, countShells: { idle }), .replace)
+    }
+
+    func test_aDaemonThatCannotSayWhatItRunsIsNotStopped() {
+        for answer: Any? in [nil, [String: Any](), ["surfaces": "none"], ["surfaces": [["title": "shell"]]]] {
+            let count = TermMeshDaemon.shellsAStopEnds(from: answer)
+            XCTAssertNil(count, "\(String(describing: answer))")
+            XCTAssertEqual(
+                upgradeDecision(owner: .nobody, liveProjectSurfaces: 0, countShells: { count }), .preserveUnknownInventory
+            )
+        }
+    }
+
+    func test_shellsAreCountedOnlyBeforeAStop() {
+        let unexpected: () -> Int? = { XCTFail("asked although nothing would be stopped"); return nil }
+        _ = upgradeDecision(canReplaceInPlace: true, owner: .nobody, liveProjectSurfaces: 0, countShells: unexpected)
+        _ = upgradeDecision(owner: .nobody, liveProjectSurfaces: 3, countShells: unexpected)
+        _ = upgradeDecision(runningVersion: "0.259.0", owner: .nobody, liveProjectSurfaces: 0, countShells: unexpected)
     }
 
     /// 2026-09-30: an untagged DEV unit-test host (0.259.0) replaced the
@@ -440,7 +477,8 @@ final class DaemonLifetimeTests: XCTestCase {
                 owner: status.owner,
                 selfPID: self.selfPID,
                 isProcessAlive: { _ in false },
-                liveProjectSurfaces: status.liveProjectSurfaces
+                liveProjectSurfaces: status.liveProjectSurfaces,
+                countShells: { 0 }
             )
         }
         XCTAssertEqual(decide(status), .replaceInPlace)

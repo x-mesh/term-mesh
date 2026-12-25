@@ -707,7 +707,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// its inventory decides nothing: daemons up to 0.316.0-preview.21 count
     /// only Project shells and `local-pane-` ensures, and one that reported 0
     /// was stopped with 27 split and workspace-seed shells in it. Only a daemon
-    /// too old for `daemon.replace` is stopped, and only on an empty inventory.
+    /// too old for `daemon.replace` is stopped, and only when `countShells`,
+    /// which is asked only then, finds none either; see `shellsAStopEnds`.
     static func automaticUpgradeDecision(
         requiresUpgrade: Bool,
         replacementReady: Bool,
@@ -715,7 +716,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         owner: DaemonOwner,
         selfPID: Int32,
         isProcessAlive: (Int32) -> Bool,
-        liveProjectSurfaces: Int?
+        liveProjectSurfaces: Int?,
+        countShells: () -> Int?
     ) -> AutomaticUpgradeDecision {
         guard requiresUpgrade, replacementReady else { return .preserveUnknownInventory }
         switch owner {
@@ -729,7 +731,25 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         // No inventory means no peer host, which `daemon.replace` refuses.
         guard let liveProjectSurfaces else { return .preserveUnknownInventory }
         if canReplaceInPlace { return .replaceInPlace }
-        return liveProjectSurfaces == 0 ? .replace : .preserveLiveSurfaces(liveProjectSurfaces)
+        guard liveProjectSurfaces == 0 else { return .preserveLiveSurfaces(liveProjectSurfaces) }
+        guard let shells = countShells() else { return .preserveUnknownInventory }
+        return shells == 0 ? .replace : .preserveLiveSurfaces(shells)
+    }
+
+    /// The surface every daemon starts on its own.
+    private static let defaultShellSurfaceID =
+        LocalDaemonAgents.surfaceID(forKey: "shell").map { String(format: "%02x", $0) }.joined()
+
+    /// The shells a stop ends, from a `peer.surface_memory` answer: one row for
+    /// each PTY, whoever made it. The default shell is left out, because it is
+    /// always there and would hold the update back forever; an answer that
+    /// old says nothing about whether somebody used it. Nil when the answer
+    /// cannot be read.
+    static func shellsAStopEnds(from response: Any?) -> Int? {
+        guard let surfaces = (response as? [String: Any])?["surfaces"] as? [[String: Any]] else { return nil }
+        let ids = surfaces.compactMap { $0["surface_id"] as? String }
+        guard ids.count == surfaces.count else { return nil }
+        return ids.filter { $0.lowercased() != defaultShellSurfaceID }.count
     }
 
     /// Whether the subscribe loop's consecutive connect failures warrant
@@ -924,7 +944,10 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     owner: status.owner,
                     selfPID: ProcessInfo.processInfo.processIdentifier,
                     isProcessAlive: Self.processIsAlive,
-                    liveProjectSurfaces: status.liveProjectSurfaces
+                    liveProjectSurfaces: status.liveProjectSurfaces,
+                    countShells: {
+                        Self.shellsAStopEnds(from: self.rpcCall(method: "peer.surface_memory", params: [:]))
+                    }
                 )
                 // Another app can claim an ownerless daemon after the status read.
                 // The daemon grants a claim under its owner lock, so claiming before
@@ -972,24 +995,24 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     self.daemonRunIntended = true
                     Thread.sleep(forTimeInterval: 0.3)
                 } else {
-                    let deferredLiveProjectSurfaceCount: Int?
+                    let deferredShellCount: Int?
                     if replaceInPlaceAfterAdopt {
-                        deferredLiveProjectSurfaceCount = nil
+                        deferredShellCount = nil
                     } else if case .preserveLiveSurfaces(let count) = upgradeDecision {
-                        deferredLiveProjectSurfaceCount = count
+                        deferredShellCount = count
                         Logger.daemon.warning(
                             "deferring daemon upgrade; \(count, privacy: .public) live peer surface(s) are still running"
                         )
                     } else if upgradeDecision == .preserveUnreportedOwner {
-                        deferredLiveProjectSurfaceCount = nil
+                        deferredShellCount = nil
                         Logger.daemon.warning(
                             "deferring daemon upgrade because the daemon does not report its owner"
                         )
                     } else {
-                        deferredLiveProjectSurfaceCount = nil
+                        deferredShellCount = nil
                         if requiresUpgrade && replacementReady {
                             Logger.daemon.warning(
-                                "deferring daemon upgrade because live Project surface inventory is unavailable"
+                                "deferring daemon upgrade because the daemon did not say which shells it runs"
                             )
                         }
                     }
@@ -1013,17 +1036,17 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                         Logger.daemon.error(
                             "could not adopt daemon: durable peer readiness or runtime ownership claim failed"
                         )
-                        let liveProjectSuffix = deferredLiveProjectSurfaceCount.map {
-                            "; restarting will end its \($0) live Project surface(s)"
+                        let shellSuffix = deferredShellCount.map {
+                            "; restarting will end its \($0) running shell(s)"
                         } ?? ""
                         RemoteWorkLog.warningOffMain(
-                            "This machine's running daemon cannot own Projects because its durable peer listener is unavailable; restart the daemon\(liveProjectSuffix)"
+                            "This machine's running daemon cannot own Projects because its durable peer listener is unavailable; restart the daemon\(shellSuffix)"
                         )
                         return
                     }
-                    if let count = deferredLiveProjectSurfaceCount {
+                    if let count = deferredShellCount {
                         RemoteWorkLog.warningOffMain(
-                            "This machine has \(count) live Project surface(s); keeping daemon \(runningVersion ?? "unknown"); restart it after the Project finishes to upgrade"
+                            "This machine's daemon \(runningVersion ?? "unknown") runs \(count) shell(s) an update would end; keeping it until the app starts with none running"
                         )
                         let state = InPlaceUpdateState.deferredUntilShellsEnd(
                             runningVersion: runningVersion, liveSurfaces: count
@@ -1032,7 +1055,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
                     }
                     if replaceInPlaceAfterAdopt {
                         self.inPlaceUpdater.start(before: status)
-                    } else if deferredLiveProjectSurfaceCount == nil {
+                    } else if deferredShellCount == nil {
                         self.settleInPlaceUpdate(daemonIsCurrent: !requiresUpgrade)
                     }
                     self.warnIfAdoptedMobileListenerDiffersFromSettings()
