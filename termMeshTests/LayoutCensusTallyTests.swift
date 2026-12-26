@@ -143,4 +143,32 @@ final class LayoutCensusTallyTests: XCTestCase {
         XCTAssertEqual(fields["panes"] as? Int, 6)
         XCTAssertEqual(fields["surfaces"] as? Int, 9)
     }
+
+    func testTaskBoardCountsCoverEveryBoardAndSeparateFinishedTasks() throws {
+        let store = TeamDataStore.shared
+        let small = "census-small-\(UUID().uuidString)"
+        let large = "census-large-\(UUID().uuidString)"
+        let before = store.taskBoardCounts()
+        defer { [small, large].forEach { store.unregisterTeam($0) } }
+        for (team, count) in [(small, 1), (large, before.largestBoard + 2)] {
+            store.registerTeam(team, agents: [.init(name: "executor", instanceId: nil)])
+            for index in 0..<count {
+                _ = try XCTUnwrap(store.createTask(teamName: team, title: "task \(index)", assignee: "executor"))
+            }
+        }
+        let done = try XCTUnwrap(store.listTasks(teamName: large).first)
+        _ = try XCTUnwrap(store.updateTask(teamName: large, taskId: done.id, status: "completed"))
+
+        let counts = store.taskBoardCounts()
+        XCTAssertEqual(counts.boards, before.boards + 2)
+        XCTAssertEqual(counts.tasks, before.tasks + before.largestBoard + 3)
+        XCTAssertEqual(counts.finished, before.finished + 1)
+        XCTAssertEqual(counts.largestBoard, before.largestBoard + 2)
+
+        let fields = counts.contextFields()
+        XCTAssertEqual(fields["team_tasks"] as? Int, counts.tasks)
+        XCTAssertEqual(fields["team_tasks_finished"] as? Int, counts.finished)
+        XCTAssertEqual(fields["team_tasks_largest_board"] as? Int, counts.largestBoard)
+        XCTAssertEqual(fields["team_task_boards"] as? Int, counts.boards)
+    }
 }
