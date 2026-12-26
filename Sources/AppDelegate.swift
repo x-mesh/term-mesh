@@ -831,6 +831,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // Capture failed HTTP requests
             options.enableCaptureFailedRequests = true
         }
+        let clearedPorts = InheritedExceptionPorts.clear()
+        if clearedPorts != KERN_SUCCESS {
+            NSLog("Sentry exception port not cleared; child processes inherit it: %d", clearedPorts)
+        }
 
         if !isRunningUnderXCTest {
             PostHogAnalytics.shared.startIfNeeded()

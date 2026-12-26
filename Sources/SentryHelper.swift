@@ -15,6 +15,49 @@ func sentryBreadcrumb(_ message: String, category: String = "ui", data: [String:
     SentrySDK.addBreadcrumb(crumb)
 }
 
+/// Keeps Sentry's Mach exception port out of the processes the app starts.
+///
+/// A child inherits its parent's task exception ports, and `exec` keeps them. Sentry's
+/// handler does not check which task an exception came from, so a fault in a shell's
+/// program, even one the program recovers from, was filed as an app crash
+/// (TERM-MESH-KD). The second such fault ended the app: macOS rejects the reply of the
+/// handler's secondary thread with EXC_GUARD (SEND_INVALID_REPLY).
+///
+/// The daemon, and so every shell it owns, inherits the port, as does each `Process`.
+/// Only app-owned shells do not: they start through setuid `login`, which drops it.
+/// The port is therefore removed from the app instead of from each child. Sentry's
+/// signal handlers still report the app's own crashes, and `exec` resets those.
+enum InheritedExceptionPorts {
+    /// The exceptions Sentry's Mach handler registers for.
+    static let mask = exception_mask_t(
+        EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC
+            | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT
+    )
+
+    /// Call right after `SentrySDK.start`: a process started in between inherits the port.
+    /// Does nothing under a debugger: the ports are the debugger's then, and Sentry
+    /// does not register its own.
+    @discardableResult
+    static func clear() -> kern_return_t {
+        guard !isBeingTraced else { return KERN_SUCCESS }
+        return task_set_exception_ports(
+            mach_task_self_,
+            mask,
+            mach_port_t(MACH_PORT_NULL),
+            exception_behavior_t(bitPattern: UInt32(EXCEPTION_DEFAULT) | UInt32(MACH_EXCEPTION_CODES)),
+            THREAD_STATE_NONE
+        )
+    }
+
+    static var isBeingTraced: Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, u_int(name.count), &info, &size, nil, 0) == 0 else { return false }
+        return info.kp_proc.p_flag & P_TRACED != 0
+    }
+}
+
 /// Diagnostics for TERM-MESH-1D ("App Hanging: 5000 ms").
 ///
 /// Hang samples land inside a layout pass with no in-app view identity in the stack,

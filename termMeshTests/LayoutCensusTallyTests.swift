@@ -172,3 +172,46 @@ final class LayoutCensusTallyTests: XCTestCase {
         XCTAssertEqual(fields["team_task_boards"] as? Int, counts.boards)
     }
 }
+
+/// TERM-MESH-KD: a fault in a program run from a pane reached the app's Sentry handler.
+final class InheritedExceptionPortsTests: XCTestCase {
+    func testTheRunningAppHasNoExceptionPortForChildrenToInherit() throws {
+        try XCTSkipIf(InheritedExceptionPorts.isBeingTraced, "The debugger owns the exception ports")
+        XCTAssertEqual(try registeredPorts(), [])
+    }
+
+    func testClearRemovesARegisteredPort() throws {
+        try XCTSkipIf(InheritedExceptionPorts.isBeingTraced, "The debugger owns the exception ports")
+        var port = mach_port_t(MACH_PORT_NULL)
+        XCTAssertEqual(mach_port_allocate(mach_task_self_, MACH_PORT_RIGHT_RECEIVE, &port), KERN_SUCCESS)
+        defer { mach_port_mod_refs(mach_task_self_, port, MACH_PORT_RIGHT_RECEIVE, -1) }
+        XCTAssertEqual(
+            mach_port_insert_right(mach_task_self_, port, port, mach_msg_type_name_t(MACH_MSG_TYPE_MAKE_SEND)),
+            KERN_SUCCESS
+        )
+        let behavior = exception_behavior_t(bitPattern: UInt32(EXCEPTION_DEFAULT) | UInt32(MACH_EXCEPTION_CODES))
+        XCTAssertEqual(
+            task_set_exception_ports(mach_task_self_, InheritedExceptionPorts.mask, port, behavior, THREAD_STATE_NONE),
+            KERN_SUCCESS
+        )
+        XCTAssertEqual(try registeredPorts(), [port])
+
+        XCTAssertEqual(InheritedExceptionPorts.clear(), KERN_SUCCESS)
+
+        XCTAssertEqual(try registeredPorts(), [])
+    }
+
+    private func registeredPorts() throws -> [mach_port_t] {
+        let capacity = 32
+        var count = mach_msg_type_number_t(capacity)
+        var masks = [exception_mask_t](repeating: 0, count: capacity)
+        var ports = [mach_port_t](repeating: 0, count: capacity)
+        var behaviors = [exception_behavior_t](repeating: 0, count: capacity)
+        var flavors = [thread_state_flavor_t](repeating: 0, count: capacity)
+        let result = task_get_exception_ports(
+            mach_task_self_, InheritedExceptionPorts.mask, &masks, &count, &ports, &behaviors, &flavors
+        )
+        XCTAssertEqual(result, KERN_SUCCESS)
+        return ports.prefix(Int(count)).filter { $0 != mach_port_t(MACH_PORT_NULL) }
+    }
+}
