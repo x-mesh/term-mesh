@@ -63,7 +63,6 @@ struct TaskUncommittedCheck: Codable, Equatable {
     }
 
     func dictionary(now: Date = Date()) -> [String: Any] {
-        let formatter = ISO8601DateFormatter()
         let neverFinished = state == .pending
             && now.timeIntervalSince(requestedAt) > Self.staleAfter
         return [
@@ -72,8 +71,8 @@ struct TaskUncommittedCheck: Codable, Equatable {
             "count": count as Any? ?? NSNull(),
             "paths": paths as Any? ?? NSNull(),
             "reason": (neverFinished ? "check_did_not_finish" : reason) as Any? ?? NSNull(),
-            "requested_at": formatter.string(from: requestedAt),
-            "checked_at": checkedAt.map { formatter.string(from: $0) } as Any? ?? NSNull(),
+            "requested_at": sharedISO8601.string(from: requestedAt),
+            "checked_at": checkedAt.map { sharedISO8601.string(from: $0) } as Any? ?? NSNull(),
         ]
     }
 }

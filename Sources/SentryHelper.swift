@@ -200,6 +200,7 @@ enum LayoutHangDiagnostics {
         }
         census.merge(portalTally.portalFields(entries: portal.entries, truncated: portalBudget <= 0)) { _, new in new }
         census.merge(workspaceCounts.contextFields()) { _, new in new }
+        census.merge(TeamDataStore.shared.taskBoardCounts().contextFields()) { _, new in new }
         // The census runs on the main thread every 2 s; this keeps its own cost visible.
         census["census_ms"] = (CACurrentMediaTime() - startedAt) * 1_000
         return census
@@ -410,6 +411,23 @@ struct LayoutCensusWorkspaceCounts {
             "mounted_workspaces": mountedWorkspaces,
             "panes": panes,
             "surfaces": surfaces,
+        ]
+    }
+}
+
+/// Task board sizes in a hang report. Counts only: no titles, team names or paths.
+struct TaskBoardCounts: Equatable {
+    var boards = 0
+    var tasks = 0
+    var finished = 0
+    var largestBoard = 0
+
+    func contextFields() -> [String: Any] {
+        [
+            "team_task_boards": boards,
+            "team_tasks": tasks,
+            "team_tasks_finished": finished,
+            "team_tasks_largest_board": largestBoard,
         ]
     }
 }

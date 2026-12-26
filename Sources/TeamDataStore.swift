@@ -2378,6 +2378,21 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         return filtered
     }
 
+    /// Sizes of all task boards, for hang reports. `fleetState` rebuilds every
+    /// task on the main thread, so its cost grows with these.
+    func taskBoardCounts() -> TaskBoardCounts {
+        lock.lock()
+        defer { lock.unlock() }
+        var counts = TaskBoardCounts()
+        for tasks in taskBoards.values {
+            counts.boards += 1
+            counts.tasks += tasks.count
+            counts.finished += tasks.count { TeamOrchestrator.isTerminalTaskStatusForBudget($0.status) }
+            counts.largestBoard = max(counts.largestBoard, tasks.count)
+        }
+        return counts
+    }
+
     /// Board-clock coordination measurements. Agent-reported durations are
     /// intentionally excluded; only persisted request, task, and message
     /// timestamps participate.
@@ -3020,22 +3035,22 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
             "worktree_removed": task.worktreeRemoved as Any? ?? NSNull(),
             "uncommitted_check": task.uncommittedCheck?.current(forTaskStatus: task.status)?.dictionary() as Any? ?? NSNull(),
             "tool_failures": task.toolFailures?.current(forTaskStatus: task.status)?.dictionary as Any? ?? NSNull(),
-            "created_at": ISO8601DateFormatter().string(from: task.createdAt),
-            "updated_at": ISO8601DateFormatter().string(from: task.updatedAt),
+            "created_at": sharedISO8601.string(from: task.createdAt),
+            "updated_at": sharedISO8601.string(from: task.updatedAt),
             "needs_attention": Self.taskNeedsAttention(task, threshold: staleTaskThreshold),
             "is_stale": Self.isTaskStale(task, threshold: staleTaskThreshold),
         ]
         if let startedAt = task.startedAt {
-            dict["started_at"] = ISO8601DateFormatter().string(from: startedAt)
+            dict["started_at"] = sharedISO8601.string(from: startedAt)
         }
         if let completedAt = task.completedAt {
-            dict["completed_at"] = ISO8601DateFormatter().string(from: completedAt)
+            dict["completed_at"] = sharedISO8601.string(from: completedAt)
         }
         if let worktreeFinishedAt = task.worktreeFinishedAt {
-            dict["worktree_finished_at"] = ISO8601DateFormatter().string(from: worktreeFinishedAt)
+            dict["worktree_finished_at"] = sharedISO8601.string(from: worktreeFinishedAt)
         }
         if let lastProgressAt = task.lastProgressAt {
-            dict["last_progress_at"] = ISO8601DateFormatter().string(from: lastProgressAt)
+            dict["last_progress_at"] = sharedISO8601.string(from: lastProgressAt)
         }
         if let stale = Self.staleAgeSeconds(for: task, threshold: staleTaskThreshold) {
             dict["stale_seconds"] = stale
