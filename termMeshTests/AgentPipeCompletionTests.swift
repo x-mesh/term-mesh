@@ -1289,6 +1289,15 @@ final class TaskUncommittedCheckTests: XCTestCase {
         XCTAssertFalse(finished.answersRepeatedReport(ofStatus: "completed", checkout: "/wt", at: soon))
     }
 
+    func testTheCheckWritesItsTimesAsISO8601() {
+        var check = TaskUncommittedCheck.pending(
+            checkout: "/x", forStatus: "completed", at: Date(timeIntervalSince1970: 1_798_167_502))
+        XCTAssertEqual(check.dictionary()["requested_at"] as? String, "2026-12-25T02:58:22Z")
+        XCTAssertTrue(check.dictionary()["checked_at"] is NSNull)
+        check.checkedAt = Date(timeIntervalSince1970: 1_798_167_503)
+        XCTAssertEqual(check.dictionary()["checked_at"] as? String, "2026-12-25T02:58:23Z")
+    }
+
     func testAPendingCheckThatNeverFinishesReadsAsUnknown() {
         let start = Date()
         let check = TaskUncommittedCheck.pending(checkout: "/x", forStatus: "blocked", at: start)

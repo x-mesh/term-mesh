@@ -10,7 +10,7 @@ import PeerProto
 /// timestamps per task, and both the Review Board and the dashboard rebuild it
 /// every few seconds, so the allocations dominated the dictionary build. A
 /// formatter is safe to share while nothing mutates it.
-private let sharedISO8601 = ISO8601DateFormatter()
+let sharedISO8601 = ISO8601DateFormatter()
 
 enum TermMeshDaemonProtocol {
     static let maxOperationEnvelopeBytes = 64 * 1024
@@ -10355,7 +10355,7 @@ final class TeamOrchestrator: ObservableObject {
         return (String(data: data, encoding: .utf8) ?? "", true)
     }
 
-    nonisolated private static func isTerminalTaskStatusForBudget(_ status: String) -> Bool {
+    nonisolated static func isTerminalTaskStatusForBudget(_ status: String) -> Bool {
         ["completed", "failed", "abandoned", "cancelled"].contains(status)
     }
 
