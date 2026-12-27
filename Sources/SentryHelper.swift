@@ -1,4 +1,5 @@
 import AppKit
+import IOKit
 import QuartzCore
 import Sentry
 #if DEBUG
@@ -298,6 +299,8 @@ enum LayoutHangDiagnostics {
         var ctx = census
         ctx["stall_seconds"] = String(format: "%.1f", since)
         ctx["last_measured_host"] = host
+        ctx.merge(HangPowerState.wakeFields(wakeTime: HangPowerState.lastWakeTime(), now: Date())) { _, new in new }
+        ctx.merge(HangPowerState.capabilityFields(HangPowerState.systemCapabilities())) { _, new in new }
         // No census refresh here: the main thread is the thing that is stuck. These
         // counts are from the last sample before the stall, so `stall_seconds` doubles
         // as their age.
@@ -311,6 +314,51 @@ enum LayoutHangDiagnostics {
             crumb.setData(value: value, key: key)
         }
         SentrySDK.addBreadcrumb(crumb)
+    }
+}
+
+/// Tells a hang during a short wake of a sleeping Mac from one somebody could see.
+///
+/// Many reported hangs start seconds after a 15-minute gap in the breadcrumbs, which
+/// looks like macOS waking a sleeping Mac by itself. The events carried nothing to
+/// confirm it: a small `seconds_since_wake` with `full_wake` false does.
+enum HangPowerState {
+    /// When the kernel last woke from sleep, or nil if it has not slept since boot.
+    static func lastWakeTime() -> Date? {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctlbyname("kern.waketime", &time, &size, nil, 0) == 0 else { return nil }
+        return wakeDate(from: time)
+    }
+
+    static func wakeDate(from time: timeval) -> Date? {
+        guard time.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_usec) / 1_000_000)
+    }
+
+    static func wakeFields(wakeTime: Date?, now: Date) -> [String: Any] {
+        guard let wakeTime else { return ["slept_since_boot": false] }
+        return [
+            "slept_since_boot": true,
+            "seconds_since_wake": Int(now.timeIntervalSince(wakeTime).rounded()),
+        ]
+    }
+
+    /// The parts of the system the kernel has powered: CPU 1, graphics 2, audio 4,
+    /// network 8. Read from the I/O registry rather than asked of WindowServer, which
+    /// can be what the main thread is stuck on. `CGDisplayIsAsleep` is no substitute:
+    /// it answers for a virtual display while the real one is off.
+    static func systemCapabilities() -> Int? {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "System Capabilities" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Int
+    }
+
+    static func capabilityFields(_ capabilities: Int?) -> [String: Any] {
+        guard let capabilities else { return [:] }
+        return ["system_capabilities": capabilities, "full_wake": capabilities & 2 != 0]
     }
 }
 
