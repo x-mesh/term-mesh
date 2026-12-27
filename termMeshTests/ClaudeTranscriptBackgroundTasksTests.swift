@@ -53,6 +53,18 @@ final class ClaudeTranscriptBackgroundTasksTests: XCTestCase {
                 """]])
     }
 
+    func testTimestampsParseWithAndWithoutFractionalSeconds() {
+        let whole = Date(timeIntervalSince1970: 1_790_000_000)
+        for _ in 0..<2 {
+            XCTAssertEqual(ClaudeTranscriptBackgroundTracker.parseTimestamp("2026-09-21T14:13:20Z"), whole)
+            XCTAssertEqual(
+                ClaudeTranscriptBackgroundTracker.parseTimestamp("2026-09-21T14:13:20.250Z"),
+                whole.addingTimeInterval(0.25)
+            )
+            XCTAssertNil(ClaudeTranscriptBackgroundTracker.parseTimestamp("not a date"))
+        }
+    }
+
     func testLaunchThenNotificationCompletesTheTask() {
         var tracker = ClaudeTranscriptBackgroundTracker()
         tracker.ingest(line: launch, now: t0)
