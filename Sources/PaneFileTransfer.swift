@@ -136,22 +136,31 @@ enum PaneFileTransfer {
         return path.isEmpty ? nil : path
     }
 
-    /// `path` as an absolute path on the source host.
+    /// `path` as an absolute path on the source host. A `~/` path stays as it
+    /// is: only that host knows its home directory (`shellPath`).
     static func resolvedPath(_ path: String, from directory: String) -> String {
-        if path.hasPrefix("/") { return path }
+        if path.hasPrefix("/") || path.hasPrefix("~/") { return path }
         return directory.hasSuffix("/") ? directory + path : directory + "/" + path
     }
 
     // MARK: - Scripts
 
+    /// `path` as one shell word; `~/` becomes the home directory of the host
+    /// that runs the script.
+    private static func shellPath(_ path: String) -> String {
+        path.hasPrefix("~/")
+            ? "\"$HOME\"/" + RemotePasteTransfer.shellQuote(String(path.dropFirst(2)))
+            : RemotePasteTransfer.shellQuote(path)
+    }
+
     /// Exit 3: missing, 4: not a regular file, 5: unreadable. Prints the size.
     static func probeScript(path: String) -> String {
-        let p = RemotePasteTransfer.shellQuote(path)
+        let p = shellPath(path)
         return "p=\(p); [ -e \"$p\" ] || exit 3; [ -f \"$p\" ] || exit 4; [ -r \"$p\" ] || exit 5; wc -c < \"$p\""
     }
 
     static func readScript(path: String) -> String {
-        "exec cat -- \(RemotePasteTransfer.shellQuote(path))"
+        "exec cat -- \(shellPath(path))"
     }
 
     /// Reads exactly `bytes` from stdin into `directory` and prints the
@@ -204,16 +213,18 @@ enum PaneFileTransfer {
     // MARK: - Transfer
 
     /// Copy `path` (absolute, or relative to `source.directory`) into
-    /// `target.directory`. Blocking: call it off the main thread.
+    /// `target.directory`, as `name` or else under its own name. Blocking:
+    /// call it off the main thread.
     static func copy(
         path: String,
         from source: Location,
         to target: Location,
+        name: String? = nil,
         cap: Int64 = defaultCapBytes,
         timeout: TimeInterval = transferTimeout
     ) -> Result<Placed, Failure> {
         let sourcePath = resolvedPath(path, from: source.directory)
-        let rawName = (sourcePath as NSString).lastPathComponent
+        let rawName = name ?? (sourcePath as NSString).lastPathComponent
         guard let name = sanitizedName(rawName) else { return .failure(.invalidName(rawName)) }
 
         let started = Date()
@@ -446,7 +457,7 @@ enum PaneFileTransfer {
             guard let data = pasteboard.data(forType: pasteboardType),
                   let reference = try? JSONDecoder().decode(Reference.self, from: data),
                   reference.token == launchToken,
-                  reference.path.hasPrefix("/"),
+                  reference.path.hasPrefix("/") || reference.path.hasPrefix("~/"),
                   !reference.path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
             else { return nil }
             return reference
@@ -491,14 +502,48 @@ enum PaneFileTransfer {
 
     // MARK: - Panes
 
+    /// The machine a terminal pane's shell runs on.
+    @MainActor
+    static func endpoint(ofPanel panelId: UUID) -> Result<Endpoint, Failure> {
+        guard let (_, panel) = terminalPanel(id: panelId) else { return .failure(.paneNotFound) }
+        return endpoint(of: panel)
+    }
+
+    @MainActor
+    private static func endpoint(of panel: TerminalPanel) -> Result<Endpoint, Failure> {
+        // A shell this Mac's daemon owns also has a session, but runs here.
+        guard panel.shellRunsOnAnotherMachine else {
+            if panel.peerPaneSession == nil, let login = PaneSSHSession.destination(for: panel.surface) {
+                return .success(.ssh(login))
+            }
+            return .success(.local)
+        }
+        guard let session = panel.peerPaneSession else {
+            return .failure(.unsupportedPane("This remote pane is not connected"))
+        }
+        guard let tunnel = session.lease.tunnel, !tunnel.sshTarget.isEmpty else {
+            return .failure(.unsupportedPane("This remote pane has no SSH route to copy files over"))
+        }
+        return .success(.ssh(RemotePasteTransfer.Destination(
+            sshTarget: tunnel.sshTarget,
+            port: tunnel.port,
+            identityFile: tunnel.identityFile
+        )))
+    }
+
     /// Where a terminal pane is right now. A remote pane's directory is asked
     /// of its host each time: the cached sidebar value can be minutes old.
     @MainActor
     static func location(ofPanel panelId: UUID) async -> Result<Location, Failure> {
         guard let found = terminalPanel(id: panelId) else { return .failure(.paneNotFound) }
         let (workspace, panel) = found
+        let endpoint: Endpoint
+        switch Self.endpoint(of: panel) {
+        case .success(let found): endpoint = found
+        case .failure(let failure): return .failure(failure)
+        }
         guard let session = panel.peerPaneSession else {
-            if let destination = PaneSSHSession.destination(for: panel.surface) {
+            if case .ssh(let destination) = endpoint {
                 return await loginDirectory(of: destination)
             }
             guard let directory = workspace.panelDirectories[panelId], directory.hasPrefix("/") else {
@@ -506,22 +551,14 @@ enum PaneFileTransfer {
             }
             return .success(Location(endpoint: .local, directory: directory))
         }
-        guard let tunnel = session.lease.tunnel, !tunnel.sshTarget.isEmpty else {
-            return .failure(.unsupportedPane("This remote pane has no SSH route to copy files over"))
-        }
-        let destination = RemotePasteTransfer.Destination(
-            sshTarget: tunnel.sshTarget,
-            port: tunnel.port,
-            identityFile: tunnel.identityFile
-        )
         let wanted = session.originSurface.surfaceID
         do {
             let surfaces = try await PeerPaneSession.listSurfaces(on: session.lease)
             guard let directory = surfaces.first(where: { $0.surfaceID == wanted })?.cwd,
                   directory.hasPrefix("/") else { return .failure(.noDirectory) }
-            return .success(Location(endpoint: .ssh(destination), directory: directory))
+            return .success(Location(endpoint: endpoint, directory: directory))
         } catch {
-            return .failure(.transport("Could not ask \(tunnel.sshTarget) for the pane's directory: \(error.localizedDescription)"))
+            return .failure(.transport("Could not ask \(endpoint.hostLabel) for the pane's directory: \(error.localizedDescription)"))
         }
     }
 
@@ -596,7 +633,7 @@ enum PaneFileTransfer {
     }
 
     @MainActor
-    private static func terminalPanel(id panelId: UUID) -> (Workspace, TerminalPanel)? {
+    static func terminalPanel(id panelId: UUID) -> (Workspace, TerminalPanel)? {
         guard let app = AppDelegate.shared else { return nil }
         for windowContext in app.mainWindowContexts.values {
             for workspace in windowContext.tabManager.tabs {

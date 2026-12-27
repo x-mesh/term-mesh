@@ -193,15 +193,27 @@ enum GhosttyPasteboardHelper {
         return nil
     }
 
+    /// Whether a paste would insert text, not a file URL or a picture.
+    static func holdsPlainText(_ pasteboard: NSPasteboard) -> Bool {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL]
+        return urls?.isEmpty != false
+            && pasteboard.availableType(from: [.string, utf8PlainTextType]) != nil
+    }
+
     static func hasString(for location: ghostty_clipboard_e) -> Bool {
         guard let pasteboard = pasteboard(for: location) else { return false }
         return (stringContents(from: pasteboard) ?? "").isEmpty == false
     }
 
-    static func writeString(_ string: String, to location: ghostty_clipboard_e) {
+    /// `sourcePanelId` is the pane the text was copied in; a copied path
+    /// remembers it so a paste can find the file (`PanePathPaste`).
+    static func writeString(_ string: String, to location: ghostty_clipboard_e, copiedIn sourcePanelId: UUID?) {
         guard let pasteboard = pasteboard(for: location) else { return }
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
+        if let sourcePanelId {
+            PanePathPaste.Origin(sourcePanelId: sourcePanelId).add(to: pasteboard, for: string)
+        }
     }
 
     private static func escapeForShell(_ value: String) -> String {
@@ -2295,6 +2307,57 @@ final class TerminalSurface: Identifiable, ObservableObject {
         }
     }
 
+    /// Paste the file a copied path names: copied into this pane's current
+    /// directory when the path came from another machine, otherwise just its
+    /// path. A clipboard that already holds a file pastes the way Cmd+V does.
+    @MainActor
+    func pasteAsFile() {
+        let pasteboard = NSPasteboard.general
+        guard let path = PanePathPaste.filePath(on: pasteboard) else {
+            if PaneFileTransfer.Reference.read(from: pasteboard) == nil,
+               GhosttyPasteboardHelper.holdsPlainText(pasteboard) || pasteboard.types?.isEmpty != false {
+                reportPasteFailure("The clipboard has no file path. Copy an absolute path or one that starts with ~/.")
+            } else {
+                _ = performBindingAction("paste_from_clipboard")
+            }
+            return
+        }
+        // "Copy Selected Path" also puts the plain path on the clipboard.
+        let source = PaneFileTransfer.Reference.read(from: pasteboard)?.sourcePanelId
+            ?? PanePathPaste.Origin.read(from: pasteboard)?.sourcePanelId
+        let panelId = id
+        hostedView.beginRemotePasteTransfer()
+        let owner = WeakRef(self)
+        Task { @MainActor in
+            let outcome = await PanePathPaste.bring(
+                path, copiedIn: source, toPanel: panelId, placement: .currentDirectory
+            )
+            guard let self = owner.value else { return }
+            self.hostedView.endRemotePasteTransfer()
+            switch outcome {
+            case .success(let placed):
+                let text = GhosttyNSView.escapeDropForShell(placed)
+                if let imeTextView = self.hostedView.findIMETextView() {
+                    imeTextView.insertShelfText(text)
+                } else {
+                    self.sendText(text)
+                }
+            case .failure(let failure):
+                RemoteWorkLog.info("Copied path not pasted as a file: \(failure.message)")
+                self.reportPasteFailure(failure.message)
+            }
+        }
+    }
+
+    @MainActor
+    private func reportPasteFailure(_ message: String) {
+        if let window = hostedView.window {
+            PaneFileTransfer.presentFailure([message], in: window)
+        } else {
+            NSSound.beep()
+        }
+    }
+
     /// Swap each Shelf attachment's local path for the copy that landed on the
     /// peer. Longest local path first, so an attachment path that prefixes
     /// another one cannot corrupt it mid-rewrite. Pure and nonisolated so the
@@ -3840,6 +3903,10 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         _ = performBindingAction("paste_from_clipboard")
     }
 
+    @objc private func pasteAsFile(_ sender: Any?) {
+        terminalSurface?.pasteAsFile()
+    }
+
     @IBAction func pasteAsPlainText(_ sender: Any?) {
         _ = performBindingAction("paste_from_clipboard")
     }
@@ -4861,6 +4928,14 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         }
         let pasteItem = menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
         pasteItem.target = self
+        if PanePathPaste.filePath(on: .general) != nil {
+            let pasteFileItem = menu.addItem(
+                withTitle: "Paste as File",
+                action: #selector(pasteAsFile(_:)),
+                keyEquivalent: ""
+            )
+            pasteFileItem.target = self
+        }
         let sendFileItem = menu.addItem(
             withTitle: "Send File to This Pane…",
             action: #selector(sendFileToPane(_:)),
@@ -4952,7 +5027,7 @@ func pushTargetSurfaceSize(_ size: CGSize) {
         let window = self.window
         Task { @MainActor in
             let path: String
-            if selected.path.hasPrefix("/") {
+            if selected.path.hasPrefix("/") || selected.path.hasPrefix("~/") {
                 path = selected.path
             } else {
                 switch await PaneFileTransfer.location(ofPanel: selected.sourcePanelId) {

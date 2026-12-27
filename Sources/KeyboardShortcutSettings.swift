@@ -13,6 +13,7 @@ enum KeyboardShortcutSettings {
         case showNotifications
         case jumpToUnread
         case triggerFlash
+        case pasteAsFile
 
         // Navigation
         case nextSurface
@@ -60,6 +61,7 @@ enum KeyboardShortcutSettings {
             case .showNotifications: return "Show Notifications"
             case .jumpToUnread: return "Jump to Latest Unread"
             case .triggerFlash: return "Flash Focused Panel"
+            case .pasteAsFile: return "Paste as File"
             case .nextSurface: return "Next Surface"
             case .prevSurface: return "Previous Surface"
             case .nextSidebarTab: return "Next Workspace"
@@ -97,6 +99,7 @@ enum KeyboardShortcutSettings {
             case .showNotifications: return "shortcut.showNotifications"
             case .jumpToUnread: return "shortcut.jumpToUnread"
             case .triggerFlash: return "shortcut.triggerFlash"
+            case .pasteAsFile: return "shortcut.pasteAsFile"
             case .nextSidebarTab: return "shortcut.nextSidebarTab"
             case .prevSidebarTab: return "shortcut.prevSidebarTab"
             case .renameTab: return "shortcut.renameTab"
@@ -142,6 +145,8 @@ enum KeyboardShortcutSettings {
                 return StoredShortcut(key: "u", command: true, shift: true, option: false, control: false)
             case .triggerFlash:
                 return StoredShortcut(key: "h", command: true, shift: true, option: false, control: false)
+            case .pasteAsFile:
+                return StoredShortcut(key: "v", command: true, shift: false, option: true, control: false)
             case .nextSidebarTab:
                 return StoredShortcut(key: "]", command: true, shift: false, option: false, control: true)
             case .prevSidebarTab:

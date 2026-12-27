@@ -3452,6 +3452,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return true
         }
 
+        if matchShortcut(event: event, shortcut: KeyboardShortcutSettings.shortcut(for: .pasteAsFile)),
+           let terminal = tabManager?.selectedTerminalPanel?.surface {
+            terminal.pasteAsFile()
+            return true
+        }
+
         if normalizedFlags == [.command], chars == "q" {
             return handleQuitShortcutWarning()
         }

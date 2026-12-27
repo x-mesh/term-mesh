@@ -105,6 +105,111 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertNil(PaneFileTransfer.Reference.read(from: pasteboard), "references are absolute")
     }
 
+    func test_reference_keepsAHomeRelativePath() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PaneFileTransferTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+
+        PaneFileTransfer.Reference(sourcePanelId: UUID(), path: "~/Downloads/a.pdf").write(to: pasteboard)
+
+        XCTAssertEqual(PaneFileTransfer.Reference.read(from: pasteboard)?.path, "~/Downloads/a.pdf")
+        XCTAssertEqual(PaneFileTransfer.resolvedPath("~/Downloads/a.pdf", from: "/srv"), "~/Downloads/a.pdf")
+    }
+
+    // MARK: - Copied paths
+
+    func test_pathFromCopied_acceptsOnePathAndNothingElse() {
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/Users/me/변경사항.pdf\n"), "/Users/me/변경사항.pdf")
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "~/Downloads/a.pdf"), "~/Downloads/a.pdf")
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/tmp/Screen\\ Shot.png"), "/tmp/Screen Shot.png")
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/Users/me/Screen Shot.png"), "/Users/me/Screen Shot.png")
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/review src/a.swift"), "a slash command")
+        XCTAssertNil(PanePathPaste.path(fromCopied: "// see src/a.swift"), "a comment")
+        XCTAssertNil(PanePathPaste.path(fromCopied: "src/a.swift"))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "~/"))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "https://example.com/a"))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/tmp/a\u{1B}[31m"))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/tmp/" + String(repeating: "a", count: 5000)))
+    }
+
+    func test_pathFromCopied_joinsAPathAProgramWrapped() {
+        XCTAssertEqual(
+            PanePathPaste.path(fromCopied: "/Users/me/Downloads/oci-\n  tools.pdf"),
+            "/Users/me/Downloads/oci-tools.pdf"
+        )
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/a/b\r\n/c.txt"), "/a/b/c.txt")
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/a/b.txt\nand some prose"))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/a/b.txt\n\n/c/d.txt"))
+    }
+
+    func test_origin_isAddedOnlyToAPathAndLeavesTheText() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PaneFileTransferTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let origin = PanePathPaste.Origin(sourcePanelId: UUID())
+        func write(_ text: String, _ origin: PanePathPaste.Origin) {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            origin.add(to: pasteboard, for: text)
+        }
+
+        write("/srv/app/out.log", origin)
+        XCTAssertEqual(PanePathPaste.Origin.read(from: pasteboard), origin)
+        XCTAssertEqual(pasteboard.string(forType: .string), "/srv/app/out.log")
+        XCTAssertEqual(PanePathPaste.filePath(on: pasteboard), "/srv/app/out.log")
+
+        write("echo hello", origin)
+        XCTAssertNil(PanePathPaste.Origin.read(from: pasteboard))
+        XCTAssertNil(PanePathPaste.filePath(on: pasteboard))
+
+        write("/srv/app/out.log", PanePathPaste.Origin(sourcePanelId: UUID(), token: UUID()))
+        XCTAssertNil(PanePathPaste.Origin.read(from: pasteboard), "a foreign token")
+    }
+
+    func test_filePath_ignoresAFileURL() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("PaneFileTransferTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([try makeSource("a.txt", "a") as NSURL])
+
+        XCTAssertFalse(GhosttyPasteboardHelper.holdsPlainText(pasteboard))
+        XCTAssertNil(PanePathPaste.filePath(on: pasteboard))
+    }
+
+    func test_takesFiles_onlyForCodingAgents() {
+        XCTAssertTrue(PanePathPaste.takesFiles(.claude))
+        XCTAssertTrue(PanePathPaste.takesFiles(.codex))
+        XCTAssertFalse(PanePathPaste.takesFiles(.neovim))
+        XCTAssertFalse(PanePathPaste.takesFiles(.tmux))
+    }
+
+    func test_probeAndReadScripts_expandHomeOnTheHostThatRunsThem() throws {
+        try makeSource("it's $x.txt", "home")
+        for (script, expected) in [
+            (PaneFileTransfer.probeScript(path: "~/it's $x.txt"), "4"),
+            (PaneFileTransfer.readScript(path: "~/it's $x.txt"), "home"),
+        ] {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", script]
+            process.environment = ["HOME": source.path, "PATH": "/usr/bin:/bin"]
+            process.standardOutput = output
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            XCTAssertEqual(text.trimmingCharacters(in: .whitespacesAndNewlines), expected)
+        }
+    }
+
+    func test_copy_usesTheGivenNameAndStillNumbersIt() throws {
+        try makeSource("a.txt", "one")
+        for _ in 0..<2 {
+            _ = try PaneFileTransfer.copy(
+                path: "a.txt", from: sourceLocation, to: targetLocation, name: "17-a.txt"
+            ).get()
+        }
+        XCTAssertEqual(try targetNames(), ["17-a-1.txt", "17-a.txt"])
+    }
+
     func test_needsCopy_onlyAcrossHosts() {
         let server = PaneFileTransfer.Endpoint.ssh(
             RemotePasteTransfer.Destination(sshTarget: "root@jwserver69", port: nil, identityFile: nil)

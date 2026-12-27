@@ -189,7 +189,7 @@ enum RemotePasteTransfer {
 
     /// A name that cannot collide with an earlier paste, so a second paste of
     /// the same picture never lands on a file an agent is still reading.
-    private static func uniqueName(for path: String) -> String {
+    static func uniqueName(for path: String) -> String {
         let base = (path as NSString).lastPathComponent
         let stamp = UInt64(Date().timeIntervalSince1970 * 1000)
         return "\(stamp)-\(base)"
