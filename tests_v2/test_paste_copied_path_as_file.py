@@ -15,7 +15,8 @@ The path is copied with OSC 52, the way Claude Code and Codex copy.
    in the paste cache and its path is pasted.
 5. Local path, Paste as File in the relay pane: the viewer's file lands in
    that shell's current directory.
-6. A `~/` path that is wrapped over two lines is found on the host.
+6. A `~/` path that is wrapped over two lines is found on the host. Pasted
+   with the Cmd+Option+V key event; the other steps call the action.
 
 SKIP without the staged remote fixture. The linux group of
 scripts/e2e-relay-suite.sh runs it.
@@ -164,11 +165,13 @@ def run(c, target: str, pane: str, local: str, work: Path, token: str) -> None:
 
     _copy_in_pane(c, pane, f"~/tm-paste-\n  {token}-home.txt")
     _clear(c, local)
-    _paste(c, local, as_file=True)
+    c.focus_surface(local)
+    time.sleep(0.5)
+    c.simulate_shortcut("cmd+opt+v")
     home_file = here / f"tm-paste-{token}-home.txt"
     _check(relay._wait(home_file.exists, 30), f"the ~/ path brought nothing: {c.read_terminal_text(local)!r}")
     _check(home_file.read_text() == "home copy", f"wrong file: {home_file.read_text()!r}")
-    print("PASS 6: a wrapped ~/ path is found in the host's home")
+    print("PASS 6: Cmd+Option+V finds a wrapped ~/ path in the host's home")
 
 
 def main() -> int:
