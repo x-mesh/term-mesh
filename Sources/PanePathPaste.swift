@@ -25,7 +25,7 @@ enum PanePathPaste {
         /// Add the origin to `text`, just written to `pasteboard`, when the
         /// text is a path. Other copies carry nothing extra.
         func add(to pasteboard: NSPasteboard, for text: String) {
-            guard PanePathPaste.path(fromCopied: text) != nil,
+            guard PanePathPaste.path(fromCopied: text, allowingRootFile: true) != nil,
                   let data = try? JSONEncoder().encode(self) else { return }
             pasteboard.addTypes([Self.pasteboardType], owner: nil)
             pasteboard.setData(data, forType: Self.pasteboardType)
@@ -44,10 +44,11 @@ enum PanePathPaste {
     /// The one absolute or `~/` path that copied text consists of, or nil.
     ///
     /// The first name must be followed by another one, so `/review src/a` is
-    /// a slash command and not a path. A program that wraps its own output
-    /// breaks a long path into lines, which are joined again when none of
-    /// them holds a space.
-    static func path(fromCopied text: String) -> String? {
+    /// a slash command and not a path. `allowingRootFile` drops that rule for
+    /// callers where the user asked for a file, so `/vmlinuz` counts too.
+    /// A program that wraps its own output breaks a long path into lines,
+    /// which are joined again when none of them holds a space.
+    static func path(fromCopied text: String, allowingRootFile: Bool = false) -> String? {
         guard text.utf8.count <= longestPath else { return nil }
         let lines = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -61,6 +62,7 @@ enum PanePathPaste {
         else { return nil }
         if path.hasPrefix("~/") { return path.count > 2 ? path : nil }
         guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
+        if allowingRootFile { return path.count > 1 ? path : nil }
         let firstWord = path.dropFirst().prefix { $0 != " " }
         return firstWord.contains("/") ? path : nil
     }
@@ -89,8 +91,12 @@ enum PanePathPaste {
         guard let (_, target) = PaneFileTransfer.terminalPanel(id: targetPanelId),
               let cli = target.agentCLI, takesFiles(cli) else { return .text }
         // A path copied outside a pane is a path on this Mac.
-        guard let origin = Origin.read(from: pasteboard),
-              let path = pasteboard.string(forType: .string).flatMap(path(fromCopied:)) else { return nil }
+        guard let origin = Origin.read(from: pasteboard) else { return nil }
+        guard let path = pasteboard.string(forType: .string).flatMap({ path(fromCopied: $0) }) else {
+            // A slash command or a file in `/`. The old transfer looks for it
+            // on this Mac, which is right only for a pane of this Mac.
+            return PaneFileTransfer.endpoint(ofPanel: origin.sourcePanelId) == .success(.local) ? nil : .text
+        }
         guard origin.sourcePanelId != targetPanelId,
               needsCopy(from: origin.sourcePanelId, to: targetPanelId) else { return .text }
         return .deferred {
@@ -132,7 +138,7 @@ enum PanePathPaste {
     /// no file.
     static func filePath(on pasteboard: NSPasteboard) -> String? {
         guard GhosttyPasteboardHelper.holdsPlainText(pasteboard) else { return nil }
-        return pasteboard.string(forType: .string).flatMap(path(fromCopied:))
+        return pasteboard.string(forType: .string).flatMap { path(fromCopied: $0, allowingRootFile: true) }
     }
 
     // MARK: - Transfer

@@ -131,6 +131,15 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertNil(PanePathPaste.path(fromCopied: "/tmp/" + String(repeating: "a", count: 5000)))
     }
 
+    func test_pathFromCopied_acceptsAFileInTheRootOnlyWhenAsked() {
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/vmlinuz"), "could be a slash command")
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/vmlinuz\n", allowingRootFile: true), "/vmlinuz")
+        XCTAssertEqual(PanePathPaste.path(fromCopied: "/my file.txt", allowingRootFile: true), "/my file.txt")
+        XCTAssertNil(PanePathPaste.path(fromCopied: "/", allowingRootFile: true))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "// a comment", allowingRootFile: true))
+        XCTAssertNil(PanePathPaste.path(fromCopied: "vmlinuz", allowingRootFile: true))
+    }
+
     func test_pathFromCopied_joinsAPathAProgramWrapped() {
         XCTAssertEqual(
             PanePathPaste.path(fromCopied: "/Users/me/Downloads/oci-\n  tools.pdf"),
@@ -155,6 +164,10 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertEqual(PanePathPaste.Origin.read(from: pasteboard), origin)
         XCTAssertEqual(pasteboard.string(forType: .string), "/srv/app/out.log")
         XCTAssertEqual(PanePathPaste.filePath(on: pasteboard), "/srv/app/out.log")
+
+        write("/vmlinuz", origin)
+        XCTAssertEqual(PanePathPaste.Origin.read(from: pasteboard), origin, "Paste as File needs its host")
+        XCTAssertEqual(PanePathPaste.filePath(on: pasteboard), "/vmlinuz")
 
         write("echo hello", origin)
         XCTAssertNil(PanePathPaste.Origin.read(from: pasteboard))
