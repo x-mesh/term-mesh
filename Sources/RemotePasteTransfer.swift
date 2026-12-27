@@ -227,6 +227,30 @@ enum RemotePasteTransfer {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// `path` as one shell word written in ASCII only.
+    ///
+    /// `Process` hands its arguments over in decomposed form, so a Korean or
+    /// accented name put in a script directly reaches a Linux host as other
+    /// bytes than the file's name. Octal escapes keep the exact bytes.
+    static func shellQuotePath(_ path: String) -> String {
+        var word = "", ascii = "", escapes = ""
+        func flush() {
+            if !ascii.isEmpty { word += shellQuote(ascii); ascii = "" }
+            if !escapes.isEmpty { word += "\"$(printf '\(escapes)')\""; escapes = "" }
+        }
+        for scalar in path.unicodeScalars {
+            if scalar.isASCII {
+                if !escapes.isEmpty { flush() }
+                ascii.unicodeScalars.append(scalar)
+            } else {
+                if !ascii.isEmpty { flush() }
+                for byte in String(scalar).utf8 { escapes += "\\" + String(byte, radix: 8) }
+            }
+        }
+        flush()
+        return word.isEmpty ? "''" : word
+    }
+
     private static func validRemoteDirectory(_ value: String) -> Bool {
         value.hasPrefix("/") && !value.contains("\n") && !value.contains("\0")
     }
@@ -240,7 +264,7 @@ enum RemotePasteTransfer {
     static func receiveScript(remotePath: String, bytes: Int64) -> String {
         """
         umask 077
-        p=\(shellQuote(remotePath)); want=\(bytes)
+        p=\(shellQuotePath(remotePath)); want=\(bytes)
         t=$(mktemp "$p.XXXXXX") || exit 1
         trap 'rm -f -- "$t"' 0
         trap 'exit 1' 1 2 13 15

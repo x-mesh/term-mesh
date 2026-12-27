@@ -200,6 +200,22 @@ final class PaneFileTransferTests: XCTestCase {
         }
     }
 
+    /// The file system of a Mac finds a name in either form, so only the
+    /// bytes a script sees show what a Linux host would get.
+    func test_shellQuotePath_keepsTheExactBytesThroughAProcess() throws {
+        for name in ["변경 사항.pdf", "변경".decomposedStringWithCanonicalMapping, "it's é$x`y`", "a😀b", "plain.txt", ""] {
+            let output = Pipe()
+            let process = try XCTUnwrap(PaneFileTransfer.process(
+                "printf %s \(RemotePasteTransfer.shellQuotePath(name))", on: .local
+            ))
+            process.standardOutput = output
+            try process.run()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(Array(bytes), Array(name.utf8), name)
+        }
+    }
+
     func test_copy_usesTheGivenNameAndStillNumbersIt() throws {
         try makeSource("a.txt", "one")
         for _ in 0..<2 {

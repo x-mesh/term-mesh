@@ -149,8 +149,8 @@ enum PaneFileTransfer {
     /// that runs the script.
     private static func shellPath(_ path: String) -> String {
         path.hasPrefix("~/")
-            ? "\"$HOME\"/" + RemotePasteTransfer.shellQuote(String(path.dropFirst(2)))
-            : RemotePasteTransfer.shellQuote(path)
+            ? "\"$HOME\"/" + RemotePasteTransfer.shellQuotePath(String(path.dropFirst(2)))
+            : RemotePasteTransfer.shellQuotePath(path)
     }
 
     /// Exit 3: missing, 4: not a regular file, 5: unreadable. Prints the size.
@@ -181,7 +181,7 @@ enum PaneFileTransfer {
     /// failed, 8: wrong byte count, 9: line break in the directory path.
     static func placementScript(directory: String, name: String, bytes: Int64) -> String {
         let (stem, ext) = collisionParts(of: name)
-        let q = RemotePasteTransfer.shellQuote
+        let q = RemotePasteTransfer.shellQuotePath
         return """
         d=\(q(directory)); n=\(q(name)); stem=\(q(stem)); ext=\(q(ext)); want=\(bytes)
         cd -- "$d" 2>/dev/null && [ -w . ] || exit 3
