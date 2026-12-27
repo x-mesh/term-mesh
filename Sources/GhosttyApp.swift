@@ -923,22 +923,27 @@ class GhosttyApp {
             // exact surface. There is no exported way to release an abandoned
             // request, so skipping it leaks ghostty's small request allocation —
             // the correct trade against a use-after-free.
-            // "Copy Selected Path" put a file reference on the clipboard. The
-            // pane being pasted into decides what that means: the original
-            // path on the source's own host, or a copy in its own directory
-            // on any other host. Completed later for the same reasons as the
-            // transfer below, with the same freed-surface check.
-            if location == GHOSTTY_CLIPBOARD_STANDARD,
-               let reference = PaneFileTransfer.Reference.read(from: pasteboard) {
-                let targetPanelId = callbackContext.surfaceId
+            // A path copied in a pane, and one from "Copy Selected Path", can
+            // name a file on another host. `PanePathPaste` decides what the
+            // pane being pasted into gets. Completed later for the same
+            // reasons as the transfer below, with the same freed-surface check.
+            let targetPanelId = callbackContext.surfaceId
+            let decision = MainActor.assumeIsolated {
+                PanePathPaste.decision(for: pasteboard, intoPanel: targetPanelId)
+            }
+            if case .text = decision {
+                GhosttyApp.completeClipboardText(
+                    surface, mime: textMime, text: value, available: available, state: state)
+                return GHOSTTY_CLIPBOARD_READ_STARTED
+            }
+            if case .deferred(let resolve) = decision {
                 let transferIndicator = MainActor.assumeIsolated {
                     callbackContext.terminalSurface?.hostedView
                 }
                 transferIndicator?.beginRemotePasteTransfer()
                 Task { @MainActor in
-                    let resolved = await PaneFileTransfer.pasteText(for: reference, intoPanel: targetPanelId)
+                    let resolved = await resolve()
                     transferIndicator?.endRemotePasteTransfer()
-                    if resolved == nil { NSSound.beep() }
                     guard let liveSurface = callbackContext.runtimeSurface, liveSurface == surface else { return }
                     GhosttyApp.completeClipboardText(
                         surface, mime: textMime, text: resolved ?? value, available: available, state: state)
@@ -1000,9 +1005,10 @@ class GhosttyApp {
                 remember: false)
             ghostty_surface_complete_clipboard_request(surface, &completion, state)
         }
-        let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = { _, location, content, len, _ in
+        let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = { userdata, location, content, len, _ in
             // Write clipboard
             guard len > 0 else { return }
+            let sourcePanelId = GhosttyApp.callbackContext(from: userdata)?.surfaceId
             let buffer = UnsafeBufferPointer(start: content, count: Int(len))
 
             var fallback: String?
@@ -1015,7 +1021,7 @@ class GhosttyApp {
                     as: UTF8.self)
 
                 if String(cString: item.mime).hasPrefix("text/plain") {
-                    GhosttyPasteboardHelper.writeString(value, to: location)
+                    GhosttyPasteboardHelper.writeString(value, to: location, copiedIn: sourcePanelId)
                     return
                 }
 
@@ -1025,7 +1031,7 @@ class GhosttyApp {
             }
 
             if let fallback {
-                GhosttyPasteboardHelper.writeString(fallback, to: location)
+                GhosttyPasteboardHelper.writeString(fallback, to: location, copiedIn: sourcePanelId)
             }
         }
         let closeSurfaceCallback: ghostty_runtime_close_surface_cb = { userdata, needsConfirmClose in
