@@ -889,6 +889,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 guard let daemon = daemon as? TermMeshDaemon else { return }
                 daemon.startEventSubscription()
             }
+        }
+        // The socket E2E runner sets a UI-test variable too, but gives the app
+        // a daemon of its own, and what a paste does depends on this monitor.
+        if !isRunningUnderXCTest || env["TERMMESH_UI_TEST_MODE"] == "1" {
             TerminalAgentIconMonitor.shared.start()
         }
 
