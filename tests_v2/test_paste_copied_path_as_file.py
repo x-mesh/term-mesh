@@ -67,7 +67,8 @@ def _copy_in_pane(c, pane: str, text: str) -> None:
     before = subprocess.run(["pbpaste"], capture_output=True, text=True).stdout
     if before == text:
         subprocess.run(["pbcopy"], input="-", text=True, check=True)
-    c.send_surface(pane, f"printf '\\033]52;c;%s\\007' {encoded}\n")
+    # Ctrl-U: an earlier paste may still sit on the prompt.
+    c.send_surface(pane, f"\x15printf '\\033]52;c;%s\\007' {encoded}\n")
     if not relay._wait(
         lambda: subprocess.run(
             ["pbpaste"], capture_output=True, text=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}
