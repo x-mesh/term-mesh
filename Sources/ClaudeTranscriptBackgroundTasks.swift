@@ -90,12 +90,22 @@ struct ClaudeTranscriptBackgroundTracker {
         ledger.abandonRunning(startedBefore: cutoff, now: now)
     }
 
+    /// One formatter per shape, never reconfigured: creating a formatter or
+    /// changing its options loads locale data again, which froze the main
+    /// thread when a long transcript was read line by line.
+    private static let timestampParsers: [ISO8601DateFormatter] = {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return [fractional, plain]
+    }()
+
     static func parseTimestamp(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: text)
+        for parser in timestampParsers {
+            if let date = parser.date(from: text) { return date }
+        }
+        return nil
     }
 
     private static let markers = ["\"Bash\"", "run_in_background", "backgroundTaskId", "isAsync", "task-notification"]

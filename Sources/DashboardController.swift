@@ -269,11 +269,17 @@ final class DashboardController: NSObject, WKNavigationDelegate {
     }
     private var fleetPayloadCache: FleetPayloadCacheEntry?
     private let fleetPayloadCacheTTL: TimeInterval = 3
+    /// Moves on when the cache is invalidated, so a payload built from an
+    /// earlier snapshot cannot bring the old state back.
+    private var fleetPayloadGeneration = 0
+    private var teamSyncInFlight = false
+    /// Serial, so an older payload never reaches the daemon after a newer one
+    /// from this controller.
+    private let teamSyncQueue = DispatchQueue(label: "com.termmesh.dashboard-team-sync", qos: .utility)
 
     /// PIDs that we've already sent a notification for (avoid spamming).
     private var notifiedAlertPIDs: Set<Int32> = []
 
-    private let iso8601Formatter = ISO8601DateFormatter()
     /// Whether we've requested notification permission.
     private var notificationPermissionRequested = false
 
@@ -319,7 +325,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         trackingTimer = nil
         trackingSyncInFlight = false
         projectRootCache.removeAll()
-        fleetPayloadCache = nil
+        invalidateTeamPayloadCache()
         notifiedAlertPIDs.removeAll()
         let daemon = self.daemon
         let paths = Set(watchedProjects.values)
@@ -511,22 +517,36 @@ final class DashboardController: NSObject, WKNavigationDelegate {
     }
 
     private func syncTeamsToDaemon() {
-        // Keep the daemon sync authoritative. UI refreshes between these
-        // three-second ticks reuse this payload instead of rebuilding it.
-        let fleet = currentFleetPayload(forceRefresh: true)
-        let payload = teamPayload(from: fleet)
-        recordAgentTimeline(from: payload)
-        computeAgentPerformance(from: payload)
-        let daemon = daemon
-        DispatchQueue.global(qos: .utility).async {
-            daemon.syncTeams(payload)
+        guard !teamSyncInFlight else { return }
+        teamSyncInFlight = true
+        let snapshot = TeamOrchestrator.shared.fleetSnapshot()
+        let generation = fleetPayloadGeneration
+        recordAgentTimeline(teams: snapshot.teams)
+
+        // Building the payload grows with every task ever kept on a board, so
+        // only the snapshot is taken on the main thread.
+        teamSyncQueue.async { [weak self, daemon = self.daemon] in
+            let fleet = TeamOrchestrator.fleetPayload(from: snapshot)
+            let performance = Self.agentPerformance(from: snapshot.boards.flatMap(\.tasks))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.agentPerformanceCache = performance
+                // Keep the daemon sync authoritative. UI refreshes between
+                // these three-second ticks reuse this payload.
+                if generation == self.fleetPayloadGeneration {
+                    self.fleetPayloadCache = FleetPayloadCacheEntry(
+                        payload: fleet, createdAt: snapshot.capturedAt
+                    )
+                }
+            }
+            daemon.syncTeams(Self.teamPayload(from: fleet))
+            DispatchQueue.main.async { self?.teamSyncInFlight = false }
         }
     }
 
     // MARK: - Agent Timeline Recording
 
-    private func recordAgentTimeline(from payload: [String: Any]) {
-        guard let teams = payload["teams"] as? [[String: Any]] else { return }
+    private func recordAgentTimeline(teams: [[String: Any]]) {
         let now = Date()
         for team in teams {
             guard let agents = team["agents"] as? [[String: Any]] else { continue }
@@ -562,52 +582,38 @@ final class DashboardController: NSObject, WKNavigationDelegate {
 
     // MARK: - Agent Performance Computation
 
-    private func computeAgentPerformance(from payload: [String: Any]) {
-        guard let tasks = payload["tasks"] as? [[String: Any]] else { return }
+    nonisolated static func agentPerformance(
+        from tasks: [TeamOrchestrator.TeamTask]
+    ) -> [String: AgentPerformance] {
         var stats: [String: AgentPerformance] = [:]
 
         for task in tasks {
-            guard let assignee = task["assignee"] as? String, !assignee.isEmpty else { continue }
-            let status = task["status"] as? String ?? ""
-
-            if stats[assignee] == nil {
-                stats[assignee] = AgentPerformance(
-                    agentName: assignee,
-                    completedTasks: 0,
-                    totalDurationSecs: 0,
-                    avgDurationSecs: 0,
-                    fixAttempts: 0,
-                    tokensUsed: -1  // -1 signals N/A (no per-agent token tracking available)
-                )
-            }
-
-            if status == "completed" {
-                stats[assignee]?.completedTasks += 1
-                if let startedAt = task["started_at"] as? String,
-                   let completedAt = task["completed_at"] as? String {
-                    let fmt = iso8601Formatter
-                    if let start = fmt.date(from: startedAt), let end = fmt.date(from: completedAt) {
-                        let duration = end.timeIntervalSince(start)
-                        stats[assignee]?.totalDurationSecs += duration
-                    }
+            guard let assignee = task.assignee, !assignee.isEmpty else { continue }
+            var perf = stats[assignee] ?? AgentPerformance(
+                agentName: assignee,
+                completedTasks: 0,
+                totalDurationSecs: 0,
+                avgDurationSecs: 0,
+                fixAttempts: 0,
+                tokensUsed: -1  // -1 signals N/A (no per-agent token tracking available)
+            )
+            if task.status == "completed" {
+                perf.completedTasks += 1
+                if let startedAt = task.startedAt, let completedAt = task.completedAt {
+                    perf.totalDurationSecs += completedAt.timeIntervalSince(startedAt)
                 }
             }
-
-            // fix_attempts: use reassignment_count from task data as proxy
-            if let fixes = task["reassignment_count"] as? Int {
-                stats[assignee]?.fixAttempts += fixes
-            }
-            // tokens_used: not directly in task data; default 0
+            // fix_attempts: use the reassignment count as proxy
+            perf.fixAttempts += task.reassignmentCount
+            stats[assignee] = perf
         }
 
-        // Compute averages
-        for key in stats.keys {
-            guard var perf = stats[key], perf.completedTasks > 0 else { continue }
-            perf.avgDurationSecs = perf.totalDurationSecs / Double(perf.completedTasks)
-            stats[key] = perf
+        return stats.mapValues { perf in
+            guard perf.completedTasks > 0 else { return perf }
+            var averaged = perf
+            averaged.avgDurationSecs = perf.totalDurationSecs / Double(perf.completedTasks)
+            return averaged
         }
-
-        agentPerformanceCache = stats
     }
 
     // MARK: - Budget Guard Alerts
@@ -963,7 +969,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
                     self.requestNotificationPermission()
                     self.processAlerts(monitorAlerts)
                 }
-                let teamPayload = self.teamPayload(from: fleet)
+                let teamPayload = Self.teamPayload(from: fleet)
                 let teamData = teamPayload["teams"] as? [[String: Any]] ?? []
                 let teamTasks = teamPayload["tasks"] as? [[String: Any]] ?? []
                 let teamAttention = teamPayload["attention"] as? [[String: Any]] ?? []
@@ -1106,11 +1112,14 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         fetchAndPush()
     }
 
-    private func currentFleetPayload(forceRefresh: Bool = false) -> [String: Any] {
+    private func currentFleetPayload() -> [String: Any] {
         let now = Date()
-        if !forceRefresh,
-           let cached = fleetPayloadCache,
-           now.timeIntervalSince(cached.createdAt) < fleetPayloadCacheTTL {
+        // A sync on its way replaces the cache shortly; rebuilding here would
+        // put its work back on the main thread. The bound covers a stuck sync.
+        let refreshing = trackingSyncInFlight || teamSyncInFlight
+        let maxAge = refreshing ? fleetPayloadCacheTTL * 3 : fleetPayloadCacheTTL
+        if let cached = fleetPayloadCache,
+           now.timeIntervalSince(cached.createdAt) < maxAge {
             return cached.payload
         }
         let payload = TeamOrchestrator.shared.fleetState()
@@ -1118,7 +1127,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
         return payload
     }
 
-    private func teamPayload(from fleet: [String: Any]) -> [String: Any] {
+    nonisolated private static func teamPayload(from fleet: [String: Any]) -> [String: Any] {
         [
             "teams": fleet["teams"] ?? [],
             "tasks": fleet["tasks"] ?? [],
@@ -1128,6 +1137,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
     }
 
     private func invalidateTeamPayloadCache() {
+        fleetPayloadGeneration &+= 1
         fleetPayloadCache = nil
     }
 
