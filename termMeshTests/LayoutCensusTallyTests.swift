@@ -215,3 +215,45 @@ final class InheritedExceptionPortsTests: XCTestCase {
         return ports.prefix(Int(count)).filter { $0 != mach_port_t(MACH_PORT_NULL) }
     }
 }
+
+final class HangPowerStateTests: XCTestCase {
+    func testWakeFieldsReportTheAgeOfTheLastWake() {
+        let wake = Date(timeIntervalSince1970: 1_000)
+        let fields = HangPowerState.wakeFields(wakeTime: wake, now: Date(timeIntervalSince1970: 1_012.4))
+        XCTAssertEqual(fields["seconds_since_wake"] as? Int, 12)
+        XCTAssertEqual(fields["slept_since_boot"] as? Bool, true)
+    }
+
+    func testAMacThatNeverSleptReportsNoWakeAge() {
+        XCTAssertNil(HangPowerState.wakeDate(from: timeval(tv_sec: 0, tv_usec: 0)))
+        let fields = HangPowerState.wakeFields(wakeTime: nil, now: Date())
+        XCTAssertEqual(fields["slept_since_boot"] as? Bool, false)
+        XCTAssertNil(fields["seconds_since_wake"])
+    }
+
+    func testLastWakeTimeMatchesTheKernelValue() throws {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl")
+        process.arguments = ["-n", "kern.waketime"]
+        process.standardOutput = pipe
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let match = try XCTUnwrap(output.firstMatch(of: /sec = (\d+)/), output)
+        let kernelSeconds = try XCTUnwrap(Int(match.1))
+        XCTAssertEqual(HangPowerState.lastWakeTime().map { Int($0.timeIntervalSince1970) } ?? 0, kernelSeconds)
+    }
+
+    func testCapabilitiesWithoutGraphicsAreNotAFullWake() {
+        XCTAssertEqual(HangPowerState.capabilityFields(15)["full_wake"] as? Bool, true)
+        XCTAssertEqual(HangPowerState.capabilityFields(9)["full_wake"] as? Bool, false)
+        XCTAssertEqual(HangPowerState.capabilityFields(9)["system_capabilities"] as? Int, 9)
+        XCTAssertTrue(HangPowerState.capabilityFields(nil).isEmpty)
+    }
+
+    func testAnAwakeMacReportsItsCapabilities() throws {
+        let capabilities = try XCTUnwrap(HangPowerState.systemCapabilities())
+        XCTAssertNotEqual(capabilities & 1, 0, "the CPU runs this test, so its bit must be set")
+    }
+}
