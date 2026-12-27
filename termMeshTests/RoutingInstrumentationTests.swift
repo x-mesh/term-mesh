@@ -572,6 +572,86 @@ final class RoutingInstrumentationTests: XCTestCase {
         }
     }
 
+    // MARK: - Payload built off the main thread
+
+    private func makeTask(
+        _ id: String, status: String, assignee: String? = "executor", reassigned: Int = 0,
+        startedAt: Date? = nil, completedAt: Date? = nil, lastProgressAt: Date? = nil
+    ) -> TeamOrchestrator.TeamTask {
+        let created = Date(timeIntervalSince1970: 1_790_000_000)
+        return TeamOrchestrator.TeamTask(
+            id: id, title: id, details: nil, acceptanceCriteria: [], labels: [],
+            assignee: assignee, status: status, priority: 1, dependsOn: [], childTaskIds: [],
+            reassignmentCount: reassigned, createdBy: "leader", createdAt: created,
+            updatedAt: created, startedAt: startedAt, completedAt: completedAt,
+            lastProgressAt: lastProgressAt
+        )
+    }
+
+    func testFleetPayloadIsBuiltFromASnapshotOffTheMainThread() throws {
+        let now = Date(timeIntervalSince1970: 1_790_010_000)
+        let snapshot = TeamOrchestrator.FleetSnapshot(
+            capturedAt: now,
+            teams: [["team_name": "a"], ["team_name": "b"]],
+            boards: [
+                .init(
+                    teamName: "a",
+                    stored: [
+                        makeTask("same", status: "review_ready"),
+                        makeTask("stale", status: "in_progress", lastProgressAt: now.addingTimeInterval(-601)),
+                    ],
+                    local: [makeTask("same", status: "queued"), makeTask("local", status: "completed")]
+                ),
+                .init(teamName: "b", stored: [makeTask("same", status: "queued")], local: []),
+            ],
+            attention: [["kind": "task"]], instance: ["team_count": 2],
+            leaderMeasurement: ["coverage": 1], panelRuns: [["run": "r"]]
+        )
+
+        let built = expectation(description: "payload built")
+        var payload: [String: Any] = [:]
+        DispatchQueue.global().async {
+            payload = TeamOrchestrator.fleetPayload(from: snapshot)
+            built.fulfill()
+        }
+        wait(for: [built], timeout: 5)
+
+        let tasks = try XCTUnwrap(payload["tasks"] as? [[String: Any]])
+        XCTAssertEqual(tasks.map { "\($0["team_name"]!)/\($0["id"]!)/\($0["status"]!)" }, [
+            "a/same/review_ready", "a/stale/in_progress", "a/local/completed", "b/same/queued",
+        ])
+        XCTAssertEqual(tasks[1]["is_stale"] as? Bool, true)
+        XCTAssertEqual(tasks[1]["stale_seconds"] as? Int, 601)
+        XCTAssertEqual(tasks[2]["is_stale"] as? Bool, false)
+        XCTAssertEqual((payload["approvals"] as? [[String: Any]])?.map { $0["id"] as? String }, ["same"])
+        XCTAssertEqual(Set(payload.keys), [
+            "teams", "tasks", "attention", "instance", "schema",
+            "leader_measurement", "approvals", "panel_runs",
+        ])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(payload))
+    }
+
+    func testAgentPerformanceCountsOnlyWhatEachTaskStates() throws {
+        let start = Date(timeIntervalSince1970: 1_790_000_000)
+        let stats = DashboardController.agentPerformance(from: [
+            makeTask("1", status: "completed", reassigned: 2, startedAt: start, completedAt: start.addingTimeInterval(30)),
+            makeTask("2", status: "completed", completedAt: start),
+            makeTask("3", status: "in_progress", reassigned: 1, startedAt: start),
+            makeTask("4", status: "completed", assignee: nil, startedAt: start, completedAt: start),
+            makeTask("5", status: "completed", assignee: ""),
+            makeTask("6", status: "assigned", assignee: "reviewer"),
+        ])
+
+        XCTAssertEqual(Set(stats.keys), ["executor", "reviewer"])
+        let executor = try XCTUnwrap(stats["executor"])
+        XCTAssertEqual(executor.completedTasks, 2)
+        XCTAssertEqual(executor.totalDurationSecs, 30)
+        XCTAssertEqual(executor.avgDurationSecs, 15)
+        XCTAssertEqual(executor.fixAttempts, 3)
+        XCTAssertEqual(stats["reviewer"]?.completedTasks, 0)
+        XCTAssertEqual(stats["reviewer"]?.avgDurationSecs, 0)
+    }
+
     /// An unstated route must be present-and-null in both serializers, not
     /// absent from one of them: a reader cannot tell an omitted key from a
     /// task that predates the field, so "not stated" has to be explicit.

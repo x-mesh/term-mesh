@@ -1948,7 +1948,7 @@ final class TeamOrchestrator: ObservableObject {
     /// Maximum messages retained per team. Oldest messages are pruned on insert.
     private let maxMessagesPerTeam = 500
     private var heartbeats: [String: [String: (at: Date, summary: String?)]] = [:]
-    private let staleTaskThreshold: TimeInterval = 10 * 60
+    nonisolated private static let staleTaskThreshold: TimeInterval = 10 * 60
     private let staleHeartbeatThreshold: TimeInterval = 5 * 60
 
     // MARK: - Aspect-Ratio-Aware Grid Layout
@@ -10093,8 +10093,48 @@ final class TeamOrchestrator: ObservableObject {
         }
     }
 
-    private func daemonPayload() -> [String: Any] {
+    /// The main-actor state behind `fleetState`, as plain values.
+    ///
+    /// Taking one is cheap; turning thousands of tasks into dictionaries is
+    /// not. The periodic daemon sync takes the snapshot on the main actor and
+    /// builds the payload from it on its own queue.
+    struct FleetSnapshot: @unchecked Sendable {
+        struct Board {
+            let teamName: String
+            let stored: [TeamTask]
+            let local: [TeamTask]
+
+            /// Tasks recorded in both boards appear once, as stored.
+            var tasks: [TeamTask] {
+                var seen = Set<String>()
+                return (stored + local).filter { seen.insert($0.id).inserted }
+            }
+        }
+
+        let capturedAt: Date
+        let teams: [[String: Any]]
+        let boards: [Board]
+        let attention: [[String: Any]]
+        let instance: [String: Any]
+        let leaderMeasurement: [String: Any]
+        let panelRuns: [[String: Any]]
+    }
+
+    func fleetSnapshot() -> FleetSnapshot {
         let teamData = listTeams()
+        let teamNames = teamData.compactMap { $0["team_name"] as? String }
+        return FleetSnapshot(
+            capturedAt: Date(),
+            teams: teamData,
+            boards: taskBoardSnapshots(teamNames: teamNames),
+            attention: teamNames.flatMap { inboxItems(teamName: $0) },
+            instance: instanceMetadata(teamCount: teamData.count),
+            leaderMeasurement: leaderMeasurementHealthPayload(),
+            panelRuns: TeamDataStore.shared.xkPanelRunsSnapshot()
+        )
+    }
+
+    private func taskBoardSnapshots(teamNames: [String]) -> [FleetSnapshot.Board] {
         // Tasks live in TeamDataStore — that is where `tm-agent`, the socket
         // handlers and the agents themselves write, and what `team.task.list`
         // and `team.status` read back. This used to read the orchestrator's own
@@ -10104,32 +10144,44 @@ final class TeamOrchestrator: ObservableObject {
         //
         // `taskBoards` is still consulted for anything recorded through the
         // orchestrator directly, and duplicates are dropped by id.
-        let teamTasks = teamData.flatMap { team -> [[String: Any]] in
-            guard let teamName = team["team_name"] as? String else { return [] }
-            var seen = Set<String>()
-            let stored = TeamDataStore.shared.listTasks(teamName: teamName)
-            return (stored + listTasks(teamName: teamName)).compactMap { task in
-                guard seen.insert(task.id).inserted else { return nil }
-                var dict = taskDictionary(task)
-                dict["team_name"] = teamName
-                return dict
-            }
+        teamNames.map { teamName in
+            FleetSnapshot.Board(
+                teamName: teamName,
+                stored: TeamDataStore.shared.listTasks(teamName: teamName),
+                local: listTasks(teamName: teamName)
+            )
         }
-        let teamAttention = teamData.flatMap { team -> [[String: Any]] in
-            guard let teamName = team["team_name"] as? String else { return [] }
-            return inboxItems(teamName: teamName)
-        }
-        let instanceMeta: [String: Any] = [
+    }
+
+    private func instanceMetadata(teamCount: Int) -> [String: Any] {
+        [
             "app_name": Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
                 ?? ProcessInfo.processInfo.processName,
             "socket_path": SocketControlSettings.socketPath(),
-            "team_count": teamData.count
+            "team_count": teamCount
         ]
+    }
+
+    nonisolated private static func taskDictionaries(
+        from boards: [FleetSnapshot.Board], now: Date
+    ) -> [[String: Any]] {
+        boards.flatMap { board in
+            board.tasks.map { task in
+                var dict = taskDictionary(task, now: now)
+                dict["team_name"] = board.teamName
+                return dict
+            }
+        }
+    }
+
+    private func daemonPayload() -> [String: Any] {
+        let teamData = listTeams()
+        let teamNames = teamData.compactMap { $0["team_name"] as? String }
         return [
             "teams": teamData,
-            "tasks": teamTasks,
-            "attention": teamAttention,
-            "instance": instanceMeta,
+            "tasks": Self.taskDictionaries(from: taskBoardSnapshots(teamNames: teamNames), now: Date()),
+            "attention": teamNames.flatMap { inboxItems(teamName: $0) },
+            "instance": instanceMetadata(teamCount: teamData.count),
         ]
     }
 
@@ -10383,22 +10435,29 @@ final class TeamOrchestrator: ObservableObject {
     /// the Rust daemon (`watch.board`), and blocking on a daemon round-trip
     /// inside an app-socket handler would violate the socket threading policy.
     func fleetState() -> [String: Any] {
-        var payload = daemonPayload()
-        payload["schema"] = 1
+        Self.fleetPayload(from: fleetSnapshot())
+    }
+
+    nonisolated static func fleetPayload(from snapshot: FleetSnapshot) -> [String: Any] {
+        let tasks = taskDictionaries(from: snapshot.boards, now: snapshot.capturedAt)
+        var payload: [String: Any] = [
+            "teams": snapshot.teams,
+            "tasks": tasks,
+            "attention": snapshot.attention,
+            "instance": snapshot.instance,
+            "schema": 1,
+        ]
         // Keep the measurement denominator and cohort inventory beside the
         // fleet snapshot.  This is a read-only aggregation of append-only
         // turn records: it must never affect dispatch, worker selection, or
         // the leader policy that produced those records.
-        payload["leader_measurement"] = leaderMeasurementHealthPayload()
-        let approvals = (payload["tasks"] as? [[String: Any]] ?? []).filter {
-            ($0["status"] as? String) == "review_ready"
-        }
-        payload["approvals"] = approvals
+        payload["leader_measurement"] = snapshot.leaderMeasurement
+        payload["approvals"] = tasks.filter { ($0["status"] as? String) == "review_ready" }
         // x-kit panel runs (XK-EVENTS-v1) — instance-global, mirrored from the
         // daemon's xk_run bus into TeamDataStore. Carried on fleet.state so both
         // the WKWebView dashboard and the HTTP dashboard (/api/fleet proxy) get
         // it through one path.
-        payload["panel_runs"] = TeamDataStore.shared.xkPanelRunsSnapshot()
+        payload["panel_runs"] = snapshot.panelRuns
         return payload
     }
 
@@ -12775,7 +12834,7 @@ final class TeamOrchestrator: ObservableObject {
         var items: [[String: Any]] = []
 
         for task in taskBoards[teamName, default: []] {
-            let staleSeconds = staleAgeSeconds(for: task, now: now)
+            let staleSeconds = Self.staleAgeSeconds(for: task, now: now)
             let attention: (Int, String)?
             switch task.status {
             case "blocked":
@@ -12869,6 +12928,10 @@ final class TeamOrchestrator: ObservableObject {
     }
 
     func taskDictionary(_ task: TeamTask) -> [String: Any] {
+        Self.taskDictionary(task, now: Date())
+    }
+
+    nonisolated static func taskDictionary(_ task: TeamTask, now: Date) -> [String: Any] {
         var dict: [String: Any] = [
             "id": task.id,
             "title": task.title,
@@ -12910,12 +12973,12 @@ final class TeamOrchestrator: ObservableObject {
             "worktree_init": task.worktreeInit as Any? ?? NSNull(),
             "worktree_finish_mode": task.worktreeFinishMode as Any? ?? NSNull(),
             "worktree_removed": task.worktreeRemoved as Any? ?? NSNull(),
-            "uncommitted_check": task.uncommittedCheck?.current(forTaskStatus: task.status)?.dictionary() as Any? ?? NSNull(),
+            "uncommitted_check": task.uncommittedCheck?.current(forTaskStatus: task.status)?.dictionary(now: now) as Any? ?? NSNull(),
             "tool_failures": task.toolFailures?.current(forTaskStatus: task.status)?.dictionary as Any? ?? NSNull(),
             "created_at": sharedISO8601.string(from: task.createdAt),
             "updated_at": sharedISO8601.string(from: task.updatedAt),
-            "needs_attention": taskNeedsAttention(task),
-            "is_stale": isTaskStale(task)
+            "needs_attention": taskNeedsAttention(task, now: now),
+            "is_stale": staleAgeSeconds(for: task, now: now) != nil
         ]
         if let startedAt = task.startedAt {
             dict["started_at"] = sharedISO8601.string(from: startedAt)
@@ -12928,7 +12991,7 @@ final class TeamOrchestrator: ObservableObject {
         }
         if let lastProgressAt = task.lastProgressAt {
             dict["last_progress_at"] = sharedISO8601.string(from: lastProgressAt)
-            dict["stale_seconds"] = max(0, Int(Date().timeIntervalSince(lastProgressAt)))
+            dict["stale_seconds"] = max(0, Int(now.timeIntervalSince(lastProgressAt)))
         } else {
             dict["stale_seconds"] = NSNull()
         }
@@ -13417,22 +13480,27 @@ final class TeamOrchestrator: ObservableObject {
             .min { $0.precedesAsActiveTask($1) }
     }
 
-    private static func isTerminalTaskStatus(_ status: String) -> Bool {
+    nonisolated private static func isTerminalTaskStatus(_ status: String) -> Bool {
         // Phase E Wave 1: "cancelled" joins the terminal set so it drops out of
         // `activeTask` derivation in the same tick as the status flip.
         ["completed", "failed", "abandoned", "cancelled"].contains(status)
     }
 
     private func taskNeedsAttention(_ task: TeamTask) -> Bool {
-        ["blocked", "review_ready", "failed"].contains(task.status) || isTaskStale(task)
+        Self.taskNeedsAttention(task, now: Date())
+    }
+
+    nonisolated private static func taskNeedsAttention(_ task: TeamTask, now: Date) -> Bool {
+        ["blocked", "review_ready", "failed"].contains(task.status)
+            || staleAgeSeconds(for: task, now: now) != nil
     }
 
     private func isTaskStale(_ task: TeamTask) -> Bool {
-        staleAgeSeconds(for: task, now: Date()) != nil
+        Self.staleAgeSeconds(for: task, now: Date()) != nil
     }
 
-    private func staleAgeSeconds(for task: TeamTask, now: Date) -> Int? {
-        guard !Self.isTerminalTaskStatus(task.status) else { return nil }
+    nonisolated private static func staleAgeSeconds(for task: TeamTask, now: Date) -> Int? {
+        guard !isTerminalTaskStatus(task.status) else { return nil }
         let anchor = task.lastProgressAt ?? task.startedAt ?? task.updatedAt
         let age = Int(now.timeIntervalSince(anchor))
         return age >= Int(staleTaskThreshold) ? age : nil

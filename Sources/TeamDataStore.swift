@@ -2378,8 +2378,9 @@ final class TeamDataStore: ObservableObject, @unchecked Sendable {
         return filtered
     }
 
-    /// Sizes of all task boards, for hang reports. `fleetState` rebuilds every
-    /// task on the main thread, so its cost grows with these.
+    /// Sizes of all task boards, for hang reports. `fleetState` and
+    /// `syncTeamStateToDaemon` rebuild every task on the main thread, so their
+    /// cost grows with these.
     func taskBoardCounts() -> TaskBoardCounts {
         lock.lock()
         defer { lock.unlock() }
