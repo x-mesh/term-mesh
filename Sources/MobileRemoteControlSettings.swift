@@ -8,6 +8,28 @@ import Foundation
 enum MobileRemoteControlSettings {
     static let ttlSecondsKey = "mobileRemoteControl.ttlSeconds"
     static let keysPolicyKey = "mobileRemoteControl.keysPolicy"
+    static let showsAllPanesKey = "mobileRemoteControl.showAllPanes"
+    static let hiddenPanesKey = "mobileRemoteControl.hiddenPanes"
+
+    /// Panes come and go while the list only grows, so the oldest choices give
+    /// way first.
+    static let maxHiddenPanes = 500
+
+    /// Off by default: it lets the phone type into every shell.
+    static func showsAllPanes(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: showsAllPanesKey)
+    }
+
+    static func hiddenPaneKeys(defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: hiddenPanesKey) ?? [])
+    }
+
+    static func setHidden(_ hidden: Bool, paneKey: String, defaults: UserDefaults = .standard) {
+        var keys = defaults.stringArray(forKey: hiddenPanesKey) ?? []
+        keys.removeAll { $0 == paneKey }
+        if hidden { keys.append(paneKey) }
+        defaults.set(Array(keys.suffix(maxHiddenPanes)), forKey: hiddenPanesKey)
+    }
 
     /// The CLI's own default. The daemon clamps to 60s-7d regardless, so a
     /// stored value outside that range is the daemon's to correct, not ours to

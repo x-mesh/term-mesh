@@ -1392,6 +1392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.notificationStore = notificationStore
         self.sidebarState = sidebarState
         DashboardController.shared.tabManager = tabManager
+        if !isRunningUnderXCTest(ProcessInfo.processInfo.environment) {
+            MobilePaneSync.shared.start()
+        }
         installRemoteProjectRestoreObserver(tabManager: tabManager)
         observeSystemAppearanceChanges()
         observeTerminalSettingsChanges()

@@ -975,25 +975,29 @@ final class Workspace: Identifiable {
         let surfaceID = panelId.uuidString
         defer { bonsplitController.invalidatePaneHeaderActions(forTab: tabId) }
 
+        // With every pane shown, the button picks the exceptions.
+        if MobilePaneSync.shared.isEnabled {
+            let stableKey = mobileStableKey(panelId: panelId)
+            if shouldExpose {
+                await MobilePaneSync.shared.show(surfaceID: surfaceID, stableKey: stableKey)
+            } else if case .failure(let error) = await MobilePaneSync.shared.hide(
+                surfaceID: surfaceID, stableKey: stableKey
+            ) {
+                RemoteWorkLog.error("Could not hide this pane from the mobile page: \(error)")
+            }
+            return
+        }
+
         if !shouldExpose {
             if case .failure(let error) = await remoteExposureStore.unexpose(surfaceID) {
                 RemoteWorkLog.error("Could not stop mobile remote control: \(error)")
             }
             return
         }
-        guard let spec = RemoteExposureStore.enableSpec(
-            for: mobilePaneIdentity(panelId: panelId, panel: panel, title: title),
-            appSocket: TerminalController.shared.socketPath,
-            keys: MobileRemoteControlSettings.keysPolicy(),
+        guard let spec = mobileEnableSpec(
+            panelId: panelId, panel: panel, title: title,
             ttlSeconds: MobileRemoteControlSettings.ttlSeconds(),
-            owner: NSUserName(),
-            leaderRequestToken: TeamOrchestrator.shared
-                .teamName(containingPanelId: panelId)
-                .flatMap { team in
-                    TeamOrchestrator.shared.teams[team]?.leaderPanelId == panelId
-                        ? TeamDataStore.shared.prepareLeaderRequestToken(teamName: team)
-                        : nil
-                }
+            appSocket: TerminalController.shared.socketPath
         ) else { return }
 
         switch await remoteExposureStore.expose(spec) {
@@ -1014,6 +1018,26 @@ final class Workspace: Identifiable {
         }
     }
 
+    func mobileEnableSpec(
+        panelId: UUID,
+        panel: any Panel,
+        title: String,
+        ttlSeconds: Int,
+        appSocket: String
+    ) -> [String: Any]? {
+        let identity = mobilePaneIdentity(panelId: panelId, panel: panel, title: title)
+        return RemoteExposureStore.enableSpec(
+            for: identity,
+            appSocket: appSocket,
+            keys: MobileRemoteControlSettings.keysPolicy(),
+            ttlSeconds: ttlSeconds,
+            owner: NSUserName(),
+            leaderRequestToken: identity.leaderTeamName.map {
+                TeamDataStore.shared.prepareLeaderRequestToken(teamName: $0)
+            }
+        )
+    }
+
     /// What the app knows about this pane, for the daemon's `EnableSpec`.
     private func mobilePaneIdentity(
         panelId: UUID,
@@ -1032,7 +1056,11 @@ final class Workspace: Identifiable {
         if let terminal = terminalPanel(for: panelId), let hostKey = terminal.remoteHostKey {
             identity.isRemotePane = true
             identity.relayHost = PeerHostProfileStore.shared.displayLabel(for: hostKey)
+            identity.isThisMac = PeerHostProfileStore.isThisMac(hostKey)
         }
+        identity.agentCLI = terminalPanel(for: panelId)?.agentCLI?.rawValue
+            ?? (panel as? AgentPanel)?.cli
+            ?? ""
         if let teamName = TeamOrchestrator.shared.teamName(containingPanelId: panelId),
            let team = TeamOrchestrator.shared.teams[teamName] {
             if team.leaderPanelId == panelId {

@@ -23,6 +23,8 @@ final class RemoteExposureStore: ObservableObject {
         /// Unix seconds. The registry prunes on read, but a cached copy can
         /// outlive the entry it describes, so readers check this themselves.
         let expiresAt: TimeInterval
+        /// Listed by "Show All Panes" rather than by a choice of this pane.
+        var isAutomatic = false
     }
 
     /// What a completed `remote.on` said about reachability.
@@ -260,7 +262,8 @@ final class RemoteExposureStore: ObservableObject {
             surfaceID: surfaceID,
             kind: row["kind"] as? String ?? "pane",
             title: row["title"] as? String ?? "",
-            expiresAt: expires
+            expiresAt: expires,
+            isAutomatic: row["auto"] as? Bool ?? false
         )
     }
 }
@@ -367,6 +370,8 @@ extension RemoteExposureStore {
         /// peer session rather than read locally.
         var isRemotePane: Bool = false
         var relayHost: String = ""
+        /// The mirrored surface belongs to this Mac's own daemon.
+        var isThisMac: Bool = false
     }
 
     /// How much the phone may send back to a terminal-backed pane.
@@ -432,6 +437,7 @@ extension RemoteExposureStore {
             "chat_capable": chatCapable,
             "remote_pane": remotePane,
             "relay_host": pane.relayHost,
+            "this_host": pane.isThisMac,
             "agent_cli": pane.agentCLI,
             "title": pane.title,
             "cwd": pane.cwd,
