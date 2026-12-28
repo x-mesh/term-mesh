@@ -329,9 +329,9 @@ struct SettingsView: View {
     // auto-restart contract as the dashboard: the daemon reads these at start.
     @AppStorage(TermMeshDaemon.mobileEnabledKey) private var mobileEnabled = false
     @AppStorage(TermMeshDaemon.mobileAuthKey) private var mobileAuth = "tailscale"
-    @AppStorage(MobileRemoteControlSettings.showsAllPanesKey) private var mobileShowsAllPanes = false
     @AppStorage(TermMeshDaemon.mobileAllowedLoginsKey) private var mobileAllowedLogins = ""
     @AppStorage(TermMeshDaemon.mobilePortKey) private var mobilePort = TermMeshDaemon.defaultMobilePort
+    @StableAppStorage(MobileRemoteControlSettings.showsAllPanesKey) private var mobileShowsAllPanes = false
     @AppStorage(TerminalSettingsOverride.fontFamilyKey) private var terminalFontFamily = ""
     @AppStorage(TerminalSettingsOverride.fallbackFontFamilyKey) private var terminalFallbackFontFamily = ""
     @State private var fallbackFontSupport: [String: Set<String>]?
