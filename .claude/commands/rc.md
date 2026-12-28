@@ -68,7 +68,7 @@ Do not retry or poll. Do not change team membership.
 - **Team agent pane** (`kind=agent`, the default inside a native agent pane): the phone shows the agent's structured transcript as a chat and sends whole turns (`team.send`); it can interrupt the running turn. There is no key row. A plain pane running Claude or Codex by hand is not a team agent and gets the terminal mirror; the command says so.
 - **Leader pane** (`kind=leader`): text from the phone arrives through the durable leader request board (`team.leader.send`), exactly like a worker's `tm-agent reply`. You will see the usual wake instruction; take the request as you normally do. Retries with the same request id do not duplicate.
 - **Claude/Codex terminal pane** (`kind=pane`, `chat_capable=true`): 웹에서 Chat(whole turn + session transcript)과 Terminal(screen + keys)을 선택한다. 로컬 pane은 계속 terminal이다. 일반 shell은 Terminal만 제공한다.
-- The phone only ever sees this pane's screen text (last N lines of scrollback). Nothing else on the machine is exposed. `/rc off`, closing the pane, or the TTL removes the exposure.
+- The phone only ever sees this pane's screen text (last N lines of scrollback). Nothing else on the machine is exposed. `/rc off`, closing the pane, or the TTL removes the exposure. When "Show All Panes" is on in Settings, every pane is already listed; `/rc off` then hides this pane and `/rc on` brings it back.
 
 ## Failure modes
 
