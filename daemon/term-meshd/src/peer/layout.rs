@@ -30,6 +30,7 @@ use peer_proto::v1::{
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::persist::PersistedWorkspace;
+use super::section_timing::{time_section, LOCK_LIMIT, WORKER_LIMIT};
 use super::surface::{
     surface_id_from_name, EnsureError, EnsureOutcome, PtyManager, PtySurface, SpawnSpec,
     SurfaceKind, SurfaceLifetime, SurfaceSpec,
@@ -2246,6 +2247,7 @@ impl PeerHost {
     /// was last used: `peer.surfaces.activity` and the `peer_surfaces` GC
     /// category.
     pub(crate) fn surface_activity(&self) -> Vec<crate::gc::PeerSurfaceActivity> {
+        let _timing = time_section("surface_activity", WORKER_LIMIT);
         let surfaces = self.pty.list();
         self.pty.prune_detach_times(
             &surfaces
@@ -3694,6 +3696,7 @@ impl PeerHost {
     /// Sorted by title for a stable, deterministic wire order (`HashMap`
     /// iteration itself is not).
     pub fn list_workspaces(&self) -> Vec<WorkspaceRosterEntry> {
+        let _timing = time_section("roster_build", WORKER_LIMIT);
         let default_id = self.default_id();
         let ids: Vec<Vec<u8>> = self.workspaces.lock().unwrap().keys().cloned().collect();
         let mut out: Vec<WorkspaceRosterEntry> = ids
@@ -4214,7 +4217,10 @@ impl PeerHost {
         tokio::spawn(async move {
             tokio::time::sleep(PUSH_DEBOUNCE).await;
             host.pending_pushes.lock().unwrap().remove(&workspace_id);
-            let layout = host.layout_snapshot_for(&workspace_id);
+            let layout = {
+                let _timing = time_section("layout_push_snapshot", WORKER_LIMIT);
+                host.layout_snapshot_for(&workspace_id)
+            };
             let payload = Payload::WorkspaceUpdate(WorkspaceUpdate {
                 kind: Some(workspace_update::Kind::WorkspaceLayout(
                     WorkspaceLayoutChanged {
@@ -4287,11 +4293,19 @@ impl PeerHost {
         if workspace_id == self.default_id() {
             return self.layout_snapshot();
         }
-        self.workspaces
-            .lock()
-            .unwrap()
+        self.stored_layout(workspace_id)
+    }
+
+    fn stored_layout(&self, workspace_id: &[u8]) -> Option<WorkspaceLayout> {
+        let workspaces = self.workspaces.lock().unwrap();
+        let held = time_section("workspaces_lock_hold", LOCK_LIMIT);
+        let layout = workspaces
             .get(workspace_id)
-            .and_then(|entry| entry.store.snapshot_proto(&self.pty))
+            .and_then(|entry| entry.store.snapshot_proto(&self.pty));
+        // Released first, so the timer never logs under the lock.
+        drop(workspaces);
+        drop(held);
+        layout
     }
 
     /// Wire snapshot of the default workspace's tree. Only a negotiated
@@ -4328,11 +4342,7 @@ impl PeerHost {
                 }
             }
         }
-        self.workspaces
-            .lock()
-            .unwrap()
-            .get(&default_id)
-            .and_then(|entry| entry.store.snapshot_proto(&self.pty))
+        self.stored_layout(&default_id)
     }
 }
 

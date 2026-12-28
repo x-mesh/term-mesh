@@ -22,6 +22,7 @@ pub(crate) mod mesh_reply_slots;
 pub mod persist;
 pub mod pty;
 pub mod query_filter;
+pub(crate) mod section_timing;
 pub mod server;
 pub mod surface;
 
