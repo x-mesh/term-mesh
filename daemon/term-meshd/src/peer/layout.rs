@@ -2176,16 +2176,13 @@ impl PeerHost {
         self.pty
             .list()
             .into_iter()
-            .filter(|surface| surface.info().attachable)
+            .filter(|surface| surface.is_live())
             .map(|surface| surface.surface_id.clone())
             .collect()
     }
 
     pub(crate) fn has_live_attachable_surfaces(&self) -> bool {
-        self.pty
-            .list()
-            .into_iter()
-            .any(|surface| surface.info().attachable)
+        self.pty.list().into_iter().any(|surface| surface.is_live())
     }
 
     /// Shells the app's user opened on this machine's daemon that still run.
@@ -2198,7 +2195,7 @@ impl PeerHost {
             .pty
             .list()
             .into_iter()
-            .filter(|surface| surface.info().attachable)
+            .filter(|surface| surface.is_live())
             .map(|surface| (surface.surface_id.clone(), surface))
             .collect();
         let mut shells: Vec<(String, Arc<PtySurface>)> = self
@@ -2872,7 +2869,7 @@ impl PeerHost {
             .pty
             .list()
             .into_iter()
-            .filter(|surface| surface.info().attachable)
+            .filter(|surface| surface.is_live())
             .map(|surface| (surface.surface_id.clone(), surface))
             .collect();
 
@@ -3156,7 +3153,7 @@ impl PeerHost {
         let Some(leader) = surfaces.get(&project.leader_surface_id) else {
             return Err("leader_surface_missing");
         };
-        if !leader.info().attachable {
+        if !leader.is_live() {
             return Err("leader_surface_missing");
         }
         let mut members = Vec::with_capacity(project.members.len());
@@ -6429,6 +6426,50 @@ mod tests {
         assert!(
             roster.iter().any(|workspace| workspace.layout.is_some()),
             "the roster must still carry the surface's layout"
+        );
+
+        surface.info();
+        assert_eq!(
+            git_branch_lookups(),
+            before + 1,
+            "the counter must see the lookup `info` runs"
+        );
+    }
+
+    /// Asking which surfaces live looks up no git branch. The app reads
+    /// `daemon.status` every 3 s, and the runtime owner check runs every
+    /// 500 ms; each asked `PtySurface::info`, which discovers a repository
+    /// for a branch neither one uses.
+    #[tokio::test]
+    async fn liveness_checks_look_up_no_git_branch() {
+        use crate::peer::surface::git_branch_lookups;
+
+        let manager = Arc::new(PtyManager::new());
+        let surface = PtySurface::spawn(
+            sid("live"),
+            "shell".into(),
+            "/bin/sh",
+            &["-c", "sleep 5"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn /bin/sh");
+        manager.insert_surface(Arc::clone(&surface));
+        let host = Arc::new(PeerHost::new(manager));
+
+        let before = git_branch_lookups();
+        assert!(host.has_live_attachable_surfaces());
+        assert_eq!(host.live_surface_ids().len(), 1);
+        assert!(host.live_user_shells().is_empty());
+        host.live_user_shell_count();
+        host.live_project_surface_count();
+        host.live_surfaces_a_stop_ends();
+        host.diagnose();
+        assert_eq!(
+            git_branch_lookups(),
+            before,
+            "a liveness check must not look up a git branch"
         );
 
         surface.info();

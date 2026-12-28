@@ -1176,14 +1176,14 @@ fn peer_transcript_provider(
             .pty
             .list()
             .into_iter()
-            .find(|s| peer::surface::hex_id(&s.info().surface_id) == hex)
+            .find(|s| peer::surface::hex_id(&s.surface_id) == hex)
             .ok_or_else(|| format!("no surface {hex} on this host"))?;
         let session = resolver(&hex)
             .ok_or_else(|| "no claude or codex session for this surface".to_string())?;
         http_mobile::transcript_for_peer(
             &session.cli,
             session.session_id.as_deref(),
-            &surface.info().cwd,
+            &surface.current_cwd(),
             limit,
         )
     })
@@ -1306,7 +1306,7 @@ fn mobile_surface_access() -> http_mobile::SurfaceAccess {
             host.pty
                 .list()
                 .into_iter()
-                .find(|s| peer::surface::hex_id(&s.info().surface_id) == id)
+                .find(|s| peer::surface::hex_id(&s.surface_id) == id)
         };
         let want = |key: &str| {
             params
@@ -1324,7 +1324,7 @@ fn mobile_surface_access() -> http_mobile::SurfaceAccess {
                     .into_iter()
                     .map(|surface| {
                         serde_json::json!({
-                            "id": peer::surface::hex_id(&surface.info().surface_id),
+                            "id": peer::surface::hex_id(&surface.surface_id),
                         })
                     })
                     .collect();
