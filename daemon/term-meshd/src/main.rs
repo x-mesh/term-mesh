@@ -5,6 +5,8 @@
 )]
 
 mod agent;
+#[cfg(target_os = "macos")]
+mod app_resume;
 mod app_socket;
 mod auto_reply;
 mod auto_reply_emit;
@@ -228,9 +230,13 @@ fn evaluate_runtime_owner(owner: &RuntimeOwner) {
 
 async fn supervise_runtime_owner(owner: Arc<RuntimeOwner>) {
     let mut interval = tokio::time::interval(Duration::from_millis(500));
+    #[cfg(target_os = "macos")]
+    let mut app_resumer = app_resume::AppResumer::default();
     loop {
         interval.tick().await;
         evaluate_runtime_owner(&owner);
+        #[cfg(target_os = "macos")]
+        app_resumer.tick(owner.owner_pid());
     }
 }
 
