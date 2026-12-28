@@ -163,9 +163,6 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use platform::bsd_info;
-
-#[cfg(target_os = "macos")]
 mod platform {
     use super::ProcEntry;
 
