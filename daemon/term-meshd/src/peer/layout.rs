@@ -570,18 +570,22 @@ impl LayoutStore {
         // active surface's foreground-process state; computed here (one
         // tcgetpgrp per live surface) so it rides the SAME snapshot the
         // wire already builds — no separate polling path.
+        //
+        // Each field is read on its own, not through `PtySurface::info`:
+        // that also discovers the git repository of every surface for a
+        // branch no layout field carries, and a roster takes one snapshot
+        // per workspace.
         let meta: std::collections::HashMap<SurfaceId, (String, u32, u32, String, bool)> = manager
             .list()
             .into_iter()
             .map(|s| {
-                let info = s.info();
                 (
-                    info.surface_id.clone(),
+                    s.surface_id.clone(),
                     (
                         s.display_title(),
-                        info.cols,
-                        info.rows,
-                        info.cwd,
+                        s.cols.load(Ordering::Relaxed),
+                        s.rows.load(Ordering::Relaxed),
+                        s.current_cwd(),
                         s.is_busy(),
                     ),
                 )
@@ -1723,6 +1727,10 @@ pub struct PeerHost {
     /// Surfaces `watch_ephemeral` is waiting on, so a daemon image that
     /// takes over from this one can watch the same ones and no others.
     ephemeral_watched: Mutex<HashSet<SurfaceId>>,
+    /// Runs at the start of every roster build, for a test that holds one
+    /// open.
+    #[cfg(test)]
+    roster_build_gate: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 struct SurfaceAdmission {
@@ -1862,6 +1870,8 @@ impl PeerHost {
             project_presentation_instances: Mutex::new(HashMap::new()),
             project_presentation_watchers: Mutex::new(HashSet::new()),
             ephemeral_watched: Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            roster_build_gate: Mutex::new(None),
         }
     }
 
@@ -4217,6 +4227,13 @@ impl PeerHost {
                 )),
             });
             host.clients.broadcast(&payload);
+            // Let the writers that broadcast woke run before the roster is
+            // built. The last one woken sits in this worker's LIFO slot, which
+            // no other worker can steal, until this task yields: without the
+            // yield that one client's terminal output waited out the build.
+            // Building the roster first is no way around it: nothing else is
+            // awake yet, so every socket would wait out the build.
+            tokio::task::yield_now().await;
             // A roster subscriber needs layout-derived pane metadata too;
             // publish the complete post-debounce roster alongside the focused
             // layout delta so it converges after reconnect or missed frames.
@@ -4228,6 +4245,13 @@ impl PeerHost {
     /// change pushes. Reusing `list_workspaces` guarantees the same IDs,
     /// titles, default flag and layouts as the synchronous discovery RPC.
     pub fn workspace_roster(&self) -> Vec<Workspace> {
+        #[cfg(test)]
+        {
+            let gate = self.roster_build_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate();
+            }
+        }
         self.list_workspaces()
             .into_iter()
             .map(|entry| Workspace {
@@ -6369,6 +6393,111 @@ mod tests {
         assert!(
             plain_rx.try_recv().is_err(),
             "the non-subscriber must still receive nothing"
+        );
+    }
+
+    /// A layout snapshot looks up no git branch. `PtySurface::info` discovers
+    /// the repository of a surface's directory for its branch, which a layout
+    /// does not carry. A roster takes one snapshot per workspace and each one
+    /// reads every surface, so a retitling pane had the daemon run that
+    /// discovery workspaces x surfaces times a push.
+    #[tokio::test]
+    async fn workspace_roster_looks_up_no_git_branch() {
+        use crate::peer::surface::git_branch_lookups;
+
+        let manager = Arc::new(PtyManager::new());
+        let surface = PtySurface::spawn(
+            sid("in-repository"),
+            "shell".into(),
+            "/bin/sh",
+            &["-c", "sleep 5"],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn /bin/sh");
+        manager.insert_surface(Arc::clone(&surface));
+        let host = Arc::new(PeerHost::new(manager));
+
+        let before = git_branch_lookups();
+        let roster = host.workspace_roster();
+        assert_eq!(
+            git_branch_lookups(),
+            before,
+            "building the roster must not look up a git branch"
+        );
+        assert!(
+            roster.iter().any(|workspace| workspace.layout.is_some()),
+            "the roster must still carry the surface's layout"
+        );
+
+        surface.info();
+        assert_eq!(
+            git_branch_lookups(),
+            before + 1,
+            "the counter must see the lookup `info` runs"
+        );
+    }
+
+    /// Every client gets a layout push while the roster that follows it is
+    /// still being built. The push task wakes each client's writer and then
+    /// builds the roster; the last writer it woke sits in that worker's LIFO
+    /// slot, which no other worker can steal, so without a yield in between
+    /// that one client's writer, and the terminal output it carries, waited
+    /// out the build.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn layout_push_reaches_every_client_before_the_roster_is_built() {
+        const CLIENTS: usize = 10;
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(manager));
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<usize>();
+        let mut guards = Vec::new();
+        for client in 0..CLIENTS {
+            let (tx, mut rx) = mpsc::channel::<Envelope>(64);
+            guards.push(host.clients.register_with_roster_flag(
+                tx,
+                Arc::new(AtomicU64::new(0)),
+                vec![client as u8; 16],
+                // One subscriber, so the push builds a roster at all.
+                Arc::new(AtomicBool::new(client == 0)),
+                false,
+            ));
+            let arrived_tx = arrived_tx.clone();
+            tokio::spawn(async move {
+                while let Some(env) = rx.recv().await {
+                    if matches!(env.payload, Some(Payload::WorkspaceUpdate(_))) {
+                        let _ = arrived_tx.send(client);
+                    }
+                }
+            });
+        }
+
+        // Hold the roster build open until every client has the layout push,
+        // or until the wait below gives up.
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        *host.roster_build_gate.lock().unwrap() = Some(Arc::new(move || {
+            let _ = release_rx.lock().unwrap().recv();
+        }));
+
+        host.schedule_layout_push(host.default_id());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut arrived = HashSet::new();
+        while arrived.len() < CLIENTS {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match arrived_rx.recv_timeout(left) {
+                Ok(client) => {
+                    arrived.insert(client);
+                }
+                Err(_) => break,
+            }
+        }
+        drop(release_tx);
+
+        assert_eq!(
+            arrived.len(),
+            CLIENTS,
+            "a client's writer waited for the roster build"
         );
     }
 

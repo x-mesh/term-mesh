@@ -4427,6 +4427,8 @@ pub(crate) fn hex_id(bytes: &[u8]) -> String {
 /// `cwd` is not inside a git repo, the repo is in detached-HEAD state, or
 /// any other error occurs — never panics or propagates.
 fn resolve_git_branch(cwd: &str) -> String {
+    #[cfg(test)]
+    GIT_BRANCH_LOOKUPS.with(|count| count.set(count.get() + 1));
     let Ok(repo) = git2::Repository::discover(cwd) else {
         return String::new();
     };
@@ -4434,6 +4436,18 @@ fn resolve_git_branch(cwd: &str) -> String {
         return String::new();
     };
     head.shorthand().map(String::from).unwrap_or_default()
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_BRANCH_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many git branch lookups this thread has run, for a test that holds a
+/// path to none.
+#[cfg(test)]
+pub(crate) fn git_branch_lookups() -> usize {
+    GIT_BRANCH_LOOKUPS.with(|count| count.get())
 }
 
 /// Why this daemon cannot hand its surfaces to a new image right now. Each
