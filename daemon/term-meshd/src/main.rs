@@ -214,6 +214,10 @@ fn process_exists(pid: u32) -> bool {
 }
 
 fn evaluate_runtime_owner(owner: &RuntimeOwner) {
+    let _timing = peer::section_timing::time_section(
+        "runtime_owner_check",
+        peer::section_timing::WORKER_LIMIT,
+    );
     if let Some(host) = peer::layout::PeerHost::active_host() {
         host.evaluate_surface_admission(|| owner.evaluate(host.has_live_attachable_surfaces()));
     } else {

@@ -3263,6 +3263,10 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             let watched_count = ctx.watcher_handle.snapshot().watched_paths.len();
             let active_agents = ctx.agent_manager.list(false).len();
             let tracked_pids = ctx.monitor_handle.tracked_pids().len();
+            let surfaces_timing = crate::peer::section_timing::time_section(
+                "daemon_status_surfaces",
+                crate::peer::section_timing::WORKER_LIMIT,
+            );
             // What the app reads before it replaces a daemon older than
             // itself. Shells the user opened here count too: they belong to
             // no Project, and a replaced daemon ends them just the same.
@@ -3273,6 +3277,7 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             // daemons that never counted those, and must tell the two apart.
             let live_surfaces = crate::peer::layout::PeerHost::active_host()
                 .map(|host| host.live_surfaces_a_stop_ends());
+            drop(surfaces_timing);
 
             let http_disabled = std::env::var("TERM_MESH_HTTP_DISABLED")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
