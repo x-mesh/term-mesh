@@ -3665,10 +3665,11 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             #[derive(Deserialize)]
             struct ConfigureParams {
                 action: crate::memory_guard::Action,
+                app_pid: Option<u32>,
             }
             serde_json::from_value::<ConfigureParams>(req.params.clone())
                 .map(|p| {
-                    crate::memory_guard::guard().set_action(p.action);
+                    crate::memory_guard::guard().configure(p.action, p.app_pid);
                     serde_json::json!({"action": p.action})
                 })
                 .map_err(|e| format!("invalid params: {e}"))

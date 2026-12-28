@@ -33,7 +33,13 @@ struct PaneMemoryGuardStatus: Decodable, Equatable {
 
     let supported: Bool
     let action: String
+    let appPID: Int32?
     let alerts: [Alert]
+
+    enum CodingKeys: String, CodingKey {
+        case supported, action, alerts
+        case appPID = "app_pid"
+    }
 }
 
 /// Reports the daemon's memory guard and carries the person's answer back.
@@ -57,6 +63,7 @@ final class PaneMemoryGuard {
     private let defaults: UserDefaults
     private let findPane: @MainActor (String) -> Pane?
     private let post: @MainActor (UNNotificationRequest) -> Void
+    private let postInApp: @MainActor (Pane, UNNotificationContent) -> Void
     private var pollInFlight = false
     /// Alerts shown, by pane. The daemon numbers alerts from 1 in each image,
     /// so a stored number is compared for equality, not order.
@@ -68,12 +75,18 @@ final class PaneMemoryGuard {
         findPane: @escaping @MainActor (String) -> Pane?,
         post: @escaping @MainActor (UNNotificationRequest) -> Void = {
             UNUserNotificationCenter.current().add($0)
+        },
+        postInApp: @escaping @MainActor (Pane, UNNotificationContent) -> Void = {
+            TerminalNotificationStore.shared.addNotification(
+                tabId: $0.workspaceID, surfaceId: $0.panelID, title: $1.title, subtitle: "", body: $1.body
+            )
         }
     ) {
         self.daemon = daemon
         self.defaults = defaults
         self.findPane = findPane
         self.post = post
+        self.postInApp = postInApp
     }
 
     nonisolated static var notificationCategory: UNNotificationCategory {
@@ -97,35 +110,58 @@ final class PaneMemoryGuard {
     func poll() {
         guard !pollInFlight else { return }
         pollInFlight = true
-        let wanted = PaneMemoryGuardAction.current(defaults: defaults).rawValue
-        DispatchQueue.global(qos: .utility).async { [weak self, daemon] in
-            let status = Self.fetch(daemon: daemon, wanted: wanted)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.pollInFlight = false
-                if let status { self.show(status.alerts) }
+        let setting = PaneMemoryGuardAction.current(defaults: defaults)
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self, daemon] settings in
+            let notifies = settings.authorizationStatus == .authorized
+                || settings.authorizationStatus == .provisional
+            DispatchQueue.global(qos: .utility).async {
+                let status = Self.fetch(daemon: daemon, wanted: Self.action(for: setting, notifies: notifies))
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.pollInFlight = false
+                    if let status { self.show(status.alerts, notifies: notifies) }
+                }
             }
         }
     }
 
-    /// Read the guard's state, and correct its action when it differs: a
-    /// restarted daemon starts with the default.
-    nonisolated static func fetch(daemon: DaemonService, wanted: String) -> PaneMemoryGuardStatus? {
+    /// Only a notification offers to resume a pane, so without one the guard
+    /// warns instead of leaving processes paused with no way back.
+    nonisolated static func action(
+        for setting: PaneMemoryGuardAction, notifies: Bool
+    ) -> PaneMemoryGuardAction {
+        setting == .pause && !notifies ? .warn : setting
+    }
+
+    /// Read the guard's state, and configure it when it differs: a restarted
+    /// daemon only warns, and it pauses only while the app it knows runs.
+    nonisolated static func fetch(
+        daemon: DaemonService, wanted: PaneMemoryGuardAction, appPID: Int32 = getpid()
+    ) -> PaneMemoryGuardStatus? {
         guard let reply = daemon.rpcCallRaw(method: "memory_guard.status", params: [:]),
               let status = try? JSONDecoder().decode(PaneMemoryGuardStatus.self, from: Data(reply.utf8)),
               status.supported else { return nil }
-        if status.action != wanted {
-            _ = daemon.rpcCallRaw(method: "memory_guard.configure", params: ["action": wanted])
+        if status.action != wanted.rawValue || status.appPID != appPID {
+            _ = daemon.rpcCallRaw(
+                method: "memory_guard.configure",
+                params: ["action": wanted.rawValue, "app_pid": Int(appPID)]
+            )
         }
         return status
     }
 
-    func show(_ alerts: [PaneMemoryGuardStatus.Alert]) {
+    func show(_ alerts: [PaneMemoryGuardStatus.Alert], notifies: Bool = true) {
         let live = Set(alerts.map(\.surfaceID))
         shown = shown.filter { live.contains($0.key) }
         for alert in alerts where shown[alert.surfaceID] != alert.sequence {
             shown[alert.surfaceID] = alert.sequence
-            post(Self.request(for: alert, pane: findPane(alert.surfaceID)))
+            let pane = findPane(alert.surfaceID)
+            let request = Self.request(for: alert, pane: pane)
+            if notifies {
+                post(request)
+            } else if let pane {
+                postInApp(pane, request.content)
+            }
         }
     }
 

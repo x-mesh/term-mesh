@@ -3,12 +3,16 @@
 
 use super::{judge, pane_memory, ProcessId, ProcessMemory, SystemMemory, Verdict, PRESSURE_WARN};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_secs(2);
 /// How long a process gets to exit on SIGTERM before SIGKILL.
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// Checks without pressure before warnings end (one minute). Pressure flaps
+/// around a level, and each end would show the same warning again.
+const CALM_TICKS: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,7 +34,7 @@ pub(crate) struct PaneAlert {
     pub sequence: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Paused {
     surface_id: String,
     process: ProcessId,
@@ -39,6 +43,9 @@ struct Paused {
 #[derive(Debug)]
 struct State {
     action: Action,
+    /// The app that set `action`. Without it nobody can offer a resume.
+    app: Option<ProcessId>,
+    calm_ticks: u32,
     stopping: bool,
     sequence: u64,
     paused: Vec<Paused>,
@@ -51,6 +58,7 @@ struct State {
 pub(crate) struct Status {
     pub supported: bool,
     pub action: Action,
+    pub app_pid: Option<u32>,
     pub alerts: Vec<PaneAlert>,
     pub paused: Vec<PausedPane>,
 }
@@ -75,9 +83,16 @@ pub(super) struct ProcessState {
 
 pub(crate) struct Guard {
     state: Mutex<State>,
+    /// Lists the paused processes, so the next daemon can continue them if
+    /// this one dies.
+    record: Option<PathBuf>,
 }
 
-static GUARD: LazyLock<Guard> = LazyLock::new(Guard::new);
+static GUARD: LazyLock<Guard> = LazyLock::new(|| {
+    Guard::new(Some(
+        crate::peer::persist::default_workspaces_path().with_file_name("peer-memory-guard.json"),
+    ))
+});
 
 pub(crate) fn guard() -> &'static Guard {
     &GUARD
@@ -93,11 +108,20 @@ fn signal_checked(host: &impl Host, id: ProcessId, signal: i32) -> bool {
     current(host, id).is_some() && host.signal(id.pid, signal)
 }
 
+impl State {
+    fn is_paused(&self, surface_id: &str) -> bool {
+        self.paused.iter().any(|p| p.surface_id == surface_id)
+    }
+}
+
 impl Guard {
-    fn new() -> Self {
+    fn new(record: Option<PathBuf>) -> Self {
         Self {
+            record,
             state: Mutex::new(State {
-                action: Action::Pause,
+                action: Action::Warn,
+                app: None,
+                calm_ticks: 0,
                 stopping: false,
                 sequence: 0,
                 paused: Vec::new(),
@@ -107,8 +131,57 @@ impl Guard {
         }
     }
 
-    pub(crate) fn set_action(&self, action: Action) {
-        self.state.lock().unwrap().action = action;
+    pub(crate) fn configure(&self, action: Action, app_pid: Option<u32>) {
+        self.configure_on(&platform::System, action, app_pid);
+    }
+
+    fn configure_on(&self, host: &impl Host, action: Action, app_pid: Option<u32>) {
+        let app = app_pid.and_then(|pid| {
+            host.process(pid).map(|state| ProcessId {
+                pid,
+                started_at: state.started_at,
+            })
+        });
+        let mut state = self.state.lock().unwrap();
+        state.action = action;
+        state.app = app;
+    }
+
+    fn save(&self, paused: &[Paused]) {
+        let Some(path) = &self.record else { return };
+        let bytes = serde_json::to_vec(paused).expect("plain data");
+        if let Err(error) = crate::headless::meta::atomic_write(path, &bytes, 0o600) {
+            tracing::warn!("memory guard: cannot record paused processes: {error}");
+        }
+    }
+
+    /// Continue what a daemon that died left paused.
+    fn recover_on(&self, host: &impl Host) -> usize {
+        let Some(bytes) = self.record.as_ref().and_then(|p| std::fs::read(p).ok()) else {
+            return 0;
+        };
+        let left: Vec<Paused> = match serde_json::from_slice(&bytes) {
+            Ok(left) => left,
+            Err(error) => {
+                tracing::warn!("memory guard: cannot read paused processes: {error}");
+                return 0;
+            }
+        };
+        let resumed = left
+            .iter()
+            .filter(|p| {
+                // JSON can round the last bit of a start time, 0.2 us here.
+                host.process(p.process.pid).is_some_and(|state| {
+                    state.stopped && (state.started_at - p.process.started_at).abs() < 1e-6
+                })
+            })
+            .filter(|p| host.signal(p.process.pid, libc::SIGCONT))
+            .count();
+        if !left.is_empty() {
+            tracing::warn!("memory guard: continued {resumed} process(es) left paused");
+            self.save(&[]);
+        }
+        resumed
     }
 
     pub(crate) fn paused_count(&self) -> usize {
@@ -130,7 +203,14 @@ impl Guard {
         Status {
             supported: cfg!(target_os = "macos"),
             action: state.action,
-            alerts: state.alerts.clone(),
+            app_pid: state.app.map(|app| app.pid),
+            // Once nothing is paused, a reader has nothing left to offer.
+            alerts: state
+                .alerts
+                .iter()
+                .filter(|a| a.action != Action::Pause || state.is_paused(&a.surface_id))
+                .cloned()
+                .collect(),
             paused,
         }
     }
@@ -139,6 +219,7 @@ impl Guard {
     /// continued, such as `fg` in the pane: that is the user's answer too.
     fn release_continued(&self, host: &impl Host) {
         let mut state = self.state.lock().unwrap();
+        let before = state.paused.len();
         for entry in std::mem::take(&mut state.paused) {
             match current(host, entry.process) {
                 Some(process) if process.stopped => state.paused.push(entry),
@@ -146,12 +227,25 @@ impl Guard {
                 None => {}
             }
         }
+        if state.paused.len() != before {
+            self.save(&state.paused);
+        }
     }
 
-    fn pressure_ended(&self) {
+    /// One check without pressure. The alert of a pane that is still paused
+    /// stays: it is the only sign of why its processes do not run.
+    fn calm(&self) {
         let mut state = self.state.lock().unwrap();
+        state.calm_ticks = state.calm_ticks.saturating_add(1);
+        if state.calm_ticks < CALM_TICKS {
+            return;
+        }
         state.resumed.clear();
-        state.alerts.clear();
+        let alerts = std::mem::take(&mut state.alerts);
+        state.alerts = alerts
+            .into_iter()
+            .filter(|a| state.is_paused(&a.surface_id))
+            .collect();
     }
 
     fn mark_exempt(&self, processes: &mut [ProcessMemory]) {
@@ -173,11 +267,9 @@ impl Guard {
         if state.stopping {
             return Vec::new();
         }
+        state.calm_ticks = 0;
         let (surface_id, footprint_bytes, processes) = match verdict {
-            Verdict::Ok => {
-                state.alerts.clear();
-                return Vec::new();
-            }
+            Verdict::Ok => return Vec::new(),
             Verdict::Warn {
                 surface_id,
                 footprint_bytes,
@@ -188,7 +280,20 @@ impl Guard {
                 processes,
             } => (surface_id, footprint_bytes, processes),
         };
-        let action = state.action;
+        let app_runs = state.app.is_some_and(|app| current(host, app).is_some());
+        let action = match state.action {
+            Action::Pause if !app_runs => Action::Warn,
+            action => action,
+        };
+        if action == Action::Pause && !processes.is_empty() {
+            // Before the signals: a death in between must not lose them.
+            let mut planned = state.paused.clone();
+            planned.extend(processes.iter().map(|process| Paused {
+                surface_id: surface_id.clone(),
+                process: *process,
+            }));
+            self.save(&planned);
+        }
         let signalled: Vec<ProcessId> = match action {
             Action::Warn => Vec::new(),
             Action::Pause => processes
@@ -245,6 +350,7 @@ impl Guard {
         state.paused = kept;
         let taken: Vec<ProcessId> = Vec::<Paused>::into_iter(taken).map(|p| p.process).collect();
         state.resumed.extend(&taken);
+        self.save(&state.paused);
         taken
     }
 
@@ -275,10 +381,14 @@ impl Guard {
             state.stopping = true;
             std::mem::take(&mut state.paused)
         };
-        paused
-            .into_iter()
+        let resumed = paused
+            .iter()
             .filter(|p| signal_checked(host, p.process, libc::SIGCONT))
-            .count()
+            .count();
+        if !paused.is_empty() {
+            self.save(&[]);
+        }
+        resumed
     }
 
     pub(crate) fn resume(&self, surface_id: &str) -> usize {
@@ -303,7 +413,7 @@ impl Guard {
             return;
         };
         if system.pressure_level < PRESSURE_WARN {
-            self.pressure_ended();
+            self.calm();
             return;
         }
         let Some(peer) = crate::peer::layout::PeerHost::active_host() else {
@@ -338,9 +448,16 @@ pub(crate) fn start() {
     }
     let spawned = std::thread::Builder::new()
         .name("memory-guard".into())
-        .spawn(|| loop {
-            std::thread::sleep(INTERVAL);
-            guard().tick();
+        .spawn(|| {
+            guard().recover_on(&platform::System);
+            if platform::system_memory().is_none() {
+                tracing::error!("memory guard is off: this macOS does not report its limits");
+                return;
+            }
+            loop {
+                std::thread::sleep(INTERVAL);
+                guard().tick();
+            }
         });
     if let Err(error) = spawned {
         tracing::error!("memory guard did not start: {error}");
@@ -375,13 +492,25 @@ mod platform {
 
     #[cfg(target_os = "macos")]
     pub(super) fn system_memory() -> Option<SystemMemory> {
-        let swap: libc::xsw_usage = sysctl(c"vm.swapusage")?;
         let pressure: i32 = sysctl(c"kern.memorystatus_vm_pressure_level")?;
+        let used: i32 = sysctl(c"vm.compressor.segment.total")?;
+        let limit: i32 = sysctl(c"vm.compressor.segment.limit")?;
         Some(SystemMemory {
             ram_bytes: sysctl(c"hw.memsize")?,
-            swap_used_bytes: swap.xsu_used,
+            compressor_share: f64::from(used) / f64::from(limit.max(1)),
+            disk_free_bytes: free_bytes(c"/System/Volumes/VM")?,
             pressure_level: u32::try_from(pressure).ok()?,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn free_bytes(volume: &std::ffi::CStr) -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `volume` is NUL-terminated and `info` is the struct statfs fills.
+        let result = unsafe { libc::statfs(volume.as_ptr(), info.as_mut_ptr()) };
+        // SAFETY: an all-zero statfs is valid, filled or not.
+        let info = unsafe { info.assume_init() };
+        (result == 0).then(|| info.f_bavail * u64::from(info.f_bsize))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -464,6 +593,7 @@ mod tests {
     impl FakeHost {
         fn with(pids: &[u32]) -> Self {
             let host = Self::default();
+            host.start(APP, APP as f64);
             for pid in pids {
                 host.start(*pid, *pid as f64);
             }
@@ -503,6 +633,26 @@ mod tests {
         }
     }
 
+    const APP: u32 = 900;
+
+    fn guard_with_app() -> Guard {
+        let guard = Guard::new(None);
+        let mut state = guard.state.lock().unwrap();
+        state.action = Action::Pause;
+        state.app = Some(ProcessId {
+            pid: APP,
+            started_at: APP as f64,
+        });
+        drop(state);
+        guard
+    }
+
+    fn end_pressure(guard: &Guard) {
+        for _ in 0..CALM_TICKS {
+            guard.calm();
+        }
+    }
+
     fn pause(surface_id: &str, pids: &[u32]) -> Verdict {
         Verdict::Pause {
             surface_id: surface_id.into(),
@@ -526,7 +676,7 @@ mod tests {
 
     #[test]
     fn a_pause_is_recorded_and_resumed_for_its_pane_only() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1, 2, 3]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1, 2, 3]));
         guard.apply(&host, pause("a", &[1, 2]));
         guard.apply(&host, pause("b", &[3]));
         assert_eq!(guard.paused_count(), 3);
@@ -545,7 +695,7 @@ mod tests {
 
     #[test]
     fn a_reused_pid_is_never_signalled() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1, 2]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1, 2]));
         host.start(2, 99.0);
         guard.apply(&host, pause("a", &[1, 2]));
         assert_eq!(host.sent(), vec![(1, libc::SIGSTOP)]);
@@ -557,7 +707,7 @@ mod tests {
 
     #[test]
     fn a_process_the_user_resumed_is_exempt_until_pressure_ends() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1]));
         guard.apply(&host, pause("a", &[1]));
         guard.resume_on(&host, "a");
         let sample = ProcessMemory {
@@ -572,7 +722,7 @@ mod tests {
         guard.mark_exempt(&mut processes);
         assert!(processes[0].exempt);
 
-        guard.pressure_ended();
+        end_pressure(&guard);
         let mut processes = [sample];
         guard.mark_exempt(&mut processes);
         assert!(!processes[0].exempt);
@@ -580,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_job_continued_in_the_pane_is_released_and_exempt() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1, 2]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1, 2]));
         guard.apply(&host, pause("a", &[1, 2]));
         host.signal(1, libc::SIGCONT);
         host.processes.borrow_mut().remove(&2);
@@ -597,7 +747,7 @@ mod tests {
 
     #[test]
     fn stopping_resumes_everything_and_pauses_nothing_more() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1, 2]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1, 2]));
         guard.apply(&host, pause("a", &[1]));
         assert_eq!(guard.stop_on(&host), 1);
         host.sent();
@@ -607,7 +757,7 @@ mod tests {
 
     #[test]
     fn a_warning_is_reported_once_and_a_pause_replaces_it() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1]));
         guard.apply(&host, warn("a"));
         guard.apply(&host, warn("a"));
         assert_eq!(guard.status().alerts[0].sequence, 1);
@@ -619,8 +769,8 @@ mod tests {
 
     #[test]
     fn warn_only_signals_nothing() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1]));
-        guard.set_action(Action::Warn);
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1]));
+        guard.configure_on(&host, Action::Warn, Some(APP));
         guard.apply(&host, pause("a", &[1]));
         assert_eq!(host.sent(), vec![]);
         assert_eq!(guard.status().alerts[0].action, Action::Warn);
@@ -628,12 +778,66 @@ mod tests {
 
     #[test]
     fn terminating_a_paused_pane_continues_it_so_it_can_exit() {
-        let (guard, host) = (Guard::new(), FakeHost::with(&[1]));
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1]));
         guard.apply(&host, pause("a", &[1]));
         host.sent();
         assert_eq!(guard.terminate_on(&host, "a").len(), 1);
         assert_eq!(host.sent(), vec![(1, libc::SIGTERM), (1, libc::SIGCONT)]);
         assert_eq!(guard.paused_count(), 0);
+    }
+
+    #[test]
+    fn a_paused_pane_keeps_its_alert_after_the_pressure_ends() {
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[1]));
+        guard.apply(&host, pause("a", &[1]));
+        guard.apply(&host, Verdict::Ok);
+        end_pressure(&guard);
+        assert_eq!(guard.status().alerts[0].action, Action::Pause);
+
+        guard.resume_on(&host, "a");
+        assert_eq!(guard.status().alerts, vec![]);
+    }
+
+    #[test]
+    fn a_warning_outlives_a_short_dip_in_pressure() {
+        let (guard, host) = (guard_with_app(), FakeHost::with(&[]));
+        guard.apply(&host, warn("a"));
+        guard.calm();
+        guard.apply(&host, warn("a"));
+        assert_eq!(guard.status().alerts[0].sequence, 1);
+        end_pressure(&guard);
+        assert_eq!(guard.status().alerts, vec![]);
+    }
+
+    #[test]
+    fn nothing_is_paused_without_an_app_to_report_it() {
+        let host = FakeHost::with(&[1]);
+        let guard = Guard::new(None);
+        guard.apply(&host, pause("a", &[1]));
+        assert_eq!(guard.status().alerts[0].action, Action::Warn);
+
+        let guard = guard_with_app();
+        host.start(APP, 1234.0);
+        guard.apply(&host, pause("a", &[1]));
+        assert_eq!(host.sent(), vec![]);
+    }
+
+    #[test]
+    fn the_next_daemon_continues_what_a_dead_one_left_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = Some(dir.path().join("guard.json"));
+        let host = FakeHost::with(&[1, 2, 3]);
+        let mut guard = guard_with_app();
+        guard.record = record.clone();
+        guard.apply(&host, pause("a", &[1, 2, 3]));
+        host.start(2, 77.0);
+        host.signal(3, libc::SIGCONT);
+        host.sent();
+
+        let next = Guard::new(record);
+        assert_eq!(next.recover_on(&host), 1);
+        assert_eq!(host.sent(), vec![(1, libc::SIGCONT)]);
+        assert_eq!(next.recover_on(&host), 0);
     }
 
     #[cfg(target_os = "macos")]
@@ -655,7 +859,8 @@ mod tests {
             started_at: host.process(pid).expect("child").started_at,
         };
         assert!(platform::processes().iter().any(|p| p.pid == pid));
-        let guard = Guard::new();
+        let guard = guard_with_app();
+        guard.configure_on(&host, Action::Pause, Some(std::process::id()));
         guard.apply(
             &host,
             Verdict::Pause {

@@ -60,21 +60,40 @@ final class PaneMemoryGuardTests: XCTestCase {
             actionIdentifier: PaneMemoryGuard.resumeActionIdentifier, userInfo: [:]))
     }
 
-    func testTheDaemonIsConfiguredOnlyWhenItsActionDiffers() {
+    func testTheDaemonIsConfiguredWhenItsActionOrItsAppDiffers() {
         let daemon = ScriptedDaemon()
         daemon.replies["memory_guard.status"] = """
-        {"supported":true,"action":"pause","alerts":[],"paused":[]}
+        {"supported":true,"action":"pause","app_pid":7,"alerts":[],"paused":[]}
         """
-        XCTAssertNotNil(PaneMemoryGuard.fetch(daemon: daemon, wanted: "pause"))
+        XCTAssertNotNil(PaneMemoryGuard.fetch(daemon: daemon, wanted: .pause, appPID: 7))
         XCTAssertEqual(daemon.calls.map(\.method), ["memory_guard.status"])
-        _ = PaneMemoryGuard.fetch(daemon: daemon, wanted: "warn")
-        XCTAssertEqual(daemon.calls.last?.method, "memory_guard.configure")
+        _ = PaneMemoryGuard.fetch(daemon: daemon, wanted: .warn, appPID: 7)
         XCTAssertEqual(daemon.calls.last?.params["action"] as? String, "warn")
+        _ = PaneMemoryGuard.fetch(daemon: daemon, wanted: .pause, appPID: 8)
+        XCTAssertEqual(daemon.calls.last?.method, "memory_guard.configure")
+        XCTAssertEqual(daemon.calls.last?.params["app_pid"] as? Int, 8)
+    }
+
+    func testWithoutNotificationsAPauseBecomesAWarningShownInTheApp() {
+        XCTAssertEqual(PaneMemoryGuard.action(for: .pause, notifies: false), .warn)
+        XCTAssertEqual(PaneMemoryGuard.action(for: .pause, notifies: true), .pause)
+        XCTAssertEqual(PaneMemoryGuard.action(for: .terminate, notifies: false), .terminate)
+
+        let pane = PaneMemoryGuard.Pane(title: "pytest", workspaceID: UUID(), panelID: UUID())
+        var posted = 0
+        var inApp: [UUID] = []
+        let memoryGuard = PaneMemoryGuard(
+            daemon: ScriptedDaemon(), findPane: { _ in pane },
+            post: { _ in posted += 1 }, postInApp: { pane, _ in inApp.append(pane.panelID) }
+        )
+        memoryGuard.show([alert(1, action: "warn")], notifies: false)
+        XCTAssertEqual(posted, 0)
+        XCTAssertEqual(inApp, [pane.panelID])
     }
 
     func testAnOlderDaemonIsLeftAlone() {
         let daemon = ScriptedDaemon()
-        XCTAssertNil(PaneMemoryGuard.fetch(daemon: daemon, wanted: "warn"))
+        XCTAssertNil(PaneMemoryGuard.fetch(daemon: daemon, wanted: .warn))
         XCTAssertEqual(daemon.calls.map(\.method), ["memory_guard.status"])
     }
 

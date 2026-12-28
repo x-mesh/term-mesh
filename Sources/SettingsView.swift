@@ -1522,7 +1522,7 @@ struct SettingsView: View {
                     verbatimSubtitle: settingsStatusSubtitle(
                         appSettingSource(isCustom: paneMemoryGuardAction != PaneMemoryGuardAction.default.rawValue),
                         detail: LanguageSettings.localized(
-                            "Acts on the pane's largest processes before macOS freezes the app. The shell keeps running. Ended processes lose their work."
+                            "Acts on the pane's largest processes before macOS freezes the app. The shell keeps running. Pausing needs notifications, which offer to resume. Ended processes lose their work."
                         )
                     ),
                     controlWidth: pickerColumnWidth

@@ -11,19 +11,28 @@ use std::collections::{HashMap, HashSet};
 const PRESSURE_WARN: u32 = 2;
 const PRESSURE_CRITICAL: u32 = 4;
 
-/// A pane below this share of RAM is not what is exhausting the machine.
+/// A pane below this share of RAM, or this size on a large Mac, is not what
+/// is exhausting the machine.
 const PANE_SHARE_OF_RAM: f64 = 0.25;
-/// Pressure turns critical long before swap runs out, so a pause also needs
-/// this much of RAM's size in swap. A used/total swap ratio cannot serve:
-/// macOS grows the total with use, so the ratio is high on a healthy machine.
-const PAUSE_SWAP_SHARE_OF_RAM: f64 = 0.5;
-/// Processes below this share of their pane's total keep running.
-const PROCESS_SHARE_OF_PANE: f64 = 0.1;
+const PANE_BYTES: f64 = 16e9;
+/// Pressure turns critical long before memory runs out, so a pause also needs
+/// one of the two limits the kernel acts on to be near: the compressor's
+/// segments, which count memory compressed in RAM and in swap together, or the
+/// disk space for another swap file. Swap in use cannot stand in for the first:
+/// the same limit was reached at 55 GiB of swap with 64 GB of RAM and at 75 GiB
+/// with 32 GB.
+const PAUSE_COMPRESSOR_SHARE: f64 = 0.7;
+const PAUSE_DISK_FREE_BYTES: u64 = 5_000_000_000;
+/// Large processes are paused until they account for this much of their pane.
+const PAUSED_SHARE_OF_PANE: f64 = 0.9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SystemMemory {
     pub ram_bytes: u64,
-    pub swap_used_bytes: u64,
+    /// Compressor segments in use, of the most the kernel allows.
+    pub compressor_share: f64,
+    /// Free on the volume that holds the swap files.
+    pub disk_free_bytes: u64,
     pub pressure_level: u32,
 }
 
@@ -41,7 +50,7 @@ pub struct ProcessMemory {
 }
 
 /// A pid with the start time that tells it from a later process with that pid.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessId {
     pub pid: u32,
     pub started_at: f64,
@@ -105,20 +114,21 @@ pub fn pane_memory(panes: &[(String, u32)], processes: &[ProcessMemory]) -> Vec<
 }
 
 pub fn judge(system: SystemMemory, panes: &[PaneMemory]) -> Verdict {
-    let ram = system.ram_bytes as f64;
+    let heavy_bytes = (system.ram_bytes as f64 * PANE_SHARE_OF_RAM).min(PANE_BYTES);
     if system.pressure_level < PRESSURE_WARN {
         return Verdict::Ok;
     }
     let mut heavy: Vec<&PaneMemory> = panes
         .iter()
-        .filter(|pane| pane.footprint_bytes as f64 >= ram * PANE_SHARE_OF_RAM)
+        .filter(|pane| pane.footprint_bytes as f64 >= heavy_bytes)
         .collect();
     heavy.sort_by_key(|pane| std::cmp::Reverse(pane.footprint_bytes));
     let Some(largest) = heavy.first() else {
         return Verdict::Ok;
     };
     let near_exhaustion = system.pressure_level >= PRESSURE_CRITICAL
-        && system.swap_used_bytes as f64 >= ram * PAUSE_SWAP_SHARE_OF_RAM;
+        && (system.compressor_share >= PAUSE_COMPRESSOR_SHARE
+            || system.disk_free_bytes < PAUSE_DISK_FREE_BYTES);
     if near_exhaustion {
         // A pane with nothing left to pause gives way to the next one.
         for pane in &heavy {
@@ -138,13 +148,25 @@ pub fn judge(system: SystemMemory, panes: &[PaneMemory]) -> Verdict {
     }
 }
 
-/// The pane's large processes, never its root: a paused shell or agent leaves
-/// the pane with nothing that answers.
+/// The pane's largest processes, never its root: a paused shell or agent leaves
+/// the pane with nothing that answers. An exempt process counts towards the
+/// share, so its small siblings are not paused in its place.
 fn processes_to_pause(pane: &PaneMemory) -> Vec<ProcessId> {
-    let floor = pane.footprint_bytes as f64 * PROCESS_SHARE_OF_PANE;
-    pane.processes
+    let mut jobs: Vec<&ProcessMemory> = pane
+        .processes
         .iter()
-        .filter(|p| p.pid != pane.root_pid && !p.exempt && p.footprint_bytes as f64 >= floor)
+        .filter(|p| p.pid != pane.root_pid)
+        .collect();
+    jobs.sort_by_key(|p| std::cmp::Reverse(p.footprint_bytes));
+    let total: u64 = jobs.iter().map(|p| p.footprint_bytes).sum();
+    let mut covered = 0;
+    jobs.into_iter()
+        .take_while(|p| {
+            let short = (covered as f64) < total as f64 * PAUSED_SHARE_OF_PANE;
+            covered += p.footprint_bytes;
+            short
+        })
+        .filter(|p| !p.exempt)
         .map(|p| ProcessId {
             pid: p.pid,
             started_at: p.started_at,
@@ -169,10 +191,11 @@ mod tests {
         }
     }
 
-    fn system(swap_gb: u64, pressure_level: u32) -> SystemMemory {
+    fn system(compressor_percent: u32, pressure_level: u32) -> SystemMemory {
         SystemMemory {
             ram_bytes: 64 * GB,
-            swap_used_bytes: swap_gb * GB,
+            compressor_share: compressor_percent as f64 / 100.0,
+            disk_free_bytes: 200 * GB,
             pressure_level,
         }
     }
@@ -225,26 +248,26 @@ mod tests {
 
     #[test]
     fn only_the_large_workers_of_the_largest_pane_are_paused() {
-        assert_eq!(paused(judge(system(40, 4), &panes())), vec![12, 13, 14, 15]);
+        assert_eq!(paused(judge(system(75, 4), &panes())), vec![12, 13, 14, 15]);
     }
 
     #[test]
-    fn critical_pressure_with_little_swap_only_warns() {
+    fn critical_pressure_far_from_the_limits_only_warns() {
         assert!(matches!(
-            judge(system(6, 4), &panes()),
+            judge(system(30, 4), &panes()),
             Verdict::Warn { surface_id, .. } if surface_id == "tests"
         ));
     }
 
     #[test]
-    fn a_full_swap_without_pressure_is_left_alone() {
-        assert_eq!(judge(system(60, 1), &panes()), Verdict::Ok);
+    fn a_full_compressor_without_pressure_is_left_alone() {
+        assert_eq!(judge(system(75, 1), &panes()), Verdict::Ok);
     }
 
     #[test]
     fn small_panes_are_not_blamed_for_memory_used_elsewhere() {
         let small = &panes()[1..];
-        assert_eq!(judge(system(60, 4), small), Verdict::Ok);
+        assert_eq!(judge(system(75, 4), small), Verdict::Ok);
     }
 
     #[test]
@@ -255,13 +278,13 @@ mod tests {
             &[("a".into(), 10)],
             &[process(10, 1, 10, 0), stopped, process(12, 10, 10, 8)],
         );
-        assert_eq!(paused(judge(system(60, 4), &panes)), vec![12]);
+        assert_eq!(paused(judge(system(75, 4), &panes)), vec![12]);
     }
 
     #[test]
     fn a_pane_whose_memory_is_all_in_its_root_only_warns() {
         let panes = pane_memory(&[("a".into(), 10)], &[process(10, 1, 10, 40)]);
-        assert!(matches!(judge(system(60, 4), &panes), Verdict::Warn { .. }));
+        assert!(matches!(judge(system(75, 4), &panes), Verdict::Warn { .. }));
     }
 
     #[test]
@@ -277,6 +300,39 @@ mod tests {
                 process(21, 20, 20, 17),
             ],
         );
-        assert_eq!(paused(judge(system(60, 4), &panes)), vec![21]);
+        assert_eq!(paused(judge(system(75, 4), &panes)), vec![21]);
+    }
+
+    #[test]
+    fn a_disk_too_full_for_more_swap_is_near_exhaustion() {
+        let mut full = system(10, 4);
+        full.disk_free_bytes = GB;
+        assert_eq!(paused(judge(full, &panes())), vec![12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn a_pane_of_many_small_workers_is_paused() {
+        let mut processes = vec![process(10, 1, 10, 0)];
+        processes.extend((100..140).map(|pid| process(pid, 10, 10, 1)));
+        let panes = pane_memory(&[("a".into(), 10)], &processes);
+        assert_eq!(paused(judge(system(75, 4), &panes)).len(), 36);
+    }
+
+    #[test]
+    fn small_siblings_are_not_paused_for_a_held_process() {
+        let mut held = process(11, 10, 10, 30);
+        held.exempt = true;
+        let panes = pane_memory(
+            &[("a".into(), 10)],
+            &[process(10, 1, 10, 0), held, process(12, 10, 10, 1)],
+        );
+        assert!(matches!(judge(system(75, 4), &panes), Verdict::Warn { .. }));
+    }
+
+    #[test]
+    fn a_large_mac_does_not_need_a_quarter_of_its_ram_in_one_pane() {
+        let mut large = system(75, 4);
+        large.ram_bytes = 512 * GB;
+        assert_eq!(paused(judge(large, &panes())), vec![12, 13, 14, 15]);
     }
 }
