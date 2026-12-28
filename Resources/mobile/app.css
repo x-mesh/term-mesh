@@ -73,10 +73,6 @@ body.chat-mode .bar {
   box-shadow: 0 1px 0 rgba(0,0,0,0.02);
 }
 
-body.chat-mode .brand { display: none; }
-body.chat-mode .target-label { gap: 0; }
-body.chat-mode select { border: 0; background: transparent; padding-left: 0; font-weight: 650; }
-
 .bar-row {
   display: flex;
   align-items: center;
@@ -84,12 +80,56 @@ body.chat-mode select { border: 0; background: transparent; padding-left: 0; fon
   min-height: 44px;
 }
 
-.target-label {
+.bar-title {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: 1;
   min-width: 0;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-title h1,
+.session-title span {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-title h1 { font-size: 0.9375rem; font-weight: 650; line-height: 1.3; }
+.session-title span { font-size: 12px; line-height: 1.3; }
+
+.back {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  color: #fff;
+  background: #c93400;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 20px;
+  text-align: center;
 }
 
 .brand {
@@ -107,18 +147,6 @@ body.chat-mode select { border: 0; background: transparent; padding-left: 0; fon
   border-radius: 6px;
 }
 .empty ul { margin: 0 0 12px; padding-left: 1.2em; text-align: left; display: inline-block; }
-
-select {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  min-height: 44px;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--fg);
-}
 
 button {
   font: inherit;
@@ -213,7 +241,7 @@ body.chat-mode .view-switch {
 
 .view-switch button:disabled { opacity: 0.4; }
 
-/* Below ~360px the row runs out of room and the target select is what gives:
+/* Below ~360px the row runs out of room and the pane title is what gives:
    at 320 it clipped to "builder · ch". The switch keeps both labels but stops
    padding them. */
 @media (max-width: 360px) {
@@ -225,6 +253,112 @@ body.chat-mode .view-switch {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.picker {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.picker-tools {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.picker-tools input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  /* Below 16px iOS zooms the page when the field takes focus. */
+  font: inherit;
+  font-size: 16px;
+  color: var(--fg);
+  background: var(--panel);
+}
+
+.picker-notice {
+  margin: 0 12px 8px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(var(--safe-bottom) + 16px);
+}
+
+.picker-heading {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 10px 16px 6px;
+  overflow: hidden;
+  color: var(--muted);
+  background: var(--bg);
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: var(--panel);
+  text-align: left;
+}
+
+.picker-cli {
+  grid-row: 1 / span 3;
+  overflow: hidden;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--panel-2);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-cli.is-agent { color: var(--fg); background: var(--accent-soft); }
+
+.picker-name,
+.picker-place {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-name { font-weight: 550; }
+.picker-place { color: var(--muted); font-size: 13px; }
+
+.picker-note {
+  grid-column: 2;
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 2px;
+  font-size: 13px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .empty {
@@ -376,7 +510,7 @@ body.chat-mode #send {
 }
 
 /* The live dot is all that survives of the session heading strip: the name it
-   announced is the target select right beside it, and the working directory
+   announced is the pane title right beside it, and the working directory
    moved to the foot line. */
 .presence { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #30d158; box-shadow: 0 0 0 4px rgba(48,209,88,0.12); }
 

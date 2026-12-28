@@ -37,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path in {"/", "/index.html"}:
+        if path in {"/", "/index.html"} or path.startswith("/t/"):
             return self.file("index.html", "text/html; charset=utf-8")
         if path == "/app.js":
             return self.file("app.js", "application/javascript; charset=utf-8")
@@ -135,8 +135,8 @@ def assert_no_post(routes: tuple[str, ...], label: str, settle_s: float = 0.5):
 def select_target(c: termmesh, browser: str, surface_id: str):
     c._call("browser.eval", {
         "surface_id": browser,
-        "script": "(() => { const s = document.querySelector('#target'); "
-                  f"s.value = {json.dumps(surface_id)}; s.dispatchEvent(new Event('change')); return 'ok'; }})()",
+        "script": f"history.pushState(null, '', '/t/{surface_id}'); "
+                  "window.dispatchEvent(new PopStateEvent('popstate')); 'ok'",
     })
 
 
@@ -160,7 +160,7 @@ def main() -> int:
     browser = None
     try:
         with termmesh() as c:
-            browser = c.open_browser(f"http://127.0.0.1:{server.server_port}/")
+            browser = c.open_browser(f"http://127.0.0.1:{server.server_port}/t/pane-1")
             wait(c, browser, "document.querySelector('#screen') ? document.querySelector('#screen').innerText : ''",
                  "TERMINAL_MARKER", "pane screen")
             wait(c, browser, KEYS_STATE, "false:true:false", "quick keys start closed behind the toggle")

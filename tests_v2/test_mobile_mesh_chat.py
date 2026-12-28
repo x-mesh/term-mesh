@@ -39,7 +39,7 @@ def wait_for_mobile_page(url):
         try:
             with urllib.request.urlopen(url, timeout=2) as response:
                 page = response.read()
-                if response.status == 200 and b'id="target"' in page:
+                if response.status == 200 and b'id="session-name"' in page:
                     return
                 last = f"HTTP {response.status}, body prefix: {page[:350]!r}"
         except urllib.error.HTTPError as error:
@@ -61,7 +61,8 @@ def wait_for_mobile_target(app, browser, pane, timeout=20):
                 "surface_id": browser,
                 "script": """({
                     url: document.URL, title: document.title, ready: document.readyState,
-                    target: document.querySelector('#target')?.value ?? null,
+                    target: document.querySelector('#session-title')?.hidden === false
+                        ? location.pathname.replace('/t/', '') : null,
                     body: (document.body?.innerText ?? '').slice(0, 350)
                 })""",
             }))

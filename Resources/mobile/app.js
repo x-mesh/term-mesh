@@ -92,7 +92,21 @@
     "Couldn't change it. {error}": '바꾸지 못했습니다. {error}',
     "{app} · {host} · Only this app's panes appear here.": '{app} · {host} · 이 앱의 pane만 보입니다.',
     'No panes are exposed.': '노출된 pane이 없습니다.',
-    'In the pane you want on your phone, run one of these.': '폰에서 볼 pane 안에서 다음 중 하나를 실행하세요.',
+    'To list every pane here, turn on Show All Panes in Settings > Mobile Remote Control on the Mac.': '모든 pane을 여기에 표시하려면 Mac의 설정 > 모바일 원격 제어에서 모든 패널 표시를 켜세요.',
+    'To show one pane, run one of these in it.': 'pane 하나만 표시하려면 그 안에서 다음 중 하나를 실행하세요.',
+    'Panes': 'pane 목록',
+    'All panes': '전체 pane',
+    'All panes, {n} waiting': '전체 pane, 확인할 pane {n}개',
+    'Search panes': 'pane 검색',
+    'No pane matches.': '일치하는 pane이 없습니다.',
+    'All {n}': '전체 {n}',
+    'Agents {n}': '에이전트 {n}',
+    'Shells {n}': '셸 {n}',
+    'Needs attention': '확인 필요',
+    'Recent': '최근',
+    'Other panes': '기타 pane',
+    'shell': '셸',
+    'read only': '읽기 전용',
     'Claude·Codex input box:': 'Claude·Codex 입력창:',
     'Shell:': '셸:',
     '↓ Latest': '↓ 최신',
@@ -158,7 +172,6 @@
     'Term': '터미널',
     'connecting…': '연결 중…',
     'durable requests': '보관된 요청',
-    'target pane': '대상 pane',
     'view mode': '보기 모드',
     'refresh': '새로 고침',
     // Text the daemon sends in English (errors, warnings, built-in command help).
@@ -275,7 +288,20 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var el = {
-    target: $('target'),
+    back: $('back'),
+    backCount: $('back-count'),
+    brand: $('brand'),
+    sessionTitle: $('session-title'),
+    sessionName: $('session-name'),
+    sessionPlace: $('session-place'),
+    picker: $('picker'),
+    pickerSearch: $('picker-search'),
+    pickerAll: $('picker-all'),
+    pickerAgents: $('picker-agents'),
+    pickerShells: $('picker-shells'),
+    pickerNotice: $('picker-notice'),
+    pickerList: $('picker-list'),
+    pickerNone: $('picker-none'),
     refresh: $('refresh'),
     status: $('status'),
     viewSwitch: $('view-switch'),
@@ -337,6 +363,17 @@
     fastPollTimer: null,
     inFlight: false,
     targetsRequest: null,
+    targetsPath: '',
+    openId: null,        // the pane the URL names; null shows the list
+    enteredFromList: false,
+    listed: false,
+    listShown: false,
+    drafts: {},          // surface id → unsent text
+    attention: [],       // [{surface_id, id}] of every pane
+    pickerFilter: 'all',
+    pickerItems: {},     // key → {node, ...parts}, reused across polls
+    pickerOrder: '',
+    pickerScroll: 0,
     sendInFlight: false,
     pendingSend: null,
     lastText: null,
@@ -477,12 +514,15 @@
     return !!t && t.kind === 'pane' && t.keys === 'none';
   }
 
+  function hasTranscript(t) { return t.agent_cli === 'claude' || t.agent_cli === 'codex'; }
   function storedMode(t) {
     if (!t) { return 'terminal'; }
     var saved = window.localStorage.getItem('term-mesh-view:' + t.surface_id);
     if (saved === 'chat' && t.chat_capable) { return 'chat'; }
     if (saved === 'terminal') { return 'terminal'; }
-    return t.chat_capable ? 'chat' : 'terminal';
+    // A shell mirrored from a daemon can carry a transcript once a CLI runs in
+    // it. Until then its chat is empty, so the terminal is what to open.
+    return t.chat_capable && (t.kind !== 'pane' || hasTranscript(t)) ? 'chat' : 'terminal';
   }
 
   function setMode(mode) {
@@ -495,15 +535,6 @@
     refreshChat();
   }
 
-  function targetLabel(t) {
-    var bits = [];
-    if (t.kind === 'leader') { bits.push(tr('leader')); }
-    if (t.kind === 'agent') { bits.push(tr('chat')); }
-    if (t.agent_cli) { bits.push(t.agent_cli); }
-    if (t.remote_pane) { bits.push((t.relay_host || tr('another Mac')) + ' relay'); }
-    var head = t.title || t.surface_id.slice(0, 8);
-    return bits.length ? head + ' · ' + bits.join(' ') : head;
-  }
 
   function paletteColor(c) {
     if (c === null || c === undefined) { return null; }
@@ -605,35 +636,281 @@
 
   // ── targets ──────────────────────────────────────────────────────────
 
+  // An open pane asks only for itself: the daemon looks up each listed pane's
+  // CLI session, and this runs every two seconds.
   function loadTargets() {
-    if (state.targetsRequest) { return state.targetsRequest; }
-    state.targetsRequest = api('GET', '/api/targets').then(function (data) {
-      state.targets = (data && data.targets) || [];
-      renderTargets();
+    var id = state.openId;
+    var path = '/api/targets' + (id ? '?surface=' + encodeURIComponent(id) : '');
+    if (state.targetsRequest && state.targetsPath === path) { return state.targetsRequest; }
+    state.targetsPath = path;
+    var request = api('GET', path).then(function (data) {
+      if (state.targetsRequest !== request) { return state.targets; }
+      state.targetsRequest = null;
+      var targets = (data && data.targets) || [];
+      state.attention = (data && data.attention) || [];
+      if (id) { applyOpenTarget(id, targets); } else { applyList(targets); }
       return state.targets;
-    }).then(function (targets) {
-      state.targetsRequest = null;
-      return targets;
     }, function (err) {
-      state.targetsRequest = null;
+      if (state.targetsRequest === request) { state.targetsRequest = null; }
       throw err;
     });
-    return state.targetsRequest;
+    state.targetsRequest = request;
+    return request;
   }
 
-  function renderTargets() {
-    var wanted = state.selected ? state.selected.surface_id : surfaceFromPath();
-    el.target.textContent = '';
-    state.targets.forEach(function (t) {
-      var opt = document.createElement('option');
-      opt.value = t.surface_id;
-      opt.textContent = targetLabel(t);
-      el.target.appendChild(opt);
-    });
+  function applyOpenTarget(id, targets) {
     var next = null;
-    state.targets.forEach(function (t) { if (t.surface_id === wanted) { next = t; } });
-    if (!next && state.targets.length) { next = state.targets[0]; }
+    targets.forEach(function (t) { if (t.surface_id === id) { next = t; } });
+    if (!next) {
+      // Never fall over to another pane: the next message would land there.
+      state.targets = state.targets.filter(function (t) { return t.surface_id !== id; });
+      setPath('/', true);
+      showList(tr('This pane is no longer exposed (/rc on)'));
+      loadTargets().catch(function (err) { setStatus(describeError(err), true); });
+      return;
+    }
+    var known = false;
+    state.targets = state.targets.map(function (t) {
+      if (t.surface_id !== id) { return t; }
+      known = true;
+      return next;
+    });
+    if (!known) { state.targets.push(next); }
+    markSeen(next);
     selectTarget(next, /* fromRender */ true);
+    renderBackCount();
+  }
+
+  function applyList(targets) {
+    var first = !state.listed;
+    state.listed = true;
+    state.targets = targets;
+    if (first && targets.length === 1) {
+      openTarget(targets[0]);
+      return;
+    }
+    showList();
+  }
+
+  // ── pane list ────────────────────────────────────────────────────────
+
+  function readStore(key, fallback) {
+    try { return JSON.parse(window.localStorage.getItem(key)) || fallback; }
+    catch (err) { return fallback; }
+  }
+
+  function setPath(path, replace) {
+    if (!window.history) { return; }
+    if (replace && window.history.replaceState) { window.history.replaceState(null, '', path); }
+    else if (window.history.pushState) { window.history.pushState(null, '', path); }
+  }
+
+  // Reading a notification here does not mark it read on the Mac, so the page
+  // remembers which ones it has already shown.
+  function markSeen(t) {
+    if (!t.attention) { return; }
+    var seen = readStore('term-mesh-seen', {});
+    if (seen[t.surface_id] === t.attention.id) { return; }
+    seen[t.surface_id] = t.attention.id;
+    window.localStorage.setItem('term-mesh-seen', JSON.stringify(seen));
+  }
+
+  function openTarget(t) {
+    state.pickerScroll = el.pickerList.scrollTop;
+    var recent = readStore('term-mesh-recent', []).filter(function (id) { return id !== t.surface_id; });
+    recent.unshift(t.surface_id);
+    window.localStorage.setItem('term-mesh-recent', JSON.stringify(recent.slice(0, 10)));
+    markSeen(t);
+    state.openId = t.surface_id;
+    state.enteredFromList = true;
+    setPath('/t/' + encodeURIComponent(t.surface_id), false);
+    selectTarget(t, false);
+    renderBackCount();
+  }
+
+  function leaveTarget() {
+    if (state.enteredFromList && window.history && window.history.back) {
+      window.history.back();
+      return;
+    }
+    setPath('/', true);
+    route();
+  }
+
+  // The URL decides what is shown, so the phone's own back gesture works too.
+  function route() {
+    var id = surfaceFromPath();
+    if (!id) {
+      state.enteredFromList = false;
+      showList();
+      refreshNow();
+      return;
+    }
+    state.openId = id;
+    var known = null;
+    state.targets.forEach(function (t) { if (t.surface_id === id) { known = t; } });
+    // Until an unknown pane has loaded, nothing may be sent to the last one.
+    selectTarget(known, false);
+    el.picker.hidden = true;
+    state.listShown = false;
+    refreshNow();
+  }
+
+  function showList(notice) {
+    var entering = !state.listShown;
+    state.listShown = true;
+    state.openId = null;
+    if (state.selected || entering) { selectTarget(null, true); }
+    var any = state.targets.length > 0;
+    el.empty.hidden = any || !state.listed;
+    el.picker.hidden = !any && !notice;
+    if (entering || notice) {
+      el.pickerNotice.textContent = notice || '';
+      el.pickerNotice.hidden = !notice;
+    }
+    setStatus(any ? tr('Panes') : tr('no exposed panes'));
+    renderPicker();
+    if (entering) { el.pickerList.scrollTop = state.pickerScroll; }
+  }
+
+  var AGENT_CLIS = ['claude', 'codex', 'cursor', 'agy', 'kiro', 'gemini', 'opencode'];
+  function isAgentPane(t) { return t.kind !== 'pane' || AGENT_CLIS.indexOf(t.agent_cli) !== -1; }
+
+  function shortPath(path) {
+    var parts = String(path || '').split('/').filter(Boolean);
+    return parts.length > 2 ? '…/' + parts.slice(-2).join('/') : String(path || '');
+  }
+
+  function hostOf(t) { return t.remote_pane && !t.this_host ? t.relay_host || tr('another Mac') : ''; }
+
+  function targetName(t) { return t.title || t.agent_name || shortPath(t.cwd) || t.surface_id.slice(0, 8); }
+
+  function targetPlace(t) {
+    var bits = [];
+    if (t.kind === 'leader') { bits.push(tr('leader')); }
+    if (t.agent_name) { bits.push(t.agent_name + (t.team_name ? ' @ ' + t.team_name : '')); }
+    bits.push(hostOf(t), shortPath(t.cwd));
+    if (t.keys === 'none') { bits.push(tr('read only')); }
+    var name = targetName(t);
+    return bits.filter(function (bit) { return bit && bit !== name; }).join(' · ');
+  }
+
+  function matchesSearch(t, words) {
+    var text = [t.title, t.cwd, t.workspace_title, hostOf(t), t.agent_cli, t.agent_name, t.team_name]
+      .join(' ').toLowerCase();
+    return words.every(function (word) { return text.indexOf(word) !== -1; });
+  }
+
+  function renderPicker() {
+    var words = String(el.pickerSearch.value || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var found = state.targets.filter(function (t) { return matchesSearch(t, words); });
+    var agents = found.filter(isAgentPane);
+    var filters = [
+      [el.pickerAll, 'all', 'All {n}', found],
+      [el.pickerAgents, 'agents', 'Agents {n}', agents],
+      [el.pickerShells, 'shells', 'Shells {n}', found.filter(function (t) { return !isAgentPane(t); })]
+    ];
+    var shown = found;
+    filters.forEach(function (f) {
+      f[0].textContent = tr(f[2], { n: f[3].length });
+      f[0].setAttribute('aria-pressed', String(state.pickerFilter === f[1]));
+      if (state.pickerFilter === f[1]) { shown = f[3]; }
+    });
+
+    var seen = readStore('term-mesh-seen', {});
+    var waiting = shown.filter(function (t) { return t.attention && seen[t.surface_id] !== t.attention.id; });
+    var rest = shown.filter(function (t) { return waiting.indexOf(t) === -1; });
+    var items = [];
+    function section(key, title, targets, inWorkspace) {
+      if (!targets.length) { return; }
+      items.push(pickerHeading(key, title));
+      targets.forEach(function (t) { items.push(pickerRow(key, t, !inWorkspace)); });
+    }
+    section('waiting', tr('Needs attention'), waiting, false);
+    // Repeats rows of the groups below, which a short list has no need for.
+    if (!words.length && state.pickerFilter === 'all' && state.targets.length > 8) {
+      var recent = readStore('term-mesh-recent', []).map(function (id) {
+        return rest.filter(function (t) { return t.surface_id === id; })[0];
+      }).filter(Boolean).slice(0, 3);
+      section('recent', tr('Recent'), recent, false);
+    }
+    var groups = [];
+    var byId = {};
+    rest.forEach(function (t) {
+      var id = 'ws:' + (t.workspace_id || '');
+      if (!byId[id]) {
+        byId[id] = { id: id, title: t.workspace_title || tr('Other panes'), targets: [] };
+        groups.push(byId[id]);
+      }
+      byId[id].targets.push(t);
+    });
+    groups.forEach(function (g) { section(g.id, g.title, g.targets, true); });
+
+    // Nodes are reused and moved only when the order changes: replacing a row
+    // between touch and click would swallow the tap.
+    var order = items.map(function (item) { return item.key; }).join('\n');
+    if (order !== state.pickerOrder) {
+      var top = el.pickerList.scrollTop;
+      el.pickerList.textContent = '';
+      var kept = {};
+      items.forEach(function (item) {
+        kept[item.key] = item;
+        el.pickerList.appendChild(item.node);
+      });
+      state.pickerItems = kept;
+      state.pickerOrder = order;
+      el.pickerList.scrollTop = top;
+    }
+    el.pickerNone.hidden = shown.length > 0 || !state.targets.length;
+  }
+
+  function setText(node, text) {
+    if (node.textContent !== text) { node.textContent = text; }
+    node.hidden = !text;
+  }
+
+  function pickerHeading(section, title) {
+    var key = 'h|' + section;
+    var item = state.pickerItems[key];
+    if (!item) {
+      item = { key: key, node: document.createElement('h2') };
+      item.node.className = 'picker-heading';
+    }
+    setText(item.node, title);
+    return item;
+  }
+
+  function pickerRow(section, t, showWorkspace) {
+    var key = 'r|' + section + '|' + t.surface_id;
+    var item = state.pickerItems[key];
+    if (!item) {
+      item = { key: key, node: document.createElement('button') };
+      item.node.type = 'button';
+      item.node.className = 'picker-row';
+      ['cli', 'name', 'place', 'note'].forEach(function (part) {
+        item[part] = document.createElement('span');
+        item[part].className = 'picker-' + part;
+        item.node.appendChild(item[part]);
+      });
+      item.node.addEventListener('click', function () { openTarget(item.target); });
+    }
+    item.target = t;
+    setText(item.cli, t.agent_cli || (t.kind === 'pane' ? tr('shell') : tr('Agent')));
+    item.cli.classList.toggle('is-agent', isAgentPane(t));
+    setText(item.name, targetName(t));
+    setText(item.place, [showWorkspace && t.workspace_title, targetPlace(t)].filter(Boolean).join(' · '));
+    setText(item.note, section === 'waiting' ? t.attention.text : '');
+    return item;
+  }
+
+  function renderBackCount() {
+    var seen = readStore('term-mesh-seen', {});
+    var n = state.attention.filter(function (a) {
+      return a.surface_id !== state.openId && seen[a.surface_id] !== a.id;
+    }).length;
+    el.backCount.textContent = String(n);
+    el.backCount.hidden = n === 0;
+    el.back.setAttribute('aria-label', n ? tr('All panes, {n} waiting', { n: n }) : tr('All panes'));
   }
 
   function renderRelayOrigin(t) {
@@ -641,7 +918,7 @@
     if (isAgent(t) && recipient && recipient.surface_id === t.surface_id) {
       el.relayOrigin.textContent = tr('Recipient host: {host}', { host: recipient.host });
       el.relayOrigin.hidden = false;
-    } else if (t && t.remote_pane) {
+    } else if (t && t.remote_pane && !t.this_host) {
       el.relayOrigin.textContent = tr('Mobile gateway: {gateway} · actual terminal: {host} (relay)', {
         gateway: window.location.hostname,
         host: t.relay_host || tr('another Mac')
@@ -655,8 +932,19 @@
   function selectTarget(t, fromRender) {
     var changed = !state.selected || !t || state.selected.surface_id !== t.surface_id;
     var capabilityChanged = !!(state.selected && state.selected.chat_capable) !== !!(t && t.chat_capable);
+    if (changed) {
+      if (state.selected) { state.drafts[state.selected.surface_id] = el.text.value; }
+      el.text.value = (t && state.drafts[t.surface_id]) || '';
+      fitTextarea();
+      setSendStatus('');
+    }
     state.selected = t || null;
-    if (t) { el.target.value = t.surface_id; }
+    el.back.hidden = !t;
+    el.brand.hidden = !!t;
+    el.sessionTitle.hidden = !t;
+    el.sessionName.textContent = t ? targetName(t) : '';
+    el.sessionPlace.textContent = t ? [t.workspace_title, targetPlace(t)].filter(Boolean).join(' · ') : '';
+    if (t) { el.picker.hidden = true; state.listShown = false; }
     var has = !!t;
     if (changed || capabilityChanged) { state.mode = storedMode(t); }
     if (changed) { hidePrompt(); closeModelPicker(); }
@@ -669,7 +957,7 @@
       state.commandContext = commandContext;
       state.commandItems = [];
     }
-    el.empty.hidden = has;
+    el.empty.hidden = true;
     el.screenWrap.hidden = !has || agent;
     el.chat.hidden = !agent;
     var paneReadOnly = isPaneReadOnly(t);
@@ -685,7 +973,7 @@
     document.body.classList.toggle('chat-mode', agent);
     el.interrupt.hidden = !agent || !state.chatRunning || paneReadOnly;
     // The session identity used to sit in a heading strip of its own; it is
-    // the target select plus this dot now, so the bar is the only chrome above
+    // the title plus this dot now, so the bar is the only chrome above
     // the transcript.
     el.presence.hidden = !agent;
     if (changed) {
@@ -710,8 +998,6 @@
       setStatus(t.kind === 'leader' ? tr('leader') + ' · ' + (t.team_name || '') : (t.agent_cli || 'pane') + ' · ' + (t.cwd || ''));
       el.text.placeholder = tr('Message…');
       if (paneReadOnly) { setStatus(tr('terminal · read only (keys=none)')); }
-    } else {
-      setStatus(tr('no exposed panes'));
     }
     if (changed || capabilityChanged) {
       state.lastText = null;
@@ -1921,13 +2207,13 @@
         }
         state.pendingSend = null;
         state.terminalAfterSend = null;
+        if (!isCurrentTarget(t)) {
+          if (state.drafts[t.surface_id] === text) { delete state.drafts[t.surface_id]; }
+          return;
+        }
         if (el.text.value === text) {
           el.text.value = '';
           fitTextarea();
-        }
-        if (!isCurrentTarget(t)) {
-          setSendStatus('');
-          return;
         }
         if (t.kind === 'leader') {
           var bits = ['queued ' + String(data.request_id || id).slice(0, 8)];
@@ -1968,14 +2254,15 @@
 
   // ── wiring ───────────────────────────────────────────────────────────
 
-  el.target.addEventListener('change', function () {
-    var id = el.target.value;
-    var next = null;
-    state.targets.forEach(function (t) { if (t.surface_id === id) { next = t; } });
-    if (next && window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', '/t/' + encodeURIComponent(next.surface_id));
-    }
-    selectTarget(next, false);
+  el.back.addEventListener('click', leaveTarget);
+  if (window.addEventListener) { window.addEventListener('popstate', route); }
+  el.pickerSearch.addEventListener('input', renderPicker);
+  [[el.pickerAll, 'all'], [el.pickerAgents, 'agents'], [el.pickerShells, 'shells']].forEach(function (filter) {
+    filter[0].addEventListener('click', function () {
+      state.pickerFilter = filter[1];
+      renderPicker();
+      el.pickerList.scrollTop = 0;
+    });
   });
 
   el.refresh.addEventListener('click', function () {
@@ -2106,11 +2393,12 @@
     })
     .catch(function () {});
 
+  state.openId = surfaceFromPath();
+  el.sessionTitle.hidden = true;
   loadTargets()
     .then(function () { refreshNow(); startPolling(); })
     .catch(function (err) {
       setStatus(describeError(err), true);
-      el.empty.hidden = false;
       startPolling();
     });
 })();

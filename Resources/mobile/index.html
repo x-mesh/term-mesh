@@ -13,11 +13,18 @@
 <header class="bar">
   <div class="bar-row">
     <span id="presence" class="presence" aria-hidden="true" hidden></span>
-    <label class="target-label" for="target">
-      <span class="brand">term-mesh</span>
+    <button id="back" type="button" class="back" aria-label="All panes" hidden>
+      <span aria-hidden="true">‹</span>
+      <span id="back-count" class="count" hidden></span>
+    </button>
+    <div class="bar-title">
+      <span id="brand" class="brand">term-mesh</span>
       <span id="build-tag" class="build-tag" hidden></span>
-      <select id="target" aria-label="target pane"></select>
-    </label>
+      <div id="session-title" class="session-title" hidden>
+        <h1 id="session-name"></h1>
+        <span id="session-place" class="muted"></span>
+      </div>
+    </div>
     <div id="view-switch" class="view-switch" role="group" aria-label="view mode" hidden>
       <button id="view-chat" type="button" data-i18n>Chat</button>
       <button id="view-terminal" type="button" data-i18n>Term</button>
@@ -29,9 +36,24 @@
 </header>
 
 <main id="main">
+  <section id="picker" class="picker" aria-label="Panes" hidden>
+    <div class="picker-tools">
+      <input id="picker-search" type="search" placeholder="Search panes" aria-label="Search panes" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="command-filters" role="group" aria-label="List filter">
+        <button id="picker-all" type="button" aria-pressed="true"></button>
+        <button id="picker-agents" type="button" aria-pressed="false"></button>
+        <button id="picker-shells" type="button" aria-pressed="false"></button>
+      </div>
+    </div>
+    <div id="picker-notice" class="picker-notice" role="status" hidden></div>
+    <div id="picker-list" class="picker-list"></div>
+    <p id="picker-none" class="empty" hidden data-i18n>No pane matches.</p>
+  </section>
+
   <section id="empty" class="empty" hidden>
     <p data-i18n>No panes are exposed.</p>
-    <p data-i18n>In the pane you want on your phone, run one of these.</p>
+    <p data-i18n>To list every pane here, turn on Show All Panes in Settings > Mobile Remote Control on the Mac.</p>
+    <p data-i18n>To show one pane, run one of these in it.</p>
     <ul>
       <li><span data-i18n>Claude·Codex input box:</span> <code>/rc on</code></li>
       <li><span data-i18n>Shell:</span> <code>tm-agent remote on --terminal</code></li>
