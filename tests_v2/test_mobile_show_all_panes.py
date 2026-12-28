@@ -3,6 +3,7 @@
 follows new and closed panes, keeps a pane that was turned off away, and takes
 the panes back when the setting goes off."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,24 @@ KEY = "mobileRemoteControl.showAllPanes"
 
 def set_show_all(on: bool) -> None:
     subprocess.run(["defaults", "write", DOMAIN, KEY, "-bool", "true" if on else "false"], check=True)
+
+
+def check_leader(c: termmesh) -> None:
+    """A leader pane is listed as one, and phone text reaches its board."""
+    team = f"all-panes-{os.getpid()}"
+    created = c.team_create(team, [], leader_mode="repl")
+    try:
+        [(_, leader, _)] = c.list_surfaces(str(created["workspace_id"]))
+        listed = wait_for(lambda: targets_by_id().get(leader), 20, "the leader pane on the page")
+        if not listed["auto"] or listed["kind"] != "leader" or listed["team_name"] != team:
+            raise termmeshError(f"unexpected leader entry: {listed}")
+        _, sent = http("POST", f"/api/targets/{leader}/text",
+                       {"text": "from the phone", "request_id": "all-panes-leader"}, expect=202)
+        _, board = http("GET", f"/api/targets/{leader}/requests", expect=200)
+        if sent.get("stored") is not True or "all-panes-leader" not in str(board):
+            raise termmeshError(f"the leader request was not stored: {sent} {board}")
+    finally:
+        c.team_destroy(team)
 
 
 def main() -> int:
@@ -63,6 +82,8 @@ def main() -> int:
                 raise termmeshError("a pane turned off came back")
             rc(cli, ["on", "--ttl", "10m"], surface_id=first)
             wait_for(lambda: targets_by_id().get(first), 10, "the pane turned on again")
+
+            check_leader(c)
 
             set_show_all(False)
             wait_for(lambda: third not in targets_by_id(), 20, "the automatic panes to go")

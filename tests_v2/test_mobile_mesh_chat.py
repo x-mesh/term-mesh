@@ -18,6 +18,8 @@ from termmesh import termmesh, termmeshError
 from test_mesh_send_no_pane_input import start_raw_recorder
 from test_mobile_compact_composer_browser import click_send, wait, value
 from test_mobile_relay_chat import daemon_rpc
+from test_mobile_remote_control import targets_by_id, wait_for
+from test_mobile_show_all_panes import set_show_all
 from test_team_send_native_return_skip import FAKE_CODEX
 from test_team_send_terminal_still_requires_return import _read_default, _restore_default, _write_default
 
@@ -115,6 +117,13 @@ def main() -> int:
         )
         assert add.returncode == 0, (add.stdout, add.stderr)
         pane = wait_for_pane(app, team)
+        # Show All Panes lists the same pane as an agent, not as a terminal.
+        cleanup.callback(set_show_all, False)
+        set_show_all(True)
+        listed = wait_for(lambda: targets_by_id().get(pane), 20, "the native agent pane on the page")
+        assert listed["auto"] and listed["kind"] == "agent" and listed["agent_name"] == "receiver", listed
+        set_show_all(False)
+        wait_for(lambda: pane not in targets_by_id(), 20, "the automatic entry to go")
         exposure = {
             "surface_id": pane, "kind": "agent", "team_name": team, "agent_name": "receiver",
             "agent_cli": "codex", "app_socket": app.socket_path, "ttl_secs": 120,
