@@ -609,7 +609,13 @@ async fn health_handler(State(state): State<SharedState>) -> Response {
 /// the whole Chat/Terminal switch on a false here, so leaving the record to
 /// answer alone is what made that switch disappear.
 fn target_json(state: &MobileState, entry: &Entry) -> Value {
-    let session = state.resolved_session(entry);
+    // Resolving walks every pane process, so it runs only for what the record
+    // does not answer. The page asks for this list every two seconds.
+    let session = if entry.chat_capable && !entry.agent_cli.is_empty() {
+        None
+    } else {
+        state.resolved_session(entry)
+    };
     let cli = if entry.agent_cli.is_empty() {
         session.as_ref().map(|s| s.cli.clone()).unwrap_or_default()
     } else {
@@ -627,7 +633,12 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         "source": if entry.app_socket.is_some() { "gui" } else { "headless" },
         "remote_pane": entry.remote_pane,
         "relay_host": entry.relay_host,
+        "this_host": entry.this_host,
         "keys": entry.keys,
+        "auto": entry.auto,
+        "workspace_id": entry.workspace_id,
+        "workspace_title": entry.workspace_title,
+        "attention": entry.attention,
         "owner": entry.owner,
         "created_at": entry.created_at,
         "expires_at": entry.expires_at,
@@ -3500,15 +3511,62 @@ pub(crate) fn surface_roster_contains(result: &Value, surface_id: &str) -> bool 
         })
 }
 
-async fn targets_handler(State(state): State<SharedState>) -> Response {
+#[derive(Deserialize)]
+struct TargetsQuery {
+    #[serde(default)]
+    surface: Option<String>,
+}
+
+/// Every target, or only `?surface=<id>` for a page that has one open.
+/// `attention` covers all of them either way, so an open session can still say
+/// that another pane is waiting.
+async fn targets_handler(
+    State(state): State<SharedState>,
+    Query(query): Query<TargetsQuery>,
+) -> Response {
     let now = remote::now_unix();
-    let mut reg = state.registry.lock().await;
-    let pruned = reg.prune(now, remote::app_socket_alive);
-    if !pruned.is_empty() {
-        tracing::info!("mobile: pruned {} stale exposure(s)", pruned.len());
+    let entries = {
+        let mut reg = state.registry.lock().await;
+        let pruned = reg.prune(now, remote::app_socket_alive);
+        if !pruned.is_empty() {
+            tracing::info!("mobile: pruned {} stale exposure(s)", pruned.len());
+        }
+        reg.list()
+    };
+    let attention: Vec<Value> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = &e.attention.as_ref()?.id;
+            Some(json!({ "surface_id": e.surface_id, "id": id }))
+        })
+        .collect();
+    let total = entries.len();
+    // Off the async workers: resolving a session reads files, and those
+    // workers also carry terminal output.
+    let resolving = state.clone();
+    let targets = tokio::task::spawn_blocking(move || {
+        entries
+            .iter()
+            .filter(|e| query.surface.as_ref().is_none_or(|id| *id == e.surface_id))
+            .map(|e| target_json(&resolving, e))
+            .collect::<Vec<Value>>()
+    })
+    .await;
+    match targets {
+        Ok(targets) => Json(json!({
+            "targets": targets,
+            "attention": attention,
+            "total": total,
+            "now": now,
+        }))
+        .into_response(),
+        Err(error) => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "targets_failed",
+            format!("listing targets failed: {error}"),
+        )
+        .into_response(),
     }
-    let targets: Vec<Value> = reg.list().iter().map(|e| target_json(&state, e)).collect();
-    Json(json!({ "targets": targets, "now": now })).into_response()
 }
 
 /// Look up a live entry or fail with 404. Expired entries are 404 too.

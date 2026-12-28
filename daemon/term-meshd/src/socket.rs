@@ -4375,6 +4375,36 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 Err(e) => Err(format!("invalid params: {e}")),
             }
         }
+        // The app's "show every pane": one call replaces its automatic entries.
+        // The short TTL its specs carry makes them lapse when the app is gone.
+        "remote.sync" => {
+            #[derive(Deserialize)]
+            struct P {
+                app_socket: String,
+                entries: Vec<crate::remote::EnableSpec>,
+                /// Panes to list again although they were turned off.
+                #[serde(default)]
+                show: Vec<String>,
+            }
+            match serde_json::from_value::<P>(req.params.clone()) {
+                Ok(p) if !p.app_socket.starts_with('/') => {
+                    Err("invalid params: app_socket must be an absolute path".to_string())
+                }
+                Ok(p) => {
+                    let now = crate::remote::now_unix();
+                    let mut reg = ctx.remote_registry.lock().await;
+                    reg.unhide(&p.show);
+                    let outcome = reg.sync(&p.app_socket, p.entries, now);
+                    Ok(serde_json::json!({
+                        "status": "ok",
+                        "hidden": outcome.hidden,
+                        "rejected": outcome.rejected,
+                        "count": reg.len(),
+                    }))
+                }
+                Err(e) => Err(format!("invalid params: {e}")),
+            }
+        }
         "remote.off" => {
             #[derive(Deserialize)]
             struct P {
@@ -4383,7 +4413,7 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             match serde_json::from_value::<P>(req.params.clone()) {
                 Ok(p) => {
                     let mut reg = ctx.remote_registry.lock().await;
-                    let removed = reg.remove(&p.surface_id);
+                    let removed = reg.hide(&p.surface_id);
                     Ok(serde_json::json!({
                         "status": "ok",
                         "surface_id": p.surface_id.trim(),
