@@ -107,6 +107,7 @@ body.chat-mode .bar {
 
 .back {
   display: flex;
+  order: -1;
   align-items: center;
   gap: 4px;
   min-width: 44px;

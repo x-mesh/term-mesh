@@ -609,7 +609,7 @@ async fn health_handler(State(state): State<SharedState>) -> Response {
 /// the whole Chat/Terminal switch on a false here, so leaving the record to
 /// answer alone is what made that switch disappear.
 fn target_json(state: &MobileState, entry: &Entry) -> Value {
-    // Resolving walks every pane process, so it runs only for what the record
+    // Resolving can read session files, so it runs only for what the record
     // does not answer. The page asks for this list every two seconds.
     let session = if entry.chat_capable && !entry.agent_cli.is_empty() {
         None
