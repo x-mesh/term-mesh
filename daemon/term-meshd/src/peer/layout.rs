@@ -165,7 +165,7 @@ fn linked_worktree_primary(dotgit: &Path) -> Option<String> {
     Some(primary.to_string_lossy().into_owned())
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum LayoutNode {
     Split {
         id: u64,
@@ -191,6 +191,89 @@ pub enum LayoutError {
     /// Target pane / split / tab not in the tree. Callers treat this as a
     /// silent no-op per the fire-and-forget contract.
     NotFound,
+}
+
+/// One workspace's tree and the surfaces in it, taken under the host's
+/// `workspaces` lock and serialized after its release.
+struct LayoutCapture {
+    root: Option<LayoutNode>,
+    surfaces: HashMap<SurfaceId, Arc<PtySurface>>,
+}
+
+impl LayoutCapture {
+    /// Serialize the tree for the wire, reading live pane metadata as it
+    /// goes. Surfaces that vanished from the manager still serialize (with
+    /// empty metadata) so the tree and the wire never disagree about shape.
+    ///
+    /// Reading a surface makes system calls (its directory, its foreground
+    /// process) and takes its child lock, so call this with no host lock
+    /// held. Only a pane's active surface is read; a background tab carries
+    /// just its title. Not `PtySurface::info`: that also discovers the git
+    /// repository for a branch no layout field carries.
+    fn into_proto(self) -> Option<WorkspaceLayout> {
+        self.root.as_ref().map(|root| self.node_to_proto(root))
+    }
+
+    fn node_to_proto(&self, node: &LayoutNode) -> WorkspaceLayout {
+        match node {
+            LayoutNode::Pane { active, tabs } => {
+                let title = |id: &SurfaceId| {
+                    self.surfaces
+                        .get(id)
+                        .map(|surface| surface.display_title())
+                        .unwrap_or_default()
+                };
+                let surface = self.surfaces.get(active);
+                let cwd = surface.map(|s| s.current_cwd()).unwrap_or_default();
+                let project_root = project_root_for(&cwd);
+                // Read once: the pane and its active tab must agree.
+                let active_title = title(active);
+                WorkspaceLayout {
+                    node: Some(workspace_layout::Node::Pane(WorkspacePane {
+                        surface_id: active.clone(),
+                        title: active_title.clone(),
+                        cols: surface.map_or(0, |s| s.cols.load(Ordering::Relaxed)),
+                        rows: surface.map_or(0, |s| s.rows.load(Ordering::Relaxed)),
+                        cwd,
+                        tabs: tabs
+                            .iter()
+                            .map(|id| PaneTab {
+                                surface_id: id.clone(),
+                                title: if id == active {
+                                    active_title.clone()
+                                } else {
+                                    title(id)
+                                },
+                                // This daemon is the session owner itself.
+                                session_owner_surface_id: Vec::new(),
+                                // A daemon renders no other machine's pane.
+                                origin: None,
+                            })
+                            .collect(),
+                        busy: surface.is_some_and(|s| s.is_busy()),
+                        project_root,
+                        session_owner_surface_id: Vec::new(),
+                        origin: None,
+                    })),
+                }
+            }
+            LayoutNode::Split {
+                id,
+                orientation,
+                divider,
+                first,
+                second,
+            } => WorkspaceLayout {
+                node: Some(workspace_layout::Node::Split(Box::new(WorkspaceSplit {
+                    orientation: orientation.as_str().to_string(),
+                    divider_position: *divider,
+                    first: Some(Box::new(self.node_to_proto(first))),
+                    second: Some(Box::new(self.node_to_proto(second))),
+                    split_id: split_id_bytes(*id),
+                }))),
+            },
+        }
+    }
 }
 
 pub struct LayoutStore {
@@ -561,91 +644,24 @@ impl LayoutStore {
         }
     }
 
-    /// Serialize the tree for the wire, pulling live pane metadata
-    /// (title / size / cwd) from the manager at snapshot time. Surfaces
-    /// that vanished from the manager still serialize (with empty
-    /// metadata) so the tree and the wire never disagree about shape.
+    /// [`capture`](Self::capture) and [`LayoutCapture::into_proto`] in one
+    /// step, for a caller that holds no lock over the tree.
+    #[cfg(test)]
     pub fn snapshot_proto(&self, manager: &PtyManager) -> Option<WorkspaceLayout> {
-        // One list() = one manager lock acquisition for the whole tree.
-        // Tuple carries (title, cols, rows, cwd, busy). `busy` is the
-        // active surface's foreground-process state; computed here (one
-        // tcgetpgrp per live surface) so it rides the SAME snapshot the
-        // wire already builds — no separate polling path.
-        //
-        // Each field is read on its own, not through `PtySurface::info`:
-        // that also discovers the git repository of every surface for a
-        // branch no layout field carries, and a roster takes one snapshot
-        // per workspace.
-        let meta: std::collections::HashMap<SurfaceId, (String, u32, u32, String, bool)> = manager
-            .list()
-            .into_iter()
-            .map(|s| {
-                (
-                    s.surface_id.clone(),
-                    (
-                        s.display_title(),
-                        s.cols.load(Ordering::Relaxed),
-                        s.rows.load(Ordering::Relaxed),
-                        s.current_cwd(),
-                        s.is_busy(),
-                    ),
-                )
-            })
-            .collect();
-        self.root.as_ref().map(|n| Self::node_to_proto(n, &meta))
+        self.capture(manager).into_proto()
     }
 
-    fn node_to_proto(
-        node: &LayoutNode,
-        meta_map: &std::collections::HashMap<SurfaceId, (String, u32, u32, String, bool)>,
-    ) -> WorkspaceLayout {
-        match node {
-            LayoutNode::Pane { active, tabs } => {
-                let meta = |sid: &SurfaceId| -> (String, u32, u32, String, bool) {
-                    meta_map.get(sid).cloned().unwrap_or_default()
-                };
-                let (title, cols, rows, cwd, busy) = meta(active);
-                let project_root = project_root_for(&cwd);
-                WorkspaceLayout {
-                    node: Some(workspace_layout::Node::Pane(WorkspacePane {
-                        surface_id: active.clone(),
-                        title,
-                        cols,
-                        rows,
-                        cwd,
-                        tabs: tabs
-                            .iter()
-                            .map(|sid| PaneTab {
-                                surface_id: sid.clone(),
-                                title: meta(sid).0,
-                                // This daemon is the session owner itself.
-                                session_owner_surface_id: Vec::new(),
-                                // A daemon renders no other machine's pane.
-                                origin: None,
-                            })
-                            .collect(),
-                        busy,
-                        project_root,
-                        session_owner_surface_id: Vec::new(),
-                        origin: None,
-                    })),
-                }
-            }
-            LayoutNode::Split {
-                id,
-                orientation,
-                divider,
-                first,
-                second,
-            } => WorkspaceLayout {
-                node: Some(workspace_layout::Node::Split(Box::new(WorkspaceSplit {
-                    orientation: orientation.as_str().to_string(),
-                    divider_position: *divider,
-                    first: Some(Box::new(Self::node_to_proto(first, meta_map))),
-                    second: Some(Box::new(Self::node_to_proto(second, meta_map))),
-                    split_id: split_id_bytes(*id),
-                }))),
-            },
+    /// Copy what [`LayoutCapture::into_proto`] needs. The tree sits behind
+    /// the host's `workspaces` lock, so this reads no surface: it only looks
+    /// each one up.
+    fn capture(&self, manager: &PtyManager) -> LayoutCapture {
+        LayoutCapture {
+            root: self.root.clone(),
+            surfaces: self
+                .surface_ids()
+                .into_iter()
+                .filter_map(|id| manager.peek(&id).map(|surface| (id, surface)))
+                .collect(),
         }
     }
 
@@ -3474,6 +3490,7 @@ impl PeerHost {
     /// renamed, or `TERMMESH_PEER_WORKSPACE_TITLE`-overridden) `name`.
     /// Falls back to `DAEMON_WORKSPACE` only in the should-never-happen
     /// case where the default entry is missing from the collection.
+    #[cfg(test)]
     pub fn default_workspace_title(&self) -> String {
         self.workspaces
             .lock()
@@ -3697,32 +3714,34 @@ impl PeerHost {
     /// iteration itself is not).
     pub fn list_workspaces(&self) -> Vec<WorkspaceRosterEntry> {
         let _timing = time_section("roster_build", WORKER_LIMIT);
-        let default_id = self.default_id();
-        let ids: Vec<Vec<u8>> = self.workspaces.lock().unwrap().keys().cloned().collect();
-        let mut out: Vec<WorkspaceRosterEntry> = ids
+        self.reseed_empty_default();
+        let captured: Vec<_> = {
+            let workspaces = self.workspaces.lock().unwrap();
+            let held = time_section("workspaces_lock_hold", LOCK_LIMIT);
+            let default_id = self.default_id();
+            let captured = workspaces
+                .values()
+                .map(|entry| {
+                    (
+                        entry.id.clone(),
+                        entry.name.clone(),
+                        entry.id == default_id,
+                        entry.store.capture(&self.pty),
+                    )
+                })
+                .collect();
+            // Released first, so the timer never logs under the lock.
+            drop(workspaces);
+            drop(held);
+            captured
+        };
+        let mut out: Vec<WorkspaceRosterEntry> = captured
             .into_iter()
-            .map(|id| {
-                // The default entry goes through `default_workspace_title`
-                // for its should-never-happen fallback; every other entry
-                // is a plain read of its own persisted name.
-                let title = if id == default_id {
-                    self.default_workspace_title()
-                } else {
-                    self.workspaces
-                        .lock()
-                        .unwrap()
-                        .get(&id)
-                        .map(|entry| entry.name.clone())
-                        .unwrap_or_default()
-                };
-                let layout = self.layout_snapshot_for(&id);
-                let is_default = id == default_id;
-                WorkspaceRosterEntry {
-                    id,
-                    title,
-                    layout,
-                    is_default,
-                }
+            .map(|(id, title, is_default, layout)| WorkspaceRosterEntry {
+                id,
+                title,
+                layout: layout.into_proto(),
+                is_default,
             })
             .collect();
         out.sort_by(|a, b| a.title.cmp(&b.title));
@@ -4299,19 +4318,25 @@ impl PeerHost {
     fn stored_layout(&self, workspace_id: &[u8]) -> Option<WorkspaceLayout> {
         let workspaces = self.workspaces.lock().unwrap();
         let held = time_section("workspaces_lock_hold", LOCK_LIMIT);
-        let layout = workspaces
+        let captured = workspaces
             .get(workspace_id)
-            .and_then(|entry| entry.store.snapshot_proto(&self.pty));
+            .map(|entry| entry.store.capture(&self.pty));
         // Released first, so the timer never logs under the lock.
         drop(workspaces);
         drop(held);
-        layout
+        captured.and_then(LayoutCapture::into_proto)
     }
 
     /// Wire snapshot of the default workspace's tree. Only a negotiated
     /// durable close may keep it empty; legacy and restored empty workspaces
     /// retain the historical reseed behavior.
     pub fn layout_snapshot(&self) -> Option<WorkspaceLayout> {
+        self.reseed_empty_default();
+        self.stored_layout(&self.default_id())
+    }
+
+    /// Tile the current surfaces into a default workspace that has no pane.
+    fn reseed_empty_default(&self) {
         let default_id = self.default_id();
         let needs_reseed = self
             .workspaces
@@ -4342,7 +4367,6 @@ impl PeerHost {
                 }
             }
         }
-        self.stored_layout(&default_id)
     }
 }
 
@@ -6444,6 +6468,217 @@ mod tests {
             before + 1,
             "the counter must see the lookup `info` runs"
         );
+    }
+
+    /// The system-call reads of a snapshot, as `(surface, field)`, and whether every read
+    /// ran with the `workspaces` lock free.
+    fn metadata_reads(
+        host: &Arc<PeerHost>,
+        snapshot: impl FnOnce(&PeerHost),
+    ) -> (Vec<(SurfaceId, &'static str)>, bool) {
+        use crate::peer::surface::set_metadata_probe;
+
+        let reads = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), true)));
+        let seen = std::rc::Rc::clone(&reads);
+        let probed = Arc::clone(host);
+        set_metadata_probe(Some(Box::new(move |surface_id, field| {
+            let mut seen = seen.borrow_mut();
+            if field != "title" {
+                seen.0.push((surface_id.to_vec(), field));
+            }
+            seen.1 &= probed.workspaces.try_lock().is_ok();
+        })));
+        snapshot(host);
+        set_metadata_probe(None);
+        let mut result = reads.take();
+        result.0.sort();
+        result
+    }
+
+    /// Three workspaces of two panes each. The second pane of the last one
+    /// has an extra tab in the background. Returns each workspace's active
+    /// surfaces and the background tab.
+    fn host_with_three_workspaces() -> (Arc<PeerHost>, Vec<(Vec<u8>, Vec<SurfaceId>)>, SurfaceId) {
+        let manager = Arc::new(PtyManager::new());
+        let host = Arc::new(PeerHost::new(Arc::clone(&manager)));
+        let spawn = |name: &str| {
+            let surface = PtySurface::spawn(
+                sid(name),
+                name.into(),
+                "/bin/sh",
+                &["-c", "sleep 5"],
+                80,
+                24,
+                None,
+            )
+            .expect("spawn /bin/sh");
+            manager.insert_surface(Arc::clone(&surface));
+            surface
+        };
+        let mut layouts = Vec::new();
+        let mut workspaces = host.workspaces.lock().unwrap();
+        for index in 0..3 {
+            let id = if index == 0 {
+                host.default_id()
+            } else {
+                vec![index as u8; 16]
+            };
+            let panes = [
+                spawn(&format!("pane {index}a")),
+                spawn(&format!("pane {index}b")),
+            ];
+            let entry = WorkspaceEntry {
+                id: id.clone(),
+                name: format!("ws {index}"),
+                is_default: index == 0,
+                allows_empty: false,
+                store: LayoutStore::balanced_from_surfaces(&panes),
+            };
+            workspaces.insert(id.clone(), entry);
+            let active = panes.iter().map(|s| s.surface_id.clone()).collect();
+            layouts.push((id, active));
+        }
+        let background = spawn("background tab").surface_id.clone();
+        let last = workspaces.get_mut(&layouts[2].0).unwrap();
+        let Some(LayoutNode::Split { second, .. }) = &mut last.store.root else {
+            panic!("two panes tile into a split");
+        };
+        let LayoutNode::Pane { tabs, .. } = second.as_mut() else {
+            panic!("the second child is a pane");
+        };
+        tabs.push(background.clone());
+        drop(workspaces);
+        (host, layouts, background)
+    }
+
+    fn cwd_and_busy(
+        surfaces: impl IntoIterator<Item = SurfaceId>,
+    ) -> Vec<(SurfaceId, &'static str)> {
+        let mut reads: Vec<_> = surfaces
+            .into_iter()
+            .flat_map(|id| [(id.clone(), "cwd"), (id, "busy")])
+            .collect();
+        reads.sort();
+        reads
+    }
+
+    /// One pane's change costs what its own workspace holds, not what the
+    /// daemon holds.
+    #[tokio::test]
+    async fn layout_snapshot_reads_only_its_workspace() {
+        let (host, layouts, _) = host_with_three_workspaces();
+        for (workspace_id, active) in layouts {
+            let (reads, _) = metadata_reads(&host, |host| {
+                host.layout_snapshot_for(&workspace_id).expect("a layout");
+            });
+            assert_eq!(reads, cwd_and_busy(active));
+        }
+    }
+
+    /// The roster reads each pane's active surface once, however many
+    /// workspaces there are, and a background tab only for its title.
+    #[tokio::test]
+    async fn roster_reads_each_active_surface_once() {
+        let (host, layouts, background) = host_with_three_workspaces();
+        let mut roster = Vec::new();
+        let (reads, _) = metadata_reads(&host, |host| roster = host.workspace_roster());
+        assert_eq!(
+            reads,
+            cwd_and_busy(layouts.into_iter().flat_map(|(_, active)| active))
+        );
+
+        let last = roster.last().expect("three workspaces");
+        let Some(workspace_layout::Node::Split(split)) =
+            last.layout.as_ref().and_then(|layout| layout.node.as_ref())
+        else {
+            panic!("two panes serialize as a split");
+        };
+        let Some(workspace_layout::Node::Pane(pane)) =
+            split.second.as_ref().and_then(|child| child.node.as_ref())
+        else {
+            panic!("the second child is a pane");
+        };
+        assert_eq!(pane.tabs[1].surface_id, background);
+        assert_eq!(pane.tabs[1].title, "background tab");
+    }
+
+    /// A pane and its active tab name the same surface, so they carry one
+    /// title even when the surface is retitled while the snapshot reads it.
+    #[tokio::test]
+    async fn a_retitle_during_a_snapshot_does_not_split_the_pane_and_tab_title() {
+        use crate::peer::surface::set_metadata_probe;
+
+        let (host, layouts, _) = host_with_three_workspaces();
+        let surfaces = host.pty.list();
+        let titles = std::cell::Cell::new(0);
+        set_metadata_probe(Some(Box::new(move |surface_id, field| {
+            if field == "title" {
+                titles.set(titles.get() + 1);
+                let surface = surfaces.iter().find(|s| s.surface_id == surface_id);
+                surface
+                    .expect("a known surface")
+                    .set_live_title(format!("title {}", titles.get()));
+            }
+        })));
+        let layout = host.layout_snapshot_for(&layouts[0].0);
+        set_metadata_probe(None);
+
+        let Some(workspace_layout::Node::Split(split)) = layout.and_then(|layout| layout.node)
+        else {
+            panic!("two panes serialize as a split");
+        };
+        for child in [split.first, split.second] {
+            let Some(workspace_layout::Node::Pane(pane)) = child.and_then(|child| child.node)
+            else {
+                panic!("each child is a pane");
+            };
+            assert_eq!(pane.title, pane.tabs[0].title);
+        }
+    }
+
+    /// Reading a surface makes system calls and takes its child lock. Nothing
+    /// that needs `workspaces` may wait for that.
+    #[tokio::test]
+    async fn surface_metadata_is_read_without_the_workspaces_lock() {
+        let (host, layouts, _) = host_with_three_workspaces();
+        for (workspace_id, _) in &layouts {
+            let (reads, unlocked) = metadata_reads(&host, |host| {
+                host.layout_snapshot_for(workspace_id);
+            });
+            assert!(!reads.is_empty() && unlocked, "a layout snapshot");
+        }
+        let (reads, unlocked) = metadata_reads(&host, |host| {
+            host.workspace_roster();
+        });
+        assert!(!reads.is_empty() && unlocked, "the roster");
+    }
+
+    /// A rename holds the persistence lock while it sends the roster, so the
+    /// roster build must not take that lock.
+    #[test]
+    fn rename_with_a_roster_subscriber_sends_the_new_name() {
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        let (tx, mut rx) = mpsc::channel(8);
+        let _client = host.clients.register_with_roster_flag(
+            tx,
+            Arc::new(AtomicU64::new(0)),
+            vec![0xE1; 16],
+            Arc::new(AtomicBool::new(true)),
+            false,
+        );
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let renaming = Arc::clone(&host);
+        std::thread::spawn(move || {
+            let renamed = renaming.rename_workspace(&renaming.default_id(), "renamed".into());
+            let _ = done_tx.send(renamed);
+        });
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        let Some(Payload::WorkspaceListChanged(roster)) =
+            rx.try_recv().ok().and_then(|env| env.payload)
+        else {
+            panic!("the subscriber must get the roster");
+        };
+        assert_eq!(roster.workspaces[0].title, "renamed");
     }
 
     /// Asking which surfaces live looks up no git branch. The app reads
