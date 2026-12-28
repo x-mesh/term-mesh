@@ -167,7 +167,7 @@ final class MobilePaneSyncTests: XCTestCase {
         let panelID = try XCTUnwrap(workspace.panels.keys.first)
         let unread = TerminalNotification(
             id: UUID(), tabId: workspace.id, surfaceId: panelID, title: "Claude", subtitle: "",
-            body: "Needs your input", createdAt: time, isRead: false
+            body: "Needs your input" + String(repeating: ".", count: 500), createdAt: time, isRead: false
         )
         let listed = workspace.mobilePanes(appSocket: "/tmp/app.sock", attention: [panelID: unread])
         let spec = try XCTUnwrap(listed.first?.spec)
@@ -175,6 +175,8 @@ final class MobilePaneSyncTests: XCTestCase {
         XCTAssertEqual(spec["surface_id"] as? String, panelID.uuidString)
         XCTAssertEqual(spec["workspace_id"] as? String, workspace.id.uuidString)
         XCTAssertEqual(spec["ttl_secs"] as? Int, MobilePaneSync.ttlSeconds)
-        XCTAssertEqual((spec["attention"] as? [String: Any])?["text"] as? String, "Needs your input")
+        let text = try XCTUnwrap((spec["attention"] as? [String: Any])?["text"] as? String)
+        XCTAssertTrue(text.hasPrefix("Needs your input"))
+        XCTAssertEqual(text.count, MobilePaneSync.maxAttentionCharacters)
     }
 }

@@ -312,6 +312,12 @@ struct TermMeshWindowRoot<Content: View>: View {
 
 enum AppLaunchEnvironment {
     static func isRunningUnderXCTest(_ env: [String: String]) -> Bool {
+        isUnitTestHost(env)
+            || env.keys.contains { $0.hasPrefix("TERMMESH_UI_TEST_") || $0.hasPrefix("CMUX_UI_TEST_") }
+    }
+
+    /// Set by XCTest itself, so false for the app the socket E2E runner starts.
+    static func isUnitTestHost(_ env: [String: String]) -> Bool {
         // On some macOS/Xcode setups, the app-under-test process doesn't get
         // `XCTestConfigurationFilePath`. Use a broader set of signals so UI tests
         // can reliably skip heavyweight startup work and bring up a window.
@@ -321,7 +327,6 @@ enum AppLaunchEnvironment {
         if env["XCInjectBundle"] != nil { return true }
         if env["XCInjectBundleInto"] != nil { return true }
         if env["DYLD_INSERT_LIBRARIES"]?.contains("libXCTest") == true { return true }
-        if env.keys.contains(where: { $0.hasPrefix("TERMMESH_UI_TEST_") || $0.hasPrefix("CMUX_UI_TEST_") }) { return true }
         return false
     }
 }
@@ -1392,9 +1397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.notificationStore = notificationStore
         self.sidebarState = sidebarState
         DashboardController.shared.tabManager = tabManager
-        // The unit test host shares the production daemon. isRunningUnderXCTest
-        // also covers the socket E2E app, which has a daemon of its own.
-        if NSClassFromString("XCTestCase") == nil {
+        // The unit test host shares the production daemon.
+        if !AppLaunchEnvironment.isUnitTestHost(ProcessInfo.processInfo.environment) {
             MobilePaneSync.shared.start()
         }
         installRemoteProjectRestoreObserver(tabManager: tabManager)

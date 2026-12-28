@@ -39,6 +39,8 @@ final class MobilePaneSync {
 
     static let ttlSeconds = 90
     static let heartbeatSeconds: TimeInterval = 30
+    /// A notification can quote a whole answer, and the page shows two lines.
+    nonisolated static let maxAttentionCharacters = 200
 
     private let daemon: any DaemonService
     private let store: RemoteExposureStore
@@ -52,6 +54,7 @@ final class MobilePaneSync {
     private var wasEnabled = false
     private var pendingShow: Set<String> = []
     private var reportedFailure: String?
+    private var napActivity: NSObjectProtocol?
 
     init(
         daemon: any DaemonService,
@@ -102,6 +105,7 @@ final class MobilePaneSync {
     func syncIfNeeded() async {
         guard !isSyncing else { return }
         let enabled = environment.isEnabled()
+        keepOutOfAppNap(enabled)
         guard enabled || wasEnabled else { return }
 
         var entries: [[String: Any]] = []
@@ -161,6 +165,20 @@ final class MobilePaneSync {
         await store.refreshNow()
     }
 
+    /// The phone is used while this Mac sits unattended. App Nap would delay
+    /// the heartbeat of a covered window past the TTL and empty the page.
+    private func keepOutOfAppNap(_ wanted: Bool) {
+        if wanted, napActivity == nil {
+            napActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "All panes are shown on the mobile page"
+            )
+        } else if !wanted, let activity = napActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            napActivity = nil
+        }
+    }
+
     private func report(_ failure: String?) {
         guard failure != reportedFailure else { return }
         reportedFailure = failure
@@ -201,7 +219,8 @@ extension Workspace {
             if let unread = attention[panelId] {
                 spec["attention"] = [
                     "id": unread.id.uuidString,
-                    "text": unread.body.isEmpty ? unread.title : unread.body,
+                    "text": String((unread.body.isEmpty ? unread.title : unread.body)
+                        .prefix(MobilePaneSync.maxAttentionCharacters)),
                     "at": Int(unread.createdAt.timeIntervalSince1970),
                 ] as [String: Any]
             }
