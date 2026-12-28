@@ -3900,6 +3900,8 @@ impl PtySurface {
     /// means "busy". One syscall, no stored state, evaluated at snapshot
     /// time only (ListWorkspaces / layout push) — never polled.
     pub fn is_busy(&self) -> bool {
+        #[cfg(test)]
+        probe_metadata_read(&self.surface_id, "busy");
         // Busy-ness is a foreground-process-group question, and an agent
         // surface has no terminal for one to run on.
         let Some(pty) = self.pty_io() else {
@@ -3981,6 +3983,8 @@ impl PtySurface {
     /// single filesystem-ish syscall under the lock, and this is only ever
     /// called when a snapshot is taken, never in a loop.
     pub fn current_cwd(&self) -> String {
+        #[cfg(test)]
+        probe_metadata_read(&self.surface_id, "cwd");
         // An agent surface reports its spawn directory: there is no shell
         // whose "current" directory could drift, and the agent child's own
         // cwd is an implementation detail.
@@ -4441,6 +4445,30 @@ fn resolve_git_branch(cwd: &str) -> String {
 #[cfg(test)]
 thread_local! {
     static GIT_BRANCH_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+type MetadataProbe = Box<dyn Fn(&[u8], &'static str)>;
+
+#[cfg(test)]
+thread_local! {
+    static METADATA_PROBE: std::cell::RefCell<Option<MetadataProbe>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Calls `probe` with the surface and the field (`cwd` or `busy`) for every
+/// one of the two system-call reads this thread makes, until replaced.
+#[cfg(test)]
+pub(crate) fn set_metadata_probe(probe: Option<MetadataProbe>) {
+    METADATA_PROBE.with(|slot| *slot.borrow_mut() = probe);
+}
+
+#[cfg(test)]
+fn probe_metadata_read(surface_id: &[u8], field: &'static str) {
+    METADATA_PROBE.with(|slot| {
+        if let Some(probe) = slot.borrow().as_ref() {
+            probe(surface_id, field);
+        }
+    });
 }
 
 /// How many git branch lookups this thread has run, for a test that holds a
@@ -6064,6 +6092,15 @@ impl PtyManager {
             .read()
             .map(|surfaces| surfaces.contains_key(surface_id))
             .unwrap_or(false)
+    }
+
+    /// The surface held under `surface_id`, dead or alive. Unlike
+    /// [`PtyManager::get_or_respawn`] this never starts a process.
+    pub(crate) fn peek(&self, surface_id: &[u8]) -> Option<Arc<PtySurface>> {
+        self.surfaces
+            .read()
+            .ok()
+            .and_then(|surfaces| surfaces.get(surface_id).cloned())
     }
 
     pub fn is_temporary(&self, surface_id: &[u8]) -> bool {
