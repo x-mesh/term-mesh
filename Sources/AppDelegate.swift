@@ -1392,7 +1392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.notificationStore = notificationStore
         self.sidebarState = sidebarState
         DashboardController.shared.tabManager = tabManager
-        if !isRunningUnderXCTest(ProcessInfo.processInfo.environment) {
+        // The unit test host shares the production daemon. isRunningUnderXCTest
+        // also covers the socket E2E app, which has a daemon of its own.
+        if NSClassFromString("XCTestCase") == nil {
             MobilePaneSync.shared.start()
         }
         installRemoteProjectRestoreObserver(tabManager: tabManager)

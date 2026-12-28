@@ -117,6 +117,12 @@ final class RemoteExposureStore: ObservableObject {
         refresh()
     }
 
+    /// `refresh()`, finished before it returns.
+    func refreshNow() async {
+        refresh()
+        await refreshTask?.value
+    }
+
     /// Re-read the registry.
     ///
     /// Coalesced: a refresh already running is left to finish rather than

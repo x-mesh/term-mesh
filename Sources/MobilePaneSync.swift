@@ -150,10 +150,15 @@ final class MobilePaneSync {
         pendingShow.subtract(show)
         lastPayload = payload
         lastSentAt = now()
-        for surfaceID in reply["hidden"] as? [String] ?? [] {
+        let newlyHidden = (reply["hidden"] as? [String] ?? []).filter { keyBySurface[$0] != nil }
+        guard !newlyHidden.isEmpty else { return }
+        for surfaceID in newlyHidden {
             guard let key = keyBySurface[surfaceID] else { continue }
             MobileRemoteControlSettings.setHidden(true, paneKey: key, defaults: defaults)
         }
+        // The next pass would take the entry that `/rc off` just removed for a
+        // newer `/rc on`.
+        await store.refreshNow()
     }
 
     private func report(_ failure: String?) {

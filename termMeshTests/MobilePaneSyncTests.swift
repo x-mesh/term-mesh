@@ -126,6 +126,18 @@ final class MobilePaneSyncTests: XCTestCase {
         XCTAssertEqual(MobileRemoteControlSettings.hiddenPaneKeys(defaults: defaults), ["key-B"])
     }
 
+    func testAnRcOffOfAManualPaneIsNotUndoneByTheStaleEntry() async {
+        daemon.replies["remote.on"] = #"{"status":"ok","entry":{"surface_id":"B","expires_at":9999,"auto":false}}"#
+        _ = await store.expose(["surface_id": "B"])
+        daemon.replies["remote.list"] = #"{"entries":[]}"#
+        daemon.replies["remote.sync"] = #"{"status":"ok","hidden":["B"]}"#
+        let sync = makeSync()
+        await sync.syncIfNeeded()
+        await sync.syncIfNeeded()
+        XCTAssertEqual(ids(syncs.last), ["A"])
+        XCTAssertEqual(MobileRemoteControlSettings.hiddenPaneKeys(defaults: defaults), ["key-B"])
+    }
+
     func testAnRcOnInAHiddenPaneBringsItBack() async {
         MobileRemoteControlSettings.setHidden(true, paneKey: "key-A", defaults: defaults)
         daemon.replies["remote.on"] = #"{"status":"ok","entry":{"surface_id":"A","expires_at":9999,"auto":false}}"#
