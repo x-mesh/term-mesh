@@ -331,6 +331,7 @@ struct SettingsView: View {
     @AppStorage(TermMeshDaemon.mobileAuthKey) private var mobileAuth = "tailscale"
     @AppStorage(TermMeshDaemon.mobileAllowedLoginsKey) private var mobileAllowedLogins = ""
     @AppStorage(TermMeshDaemon.mobilePortKey) private var mobilePort = TermMeshDaemon.defaultMobilePort
+    @StableAppStorage(MobileRemoteControlSettings.showsAllPanesKey) private var mobileShowsAllPanes = false
     @AppStorage(TerminalSettingsOverride.fontFamilyKey) private var terminalFontFamily = ""
     @AppStorage(TerminalSettingsOverride.fallbackFontFamilyKey) private var terminalFallbackFontFamily = ""
     @State private var fallbackFontSupport: [String: Set<String>]?
@@ -2452,6 +2453,17 @@ struct SettingsView: View {
                 SettingsCardDivider()
 
                 SettingsCardRow(
+                    "Show All Panes",
+                    subtitle: "Lists every terminal and agent pane on the mobile page. An allowed login can type into all of them, including shells on other hosts. Use the phone button in a pane header to hide a pane."
+                ) {
+                    Toggle("", isOn: $mobileShowsAllPanes)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingsCardDivider()
+
+                SettingsCardRow(
                     "Authentication",
                     subtitle: mobileAuth == "loopback"
                         ? "⚠️ Every local process passes. Development only."
@@ -2500,7 +2512,7 @@ struct SettingsView: View {
 
             SettingsCardDivider()
 
-            SettingsCardNote("Only panes registered with /rc are exposed, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when these settings change.")
+            SettingsCardNote("Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when the connection settings change.")
         }
 
         if mobileEnabled {
@@ -2510,9 +2522,13 @@ struct SettingsView: View {
                 SettingsCardDivider()
                 MobileSetupCommandRow(step: "2", command: "tailscale serve status", isCopied: mobileSetupCopiedCommand == "tailscale serve status") { copyMobileSetupCommand("tailscale serve status") }
                 SettingsCardDivider()
+                if mobileShowsAllPanes {
+                    SettingsCardNote("Then open the address from step 2 on your phone and choose a pane.")
+                } else {
                 MobileSetupCommandRow(step: "3", command: "/rc on", isCopied: mobileSetupCopiedCommand == "/rc on") { copyMobileSetupCommand("/rc on") }
                 SettingsCardDivider()
                 SettingsCardNote("Run the first two commands in a Mac terminal. Run /rc on inside the term-mesh pane you want to open on your phone, then use the URL it prints.")
+                }
             }
         }
         }

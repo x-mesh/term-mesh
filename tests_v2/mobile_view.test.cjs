@@ -101,9 +101,17 @@ function page(initial, saved = {}, health = {}, options = {}) {
       return markup.filter(node => name in node.attributes);
     },
   };
+  const visited = [options.path ?? '/t/pane-1'];
+  const windowListeners = new Map();
+  const location = { pathname: visited[0], host: 'mac', hostname: 'mac' };
   const window = {
-    location: { pathname: '/t/pane-1' },
-    history: { replaceState() {} },
+    location,
+    addEventListener(name, callback) { windowListeners.set(name, callback); },
+    history: {
+      replaceState(_state, _title, url) { visited[visited.length - 1] = url; location.pathname = url; },
+      pushState(_state, _title, url) { visited.push(url); location.pathname = url; },
+      back() { visited.pop(); location.pathname = visited.at(-1); windowListeners.get('popstate')(); },
+    },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     navigator: { language: options.language ?? 'en-US', clipboard: { writeText: async text => { copied.push(text); } } },
     setInterval(callback, ms) { intervals.set(ms, callback); return ms; },
@@ -117,7 +125,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
   const fetch = async (url, init) => {
     requests.push(url);
     if (init && init.body) bodies.push([url, JSON.parse(init.body)]);
-    if (url === '/api/targets') {
+    if (url.split('?')[0] === '/api/targets') {
       if (targetsError) {
         const error = targetsError;
         targetsError = null;
@@ -125,7 +133,11 @@ function page(initial, saved = {}, health = {}, options = {}) {
       }
       if (pendingTargets) return pendingTargets;
       if (pendingTargetsBody) return {ok:true, text:() => pendingTargetsBody};
-      return response({ targets });
+      const surface = new URL(url, 'http://mac').searchParams.get('surface');
+      return response({
+        targets: targets.filter(t => !surface || t.surface_id === surface),
+        attention: targets.filter(t => t.attention).map(t => ({ surface_id: t.surface_id, id: t.attention.id })),
+      });
     }
     if (url.endsWith('/commands')) {
       if (commandError) { commandError = false; throw new Error('catalog unavailable'); }
@@ -160,7 +172,20 @@ function page(initial, saved = {}, health = {}, options = {}) {
   };
   vm.runInNewContext(source, { document, window, fetch, console, URL, Date, Promise, Map, Set });
   return {
-    nodes, requests, storage, bodies, document, copied, markup,
+    nodes, requests, storage, bodies, document, copied, markup, location,
+    async open(id) {
+      window.history.pushState(null, '', `/t/${id}`);
+      windowListeners.get('popstate')();
+      await settle();
+    },
+    rows() {
+      return this.nodes.get('picker-list').children.map(node => node.className === 'picker-heading'
+        ? `# ${node.textContent}` : node.children[1].textContent);
+    },
+    tap(name) {
+      this.nodes.get('picker-list').children
+        .find(node => node.className === 'picker-row' && node.children[1].textContent === name).dispatch('click');
+    },
     failText() { textError = true; },
     expireReads(ms = 10000) { for (const timer of [...timers.values()]) { if (timer.ms === ms) timer.callback(); } },
     pauseModels() {
@@ -312,19 +337,22 @@ test('lost capability returns to Terminal and detection restores Chat', async ()
   assert.equal(app.nodes.get('chat').hidden, false);
 });
 
-test('overlapping polls do not duplicate target requests or steal selection', async () => {
+test('overlapping polls share a request and a late reply does not steal the selection', async () => {
   const app = page([pane(false), pane(true, 'pane-2')]);
   await settle();
+  const lists = () => app.requests.filter(url => url.startsWith('/api/targets?')).length;
   const release = app.pauseTargets();
-  const before = app.requests.filter(url => url === '/api/targets').length;
+  const before = lists();
   app.tick();
   app.tick();
-  app.nodes.get('target').value = 'pane-2';
-  app.nodes.get('target').dispatch('change');
+  assert.equal(lists(), before + 1);
+  await app.open('pane-2');
   release([pane(true), pane(true, 'pane-2')]);
   await settle();
-  assert.equal(app.requests.filter(url => url === '/api/targets').length, before + 1);
-  assert.equal(app.nodes.get('target').value, 'pane-2');
+  app.tick();
+  await settle();
+  assert.equal(app.location.pathname, '/t/pane-2');
+  assert.equal(app.requests.filter(url => url.includes('/targets/')).at(-1).includes('pane-2'), true);
   assert.equal(app.nodes.get('chat').hidden, false);
 });
 
@@ -647,8 +675,7 @@ test('a late catalog response cannot reopen a picker after switching targets', a
   await settle();
   const release = app.pauseCommands();
   app.nodes.get('commands-toggle').dispatch('click');
-  app.nodes.get('target').value = 'pane-2';
-  app.nodes.get('target').dispatch('change');
+  await app.open('pane-2');
   release([{name:'stale',invocation:'/stale',kind:'skill',selectable:true}]);
   await settle();
   assert.equal(app.nodes.get('command-picker').hidden, true);
@@ -700,8 +727,7 @@ test('spinner is visible for read-only chat and resets when changing panes', asy
   await settle();
   assert.equal(app.nodes.get('interrupt').hidden, true);
   assert.equal(app.nodes.get('chat-state').classList.contains('is-working'), true);
-  app.nodes.get('target').value = 'pane-2';
-  app.nodes.get('target').dispatch('change');
+  await app.open('pane-2');
   assert.equal(app.nodes.get('chat-state').classList.contains('is-working'), false);
 });
 
@@ -727,14 +753,12 @@ test('a successful send clears its unchanged draft after switching panes', async
   const finish = app.pauseText();
   app.nodes.get('text').value = 'first';
   app.nodes.get('send-form').dispatch('submit');
-  app.nodes.get('target').value = 'pane-2';
-  app.nodes.get('target').dispatch('change');
+  await app.open('pane-2');
   finish();
   await settle();
   assert.equal(app.nodes.get('text').value, '');
   assert.notEqual(app.nodes.get('send-status').textContent, 'sending…');
-  app.nodes.get('target').value = 'pane-1';
-  app.nodes.get('target').dispatch('change');
+  await app.open('pane-1');
   app.nodes.get('send-form').dispatch('submit');
   assert.equal(app.bodies.filter(([url]) => url.endsWith('/text')).length, 1);
 });
@@ -745,8 +769,7 @@ test('a successful send preserves a new draft on another pane', async () => {
   const finish = app.pauseText();
   app.nodes.get('text').value = 'first';
   app.nodes.get('send-form').dispatch('submit');
-  app.nodes.get('target').value = 'pane-2';
-  app.nodes.get('target').dispatch('change');
+  await app.open('pane-2');
   app.nodes.get('text').value = 'another pane draft';
   finish();
   await settle();
@@ -1072,4 +1095,113 @@ test('an English browser shows daemon text as the daemon wrote it', async () => 
   await settle();
   await settle();
   assert.equal(app.nodes.get('model-status').textContent, "Couldn't change it. unknown_model: Not in the model list: GLM 5");
+});
+
+const listed = (id, extra = {}) => ({
+  ...pane(false, id), title: id, workspace_id: 'w1', workspace_title: 'web', ...extra,
+});
+
+test('the root page lists panes by workspace with the waiting one first', async () => {
+  const app = page([
+    listed('build'),
+    listed('api', { workspace_id: 'w2', workspace_title: 'server' }),
+    listed('ask', { agent_cli: 'claude', chat_capable: true, attention: { id: 'n1', text: 'Needs your input' } }),
+  ], {}, {}, { path: '/' });
+  await settle();
+  assert.equal(app.nodes.get('picker').hidden, false);
+  assert.equal(app.nodes.get('composer').hidden, true);
+  assert.deepEqual(app.rows(), ['# Needs attention', 'ask', '# web', 'build', '# server', 'api']);
+  app.tap('ask');
+  await settle();
+  assert.equal(app.location.pathname, '/t/ask');
+  assert.equal(app.nodes.get('picker').hidden, true);
+  assert.equal(app.nodes.get('session-name').textContent, 'ask');
+  app.nodes.get('back').dispatch('click');
+  await settle();
+  assert.equal(app.location.pathname, '/');
+  assert.deepEqual(app.rows(), ['# web', 'build', 'ask', '# server', 'api'], 'a seen notification stops leading');
+});
+
+test('search and filters narrow the list', async () => {
+  const app = page([
+    listed('one', { cwd: '/work/payments' }),
+    listed('two', { agent_cli: 'codex', workspace_title: 'server', workspace_id: 'w2' }),
+    listed('three', { agent_cli: 'neovim' }),
+  ], {}, {}, { path: '/' });
+  await settle();
+  app.nodes.get('picker-agents').dispatch('click');
+  assert.deepEqual(app.rows(), ['# server', 'two']);
+  assert.equal(app.nodes.get('picker-shells').textContent, 'Shells 2');
+  app.nodes.get('picker-all').dispatch('click');
+  app.nodes.get('picker-search').value = 'WEB payments';
+  app.nodes.get('picker-search').dispatch('input');
+  assert.deepEqual(app.rows(), ['# web', 'one']);
+  app.nodes.get('picker-search').value = 'nothing';
+  app.nodes.get('picker-search').dispatch('input');
+  assert.equal(app.nodes.get('picker-none').hidden, false);
+});
+
+test('a poll updates a row in place so a tap in progress is not lost', async () => {
+  const app = page([listed('a'), listed('b')], {}, {}, { path: '/' });
+  await settle();
+  const row = app.nodes.get('picker-list').children[1];
+  app.setTargets([listed('a', { title: 'renamed' }), listed('b')]);
+  app.tick();
+  await settle();
+  assert.equal(app.nodes.get('picker-list').children[1], row);
+  assert.deepEqual(app.rows(), ['# web', 'renamed', 'b']);
+});
+
+test('a pane that goes away returns to the list instead of another pane', async () => {
+  const app = page([pane(false), listed('other')]);
+  await settle();
+  app.nodes.get('text').value = 'rm -rf build';
+  app.setTargets([listed('other'), listed('third')]);
+  app.tick();
+  await settle();
+  assert.equal(app.location.pathname, '/');
+  assert.equal(app.nodes.get('composer').hidden, true);
+  assert.equal(app.nodes.get('picker-notice').hidden, false);
+  assert.deepEqual(app.rows(), ['# web', 'other', 'third']);
+  app.tap('other');
+  await settle();
+  assert.equal(app.nodes.get('text').value, '', 'the draft belonged to the pane that is gone');
+});
+
+test('each pane keeps its own draft', async () => {
+  const app = page([pane(false), pane(false, 'pane-2')]);
+  await settle();
+  app.nodes.get('text').value = 'for one';
+  await app.open('pane-2');
+  assert.equal(app.nodes.get('text').value, '');
+  app.nodes.get('text').value = 'for two';
+  await app.open('pane-1');
+  assert.equal(app.nodes.get('text').value, 'for one');
+});
+
+test('an open pane polls only itself and counts the others that wait', async () => {
+  const app = page([pane(false), listed('ask', { attention: { id: 'n1', text: 'x' } })]);
+  await settle();
+  app.tick();
+  await settle();
+  assert.equal(app.requests.includes('/api/targets'), false);
+  assert.equal(app.nodes.get('back-count').textContent, '1');
+  assert.equal(app.nodes.get('back-count').hidden, false);
+});
+
+test('a single pane opens without a list', async () => {
+  const app = page([pane(false)], {}, {}, { path: '/' });
+  await settle();
+  assert.equal(app.location.pathname, '/t/pane-1');
+  app.nodes.get('back').dispatch('click');
+  await settle();
+  assert.equal(app.nodes.get('picker').hidden, false, 'back still reaches the list');
+});
+
+test('a mirrored shell with no CLI opens as a terminal', async () => {
+  const app = page([{ ...pane(true), agent_cli: '', remote_pane: true, this_host: true }]);
+  await settle();
+  assert.equal(app.nodes.get('screen-wrap').hidden, false);
+  assert.equal(app.nodes.get('view-switch').hidden, false);
+  assert.equal(app.nodes.get('relay-origin').hidden, true);
 });

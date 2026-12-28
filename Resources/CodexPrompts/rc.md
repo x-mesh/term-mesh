@@ -55,6 +55,8 @@ Do not retry, poll, or change team membership.
 
 ## Failure modes
 
+- When "Show All Panes" is on in Settings, every pane is already listed.
+  `/rc off` hides this pane and `/rc on` brings it back.
 - `no surface id`: pass `--surface <TERMMESH_SURFACE_ID>`.
 - `no app socket for this surface`: pass `--app-socket /tmp/term-mesh.sock`.
 - `no term-meshd socket found`: the daemon is not running; check `tm-agent doctor`.

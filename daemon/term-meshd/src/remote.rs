@@ -3,15 +3,16 @@
 //! Design: `docs/mobile-remote-control.md` §4.1. A surface (GUI pane or daemon
 //! PTY) is only reachable from the mobile listener after it has been
 //! registered here, which `tm-agent remote on` (the `/rc` skill) does from
-//! inside the pane. The registry is in-memory: a daemon restart forgets every
-//! entry and the operator re-runs `/rc on`.
+//! inside the pane, or by the app when it shows every pane (`remote.sync`).
+//! The registry is in-memory: a daemon restart forgets every entry. The app
+//! syncs its panes again; a `/rc on` has to be re-run.
 //!
 //! This module deliberately depends on nothing else in the crate so the
 //! integration test in `tests/remote_registry.rs` can include it with
 //! `#[path]` the way the sync tests do.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -63,6 +64,17 @@ impl Default for KeysPolicy {
     }
 }
 
+/// The newest unread notification of a pane, so the page can list the panes
+/// that want an answer first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attention {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
 /// One exposed surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -81,6 +93,9 @@ pub struct Entry {
     pub remote_pane: bool,
     #[serde(default)]
     pub relay_host: String,
+    /// The mirrored surface is this machine's own daemon's.
+    #[serde(default)]
+    pub this_host: bool,
     /// Required for `kind = leader`: the team whose durable request board
     /// receives the text. Required for `kind = agent` together with
     /// `agent_name`.
@@ -103,6 +118,16 @@ pub struct Entry {
     pub app_socket: Option<String>,
     #[serde(default)]
     pub keys: KeysPolicy,
+    /// Registered by `remote.sync` rather than by someone choosing this pane.
+    /// A sync replaces and removes only these entries.
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub workspace_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
     /// Who registered it: the local user for the CLI, the tailnet login for
     /// an HTTP caller. Informational; never used for authorization.
     pub owner: String,
@@ -139,6 +164,9 @@ pub struct EnableSpec {
     pub remote_pane: bool,
     #[serde(default)]
     pub relay_host: String,
+    /// The mirrored surface is this machine's own daemon's.
+    #[serde(default)]
+    pub this_host: bool,
     #[serde(default)]
     pub team_name: Option<String>,
     #[serde(default)]
@@ -161,6 +189,21 @@ pub struct EnableSpec {
     pub ttl_secs: Option<u64>,
     #[serde(default)]
     pub leader_request_token: Option<String>,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub workspace_title: String,
+    #[serde(default)]
+    pub attention: Option<Attention>,
+}
+
+/// What one `remote.sync` did.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SyncOutcome {
+    /// Panes left out because `remote.off` hid them after an earlier sync.
+    pub hidden: Vec<String>,
+    /// Panes whose spec did not validate, as "surface: reason".
+    pub rejected: Vec<String>,
 }
 
 fn default_kind() -> TargetKind {
@@ -240,6 +283,9 @@ pub struct Registry {
     /// `/rc on` in the same second would otherwise list in id order.
     order: HashMap<String, u64>,
     next_seq: u64,
+    /// Synced panes someone turned off with `remote.off`. Without this the
+    /// app's next sync would expose them again before it learns of the choice.
+    hidden: HashSet<String>,
 }
 
 pub type SharedRegistry = Arc<Mutex<Registry>>;
@@ -258,6 +304,64 @@ impl Registry {
     /// a programming error, surfaced as `Err` rather than a panic so the RPC
     /// layer can still answer.
     pub fn upsert(&mut self, spec: EnableSpec, now: u64) -> Result<Entry, String> {
+        let previous = self.entries.get(spec.surface_id.trim()).cloned();
+        let mut entry = self.insert(spec, now, false)?;
+        // `/rc on` runs inside the pane and does not know its workspace.
+        if let Some(previous) = previous.filter(|_| entry.workspace_id.is_empty()) {
+            entry.workspace_id = previous.workspace_id;
+            entry.workspace_title = previous.workspace_title;
+            entry.attention = previous.attention;
+            self.entries.insert(entry.surface_id.clone(), entry.clone());
+        }
+        self.hidden.remove(&entry.surface_id);
+        Ok(entry)
+    }
+
+    /// Make the automatic entries of one app exactly `specs`, in that order.
+    ///
+    /// An entry someone registered by hand keeps its key policy, session and
+    /// expiry; only what the page displays about it is refreshed.
+    pub fn sync(&mut self, app_socket: &str, specs: Vec<EnableSpec>, now: u64) -> SyncOutcome {
+        let listed: HashSet<String> = specs
+            .iter()
+            .map(|spec| spec.surface_id.trim().to_string())
+            .collect();
+        self.entries.retain(|id, entry| {
+            !entry.auto || entry.app_socket.as_deref() != Some(app_socket) || listed.contains(id)
+        });
+        self.order.retain(|id, _| self.entries.contains_key(id));
+        self.hidden.retain(|id| listed.contains(id));
+
+        let mut outcome = SyncOutcome::default();
+        for mut spec in specs {
+            let id = spec.surface_id.trim().to_string();
+            if self.hidden.contains(&id) {
+                outcome.hidden.push(id);
+                continue;
+            }
+            let manual = self
+                .entries
+                .get_mut(&id)
+                .filter(|entry| !entry.auto && !entry.is_expired(now));
+            if let Some(entry) = manual {
+                entry.title = spec.title.trim().to_string();
+                entry.cwd = spec.cwd.trim().to_string();
+                entry.workspace_id = spec.workspace_id;
+                entry.workspace_title = spec.workspace_title;
+                entry.attention = spec.attention;
+                self.next_seq += 1;
+                self.order.insert(id, self.next_seq);
+                continue;
+            }
+            spec.app_socket = Some(app_socket.to_string());
+            if let Err(error) = self.insert(spec, now, true) {
+                outcome.rejected.push(format!("{id}: {error}"));
+            }
+        }
+        outcome
+    }
+
+    fn insert(&mut self, spec: EnableSpec, now: u64, auto: bool) -> Result<Entry, String> {
         let ttl = spec.validate()?;
         let surface_id = spec.surface_id.trim().to_string();
         let entry = Entry {
@@ -266,6 +370,7 @@ impl Registry {
             chat_capable: spec.chat_capable || spec.kind == TargetKind::Agent,
             remote_pane: spec.remote_pane,
             relay_host: spec.relay_host.trim().to_string(),
+            this_host: spec.this_host,
             team_name: spec
                 .team_name
                 .map(|t| t.trim().to_string())
@@ -283,6 +388,10 @@ impl Registry {
             cwd: spec.cwd.trim().to_string(),
             app_socket: spec.app_socket,
             keys: spec.keys,
+            auto,
+            workspace_id: spec.workspace_id,
+            workspace_title: spec.workspace_title,
+            attention: spec.attention,
             owner: spec
                 .owner
                 .map(|o| o.trim().to_string())
@@ -301,9 +410,25 @@ impl Registry {
         Ok(entry)
     }
 
+    /// Take a target off because its surface is gone.
     pub fn remove(&mut self, surface_id: &str) -> bool {
         self.order.remove(surface_id.trim());
         self.entries.remove(surface_id.trim()).is_some()
+    }
+
+    pub fn unhide(&mut self, surface_ids: &[String]) {
+        for id in surface_ids {
+            self.hidden.remove(id.trim());
+        }
+    }
+
+    /// Take a target off because someone asked to (`remote.off`).
+    pub fn hide(&mut self, surface_id: &str) -> bool {
+        let id = surface_id.trim();
+        if self.entries.contains_key(id) {
+            self.hidden.insert(id.to_string());
+        }
+        self.remove(id)
     }
 
     pub fn get(&self, surface_id: &str) -> Option<&Entry> {

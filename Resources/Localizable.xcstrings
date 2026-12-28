@@ -4111,12 +4111,42 @@
         }
       }
     },
-    "Only panes registered with /rc are exposed, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when these settings change.": {
+    "Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when the connection settings change.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "/rc로 등록한 패널만 이 Mac의 내부 주소에 공개합니다. 휴대폰은 Tailscale Serve로 연결하며 설정을 바꾸면 백그라운드 서비스가 다시 시작됩니다."
+            "value": "모바일에 표시한 패널만 이 Mac의 내부 주소로 열 수 있습니다. 휴대폰은 Tailscale Serve로 연결하며, 연결 설정을 바꾸면 백그라운드 서비스가 다시 시작됩니다."
+          }
+        }
+      }
+    },
+    "Show All Panes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 패널 표시"
+          }
+        }
+      }
+    },
+    "Lists every terminal and agent pane on the mobile page. An allowed login can type into all of them, including shells on other hosts. Use the phone button in a pane header to hide a pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 터미널과 에이전트 패널을 모바일 페이지에 표시합니다. 허용된 계정은 다른 호스트의 셸을 포함한 모든 패널에 입력할 수 있습니다. 숨길 패널은 패널 상단의 휴대폰 버튼으로 끕니다."
+          }
+        }
+      }
+    },
+    "Then open the address from step 2 on your phone and choose a pane.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그다음 휴대폰에서 2단계에 나온 주소를 열고 패널을 선택하세요."
           }
         }
       }

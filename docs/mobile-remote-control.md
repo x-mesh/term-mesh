@@ -15,7 +15,8 @@ decision this design consumes), [peer-federation.md](./peer-federation.md),
 1. 제어 단위는 surface(pane)다. team leader는 `kind=leader`인 surface 한 종류이며,
    리더 pane에서만 켜면 "리더만 제어"가 별도 모드 없이 성립한다.
 2. 켜는 손잡이는 pane 안에서 치는 `/rc on|off|status` 스킬이고, 스킬은
-   `tm-agent remote`를 호출할 뿐이다. 실체는 daemon의 exposure registry와
+   `tm-agent remote`를 호출할 뿐이다. 앱 Settings의 "Show All Panes"(기본 꺼짐)를
+   켜면 모든 pane이 자동으로 등록된다(§4.1). 실체는 daemon의 exposure registry와
    모바일 listener다. Claude Code와 Codex는 같은 스킬 파일 쌍을 쓴다.
 3. 새 원격 프로토콜을 만들지 않는다. app socket의 `team.read` / `team.leader.send`
    / `surface.read_text` / `surface.send_text` / `surface.send_key`와 daemon의
@@ -93,7 +94,8 @@ term-meshd mobile listener  127.0.0.1:9877
 
 - host가 source of truth다. listener는 읽기 projection과 입력 forwarder일 뿐 상태를
   갖지 않는다(registry와 request_id 중복 방지 창 제외).
-- 노출은 surface 단위 opt-in이다. 켜지 않은 surface는 목록에도 없다.
+- 노출은 기본적으로 surface 단위 opt-in이다. 켜지 않은 surface는 목록에도 없다.
+  "Show All Panes"를 켠 동안에는 반대로 숨긴 pane만 빠진다.
 - 강한 API(spawn, terminate, process stop, task mutation)는 `:9877`에 존재하지 않는다.
 - 인증 실패의 기본값은 거부다. 헤더가 없으면 403이다.
 
@@ -111,6 +113,10 @@ entry {
   keys           safe | none        (기본 safe)
   owner          등록 요청자 (CLI면 로컬 사용자, HTTP면 tailnet login)
   created_at, expires_at            (기본 TTL 24h)
+  auto           "Show All Panes"가 등록했으면 true, `/rc on`이나 헤더 버튼이면 false
+  workspace_id, workspace_title     목록 화면의 묶음
+  attention      {id, text, at}     앱에서 아직 읽지 않은 알림 (없으면 null)
+  this_host      true면 이 Mac의 daemon이 가진 pane (relay 표시를 하지 않음)
 }
 ```
 
@@ -120,6 +126,7 @@ daemon control socket RPC. 이름은 `watch.*`를 따른다.
 |---|---|---|
 | `remote.on` | `{surface_id, kind, team_name?, app_socket?, agent_cli?, title?, cwd?, keys?, ttl_secs?, owner?}` | `{entry, url, listener_enabled}` |
 | `remote.off` | `{surface_id}` | `{removed: bool}` |
+| `remote.sync` | `{app_socket, entries: [remote.on 입력], show?: [surface_id]}` | `{hidden, rejected, count}`. 그 app의 `auto` entry를 `entries`로 통째로 바꾼다 |
 | `remote.status` | `{surface_id?}` | entry 또는 전체 목록과 `listener_enabled`, `listener_serving`. `listener_enabled`는 daemon이 받은 환경 값이고, `listener_serving`은 listener가 바인드에 성공해 지금 연결을 받는지다 |
 | `remote.list` | `{}` | 만료 entry와 app socket이 사라진 entry를 prune한 뒤 반환(`pruned` 포함). surface 자체의 소멸은 listener가 app의 `not_found`로 관찰해 lazy하게 제거 |
 
@@ -127,6 +134,23 @@ daemon control socket RPC. 이름은 `watch.*`를 따른다.
 넘긴다. listener는 이 경로로만 그 surface에 접근하므로 socket 탐색이 필요 없다.
 
 v1은 in-memory다. daemon 재시작 후에는 `/rc on`을 다시 친다.
+
+#### 모든 pane 표시 (`remote.sync`)
+
+앱의 `MobilePaneSync`가 2초마다 모든 main window의 pane 목록을 만들고, 내용이 바뀌었거나
+마지막 전송 뒤 30초가 지났을 때만 `remote.sync`를 보낸다. entry의 TTL은 90초다. 그래서
+앱이 종료되면 등록이 저절로 만료되고, daemon이 재시작되면 다음 전송 때 되살아난다.
+
+- 수동 entry(`/rc on`, 헤더 버튼)의 `keys`, session, 만료 시각은 바꾸지 않는다. 제목과
+  workspace 같은 표시 정보만 갱신한다.
+- 헤더의 휴대폰 버튼이나 `/rc off`로 끈 pane은 숨김 목록에 들어가 다시 등록되지 않는다.
+  헤더 버튼이나 `/rc on`으로 되돌린다. 숨김 목록은 앱의 UserDefaults에 최근 500개까지
+  남는다.
+- 숨김은 daemon이 가진 셸이면 surface id로, 앱이 직접 띄운 셸이면 panel UUID로 기억한다.
+  panel UUID는 앱을 다시 켜면 바뀌므로 후자는 재시작 뒤 다시 표시된다.
+- 브라우저 pane은 등록하지 않는다.
+- 켜져 있는 동안 앱은 App Nap에 들어가지 않는다. 가려진 앱의 전송이 90초보다 늦어지면 목록이
+  비기 때문이다. Mac의 잠자기는 막지 않는다.
 
 ### 4.2 `tm-agent remote`
 
@@ -206,6 +230,13 @@ wake instruction으로 깨어나고, 일반 pane은 텍스트가 그대로 타�
 
 ### 4.5 Mobile page
 
+`/`는 pane 목록, `/t/<surface_id>`는 pane 화면이다. 목록은 읽지 않은 알림이 있는 pane을
+"확인 필요"로 맨 위에 두고, 나머지를 workspace별로 묶는다. 제목·경로·workspace·호스트·CLI로
+검색하고 에이전트와 셸로 거른다. pane이 하나뿐이면 바로 연다. pane 화면의 ‹ 버튼은 목록으로
+돌아가며, 확인이 필요한 다른 pane의 수를 함께 보여 준다. 휴대폰에서 연 알림은 그 브라우저에만
+본 것으로 기록되고 Mac의 읽음 상태는 바뀌지 않는다. 보던 pane이 사라지면 다른 pane을 대신
+고르지 않고 목록으로 돌아간다. 작성 중인 글이 엉뚱한 pane으로 가지 않게 하기 위해서다.
+
 대상 목록에는 터미널 pane(리더·일반)과 native 에이전트가 함께 나온다. Claude/Codex
 session id가 있는 터미널 pane은 상단 segmented control에서 Chat과 Terminal을 선택하고
 target별 선택을 브라우저에 저장한다. 일반 shell은 Terminal만, native 에이전트는 Chat만
@@ -272,7 +303,7 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. CORS 없음. POST�
 |---|---|---|---|
 | GET | `/`, `/t/{surface_id}` | | 모바일 페이지 (`/app.js`, `/app.css` 정적 파일) |
 | GET | `/api/health` | | `{ok, auth_mode, version}` |
-| GET | `/api/targets` | | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, source: gui\|headless, keys, owner, created_at, expires_at}], now}`. 호출 시 만료·dead socket entry를 prune |
+| GET | `/api/targets?surface=<id>` | `surface`를 주면 그 pane만 | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, source: gui\|headless, keys, owner, created_at, expires_at, auto, workspace_id, workspace_title, attention, this_host}], attention: [{surface_id, id}], total, now}`. `attention`과 `total`은 `surface`와 무관하게 전체 기준이다. 호출 시 만료·dead socket entry를 prune |
 | GET | `/api/targets/{id}/screen?lines=200` | `lines` 20..1000 | `{surface_id, kind, lines, text, captured_at}` |
 | GET | `/api/targets/{id}/screen?lines=200&format=styled` | 위와 같음 | `{format: "styled", columns, rows: [[{t, fg?, bg?, b?, d?, i?, u?, inv?}]], cursor: {row, col}\|null, captured_at}`. 앱 `surface.read_screen_grid`(Ghostty render-grid 프레임)의 span을 daemon이 행별로 배치(열 간격은 공백으로 채움, invisible은 공백, scrollback 행 다음에 active 행, 커서·마지막 내용 아래의 빈 행은 제거). fg/bg는 `#rrggbb`(터미널 기본색이면 생략). 구형 앱이면 `format: "text"`로 내려감 |
 | POST | `/api/targets/{id}/text` | `{text, request_id?, mode?, submit?}` | leader: 202 `{request_id, stored, wake_dispatched, request_replayed, claimed_by_leader}` / pane: 200 `{delivered, deduplicated, request_id, mode}` / agent: 202 `{delivered, delivery_scope}` (`team.send`로 한 턴 전달, request_id 10분 dedupe) |
@@ -382,6 +413,8 @@ DEV 앱과 설치된 앱을 페이지 머리의 배지로 구분하기 위해서
   threat model과 같이 범위 밖이다.
 - dashboard `:9876`과 인증·포트·Router를 공유하지 않는다. dashboard의 password
   체계도 가져오지 않는다.
+- "Show All Panes"를 켜면 허용된 login이 다른 호스트의 셸을 포함한 모든 pane에 입력할 수
+  있다. 그래서 기본값은 꺼짐이고, 숨길 pane은 헤더의 휴대폰 버튼으로 뺀다.
 - 노출은 `remote off`, surface 종료, TTL 만료로 사라진다. `remote.list`가 살아 있는
   surface와 교집합을 내므로 죽은 surface는 목록에 남지 않는다.
 
@@ -502,7 +535,8 @@ login, 포트; 바꾸면 daemon 자동 재시작), `tm-agent remote on|status`�
 # 2. Serve로 loopback listener를 tailnet HTTPS로 노출 (Funnel은 절대 켜지 않는다)
 tailscale serve --bg 9877
 tailscale serve status            # https://<mac>.<tailnet>.ts.net → http://127.0.0.1:9877
-# 3. pane 안에서
+# 3. Show All Panes를 켰으면 폰에서 https://<mac>.<tailnet>.ts.net 을 열어 pane을 고른다.
+#    아니면 표시할 pane 안에서
 /rc on                            # url: http://127.0.0.1:9877/t/<id>
                                   # tailnet: https://<mac>.<tailnet>.ts.net/t/<id>
 # 4. 끄기
@@ -540,6 +574,7 @@ Mac proxy route, peer E2E(`tests_v2/peer_client.py` 기반, `scripts/peer-ssh-de
 | Serve 신원 헤더에 의존 | 자체 password/session/revoke를 만들지 않는다. 기기 폐기와 revoke는 Tailscale에서 한다 |
 | 키 allowlist 고정 | 키 전송은 설계상 원격 실행이므로 프롬프트 응답에 필요한 최소만 연다 |
 | Phase 3는 SSH forward proxy | 원격 dashboard forward와 같은 기법이라 peer 프로토콜 변경이 없고 tunnel 소유자가 앱 하나로 유지된다 |
+| 전체 표시는 `remote.sync`로 한 번에 교체 | `remote.on`을 반복하면 `/rc on`으로 정한 `keys`와 만료 시각을 덮어쓰고, 앱이 비정상 종료했을 때 남은 등록을 지울 주체가 없다 |
 | registry in-memory | 필요성이 확인되기 전에는 영속화하지 않는다 |
 
 ## 11. 열린 결정

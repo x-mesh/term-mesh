@@ -100,11 +100,12 @@ def rc(cli: Path, args, *, surface_id: str, team: str = None, extra_env=None) ->
 
 def read_text(c: termmesh, surface_id: str, lines: int = 80) -> str:
     """Scrollback text, or "" while the pane's terminal is still starting
-    (the app answers `Terminal surface not found` for a moment after create)."""
+    (the app answers `Terminal surface not found`, or a retryable error, for a
+    moment after create)."""
     try:
         result = c._call("surface.read_text", {"surface_id": surface_id, "lines": lines, "scrollback": True})
     except termmeshError as err:
-        if "not found" in str(err).lower():
+        if "not found" in str(err).lower() or (err.data or {}).get("retryable"):
             return ""
         raise
     return str((result or {}).get("text") or "")

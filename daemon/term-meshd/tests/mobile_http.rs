@@ -406,6 +406,118 @@ async fn targets_lists_live_entries_and_prunes_dead_sockets() {
     assert_eq!(h.registry.lock().await.len(), 2);
 }
 
+fn synced(app: &FakeApp, id: &str, workspace: &str) -> EnableSpec {
+    EnableSpec {
+        surface_id: id.into(),
+        app_socket: Some(app.path_str()),
+        workspace_id: format!("id-{workspace}"),
+        workspace_title: workspace.into(),
+        ttl_secs: Some(90),
+        ..EnableSpec::default()
+    }
+}
+
+#[tokio::test]
+async fn a_sync_lists_every_pane_by_workspace_without_touching_manual_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let h = start_tailscale().await;
+    expose(&h, &app, "manual", TargetKind::Pane, KeysPolicy::None).await;
+    let manual_expiry = h.registry.lock().await.get("manual").unwrap().expires_at;
+
+    let mut waiting = synced(&app, "b", "web");
+    waiting.attention = Some(remote::Attention {
+        id: "n1".into(),
+        text: "Claude needs your input".into(),
+        at: 5,
+    });
+    h.registry.lock().await.sync(
+        &app.path_str(),
+        vec![
+            waiting,
+            synced(&app, "manual", "api"),
+            synced(&app, "a", "api"),
+        ],
+        remote::now_unix(),
+    );
+
+    let body = get(&h, "/api/targets").await.json();
+    let rows = body["targets"].as_array().unwrap();
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|t| t["surface_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["b", "manual", "a"], "the app's own order");
+    assert_eq!(rows[0]["attention"]["text"], "Claude needs your input");
+    assert_eq!(rows[1]["workspace_title"], "api");
+    assert_eq!(
+        rows[1]["keys"], "none",
+        "a sync must not widen a chosen policy"
+    );
+    assert_eq!(rows[1]["auto"], false);
+    assert_eq!(rows[2]["auto"], true);
+    assert_eq!(
+        h.registry.lock().await.get("manual").unwrap().expires_at,
+        manual_expiry
+    );
+
+    let one = get(&h, "/api/targets?surface=a").await.json();
+    assert_eq!(one["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(one["targets"][0]["surface_id"], "a");
+    assert_eq!(one["attention"], json!([{ "surface_id": "b", "id": "n1" }]));
+    assert_eq!(one["total"], 3);
+
+    h.registry
+        .lock()
+        .await
+        .sync(&app.path_str(), vec![], remote::now_unix());
+    let ids = h.registry.lock().await.list();
+    assert_eq!(ids.len(), 1, "turning it off leaves only the chosen pane");
+    assert_eq!(ids[0].surface_id, "manual");
+}
+
+#[tokio::test]
+async fn a_pane_turned_off_stays_off_across_syncs_until_it_is_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let h = start_tailscale().await;
+    let now = remote::now_unix();
+    let mut reg = h.registry.lock().await;
+    let panes = || vec![synced(&app, "a", "w"), synced(&app, "b", "w")];
+    reg.sync(&app.path_str(), panes(), now);
+    assert!(reg.hide("a"));
+    assert_eq!(reg.sync(&app.path_str(), panes(), now).hidden, ["a"]);
+    assert!(reg.get("a").is_none());
+
+    reg.upsert(synced(&app, "a", "w"), now).unwrap();
+    assert!(reg.sync(&app.path_str(), panes(), now).hidden.is_empty());
+    assert!(!reg.get("a").unwrap().auto);
+
+    // An app that is gone stops syncing, and its panes lapse with the TTL.
+    assert!(reg.get_live("b", now + 89).is_some());
+    assert!(reg.get_live("b", now + 90).is_none());
+}
+
+#[tokio::test]
+async fn a_sync_leaves_the_panes_of_another_app_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let h = start_tailscale().await;
+    let now = remote::now_unix();
+    let mut reg = h.registry.lock().await;
+    reg.sync(&app.path_str(), vec![synced(&app, "a", "w")], now);
+    reg.sync("/tmp/other.sock", vec![], now);
+    assert!(reg.get("a").is_some());
+    let mut bad = synced(&app, "bad", "w");
+    bad.kind = TargetKind::Leader;
+    let outcome = reg.sync(&app.path_str(), vec![bad, synced(&app, "a", "w")], now);
+    assert_eq!(outcome.rejected.len(), 1);
+    assert!(
+        reg.get("a").is_some(),
+        "one bad pane must not drop the rest"
+    );
+}
+
 #[tokio::test]
 async fn a_transcript_with_no_local_session_is_asked_of_the_pane_owner() {
     // A relay pane mirrors another host: the session log is there, not here,

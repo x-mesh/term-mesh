@@ -65,7 +65,7 @@ Sidebar indicators show when Claude Code or Codex is working, done, or waiting f
 Open web pages, documentation, or dashboards directly in a split panel without leaving the terminal.
 
 ### Mobile Remote Control
-Expose a pane to a phone over Tailscale Serve. Read a native agent conversation, send a turn or interrupt it, or use the terminal view and its limited key controls. In a terminal-backed Claude or Codex session, switch between Chat and Terminal. Enable Mobile Remote Control in Settings, then use `/rc on` in Claude Code or `$rc on` in Codex; `/rc off` or `$rc off` removes the exposure. See the [setup guide](docs/mobile-remote-control.md) for authentication and Tailscale configuration.
+Expose a pane to a phone over Tailscale Serve. Read a native agent conversation, send a turn or interrupt it, or use the terminal view and its limited key controls. In a terminal-backed Claude or Codex session, switch between Chat and Terminal. Enable Mobile Remote Control in Settings, then use `/rc on` in Claude Code or `$rc on` in Codex; `/rc off` or `$rc off` removes the exposure. To list every pane on the phone, turn on Show All Panes in the same settings. See the [setup guide](docs/mobile-remote-control.md) for authentication and Tailscale configuration.
 
 ### Budget Guard & Resource Monitoring
 - **CPU/Memory monitoring** with automatic process discovery
