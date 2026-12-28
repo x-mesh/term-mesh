@@ -135,14 +135,17 @@ impl Guard {
         }
     }
 
-    /// Drop paused processes that exited or that something else resumed, such
-    /// as `fg` in the pane.
-    fn forget_running(&self, host: &impl Host) {
-        self.state
-            .lock()
-            .unwrap()
-            .paused
-            .retain(|p| current(host, p.process).is_some_and(|s| s.stopped));
+    /// Let go of paused processes that exited, and of those something else
+    /// continued, such as `fg` in the pane: that is the user's answer too.
+    fn release_continued(&self, host: &impl Host) {
+        let mut state = self.state.lock().unwrap();
+        for entry in std::mem::take(&mut state.paused) {
+            match current(host, entry.process) {
+                Some(process) if process.stopped => state.paused.push(entry),
+                Some(_) => state.resumed.push(entry.process),
+                None => {}
+            }
+        }
     }
 
     fn pressure_ended(&self) {
@@ -295,7 +298,7 @@ impl Guard {
 
     fn tick(&self) {
         let host = platform::System;
-        self.forget_running(&host);
+        self.release_continued(&host);
         let Some(system) = platform::system_memory() else {
             return;
         };
@@ -576,13 +579,20 @@ mod tests {
     }
 
     #[test]
-    fn a_job_continued_in_the_pane_is_no_longer_held() {
+    fn a_job_continued_in_the_pane_is_released_and_exempt() {
         let (guard, host) = (Guard::new(), FakeHost::with(&[1, 2]));
         guard.apply(&host, pause("a", &[1, 2]));
         host.signal(1, libc::SIGCONT);
         host.processes.borrow_mut().remove(&2);
-        guard.forget_running(&host);
+        guard.release_continued(&host);
         assert_eq!(guard.paused_count(), 0);
+        assert_eq!(
+            guard.state.lock().unwrap().resumed,
+            vec![ProcessId {
+                pid: 1,
+                started_at: 1.0
+            }]
+        );
     }
 
     #[test]
