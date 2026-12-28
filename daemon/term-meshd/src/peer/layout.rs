@@ -2250,6 +2250,19 @@ impl PeerHost {
             .count()
     }
 
+    /// Every live surface's id with the pid of the process started in it.
+    pub(crate) fn live_surface_roots(&self) -> Vec<(String, u32)> {
+        self.pty
+            .list()
+            .into_iter()
+            .filter(|surface| surface.is_live())
+            .filter_map(|surface| {
+                let pid = u32::try_from(surface.pid()).ok().filter(|pid| *pid > 0)?;
+                Some((hex::encode(&surface.surface_id), pid))
+            })
+            .collect()
+    }
+
     /// A viewer that left is remembered by its detach time, which outlives
     /// the attach count; like the input time it starts again with each image.
     fn is_untouched_declared(&self, surface: &PtySurface) -> bool {

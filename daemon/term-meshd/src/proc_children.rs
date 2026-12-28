@@ -37,6 +37,10 @@ impl ProcessTable {
         Self { entries }
     }
 
+    pub fn entries(&self) -> &[ProcEntry] {
+        &self.entries
+    }
+
     pub fn children(&self, parent: u32) -> Vec<u32> {
         self.entries
             .iter()
@@ -73,6 +77,9 @@ impl ProcessTable {
             .filter(move |e| e.ppid == parent && e.session == e.pid)
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use platform::{bsd_info, started_at};
 
 /// The fields of `/proc/<pid>/stat` this module reads.
 #[cfg(any(target_os = "linux", test))]
@@ -171,7 +178,7 @@ mod platform {
                     pid,
                     ppid: info.pbi_ppid,
                     session: u32::try_from(session).unwrap_or(0),
-                    started_at: info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1e6,
+                    started_at: started_at(&info),
                     comm: c_name(&info.pbi_comm),
                 })
             })
@@ -226,7 +233,11 @@ mod platform {
             .collect()
     }
 
-    fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+    pub(crate) fn started_at(info: &libc::proc_bsdinfo) -> f64 {
+        info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1e6
+    }
+
+    pub(crate) fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: an all-zero proc_bsdinfo is a valid value of the C struct.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };

@@ -661,6 +661,12 @@ fn replace_blocker(ctx: &Context) -> Option<String> {
     if stopped > 0 {
         return Some(format!("{stopped} process(es) are stopped by the monitor"));
     }
+    let paused = crate::memory_guard::guard().paused_count();
+    if paused > 0 {
+        return Some(format!(
+            "{paused} process(es) are paused by the memory guard"
+        ));
+    }
     match ctx.pair_reviews.try_lock() {
         Ok(reviews) => {
             let running = reviews
@@ -3650,6 +3656,39 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
             }
+        }
+
+        "memory_guard.status" => {
+            Ok(serde_json::to_value(crate::memory_guard::guard().status()).unwrap())
+        }
+        "memory_guard.configure" => {
+            #[derive(Deserialize)]
+            struct ConfigureParams {
+                action: crate::memory_guard::Action,
+            }
+            serde_json::from_value::<ConfigureParams>(req.params.clone())
+                .map(|p| {
+                    crate::memory_guard::guard().set_action(p.action);
+                    serde_json::json!({"action": p.action})
+                })
+                .map_err(|e| format!("invalid params: {e}"))
+        }
+        "memory_guard.resume" | "memory_guard.terminate" => {
+            #[derive(Deserialize)]
+            struct PaneParams {
+                surface_id: String,
+            }
+            serde_json::from_value::<PaneParams>(req.params.clone())
+                .map(|p| {
+                    let guard = crate::memory_guard::guard();
+                    let processes = if req.method == "memory_guard.resume" {
+                        guard.resume(&p.surface_id)
+                    } else {
+                        guard.terminate(&p.surface_id)
+                    };
+                    serde_json::json!({"processes": processes})
+                })
+                .map_err(|e| format!("invalid params: {e}"))
         }
 
         // --- File Watcher (F-05) ---
