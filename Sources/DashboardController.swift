@@ -249,6 +249,9 @@ final class DashboardController: NSObject, WKNavigationDelegate {
     private var trackingTimer: Timer?
     private var trackedPIDs: Set<Int32> = []
     private var daemonImage = DaemonImageWatch()
+    private lazy var paneMemoryGuard = PaneMemoryGuard(daemon: daemon) { surfaceID in
+        AppDelegate.shared?.memoryGuardPane(surfaceID: surfaceID)
+    }
     private var trackingSyncInFlight = false
     private var alertPollInFlight = false
     private var messageHandler: DashboardMessageHandler?
@@ -457,6 +460,7 @@ final class DashboardController: NSObject, WKNavigationDelegate {
                 // Budget Guard notifications are safety-critical and cannot wait
                 // behind the dashboard's long, serial multi-RPC refresh.
                 self.pollAlerts()
+                self.paneMemoryGuard.poll()
                 self.deliverPendingInputs()
             }
         }
