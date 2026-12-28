@@ -264,7 +264,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
         if let explicit = processEnv["TERM_MESH_MOBILE_ADDR"], !explicit.isEmpty {
             addr = explicit
         } else if isTaggedBuild {
-            NSLog("[TermMeshDaemon] mobile listener stays off: tagged build without TERM_MESH_MOBILE_ADDR")
+            _ = Self.logTaggedListenerOff
             return nil
         } else {
             addr = "127.0.0.1:\(mobilePort)"
@@ -276,6 +276,11 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             "TERM_MESH_MOBILE_ALLOWED_LOGINS": processEnv["TERM_MESH_MOBILE_ALLOWED_LOGINS"] ?? mobileAllowedLogins,
         ]
     }
+
+    /// Once per run: the pane sync asks for this environment every two seconds.
+    private static let logTaggedListenerOff: Void = NSLog(
+        "[TermMeshDaemon] mobile listener stays off: tagged build without TERM_MESH_MOBILE_ADDR"
+    )
 
     /// The listener environment a daemon spawned by this app now would get,
     /// from the same inputs the spawn uses.
