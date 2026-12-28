@@ -149,6 +149,8 @@ v1은 in-memory다. daemon 재시작 후에는 `/rc on`을 다시 친다.
 - 숨김은 daemon이 가진 셸이면 surface id로, 앱이 직접 띄운 셸이면 panel UUID로 기억한다.
   panel UUID는 앱을 다시 켜면 바뀌므로 후자는 재시작 뒤 다시 표시된다.
 - 브라우저 pane은 등록하지 않는다.
+- 켜져 있는 동안 앱은 App Nap에 들어가지 않는다. 가려진 앱의 전송이 90초보다 늦어지면 목록이
+  비기 때문이다. Mac의 잠자기는 막지 않는다.
 
 ### 4.2 `tm-agent remote`
 
