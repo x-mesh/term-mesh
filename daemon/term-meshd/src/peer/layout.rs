@@ -226,10 +226,12 @@ impl LayoutCapture {
                 let surface = self.surfaces.get(active);
                 let cwd = surface.map(|s| s.current_cwd()).unwrap_or_default();
                 let project_root = project_root_for(&cwd);
+                // Read once: the pane and its active tab must agree.
+                let active_title = title(active);
                 WorkspaceLayout {
                     node: Some(workspace_layout::Node::Pane(WorkspacePane {
                         surface_id: active.clone(),
-                        title: title(active),
+                        title: active_title.clone(),
                         cols: surface.map_or(0, |s| s.cols.load(Ordering::Relaxed)),
                         rows: surface.map_or(0, |s| s.rows.load(Ordering::Relaxed)),
                         cwd,
@@ -237,7 +239,11 @@ impl LayoutCapture {
                             .iter()
                             .map(|id| PaneTab {
                                 surface_id: id.clone(),
-                                title: title(id),
+                                title: if id == active {
+                                    active_title.clone()
+                                } else {
+                                    title(id)
+                                },
                                 // This daemon is the session owner itself.
                                 session_owner_surface_id: Vec::new(),
                                 // A daemon renders no other machine's pane.
@@ -6464,7 +6470,7 @@ mod tests {
         );
     }
 
-    /// What a snapshot read, as `(surface, field)`, and whether every read
+    /// The system-call reads of a snapshot, as `(surface, field)`, and whether every read
     /// ran with the `workspaces` lock free.
     fn metadata_reads(
         host: &Arc<PeerHost>,
@@ -6477,7 +6483,9 @@ mod tests {
         let probed = Arc::clone(host);
         set_metadata_probe(Some(Box::new(move |surface_id, field| {
             let mut seen = seen.borrow_mut();
-            seen.0.push((surface_id.to_vec(), field));
+            if field != "title" {
+                seen.0.push((surface_id.to_vec(), field));
+            }
             seen.1 &= probed.workspaces.try_lock().is_ok();
         })));
         snapshot(host);
@@ -6592,6 +6600,40 @@ mod tests {
         };
         assert_eq!(pane.tabs[1].surface_id, background);
         assert_eq!(pane.tabs[1].title, "background tab");
+    }
+
+    /// A pane and its active tab name the same surface, so they carry one
+    /// title even when the surface is retitled while the snapshot reads it.
+    #[tokio::test]
+    async fn a_retitle_during_a_snapshot_does_not_split_the_pane_and_tab_title() {
+        use crate::peer::surface::set_metadata_probe;
+
+        let (host, layouts, _) = host_with_three_workspaces();
+        let surfaces = host.pty.list();
+        let titles = std::cell::Cell::new(0);
+        set_metadata_probe(Some(Box::new(move |surface_id, field| {
+            if field == "title" {
+                titles.set(titles.get() + 1);
+                let surface = surfaces.iter().find(|s| s.surface_id == surface_id);
+                surface
+                    .expect("a known surface")
+                    .set_live_title(format!("title {}", titles.get()));
+            }
+        })));
+        let layout = host.layout_snapshot_for(&layouts[0].0);
+        set_metadata_probe(None);
+
+        let Some(workspace_layout::Node::Split(split)) = layout.and_then(|layout| layout.node)
+        else {
+            panic!("two panes serialize as a split");
+        };
+        for child in [split.first, split.second] {
+            let Some(workspace_layout::Node::Pane(pane)) = child.and_then(|child| child.node)
+            else {
+                panic!("each child is a pane");
+            };
+            assert_eq!(pane.title, pane.tabs[0].title);
+        }
     }
 
     /// Reading a surface makes system calls and takes its child lock. Nothing

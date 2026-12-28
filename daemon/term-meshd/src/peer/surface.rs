@@ -4003,6 +4003,8 @@ impl PtySurface {
     /// The name a layout shows for this surface: the window title its program
     /// set, or the name it was spawned under when it set none.
     pub fn display_title(&self) -> String {
+        #[cfg(test)]
+        probe_metadata_read(&self.surface_id, "title");
         self.live_title
             .lock()
             .ok()
@@ -4013,7 +4015,7 @@ impl PtySurface {
     /// Record a window title from the output. An empty one clears it.
     /// Announces the surface on [`subscribe_title_changes`] when what a layout
     /// shows changes and no earlier announcement is still unseen.
-    fn set_live_title(&self, title: String) {
+    pub(super) fn set_live_title(&self, title: String) {
         let next = (!title.is_empty()).then_some(title);
         let Ok(mut current) = self.live_title.lock() else {
             return;
@@ -4455,8 +4457,8 @@ thread_local! {
     static METADATA_PROBE: std::cell::RefCell<Option<MetadataProbe>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Calls `probe` with the surface and the field (`cwd` or `busy`) for every
-/// one of the two system-call reads this thread makes, until replaced.
+/// Calls `probe` with the surface and the field (`title`, `cwd` or `busy`)
+/// before each such read this thread makes, until replaced.
 #[cfg(test)]
 pub(crate) fn set_metadata_probe(probe: Option<MetadataProbe>) {
     METADATA_PROBE.with(|slot| *slot.borrow_mut() = probe);
