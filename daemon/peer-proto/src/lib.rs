@@ -102,6 +102,9 @@ pub mod capability {
     /// The host reports a surface process exit after its final data frame.
     /// Advertised by the CLIENT because it opts into the new pushed payload.
     pub const SURFACE_EXIT_V1: &str = "surface.exit.v1";
+    /// The viewer opens web links a program in an attached surface asked for.
+    /// Advertised by the CLIENT only; the daemon never opens a link for a host.
+    pub const URL_OPEN_V1: &str = "url.open.v1";
     /// SurfaceInfo reports whether a terminal's foreground process group is
     /// distinct from its login shell. Used to distinguish a live Project
     /// leader CLI from a durable-but-idle shell surface.

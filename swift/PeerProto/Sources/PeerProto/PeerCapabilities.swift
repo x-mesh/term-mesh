@@ -87,6 +87,10 @@ public enum PeerCapability {
     /// to finish the matching session without guessing from socket lifetime.
     /// Client-advertised: sending it opts this connection into the new push.
     public static let surfaceExitV1 = "surface.exit.v1"
+    /// This client opens web links a program in an attached surface asked for.
+    /// Client-advertised only; `PeerServer` leaves it out of its own Hello.
+    /// Mirrors `URL_OPEN_V1` on the Rust side.
+    public static let urlOpenV1 = "url.open.v1"
     /// SurfaceInfo carries foreground-process liveness for terminal surfaces.
     public static let surfaceForegroundV1 = "surface.foreground.v1"
     /// `HostStats` pushes — load, memory, disk and network rates for the
@@ -192,7 +196,7 @@ public enum PeerCapability {
     /// Every capability this build supports. Single source of truth for
     /// populating outgoing `Hello.capabilities` — don't hand-roll the list
     /// at each call site.
-    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, workspaceSessionOwnerPanesV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, ptySizeRecordV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1, hostMachineKeyV1]
+    public static let supported: [String] = [ptyDataCoalesceV1, replayRingV1, workspaceDurableV1, workspaceLifecycleV1, workspaceListSubscribeV1, workspaceSessionOwnerPanesV1, surfaceEnsureV1, surfaceEnsureEnvV1, surfaceTerminateV1, surfaceAgentV1, surfaceExitV1, urlOpenV1, surfaceForegroundV1, hostStatsV1, relayTelemetryV1, gridSnapshotV1, overflowResyncV1, hostCLIBinDirsV1, teamRosterV1, teamCallV1, teamLeaderV1, projectPresentationV1, projectPresentationRepairV1, teamRouteFileV1, projectPresentationLiveV1, agentPresentationV1, agentPresentationAppendV1, surfaceTranscriptV1, ptySizePolicyV1, ptySizeRecordV1, portsObserveV1, portsForwardV1, portsServeV1, portsControlV1, hostMachineKeyV1]
 }
 
 /// A machine key as it arrives on the wire: exactly an Ed25519 public key, or

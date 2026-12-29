@@ -1,6 +1,81 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "This link points to the remote machine": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "원격 머신을 가리키는 링크입니다" } }
+      }
+    },
+    "This pane has no SSH connection to open it through: %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 패널에는 링크를 연결할 SSH 연결이 없습니다: %@" } }
+      }
+    },
+    "Open port %@ of %@ on this Mac?": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "%2$@의 %1$@번 포트를 이 Mac에서 열까요?" } }
+      }
+    },
+    "A program on %@ wants to open this link. term-mesh connects the port over SSH until you disconnect the host.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "%@에서 실행 중인 프로그램이 아래 링크를 열려고 합니다. 호스트 연결을 끊을 때까지 이 포트를 SSH로 연결합니다." } }
+      }
+    },
+    "Connect and Open": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "연결하고 열기" } }
+      }
+    },
+    "Could not open port %@ of %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "%2$@의 %1$@번 포트를 열지 못했습니다" } }
+      }
+    },
+    "Port %@ is already in use on this Mac": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이 Mac에서 이미 %@번 포트를 사용 중입니다" } }
+      }
+    },
+    "%@ uses it. The link can open on another port, but a sign-in that returns to port %@ will not work.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "사용 중인 프로그램: %1$@. 다른 포트로 열 수 있지만, %2$@번 포트로 돌아오는 로그인은 동작하지 않습니다." } }
+      }
+    },
+    "Open on Another Port": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "다른 포트로 열기" } }
+      }
+    },
+    "A program in a pane wants to open a link": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "패널의 프로그램이 링크를 열려고 합니다" } }
+      }
+    },
+    "Open Link": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "링크 열기" } }
+      }
+    },
+    "SSH could not connect: %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "SSH로 연결하지 못했습니다: %@" } }
+      }
+    },
+    "Nothing answers on port %@ there. The server may have stopped.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "그 머신의 %@번 포트에서 응답이 없습니다. 서버가 종료됐을 수 있습니다." } }
+      }
+    },
+    "The SSH server on that machine does not allow port forwarding.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "그 머신의 SSH 서버가 포트 전달을 허용하지 않습니다." } }
+      }
+    },
+    "Another program": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "다른 프로그램" } }
+      }
+    },
     "Connecting to the shell…": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "셸에 연결 중…" } }

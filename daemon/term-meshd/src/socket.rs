@@ -3703,6 +3703,26 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             }
         }
 
+        "link.open" => {
+            #[derive(Deserialize)]
+            struct LinkParams {
+                surface_id: String,
+                url: String,
+            }
+            serde_json::from_value::<LinkParams>(req.params.clone())
+                .map(|p| {
+                    let surface = crate::peer::layout::PeerHost::active_host().and_then(|host| {
+                        host.pty.list().into_iter().find(|surface| {
+                            crate::peer::surface::hex_id(&surface.surface_id) == p.surface_id
+                        })
+                    });
+                    let delivered = surface
+                        .is_some_and(|surface| crate::peer::link_open::push(&surface, &p.url));
+                    serde_json::json!({"delivered": delivered})
+                })
+                .map_err(|e| format!("invalid params: {e}"))
+        }
+
         // --- File Watcher (F-05) ---
         "watcher.watch" => {
             #[derive(Deserialize)]
