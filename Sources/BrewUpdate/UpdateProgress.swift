@@ -53,16 +53,24 @@ enum UpdateProgressDecision: Equatable {
         phase: UpdateProgressPhase,
         phaseAge: TimeInterval,
         helperRuns: Bool,
+        appRuns: Bool,
         appShowsWindow: Bool
     ) -> UpdateProgressDecision {
         switch phase {
         case .installing:
             // A helper that died here never relaunches the app.
-            return .show(helperRuns ? .installing : .failed)
+            return helperRuns ? .show(.installing) : failure(appRuns: appRuns)
         case .reopening:
             return appShowsWindow || phaseAge >= reopenLimit ? .close : .show(.reopening)
         case .failed:
-            return .show(.failed)
+            return failure(appRuns: appRuns)
         }
+    }
+
+    /// The user can open the app beside a failure. The window then leaves:
+    /// it would follow the files of the next update, and its helper would
+    /// keep that update out.
+    private static func failure(appRuns: Bool) -> UpdateProgressDecision {
+        appRuns ? .close : .show(.failed)
     }
 }

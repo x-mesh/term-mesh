@@ -56,11 +56,13 @@ final class UpdateProgressModel: ObservableObject {
             lastReported = reported
             phaseStarted = Date()
         }
+        let appPIDs = runningAppPIDs()
         switch UpdateProgressDecision.decide(
             phase: reported,
             phaseAge: Date().timeIntervalSince(phaseStarted),
             helperRuns: helperRuns,
-            appShowsWindow: reported == .reopening && appShowsWindow()
+            appRuns: !appPIDs.isEmpty,
+            appShowsWindow: reported == .reopening && showsWindow(appPIDs)
         ) {
         case .close:
             NSApp.terminate(nil)
@@ -73,11 +75,14 @@ final class UpdateProgressModel: ObservableObject {
 
     /// Any version of the app counts, so this works for a channel switch to
     /// a build that does not know this window.
-    private func appShowsWindow() -> Bool {
+    private func runningAppPIDs() -> Set<pid_t> {
         let path = URL(fileURLWithPath: config.appPath).resolvingSymlinksInPath().path
-        let pids = Set(NSWorkspace.shared.runningApplications
+        return Set(NSWorkspace.shared.runningApplications
             .filter { $0.bundleURL?.resolvingSymlinksInPath().path == path }
             .map(\.processIdentifier))
+    }
+
+    private func showsWindow(_ pids: Set<pid_t>) -> Bool {
         guard !pids.isEmpty,
               let windows = CGWindowListCopyWindowInfo(
                   [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID

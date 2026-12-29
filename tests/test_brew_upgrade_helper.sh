@@ -185,6 +185,11 @@ run_with_window() {
   rm -f "$WORK/close-window"
   TERMMESH_UPDATE_PROGRESS_DIR="$PROGRESS" /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID"
 }
+# The next window shares the files, so this one has to be gone first.
+close_window() {
+  touch "$WORK/close-window"
+  while pgrep -f "$PROGRESS/update-progress" >/dev/null; do sleep 0.05; done
+}
 
 echo retry >"$WORK/window-answer"
 TERMMESH_BREW_TAP_IS_FRESH=1 run_with_window || fail "retried update exited non-zero"
@@ -195,13 +200,31 @@ printf 'installing\nfailed\ninstalling\n' | diff -u - "$PHASES" || fail "wrong p
 # 11. The window of a finished update does not keep the lock.
 /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || fail "update beside an old window failed"
 [[ "$(grep -c '^upgrade$' "$CALLS")" -eq 3 ]] || fail "an old window kept the next helper out"
-touch "$WORK/close-window"
+close_window
 
 # 12. "Open Previous Version" stops asking.
 echo open >"$WORK/window-answer"
 run_with_window && fail "a failed update exited zero"
 printf 'update\nupgrade\n' | diff -u - "$CALLS" || fail "opening the previous version ran brew again"
-touch "$WORK/close-window"
+close_window
+
+# A finished update reports that the app is opening. The bundle has a plist
+# and nothing to run, so `open` refuses it.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+mkdir -p "$APP/Contents"
+: >"$APP/Contents/Info.plist"
+EOF
+run_with_window || fail "a successful update exited non-zero"
+for _ in $(seq 20); do grep -q reopening "$PHASES" && break; sleep 0.05; done
+printf 'installing\nreopening\n' | diff -u - "$PHASES" || fail "wrong phases for a finished update"
+close_window
+rm -rf "$APP/Contents"
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$1" >>"$CALLS"
+[[ "\$1" != upgrade ]]
+EOF
 
 # 13. A window that cannot run does not hold up the update.
 printf '#!/bin/sh\nexit 1\n' >"$PROGRESS/update-progress"
