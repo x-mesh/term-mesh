@@ -156,6 +156,9 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use platform::bsd_info;
+
+#[cfg(target_os = "macos")]
 mod platform {
     use super::ProcEntry;
 
@@ -226,7 +229,7 @@ mod platform {
             .collect()
     }
 
-    fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+    pub(crate) fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: an all-zero proc_bsdinfo is a valid value of the C struct.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
