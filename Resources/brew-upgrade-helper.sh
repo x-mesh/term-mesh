@@ -229,6 +229,12 @@ fi
 if [[ -f "$APP/Contents/Info.plist" ]]; then
     log "relaunching $APP"
     progress_phase reopening
+    # macOS checks a new binary on its first run, which holds up the daemon
+    # replacement the relaunched app asks for. --version exits before the
+    # daemon starts anything, and the alarm ends a binary that does not.
+    if [[ $RC -eq 0 && -x "$APP/Contents/Resources/bin/term-meshd" ]]; then
+        /usr/bin/perl -e 'alarm 10; exec @ARGV' "$APP/Contents/Resources/bin/term-meshd" --version </dev/null >/dev/null 2>&1 &
+    fi
     env -u TERMMESH_UPDATE_PROGRESS_DIR -u TERMMESH_BREW_TAP_IS_FRESH -u TERMMESH_BREW_HELPER_LOCKED -u TERMMESH_BREW_HELPER_MARKER \
         /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
 else
