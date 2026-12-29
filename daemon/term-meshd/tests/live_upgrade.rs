@@ -1209,3 +1209,42 @@ fn a_replacement_from_another_bundle_moves_path_with_it() {
     });
     assert_eq!(path_of(pid), format!("{}:/usr/bin:/bin", new_bin.display()));
 }
+
+/// The daemon raises its own open-file limit, and the raised limit survives
+/// the exec. A shell opened after a replacement, or after two, gets the
+/// limit the first image started with.
+#[test]
+fn a_replacement_keeps_the_open_file_limit_new_shells_get() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().expect("bin");
+    let limited = bin.path().join("limited-term-meshd");
+    std::fs::write(
+        &limited,
+        format!("#!/bin/sh\nulimit -S -n 300\nexec '{OWN_BINARY}' \"$@\"\n"),
+    )
+    .expect("write wrapper");
+    std::fs::set_permissions(&limited, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let host = Host::start_binary(&limited, &[]);
+    let limit_of_new_shell = |key: &str| {
+        let id = Peer::connect(&host).ensure_agent_keyed(
+            &host.root,
+            key,
+            "echo start; printf 'NOFILE=%s\\n' \"$(ulimit -S -n)\"; echo end; exec sleep 600",
+        );
+        let ring = String::from_utf8(ring_of(&host, &id, b"end\n")).expect("utf-8");
+        let limit = ring.lines().find_map(|line| line.strip_prefix("NOFILE="));
+        limit
+            .unwrap_or_else(|| panic!("no limit line in {ring:?}"))
+            .to_string()
+    };
+    assert_eq!(limit_of_new_shell("before"), "300");
+    for image in ["second", "third"] {
+        let started = host.status()["image_started_at_ms"].clone();
+        assert_eq!(host.replace_with(OWN_BINARY), None, "{}", host.journal());
+        host.wait("the new image", || {
+            host.call("daemon.status", json!({}))
+                .is_some_and(|reply| reply["result"]["image_started_at_ms"] != started)
+        });
+        assert_eq!(limit_of_new_shell(image), "300", "{image} image");
+    }
+}

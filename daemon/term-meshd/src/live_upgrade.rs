@@ -46,6 +46,10 @@ const PARKED_TEAMS_ENV: &str = "TERMMESH_DAEMON_PARKED_TEAMS";
 /// to be replaced. The next image unparks them.
 const RESUME_AGENTS_ENV: &str = "TERMMESH_DAEMON_RESUME_AGENTS";
 
+/// The open-file soft limit the first image started with, for the shells of
+/// the next one: the limit an image raised for itself survives the exec.
+const OPEN_FILE_LIMIT_ENV: &str = "TERMMESH_DAEMON_ORIGINAL_NOFILE";
+
 /// How long the new binary gets to read the trial handoff.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long an agent child that no image will run gets to exit on SIGTERM
@@ -185,6 +189,13 @@ pub fn take_inherited_env() {
     std::env::remove_var(AGENTS_ENV);
     std::env::remove_var(PARKED_TEAMS_ENV);
     std::env::remove_var(RESUME_AGENTS_ENV);
+    if let Some(soft) = std::env::var(OPEN_FILE_LIMIT_ENV)
+        .ok()
+        .and_then(|soft| soft.parse().ok())
+    {
+        crate::peer::fd_limit::inherit_original(soft);
+    }
+    std::env::remove_var(OPEN_FILE_LIMIT_ENV);
     if let (Some(raw), Ok(mut teams)) = (parked, PARKED_TEAMS.lock()) {
         *teams = decode_parked_teams(&raw);
     }
@@ -410,7 +421,8 @@ fn confirms_this_format(stdout: &[u8]) -> bool {
 
 /// Remove handoff files an earlier daemon left behind, for instance one
 /// killed between writing the file and the `exec`. They hold terminal
-/// contents and nothing will read them.
+/// contents and nothing will read them. The file of a daemon that still runs
+/// stays: its next image may be about to read it.
 pub fn sweep_stale_files() {
     let ours = INHERITED
         .get()
@@ -418,16 +430,25 @@ pub fn sweep_stale_files() {
     let Some(dir) = handoff_path().parent().map(Path::to_path_buf) else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    sweep_stale_files_in(&dir, ours.as_deref(), |pid| {
+        pid != std::process::id() && crate::process_exists(pid)
+    });
+}
+
+fn sweep_stale_files_in(dir: &Path, ours: Option<&Path>, other_daemon_runs: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("daemon-handoff-")
-            && name.ends_with(".bin")
-            && Some(entry.path()) != ours
-        {
+        let Some(writer) = name
+            .strip_prefix("daemon-handoff-")
+            .and_then(|rest| rest.strip_suffix(".bin"))
+        else {
+            continue;
+        };
+        if Some(entry.path().as_path()) != ours && !writer.parse().is_ok_and(&other_daemon_runs) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -628,6 +649,9 @@ pub async fn replace_image(
             if !resume_agents.is_empty() {
                 extra.push((RESUME_AGENTS_ENV, encode_parked_teams(resume_agents).into()));
             }
+            if let Some(limit) = crate::peer::fd_limit::ensure_raised() {
+                extra.push((OPEN_FILE_LIMIT_ENV, limit.rlim_cur.to_string().into()));
+            }
             if let Some(path) = path_for_image(
                 std::env::var_os("PATH"),
                 std::env::current_exe()
@@ -689,6 +713,29 @@ mod tests {
 
         std::fs::remove_file(&binary).unwrap();
         assert!(changed_since_check(&binary, &checked).is_some(), "gone");
+    }
+
+    #[test]
+    fn a_sweep_keeps_the_handoff_of_a_daemon_that_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let ours = file("daemon-handoff-10.bin");
+        let running = file("daemon-handoff-20.bin");
+        let dead = file("daemon-handoff-30.bin");
+        let unnamed = file("daemon-handoff-x.bin");
+        let other = file("peer-workspaces.json");
+
+        sweep_stale_files_in(dir.path(), Some(&ours), |pid| pid == 20);
+
+        assert!(ours.exists(), "the one this image is about to read");
+        assert!(running.exists(), "another daemon's");
+        assert!(!dead.exists());
+        assert!(!unnamed.exists());
+        assert!(other.exists());
     }
 
     #[test]
