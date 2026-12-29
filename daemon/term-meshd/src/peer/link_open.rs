@@ -104,11 +104,31 @@ pub(crate) fn push(surface: &PtySurface, url: &str) -> bool {
 /// The opener script this image installed.
 static OPENER: OnceLock<PathBuf> = OnceLock::new();
 
-/// Write the opener next to the peer state files. Panes opened later use it.
+/// Next to the peer state files, or under `~/.term-mesh` when that path has a
+/// space, as `Application Support` does: gh splits `BROWSER` into words.
+fn install_dir(state_dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    [
+        Some(state_dir.to_path_buf()),
+        home.map(|h| h.join(".term-mesh")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| dir.join(OPENER_DIR))
+    .find(|dir| !dir.to_string_lossy().contains(char::is_whitespace))
+}
+
+/// Write the opener script. Panes opened later use it.
 pub(crate) fn install() {
-    let dir = super::persist::default_workspaces_path().with_file_name(OPENER_DIR);
-    let written =
-        std::env::current_exe().and_then(|exe| write_opener(&dir, &exe.to_string_lossy()));
+    let workspaces = super::persist::default_workspaces_path();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = workspaces
+        .parent()
+        .and_then(|state| install_dir(state, home.as_deref()))
+        .ok_or_else(|| std::io::Error::other("no directory without a space in its path"));
+    let written = dir.and_then(|dir| {
+        let exe = std::env::current_exe()?;
+        write_opener(&dir, &exe.to_string_lossy())
+    });
     match written {
         Ok(path) => {
             let _ = OPENER.set(path);
@@ -205,6 +225,20 @@ pub(crate) fn request(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_opener_path_never_has_a_space() {
+        let state = Path::new("/Users/me/Library/Application Support/term-meshd");
+        assert_eq!(
+            install_dir(state, Some(Path::new("/Users/me"))),
+            Some(PathBuf::from("/Users/me/.term-mesh/link-bin"))
+        );
+        assert_eq!(
+            install_dir(Path::new("/var/lib/tm"), None),
+            Some(PathBuf::from("/var/lib/tm/link-bin"))
+        );
+        assert_eq!(install_dir(state, Some(Path::new("/Users/a b"))), None);
+    }
 
     #[test]
     fn only_web_links_leave_the_host() {
