@@ -110,6 +110,7 @@ APP_SOCK_PATH="${TMPDIR:-/tmp}/term-mesh-e2e-app-${E2E_RUN_ID}.sock"
 DAEMON_SOCK_PATH="${TMPDIR:-/tmp}/term-meshd-e2e-${E2E_RUN_ID}.sock"
 APP_PEER_SOCKET_PATH="${DAEMON_SOCK_PATH%.sock}-app-peer.sock"
 DAEMON_LOG_PATH="/tmp/term-meshd-e2e-${E2E_RUN_ID}.log"
+export TERMMESH_DAEMON_LOG="$DAEMON_LOG_PATH"
 # Mobile remote-control listener (docs/mobile-remote-control.md §9 T7): the
 # e2e daemon exposes it on a per-run loopback port in loopback auth mode so
 # tests_v2/test_mobile_remote_control.py can drive it without Tailscale.
