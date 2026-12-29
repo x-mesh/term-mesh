@@ -858,6 +858,36 @@ fn a_failed_exec_resumes_where_the_readers_stopped() {
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }
 
+/// The check passes and then the handoff file cannot be written. The daemon
+/// starts reading again where it stopped.
+#[test]
+fn a_handoff_that_cannot_be_written_leaves_the_shell_running() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    host.wait_for_output(30_000);
+    let blocking = host.root.join("blocking-term-meshd");
+    std::fs::write(
+        &blocking,
+        format!(
+            "#!/bin/sh\n\
+             '{OWN_BINARY}' \"$@\" || exit 1\n\
+             rm -f \"$2\" && mkdir \"$2\"\n"
+        ),
+    )
+    .expect("write wrapper");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&blocking, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let reply = host
+        .replace_with(blocking.to_str().expect("utf-8 path"))
+        .expect("the daemon answers");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("handoff file "), "{reply}");
+
+    assert_eq!(host.status()["adopted_surfaces"], Value::Null);
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
 /// A headless agent in a turn keeps the daemon from being replaced. One
 /// between turns does not: the replacement parks it and the new image
 /// resumes it. An agent the user parked stays parked in the new image, which

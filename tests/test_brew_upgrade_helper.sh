@@ -219,6 +219,21 @@ run_with_window || fail "a successful update exited non-zero"
 for _ in $(seq 20); do grep -q reopening "$PHASES" && break; sleep 0.05; done
 printf 'installing\nreopening\n' | diff -u - "$PHASES" || fail "wrong phases for a finished update"
 close_window
+
+# The new daemon binary runs once, with --version, so that macOS checks it
+# before the relaunched app needs it. A failed update leaves the old one alone.
+DAEMON="$APP/Contents/Resources/bin/term-meshd"
+mkdir -p "$(dirname "$DAEMON")"
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$WORK/daemon-runs" >"$DAEMON"
+chmod +x "$DAEMON"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || fail "an update with a daemon binary exited non-zero"
+for _ in $(seq 40); do [[ -s "$WORK/daemon-runs" ]] && break; sleep 0.05; done
+echo --version | diff -u - "$WORK/daemon-runs" || fail "the new daemon binary was not tried once"
+rm -f "$WORK/daemon-runs"
+printf '#!/bin/sh\nexit 1\n' >"$BREW"
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" && fail "a failed update exited zero"
+sleep 0.5
+[[ ! -e "$WORK/daemon-runs" ]] || fail "a failed update ran the daemon binary"
 rm -rf "$APP/Contents"
 cat >"$BREW" <<EOF
 #!/usr/bin/env bash

@@ -579,6 +579,7 @@ pub async fn replace_image(
     }
     let file = handoff_path();
 
+    let trial_started = std::time::Instant::now();
     let trial = match host.handoff_trial() {
         Ok(trial) => trial,
         Err(refusal) => return refusal.to_string(),
@@ -598,6 +599,7 @@ pub async fn replace_image(
         let _ = std::fs::remove_file(&file);
         return error;
     }
+    let trial_took = trial_started.elapsed();
 
     let handoff = match host.park_for_handoff().await {
         Ok(handoff) => handoff,
@@ -621,7 +623,7 @@ pub async fn replace_image(
         Err(error) => error,
         Ok(()) => {
             tracing::info!(
-                "replacing this daemon with {}: {} surface(s) and {} agent surface(s) handed over, readers stopped {:?} ago",
+                "replacing this daemon with {}: {} surface(s) and {} agent surface(s) handed over, trial took {trial_took:?}, readers stopped {:?} ago",
                 binary.display(),
                 handoff.manager.surfaces.len(),
                 handoff.manager.agents.len(),
