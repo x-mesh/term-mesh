@@ -2922,6 +2922,7 @@ extension TerminalController {
                 "reason_code": state?.code as Any? ?? NSNull(),
                 "text": state?.text as Any? ?? NSNull(),
                 "daemon_owned": panel.daemonOwnedSurfaceSpec != nil,
+                "waiting": view.showsShellWait,
                 "tab_badge": workspace.surfaceIdFromPanelId(surfaceId)
                     .flatMap { workspace.bonsplitController.tab($0)?.hostBadge?.label } as Any? ?? NSNull(),
                 "pty_delivery": panel.peerPaneSession.map {
