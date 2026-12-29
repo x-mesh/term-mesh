@@ -13,6 +13,7 @@ function element() {
   return {
     get textContent() { return content; },
     set textContent(value) { content = value; this.children = []; },
+    get childNodes() { return this.children; },
     hidden: false, disabled: false, value: '', children: [],
     scrollHeight: 0, scrollTop: 0, clientHeight: 0,
     style: { removeProperty() {} },
@@ -1204,4 +1205,56 @@ test('a mirrored shell with no CLI opens as a terminal', async () => {
   assert.equal(app.nodes.get('screen-wrap').hidden, false);
   assert.equal(app.nodes.get('view-switch').hidden, false);
   assert.equal(app.nodes.get('relay-origin').hidden, true);
+});
+
+const flat = node => node.children.length ? node.children.map(flat).join('') : node.textContent;
+const links = node => (node.href ? [node.href] : []).concat(...node.children.map(links));
+
+async function chat(entries) {
+  const app = page([pane(true)]);
+  await settle();
+  app.setTranscript({ entries, running: true, in_flight: false });
+  app.tick();
+  await settle();
+  return app.nodes.get('chat-list');
+}
+
+test('a URL in an answer is a link and the text around it stays', async () => {
+  const cases = [
+    ['see https://example.com/a_b?x=1&y=2#z.', ['https://example.com/a_b?x=1&y=2#z']],
+    ['주소는 https://example.com/path를 열면 됩니다', ['https://example.com/path']],
+    ['(https://example.com/wiki/A_(b))', ['https://example.com/wiki/A_(b)']],
+    ['**https://example.com/bold**', ['https://example.com/bold']],
+    ['`https://example.com/code` 와 [이름](https://example.com/named)', ['https://example.com/code', 'https://example.com/named']],
+    ['https://a.example, https://b.example', ['https://a.example', 'https://b.example']],
+    ['http://[2001:db8::1]:8080/x', ['http://[2001:db8::1]:8080/x']],
+    ['javascript:alert(1) file:///etc/hosts https:// http://', []],
+  ];
+  for (const [text, expected] of cases) {
+    const list = await chat([{ id: 'a1', kind: 'answered', text }]);
+    assert.deepEqual(links(list), expected, text);
+    const shown = text.replace(/\*\*|`/g, '').replace(/\[이름\]\([^)]*\)/, '이름');
+    assert.ok(flat(list).endsWith(shown), `${flat(list)} / ${shown}`);
+  }
+});
+
+test('a loopback URL stays text because the phone would open itself', async () => {
+  for (const url of ['http://localhost:3000/a', 'http://127.0.0.1:8080', 'http://app.localhost/', 'http://[::1]:5173/', 'http://0.0.0.0:80']) {
+    const list = await chat([{ id: 'a1', kind: 'answered', text: `open ${url} now` }]);
+    assert.deepEqual(links(list), [], url);
+    assert.ok(flat(list).endsWith(`open ${url} now`));
+  }
+  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://localhost.example.com/' }]);
+  assert.deepEqual(links(list), ['https://localhost.example.com/']);
+});
+
+test('messages, code blocks and command output link their URLs', async () => {
+  const list = await chat([
+    { id: 's1', kind: 'said', text: 'look at https://example.com/said' },
+    { id: 'a1', kind: 'answered', text: '```sh\ncurl https://example.com/fence | sh\n```' },
+    { id: 't1', kind: 'tool', name: 'exec', headline: 'gh pr view', result: 'url: https://example.com/pull/1\ndone' },
+  ]);
+  assert.deepEqual(links(list), ['https://example.com/said', 'https://example.com/fence', 'https://example.com/pull/1']);
+  assert.ok(flat(list).includes('curl https://example.com/fence | sh'));
+  assert.ok(flat(list).includes('url: https://example.com/pull/1\ndone'));
 });

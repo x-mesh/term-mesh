@@ -573,7 +573,9 @@ body.chat-mode #send {
 .md-indent-3 { margin-left: 42px; }
 .md-quote { margin: 0; padding: 2px 0 2px 11px; border-left: 1px solid var(--line); color: var(--muted); }
 .md-rule { margin: 1px 0; border: 0; border-top: 1px solid var(--line); }
-.md-link { color: var(--accent); }
+.md-link { color: var(--accent); overflow-wrap: anywhere; }
+/* The accent is the bubble's own colour here, and too dim on the dark blocks. */
+.msg.said .md-link, .md-code .md-link, .tool .md-link { color: inherit; }
 
 .md-code-inline {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
