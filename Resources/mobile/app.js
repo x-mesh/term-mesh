@@ -1312,7 +1312,7 @@
   // phone itself. The parser folds spellings such as 127.1 into one form.
   function opensThePhone(url) {
     try {
-      return /^(?:(?:.+\.)?localhost\.?|127\..*|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
+      return /^(?:(?:.+\.)?localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
     } catch (_) {
       return true;
     }

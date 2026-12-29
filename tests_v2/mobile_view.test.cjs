@@ -1249,8 +1249,8 @@ test('a loopback URL stays text because the phone would open itself', async () =
   const named = await chat([{ id: 'a1', kind: 'answered', text: '[local](http://localhost:3000)' }]);
   assert.deepEqual(links(named), []);
   assert.ok(flat(named).endsWith('local (http://localhost:3000)'));
-  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://localhost.example.com/' }]);
-  assert.deepEqual(links(list), ['https://localhost.example.com/']);
+  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://localhost.example.com/ http://127.example.com/' }]);
+  assert.deepEqual(links(list), ['https://localhost.example.com/', 'http://127.example.com/']);
 });
 
 test('messages, code blocks and command output link their URLs', async () => {
