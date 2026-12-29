@@ -1364,7 +1364,6 @@ enum DaemonOwnedPanes {
             record: ClaudeResumeStore.shared.record(forKey: saved.key),
             enabled: ClaudeResume.isEnabled()
         )
-        await letReplacementFinish()
         let (attached, spec) = try await retryingUntilDaemonIsUp(saved) { spec in
             try await attachNotingFreshness(
                 ClaudeResume.prepared(spec, plan: plan), workspaceID: workspaceID, manualIO: manualIO
@@ -1396,26 +1395,6 @@ enum DaemonOwnedPanes {
             text: text,
             dismissAfter: outcome.state == .resumed ? .seconds(8) : nil
         )
-    }
-
-    /// How long a restore holds its first attach for a `daemon.replace` the
-    /// app started. An update takes about two seconds; a daemon that waits
-    /// for busy agents can take two minutes, and its shells still answer.
-    nonisolated static let replacementHeadStart: Duration = .seconds(5)
-
-    /// Wait for a daemon that is being replaced, up to `limit`. An attach to
-    /// the outgoing daemon is cut a second later, so a restore made every
-    /// pane connect twice and reached the daemon's connection ceiling.
-    static func letReplacementFinish(
-        limit: Duration = replacementHeadStart,
-        pollInterval: Duration = listenPollInterval,
-        daemonIsBeingReplaced: () -> Bool = { TermMeshDaemon.shared.mayBeReplacedInPlace }
-    ) async {
-        let clock = ContinuousClock()
-        let start = clock.now
-        while daemonIsBeingReplaced(), start.duration(to: clock.now) < limit, !Task.isCancelled {
-            try? await Task.sleep(for: pollInterval)
-        }
     }
 
     /// The retry loop of `attachWhenDaemonIsUp`, with the attach and the
@@ -1718,7 +1697,6 @@ enum DaemonOwnedPanes {
             enabled: ClaudeResume.isEnabled()
         )
         do {
-            await letReplacementFinish()
             let (session, _) = try await retryingUntilDaemonIsUp(spec) { spec in
                 try await attach(ClaudeResume.prepared(spec, plan: plan), workspaceID: workspaceID, manualIO: manualIO)
             }

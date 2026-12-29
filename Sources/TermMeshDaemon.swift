@@ -79,12 +79,6 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     var isReplacingInPlace: Bool {
         replacingLock.withLock { replacement.isRunning }
     }
-    /// Whether the daemon that answers now can be on its way out: it is being
-    /// replaced, or a start has yet to decide whether to replace it.
-    var mayBeReplacedInPlace: Bool {
-        replacingLock.withLock { replacement.isRunning || startsDeciding > 0 }
-    }
-    private var startsDeciding = 0
     private var replacement = ReplacementWindow()
     private let replacingLock = NSLock()
 
@@ -118,9 +112,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// Runs `daemon.replace` and its retries off `queue`. A replacement can
     /// take two minutes and a refusal waits for its cause to clear; on `queue`
     /// either held up every start, stop and restart behind it.
-    private let replaceQueue = DispatchQueue(label: "term-mesh.daemon.replace", qos: .utility)
     private lazy var inPlaceUpdater = InPlaceUpdater(
-        queue: replaceQueue,
+        queue: DispatchQueue(label: "term-mesh.daemon.replace", qos: .utility),
         retryInterval: Self.inPlaceUpdateRetryInterval,
         hooks: InPlaceUpdater.Hooks(
             status: { [weak self] in
@@ -900,15 +893,8 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
     /// `daemonRunIntended = true` in this position is exactly how a queued
     /// watchdog start would resurrect a daemon the user just stopped.
     private func startDaemon(assertIntent: Bool) {
-        if assertIntent { replacingLock.withLock { startsDeciding += 1 } }
         queue.async { [weak self] in
             guard let self else { return }
-            // Behind the replacement this start may ask for, on its queue.
-            defer {
-                if assertIntent {
-                    self.replaceQueue.async { self.replacingLock.withLock { self.startsDeciding -= 1 } }
-                }
-            }
             if assertIntent {
                 self.daemonRunIntended = true
             } else if !self.daemonRunIntended {

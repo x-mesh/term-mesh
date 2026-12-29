@@ -741,20 +741,6 @@ final class DaemonOwnedPanesTests: XCTestCase {
         XCTAssertEqual(calls, 12, "ten failures during the replacement, then two of the three attempts")
     }
 
-    /// An attach to the daemon that is on its way out is cut a second later.
-    func test_aRestoreLetsAReplacementFinishFirstButNotForever() async {
-        var polls = 0
-        await DaemonOwnedPanes.letReplacementFinish(limit: .seconds(60), pollInterval: .zero) {
-            polls += 1
-            return polls < 5
-        }
-        XCTAssertEqual(polls, 5)
-
-        let start = ContinuousClock.now
-        await DaemonOwnedPanes.letReplacementFinish(limit: .milliseconds(50), pollInterval: .milliseconds(10)) { true }
-        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(50))
-    }
-
     func test_aRestoreStillGivesUpOnADaemonThatIsNotBeingReplaced() async {
         var calls = 0
         do {

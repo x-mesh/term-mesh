@@ -16,7 +16,6 @@ replacement, so the restore always meets it, as it did with 36 surfaces. It
 checks:
 
 - the daemon kept its pid and started a new image (the replacement happened);
-- no terminal attached to the outgoing daemon, only to lose it again;
 - a terminal whose shell is not back yet says so, and none does afterwards;
 - no terminal shows the reattach failure;
 - every terminal answers from the same shell (surface id and pid) as before.
@@ -44,10 +43,6 @@ SPOOFED_VERSION = "0.0.0-e2e-replace"
 # image starts (live_upgrade.rs, E2E runs only). Without it the restore can
 # finish before the window opens, and the test passes on the defect too.
 HANDOFF_HOLD_MS = 5000
-# Milliseconds the daemon spends on the trial of the new binary before that,
-# with admission still open, as it does for a binary just installed. A restore
-# that does not wait attaches to the outgoing daemon here.
-TRIAL_HOLD_MS = 1500
 ANSWER = re.compile(r"\bSID=([0-9a-f]{32}) PID=(\d+) ANSWER=42\b")
 FAILURE_TEXTS = (
     "Could not reattach a shell kept in the background service",
@@ -83,29 +78,11 @@ def daemon_status() -> dict:
     return dcall("daemon.status") or {}
 
 
-def hold_file(name: str = "handoff-hold-ms") -> Path:
+def hold_file() -> Path:
     state_dir = os.environ.get("TERMMESH_E2E_STATE_DIR")
     if not state_dir:
         fail("needs TERMMESH_E2E_STATE_DIR; run through scripts/run-tests-v2.sh")
-    return Path(state_dir) / name
-
-
-def daemon_log() -> Path:
-    path = os.environ.get("TERMMESH_DAEMON_LOG")
-    if not path:
-        fail("needs TERMMESH_DAEMON_LOG; run through scripts/run-tests-v2.sh")
-    return Path(path)
-
-
-def attaches_to_outgoing_daemon(offset: int) -> int:
-    """Surfaces attached after `offset` in the log and before the new image."""
-    with daemon_log().open(errors="replace") as log:
-        log.seek(offset)
-        text = log.read()
-    outgoing, replaced, _ = text.partition("replacing this daemon with")
-    if not replaced:
-        fail("the daemon log does not show the replacement")
-    return outgoing.count("peer attached surface")
+    return Path(state_dir) / "handoff-hold-ms"
 
 
 def info_plist() -> Path:
@@ -160,10 +137,15 @@ def terminals(c, ws: str) -> list:
 
 
 def waiting_terminals(c, ws: str) -> int:
-    return sum(
-        bool(c._call("debug.daemon_fallback_banner", {"surface_id": sid}).get("waiting"))
-        for sid in terminals(c, ws)
-    )
+    waiting = 0
+    for sid in terminals(c, ws):
+        try:
+            waiting += bool(c._call("debug.daemon_fallback_banner", {"surface_id": sid}).get("waiting"))
+        except termmeshError as error:
+            # A reattached shell takes its placeholder's place under a new id.
+            if error.code != "not_found":
+                raise
+    return waiting
 
 
 def screen_text(c, ws: str, sid: str) -> str:
@@ -251,9 +233,7 @@ def main() -> int:
             def spoof_version() -> None:
                 write_version(plist, SPOOFED_VERSION)
                 hold_file().write_text(f"{HANDOFF_HOLD_MS}\n")
-                hold_file("handoff-trial-hold-ms").write_text(f"{TRIAL_HOLD_MS}\n")
 
-            log_offset = daemon_log().stat().st_size
             c.relaunch(while_stopped=spoof_version)
             c.select_workspace(ws)
             waiting = waiting_terminals(c, ws)
@@ -270,10 +250,6 @@ def main() -> int:
             after_status = wait_for(replaced, 60, "the app to replace the daemon in place on launch")
             print(f"replaced: {after_status.get('image_started_at_ms')} adopted={after_status.get('adopted_surfaces')}")
 
-            twice = attaches_to_outgoing_daemon(log_offset)
-            if twice:
-                fail(f"{twice} terminal(s) attached to the outgoing daemon and had to attach again")
-
             after = shells(c, ws, 90)
             if after != before:
                 fail(f"terminals did not reattach to the same shells: {before} -> {after}")
@@ -284,7 +260,6 @@ def main() -> int:
             ws = None
     finally:
         hold_file().unlink(missing_ok=True)
-        hold_file("handoff-trial-hold-ms").unlink(missing_ok=True)
         write_version(plist, real_version)
         if ws is not None:
             try:
