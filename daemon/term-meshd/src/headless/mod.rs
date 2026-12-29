@@ -278,21 +278,33 @@ impl Turn {
 impl HeadlessAgent {
     /// Record that claude is about to get its first message in this session.
     /// Before the write, so a daemon that ends right after it resumes the
-    /// session. A failure is tried again with the next message.
-    fn note_session_started(&mut self) {
-        if self.session_started || self.cli != "claude" || self.team_uuid.is_empty() {
-            return;
-        }
-        let noted = meta::read_agent_meta(&self.team_uuid, &self.name).and_then(|mut m| {
-            m.session_started = Some(true);
+    /// session. Returns whether it was the first, for the caller to call
+    /// `record_session_started(false)` when the write fails. A record that
+    /// fails is tried again with the next message.
+    fn begin_session(&mut self) -> bool {
+        !self.session_started
+            && self.cli == "claude"
+            && !self.team_uuid.is_empty()
+            && self.record_session_started(true)
+    }
+
+    fn record_session_started(&mut self, started: bool) -> bool {
+        let recorded = meta::read_agent_meta(&self.team_uuid, &self.name).and_then(|mut m| {
+            m.session_started = Some(started);
             meta::write_agent_meta(&m)
         });
-        match noted {
-            Ok(()) => self.session_started = true,
-            Err(error) => tracing::warn!(
-                "could not record the first message of {}: {error}; a restart of the agent will fail",
-                self.id
-            ),
+        match recorded {
+            Ok(()) => {
+                self.session_started = started;
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "could not record the claude session of {}: {error}; a restart of the agent may fail",
+                    self.id
+                );
+                false
+            }
         }
     }
 }
@@ -1311,7 +1323,7 @@ impl HeadlessManager {
             turn.open = true;
         }
 
-        agent.note_session_started();
+        let first_message = agent.begin_session();
         let bytes = agent.protocol.encode_message(text);
         let wrote = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             stdin.write_all(&bytes).await?;
@@ -1322,6 +1334,9 @@ impl HeadlessManager {
         if !matches!(wrote, Ok(Ok(()))) {
             // A partial record can corrupt subsequent input on this stream.
             agent.stdin = None;
+            if first_message {
+                agent.record_session_started(false);
+            }
             return Err("native_write_failed");
         }
         if agent.protocol.closes_stdin_after_message() {
@@ -1376,10 +1391,13 @@ impl HeadlessManager {
             message = now;
             opened = true;
         }
-        agent.note_session_started();
+        let first_message = agent.begin_session();
         if let Err(error) = write_message(&stdin, &message.bytes).await {
             if opened {
                 agent.turn.lock().expect("turn lock poisoned").open = false;
+            }
+            if first_message {
+                agent.record_session_started(false);
             }
             return Err(error);
         }
@@ -4674,6 +4692,35 @@ mod tests {
             "{starts:?}"
         );
         let _ = next.destroy_team("logged").await;
+    }
+
+    /// A first message that did not reach claude leaves the session unstarted.
+    #[tokio::test]
+    async fn a_failed_first_message_does_not_start_the_session() {
+        let root = scoped_root();
+        let mut mgr = HeadlessManager::new();
+        let (uuid, log) = logging_team(&mut mgr, root.path(), &[("a", None)]).await;
+        wait_for_starts(&log, 1).await;
+        mgr.park_agent("logged", "a").await.expect("park");
+        std::fs::write(
+            root.path().join("logging-cli.sh"),
+            format!(
+                "#!/bin/sh\nexec 0<&-\necho \"$(pwd -P) $1 $2\" >> '{}'\nexec sleep 60\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        mgr.unpark_agent("logged", "a", None).await.expect("unpark");
+        wait_for_starts(&log, 2).await;
+
+        assert!(mgr.send_message("a@logged", "go").await.is_err());
+        let started = meta::read_agent_meta(&uuid, "a").unwrap().session_started;
+        assert_eq!(started, Some(false));
+        mgr.park_agent("logged", "a").await.expect("park");
+        mgr.unpark_agent("logged", "a", None).await.expect("unpark");
+        let starts = wait_for_starts(&log, 3).await;
+        assert!(starts[2].contains(" --session-id "), "{starts:?}");
+        let _ = mgr.destroy_team("logged").await;
     }
 
     /// `claude --resume` fails for a session that got no message, and
