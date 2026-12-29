@@ -1,6 +1,56 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Updating term-mesh": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "term-mesh 업데이트 중" } }
+      }
+    },
+    "Installing %@…": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "%@ 설치 중…" } }
+      }
+    },
+    "Reopening…": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "다시 여는 중…" } }
+      }
+    },
+    "%lld shell(s) keep running.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "셸 %lld개는 계속 실행됩니다." } }
+      }
+    },
+    "Could not install the update": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "업데이트를 설치하지 못했습니다" } }
+      }
+    },
+    "Homebrew could not replace the app. The previous version is still installed.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "Homebrew가 앱을 교체하지 못했습니다. 이전 버전은 그대로 있습니다." } }
+      }
+    },
+    "Homebrew could not replace the app, and no complete copy is installed. Reinstall it with: %@": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "Homebrew가 앱을 교체하지 못했고, 온전한 앱이 남아 있지 않습니다. 다음 명령으로 다시 설치해 주세요: %@" } }
+      }
+    },
+    "Show Log": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "로그 보기" } }
+      }
+    },
+    "Open Previous Version": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "이전 버전 열기" } }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "다시 시도" } }
+      }
+    },
     "Reopen Claude Sessions After a Restart": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "재시작 후 Claude 세션 다시 열기" } }

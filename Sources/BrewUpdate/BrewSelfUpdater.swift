@@ -79,7 +79,7 @@ final class BrewSelfUpdateViewModel: ObservableObject {
     fileprivate func update(state: BrewSelfUpdateState) { self.state = state }
     fileprivate func update(brewBinaryPath: String?) { self.brewBinaryPath = brewBinaryPath }
     fileprivate func recordCheck(at date: Date) { self.lastCheckedAt = date }
-    fileprivate func recordTapRefresh(at date: Date) { self.lastTapRefreshAt = date }
+    func recordTapRefresh(at date: Date) { self.lastTapRefreshAt = date }
     fileprivate func update(caskToken: String, channel: UpdateChannel?) {
         self.caskToken = caskToken
         self.channel = channel
@@ -113,6 +113,9 @@ final class BrewSelfUpdater {
         let caskUpgradeIsQuittingApp: () -> Bool
         /// Terminals whose shell runs in the app and is busy; the update ends them.
         let appShellsRunningWork: () -> Int
+        /// Get the progress window ready for an update to this version, and
+        /// return its directory. Nil updates without a window.
+        let prepareProgressWindow: (_ version: String, _ caskToken: String) -> String?
 
         static var live: Self {
             Self(
@@ -129,7 +132,18 @@ final class BrewSelfUpdater {
                     }
                 },
                 caskUpgradeIsQuittingApp: { BrewSelfUpdater.caskUpgradeIsQuittingApp() },
-                appShellsRunningWork: { DaemonOwnedPanes.appShellsRunningWork() }
+                appShellsRunningWork: { DaemonOwnedPanes.appShellsRunningWork() },
+                prepareProgressWindow: { version, caskToken in
+                    do {
+                        return try UpdateProgressWindow.prepare(
+                            version: version, caskToken: caskToken, shellCount: DaemonOwnedPanes.shownKeys().count
+                        )
+                    } catch {
+                        // An update without its window still works.
+                        UpdateLogStore.shared.append("brew self-update: no progress window — \(error.localizedDescription)")
+                        return nil
+                    }
+                }
             )
         }
     }
@@ -162,6 +176,9 @@ final class BrewSelfUpdater {
     /// short enough that the pill's `latest` rarely lags the true newest cask,
     /// long enough that `brew update` isn't run on every 30 min outdated poll.
     nonisolated static let defaultTapStalenessInterval: TimeInterval = 2 * 60 * 60  // 2 h
+    /// How recent a `brew update` must be for the helper to skip its own, which
+    /// the user would wait for with the app closed.
+    nonisolated static let helperTapFreshness: TimeInterval = 10 * 60
     nonisolated static let initialDelay: TimeInterval = 60                       // 60 s after start
 
     enum Defaults {
@@ -504,7 +521,11 @@ final class BrewSelfUpdater {
 
     private func finishConfirmAndSwitch(to channel: UpdateChannel, offered: Result<String, BrewRunError>) {
         guard let installed = installedChannel else { return }
-        if case .failure(let err) = offered {
+        let version: String
+        switch offered {
+        case .success(let value):
+            version = value
+        case .failure(let err):
             UpdateLogStore.shared.append("brew self-update: \(channel.fullCaskName) is not available — \(err.message)")
             let alert = NSAlert()
             alert.messageText = "The \(channel.displayName) channel is not available yet."
@@ -524,7 +545,7 @@ final class BrewSelfUpdater {
             UpdateLogStore.shared.append("brew self-update: user cancelled channel switch to \(channel.rawValue)")
             return
         }
-        spawnHelper(switchTo: channel, description: "switch \(installed.caskToken) → \(channel.caskToken)")
+        spawnHelper(switchTo: channel, version: version, description: "switch \(installed.caskToken) → \(channel.caskToken)")
     }
 
     /// Instead of `brew outdated`: read the stable cask's version and offer the
@@ -643,13 +664,13 @@ final class BrewSelfUpdater {
             UpdateLogStore.shared.append("brew self-update: user cancelled restart-and-update")
             return false
         }
-        return spawnHelper(switchTo: pendingSwitch, description: "\(installed) → \(latest)")
+        return spawnHelper(switchTo: pendingSwitch, version: latest, description: "\(installed) → \(latest)")
     }
 
     /// Spawn the detached helper and quit. `switchTo` nil upgrades the
     /// installed cask; otherwise the helper replaces it with that channel's cask.
     @discardableResult
-    private func spawnHelper(switchTo target: UpdateChannel?, description: String) -> Bool {
+    private func spawnHelper(switchTo target: UpdateChannel?, version: String, description: String) -> Bool {
         guard let helper = restart.helperPath() else {
             UpdateLogStore.shared.append("brew self-update: helper script missing from bundle")
             viewModel.update(state: .error(message: "Update helper not found in app bundle."))
@@ -679,6 +700,12 @@ final class BrewSelfUpdater {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERMMESH_UPDATE_PROGRESS_DIR"] =
+            restart.prepareProgressWindow(version, target?.caskToken ?? caskToken)
+        let tapIsFresh = viewModel.lastTapRefreshAt.map { Date().timeIntervalSince($0) < Self.helperTapFreshness } ?? false
+        environment["TERMMESH_BREW_TAP_IS_FRESH"] = tapIsFresh ? "1" : nil
+        process.environment = environment
         // Detach by giving the child a fresh stdio + no pipes back to us.
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
