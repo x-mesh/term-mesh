@@ -1063,17 +1063,18 @@
 
   // The CLI log dates every line. Only the last answer of a finished turn
   // shows its time; the lines before it are progress, seconds apart.
-  function keepLastAnswerTimes(entries, inFlight) {
+  function markFinalAnswers(entries, inFlight) {
     var last = null;
     entries.forEach(function (e) {
       if (e.kind === 'answered') {
-        if (last) { delete last.at; }
+        e.final = false;
         last = e;
-      } else if (e.kind === 'said' || e.kind === 'notice') {
+      } else if (last && (e.kind === 'said' || e.kind === 'notice')) {
+        last.final = true;
         last = null;
       }
     });
-    if (last && inFlight) { delete last.at; }
+    if (last) { last.final = !inFlight; }
   }
 
   function dateTime(when) {
@@ -1192,7 +1193,7 @@
       appendMessage(node, tr(e.speaker === 'leader' ? 'Leader' : 'You'), e.text || '');
     } else if (e.kind === 'answered') {
       node.className = 'msg answered'; appendMessage(node, tr('Agent'), e.text || '', true);
-      var stamp = e.at ? dateTime(e.at) : '';
+      var stamp = e.final && e.at ? dateTime(e.at) : '';
       if (stamp) {
         var time = document.createElement('time'); time.className = 'msg-time';
         time.setAttribute('datetime', e.at); time.textContent = stamp;
@@ -1290,7 +1291,7 @@
   function buildLink(label, href) {
     // Only the two schemes the listener itself speaks; anything else keeps
     // its target visible as text instead of becoming a clickable unknown.
-    if (!/^https?:\/\//i.test(href)) {
+    if (!/^https?:\/\//i.test(href) || opensThePhone(href)) {
       var plain = document.createElement('span');
       plain.textContent = label + ' (' + href + ')';
       return plain;
@@ -1306,27 +1307,39 @@
 
   // ASCII only, so a Korean particle written right after a URL stays out of it.
   var URL_RUN = /https?:\/\/[!#$%&'()*+,\-.\/0-9:;=?@A-Z\[\]_a-z~]+/i;
-  var LOOPBACK_URL = /^https?:\/\/(?:[\w-]+\.)*(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?:[:\/?#]|$)/i;
+
+  // Loopback names the pane's machine, and on the phone it would open the
+  // phone itself. The parser folds spellings such as 127.1 into one form.
+  function opensThePhone(url) {
+    try {
+      return /^(?:(?:.+\.)?localhost\.?|127\..*|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
+    } catch (_) {
+      return true;
+    }
+  }
 
   // Drops what belongs to the sentence or the markdown around the URL: closing
   // punctuation, and a bracket that the URL itself did not open.
   function trimUrl(url) {
-    for (;;) {
-      var last = url.charAt(url.length - 1);
-      var open = { ')': '(', ']': '[' }[last];
-      if (open ? url.split(open).length < url.split(last).length : /[.,;:!?'*_~]/.test(last)) {
-        url = url.slice(0, -1);
-      } else {
-        return url;
+    var extra = {
+      ')': url.split(')').length - url.split('(').length,
+      ']': url.split(']').length - url.split('[').length
+    };
+    var end = url.length;
+    for (; end > 0; end--) {
+      var last = url.charAt(end - 1);
+      if (last in extra) {
+        if (extra[last] <= 0) { break; }
+        extra[last]--;
+      } else if (!/[.,;:!?'*_~]/.test(last)) {
+        break;
       }
     }
+    return url.slice(0, end);
   }
 
-  // Loopback names the pane's machine, and on the phone it would open the
-  // phone itself, so such a URL stays text.
   function appendUrl(parent, url) {
-    parent.appendChild(/^https?:\/\/[^\/]/i.test(url) && !LOOPBACK_URL.test(url)
-      ? buildLink(url, url) : document.createTextNode(url));
+    parent.appendChild(opensThePhone(url) ? document.createTextNode(url) : buildLink(url, url));
   }
 
   // Literal text whose URLs can be tapped: code, command output, messages.
@@ -1541,7 +1554,7 @@
   // so each entry is re-rendered only when its serialized form changes.
   function renderChat(data) {
     var entries = (data && data.entries) || [];
-    keepLastAnswerTimes(entries, !!(data && (data.in_flight || data.thinking)));
+    markFinalAnswers(entries, !!(data && (data.in_flight || data.thinking)));
     var items = groupChatEntries(entries);
     var stick = isAtBottom(el.chatList);
     var grew = false;

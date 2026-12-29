@@ -1240,11 +1240,15 @@ test('a URL in an answer is a link and the text around it stays', async () => {
 });
 
 test('a loopback URL stays text because the phone would open itself', async () => {
-  for (const url of ['http://localhost:3000/a', 'http://127.0.0.1:8080', 'http://app.localhost/', 'http://[::1]:5173/', 'http://0.0.0.0:80']) {
+  for (const url of ['http://localhost:3000/a', 'http://127.0.0.1:8080', 'http://app.localhost/', 'http://[::1]:5173/', 'http://0.0.0.0:80',
+    'http://127.1:3000', 'http://[0:0:0:0:0:0:0:1]:3000']) {
     const list = await chat([{ id: 'a1', kind: 'answered', text: `open ${url} now` }]);
     assert.deepEqual(links(list), [], url);
     assert.ok(flat(list).endsWith(`open ${url} now`));
   }
+  const named = await chat([{ id: 'a1', kind: 'answered', text: '[local](http://localhost:3000)' }]);
+  assert.deepEqual(links(named), []);
+  assert.ok(flat(named).endsWith('local (http://localhost:3000)'));
   const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://localhost.example.com/' }]);
   assert.deepEqual(links(list), ['https://localhost.example.com/']);
 });
@@ -1282,7 +1286,7 @@ test('only the last answer of a finished turn shows its date and time', async ()
   app.tick();
   await settle();
   assert.deepEqual(times(app.nodes.get('chat-list')), [at(2)]);
-  app.setTranscript({ entries: entries().slice(0, 5), running: true, in_flight: false });
+  app.setTranscript({ entries: dated, running: true, in_flight: false });
   app.tick();
   await settle();
   assert.deepEqual(times(app.nodes.get('chat-list')), [at(2), at(3)]);
@@ -1292,4 +1296,11 @@ test('only the last answer of a finished turn shows its date and time', async ()
 test('a native agent turn shows when it ended', async () => {
   const list = await chat([{ id: 't1', kind: 'turn_ended', completed_at: Date.parse('2026-12-29T09:00:00Z') / 1000 }]);
   assert.match(flat(list), /done · .*Dec 29/);
+});
+
+test('a URL with a long run of closing brackets does not stall the page', async () => {
+  const started = Date.now();
+  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://example.com/' + ')'.repeat(50000) }]);
+  assert.deepEqual(links(list), ['https://example.com/']);
+  assert.ok(Date.now() - started < 1000);
 });
