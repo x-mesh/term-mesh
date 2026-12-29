@@ -1086,7 +1086,6 @@ mod periodic_gc_tests {
             Arc::new(agent::AgentSessionManager::new(temp.path().join("agents.db")).unwrap());
         let mut paths = gc::GcPaths::from_home(temp.path());
         paths.reclaim_idle_shells = true;
-        peer::link_open::install();
         let host = Arc::new(peer::layout::PeerHost::new(Arc::new(PtyManager::new())));
         let surface = host
             .ensure_surface(
