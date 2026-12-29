@@ -1409,7 +1409,7 @@ enum DaemonOwnedPanes {
     static func letReplacementFinish(
         limit: Duration = replacementHeadStart,
         pollInterval: Duration = listenPollInterval,
-        daemonIsBeingReplaced: () -> Bool = { TermMeshDaemon.shared.isReplacingInPlace }
+        daemonIsBeingReplaced: () -> Bool = { TermMeshDaemon.shared.mayBeReplacedInPlace }
     ) async {
         let clock = ContinuousClock()
         let start = clock.now
