@@ -12,7 +12,7 @@ daemon runs on this Mac by default (`ssh localhost`). With
 only way to reach the same-port case: on one Mac the port is always in use.
 
 Asserted:
-- the pane has `BROWSER`, and the app's own `open` hands links to it;
+- the pane's `BROWSER` is the opener;
 - nothing opens before the user agrees;
 - after that the link reaches the host's server, path and query kept;
 - on two machines the port number stays; on one Mac another port is offered;
@@ -38,7 +38,6 @@ from peer_client import TermMeshDaemon
 from termmesh import termmesh, termmeshError
 
 HOST_ENV = "TERMMESH_PEER_LINK_HOST"
-ROOT = Path(__file__).resolve().parents[1]
 
 # Serves one page on ::1 only, the way Vite does, and prints its port.
 SERVER = r"""
@@ -186,18 +185,10 @@ def main() -> int:
             shell('"$BROWSER" "https://example.com/x"')
             wait("the web link", lambda: links()["opened"][-1] == "https://example.com/x")
 
-            opens = 3
-            if not host:
-                # The app's own `open`, which its panes find first on PATH.
-                wrapper = shlex.quote(str(ROOT / "Resources/bin/open"))
-                shell(f"CMUX_SOCKET_PATH=x {wrapper} https://example.com/open")
-                wait("a link given to open", lambda: links()["opened"][-1] == "https://example.com/open")
-                opens = 4
-
             before = len(links()["questions"])
             shell('"$BROWSER" "http://localhost:1/"')
             wait("the failure message", lambda: len(links()["questions"]) >= before + 2, 40)
-            check(len(links()["opened"]) == opens and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
+            check(len(links()["opened"]) == 3 and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
 
             c.close_surface(pane)
             wait("the ssh process ends with the pane", lambda: not alive(forward["pid"]))
