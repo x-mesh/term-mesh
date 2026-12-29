@@ -55,7 +55,9 @@ final class TerminalPanel: Panel, ObservableObject {
     /// Whether this pane is still waiting for its daemon shell. It has no
     /// session yet, so it reads as one the app serves; a viewer told so asks
     /// the app for it and is refused once the shell is here.
-    var awaitsDaemonShell = false
+    var awaitsDaemonShell = false {
+        didSet { if !awaitsDaemonShell { hostedView.hideShellWait() } }
+    }
     /// The remote surface a restore is waiting to reattach, or could not; a save keeps writing it.
     var pendingRemotePane: SavedRemotePane?
     /// Whether that shell was running something when the daemon was last

@@ -189,7 +189,7 @@ from the same spec (`PtyManager::get_or_respawn`).
 #### Connection ceiling
 
 `TERMMESH_PEER_MAX_CONNECTIONS` caps how many peer connections the host will
-hold at once (default 64). This is not a pane limit, but it acts as one: each
+hold at once (default 256). This is not a pane limit, but it acts as one: each
 attached pane holds a connection for its whole lifetime, and workspace mirrors,
 consoles and short-lived surface probes draw from the same pool — so the panes
 a client can keep open is this number minus whatever else it has connected.
@@ -200,7 +200,7 @@ handshake read returning EOF (`unexpectedEof`) — indistinguishable from a dead
 host, so the daemon log is the only place the real cause is recorded:
 
 ```
-peer connection limit reached (64); closing new client — raise
+peer connection limit reached (256); closing new client — raise
 TERMMESH_PEER_MAX_CONNECTIONS to allow more
 ```
 

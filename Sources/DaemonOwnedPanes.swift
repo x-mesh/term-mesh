@@ -781,6 +781,7 @@ enum DaemonOwnedPanes {
         // still leads back to the shell.
         waiting.daemonOwnedSurfaceSpec = recordedSpec
         waiting.awaitsDaemonShell = true
+        waiting.hostedView.showShellWait(after: newPaneSpinnerDelay)
         let workspaceID = workspace.id
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
@@ -963,6 +964,7 @@ enum DaemonOwnedPanes {
     ) {
         waiting.daemonOwnedSurfaceSpec = spec
         waiting.awaitsDaemonShell = true
+        waiting.hostedView.showShellWait(after: newPaneSpinnerDelay)
         let workspaceID = workspace.id
         let manualIO = wait.manualIO != nil
         Task { @MainActor [weak waiting, weak workspace] in
@@ -1024,6 +1026,8 @@ enum DaemonOwnedPanes {
     /// of the app's own. The daemon answers in about a fifth of a second; the
     /// rest covers a daemon the app is still starting.
     nonisolated static let newShellDeadline: Duration = .seconds(3)
+    /// Most new shells come sooner than this, and a spinner would only flash.
+    nonisolated static let newPaneSpinnerDelay: DispatchTimeInterval = .milliseconds(400)
     nonisolated static let listenPollInterval: Duration = .milliseconds(100)
     /// How long a new terminal waits for a `daemon.replace` the app started
     /// to finish before it runs a shell of the app's own.
@@ -1119,6 +1123,7 @@ enum DaemonOwnedPanes {
     /// Say in `panel` why its shell runs in the app.
     static func showFallback(_ reason: FallbackReason, on panel: TerminalPanel) {
         let view = panel.hostedView
+        view.hideShellWait()
         view.showDaemonFallbackBanner(
             code: reason.rawValue,
             text: reason.bannerText,
@@ -1281,6 +1286,7 @@ enum DaemonOwnedPanes {
                   let paneID = workspace.paneId(forPanelId: placeholderID)
             else { continue }
             placeholder.daemonOwnedSurfaceSpec = first
+            placeholder.hostedView.showShellWait()
             var waiting: [(panel: TerminalPanel, spec: PeerRunnerSurfaceSpec, wait: PaneWait)] = []
             for spec in wanted.dropFirst() {
                 // A shell started fresh can still become one of the app's
@@ -1294,6 +1300,7 @@ enum DaemonOwnedPanes {
                 ) else { continue }
                 panel.daemonOwnedSurfaceSpec = spec
                 panel.awaitsDaemonShell = true
+                panel.hostedView.showShellWait()
                 waiting.append((panel, spec, wait))
             }
             // Each new tab took the selection; the placeholder is the tab the

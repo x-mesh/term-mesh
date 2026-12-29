@@ -367,6 +367,38 @@ private final class DaemonFallbackBanner: NSVisualEffectView {
     }
 }
 
+/// Covers a pane whose shell is not attached yet. Clicks and keys go to the
+/// terminal under it, which keeps what is typed.
+private final class ShellWaitView: NSView {
+    init(background: NSColor) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = background.cgColor
+        appearance = NSAppearance(named: background.isLightColor ? .aqua : .darkAqua)
+
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: LanguageSettings.localized("Connecting to the shell…"))
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [spinner, label])
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var acceptsFirstResponder: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class GhosttyFlashOverlayView: NSView {
     override var acceptsFirstResponder: Bool { false }
 
@@ -920,6 +952,7 @@ final class GhosttySurfaceScrollView: NSView {
         surfaceView.frame.size = terminalSize
         documentView.frame.size.width = terminalSize.width
         inactiveOverlayView.frame = terminalBounds
+        shellWaitView?.frame = terminalBounds
         // Banners stack down from the top edge, so two at once both show.
         var bannerTop = terminalBounds.maxY
         for banner in [peerDisconnectBannerView, paneOriginBannerView, daemonFallbackBannerView, claudeResumeBannerView, sshRelaySuggestionView] {
@@ -1168,6 +1201,36 @@ final class GhosttySurfaceScrollView: NSView {
     func hideSSHRelaySuggestion() {
         sshRelaySuggestionView?.removeFromSuperview()
         sshRelaySuggestionView = nil
+    }
+
+    // MARK: - A pane whose shell is not attached yet
+
+    private var shellWaitView: ShellWaitView?
+    private var shellWaitTimer: DispatchWorkItem?
+
+    var showsShellWait: Bool { shellWaitView != nil }
+
+    /// Cover the pane with a spinner until `hideShellWait`, at once or `after`
+    /// a delay.
+    func showShellWait(after delay: DispatchTimeInterval? = nil) {
+        hideShellWait()
+        guard let delay else {
+            let view = ShellWaitView(background: GhosttyApp.shared.defaultBackgroundColor)
+            addSubview(view, positioned: .above, relativeTo: nil)
+            shellWaitView = view
+            needsLayout = true
+            return
+        }
+        let timer = DispatchWorkItem { [weak self] in self?.showShellWait() }
+        shellWaitTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
+    }
+
+    func hideShellWait() {
+        shellWaitTimer?.cancel()
+        shellWaitTimer = nil
+        shellWaitView?.removeFromSuperview()
+        shellWaitView = nil
     }
 
     // MARK: - A new terminal the background service could not take

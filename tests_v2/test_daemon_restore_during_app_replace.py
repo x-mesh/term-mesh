@@ -16,6 +16,7 @@ replacement, so the restore always meets it, as it did with 36 surfaces. It
 checks:
 
 - the daemon kept its pid and started a new image (the replacement happened);
+- a terminal whose shell is not back yet says so, and none does afterwards;
 - no terminal shows the reattach failure;
 - every terminal answers from the same shell (surface id and pid) as before.
 """
@@ -135,6 +136,18 @@ def terminals(c, ws: str) -> list:
     return found
 
 
+def waiting_terminals(c, ws: str) -> int:
+    waiting = 0
+    for sid in terminals(c, ws):
+        try:
+            waiting += bool(c._call("debug.daemon_fallback_banner", {"surface_id": sid}).get("waiting"))
+        except termmeshError as error:
+            # A reattached shell takes its placeholder's place under a new id.
+            if error.code != "not_found":
+                raise
+    return waiting
+
+
 def screen_text(c, ws: str, sid: str) -> str:
     res = c._call_surface("surface.read_text", {"workspace_id": ws, "surface_id": sid}) or {}
     return str(res.get("text") or "") or base64.b64decode(res.get("base64") or "").decode("utf-8", "replace")
@@ -223,6 +236,10 @@ def main() -> int:
 
             c.relaunch(while_stopped=spoof_version)
             c.select_workspace(ws)
+            waiting = waiting_terminals(c, ws)
+            print(f"during the replacement: {waiting} terminal(s) show that they wait for their shell")
+            if waiting == 0:
+                fail("no terminal said that it waits for its shell")
 
             def replaced():
                 now = daemon_status()
@@ -236,6 +253,8 @@ def main() -> int:
             after = shells(c, ws, 90)
             if after != before:
                 fail(f"terminals did not reattach to the same shells: {before} -> {after}")
+            if waiting_terminals(c, ws):
+                fail("a terminal still says it waits after its shell answered")
 
             c.close_workspace(ws)
             ws = None

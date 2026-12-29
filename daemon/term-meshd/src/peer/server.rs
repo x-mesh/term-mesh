@@ -30,11 +30,13 @@ use crate::supervisor::{shutdown_supervised, spawn_supervised, CONNECTION_DRAIN_
 /// 16 was low enough to be reached in ordinary use — a workspace with a
 /// dozen remote panes could not open one more connection, which broke the
 /// shell-cleanup sweep at exactly the moment a crowded host needed it.
+/// 64 was reached too: an app that reopens 30 panes also opens short probes
+/// for them, beside the panes another machine watches.
 /// The cap still exists to bound what a single client can make the daemon
 /// hold; it is not meant to be a limit anyone reaches by working normally.
 ///
 /// Override at startup with `TERMMESH_PEER_MAX_CONNECTIONS`.
-const DEFAULT_MAX_PEER_CONNECTIONS: usize = 64;
+const DEFAULT_MAX_PEER_CONNECTIONS: usize = 256;
 
 /// The configured connection ceiling. Read once at accept-loop start:
 /// the semaphore is sized from it, so a later change to the environment

@@ -1,6 +1,11 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Connecting to the shell…": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "셸에 연결 중…" } }
+      }
+    },
     "Updating term-mesh": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "term-mesh 업데이트 중" } }
