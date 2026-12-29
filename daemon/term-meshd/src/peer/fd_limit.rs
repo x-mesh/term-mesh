@@ -14,12 +14,33 @@ use std::sync::OnceLock;
 const TARGET_SOFT_LIMIT: libc::rlim_t = 10_240;
 
 static ORIGINAL: OnceLock<Option<libc::rlimit>> = OnceLock::new();
+static INHERITED_SOFT_LIMIT: OnceLock<libc::rlim_t> = OnceLock::new();
+
+/// Take over the soft limit an earlier image of this process started with.
+/// The limit that image raised survived the `exec`, so it is not the one to
+/// give children. Call before the first `ensure_raised`.
+pub(crate) fn inherit_original(soft: libc::rlim_t) {
+    let _ = INHERITED_SOFT_LIMIT.set(soft);
+}
 
 /// Raise the soft open-file limit, once per process. Returns the limit the
 /// process had before, for children to restore, or `None` when the limit
 /// did not change. A failure is logged and the process keeps its limit.
 pub(crate) fn ensure_raised() -> Option<libc::rlimit> {
-    *ORIGINAL.get_or_init(|| match raise() {
+    *ORIGINAL.get_or_init(|| {
+        let raised = raise_once();
+        match INHERITED_SOFT_LIMIT.get() {
+            Some(&soft) => current().ok().map(|now| libc::rlimit {
+                rlim_cur: soft.min(now.rlim_max),
+                rlim_max: now.rlim_max,
+            }),
+            None => raised,
+        }
+    })
+}
+
+fn raise_once() -> Option<libc::rlimit> {
+    match raise() {
         Ok(Some((old, new))) => {
             tracing::info!(
                 old = old.rlim_cur,
@@ -34,7 +55,7 @@ pub(crate) fn ensure_raised() -> Option<libc::rlimit> {
             tracing::warn!(error = %e, "could not raise the open-file soft limit");
             None
         }
-    })
+    }
 }
 
 /// Give a forked child the limit the daemon started with. Only
@@ -48,15 +69,20 @@ pub(crate) unsafe fn restore_in_child(original: Option<&libc::rlimit>) {
     }
 }
 
-fn raise() -> io::Result<Option<(libc::rlimit, libc::rlimit)>> {
-    let mut old = libc::rlimit {
+fn current() -> io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // Safety: getrlimit writes one rlimit through a valid pointer.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut old) } != 0 {
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(limit)
+}
+
+fn raise() -> io::Result<Option<(libc::rlimit, libc::rlimit)>> {
+    let old = current()?;
     let target = target_soft_limit(old.rlim_max);
     if old.rlim_cur >= target {
         return Ok(None);
