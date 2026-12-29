@@ -127,6 +127,9 @@ public enum PeerIncomingMessage: Sendable {
     /// Terminal status for one surface process, delivered after its final
     /// `PtyData`. Gated behind client capability `surface.exit.v1`.
     case surfaceExited(surfaceID: Data, exitCode: Int32, signal: Int32, reason: String)
+    /// A program in the surface asked for a browser. Gated behind client
+    /// capability `url.open.v1`; the text is untrusted.
+    case openURL(surfaceID: Data, url: String)
     /// Fresh-attach screen keyframe (capability "grid.snapshot.v1"): the
     /// rendered current screen as ANSI, consistent with `byteSeq`. The
     /// consumer must reset its wire-gap baseline to `byteSeq` — snapshot
@@ -2023,6 +2026,8 @@ public actor PeerSession {
                 ptyCols: p.ptyCols,
                 ptyRows: p.ptyRows
             )
+        case .openURL(let link):
+            return .openURL(surfaceID: link.surfaceID, url: link.url)
         case .surfaceExited(let exited):
             return .surfaceExited(
                 surfaceID: exited.surfaceID,

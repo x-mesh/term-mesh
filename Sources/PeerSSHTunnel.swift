@@ -54,7 +54,7 @@ enum PeerSSHTunnelState: Sendable, Equatable {
 /// 2. **Remember.** `terminationHandler` needs ssh's last words
 ///    ("Timeout, server not responding.") to say *why* the tunnel died,
 ///    and by then a one-shot `availableData` read is racing EOF.
-private final class SSHPipeTail: @unchecked Sendable {
+final class SSHPipeTail: @unchecked Sendable {
     private let limit: Int
     private let lock = NSLock()
     private var buffer = Data()
@@ -1189,7 +1189,7 @@ final class PeerSSHTunnel: @unchecked Sendable {
     /// Extracts `<owner>` from a `-L` argv field of the form
     /// `/tmp/tm-peer-ssh-<owner>-<uuid>.sock:<remote>`. Returns nil
     /// if the path doesn't match the expected layout.
-    private static func ownerPidFromArgv(_ cmd: String) -> pid_t? {
+    static func ownerPidFromArgv(_ cmd: String) -> pid_t? {
         guard let range = cmd.range(of: "/tmp/tm-peer-ssh-") else { return nil }
         let after = cmd[range.upperBound...]
         guard let dash = after.firstIndex(of: "-") else { return nil }

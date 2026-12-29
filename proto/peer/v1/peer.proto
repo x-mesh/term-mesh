@@ -124,6 +124,9 @@ message Envelope {
     // Gated behind capability "pane.origin.add.v1".
     AddOriginPaneRequest add_origin_pane_request = 75;
     AddOriginPaneResponse add_origin_pane_response = 76;
+    // Host-pushed: open a web link on the viewer's machine. Gated behind
+    // capability "url.open.v1" (Hello.capabilities).
+    OpenUrl open_url = 77;
 
     Error error = 99;
   }
@@ -379,6 +382,14 @@ message EnsureSurfaceRequest {
 // Terminal notification for one surface process. Sent only after every final
 // PtyData chunk has been queued, so a receiver may close the stream as soon as
 // it handles this frame without losing child output.
+// A program in the surface asked for a browser. Sent only to the attached
+// viewer that typed or clicked last.
+message OpenUrl {
+  bytes surface_id = 1;
+  // http or https, at most 8 KiB.
+  string url = 2;
+}
+
 message SurfaceExited {
   bytes surface_id = 1;
   // Normal exit status, or zero when the process was signaled/unknown.

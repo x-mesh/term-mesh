@@ -1502,6 +1502,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugIsTerminalFocused(params: params))
         case "debug.terminal.read_text":
             return v2Result(id: id, self.v2DebugReadTerminalText(params: params))
+        case "debug.link_open":
+            return v2Result(id: id, v2DebugLinkOpen(params: params))
         case "debug.terminal.paste":
             return v2Result(id: id, self.v2DebugTerminalPaste(params: params))
         case "debug.terminal.render_stats":
@@ -1925,6 +1927,7 @@ class TerminalController {
             "debug.terminal.is_focused",
             "debug.terminal.read_text",
             "debug.terminal.paste",
+            "debug.link_open",
             "debug.terminal.render_stats",
             "debug.terminal.render_token",
             "debug.surface_free.status",

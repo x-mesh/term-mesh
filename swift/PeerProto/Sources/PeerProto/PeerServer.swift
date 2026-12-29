@@ -3052,7 +3052,7 @@ actor PeerServerSession {
             // `host.stats.v1` is available only when this embedder configured
             // a provider. A nil result from that provider merely skips one
             // tick; the capability still describes implemented support.
-            var advertisedCapabilities = PeerCapability.supported
+            var advertisedCapabilities = PeerCapability.supported.filter { $0 != PeerCapability.urlOpenV1 }
             if !(await provider.supportsLivePresentation()) {
                 advertisedCapabilities.removeAll {
                     $0 == PeerCapability.agentPresentationV1

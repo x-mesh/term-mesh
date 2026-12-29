@@ -168,6 +168,7 @@ final class PeerPaneHostLease {
         guard !isTornDown else { return }
         isTornDown = true
         transportRecovery.cancel()
+        PeerLinkOpener.shared.leaseEnded(self)
         tunnel?.stop()
     }
 
@@ -998,6 +999,10 @@ final class PeerPaneSession {
         self.originSurface = originSurface
         relaySession.onOwnedTunnelGaveUp = { [weak self] in
             self?.prepareForHostTransportDisconnect(stopRelay: false, tunnelGaveUp: true)
+        }
+        relaySession.onOpenURL = { [weak self] url in
+            guard let self else { return }
+            PeerLinkOpener.shared.open(url, session: self)
         }
     }
 

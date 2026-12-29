@@ -3181,6 +3181,8 @@ final class PeerRelaySession {
         _ signal: Int32,
         _ reason: String
     ) async -> Void)?
+    /// A program in the pane asked to open a link. The text is untrusted.
+    var onOpenURL: (@MainActor (_ url: String) -> Void)?
     var onReconnecting: (@MainActor (_ attempt: Int) -> Void)?
     var onReconnected: (@MainActor () -> Void)?
     /// The agent CLI ("claude", "codex") the host reports in this surface's
@@ -4993,6 +4995,14 @@ final class PeerRelaySession {
                             // Handled before accounting above. Kept exhaustive
                             // in case the routing code moves independently.
                             break
+                        }
+                    case .openURL(let sid, let url) where sid == mySurfaceID:
+                        await MainActor.run {
+                            if let onOpenURL = self.onOpenURL {
+                                onOpenURL(url)
+                            } else {
+                                PeerLinkOpener.shared.openWithoutRoute(url)
+                            }
                         }
                     case .surfaceExited(let sid, let exitCode, let signal, let reason)
                         where sid == mySurfaceID:

@@ -242,6 +242,12 @@ if [[ "$passthrough" == true ]] || [[ ${#urls[@]} -eq 0 ]]; then
     system_open "$@"
 fi
 
+# The daemon's opener sends the link to the machine that shows this pane, and
+# runs /usr/bin/open itself when that is this one.
+if [[ ${#urls[@]} -eq 1 && "$BROWSER" == */link-bin/open && -x "$BROWSER" ]]; then
+    exec "$BROWSER" "${urls[0]}"
+fi
+
 # Respect the same settings used for terminal link clicks.
 if [[ -n "$settings_domain" ]]; then
     open_in_cmux="$("$DEFAULTS_BIN" read "$settings_domain" browserInterceptTerminalOpenCommandInCmuxBrowser 2>/dev/null || true)"

@@ -65,6 +65,21 @@ extension TerminalController {
     }
 
     #if DEBUG
+    /// `debug.link_open`: record the links panes ask to open instead of opening
+    /// them (`record`), answer the questions with yes (`accept`), and report
+    /// both together with the running port forwards.
+    func v2DebugLinkOpen(params: [String: Any]) -> V2CallResult {
+        var status: [String: Any]?
+        let completed = v2MainExec {
+            let opener = PeerLinkOpener.shared
+            if let record = params["record"] as? Bool { opener.debugRecordsLinks = record }
+            if let accept = params["accept"] as? Bool { opener.debugAccepts = accept }
+            status = opener.debugStatus()
+        }
+        guard completed, let status else { return .err(code: "timeout", message: "Main thread busy", data: nil) }
+        return .ok(status)
+    }
+
     /// `debug.terminal.paste`: run a pane's own paste binding, the path
     /// Cmd+V takes, so a test reaches the clipboard handling without
     /// keystrokes or focus. `as_file` runs Paste as File instead.

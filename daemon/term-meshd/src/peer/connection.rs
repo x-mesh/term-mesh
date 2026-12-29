@@ -1720,6 +1720,11 @@ async fn reader_loop(
                     peer_capabilities.has(capability::SURFACE_EXIT_V1),
                 );
                 host.pty.note_attached(&req.surface_id);
+                if peer_capabilities.has(capability::URL_OPEN_V1) {
+                    surface
+                        .link_viewers
+                        .add(size_requester, &outgoing_tx, &seq_counter);
+                }
                 attached.insert(req.surface_id, entry);
             }
 
@@ -1760,6 +1765,7 @@ async fn reader_loop(
                     host.pty.note_detached(&det.surface_id);
                     reap_if_abandoned(&host, &det.surface_id);
                     entry.surface.drop_size_request(size_requester);
+                    entry.surface.link_viewers.remove(size_requester);
                     entry.cancel.notify_one();
                     let _ = entry.task.await;
                 }
@@ -1866,6 +1872,7 @@ async fn reader_loop(
     for (surface_id, entry) in attached.drain() {
         host.pty.note_detached(&surface_id);
         entry.surface.drop_size_request(size_requester);
+        entry.surface.link_viewers.remove(size_requester);
         entry.cancel.notify_one();
         let _ = entry.task.await;
         // Whether the peer said goodbye or its process vanished, this
@@ -7452,6 +7459,61 @@ mod agent_surface_tests {
             "SurfaceExited must be gated by surface.exit.v1"
         );
         manager.remove(&agent_id);
+    }
+
+    /// Links queued for a connection within a short wait.
+    async fn pushed_links(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<String> {
+        let mut links = Vec::new();
+        while let Ok(Ok(env)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), read_envelope(reader)).await
+        {
+            if let Some(Payload::OpenUrl(link)) = env.payload {
+                links.push(link.url);
+            }
+        }
+        links
+    }
+
+    #[tokio::test]
+    async fn a_link_goes_only_to_the_viewer_that_typed_last() {
+        use super::super::link_open::push;
+        let manager = Arc::new(PtyManager::new());
+        let id = manager
+            .ensure("link-viewers", &cat_terminal_spec())
+            .expect("ensure terminal")
+            .surface_id;
+        let surface = manager.get_or_respawn(&id).expect("live terminal");
+        let host = Arc::new(PeerHost::new(manager.clone()));
+        let takes_links = || {
+            let mut capabilities = capability::supported_vec();
+            capabilities.push(capability::URL_OPEN_V1.to_string());
+            capabilities
+        };
+        assert!(!push(&surface, "http://nobody/"), "nobody is attached");
+
+        let (mut r1, mut w1) = handshake(host.clone(), takes_links()).await;
+        assert!(attach(&mut r1, &mut w1, 20, id.clone(), 0).await.accepted);
+        assert!(push(&surface, "http://only/"), "the only viewer takes it");
+
+        let (mut r2, mut w2) = handshake(host.clone(), takes_links()).await;
+        assert!(attach(&mut r2, &mut w2, 20, id.clone(), 0).await.accepted);
+        send_keys(&mut w1, 21, id.clone(), b"a".to_vec()).await;
+        assert_eq!(pushed_links(&mut r1).await, ["http://only/"]);
+        send_keys(&mut w2, 21, id.clone(), b"b".to_vec()).await;
+        assert!(pushed_links(&mut r2).await.is_empty());
+        assert!(push(&surface, "http://second/"));
+        assert!(!push(&surface, "file:///etc/passwd"));
+        assert!(pushed_links(&mut r1).await.is_empty());
+        assert_eq!(pushed_links(&mut r2).await, ["http://second/"]);
+
+        // The person now looks at the pane in an app that takes no links.
+        let (mut r3, mut w3) = handshake(host, capability::supported_vec()).await;
+        assert!(attach(&mut r3, &mut w3, 20, id.clone(), 0).await.accepted);
+        send_keys(&mut w3, 21, id.clone(), b"c".to_vec()).await;
+        assert!(pushed_links(&mut r3).await.is_empty());
+        assert!(!push(&surface, "http://third/"), "this host opens it");
+        assert!(pushed_links(&mut r2).await.is_empty());
+        manager.remove(&id);
     }
 
     /// One attach per surface per connection — same contract as terminals,

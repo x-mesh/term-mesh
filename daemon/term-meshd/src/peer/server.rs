@@ -100,6 +100,7 @@ pub async fn serve(
             return Err(error);
         }
     };
+    super::link_open::install();
     // A daemon that replaced a previous image of itself carries that image's
     // surfaces on. Declared surfaces whose shell had exited by then are
     // started again below, as on any start.

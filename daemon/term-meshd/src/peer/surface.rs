@@ -2000,6 +2000,8 @@ pub struct PtySurface {
     /// shell from one that is working with nobody watching.
     last_output_unix_ms: AtomicU64,
     last_input_unix_ms: AtomicU64,
+    /// Viewers that open links this surface's programs ask for.
+    pub(crate) link_viewers: super::link_open::LinkViewers,
     replay: Mutex<ReplayBuffer>,
     /// Kind-specific state — see [`SurfaceIo`].
     io: SurfaceIo,
@@ -2497,6 +2499,11 @@ impl PtySurface {
         if let Some(path) = pane_path(requested_env) {
             merged_env.insert("PATH".to_string(), path);
         }
+        let chosen_browser = merged_env
+            .get("BROWSER")
+            .cloned()
+            .or_else(|| std::env::var("BROWSER").ok());
+        merged_env.extend(super::link_open::browser_env(chosen_browser.as_deref()));
         let viewed_on_this_machine =
             merged_env.remove(VIEWED_ON_THIS_MACHINE_ENV).as_deref() == Some("1");
         merged_env.extend(pane_environment(&surface_id, viewed_on_this_machine));
@@ -2529,6 +2536,7 @@ impl PtySurface {
             last_interactive_input_nanos: AtomicU64::new(0),
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
+            link_viewers: Default::default(),
             replay: Mutex::new(ReplayBuffer::default()),
             ensure_instance: OnceLock::new(),
             io: SurfaceIo::Pty(PtyIo {
@@ -2873,6 +2881,7 @@ impl PtySurface {
             last_interactive_input_nanos: AtomicU64::new(0),
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
+            link_viewers: Default::default(),
             replay: Mutex::new(ReplayBuffer::default()),
             ensure_instance: OnceLock::new(),
             io: SurfaceIo::Agent(AgentIo {
@@ -3762,6 +3771,21 @@ impl PtySurface {
         }
     }
 
+    /// The attached viewer that typed or clicked last, or the only one when
+    /// nobody has yet.
+    pub(crate) fn latest_viewer(&self) -> Option<u64> {
+        let arbiter = self.pty_io()?.size_requests.lock().unwrap();
+        arbiter
+            .activity_stamps
+            .iter()
+            .max_by_key(|(_, stamp)| **stamp)
+            .map(|(id, _)| *id)
+            .or_else(|| match arbiter.requests.len() {
+                1 => arbiter.requests.keys().next().copied(),
+                _ => None,
+            })
+    }
+
     pub fn note_interactive_input(&self) {
         self.last_interactive_input_nanos
             .store(monotonic_now_nanos(), Ordering::Release);
@@ -4207,7 +4231,7 @@ const PREFERRED_TERM: &str = "xterm-ghostty";
 /// appends them: a host setting must not shadow a system binary. The login
 /// profile still runs afterwards and keeps whatever it adds.
 fn pane_path(requested_env: &[(String, String)]) -> Option<String> {
-    let mut leading: Vec<String> = Vec::new();
+    let mut leading: Vec<String> = super::link_open::opener_dir().into_iter().collect();
     if let Ok(home) = std::env::var("HOME") {
         let local_bin = format!("{}/.local/bin", home.trim_end_matches('/'));
         if std::path::Path::new(&local_bin).is_dir() {
@@ -4785,6 +4809,7 @@ impl PtySurface {
             last_interactive_input_nanos: AtomicU64::new(0),
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
+            link_viewers: Default::default(),
             replay: Mutex::new(replay),
             ensure_instance: OnceLock::new(),
             io: SurfaceIo::Agent(AgentIo {
@@ -4891,6 +4916,7 @@ impl PtySurface {
             last_interactive_input_nanos: AtomicU64::new(0),
             last_output_unix_ms: AtomicU64::new(0),
             last_input_unix_ms: AtomicU64::new(0),
+            link_viewers: Default::default(),
             replay: Mutex::new(replay),
             ensure_instance: OnceLock::new(),
             io: SurfaceIo::Pty(PtyIo {

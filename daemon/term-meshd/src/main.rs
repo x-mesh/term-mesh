@@ -258,6 +258,10 @@ struct Cli {
     /// replace itself with.
     #[arg(long, hide = true, value_name = "FILE")]
     check_handoff: Option<std::path::PathBuf>,
+    /// Ask the running daemon to open this web link where the pane is shown,
+    /// then exit. The opener script in a pane runs this.
+    #[arg(long, hide = true, value_name = "URL")]
+    open_url: Option<String>,
 }
 
 /// `EX_USAGE` from sysexits.h. Deliberately not clap's default of 2: that is
@@ -287,6 +291,7 @@ fn parse_args_or_exit() {
     let error = match Cli::try_parse() {
         Ok(Cli {
             check_handoff: Some(file),
+            ..
         }) => match live_upgrade::check_file(&file) {
             Ok(summary) => {
                 println!("{summary}");
@@ -298,8 +303,16 @@ fn parse_args_or_exit() {
             }
         },
         Ok(Cli {
-            check_handoff: None,
-        }) => return,
+            open_url: Some(url),
+            ..
+        }) => match peer::link_open::request(&url) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
+        Ok(_) => return,
         Err(error) => error,
     };
     let code = usage_exit_code(error.kind());

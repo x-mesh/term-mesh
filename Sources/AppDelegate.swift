@@ -1380,6 +1380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             updating: updating, prepared: updatePreparationCommitted ? preparedUpdateWorkspaces : nil
         )
         TerminalController.shared.stop()
+        PeerLinkOpener.shared.stopAll()
         // Worktree cleanup, if enabled, was started in applicationShouldTerminate
         // so it can run while the daemon is still up.
         if let daemon = daemon as? TermMeshDaemon {
