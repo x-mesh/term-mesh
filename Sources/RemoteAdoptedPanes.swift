@@ -491,21 +491,21 @@ enum RemoteAdoptedPanes {
         }
         // The session holds its own ref now.
         registry.release(lease)
-        guard (workspace.panels[panel.id] as? TerminalPanel) === panel else {
+        guard let home = DaemonOwnedPanes.workspace(showing: panel, preferring: workspace) else {
             // Closed while attaching. The shell stays on its host.
             session.teardown()
             return
         }
         switch waiting.wait {
         case .script(let hold):
-            workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
+            home.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
             panel.pendingRemotePane = nil
             hold.handOver(to: session)
         case .manual(let io):
             // Before the session starts: its first read takes the keys typed
             // while the pane waited.
             session.connectManualIO(io)
-            workspace.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
+            home.bindRemotePane(session: session, to: panel, lifetime: ref.lifetime)
             panel.pendingRemotePane = nil
         }
     }
@@ -539,12 +539,11 @@ enum RemoteAdoptedPanes {
     /// for as long as the pane exists and has not attached.
     private static func watchForRetry(_ waiting: Waiting, hold: RemotePaneHold, in workspace: Workspace) {
         Task { @MainActor [weak workspace] in
-            while let workspace,
-                  (workspace.panels[waiting.panel.id] as? TerminalPanel) === waiting.panel,
+            while let home = DaemonOwnedPanes.workspace(showing: waiting.panel, preferring: workspace),
                   waiting.panel.pendingRemotePane != nil {
                 if FileManager.default.fileExists(atPath: hold.retryPath) {
                     try? FileManager.default.removeItem(atPath: hold.retryPath)
-                    await attach(waiting, in: workspace)
+                    await attach(waiting, in: home)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(250))

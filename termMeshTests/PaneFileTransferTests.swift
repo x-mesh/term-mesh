@@ -531,6 +531,28 @@ final class PaneFileTransferTests: XCTestCase {
         XCTAssertEqual(invocation.options, ["-p", "22", "-l", "root"])
     }
 
+    /// ssh reads options after the host too, until `--` or the first word of
+    /// the command (`ssh -G`, OpenSSH 10).
+    func test_sshLogin_readsOptionsAfterTheHost() throws {
+        let cases: [(arguments: [String], options: [String], command: Bool)] = [
+            (["devbox", "-p", "2222", "-l", "deploy"], ["-p", "2222", "-l", "deploy"], false),
+            (["devbox", "-p", "2222", "uptime", "-l", "x"], ["-p", "2222"], true),
+            (["devbox", "--", "-p", "2222"], [], true),
+            (["-p", "22", "devbox", "-p", "2222"], ["-p", "22", "-p", "2222"], false),
+            (["devbox", "uptime", "-p", "2222"], [], true),
+            (["--", "devbox", "-p", "2222"], [], true),
+            (["devbox", "--"], [], false),
+        ]
+        for (arguments, options, command) in cases {
+            let invocation = try XCTUnwrap(
+                PaneSSHSession.parse(arguments: ["ssh"] + arguments, workingDirectory: nil), "\(arguments)"
+            )
+            XCTAssertEqual(invocation.target, "devbox", "\(arguments)")
+            XCTAssertEqual(invocation.options, options, "\(arguments)")
+            XCTAssertEqual(invocation.hasRemoteCommand, command, "\(arguments)")
+        }
+    }
+
     func test_sshLogin_rejectsInvocationsThatAreNotASession() {
         for arguments in [
             ["ssh", "-N", "-L", "1:h:2", "host"],
@@ -540,6 +562,9 @@ final class PaneFileTransferTests: XCTestCase {
             ["ssh", "-fN", "host"],
             ["ssh", "-p"],
             ["ssh", "-v"],
+            ["ssh", "--"],
+            ["ssh", "host", "-N"],
+            ["ssh", "host", "-p"],
             ["ssh", "ssh://host:22"],
         ] {
             XCTAssertNil(PaneSSHSession.parse(arguments: arguments, workingDirectory: nil), "\(arguments)")
@@ -755,6 +780,10 @@ final class SSHRelaySuggestionTests: XCTestCase {
         XCTAssertEqual(
             SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "-A", "root@jw-server"]),
             Login(target: "root@jw-server", loginUser: nil, port: nil)
+        )
+        XCTAssertEqual(
+            SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "jw-server", "-p", "2222", "-l", "deploy"]),
+            Login(target: "jw-server", loginUser: "deploy", port: 2222)
         )
         // A remote command exits when it is done: there is no shell to keep.
         XCTAssertNil(SSHRelaySuggestion.login(fromSSHArguments: ["ssh", "jw-server", "uptime"]))

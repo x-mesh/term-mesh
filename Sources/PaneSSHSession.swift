@@ -65,7 +65,7 @@ enum PaneSSHSession {
         let target: String
         /// The user's connection options, relative paths made absolute.
         let options: [String]
-        /// Arguments follow the destination: ssh runs them as a command and
+        /// A command follows the destination: ssh runs it and
         /// exits instead of opening a shell.
         var hasRemoteCommand = false
     }
@@ -75,14 +75,26 @@ enum PaneSSHSession {
     /// program name.
     static func parse(arguments: [String], workingDirectory: String?) -> Invocation? {
         var options: [String] = []
+        var target: String?
         var index = 1
         while index < arguments.count {
             let argument = arguments[index]
             if argument == "--" {
                 index += 1
+                if target == nil, index < arguments.count {
+                    target = arguments[index]
+                    index += 1
+                }
                 break
             }
-            guard argument.hasPrefix("-"), argument.count > 1 else { break }
+            guard argument.hasPrefix("-"), argument.count > 1 else {
+                // ssh reads options after the destination too, up to the
+                // first word of the command.
+                guard target == nil else { break }
+                target = argument
+                index += 1
+                continue
+            }
             let letters = Array(argument.dropFirst())
             var position = 0
             while position < letters.count {
@@ -111,13 +123,11 @@ enum PaneSSHSession {
             }
             index += 1
         }
-        guard index < arguments.count else { return nil }
-        let target = arguments[index]
-        guard RemotePasteTransfer.validTarget(target) else { return nil }
+        guard let target, RemotePasteTransfer.validTarget(target) else { return nil }
         return Invocation(
             target: target,
             options: options,
-            hasRemoteCommand: index + 1 < arguments.count
+            hasRemoteCommand: index < arguments.count
         )
     }
 
