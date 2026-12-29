@@ -132,6 +132,9 @@ pub struct HeadlessAgent {
     pub created_at: u64,
     /// Phase 2: claude session UUID (None for kiro/codex/gemini).
     pub session_id: Option<String>,
+    /// Whether claude keeps a conversation for `session_id`, as
+    /// `AgentMeta::session_started` records on disk.
+    pub session_started: bool,
     /// Phase 2: idle-park tracking — last stream-json event timestamp (unix ms).
     pub last_activity_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Phase 2: when true, the subprocess is intentionally absent.
@@ -269,6 +272,28 @@ impl Turn {
 
     pub fn held(&self) -> usize {
         self.held.len()
+    }
+}
+
+impl HeadlessAgent {
+    /// Record that claude is about to get its first message in this session.
+    /// Before the write, so a daemon that ends right after it resumes the
+    /// session. A failure is tried again with the next message.
+    fn note_session_started(&mut self) {
+        if self.session_started || self.cli != "claude" || self.team_uuid.is_empty() {
+            return;
+        }
+        let noted = meta::read_agent_meta(&self.team_uuid, &self.name).and_then(|mut m| {
+            m.session_started = Some(true);
+            meta::write_agent_meta(&m)
+        });
+        match noted {
+            Ok(()) => self.session_started = true,
+            Err(error) => tracing::warn!(
+                "could not record the first message of {}: {error}; a restart of the agent will fail",
+                self.id
+            ),
+        }
     }
 }
 
@@ -1194,6 +1219,7 @@ impl HeadlessManager {
                 pid,
                 created_at: now,
                 session_id: args.claude_session_id,
+                session_started: args.resume_claude,
                 last_activity_ms,
                 parked: false,
                 usage: usage_counters,
@@ -1285,6 +1311,7 @@ impl HeadlessManager {
             turn.open = true;
         }
 
+        agent.note_session_started();
         let bytes = agent.protocol.encode_message(text);
         let wrote = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             stdin.write_all(&bytes).await?;
@@ -1349,6 +1376,7 @@ impl HeadlessManager {
             message = now;
             opened = true;
         }
+        agent.note_session_started();
         if let Err(error) = write_message(&stdin, &message.bytes).await {
             if opened {
                 agent.turn.lock().expect("turn lock poisoned").open = false;
@@ -1526,6 +1554,7 @@ impl HeadlessManager {
                     status: AgentStatus::Parked,
                     pid: 0,
                     created_at: agent_meta.created_at,
+                    session_started: agent_meta.session_started != Some(false),
                     session_id: agent_meta.session_id,
                     last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(now_ms())),
                     parked: true,
@@ -1784,6 +1813,7 @@ impl HeadlessManager {
                 auto_recycle_every: spec.auto_recycle_every,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                session_started: (spec.cli == "claude").then_some(params.session_ids.is_some()),
                 daemon_surface_id: None,
             };
 
@@ -2175,6 +2205,7 @@ impl HeadlessManager {
                 auto_recycle_every: None,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                session_started: None,
                 daemon_surface_id: a.daemon_surface_id.clone().filter(|s| !s.is_empty()),
             };
             meta::write_agent_meta(&agent_meta)?;
@@ -2291,6 +2322,7 @@ impl HeadlessManager {
                 auto_recycle_every: a.auto_recycle_every,
                 completed_task_count: a.completed_task_count.unwrap_or(0),
                 session_id_captured_at: a.session_id_captured_at,
+                session_started: None,
                 daemon_surface_id: a.daemon_surface_id.clone().filter(|s| !s.is_empty()),
             };
             meta::write_agent_meta(&agent_meta)?;
@@ -2655,9 +2687,16 @@ impl HeadlessManager {
             args.name,
             args.team_name
         );
+        let session_id = args.claude_session_id.clone();
         self.spawn_internal(args)
             .await
             .map(|info| {
+                let mut recycled = agent_meta;
+                recycled.session_started = (recycled.cli == "claude").then_some(false);
+                recycled.session_id = session_id;
+                if let Err(error) = meta::write_agent_meta(&recycled) {
+                    tracing::warn!("auto-recycle: could not record the new session: {error}");
+                }
                 tracing::info!(
                     "auto-recycle: respawned agent {} (pid={})",
                     info.id,
@@ -2762,6 +2801,7 @@ impl HeadlessManager {
                 auto_recycle_every: spec.auto_recycle_every,
                 completed_task_count: 0,
                 session_id_captured_at: None,
+                session_started: (spec.cli == "claude").then_some(false),
                 daemon_surface_id: None,
             };
             if let Some(ref bytes) = instr_bytes {
@@ -2926,7 +2966,7 @@ impl HeadlessManager {
         agent_name: &str,
         app_socket_path: Option<&str>,
     ) -> Result<AgentInfo, String> {
-        let (team_uuid, working_directory) = {
+        let (team_uuid, team_directory) = {
             let team = self
                 .teams
                 .get(team_name)
@@ -2975,13 +3015,16 @@ impl HeadlessManager {
             cli: agent_meta.cli.clone(),
             model: agent_meta.model.clone(),
             effort: agent_meta.effort.clone(),
-            working_directory,
+            working_directory: agent_meta
+                .working_directory
+                .clone()
+                .unwrap_or(team_directory),
             cli_path: agent_meta.cli_path_at_create.clone(),
             app_socket_path: app_socket_path.map(String::from),
             instructions: instructions_bytes,
             agent_name_override: None,
             claude_session_id: agent_meta.session_id.clone(),
-            resume_claude: agent_meta.cli == "claude",
+            resume_claude: agent_meta.resumes_claude_session(),
             // Phase 2.5: carry usage forward through park→unpark.
             preloaded_usage: agent_meta.usage_total.clone(),
             // Carry CLI profile forward through park→unpark.
@@ -3684,7 +3727,7 @@ impl HeadlessManager {
                 instructions: instr_bytes,
                 agent_name_override: None,
                 claude_session_id: m.session_id.clone(),
-                resume_claude: m.cli == "claude",
+                resume_claude: m.resumes_claude_session(),
                 // Phase 2.5: carry usage forward through destroy→resume.
                 preloaded_usage: m.usage_total.clone(),
                 // Carry CLI profile forward through destroy→resume.
@@ -4521,6 +4564,180 @@ mod tests {
         .await;
         assert_eq!(next.running_agent_count(), 2);
         let _ = next.destroy_team("turns").await;
+    }
+
+    /// A team of claude agents whose CLI logs how it was started, as
+    /// `<directory> <session flag> <session id>` lines, and ends every turn.
+    async fn logging_team(
+        mgr: &mut HeadlessManager,
+        root: &std::path::Path,
+        agents: &[(&str, Option<&std::path::Path>)],
+    ) -> (String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let cli = root.join("logging-cli.sh");
+        let log = root.join("starts.log");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\necho \"$(pwd -P) $1 $2\" >> '{}'\nwhile read -r line; do \
+                 printf '{{\"type\":\"result\",\"subtype\":\"success\"}}\\n'; done\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents: Vec<_> = agents
+            .iter()
+            .map(|(name, directory)| {
+                serde_json::json!({
+                    "name": name, "agent_type": "executor", "cli": "claude", "model": "sonnet",
+                    "cli_path": cli.to_string_lossy(), "working_directory": directory,
+                })
+            })
+            .collect();
+        let params: TeamCreateParams = serde_json::from_value(serde_json::json!({
+            "team_name": "logged",
+            "working_directory": root.to_string_lossy(),
+            "agents": agents,
+        }))
+        .unwrap();
+        let uuid = mgr
+            .create_team(params)
+            .await
+            .expect("create_team")
+            .team_uuid;
+        (uuid, log)
+    }
+
+    async fn wait_for_starts(log: &std::path::Path, count: usize) -> Vec<String> {
+        for _ in 0..250 {
+            let lines: Vec<String> = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .collect();
+            if lines.len() >= count {
+                return lines;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no {count} starts in {}", log.display());
+    }
+
+    async fn wait_until_idle(mgr: &HeadlessManager, id: &str) {
+        for _ in 0..250 {
+            if mgr.agents[id].turn.lock().unwrap().is_idle() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{id} did not end its turn");
+    }
+
+    #[tokio::test]
+    async fn an_unparked_agent_starts_in_its_own_directory() {
+        let root = scoped_root();
+        let own = root.path().join("own-checkout");
+        std::fs::create_dir(&own).unwrap();
+        let own = own.canonicalize().unwrap();
+        let team_dir = root.path().canonicalize().unwrap();
+        let mut old = HeadlessManager::new();
+        let (uuid, log) = logging_team(&mut old, root.path(), &[("a", Some(own.as_path()))]).await;
+        wait_for_starts(&log, 1).await;
+        old.park_for_replace().await.expect("park");
+
+        let mut next = HeadlessManager::new();
+        next.adopt_parked_team("logged", &uuid).expect("adopt");
+        next.resume_after_replace(&[("logged".into(), "a".into())])
+            .await;
+        let starts = wait_for_starts(&log, 2).await;
+        assert!(
+            starts[1].starts_with(&format!("{} ", own.display())),
+            "{starts:?}"
+        );
+        assert_eq!(
+            next.agents["a@logged"].working_directory,
+            own.to_string_lossy()
+        );
+
+        // Metadata without a directory falls back to the team's.
+        next.park_agent("logged", "a").await.expect("park again");
+        let mut m = meta::read_agent_meta(&uuid, "a").unwrap();
+        m.working_directory = None;
+        meta::write_agent_meta(&m).unwrap();
+        next.unpark_agent("logged", "a", None)
+            .await
+            .expect("unpark");
+        let starts = wait_for_starts(&log, 3).await;
+        assert!(
+            starts[2].starts_with(&format!("{} ", team_dir.display())),
+            "{starts:?}"
+        );
+        let _ = next.destroy_team("logged").await;
+    }
+
+    /// `claude --resume` fails for a session that got no message, and
+    /// `--session-id` for one that did.
+    #[tokio::test]
+    async fn an_unparked_agent_resumes_only_a_session_that_got_a_message() {
+        let root = scoped_root();
+        let mut old = HeadlessManager::new();
+        let (uuid, log) = logging_team(&mut old, root.path(), &[("a", None)]).await;
+        let session = old.agents["a@logged"].session_id.clone().unwrap();
+        let ends_with = |line: &str, flag: &str, id: &str| {
+            assert!(line.ends_with(&format!(" {flag} {id}")), "{line}");
+        };
+        ends_with(&wait_for_starts(&log, 1).await[0], "--session-id", &session);
+        old.park_for_replace().await.expect("park");
+
+        let mut next = HeadlessManager::new();
+        next.adopt_parked_team("logged", &uuid).expect("adopt");
+        next.resume_after_replace(&[("logged".into(), "a".into())])
+            .await;
+        ends_with(&wait_for_starts(&log, 2).await[1], "--session-id", &session);
+
+        next.send_message("a@logged", "go").await.expect("send");
+        wait_until_idle(&next, "a@logged").await;
+        next.park_agent("logged", "a").await.expect("park");
+        next.unpark_agent("logged", "a", None)
+            .await
+            .expect("unpark");
+        ends_with(&wait_for_starts(&log, 3).await[2], "--resume", &session);
+
+        // A recycle starts another session, which has no message yet.
+        next.recycle_by_name_inner("a", "logged")
+            .await
+            .expect("recycle");
+        let recycled = next.agents["a@logged"].session_id.clone().unwrap();
+        assert_ne!(recycled, session);
+        ends_with(
+            &wait_for_starts(&log, 4).await[3],
+            "--session-id",
+            &recycled,
+        );
+        next.park_agent("logged", "a").await.expect("park");
+        next.unpark_agent("logged", "a", None)
+            .await
+            .expect("unpark");
+        ends_with(
+            &wait_for_starts(&log, 5).await[4],
+            "--session-id",
+            &recycled,
+        );
+        next.send_message("a@logged", "go").await.expect("send");
+        wait_until_idle(&next, "a@logged").await;
+
+        // Metadata from before the field: resumed, as it always was.
+        next.park_agent("logged", "a").await.expect("park");
+        let mut m = meta::read_agent_meta(&uuid, "a").unwrap();
+        assert_eq!(m.session_started, Some(true));
+        m.session_started = None;
+        meta::write_agent_meta(&m).unwrap();
+        next.unpark_agent("logged", "a", None)
+            .await
+            .expect("unpark");
+        ends_with(&wait_for_starts(&log, 6).await[5], "--resume", &recycled);
+        let _ = next.destroy_team("logged").await;
     }
 
     /// Messages sent while a claude agent is in a turn wait in the daemon
@@ -5682,6 +5899,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            session_started: None,
             daemon_surface_id: None,
         };
         std::fs::write(
@@ -5779,6 +5997,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            session_started: None,
             daemon_surface_id: None,
         };
         std::fs::write(
@@ -5964,6 +6183,7 @@ mod tests {
             auto_recycle_every: Some(3),
             completed_task_count: 2,
             session_id_captured_at: None,
+            session_started: None,
             daemon_surface_id: None,
         };
         let bytes = serde_json::to_vec_pretty(&meta_in).unwrap();
@@ -6587,6 +6807,7 @@ mod tests {
             auto_recycle_every: None,
             completed_task_count: 0,
             session_id_captured_at: None,
+            session_started: None,
             daemon_surface_id,
         };
         std::fs::write(
@@ -6738,6 +6959,7 @@ mod tests {
             pid: 0,
             created_at: 0,
             session_id: None,
+            session_started: false,
             last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             parked: false,
             usage: Arc::new(UsageCounters::default()),
@@ -6791,6 +7013,7 @@ mod tests {
             pid: 0,
             created_at: 0,
             session_id: None,
+            session_started: false,
             last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             parked: false,
             usage: Arc::new(UsageCounters::default()),
@@ -6843,6 +7066,7 @@ mod tests {
             pid: 0,
             created_at: 0,
             session_id: None,
+            session_started: false,
             last_activity_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             parked: false,
             usage: Arc::new(UsageCounters::default()),

@@ -144,11 +144,25 @@ pub struct AgentMeta {
     /// to judge staleness. None for headless agents (sid is spawn-time there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id_captured_at: Option<u64>,
+    /// Whether a headless claude agent was ever sent a message in
+    /// `session_id`. Claude keeps no conversation before the first one, so
+    /// `--resume` fails until then, and `--session-id` fails after it. None
+    /// for pane agents and in metadata from before this field: resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_started: Option<bool>,
     /// Surface id (hex) of the agent this Mac's daemon runs for the member,
     /// when the app placed it there. A restored team reattaches to that
     /// surface while it is still running instead of starting a second agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_surface_id: Option<String>,
+}
+
+impl AgentMeta {
+    /// Whether a new process for this agent resumes its claude session, not
+    /// starts it.
+    pub fn resumes_claude_session(&self) -> bool {
+        self.cli == "claude" && self.session_started != Some(false)
+    }
 }
 
 /// Phase 2.5: cumulative stream-json `usage` counters for a single agent.
