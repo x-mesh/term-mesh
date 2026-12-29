@@ -15,6 +15,13 @@
 # can install. Both are full tap names (x-mesh/tap/term-mesh[@preview]); a failed
 # install reinstalls <switch_from_cask> so the user is not left without an app.
 #
+# Two optional environment variables, since the argument count selects the mode:
+#   TERMMESH_UPDATE_PROGRESS_DIR  directory with the update-progress window and
+#                                 its config.json (Sources/BrewUpdate/UpdateProgress.swift).
+#                                 Without it, or when the window does not run,
+#                                 the helper works without one.
+#   TERMMESH_BREW_TAP_IS_FRESH    1 when the app has just run `brew update`.
+#
 # All output is appended to ~/Library/Logs/term-mesh-brew-upgrade.log.
 # The log path is also echoed at startup so callers can find it.
 #
@@ -105,14 +112,32 @@ if [[ ! -x "$BREW" ]]; then
     exit 1
 fi
 
+PROGRESS_DIR="${TERMMESH_UPDATE_PROGRESS_DIR:-}"
+PROGRESS_PID=""
+
+progress_runs() { [[ -n "$PROGRESS_PID" ]] && kill -0 "$PROGRESS_PID" 2>/dev/null; }
+
+# The window reads the file at any time, so it is replaced, not rewritten.
+progress_phase() {
+    [[ -n "$PROGRESS_PID" ]] || return 0
+    echo "$1" >"$PROGRESS_DIR/phase.new" && mv -f "$PROGRESS_DIR/phase.new" "$PROGRESS_DIR/phase"
+}
+
+if [[ -n "$PROGRESS_DIR" && -x "$PROGRESS_DIR/update-progress" ]]; then
+    rm -f "$PROGRESS_DIR/phase" "$PROGRESS_DIR/answer"
+    "$PROGRESS_DIR/update-progress" "$PROGRESS_DIR" >>"$LOG" 2>&1 &
+    PROGRESS_PID=$!
+    log "progress window pid=$PROGRESS_PID"
+fi
+
 # Wait up to 60s for the calling app's PID to exit. `kill -0 $PID` returns
 # success while the process exists; we poll until it disappears.
 log "waiting for caller pid=$CALLER_PID to exit (max 60s)…"
 WAITED=0
 while kill -0 "$CALLER_PID" 2>/dev/null; do
-    sleep 0.5
+    sleep 0.1
     WAITED=$((WAITED + 1))
-    if [[ $WAITED -ge 120 ]]; then
+    if [[ $WAITED -ge 600 ]]; then
         log "WARN: caller pid=$CALLER_PID still running after 60s; proceeding anyway"
         break
     fi
@@ -127,15 +152,17 @@ sleep 1
 # newest version. A fresh `brew update` lets the single upgrade below target the
 # true latest cask version. Failure is non-fatal — we still try the upgrade
 # against whatever tap state exists.
-if [[ -n "${SKIP_UPGRADE:-}" ]]; then
-    RC=1
-else
-    log "running: $BREW update (refresh tap so upgrade targets the true latest)"
+run_brew() {
     # Homebrew forces colour whenever HOMEBREW_COLOR is set, even to 0, and this
     # script inherits the app's environment; drop it and ask for no colour.
     unset HOMEBREW_COLOR
-    HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
-        "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
+    if [[ "${TERMMESH_BREW_TAP_IS_FRESH:-}" == 1 ]]; then
+        log "skipping $BREW update: the app has just run it"
+    else
+        log "running: $BREW update (refresh tap so upgrade targets the true latest)"
+        HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+            "$BREW" update >>"$LOG" 2>&1 || log "WARN: brew update failed; upgrading against existing tap state"
+    fi
 
     if [[ -n "$SWITCH_TO" ]]; then
         log "switching channel: $BREW uninstall --cask $CASK, then install $SWITCH_TO"
@@ -161,14 +188,35 @@ else
             "$BREW" upgrade --cask --force "$CASK" >>"$LOG" 2>&1
         RC=$?
     fi
-fi
 
-if [[ -n "${SKIP_UPGRADE:-}" ]]; then
-    log "upgrade skipped; relaunching the installed build at $APP"
-else
     OPERATION="brew upgrade"
     [[ -n "$SWITCH_TO" ]] && OPERATION="channel switch to $SWITCH_TO"
     log "$OPERATION exit=$RC"
+}
+
+# Ask in the progress window what to do about a failed update. True for a
+# retry. A window that is gone asks nothing, and the installed app opens.
+wants_retry() {
+    progress_runs || return 1
+    rm -f "$PROGRESS_DIR/answer"
+    progress_phase failed
+    while progress_runs && [[ ! -f "$PROGRESS_DIR/answer" ]]; do sleep 0.2; done
+    [[ "$(cat "$PROGRESS_DIR/answer" 2>/dev/null)" == retry ]]
+}
+
+if [[ -n "${SKIP_UPGRADE:-}" ]]; then
+    RC=1
+    log "upgrade skipped; relaunching the installed build at $APP"
+else
+    progress_phase installing
+    run_brew
+    while [[ $RC -ne 0 ]] && wants_retry; do
+        log "retrying at the user's request"
+        progress_phase installing
+        # The failure may come from a tap that changed since the app read it.
+        TERMMESH_BREW_TAP_IS_FRESH=""
+        run_brew
+    done
     if [[ $RC -ne 0 ]]; then
         log "ERROR: $OPERATION failed; relaunching the installed build at $APP"
     fi
@@ -180,7 +228,8 @@ fi
 # with that name, such as an old Xcode build.
 if [[ -f "$APP/Contents/Info.plist" ]]; then
     log "relaunching $APP"
-    env -u TERMMESH_BREW_HELPER_LOCKED -u TERMMESH_BREW_HELPER_MARKER \
+    progress_phase reopening
+    env -u TERMMESH_UPDATE_PROGRESS_DIR -u TERMMESH_BREW_TAP_IS_FRESH -u TERMMESH_BREW_HELPER_LOCKED -u TERMMESH_BREW_HELPER_MARKER \
         /usr/bin/open "$APP" >>"$LOG" 2>&1 || log "WARN: open exited non-zero"
 else
     log "ERROR: no app bundle at $APP — skipping relaunch; reinstall with: $BREW install --cask --force $CASK"

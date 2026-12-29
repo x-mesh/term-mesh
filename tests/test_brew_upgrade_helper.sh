@@ -151,4 +151,84 @@ grep -q "reinstall of x-mesh/tap/term-mesh failed; reinstall with: .* install --
   && fail "foreign switch target was accepted"
 [[ ! -s "$CALLS" ]] || fail "foreign switch target reached brew"
 
-echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, relaunches only a complete bundle, and switches channels with a rollback"
+# 10. The progress window follows the update, and a retry runs brew again. The
+# fake window records each phase and answers a failure from a file. It outlives
+# the helper, as the real one does until the app is back.
+PROGRESS="$WORK/progress"
+PHASES="$WORK/phases"
+mkdir -p "$PROGRESS"
+cat >"$PROGRESS/update-progress" <<EOF
+#!/usr/bin/env bash
+LAST=
+for _ in \$(seq 200); do
+  NOW=\$(cat "\$1/phase" 2>/dev/null || true)
+  if [[ -n "\$NOW" && "\$NOW" != "\$LAST" ]]; then
+    echo "\$NOW" >>"$PHASES"
+    if [[ "\$NOW" == failed ]]; then cat "$WORK/window-answer" >"\$1/answer"; fi
+    LAST=\$NOW
+  fi
+  if [[ -f "$WORK/close-window" ]]; then exit 0; fi
+  sleep 0.05
+done
+EOF
+chmod +x "$PROGRESS/update-progress"
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$1" >>"$CALLS"
+sleep 0.3
+if [[ "\$1" == upgrade && \$(grep -c '^upgrade$' "$CALLS") -eq 1 ]]; then exit 1; fi
+exit 0
+EOF
+run_with_window() {
+  : >"$CALLS"
+  : >"$PHASES"
+  rm -f "$WORK/close-window"
+  TERMMESH_UPDATE_PROGRESS_DIR="$PROGRESS" /bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID"
+}
+# The next window shares the files, so this one has to be gone first.
+close_window() {
+  touch "$WORK/close-window"
+  while pgrep -f "$PROGRESS/update-progress" >/dev/null; do sleep 0.05; done
+}
+
+echo retry >"$WORK/window-answer"
+TERMMESH_BREW_TAP_IS_FRESH=1 run_with_window || fail "retried update exited non-zero"
+printf 'upgrade\nupdate\nupgrade\n' | diff -u - "$CALLS" \
+  || fail "a fresh tap was updated again, or the retry did not refresh it"
+printf 'installing\nfailed\ninstalling\n' | diff -u - "$PHASES" || fail "wrong phases for a retry"
+
+# 11. The window of a finished update does not keep the lock.
+/bin/bash "$HELPER" "$BREW" term-mesh "$APP" "$GONE_PID" || fail "update beside an old window failed"
+[[ "$(grep -c '^upgrade$' "$CALLS")" -eq 3 ]] || fail "an old window kept the next helper out"
+close_window
+
+# 12. "Open Previous Version" stops asking.
+echo open >"$WORK/window-answer"
+run_with_window && fail "a failed update exited zero"
+printf 'update\nupgrade\n' | diff -u - "$CALLS" || fail "opening the previous version ran brew again"
+close_window
+
+# A finished update reports that the app is opening. The bundle has a plist
+# and nothing to run, so `open` refuses it.
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+mkdir -p "$APP/Contents"
+: >"$APP/Contents/Info.plist"
+EOF
+run_with_window || fail "a successful update exited non-zero"
+for _ in $(seq 20); do grep -q reopening "$PHASES" && break; sleep 0.05; done
+printf 'installing\nreopening\n' | diff -u - "$PHASES" || fail "wrong phases for a finished update"
+close_window
+rm -rf "$APP/Contents"
+cat >"$BREW" <<EOF
+#!/usr/bin/env bash
+echo "\$1" >>"$CALLS"
+[[ "\$1" != upgrade ]]
+EOF
+
+# 13. A window that cannot run does not hold up the update.
+printf '#!/bin/sh\nexit 1\n' >"$PROGRESS/update-progress"
+run_with_window && fail "a failed update without a window exited zero"
+printf 'update\nupgrade\n' | diff -u - "$CALLS" || fail "a missing window changed the update"
+
+echo "PASS: brew upgrade helper runs one upgrade at a time, skips the upgrade without a lock file, relaunches only a complete bundle, switches channels with a rollback, and follows the progress window"

@@ -7,6 +7,12 @@
 	objects = {
 
 		/* Begin PBXBuildFile section */
+		UPRG00000000000000000001 /* UpdateProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000011 /* UpdateProgress.swift */; };
+		UPRG00000000000000000002 /* UpdateProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000011 /* UpdateProgress.swift */; };
+		UPRG00000000000000000003 /* UpdateProgressWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000012 /* UpdateProgressWindow.swift */; };
+		UPRG00000000000000000004 /* UpdateProgressApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000013 /* UpdateProgressApp.swift */; };
+		UPRG00000000000000000005 /* update-progress in Copy CLI */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000014 /* update-progress */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		UPRG00000000000000000006 /* UpdateProgressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000015 /* UpdateProgressTests.swift */; };
 			PPSH00000000000000000001 /* PeerPortShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000003 /* PeerPortShare.swift */; };
 			PPSH00000000000000000002 /* PeerPortShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000004 /* PeerPortShareTests.swift */; };
 			L10N00000000000000000002 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = L10N00000000000000000001 /* Localizable.xcstrings */; };
@@ -490,6 +496,7 @@
 			dstSubfolderSpec = 7;
 			files = (
 				B900000BA1B2C3D4E5F60719 /* term-mesh in Copy CLI */,
+				UPRG00000000000000000005 /* update-progress in Copy CLI */,
 				C0DE000002A1B2C3D4E5F719 /* codex in Copy CLI */,
 				D1BEF00002A1B2C3D4E5F719 /* open in Copy CLI */,
 			);
@@ -520,9 +527,21 @@
 			remoteGlobalIDString = A5001050 /* GhosttyTabs */;
 			remoteInfo = GhosttyTabs;
 		};
+		UPRG00000000000000000021 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A5001070 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = UPRG00000000000000000023 /* update-progress */;
+			remoteInfo = "update-progress";
+		};
 /* End PBXContainerItemProxy section */
 
 		/* Begin PBXFileReference section */
+		UPRG00000000000000000011 /* UpdateProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateProgress.swift; sourceTree = "<group>"; };
+		UPRG00000000000000000012 /* UpdateProgressWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateProgressWindow.swift; sourceTree = "<group>"; };
+		UPRG00000000000000000013 /* UpdateProgressApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateProgressApp.swift; sourceTree = "<group>"; };
+		UPRG00000000000000000014 /* update-progress */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "update-progress"; sourceTree = BUILT_PRODUCTS_DIR; };
+		UPRG00000000000000000015 /* UpdateProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateProgressTests.swift; sourceTree = "<group>"; };
 			A5001000 /* term-mesh.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = term-mesh.app; sourceTree = BUILT_PRODUCTS_DIR; };
 			F1000002A1B2C3D4E5F60718 /* termMeshTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = termMeshTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 			7E7E6EF344A568AC7FEE3715 /* termMeshUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = termMeshUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1023,6 +1042,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		UPRG00000000000000000025 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
@@ -1100,6 +1126,7 @@
 			children = (
 				A5001041 /* Sources */,
 				B9000003A1B2C3D4E5F60719 /* CLI */,
+				UPRG00000000000000000020 /* UpdateProgress */,
 				087C454FFF74443AB06942C3 /* Resources */,
 				A5001101 /* Assets.xcassets */,
 				A5001016 /* GhosttyKit.xcframework */,
@@ -1381,12 +1408,22 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001218 /* UpdateTitlebarAccessory.swift */,
 				A5001291 /* BrewSelfUpdater.swift */,
 				A5001295 /* BrewReleaseNotes.swift */,
+				UPRG00000000000000000011 /* UpdateProgress.swift */,
+				UPRG00000000000000000012 /* UpdateProgressWindow.swift */,
 				PC00000002000000020000002 /* UpdateChannel.swift */,
 				A5001219 /* WindowToolbarController.swift */,
 				A5001241 /* WindowDecorationsController.swift */,
 				A5001222 /* WindowAccessor.swift */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		UPRG00000000000000000020 /* UpdateProgress */ = {
+			isa = PBXGroup;
+			children = (
+				UPRG00000000000000000013 /* UpdateProgressApp.swift */,
+			);
+			path = UpdateProgress;
 			sourceTree = "<group>";
 		};
 		B9000003A1B2C3D4E5F60719 /* CLI */ = {
@@ -1415,6 +1452,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 			children = (
 				A5001000 /* term-mesh.app */,
 				B9000004A1B2C3D4E5F60719 /* term-mesh */,
+				UPRG00000000000000000014 /* update-progress */,
 				7E7E6EF344A568AC7FEE3715 /* termMeshUITests.xctest */,
 				F1000002A1B2C3D4E5F60718 /* termMeshTests.xctest */,
 			);
@@ -1565,6 +1603,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				CLRT00000000000000006 /* ClaudeResumeTests.swift */,
 				DSRT00000000000000006 /* DetachedShellRecoveryTests.swift */,
 				BRNT00000000000000006 /* BrewReleaseNotesTests.swift */,
+				UPRG00000000000000000015 /* UpdateProgressTests.swift */,
 				NARS00000000000000006 /* NativeAgentResumeTests.swift */,
 				RAPT00000000000000006 /* RemoteAdoptedPanesTests.swift */,
 				SRIT00000000000000006 /* SessionRestoreIdentityTests.swift */,
@@ -1638,6 +1677,7 @@ A1760000000000000000000C /* ReviewBoardMergeRunnerTests.swift */,
 			);
 			dependencies = (
 				B900000EA1B2C3D4E5F60719 /* PBXTargetDependency */,
+				UPRG00000000000000000022 /* PBXTargetDependency */,
 			);
 				packageProductDependencies = (
 					A5001251 /* Sentry */,
@@ -1702,6 +1742,22 @@ A1760000000000000000000C /* ReviewBoardMergeRunnerTests.swift */,
 			productReference = F1000002A1B2C3D4E5F60718 /* termMeshTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		UPRG00000000000000000023 /* update-progress */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = UPRG00000000000000000026 /* Build configuration list for PBXNativeTarget "update-progress" */;
+			buildPhases = (
+				UPRG00000000000000000024 /* Sources */,
+				UPRG00000000000000000025 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "update-progress";
+			productName = "update-progress";
+			productReference = UPRG00000000000000000014 /* update-progress */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1734,6 +1790,7 @@ A1760000000000000000000C /* ReviewBoardMergeRunnerTests.swift */,
 			targets = (
 				A5001050 /* GhosttyTabs */,
 				B9000005A1B2C3D4E5F60719 /* term-mesh-cli */,
+				UPRG00000000000000000023 /* update-progress */,
 				CB450DF0F0B3839599082C4D /* termMeshUITests */,
 				F1000004A1B2C3D4E5F60718 /* termMeshTests */,
 			);
@@ -2016,6 +2073,8 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001207 /* UpdatePopoverView.swift in Sources */,
 				A5001290 /* BrewSelfUpdater.swift in Sources */,
 				A5001294 /* BrewReleaseNotes.swift in Sources */,
+				UPRG00000000000000000001 /* UpdateProgress.swift in Sources */,
+				UPRG00000000000000000003 /* UpdateProgressWindow.swift in Sources */,
 				PC00000001000000010000001 /* UpdateChannel.swift in Sources */,
 				A5001208 /* UpdateTitlebarAccessory.swift in Sources */,
 				A5001209 /* WindowToolbarController.swift in Sources */,
@@ -2170,6 +2229,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				CLRT00000000000000003 /* ClaudeResumeTests.swift in Sources */,
 				DSRT00000000000000003 /* DetachedShellRecoveryTests.swift in Sources */,
 				BRNT00000000000000003 /* BrewReleaseNotesTests.swift in Sources */,
+				UPRG00000000000000000006 /* UpdateProgressTests.swift in Sources */,
 				NARS00000000000000003 /* NativeAgentResumeTests.swift in Sources */,
 				RAPT00000000000000003 /* RemoteAdoptedPanesTests.swift in Sources */,
 				SRIT00000000000000003 /* SessionRestoreIdentityTests.swift in Sources */,
@@ -2220,6 +2280,15 @@ A1760000000000000000000B /* ReviewBoardMergeRunnerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		UPRG00000000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				UPRG00000000000000000004 /* UpdateProgressApp.swift in Sources */,
+				UPRG00000000000000000002 /* UpdateProgress.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -2237,6 +2306,11 @@ A1760000000000000000000B /* ReviewBoardMergeRunnerTests.swift in Sources */,
 			isa = PBXTargetDependency;
 			target = B9000005A1B2C3D4E5F60719 /* term-mesh-cli */;
 			targetProxy = B900000DA1B2C3D4E5F60719 /* PBXContainerItemProxy */;
+		};
+		UPRG00000000000000000022 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = UPRG00000000000000000023 /* update-progress */;
+			targetProxy = UPRG00000000000000000021 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -2407,6 +2481,32 @@ A1760000000000000000000B /* ReviewBoardMergeRunnerTests.swift in Sources */,
 			};
 			name = Release;
 		};
+		UPRG00000000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_NAME = "update-progress";
+				PRODUCT_MODULE_NAME = update_progress;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		UPRG00000000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_NAME = "update-progress";
+				PRODUCT_MODULE_NAME = update_progress;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 		C117776A77E71D1432F570D7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2562,6 +2662,15 @@ A1760000000000000000000B /* ReviewBoardMergeRunnerTests.swift in Sources */,
 		buildConfigurations = (
 			B9000008A1B2C3D4E5F60719 /* Debug */,
 			B9000009A1B2C3D4E5F60719 /* Release */,
+		);
+		defaultConfigurationIsVisible = 0;
+		defaultConfigurationName = Release;
+	};
+	UPRG00000000000000000026 /* Build configuration list for PBXNativeTarget "update-progress" */ = {
+		isa = XCConfigurationList;
+		buildConfigurations = (
+			UPRG00000000000000000027 /* Debug */,
+			UPRG00000000000000000028 /* Release */,
 		);
 		defaultConfigurationIsVisible = 0;
 		defaultConfigurationName = Release;
