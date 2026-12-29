@@ -19,6 +19,7 @@ mod http_mobile;
 pub(crate) use http_mobile::cli_path;
 mod live_upgrade;
 mod log_rotation;
+mod memory_guard;
 mod monitor;
 mod pane_tracker;
 mod paste_cleanup;
@@ -407,6 +408,7 @@ async fn async_main() -> anyhow::Result<()> {
     let budget_config = monitor::BudgetConfig::default();
     let (monitor_rx, monitor_handle) = monitor::start_monitor(budget_config);
     tracing::info!("resource monitor started");
+    memory_guard::start();
 
     let usage_tracker = tokens::UsageTracker::new().start();
     tracing::info!("usage tracker initialized (JSONL parsing)");
@@ -957,9 +959,11 @@ async fn async_main() -> anyhow::Result<()> {
         // confirm identity, and it must not block a runtime worker.
         let monitor = monitor_handle.clone();
         let resumed = shutdown::step(shutdown::STEP_RESUME, RESUME_LIMIT, async move {
-            tokio::task::spawn_blocking(move || monitor.resume_all_stopped())
-                .await
-                .unwrap_or(0)
+            tokio::task::spawn_blocking(move || {
+                monitor.resume_all_stopped() + memory_guard::guard().stop()
+            })
+            .await
+            .unwrap_or(0)
         })
         .await
         .unwrap_or(0);

@@ -25,7 +25,7 @@ extension AppDelegate {
         )
 
         let center = UNUserNotificationCenter.current()
-        center.setNotificationCategories([category])
+        center.setNotificationCategories([category, PaneMemoryGuard.notificationCategory])
         center.delegate = self
     }
 
@@ -114,6 +114,17 @@ extension AppDelegate {
     }
 
     nonisolated func handleNotificationResponse(_ response: UNNotificationResponse) {
+        if let call = PaneMemoryGuard.call(
+            actionIdentifier: response.actionIdentifier,
+            userInfo: response.notification.request.content.userInfo
+        ) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = TermMeshDaemon.shared.rpcCallRaw(
+                    method: call.method, params: ["surface_id": call.surfaceID]
+                )
+            }
+            return
+        }
         guard let tabIdString = response.notification.request.content.userInfo["tabId"] as? String,
               let tabId = UUID(uuidString: tabIdString) else {
             return

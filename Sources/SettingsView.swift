@@ -217,7 +217,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var searchKeywords: [String] {
         switch self {
         case .app: return ["app", "update", "channel", "preview", "stable", "homebrew", "language", "system", "english", "korean", "theme", "appearance", "dark", "light", "workspace", "placement", "session", "restore", "dock", "badge", "quit", "warn", "rename", "sidebar", "branch", "reorder", "notification", "experimental", "mirror", "peer hosts", "distributed", "coordinator", "review board"]
-        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed"]
+        case .terminal: return ["terminal", "font", "fallback", "cjk", "size", "smoothing", "thicken", "cursor", "scrollback", "history", "buffer", "monospace", "family", "pane", "split", "divider", "opacity", "focus", "bold", "title", "highlight", "emphasis", "spacing", "gap", "padding", "inset", "animation", "transition", "motion", "duration", "speed", "memory", "swap", "guard"]
         case .terminalThemes: return ["theme", "terminal", "light", "dark", "color", "palette", "contrast", "preview", "ghostty"]
         case .workspaceColors: return ["workspace", "color", "indicator", "palette", "custom"]
         case .automation: return ["automation", "socket", "claude", "port", "integration", "password"]
@@ -331,6 +331,7 @@ struct SettingsView: View {
     @AppStorage(TermMeshDaemon.mobileAuthKey) private var mobileAuth = "tailscale"
     @AppStorage(TermMeshDaemon.mobileAllowedLoginsKey) private var mobileAllowedLogins = ""
     @AppStorage(TermMeshDaemon.mobilePortKey) private var mobilePort = TermMeshDaemon.defaultMobilePort
+    @StableAppStorage(PaneMemoryGuardAction.defaultsKey) private var paneMemoryGuardAction = PaneMemoryGuardAction.default.rawValue
     @StableAppStorage(MobileRemoteControlSettings.showsAllPanesKey) private var mobileShowsAllPanes = false
     @AppStorage(TerminalSettingsOverride.fontFamilyKey) private var terminalFontFamily = ""
     @AppStorage(TerminalSettingsOverride.fallbackFontFamilyKey) private var terminalFallbackFontFamily = ""
@@ -1199,6 +1200,9 @@ struct SettingsView: View {
         let showsKeepShells = settingsMatch(
             "keep", "shell", "running", "quit", "restart", "background", "daemon", "session", "persist", "terminal"
         )
+        let showsMemoryGuard = settingsMatch(
+            "memory", "swap", "ram", "pause", "guard", "process", "terminal", "pane"
+        )
         let showsOpacity = settingsMatch("unfocused", "split", "opacity", "dim", "focus", "terminal", "pane")
         let showsFocusEmphasis = settingsMatch("focus", "focused", "pane", "title", "bold", "highlight", "glow", "emphasis", "terminal")
         let showsDividerColor = settingsMatch("split", "divider", "color", "border", "separator", "terminal")
@@ -1208,7 +1212,7 @@ struct SettingsView: View {
             "pane", "animation", "transition", "motion", "split", "zoom", "glow", "duration", "speed", "terminal"
         )
         let showsTerminalBehavior = showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump
-            || showsScrollback || showsKeepShells
+            || showsScrollback || showsKeepShells || showsMemoryGuard
         let showsPaneSettings = showsOpacity || showsFocusEmphasis || showsDividerColor || showsSpacing || showsPadding || showsMotion
 
         if showsFontSettings {
@@ -1508,8 +1512,33 @@ struct SettingsView: View {
                 }
             }
 
-            if showsKeepShells {
+            if showsMemoryGuard {
                 if showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback {
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow(
+                    "When a Pane Exhausts Memory",
+                    verbatimSubtitle: settingsStatusSubtitle(
+                        appSettingSource(isCustom: paneMemoryGuardAction != PaneMemoryGuardAction.default.rawValue),
+                        detail: LanguageSettings.localized(
+                            "Acts on its largest processes, never the shell. Pausing needs notifications. Ending loses their work."
+                        )
+                    ),
+                    controlWidth: pickerColumnWidth
+                ) {
+                    Picker("", selection: $paneMemoryGuardAction) {
+                        Text("Warn Only").tag(PaneMemoryGuardAction.warn.rawValue)
+                        Text("Pause Processes").tag(PaneMemoryGuardAction.pause.rawValue)
+                        Text("End Processes").tag(PaneMemoryGuardAction.terminate.rawValue)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+            }
+
+            if showsKeepShells {
+                if showsCursorStyle || showsCursorColor || showsCursorEffect || showsCursorJump || showsScrollback || showsMemoryGuard {
                     SettingsCardDivider()
                 }
 
@@ -4016,6 +4045,7 @@ struct SettingsView: View {
         paneFocusedTitleBold = PaneFocusEmphasisSettings.defaultTitle
         daemonOwnedPanes = DaemonOwnedPaneSettings.defaultEnabled
         claudeResumeAfterRestart = ClaudeResume.defaultEnabled
+        paneMemoryGuardAction = PaneMemoryGuardAction.default.rawValue
         paneFocusedTopHighlight = PaneFocusEmphasisSettings.defaultTopHighlight
         paneTransitionAnimations = PaneTransitionAnimationSettings.defaultValue
         paneTransitionAnimationDuration = PaneTransitionAnimationSettings.defaultDuration

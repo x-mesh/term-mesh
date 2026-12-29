@@ -661,6 +661,12 @@ fn replace_blocker(ctx: &Context) -> Option<String> {
     if stopped > 0 {
         return Some(format!("{stopped} process(es) are stopped by the monitor"));
     }
+    let paused = crate::memory_guard::guard().paused_count();
+    if paused > 0 {
+        return Some(format!(
+            "{paused} process(es) are paused by the memory guard"
+        ));
+    }
     match ctx.pair_reviews.try_lock() {
         Ok(reviews) => {
             let running = reviews
@@ -3647,6 +3653,51 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                 Ok(p) => {
                     ctx.monitor_handle.set_auto_stop(p.enabled);
                     Ok(serde_json::json!({"auto_stop": p.enabled}))
+                }
+                Err(e) => Err(format!("invalid params: {e}")),
+            }
+        }
+
+        // Off the runtime workers: the guard holds its lock while it records and
+        // signals processes, which is slow on a machine that is swapping.
+        "memory_guard.status" => {
+            tokio::task::spawn_blocking(|| crate::memory_guard::guard().status())
+                .await
+                .map(|status| serde_json::to_value(status).unwrap())
+                .map_err(|e| format!("memory guard: {e}"))
+        }
+        "memory_guard.configure" => {
+            #[derive(Deserialize)]
+            struct ConfigureParams {
+                action: crate::memory_guard::Action,
+                app_pid: Option<u32>,
+            }
+            serde_json::from_value::<ConfigureParams>(req.params.clone())
+                .map(|p| {
+                    crate::memory_guard::guard().configure(p.action, p.app_pid);
+                    serde_json::json!({"action": p.action})
+                })
+                .map_err(|e| format!("invalid params: {e}"))
+        }
+        "memory_guard.resume" | "memory_guard.terminate" => {
+            #[derive(Deserialize)]
+            struct PaneParams {
+                surface_id: String,
+            }
+            match serde_json::from_value::<PaneParams>(req.params.clone()) {
+                Ok(p) => {
+                    let resume = req.method == "memory_guard.resume";
+                    tokio::task::spawn_blocking(move || {
+                        let guard = crate::memory_guard::guard();
+                        if resume {
+                            guard.resume(&p.surface_id)
+                        } else {
+                            guard.terminate(&p.surface_id)
+                        }
+                    })
+                    .await
+                    .map(|processes| serde_json::json!({"processes": processes}))
+                    .map_err(|e| format!("memory guard: {e}"))
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
             }
