@@ -60,7 +60,8 @@ final class PeerLinkOpener {
     }
 
     private var forwards: [ForwardKey: PeerLinkForward] = [:]
-    private var starting: Set<ForwardKey> = []
+    /// Forwards on their way up, with the links that arrived meanwhile.
+    private var starting: [ForwardKey: [URL]] = [:]
     /// Leases that use each host. Two daemons on one machine are two leases.
     private var holders: [Host: Set<ObjectIdentifier>] = [:]
     /// Ports the user agreed to connect, until the app quits.
@@ -95,7 +96,7 @@ final class PeerLinkOpener {
             holders[host, default: []].insert(ObjectIdentifier(session.lease))
             let key = ForwardKey(host: host, remotePort: port)
             if gesture, approved.contains(key) {
-                connect(key, identityFile: tunnel.identityFile, url: url)
+                connect(key, identityFile: tunnel.identityFile, urls: [url])
                 return
             }
             ask(
@@ -105,7 +106,7 @@ final class PeerLinkOpener {
                 action: String(localized: "Connect and Open")
             ) { [weak self] in
                 self?.approved.insert(key)
-                self?.connect(key, identityFile: tunnel.identityFile, url: url)
+                self?.connect(key, identityFile: tunnel.identityFile, urls: [url])
             }
         }
     }
@@ -145,19 +146,23 @@ final class PeerLinkOpener {
 
     // MARK: - Forwarding
 
-    private func connect(_ key: ForwardKey, identityFile: String?, url: URL, localPort: Int? = nil) {
+    private func connect(_ key: ForwardKey, identityFile: String?, urls: [URL], localPort: Int? = nil) {
         if let forward = forwards[key], forward.isRunning {
-            return openForwarded(url, port: forward.localPort)
+            return openForwarded(urls, port: forward.localPort)
         }
-        guard starting.insert(key).inserted else { return }
+        if let waiting = starting[key] {
+            starting[key] = waiting + urls.filter { !waiting.contains($0) }
+            return
+        }
+        starting[key] = urls
         let wanted = localPort ?? key.remotePort
         Task {
-            defer { starting.remove(key) }
             if localPort == nil, let owner = await PeerLinkForward.listener(on: wanted) {
                 let other = forwards.first { $0.value.isRunning && $0.value.localPort == wanted }?.key.host.target
-                starting.remove(key)
-                return askForAnotherPort(key, identityFile: identityFile, url: url, usedBy: other ?? owner)
+                let waiting = starting.removeValue(forKey: key) ?? urls
+                return askForAnotherPort(key, identityFile: identityFile, urls: waiting, usedBy: other ?? owner)
             }
+            defer { starting[key] = nil }
             do {
                 let forward = try await PeerLinkForward.start(
                     target: key.host.target, sshPort: key.host.port, identityFile: identityFile,
@@ -166,7 +171,7 @@ final class PeerLinkOpener {
                 guard holders[key.host] != nil else { return forward.stop() }
                 forwards[key] = forward
                 RemoteWorkLog.info("Link forward up: 127.0.0.1:\(wanted) -> \(key.host.target):\(key.remotePort)")
-                openForwarded(url, port: wanted)
+                openForwarded(starting[key] ?? urls, port: wanted)
             } catch {
                 RemoteWorkLog.info("Link forward failed: \(key.host.target):\(key.remotePort) \(error)")
                 show(
@@ -177,20 +182,19 @@ final class PeerLinkOpener {
         }
     }
 
-    private func askForAnotherPort(_ key: ForwardKey, identityFile: String?, url: URL, usedBy: String) {
+    private func askForAnotherPort(_ key: ForwardKey, identityFile: String?, urls: [URL], usedBy: String) {
         ask(
             title: String(localized: "Port \(String(key.remotePort)) is already in use on this Mac"),
             message: String(localized: "\(usedBy) uses it. The link can open on another port, but a sign-in that returns to port \(String(key.remotePort)) will not work."),
             action: String(localized: "Open on Another Port")
         ) { [weak self] in
             guard let port = PeerPortForwardPlan.availableLocalPort() else { return }
-            self?.connect(key, identityFile: identityFile, url: url, localPort: Int(port))
+            self?.connect(key, identityFile: identityFile, urls: urls, localPort: Int(port))
         }
     }
 
-    private func openForwarded(_ url: URL, port: Int) {
-        guard let local = PeerLinkRoute.localURL(for: url, port: port) else { return }
-        launch(local)
+    private func openForwarded(_ urls: [URL], port: Int) {
+        urls.compactMap { PeerLinkRoute.localURL(for: $0, port: port) }.forEach(launch)
     }
 
     private func openDirect(_ url: URL, askFirst: Bool) {

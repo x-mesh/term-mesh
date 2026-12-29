@@ -16,7 +16,8 @@ Asserted:
 - nothing opens before the user agrees;
 - after that the link reaches the host's server, path and query kept;
 - on two machines the port number stays; on one Mac another port is offered;
-- a second link uses the same ssh process;
+- a link that arrives during the connection opens too;
+- a later link uses the same ssh process;
 - a link to a port nobody serves opens nothing and leaves no ssh behind;
 - closing the pane ends the ssh process.
 
@@ -232,8 +233,10 @@ def main() -> int:
             check(links()["opened"] == [] and links()["forwards"] == [], "nothing opens before the user agrees")
 
             links(accept=True)
-            shell(f'"$BROWSER" "{url}"')
-            opened = wait("the link", lambda: links()["opened"], 40)[-1]
+            # The second link arrives while ssh still connects for the first.
+            shell(f'"$BROWSER" "{url}"; "$BROWSER" "http://localhost:{port}/second"')
+            opened, second = wait("both links", lambda: len(links()["opened"]) == 2 and links()["opened"], 40)
+            check(second.endswith("/second"), f"a link that came during the connection opens too ({second})")
             forward = links()["forwards"][0]
             if host:
                 check(opened == url, f"the port number stays ({opened})")
@@ -245,7 +248,7 @@ def main() -> int:
             check(body == f"{marker} /login?next=%2Fa", "the page comes from the host's server")
 
             shell(f'"$BROWSER" "http://127.0.0.1:{port}/again"')
-            wait("the second link", lambda: len(links()["opened"]) == 2)
+            wait("the second link", lambda: len(links()["opened"]) == 3)
             check([f["pid"] for f in links()["forwards"]] == [forward["pid"]], "the second link uses the same ssh")
 
             shell('"$BROWSER" "https://example.com/x"')
@@ -254,7 +257,7 @@ def main() -> int:
             before = len(links()["questions"])
             shell('"$BROWSER" "http://localhost:1/"')
             wait("the failure message", lambda: len(links()["questions"]) >= before + 2, 40)
-            check(len(links()["opened"]) == 3 and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
+            check(len(links()["opened"]) == 4 and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
 
             folder = os.environ.get(CLAUDE_ENV, "").strip()
             if folder:
