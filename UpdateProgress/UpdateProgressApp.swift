@@ -46,6 +46,9 @@ final class UpdateProgressModel: ObservableObject {
         FileManager.default.fileExists(atPath: config.appPath + "/Contents/Info.plist")
     }
 
+    /// The app this update closes, when it still runs as the window comes up.
+    private lazy var quittingAppPIDs = runningAppPIDs()
+
     func poll() {
         let text = try? String(contentsOf: directory.appendingPathComponent(UpdateProgressFiles.phase), encoding: .utf8)
         var reported = text.flatMap { UpdateProgressPhase(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -62,6 +65,7 @@ final class UpdateProgressModel: ObservableObject {
             phaseAge: Date().timeIntervalSince(phaseStarted),
             helperRuns: helperRuns,
             appRuns: !appPIDs.isEmpty,
+            appWasReopened: !appPIDs.isSubset(of: quittingAppPIDs),
             appShowsWindow: reported == .reopening && showsWindow(appPIDs)
         ) {
         case .close:

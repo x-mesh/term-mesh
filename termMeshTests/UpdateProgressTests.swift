@@ -10,9 +10,12 @@ import XCTest
 final class UpdateProgressTests: XCTestCase {
     private func decide(
         _ phase: UpdateProgressPhase, age: TimeInterval = 0, helperRuns: Bool = true, appRuns: Bool = false,
-        appShowsWindow: Bool = false
+        appWasReopened: Bool = false, appShowsWindow: Bool = false
     ) -> UpdateProgressDecision {
-        .decide(phase: phase, phaseAge: age, helperRuns: helperRuns, appRuns: appRuns, appShowsWindow: appShowsWindow)
+        .decide(
+            phase: phase, phaseAge: age, helperRuns: helperRuns, appRuns: appRuns,
+            appWasReopened: appWasReopened, appShowsWindow: appShowsWindow
+        )
     }
 
     func testWindowClosesOnceTheAppIsBackOrOverdue() {
@@ -31,9 +34,10 @@ final class UpdateProgressTests: XCTestCase {
 
     func testAFailureLeavesOnceTheUserOpensTheApp() {
         XCTAssertEqual(decide(.failed, appRuns: true), .close)
-        XCTAssertEqual(decide(.installing, helperRuns: false, appRuns: true), .close)
+        XCTAssertEqual(decide(.installing, helperRuns: false, appRuns: true, appWasReopened: true), .close)
         // The app is still quitting when the window comes up.
         XCTAssertEqual(decide(.installing, appRuns: true), .show(.installing))
+        XCTAssertEqual(decide(.installing, helperRuns: false, appRuns: true), .show(.failed))
     }
 
     func testPrepareCopiesTheWindowOutOfTheBundle() throws {

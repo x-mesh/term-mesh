@@ -54,12 +54,14 @@ enum UpdateProgressDecision: Equatable {
         phaseAge: TimeInterval,
         helperRuns: Bool,
         appRuns: Bool,
+        appWasReopened: Bool,
         appShowsWindow: Bool
     ) -> UpdateProgressDecision {
         switch phase {
         case .installing:
-            // A helper that died here never relaunches the app.
-            return helperRuns ? .show(.installing) : failure(appRuns: appRuns)
+            // A helper that died here never relaunches the app. The app it was
+            // updating can still be quitting, which is not the user's opening it.
+            return helperRuns ? .show(.installing) : failure(appRuns: appWasReopened)
         case .reopening:
             return appShowsWindow || phaseAge >= reopenLimit ? .close : .show(.reopening)
         case .failed:
