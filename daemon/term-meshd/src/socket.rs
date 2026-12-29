@@ -3658,8 +3658,13 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             }
         }
 
+        // Off the runtime workers: the guard holds its lock while it records and
+        // signals processes, which is slow on a machine that is swapping.
         "memory_guard.status" => {
-            Ok(serde_json::to_value(crate::memory_guard::guard().status()).unwrap())
+            tokio::task::spawn_blocking(|| crate::memory_guard::guard().status())
+                .await
+                .map(|status| serde_json::to_value(status).unwrap())
+                .map_err(|e| format!("memory guard: {e}"))
         }
         "memory_guard.configure" => {
             #[derive(Deserialize)]
@@ -3679,17 +3684,23 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
             struct PaneParams {
                 surface_id: String,
             }
-            serde_json::from_value::<PaneParams>(req.params.clone())
-                .map(|p| {
-                    let guard = crate::memory_guard::guard();
-                    let processes = if req.method == "memory_guard.resume" {
-                        guard.resume(&p.surface_id)
-                    } else {
-                        guard.terminate(&p.surface_id)
-                    };
-                    serde_json::json!({"processes": processes})
-                })
-                .map_err(|e| format!("invalid params: {e}"))
+            match serde_json::from_value::<PaneParams>(req.params.clone()) {
+                Ok(p) => {
+                    let resume = req.method == "memory_guard.resume";
+                    tokio::task::spawn_blocking(move || {
+                        let guard = crate::memory_guard::guard();
+                        if resume {
+                            guard.resume(&p.surface_id)
+                        } else {
+                            guard.terminate(&p.surface_id)
+                        }
+                    })
+                    .await
+                    .map(|processes| serde_json::json!({"processes": processes}))
+                    .map_err(|e| format!("memory guard: {e}"))
+                }
+                Err(e) => Err(format!("invalid params: {e}")),
+            }
         }
 
         // --- File Watcher (F-05) ---

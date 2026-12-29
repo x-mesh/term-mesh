@@ -823,6 +823,19 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_cannot_be_written_does_not_stop_the_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let host = FakeHost::with(&[1]);
+        let mut guard = guard_with_app();
+        guard.record = Some(blocked.join("guard.json"));
+        guard.apply(&host, pause("a", &[1]));
+        assert_eq!(guard.paused_count(), 1);
+        assert_eq!(guard.resume_on(&host, "a"), 1);
+    }
+
+    #[test]
     fn the_next_daemon_continues_what_a_dead_one_left_paused() {
         let dir = tempfile::tempdir().unwrap();
         let record = Some(dir.path().join("guard.json"));

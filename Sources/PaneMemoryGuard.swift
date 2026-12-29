@@ -154,8 +154,10 @@ final class PaneMemoryGuard {
         let live = Set(alerts.map(\.surfaceID))
         shown = shown.filter { live.contains($0.key) }
         for alert in alerts where shown[alert.surfaceID] != alert.sequence {
-            shown[alert.surfaceID] = alert.sequence
             let pane = findPane(alert.surfaceID)
+            // Only a pane can show an in-app alert: try again once it is found.
+            guard notifies || pane != nil else { continue }
+            shown[alert.surfaceID] = alert.sequence
             let request = Self.request(for: alert, pane: pane)
             if notifies {
                 post(request)

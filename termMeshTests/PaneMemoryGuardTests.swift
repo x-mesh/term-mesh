@@ -80,12 +80,17 @@ final class PaneMemoryGuardTests: XCTestCase {
         XCTAssertEqual(PaneMemoryGuard.action(for: .terminate, notifies: false), .terminate)
 
         let pane = PaneMemoryGuard.Pane(title: "pytest", workspaceID: UUID(), panelID: UUID())
+        var found: PaneMemoryGuard.Pane?
         var posted = 0
         var inApp: [UUID] = []
         let memoryGuard = PaneMemoryGuard(
-            daemon: ScriptedDaemon(), findPane: { _ in pane },
+            daemon: ScriptedDaemon(), findPane: { _ in found },
             post: { _ in posted += 1 }, postInApp: { pane, _ in inApp.append(pane.panelID) }
         )
+        memoryGuard.show([alert(1, action: "warn")], notifies: false)
+        XCTAssertEqual(inApp, [])
+        found = pane
+        memoryGuard.show([alert(1, action: "warn")], notifies: false)
         memoryGuard.show([alert(1, action: "warn")], notifies: false)
         XCTAssertEqual(posted, 0)
         XCTAssertEqual(inApp, [pane.panelID])
