@@ -4241,12 +4241,12 @@
         }
       }
     },
-    "Acts on the pane's largest processes before macOS freezes the app. The shell keeps running. Pausing needs notifications, which offer to resume. Ended processes lose their work.": {
+    "Acts on its largest processes, never the shell. Pausing needs notifications. Ending loses their work.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS가 앱을 멈추기 전에 패널에서 메모리를 가장 많이 쓰는 프로세스에 적용합니다. 셸은 계속 실행됩니다. 일시 정지는 재개 버튼이 있는 알림이 허용되어야 동작합니다. 종료한 프로세스의 작업 내용은 사라집니다."
+            "value": "셸을 제외한 큰 프로세스에 적용합니다. 일시 정지하려면 알림을 허용해야 합니다. 종료하면 작업 내용이 사라집니다."
           }
         }
       }
