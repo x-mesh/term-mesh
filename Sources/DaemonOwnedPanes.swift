@@ -809,11 +809,11 @@ enum DaemonOwnedPanes {
             )
             switch outcome {
             case .attached(let session):
-                guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                guard let waiting, let home = Self.workspace(showing: waiting, preferring: workspace) else {
                     discard(session)
                     return
                 }
-                wait.connect(session, to: waiting, spec: spec, in: workspace)
+                wait.connect(session, to: waiting, spec: spec, in: home)
             case .fallBack(let reason):
                 RemoteWorkLog.warning("A new terminal runs in the app instead of the background service: \(reason.rawValue)")
                 waiting?.daemonOwnedSurfaceSpec = nil
@@ -969,12 +969,12 @@ enum DaemonOwnedPanes {
             do {
                 let attached = try await attachWhenDaemonIsUp(spec, workspaceID: workspaceID, manualIO: manualIO)
                 let session = attached.session
-                guard let waiting, let workspace, (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                guard let waiting, let home = Self.workspace(showing: waiting, preferring: workspace) else {
                     // The user closed the pane before the shell arrived.
                     discard(session)
                     return
                 }
-                wait.connect(session, to: waiting, spec: spec, in: workspace)
+                wait.connect(session, to: waiting, spec: spec, in: home)
                 noteResumeOutcome(attached.resume, on: waiting)
             } catch {
                 waiting?.daemonOwnedSurfaceSpec = nil
@@ -1477,12 +1477,12 @@ enum DaemonOwnedPanes {
                 let (session, spec, resume) = try await attachWhenDaemonIsUp(
                     saved, workspaceID: workspace.id, manualIO: wait.manualIO != nil
                 )
-                guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+                guard let home = Self.workspace(showing: waiting, preferring: workspace) else {
                     // Closed while waiting; the shell stays, as above.
                     session.teardown()
                     continue
                 }
-                wait.connect(session, to: waiting, spec: spec, in: workspace)
+                wait.connect(session, to: waiting, spec: spec, in: home)
                 noteResumeOutcome(resume, on: waiting)
             } catch {
                 RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
@@ -1545,7 +1545,7 @@ enum DaemonOwnedPanes {
             enabled: ClaudeResume.isEnabled()
         )
         RemoteWorkLog.info("A shell ended with the background service; starting a new one in \(spec.cwd)")
-        Task { @MainActor [weak workspace] in
+        Task { @MainActor [weak panel, weak workspace] in
             defer { replacingPanelIDs.remove(panelID) }
             await finishShellReplacement(
                 attach: {
@@ -1560,14 +1560,15 @@ enum DaemonOwnedPanes {
                 appIsQuitting: { appIsQuitting },
                 replace: { attached in
                     let ((session, fresh), spec) = attached
-                    guard let workspace,
-                          let replacement = workspace.replaceTerminalPaneWithRemote(
+                    guard let panel,
+                          let home = Self.workspace(showing: panel, preferring: workspace),
+                          let replacement = home.replaceTerminalPaneWithRemote(
                               panelId: panelID,
                               session: session,
                               lifetime: .keepAlive
                           )
                     else { return false }
-                    adopt(replacement, spec: spec, session: session, in: workspace)
+                    adopt(replacement, spec: spec, session: session, in: home)
                     if fresh, plan != .none, let endedKey {
                         ClaudeResumeStore.shared.set(nil, forKey: endedKey)
                     }
@@ -1634,18 +1635,20 @@ enum DaemonOwnedPanes {
     }
 
     private static func reattach(_ saved: PeerRunnerSurfaceSpec, replacing placeholderID: UUID, in workspace: Workspace) async {
+        guard let placeholder = workspace.panels[placeholderID] as? TerminalPanel else { return }
         do {
             // The placeholder is replaced either way, so the new pane can use
             // manual IO whenever it is on.
             let (session, spec, resume) = try await attachWhenDaemonIsUp(
                 saved, workspaceID: workspace.id, manualIO: RelayManualIO.isEnabled
             )
-            if let panel = workspace.replaceTerminalPaneWithRemote(
-                panelId: placeholderID,
-                session: session,
-                lifetime: .keepAlive
-            ) {
-                adopt(panel, spec: spec, session: session, in: workspace)
+            if let home = Self.workspace(showing: placeholder, preferring: workspace),
+               let panel = home.replaceTerminalPaneWithRemote(
+                   panelId: placeholderID,
+                   session: session,
+                   lifetime: .keepAlive
+               ) {
+                adopt(panel, spec: spec, session: session, in: home)
                 noteResumeOutcome(resume, on: panel)
             } else {
                 // The pane was closed while the daemon was coming up. Leave
@@ -1656,13 +1659,14 @@ enum DaemonOwnedPanes {
             // Said in the pane, not replaced by a shell the app owns: that
             // would look the same and end with the app.
             RemoteWorkLog.error("Could not reattach a shell kept in the background service: \(error)")
-            if let paneID = workspace.paneId(forPanelId: placeholderID) {
+            if let home = Self.workspace(showing: placeholder, preferring: workspace),
+               let paneID = home.paneId(forPanelId: placeholderID) {
                 showFailure(
                     "Could not reattach a shell kept in the background service.",
-                    error: error, keeping: saved, in: workspace, pane: paneID
+                    error: error, keeping: saved, in: home, pane: paneID
                 )
-                (workspace.panels[placeholderID] as? TerminalPanel)?.daemonOwnedSurfaceSpec = nil
-                _ = workspace.closePanel(placeholderID, force: true)
+                placeholder.daemonOwnedSurfaceSpec = nil
+                _ = home.closePanel(placeholderID, force: true)
             }
         }
     }
@@ -1704,23 +1708,25 @@ enum DaemonOwnedPanes {
     /// `startFresh` for the tab the pane already shows: its placeholder runs
     /// a shell of the app's own, which stays when the daemon does not come.
     private static func startFresh(_ spec: PeerRunnerSurfaceSpec, replacing placeholderID: UUID, in workspace: Workspace) async {
+        guard let placeholder = workspace.panels[placeholderID] as? TerminalPanel else { return }
         // Only a shell that came replaces the placeholder, so it can use
         // manual IO whenever it is on.
         switch await startFresh(spec, workspaceID: workspace.id, manualIO: RelayManualIO.isEnabled) {
         case .attached(let (session, resume)):
-            if let panel = workspace.replaceTerminalPaneWithRemote(
-                panelId: placeholderID,
-                session: session,
-                lifetime: .keepAlive
-            ) {
-                adopt(panel, spec: spec, session: session, in: workspace)
+            if let home = Self.workspace(showing: placeholder, preferring: workspace),
+               let panel = home.replaceTerminalPaneWithRemote(
+                   panelId: placeholderID,
+                   session: session,
+                   lifetime: .keepAlive
+               ) {
+                adopt(panel, spec: spec, session: session, in: home)
                 noteResumeOutcome(resume, on: panel)
             } else {
                 // Closed while the daemon came up: nothing else would show it.
                 discard(session)
             }
         case .fallBack(let reason):
-            guard let placeholder = workspace.panels[placeholderID] as? TerminalPanel else { return }
+            guard Self.workspace(showing: placeholder, preferring: workspace) != nil else { return }
             placeholder.daemonOwnedSurfaceSpec = nil
             ClaudeResumeStore.shared.returnRecordToAppShell(fromKey: spec.key, panel: placeholderID)
             showFallback(reason, on: placeholder)
@@ -1737,11 +1743,11 @@ enum DaemonOwnedPanes {
     ) async {
         switch await startFresh(spec, workspaceID: workspace.id, manualIO: wait.manualIO != nil) {
         case .attached(let (session, resume)):
-            guard (workspace.panels[waiting.id] as? TerminalPanel) === waiting else {
+            guard let home = Self.workspace(showing: waiting, preferring: workspace) else {
                 discard(session)
                 return
             }
-            wait.connect(session, to: waiting, spec: spec, in: workspace)
+            wait.connect(session, to: waiting, spec: spec, in: home)
             noteResumeOutcome(resume, on: waiting)
         case .fallBack(let reason):
             waiting.daemonOwnedSurfaceSpec = nil
