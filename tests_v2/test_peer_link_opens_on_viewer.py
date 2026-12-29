@@ -20,11 +20,18 @@ Asserted:
 - a link to a port nobody serves opens nothing and leaves no ssh behind;
 - closing the pane ends the ssh process.
 
+With `TERMMESH_PEER_LINK_CLAUDE=<folder>`, the test also starts Claude Code in
+the pane, lets it print a link and clicks that link with the mouse. The folder
+must be one that Claude Code already trusts on the daemon's machine, and
+`~/.local/bin/claude` must be installed and signed in there. It costs one short
+model reply.
+
 `debug.link_open` records links and questions, so no browser starts.
 """
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -38,6 +45,8 @@ from peer_client import TermMeshDaemon
 from termmesh import termmesh, termmeshError
 
 HOST_ENV = "TERMMESH_PEER_LINK_HOST"
+CLAUDE_ENV = "TERMMESH_PEER_LINK_CLAUDE"
+TAB_BAR_HEIGHT = 30
 
 # Serves one page on ::1 only, the way Vite does, and prints its port.
 SERVER = r"""
@@ -115,6 +124,63 @@ def alive(pid: int) -> bool:
         return False
 
 
+def click_in_claude(c: termmesh, pane: str, folder: str, url: str, links) -> None:
+    c.send_surface(pane, "clear; echo SIZE=$(stty size)=\r")
+    size = wait("the grid size", lambda: re.search(r"SIZE=(\d+) (\d+)=", c.read_terminal_text(pane)))
+    rows, columns = int(size[1]), int(size[2])
+    c.send_surface(pane, (
+        f"clear; cd {shlex.quote(folder)} && HOME=$(eval echo ~$(id -un)) ~/.local/bin/claude"
+        " --settings '{\"disableAllHooks\":true}' --strict-mcp-config\r"
+    ).replace("~/.local", "$(eval echo ~$(id -un))/.local"))
+
+    def screen() -> str:
+        return c.read_terminal_text(pane)
+
+    def ready() -> bool:
+        text = screen()
+        if "trust this" in text.lower():
+            raise termmeshError(f"Claude Code does not trust {folder}; name a folder it trusts")
+        return "shortcuts" in text or "❯" in text
+
+    try:
+        wait("Claude Code to start", ready, 40)
+        time.sleep(2)
+        c.send_surface(pane, "!")
+        time.sleep(0.5)
+        c.send_surface(pane, f"printf 'see %s here' {url}")
+        time.sleep(0.5)
+        c.send_surface(pane, "\r")
+        wait("Claude Code to print the link", lambda: f"see {url} here" in screen())
+        time.sleep(1)
+        opened = len(links()["opened"])
+        lines = screen().split("\n")
+        row = next(i for i, line in enumerate(lines) if f"see {url} here" in line)
+        column = lines[row].index("http") + 6
+        panels = c.layout_debug().get("selectedPanels") or []
+        panel = next(p for p in panels if p.get("panelId") == pane)
+        frame = panel.get("viewFrame") or panel["paneFrame"]
+        # The grid sits at the bottom of the pane, below the tab bar.
+        cell_height = (float(frame["height"]) - TAB_BAR_HEIGHT) / rows
+        bottom = float(panel["paneFrame"]["y"]) + float(panel["paneFrame"]["height"])
+        x = float(frame["x"]) + (column + 0.5) * float(frame["width"]) / columns
+        print(f"  note: row {row}/{rows}, column {column}/{columns}, {panel}")
+        for offset in (0, -1, 1):
+            at = bottom - (rows - row - offset - 0.5) * cell_height
+            c._call("debug.window.click", {"x": x, "y": at})
+            # Longer than a double click, which selects text instead.
+            time.sleep(2)
+            if len(links()["opened"]) > opened:
+                last = links()["opened"][-1]
+                check(last.endswith("/clicked"), f"a click in Claude Code opens the link here ({last})")
+                with urllib.request.urlopen(last, timeout=10) as page:
+                    check(b"HOST-" in page.read(), "the clicked page comes from the host's server")
+                return
+        raise termmeshError("no click reached the link; screen:\n" + screen())
+    except termmeshError:
+        print(screen())
+        raise
+
+
 def main() -> int:
     host = os.environ.get(HOST_ENV, "").strip() or None
     daemon = TermMeshDaemon()
@@ -189,6 +255,10 @@ def main() -> int:
             shell('"$BROWSER" "http://localhost:1/"')
             wait("the failure message", lambda: len(links()["questions"]) >= before + 2, 40)
             check(len(links()["opened"]) == 3 and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
+
+            folder = os.environ.get(CLAUDE_ENV, "").strip()
+            if folder:
+                click_in_claude(c, pane, folder, f"http://localhost:{port}/clicked", links)
 
             c.close_surface(pane)
             wait("the ssh process ends with the pane", lambda: not alive(forward["pid"]))
