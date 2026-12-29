@@ -70,6 +70,9 @@ final class SessionRestoreIdentityTests: XCTestCase {
         func finishPreparingUpdate() { events.append("commit") }
         func cancelPreparingUpdate() { events.append("cancel") }
 
+        var progressDirectory: String?
+        var helperEnvironment: [String: String] = [:]
+
         func updater() -> BrewSelfUpdater {
             let actions = BrewSelfUpdater.RestartActions(
                 applicationsInstall: true,
@@ -87,11 +90,16 @@ final class SessionRestoreIdentityTests: XCTestCase {
                 launch: { process in
                     self.events.append("launch")
                     XCTAssertEqual(process.arguments?.first, "/test/upgrade.sh")
+                    self.helperEnvironment = process.environment ?? [:]
                     if self.failure == .launch { throw Failure.launch }
                 },
                 terminate: { self.events.append($0 ? "delayed quit" : "quit") },
                 caskUpgradeIsQuittingApp: { self.caskUpgradeQuit },
-                appShellsRunningWork: { self.appShellsRunningWork }
+                appShellsRunningWork: { self.appShellsRunningWork },
+                prepareProgressWindow: { version, caskToken in
+                    XCTAssertEqual([version, caskToken], ["2", UpdateChannel.stable.caskToken])
+                    return self.progressDirectory
+                }
             )
             return BrewSelfUpdater(testingRestart: actions, state: .readyToInstall(installed: "1", latest: "2"))
         }
@@ -111,6 +119,23 @@ final class SessionRestoreIdentityTests: XCTestCase {
         XCTAssertFalse(updater.triggerInstallAndRestart())
         let warning = String(format: LanguageSettings.localized(DaemonOwnedPanes.endsWorkFormat), 3)
         XCTAssertEqual(probe.confirmText, plain + "\n\n" + warning)
+    }
+
+    func testHelperIsToldOfTheProgressWindowAndAFreshTap() {
+        for (directory, refreshed, fresh) in [
+            ("/test/progress", Date(), "1"),
+            (nil, Date(timeIntervalSinceNow: -BrewSelfUpdater.helperTapFreshness - 1), nil),
+            (nil, nil, nil),
+        ] as [(String?, Date?, String?)] {
+            let probe = RestartProbe()
+            probe.progressDirectory = directory
+            let updater = probe.updater()
+            if let refreshed { updater.viewModel.recordTapRefresh(at: refreshed) }
+            XCTAssertTrue(updater.triggerInstallAndRestart())
+            XCTAssertEqual(probe.helperEnvironment["TERMMESH_UPDATE_PROGRESS_DIR"], directory)
+            XCTAssertEqual(probe.helperEnvironment["TERMMESH_BREW_TAP_IS_FRESH"], fresh)
+            XCTAssertEqual(probe.helperEnvironment["PATH"], ProcessInfo.processInfo.environment["PATH"])
+        }
     }
 
     func testTriggerInstallAndRestartRetriesFailuresAndLaunchesOnlyOnce() {
