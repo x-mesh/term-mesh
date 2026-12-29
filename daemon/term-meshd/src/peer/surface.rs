@@ -164,6 +164,8 @@ const REPLAY_CAPACITY_DEFAULT_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
 const FRESH_ATTACH_REPLAY_BYTES: usize = 64 * 1024; // 64 KiB
 /// Bound the retained metadata for terminals that emit many tiny PTY reads.
 const PTY_REPLAY_BLOCK_BYTES: usize = 4 * 1024;
+/// How much of each replay ring [`PtyManager::handoff_trial`] carries.
+const TRIAL_REPLAY_BYTES: usize = 64 * 1024;
 /// Lower bound accepted for the replay capacity (env or RPC/CLI set).
 const REPLAY_CAPACITY_MIN_BYTES: usize = 4 * 1024; // 4 KiB
 /// Upper bound accepted for the replay capacity (env or RPC/CLI set).
@@ -4597,6 +4599,7 @@ impl PtySurface {
         &self,
         spec: Option<SpawnSpec>,
         lifetime: Option<SurfaceLifetime>,
+        replay_limit: usize,
     ) -> Option<super::handoff::SurfaceHandoff> {
         let pty = self.pty_io()?;
         let (pid, process_group, process_start_time) = self.running_child()?;
@@ -4636,7 +4639,7 @@ impl PtySurface {
                 .lock()
                 .map(|modes| modes.iter().copied().collect())
                 .unwrap_or_default(),
-            replay: self.replay_pairs(),
+            replay: self.replay_pairs(replay_limit),
             screen,
             filter_state,
             filter_pending,
@@ -4654,14 +4657,16 @@ impl PtySurface {
         ))
     }
 
-    fn replay_pairs(&self) -> Vec<(u64, Vec<u8>)> {
+    /// The replay ring as a handoff carries it; see
+    /// [`ReplayBuffer::snapshot_tail`] for what `limit` cuts.
+    fn replay_pairs(&self, limit: usize) -> Vec<(u64, Vec<u8>)> {
         self.replay
             .lock()
             .map(|replay| {
                 replay
-                    .chunks
-                    .iter()
-                    .map(|chunk| (chunk.seq, chunk.bytes.clone()))
+                    .snapshot_tail(limit)
+                    .into_iter()
+                    .map(|chunk| (chunk.seq, chunk.bytes))
                     .collect()
             })
             .unwrap_or_default()
@@ -4673,6 +4678,7 @@ impl PtySurface {
         &self,
         spec: Option<SpawnSpec>,
         lifetime: Option<SurfaceLifetime>,
+        replay_limit: usize,
     ) -> Option<super::handoff::AgentSurfaceHandoff> {
         let agent = self.agent_io()?;
         let (pid, process_group, process_start_time) = self.running_child()?;
@@ -4691,7 +4697,7 @@ impl PtySurface {
             process_group,
             process_start_time,
             agent_cli: agent.agent_cli.clone(),
-            replay: self.replay_pairs(),
+            replay: self.replay_pairs(replay_limit),
             stdout_pending: agent
                 .park
                 .lock()
@@ -4915,8 +4921,12 @@ impl PtyManager {
     /// What a new image would be handed, read while every reader keeps
     /// running. For a trial copy the new binary parses before this image
     /// gives anything up.
+    ///
+    /// It carries only the newest [`TRIAL_REPLAY_BYTES`] of each replay ring.
+    /// A full set of rings is hundreds of megabytes, and the new binary reads
+    /// a short ring with the same code.
     pub fn handoff_trial(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
-        self.handoff()
+        self.handoff(TRIAL_REPLAY_BYTES)
     }
 
     /// Stop every live surface's reader and return the handoff those stopped
@@ -4938,7 +4948,7 @@ impl PtyManager {
         }
         let result = match refusal {
             Some(refusal) => Err(refusal),
-            None => self.handoff(),
+            None => self.handoff(usize::MAX),
         };
         if result.is_err() {
             self.resume_after_handoff();
@@ -4953,7 +4963,10 @@ impl PtyManager {
         }
     }
 
-    fn handoff(&self) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
+    fn handoff(
+        &self,
+        replay_limit: usize,
+    ) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
         let mut surfaces = Vec::new();
         let mut agents = Vec::new();
         for surface in self.list() {
@@ -4964,7 +4977,7 @@ impl PtyManager {
             let spec = self.specs.read().unwrap().get(&surface.surface_id).cloned();
             let lifetime = self.lifetime(&surface.surface_id);
             if surface.kind() == SurfaceKind::Agent {
-                if let Some(handoff) = surface.agent_handoff(spec, lifetime) {
+                if let Some(handoff) = surface.agent_handoff(spec, lifetime, replay_limit) {
                     agents.push(handoff);
                 }
                 continue;
@@ -4972,7 +4985,7 @@ impl PtyManager {
             if screen_engine() == ScreenEngine::Vt100 {
                 return Err(HandoffRefusal::Vt100Screen);
             }
-            if let Some(handoff) = surface.handoff(spec, lifetime) {
+            if let Some(handoff) = surface.handoff(spec, lifetime, replay_limit) {
                 surfaces.push(handoff);
             }
         }
@@ -11430,6 +11443,43 @@ mod tests {
         surface.write_all(b"7\n").expect("answer the read");
         handoff_wait("the child's exit", || !surface.is_live()).await;
         assert_eq!(surface.exit_info().exit_code, 7);
+    }
+
+    /// The new binary is tried on the end of each ring, not all of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trial_handoff_carries_the_end_of_the_ring() {
+        if engine_refuses_handoff() {
+            return;
+        }
+        let (manager, surface) = handoff_manager("handoff-trial", &numbered_script());
+        let last = format!("#{:05}#", NUMBERED_LINES - 1);
+        handoff_wait("the child's last line", || {
+            ring_bytes(&surface)
+                .windows(last.len())
+                .any(|window| window == last.as_bytes())
+        })
+        .await;
+        let joined = |handoff: &crate::peer::handoff::ManagerHandoff| {
+            let mut next = None;
+            let mut bytes = Vec::new();
+            for (seq, chunk) in &handoff.surfaces[0].replay {
+                assert!(next.is_none_or(|next| next == *seq), "a gap at {seq}");
+                next = Some(seq + chunk.len() as u64);
+                bytes.extend_from_slice(chunk);
+            }
+            bytes
+        };
+
+        let trial = manager.handoff_trial().expect("trial");
+        assert_eq!(through_a_file(trial.clone()), trial);
+        let end = joined(&trial);
+        let whole = joined(&manager.park_for_handoff().await.expect("handoff"));
+
+        assert!(whole.len() > 2 * TRIAL_REPLAY_BYTES);
+        assert!(!end.is_empty() && end.len() <= TRIAL_REPLAY_BYTES);
+        assert!(whole.ends_with(&end));
+        manager.resume_after_handoff();
+        surface.write_all(b"0\n").expect("answer the read");
     }
 
     /// A viewer that left and input a viewer typed are what make a declared
