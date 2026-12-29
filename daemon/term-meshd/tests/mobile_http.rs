@@ -1730,7 +1730,7 @@ async fn failed_terminal_chat_delivery_does_not_poison_request_dedupe() {
 fn session_logs_normalize_to_the_mobile_chat_shape() {
     let claude = vec![
         json!({ "type": "user", "uuid": "u1", "message": { "content": "hello" } }),
-        json!({ "type": "assistant", "uuid": "a1", "message": { "content": [
+        json!({ "type": "assistant", "uuid": "a1", "timestamp": "2026-12-29T09:20:00.000Z", "message": { "content": [
             { "type": "text", "text": "hi" },
             { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "pwd" } }
         ] } }),
@@ -1741,6 +1741,7 @@ fn session_logs_normalize_to_the_mobile_chat_shape() {
     let c = http_mobile::claude_entries(&claude);
     assert_eq!(c[0]["kind"], "said");
     assert_eq!(c[1]["kind"], "answered");
+    assert_eq!(c[1]["at"], "2026-12-29T09:20:00.000Z");
     assert_eq!(c[2]["kind"], "tool");
     assert_eq!(c[2]["result"], "/repo");
     assert_eq!(c[2]["running"], false);
@@ -1750,7 +1751,7 @@ fn session_logs_normalize_to_the_mobile_chat_shape() {
         json!({ "type": "response_item", "payload": { "type": "message", "id": "m1", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] } }),
         json!({ "type": "response_item", "payload": { "type": "custom_tool_call", "id": "x1", "call_id": "call1", "name": "exec", "input": "pwd" } }),
         json!({ "type": "response_item", "payload": { "type": "custom_tool_call_output", "id": "x2", "call_id": "call1", "output": [{ "type": "input_text", "text": "/repo" }] } }),
-        json!({ "type": "response_item", "payload": { "type": "message", "id": "m2", "role": "assistant", "content": [{ "type": "output_text", "text": "done" }] } }),
+        json!({ "type": "response_item", "timestamp": "2026-12-29T09:21:00.000Z", "payload": { "type": "message", "id": "m2", "role": "assistant", "content": [{ "type": "output_text", "text": "done" }] } }),
     ];
     let x = http_mobile::codex_entries(&codex);
     assert!(x.iter().all(|entry| entry["id"] != "hidden"));
@@ -1758,6 +1759,7 @@ fn session_logs_normalize_to_the_mobile_chat_shape() {
     assert_eq!(x[1]["kind"], "tool");
     assert_eq!(x[1]["result"], "/repo");
     assert_eq!(x[2]["kind"], "answered");
+    assert_eq!(x[2]["at"], "2026-12-29T09:21:00.000Z");
 
     let active = vec![
         json!({ "type": "event_msg", "payload": { "type": "task_started" } }),

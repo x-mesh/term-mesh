@@ -1061,6 +1061,29 @@
     return items;
   }
 
+  // The CLI log dates every line. Only the last answer of a finished turn
+  // shows its time; the lines before it are progress, seconds apart.
+  function keepLastAnswerTimes(entries, inFlight) {
+    var last = null;
+    entries.forEach(function (e) {
+      if (e.kind === 'answered') {
+        if (last) { delete last.at; }
+        last = e;
+      } else if (e.kind === 'said' || e.kind === 'notice') {
+        last = null;
+      }
+    });
+    if (last && inFlight) { delete last.at; }
+  }
+
+  function dateTime(when) {
+    var date = new Date(when);
+    if (isNaN(date.getTime())) { return ''; }
+    var parts = { month: 'short', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' };
+    if (date.getFullYear() !== new Date().getFullYear()) { parts.year = 'numeric'; }
+    return date.toLocaleString(navigatorLanguage || undefined, parts);
+  }
+
   function buildActivity(group) {
     var tools = group.tools;
     var running = tools.some(function (t) { return t.running; });
@@ -1169,6 +1192,12 @@
       appendMessage(node, tr(e.speaker === 'leader' ? 'Leader' : 'You'), e.text || '');
     } else if (e.kind === 'answered') {
       node.className = 'msg answered'; appendMessage(node, tr('Agent'), e.text || '', true);
+      var stamp = e.at ? dateTime(e.at) : '';
+      if (stamp) {
+        var time = document.createElement('time'); time.className = 'msg-time';
+        time.setAttribute('datetime', e.at); time.textContent = stamp;
+        node.appendChild(time);
+      }
     } else if (e.kind === 'thought') {
       node.className = 'msg thought'; appendLinked(node, (e.text || '').slice(0, 400));
     } else if (e.kind === 'turn_ended') {
@@ -1177,6 +1206,7 @@
       if (e.duration) { bits.push(Math.round(e.duration) + 's'); }
       if (e.cost) { bits.push('$' + Number(e.cost).toFixed(3)); }
       if (e.tokens_in || e.tokens_out) { bits.push('↑' + (e.tokens_in || 0) + ' ↓' + (e.tokens_out || 0)); }
+      if (e.completed_at) { bits.push(dateTime(e.completed_at * 1000)); }
       node.textContent = bits.join(' · ');
     } else {
       node.className = 'msg notice'; appendLinked(node, e.text || '');
@@ -1511,6 +1541,7 @@
   // so each entry is re-rendered only when its serialized form changes.
   function renderChat(data) {
     var entries = (data && data.entries) || [];
+    keepLastAnswerTimes(entries, !!(data && (data.in_flight || data.thinking)));
     var items = groupChatEntries(entries);
     var stick = isAtBottom(el.chatList);
     var grew = false;

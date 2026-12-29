@@ -34,6 +34,7 @@ function element() {
     },
     appendChild(child) { this.children.push(child); child.parentNode = this; },
     removeChild(child) { this.children = this.children.filter(item => item !== child); },
+    replaceChild(next, old) { this.children[this.children.indexOf(old)] = next; next.parentNode = this; },
   };
 }
 
@@ -1257,4 +1258,38 @@ test('messages, code blocks and command output link their URLs', async () => {
   assert.deepEqual(links(list), ['https://example.com/said', 'https://example.com/fence', 'https://example.com/pull/1']);
   assert.ok(flat(list).includes('curl https://example.com/fence | sh'));
   assert.ok(flat(list).includes('url: https://example.com/pull/1\ndone'));
+});
+
+test('only the last answer of a finished turn shows its date and time', async () => {
+  const at = minute => `2026-12-29T09:0${minute}:00.000Z`;
+  const entries = () => [
+    { id: 's1', kind: 'said', text: 'one' },
+    { id: 'a1', kind: 'answered', text: 'progress', at: at(1) },
+    { id: 'a2', kind: 'answered', text: 'result', at: at(2) },
+    { id: 's2', kind: 'said', text: 'two' },
+    { id: 'a3', kind: 'answered', text: 'latest', at: at(3) },
+    { id: 'a4', kind: 'answered', text: 'undated' },
+    { id: 's3', kind: 'said', text: 'three' },
+    { id: 'a5', kind: 'answered', text: 'bad', at: 'not a date' },
+  ];
+  const times = node => (node.className === 'msg-time' ? [node.attributes.datetime] : []).concat(...node.children.map(times));
+  assert.deepEqual(times(await chat(entries())), [at(2)]);
+
+  const app = page([pane(true)]);
+  await settle();
+  const dated = entries().slice(0, 5);
+  app.setTranscript({ entries: dated, running: true, in_flight: true });
+  app.tick();
+  await settle();
+  assert.deepEqual(times(app.nodes.get('chat-list')), [at(2)]);
+  app.setTranscript({ entries: entries().slice(0, 5), running: true, in_flight: false });
+  app.tick();
+  await settle();
+  assert.deepEqual(times(app.nodes.get('chat-list')), [at(2), at(3)]);
+  assert.match(flat(app.nodes.get('chat-list')), /latest.*Dec 29/);
+});
+
+test('a native agent turn shows when it ended', async () => {
+  const list = await chat([{ id: 't1', kind: 'turn_ended', completed_at: Date.parse('2026-12-29T09:00:00Z') / 1000 }]);
+  assert.match(flat(list), /done · .*Dec 29/);
 });
