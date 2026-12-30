@@ -2951,6 +2951,7 @@ fn session_activity(session: &PaneSession, cwd: &str) -> Option<SessionActivity>
 }
 
 const ACTIVITY_SCAN_BYTES: [u64; 2] = [256 * 1024, 4 * 1024 * 1024];
+const ACTIVITY_CACHE_LOGS: usize = 512;
 
 /// The newest answer in a session log, and for Codex whether its turn is open.
 /// Claude's log cannot tell that: it keeps no mark of a cancelled turn.
@@ -2979,15 +2980,22 @@ pub(crate) fn log_activity(path: &FsPath, cli: &str) -> SessionActivity {
             break;
         }
     }
+    // A turn ends with a mark near the end of the log, so a tail this long
+    // without one is the output of a turn that is still open.
+    if cli == "codex" && found.state.is_none() && len > ACTIVITY_SCAN_BYTES[1] {
+        found.state = Some(TurnState::Working);
+    }
     // One long tool result can push the last answer out of reach.
     if let Some((_, earlier)) = before.filter(|(seen, _)| *seen < len) {
         found.state = found.state.or(earlier.state);
         found.answered_at = found.answered_at.or(earlier.answered_at);
     }
-    cache
-        .lock()
-        .unwrap()
-        .insert(path.to_path_buf(), (len, found.clone()));
+    let mut cache = cache.lock().unwrap();
+    // Sessions end without telling this cache; a listed one is read again.
+    if cache.len() >= ACTIVITY_CACHE_LOGS {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (len, found.clone()));
     found
 }
 

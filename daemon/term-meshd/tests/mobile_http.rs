@@ -3230,6 +3230,15 @@ fn a_codex_log_keeps_a_long_turn_working_until_it_completes() {
         http_mobile::log_activity(&path, "codex").state,
         Some(http_mobile::TurnState::Idle)
     );
+
+    // The next turn's start is further back than any scan reaches.
+    log += "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n";
+    log += &format!("{{\"pad\":\"{}\"}}\n", "x".repeat(5 << 20));
+    std::fs::write(&path, &log).unwrap();
+    assert_eq!(
+        http_mobile::log_activity(&path, "codex").state,
+        Some(http_mobile::TurnState::Working)
+    );
 }
 
 /// The app does not follow the title or directory of a pane that is off
