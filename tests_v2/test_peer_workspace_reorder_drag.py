@@ -30,6 +30,8 @@ HOST = "ssh:localhost"
 QUARTZ = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 FOUNDATION = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 DOWN, UP, MOVED, DRAGGED = 1, 2, 5, 6
+EVENT_NUMBER_FIELD = 0
+press_number = 0
 
 
 class Point(ctypes.Structure):
@@ -39,12 +41,17 @@ class Point(ctypes.Structure):
 QUARTZ.CGPreflightPostEventAccess.restype = ctypes.c_bool
 QUARTZ.CGEventCreateMouseEvent.restype = ctypes.c_void_p
 QUARTZ.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Point, ctypes.c_uint32]
+QUARTZ.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
 QUARTZ.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
 FOUNDATION.CFRelease.argtypes = [ctypes.c_void_p]
 
 
 def mouse(kind: int, x: float, y: float) -> None:
+    # A mouse numbers its presses; the app tells one press from the next by it.
+    global press_number
+    press_number += kind == DOWN
     event = QUARTZ.CGEventCreateMouseEvent(None, kind, Point(x, y), 0)
+    QUARTZ.CGEventSetIntegerValueField(event, EVENT_NUMBER_FIELD, press_number)
     QUARTZ.CGEventPost(0, event)
     FOUNDATION.CFRelease(event)
     time.sleep(0.03)
