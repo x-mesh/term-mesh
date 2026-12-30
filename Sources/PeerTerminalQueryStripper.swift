@@ -231,7 +231,7 @@ struct PeerTerminalQueryStripper {
         }
     }
 
-    /// Whether a reassembled OSC body is a colour query. `body` holds ESC ']'
+    /// Whether a reassembled OSC body is a colour or program status query. `body` holds ESC ']'
     /// followed by the payload, with the terminator excluded.
     ///
     /// Only `?` payloads count: `OSC 11 ; ?` asks, while `OSC 11 ; rgb:…` sets
@@ -245,6 +245,6 @@ struct PeerTerminalQueryStripper {
         let ps = payload[..<semi]
         let pt = payload[(semi + 1)...]
         guard pt.elementsEqual("?".utf8) else { return false }
-        return ps.elementsEqual("10".utf8) || ps.elementsEqual("11".utf8)
+        return ps.elementsEqual("10".utf8) || ps.elementsEqual("11".utf8) || ps.elementsEqual("7501".utf8)
     }
 }

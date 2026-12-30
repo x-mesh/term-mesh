@@ -232,6 +232,12 @@ final class RelayInputFilterTests: XCTestCase {
         XCTAssertEqual(filter("\u{1B}]5522;c;ZGF0YQ==\u{07}"), [])
     }
 
+    func testDropsOSC7501SupportResponse() {
+        XCTAssertEqual(filter("\u{1B}]7501;?\u{07}"), [])
+        XCTAssertEqual(filter("\u{1B}]7501;?:states=idle,working\u{1B}\\"), [])
+        XCTAssertEqual(filter("\u{1B}]7501;state=idle\u{07}"), b("\u{1B}]7501;state=idle\u{07}"))
+    }
+
     func testKeepsOSC0TitleSet() {
         XCTAssertEqual(filter("\u{1B}]0;hello\u{07}"), b("\u{1B}]0;hello\u{07}"))
     }
